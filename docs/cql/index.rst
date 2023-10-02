@@ -12,6 +12,7 @@ CQL Reference
    mv
    secondary-indexes
    time-to-live
+   tombstone-gc
    consistency
    consistency-calculator
    compaction
@@ -45,6 +46,7 @@ It allows you to create keyspaces and tables, insert and query tables, and more.
   * :doc:`Materialized Views </cql/mv>`
   * :doc:`Global Secondary Indexes </cql/secondary-indexes>`
   * :doc:`Expiring Data with Time to Live (TTL) </cql/time-to-live>`
+  * :doc:`Tombstone Garbage Collection (GC) </cql/tombstone-gc>`
   * :doc:`Consistency Levels </cql/consistency>`
   * :doc:`Consistency Levels Calculator </cql/consistency-calculator>`
   * :doc:`Compaction </cql/compaction>`
