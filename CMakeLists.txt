@@ -417,6 +417,24 @@ list(APPEND scylla_cxx_module_targets scylla-fmtmodule)
 list(APPEND scylla_cxx_module_flags
   -fmodule-file=fmt=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-fmtmodule.dir/fmt.pcm)
 
+# C++20 modules: Boost libraries module.
+# Wraps Boost headers used by ScyllaDB, excluding Boost.Test
+# (which is macro-based and stays textual).
+add_library(scylla-boostmodule STATIC)
+target_sources(scylla-boostmodule
+  PUBLIC
+    FILE_SET CXX_MODULES FILES
+      modules/boost.cppm)
+# Boost::regex only for compiling: every Scylla target links the module
+# libraries, and linking libboost_regex (and ICU) is left to the targets that
+# use Boost.Regex, as in configure.py, which links patchelf with the module
+# objects but without libboost_regex.
+target_link_libraries(scylla-boostmodule PUBLIC scylla-stdmodule Boost::boost $<COMPILE_ONLY:Boost::regex>)
+set_target_properties(scylla-boostmodule PROPERTIES CXX_SCAN_FOR_MODULES ON)
+list(APPEND scylla_cxx_module_targets scylla-boostmodule)
+list(APPEND scylla_cxx_module_flags
+  -fmodule-file=boost=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-boostmodule.dir/boost.pcm)
+
 add_library(scylla-main STATIC)
 
 target_sources(scylla-main
@@ -467,6 +485,7 @@ target_link_libraries(scylla-main
     scylla-stdmodule
     scylla-abseilmodule
     scylla-fmtmodule
+    scylla-boostmodule
 )
 
 option(Scylla_CHECK_HEADERS
