@@ -8,7 +8,7 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <stdint.h>
+#include <cstdint>
 #include <fstream>
 #include <random>
 #include <regex>
