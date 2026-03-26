@@ -3377,6 +3377,10 @@ def write_build_file(f,
         build_library_module('fmt', 'fmt/src/fmt.cc', imports=['std'],
                              obj_cxxflags='-DFMT_IMPORT_STD -DFMT_ATTACH_TO_GLOBAL_MODULE')
 
+        # boost module — wraps Boost libraries (excluding Boost.Test, which is
+        # macro-based and stays textual).
+        build_library_module('boost', 'modules/boost.cppm')
+
         # The map that module-collate.py works from: for each module, its BMI
         # and the modules that it imports.
         module_map = f'{outdir}/{mode}/modules/modules.json'
