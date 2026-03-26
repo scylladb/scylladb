@@ -23,6 +23,7 @@
 # The script combines the inputs by:
 #   - Filtering out entries that are not source files (e.g., non-C/C++ files)
 #   - Excluding entries not built under the specified output prefix (if provided)
+#   - Excluding the scans for C++20 module imports, which duplicate the compiles
 #   - Writing the filtered and merged result to stdout
 #
 # `configure.py` calls this script with:
@@ -46,5 +47,6 @@ output_entries = [e
            for e in read_json(f)
            if os.path.splitext(e['file'])[1] in indexable_exts
            and (not prefix or e['output'].startswith(prefix))
+           and not e['output'].endswith('.ddi')
            ]
 json.dump(output_entries, sys.stdout, indent=True)

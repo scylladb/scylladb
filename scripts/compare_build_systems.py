@@ -330,6 +330,11 @@ def categorize_compile_flags(command_str):
                     or tok.startswith("-fprofile-use=")
                     or tok.startswith("-fprofile-generate")):
                 continue
+            # The build systems map C++20 modules to BMIs differently by
+            # design: CMake passes every module to every compile, while
+            # configure.py passes the ones that a scan finds, in an @file.
+            if tok.startswith("-fmodule-file="):
+                continue
             flags["f_flags"].add(tok)
         elif tok.startswith("-O"):
             flags["opt_flags"].add(tok)
