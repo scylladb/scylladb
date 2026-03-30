@@ -95,6 +95,24 @@ CQL timestamp literal in a string.
 
 These are converted to and from the string representation.
 
+## BSON
+
+A bson value, which is a document, is converted to a table with string
+keys. Inside it, a document becomes a table with string keys, an array
+becomes a sequence, and scalars become Lua numbers, strings, booleans
+or nil. BSON types that Lua lacks are converted to strings (binary
+data, ObjectId and decimal128, as their raw bytes), integers (datetime,
+as milliseconds since the epoch, and timestamp) or a table (regular
+expression, as {pattern = ..., options = ...}).
+
+When converting to CQL, the Lua value must be a table that is not a
+non-empty sequence; it becomes a document. Inside it, a table that is a
+non-empty sequence becomes an array, any other table becomes a
+document, and numbers, strings and booleans become the matching BSON
+scalars (integers become 32-bit integers if they fit, 64-bit
+otherwise). The result must be a valid bson value; for example,
+strings must be valid UTF-8.
+
 ## LIST
 
 A list is represented as a sequence in lua. A list with "foo" and

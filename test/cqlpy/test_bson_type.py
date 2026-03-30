@@ -13,7 +13,7 @@ import struct
 
 import pytest
 from cassandra.protocol import InvalidRequest, FunctionFailure, SyntaxException
-from .util import unique_key_int, new_test_table
+from .util import unique_key_int, new_test_table, new_function
 
 
 # Encode a Python dict as a BSON document. Dicts become documents and lists
@@ -315,3 +315,38 @@ def test_bson_from_json_rejects_non_document(cql, test_keyspace, scylla_only, js
         insert = cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, fromJson(?))")
         with pytest.raises(FunctionFailure, match='document'):
             cql.execute(insert, [unique_key_int(), json_text])
+
+
+# --- Lua UDFs ---
+
+# A Lua UDF sees a bson document as a table and can return a new document.
+def test_bson_lua_document(cql, test_keyspace, scylla_only):
+    body = "(doc bson) RETURNS NULL ON NULL INPUT RETURNS bson LANGUAGE lua AS 'return {n = doc.n + 1, tags = doc.tags}'"
+    with new_function(cql, test_keyspace, body) as fun, \
+            new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'n': 1, 'tags': ['a']}})")
+        [(result,)] = cql.execute(f"SELECT toJson({test_keyspace}.{fun}(doc)) FROM {table} WHERE p={p}")
+        # Lua table iteration order is unspecified.
+        assert result in ['{"n": 2, "tags": ["a"]}', '{"tags": ["a"], "n": 2}']
+
+# A bson value is a document, so a Lua UDF can't return a scalar or an array as one.
+@pytest.mark.parametrize("returned", ['42', '"hi"', '{1, 2, 3}'], ids=['number', 'string', 'array'])
+def test_bson_lua_rejects_non_document(cql, test_keyspace, scylla_only, returned):
+    body = f"(doc bson) RETURNS NULL ON NULL INPUT RETURNS bson LANGUAGE lua AS 'return {returned}'"
+    with new_function(cql, test_keyspace, body) as fun, \
+            new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{}})")
+        with pytest.raises(InvalidRequest, match='document'):
+            cql.execute(f"SELECT {test_keyspace}.{fun}(doc) FROM {table} WHERE p={p}")
+
+# A Lua UDF can't return a bson value with a string that isn't valid UTF-8.
+def test_bson_lua_rejects_invalid_value(cql, test_keyspace, scylla_only):
+    body = "(doc bson) RETURNS NULL ON NULL INPUT RETURNS bson LANGUAGE lua AS 'return {s = \"\\255\"}'"
+    with new_function(cql, test_keyspace, body) as fun, \
+            new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{}})")
+        with pytest.raises(InvalidRequest, match='UTF-8'):
+            cql.execute(f"SELECT {test_keyspace}.{fun}(doc) FROM {table} WHERE p={p}")
