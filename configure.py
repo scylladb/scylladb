@@ -3476,8 +3476,9 @@ def write_build_file(f,
             for cc in grammar.sources('$builddir/{}/gen'.format(mode)):
                 obj = cc.replace('.cpp', '.o')
                 f.write(f'build {obj}: cxx.{mode} {cc} | {profile_dep} || {" ".join(serializers)}\n')
-                # The generated code has unused variables and functions
-                flags = '-Wno-parentheses-equality -Wno-unused-variable -Wno-unused-function'
+                # The generated code has unused variables and functions, and compares
+                # a lookahead token held in an int with token ranges
+                flags = '-Wno-parentheses-equality -Wno-unused-variable -Wno-unused-function -Wno-sign-compare'
                 if cc.endswith('Parser.cpp'):
                     # Unoptimized parsers end up using huge amounts of stack space and overflowing their stack
                     flags += ' -O1' if modes[mode]['optimization-level'] in ['0', 'g', 's'] else ''

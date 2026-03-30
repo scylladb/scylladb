@@ -23,14 +23,15 @@ Querying data from a table is done using a ``SELECT`` statement:
                    : [ BYPASS CACHE ]
                    : [ USING TIMEOUT `timeout` ]
    select_clause: `selector` [ AS `identifier` ] ( ',' `selector` [ AS `identifier` ] )*
-   selector: ( `column_name`
-           : | CAST '(' `selector` AS `cql_type` ')'
-           : | `function_name` '(' [ `selector` ( ',' `selector` )* ] ')'
-           : | COUNT '(' '*' ')'
-           : | literal
-           : | bind_marker
-           : )
-           : ( '.' `field_name` | '[' `term` ']' )*
+    selector: ( `column_name`
+            : | CAST '(' `selector` AS `cql_type` ')'
+            : | '(' `cql_type` ')' `selector`
+            : | `function_name` '(' [ `selector` ( ',' `selector` )* ] ')'
+            : | COUNT '(' '*' ')'
+            : | literal
+            : | bind_marker
+            : )
+            : ( '.' `field_name` | '[' `term` ']' )*
    where_clause: `relation` ( AND `relation` )*
    group_by_clause: `column_name` (',' `column_name` )*
    relation: `column_name` `operator` `term`
@@ -130,6 +131,66 @@ Examples::
     SELECT {'a': 1, 'b': 2} FROM t;            -- frozen<map<text, int>>
     SELECT [1, 10000000000] FROM t;            -- frozen<list<bigint>>, widened from int + bigint
     SELECT CAST(1 AS bigint) FROM t;           -- bigint via explicit cast
+
+BSON field selection
+````````````````````
+
+Columns of the ``bson`` type (see :ref:`bson-type`) store BSON documents, which can contain nested documents and
+arrays. Dot notation and bracket subscripts select a member of a document, and a type hint converts it to a CQL type.
+
+The syntax is::
+
+    [ (target_type) ] column.field1.field2[index].field3
+
+Where:
+
+- Dot-separated field names (e.g., ``.field1.field2``) navigate into nested documents.
+- Bracket subscripts access a member by key: a string (e.g., ``['name']``) selects a member of a document by name,
+  which also works for keys that are not valid identifiers (``['first name']``), and an integer (e.g., ``[0]``, ``[1]``)
+  selects an array element by position (zero-based). A bind marker or other non-literal subscript must have a type
+  hint that says which it is: ``[(text)?]`` or ``[(int)?]``.
+- These can be freely mixed and chained to navigate arbitrarily deep structures.
+- ``(target_type)`` is the CQL type to convert the selected member to. It can be ``int``, ``bigint``, ``float``,
+  ``double``, ``text``, ``ascii``, ``boolean``, ``blob``, ``timestamp`` or ``bson``.
+
+A member can be of any type, and need not be of the same type in every row, so the path has no type of its own. Like a
+bind marker, it takes its type from the type hint, or from the parameter of the function that it is an argument of.
+The member is then converted to that type:
+
+- A member of the matching BSON type is converted as it is: a string to ``text``, binary data to ``blob``, a datetime
+  to ``timestamp``, and so on.
+- A number is converted between the numeric types. Converting a double to ``int`` or ``bigint`` drops its fraction,
+  like ``CAST`` does. A number that is too large for the requested integer type, and a ``NaN``, give ``NULL``.
+- ``(bson)`` gives a member that is a document, as it is.
+- Anything else gives ``NULL``: a path that does not exist, a member that is not compatible with the requested type,
+  and a BSON null. If the ``bson`` column itself is ``NULL``, the result is also ``NULL``.
+
+Where nothing gives the path a type, as in a plain ``SELECT doc.age`` or in ``toJson(doc.age)``, the result is a
+``bson`` value: a document that holds the one member that was selected, under the key that it has in the document or
+array it was found in. This returns a member whatever its type is. A client decodes the document and takes its only
+member, without looking it up by name.
+
+For example, given a table ``t`` with a ``bson`` column ``doc`` containing
+``{'users': [{'name': 'Alice', 'age': 30}, {'name': 'Bob', 'age': 25}]}``:
+
+.. code-block:: cql
+
+    -- A text member of a document in an array
+    SELECT (text)doc.users[0].name FROM t WHERE ...;       -- 'Alice'
+
+    -- An integer member
+    SELECT (int)doc.users[1].age FROM t WHERE ...;         -- 25
+
+    -- A member that is not of the requested type
+    SELECT (int)doc.users[0].name FROM t WHERE ...;        -- NULL
+
+    -- A sub-document
+    SELECT (bson)doc.users[1] FROM t WHERE ...;            -- {"name": "Bob", "age": 25}
+
+    -- A member with no type: a document that holds it
+    SELECT doc.users[1].age FROM t WHERE ...;              -- {"age": 25}
+    SELECT doc.users[1] FROM t WHERE ...;                  -- {"1": {"name": "Bob", "age": 25}}
+    SELECT doc.users FROM t WHERE ...;                     -- {"users": [{...}, {...}]}
 
 Aliases
 ```````

@@ -214,6 +214,11 @@ struct subscript {
     expression val; // The value that is being subscripted
     expression sub; // The value between the square braces
     data_type type; // may be null before prepare
+    // Set by prepare on the last step of a path into a bson value that nothing
+    // gave a type to, as in `SELECT doc.a[3]`. The path then evaluates to a
+    // document holding the one member it selects, {"3": <member>}, and not to
+    // the member converted to `type`. See is_bson_member_path().
+    bool bson_member_as_document = false;
 
     friend bool operator==(const subscript&, const subscript&) = default;
 };
@@ -221,6 +226,14 @@ struct subscript {
 /// Gets the subscripted column_value out of the subscript.
 /// Only columns can be subscripted in CQL, so we can expect that the subscripted expression is a column_value.
 const column_value& get_subscripted_column(const subscript&);
+
+/// Whether a prepared expression is a path into a bson value, such as
+/// doc.a['b'][3]: a field selection or a subscript that is applied to a value
+/// of the bson type. Such a path selects a member of a document or an array.
+/// Its type is the type the member is converted to, which is whatever type
+/// the path was used as: the member itself has none that is known when the
+/// statement is prepared. A member that does not convert gives NULL.
+bool is_bson_member_path(const expression&);
 
 /// Gets the column_definition* out of expression that can be a column_value or subscript
 /// Only columns can be subscripted in CQL, so we can expect that the subscripted expression is a column_value.
@@ -331,7 +344,7 @@ struct function_call {
 struct cast {
     enum class cast_style {
         c,  // (int)arg
-        sql // CAST(arg as int)
+        sql, // CAST(arg as int)
     };
     cast_style style;
     expression arg;
@@ -347,6 +360,8 @@ struct field_selection {
     shared_ptr<column_identifier_raw> field;
     size_t field_idx = 0; // invalid before prepare
     data_type type; // may be null before prepare
+    // As for subscript::bson_member_as_document: `SELECT doc.a` evaluates to {"a": <member>}.
+    bool bson_member_as_document = false;
 
     friend bool operator==(const field_selection&, const field_selection&) = default;
 };

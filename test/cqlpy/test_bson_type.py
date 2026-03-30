@@ -350,3 +350,228 @@ def test_bson_lua_rejects_invalid_value(cql, test_keyspace, scylla_only):
         cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{}})")
         with pytest.raises(InvalidRequest, match='UTF-8'):
             cql.execute(f"SELECT {test_keyspace}.{fun}(doc) FROM {table} WHERE p={p}")
+
+
+# --- SELECT tests: (type)doc.field and (type)doc.arr[idx] in selectors ---
+
+# Extract an integer field from a JSON document.
+def test_bson_select_field_int(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'x': 42, 'y': 'hello'}})")
+        assert list(cql.execute(f"SELECT (int)doc.x FROM {table} WHERE p={p}")) == [(42,)]
+
+# Extract a text field from a JSON document.
+def test_bson_select_field_text(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'name': 'Alice'}})")
+        assert list(cql.execute(f"SELECT (text)doc.name FROM {table} WHERE p={p}")) == [('Alice',)]
+
+# Missing field returns NULL.
+def test_bson_select_field_missing(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': 1}})")
+        assert list(cql.execute(f"SELECT (int)doc.nonexistent FROM {table} WHERE p={p}")) == [(None,)]
+
+# Nested field access: (text)doc.outer.inner
+def test_bson_select_field_nested(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'outer': {{'inner': 'deep'}}}})")
+        assert list(cql.execute(f"SELECT (text)doc.outer.inner FROM {table} WHERE p={p}")) == [('deep',)]
+
+# Array subscript: (int)doc.arr[1]
+def test_bson_select_array_subscript(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'arr': [10, 20, 30]}})")
+        assert list(cql.execute(f"SELECT (int)doc.arr[1] FROM {table} WHERE p={p}")) == [(20,)]
+
+# Array subscript out of range returns NULL.
+def test_bson_select_array_oob(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'arr': [10]}})")
+        assert list(cql.execute(f"SELECT (int)doc.arr[99] FROM {table} WHERE p={p}")) == [(None,)]
+
+# Mixed path: (bigint)doc.users[1].age
+def test_bson_select_mixed_path(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, "
+                    f"{{'users': [{{'name': 'Bob', 'age': 25}}, {{'name': 'Eve', 'age': 30}}]}})")
+        assert list(cql.execute(f"SELECT (bigint)doc.users[1].age FROM {table} WHERE p={p}")) == [(30,)]
+
+# Type mismatch returns NULL (asking for int but field is a string).
+def test_bson_select_type_mismatch(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'name': 'Alice'}})")
+        assert list(cql.execute(f"SELECT (int)doc.name FROM {table} WHERE p={p}")) == [(None,)]
+
+# Boolean extraction: (boolean)doc.flag
+def test_bson_select_boolean(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'flag': true}})")
+        assert list(cql.execute(f"SELECT (boolean)doc.flag FROM {table} WHERE p={p}")) == [(True,)]
+
+# Sub-document extraction as bson: (bson)doc.sub
+def test_bson_select_subdoc(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'sub': {{'a': 1}}}})")
+        assert list(cql.execute(f"SELECT (bson)doc.sub FROM {table} WHERE p={p}")) == [(bson_encode({'a': 1}),)]
+
+# Double extraction: (double)doc.val
+def test_bson_select_double(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'val': 3.14}})")
+        assert list(cql.execute(f"SELECT (double)doc.val FROM {table} WHERE p={p}")) == [(3.14,)]
+
+# A number is converted to an integer type only if it fits: a fraction is
+# truncated, like CAST does, but a value out of range gives NULL.
+def test_bson_select_integer_range(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'fraction': -3.7, 'big': 3000000000, 'huge': 1e300, 'edge': 2147483648.0}})")
+        assert list(cql.execute(f"SELECT (int)doc.fraction, (bigint)doc.fraction FROM {table} WHERE p={p}")) == [(-3, -3)]
+        assert list(cql.execute(f"SELECT (int)doc.big, (bigint)doc.big FROM {table} WHERE p={p}")) == [(None, 3000000000)]
+        assert list(cql.execute(f"SELECT (int)doc.huge, (bigint)doc.huge FROM {table} WHERE p={p}")) == [(None, None)]
+        assert list(cql.execute(f"SELECT (int)doc.edge, (bigint)doc.edge FROM {table} WHERE p={p}")) == [(None, 2147483648)]
+
+# A path is followed through nested documents and arrays in one go; a step
+# that does not apply gives NULL.
+def test_bson_select_deep_path(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': [{{'b': {{'c': [10, 20, 30]}}}}, 'x'], '7': 'seven'}})")
+        select = f"SELECT (int)doc.a[0].b.c[2], (int)doc.a[0].b['c'][1], (text)doc.a[1], (text)doc[7] FROM {table} WHERE p={p}"
+        assert list(cql.execute(select)) == [(30, 20, 'x', 'seven')]
+        select = f"SELECT (int)doc.a[0].b.c[3], (int)doc.a[1].b, (int)doc.a[-1], (int)doc.a.b FROM {table} WHERE p={p}"
+        assert list(cql.execute(select)) == [(None, None, None, None)]
+
+# NULL column: (int)doc.x on a NULL doc returns NULL.
+def test_bson_select_null_column(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p) VALUES ({p})")
+        assert list(cql.execute(f"SELECT (int)doc.x FROM {table} WHERE p={p}")) == [(None,)]
+
+# A path that nothing gives a type to evaluates to a document that holds the
+# one member it selects, of whatever type, under the key the member has in
+# the document or array it was found in. A client takes the document's only
+# member.
+@pytest.mark.parametrize("path,expected", [
+        ("doc.a", {'a': 5}),
+        ("doc.b", {'b': {'j': [1, 2, 'aa']}}),
+        ("doc.b.j", {'j': [1, 2, 'aa']}),
+        ("doc.b.j[2]", {'2': 'aa'}),
+        ("doc.c", {'c': None}),
+        ("doc[7]", {'7': 'seven'}),
+    ], ids=['int', 'document', 'array', 'array_element', 'null', 'number_as_key'])
+def test_bson_select_field_uncast(cql, test_keyspace, scylla_only, path, expected):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': 5, 'b': {{'j': [1, 2, 'aa']}}, 'c': null, '7': 'seven'}})")
+        assert list(cql.execute(f"SELECT {path} FROM {table} WHERE p={p}")) == [(bson_encode(expected),)]
+
+# A string subscript selects a field by name, which allows any key, even
+# one that isn't a valid identifier. An integer subscript selects an array
+# element. They mix freely with dot notation.
+@pytest.mark.parametrize("path,expected", [
+        ("doc['a']", {'a': 5}),
+        ("doc['key with spaces']", {'key with spaces': 'x'}),
+        ("doc['b']['j'][2]", {'2': 'aa'}),
+        ("doc.b['j'][0]", {'0': 1}),
+        ("(int)doc['a']", 5),
+        ("doc['missing']", None),
+    ], ids=['field', 'non_identifier_key', 'chained', 'mixed_with_dot', 'cast', 'missing'])
+def test_bson_select_string_subscript(cql, test_keyspace, scylla_only, path, expected):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': 5, 'key with spaces': 'x', 'b': {{'j': [1, 2, 'aa']}}}})")
+        [(result,)] = cql.execute(f"SELECT {path} FROM {table} WHERE p={p}")
+        if path.startswith('(int)') or expected is None:
+            assert result == expected
+        else:
+            assert result == bson_encode(expected)
+
+# A bind marker subscript needs a type hint: (text) selects a field and (int)
+# selects an array element. Without one, the query is rejected.
+def test_bson_select_bind_marker_subscript(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': [10, 20]}})")
+        select_field = cql.prepare(f"SELECT (int)doc[(text)?][(int)?] FROM {table} WHERE p=?")
+        assert list(cql.execute(select_field, ['a', 1, p])) == [(20,)]
+        # With no type, the result is keyed by what the last marker was bound to.
+        select_untyped = cql.prepare(f"SELECT doc[(text)?][(int)?] FROM {table} WHERE p=?")
+        assert list(cql.execute(select_untyped, ['a', 1, p])) == [(bson_encode({'1': 20}),)]
+        with pytest.raises(InvalidRequest, match='type hint'):
+            cql.prepare(f"SELECT doc[?] FROM {table} WHERE p=?")
+
+# A subscript that is neither text nor int is rejected.
+@pytest.mark.parametrize("key", ["1.5", "true", "(bigint)?"])
+def test_bson_select_bad_subscript_type(cql, test_keyspace, scylla_only, key):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        with pytest.raises(InvalidRequest, match='bson'):
+            cql.prepare(f"SELECT doc[{key}] FROM {table} WHERE p=1")
+
+# A missing field is NULL (a CQL NULL, unlike the BSON null above).
+def test_bson_select_field_uncast_missing(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': 5}})")
+        assert list(cql.execute(f"SELECT doc.x FROM {table} WHERE p={p}")) == [(None,)]
+
+# Selecting a member of a scalar yields NULL.
+def test_bson_select_field_of_scalar(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': 5}})")
+        assert list(cql.execute(f"SELECT doc.a.x, doc.a[0], (int)doc.a.x FROM {table} WHERE p={p}")) == [(None, None, None)]
+
+# (bson)doc.sub is the member itself if it is a document, and NULL if it is
+# anything else. This differs from doc.sub, which holds the member.
+def test_bson_select_member_as_bson(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'sub': {{'x': 1}}, 'arr': [1], 'n': 5}})")
+        assert list(cql.execute(f"SELECT (bson)doc.sub, doc.sub, (bson)doc.arr, (bson)doc.n FROM {table} WHERE p={p}")) == [
+                (bson_encode({'x': 1}), bson_encode({'sub': {'x': 1}}), None, None)]
+
+# A function that takes a bson value gets what a path with no type gives, a
+# document that holds the member; a type hint makes it the member itself.
+def test_bson_select_path_as_bson_function_argument(cql, test_keyspace, scylla_only):
+    body = "(d bson) RETURNS NULL ON NULL INPUT RETURNS text LANGUAGE lua AS 'for k, v in pairs(d) do return k end'"
+    with new_function(cql, test_keyspace, body) as fun, \
+            new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'sub': {{'x': 1}}}})")
+        assert list(cql.execute(f"SELECT {test_keyspace}.{fun}(doc.sub), {test_keyspace}.{fun}((bson)doc.sub) FROM {table} WHERE p={p}")) == [('sub', 'x')]
+
+# A path takes the type of the function parameter it is an argument of.
+def test_bson_select_path_as_function_argument(cql, test_keyspace, scylla_only):
+    body = "(n bigint) RETURNS NULL ON NULL INPUT RETURNS bigint LANGUAGE lua AS 'return n * 2'"
+    with new_function(cql, test_keyspace, body) as fun, \
+            new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': {{'b': [20, 21]}}, 's': 'x'}})")
+        assert list(cql.execute(f"SELECT {test_keyspace}.{fun}(doc.a.b[1]), {test_keyspace}.{fun}(doc.s) FROM {table} WHERE p={p}")) == [(42, None)]
+
+# A path can't be given a type that no BSON type converts to.
+def test_bson_select_unsupported_type(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        with pytest.raises(InvalidRequest, match='uuid'):
+            cql.execute(f"SELECT (uuid)doc.a FROM {table} WHERE p=1")
+
+# An uncast field can be converted to JSON text with toJson().
+def test_bson_select_field_uncast_to_json(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': {{'b': 'x'}}}})")
+        assert list(cql.execute(f"SELECT toJson(doc.a), toJson(doc.a.b) FROM {table} WHERE p={p}")) == [('{"a": {"b": "x"}}', '{"b": "x"}')]

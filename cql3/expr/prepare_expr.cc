@@ -1088,6 +1088,107 @@ bson_literal_prepare_expression(const collection_constructor& c, lw_shared_ptr<c
 
 // --- End of bson literal support ---
 
+// The types that a member of a bson value can be converted to, and so that a
+// path into a bson value can have (see is_bson_member_path()).
+static
+bool
+is_bson_member_conversion_target(const abstract_type& type) {
+    const abstract_type& t = type.without_reversed();
+    for (const data_type& target : {int32_type, long_type, float_type, double_type, utf8_type, ascii_type, boolean_type,
+            bytes_type, timestamp_type, bson_type}) {
+        if (&t == target.get()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Prepares what a field selection or a subscript is applied to, which has no
+// receiver. It may be a path into a bson value itself, as doc.a is in
+// doc.a.b: such an inner step is not given a type, it is only walked through.
+static
+std::optional<expression>
+try_prepare_selected_from(const expression& selected_from, data_dictionary::database db, const sstring& keyspace, const schema* schema_opt, prepare_memo& memo) {
+    const bool may_be_path = is<field_selection>(selected_from) || is<subscript>(selected_from);
+    return try_prepare_expression(selected_from, db, keyspace, schema_opt, nullptr, /*infer_default=*/may_be_path, memo);
+}
+
+// Gives a path into a bson value its type, once its last step, `path`, has
+// been prepared. Like a bind marker, a path takes its type from where it is
+// used: `receiver` is what it is used as, if that is known. Otherwise, like
+// an untyped constant, it has a type only if `infer_default` allows a default
+// one: it then evaluates to a document holding the member it selects, which
+// can be of any BSON type.
+template <typename PathStep>
+static
+std::optional<expression>
+finish_bson_member_path(PathStep path, expression PathStep::* inner, const lw_shared_ptr<column_specification>& receiver, bool infer_default) {
+    // Only the last step of a path decides what the path evaluates to.
+    if (auto* fs = as_if<field_selection>(&(path.*inner)); fs && is_bson_member_path(path.*inner)) {
+        fs->type = bson_type;
+        fs->bson_member_as_document = false;
+    } else if (auto* sub = as_if<subscript>(&(path.*inner)); sub && is_bson_member_path(path.*inner)) {
+        sub->type = bson_type;
+        sub->bson_member_as_document = false;
+    }
+    if (!receiver) {
+        if (!infer_default) {
+            return std::nullopt;
+        }
+        path.type = bson_type;
+        path.bson_member_as_document = true;
+        return path;
+    }
+    if (!is_bson_member_conversion_target(*receiver->type)) {
+        throw exceptions::invalid_request_exception(
+                format("Cannot convert a member of a bson value to {}, the type of {}: only int, bigint, float, double, text, ascii, "
+                       "boolean, blob, timestamp and bson are supported",
+                        receiver->type->as_cql3_type(), *receiver->name));
+    }
+    path.type = receiver->type;
+    path.bson_member_as_document = false;
+    return path;
+}
+
+// Prepares the key of a subscript on a bson (bson_type) value.  The key
+// type decides the meaning: text selects a document field by name, and int
+// selects an array element by position.  A string or integer literal implies
+// its type; anything else (a bind marker, a function call) must carry a type
+// hint, such as (text)? or (int)?, since either type would be plausible.
+static
+expression
+prepare_bson_subscript_key(const expression& key, data_dictionary::database db, const schema& schema) {
+    auto spec_of = [&] (data_type type) {
+        return make_lw_shared<column_specification>(
+            schema.ks_name(), schema.cf_name(),
+            ::make_shared<column_identifier>("bson_subscript_key", true), std::move(type));
+    };
+    if (auto uc = as_if<untyped_constant>(&key)) {
+        switch (uc->partial_type) {
+        case untyped_constant::type_class::string:
+            return prepare_expression(key, db, schema.ks_name(), &schema, spec_of(utf8_type));
+        case untyped_constant::type_class::integer:
+            return prepare_expression(key, db, schema.ks_name(), &schema, spec_of(int32_type));
+        default:
+            throw exceptions::invalid_request_exception(
+                    format("Subscript of a bson value must be a string or an integer, got {:user}", key));
+        }
+    }
+    auto prepared = try_prepare_expression(key, db, schema.ks_name(), &schema, nullptr);
+    if (!prepared) {
+        throw exceptions::invalid_request_exception(
+                format("Cannot infer the type of bson subscript {:user}; add a type hint, "
+                       "such as (text){:user} to select a field or (int){:user} to select an array element",
+                       key, key, key));
+    }
+    auto& type = type_of(*prepared)->without_reversed();
+    if (&type != utf8_type.get() && &type != ascii_type.get() && &type != int32_type.get()) {
+        throw exceptions::invalid_request_exception(
+                format("Subscript of a bson value must be of type text or int, got {}", type.as_cql3_type()));
+    }
+    return std::move(*prepared);
+}
+
 static
 managed_bytes
 untyped_constant_parsed_value(const untyped_constant& uc, data_type validator)
@@ -1333,6 +1434,12 @@ c_cast_prepare_expression(const cast& c, data_dictionary::database db, const sst
         throw exceptions::invalid_request_exception(format("Cannot assign value {:user} to {} of type {}", c, receiver->name, receiver->type->as_cql3_type()));
     }
 
+    // A cast of a path into a bson value is a type hint, as it is for a bind marker: the path
+    // has taken the type, and there is nothing left for the cast to do.
+    if (is_bson_member_path(prepared_arg)) {
+        return prepared_arg;
+    }
+
     // Now we know c.arg is compatible with c.type, and c.type with receiver->type - by a binary
     // reinterpret or a lossless widening. The cast node carries c.type; if receiver->type is wider,
     // the consuming prepare_expression coerces the result to it.
@@ -1383,16 +1490,25 @@ cast_prepare_expression(const cast& c, data_dictionary::database db, const sstri
 }
 
 std::optional<expression>
-field_selection_prepare_expression(const field_selection& fs, data_dictionary::database db, const sstring& keyspace, const schema* schema_opt, lw_shared_ptr<column_specification> receiver, prepare_memo& memo) {
+field_selection_prepare_expression(const field_selection& fs, data_dictionary::database db, const sstring& keyspace, const schema* schema_opt, lw_shared_ptr<column_specification> receiver, bool infer_default, prepare_memo& memo) {
     // We can't infer the type of the user defined type from the field being selected
-    auto prepared_structure = try_prepare_expression(fs.structure, db, keyspace, schema_opt, nullptr, /*infer_default=*/false, memo);
+    auto prepared_structure = try_prepare_selected_from(fs.structure, db, keyspace, schema_opt, memo);
     if (!prepared_structure) {
         throw exceptions::invalid_request_exception(fmt::format("Cannot infer type of {}", fs.structure));
     }
     auto type = type_of(*prepared_structure);
+
+    // A step of a path into a bson value: selects a member by its key.
+    if (&type->without_reversed() == bson_type.get()) {
+        return finish_bson_member_path(field_selection{
+            .structure = std::move(*prepared_structure),
+            .field = fs.field,
+        }, &field_selection::structure, receiver, infer_default);
+    }
+
     if (!type->underlying_type()->is_user_type()) {
         throw exceptions::invalid_request_exception(
-                format("Invalid field selection: {} of type {} is not a user type", fs.structure, type->as_cql3_type()));
+                format("Invalid field selection: {} of type {} is not a user type or bson", fs.structure, type->as_cql3_type()));
     }
 
     auto ut = static_pointer_cast<const user_type_impl>(type->underlying_type());
@@ -1419,14 +1535,20 @@ field_selection_prepare_expression(const field_selection& fs, data_dictionary::d
 assignment_testable::test_result
 field_selection_test_assignment(const field_selection& fs, data_dictionary::database db, const sstring& keyspace, const schema* schema_opt, const column_specification& receiver, prepare_memo& memo) {
     // We can't infer the type of the user defined type from the field being selected
-    auto prepared_structure = try_prepare_expression(fs.structure, db, keyspace, schema_opt, nullptr, /*infer_default=*/false, memo);
+    auto prepared_structure = try_prepare_selected_from(fs.structure, db, keyspace, schema_opt, memo);
     if (!prepared_structure) {
         throw exceptions::invalid_request_exception(fmt::format("Cannot infer type of {}", fs.structure));
     }
     auto type = type_of(*prepared_structure);
+    // A path into a bson value takes the type it is used as.
+    if (&type->without_reversed() == bson_type.get()) {
+        return is_bson_member_conversion_target(*receiver.type)
+                ? assignment_testable::test_result::WEAKLY_ASSIGNABLE
+                : assignment_testable::test_result::NOT_ASSIGNABLE;
+    }
     if (!type->underlying_type()->is_user_type()) {
         throw exceptions::invalid_request_exception(
-                format("Invalid field selection: {} of type {} is not a user type", fs.structure, type->as_cql3_type()));
+                format("Invalid field selection: {} of type {} is not a user type or bson", fs.structure, type->as_cql3_type()));
     }
     auto ut = static_pointer_cast<const user_type_impl>(type->underlying_type());
     // FIXME: this check is artificial: prepare() below requires a schema even though one isn't
@@ -1534,6 +1656,10 @@ coerce_to(expression e, const data_type& target, data_dictionary::database db, c
 struct partially_prepared_arg {
     ::shared_ptr<assignment_testable> testable;
     std::optional<expression> prepared;
+    // For an argument that is a path into a bson value and was not prepared:
+    // the path with its default type, which is what the function gets if it
+    // takes a bson value. See is_bson_member_path().
+    std::optional<expression> bson_member_path_by_default;
 };
 
 static
@@ -1549,6 +1675,7 @@ prepare_function_args_for_type_inference(std::span<const expression> args, data_
         // probed against each candidate parameter type and re-prepared once one is chosen.
         std::optional<expression> prepared_arg_opt = try_prepare_expression(argument, db, keyspace, schema_opt, nullptr, /*infer_default=*/false, memo, /*allow_unresolved=*/true);
         std::optional<data_type> type;
+        std::optional<expression> bson_member_path_by_default;
         if (prepared_arg_opt) {
             type = type_of(*prepared_arg_opt);
         } else {
@@ -1561,12 +1688,16 @@ prepare_function_args_for_type_inference(std::span<const expression> args, data_
             // default type before the real parameter type is known.
             if (auto defaulted = try_prepare_expression(argument, db, keyspace, schema_opt, nullptr, /*infer_default=*/true, memo, /*allow_unresolved=*/true)) {
                 type = type_of(*defaulted);
+                if (is_bson_member_path(*defaulted)) {
+                    bson_member_path_by_default = std::move(defaulted);
+                }
             }
         }
         expression testable_expr = prepared_arg_opt ? *prepared_arg_opt : argument;
         partially_prepared_args.push_back(partially_prepared_arg{
             .testable = as_assignment_testable(std::move(testable_expr), std::move(type), memo),
             .prepared = std::move(prepared_arg_opt),
+            .bson_member_path_by_default = std::move(bson_member_path_by_default),
         });
     }
     return partially_prepared_args;
@@ -1679,6 +1810,13 @@ prepare_function_call(const expr::function_call& fc, data_dictionary::database d
         // Both paths must yield arg_spec->type: prepare_expression tail-coerces; the
         // reuse path coerces explicitly.
         expr::expression e = [&] () -> expr::expression {
+            if (auto& path = partially_prepared_args[i].bson_member_path_by_default;
+                    path && &arg_spec->type->without_reversed() == bson_type.get()) {
+                // A function that takes a bson value does not give a path a type
+                // that its member is converted to: it gets what the path gives
+                // when it has no type, a document that holds the member.
+                return std::move(*path);
+            }
             if (!partially_prepared_args[i].prepared) {
                 return prepare_expression(fc.args[i], db, keyspace, schema_opt, arg_spec, memo);
             } else {
@@ -1968,6 +2106,17 @@ try_prepare_expression(const expression& expr, data_dictionary::database db, con
             }
             auto& schema = *schema_opt;
 
+            // A step of a path into a bson value: a text key selects a member
+            // by its key, and an int key selects an array element by position.
+            // The receiver is for the path, not for the value it is a path into.
+            if (auto subscripted = try_prepare_selected_from(sub.val, db, keyspace, schema_opt, memo);
+                    subscripted && &type_of(*subscripted)->without_reversed() == bson_type.get()) {
+                return finish_bson_member_path(subscript{
+                    .val = std::move(*subscripted),
+                    .sub = prepare_bson_subscript_key(sub.sub, db, schema),
+                }, &subscript::val, receiver, infer_default);
+            }
+
             auto sub_col_opt = try_prepare_expression(sub.val, db, keyspace, schema_opt, receiver, /*infer_default=*/false, memo);
             if (!sub_col_opt) {
                 return std::nullopt;
@@ -2013,7 +2162,7 @@ try_prepare_expression(const expression& expr, data_dictionary::database db, con
             return cast_prepare_expression(c, db, keyspace, schema_opt, receiver, memo);
         },
         [&] (const field_selection& fs) -> std::optional<expression> {
-            return field_selection_prepare_expression(fs, db, keyspace, schema_opt, receiver, memo);
+            return field_selection_prepare_expression(fs, db, keyspace, schema_opt, receiver, infer_default, memo);
         },
         [&] (const bind_variable& bv) -> std::optional<expression> {
             return bind_variable_prepare_expression(bv, db, keyspace, receiver);
@@ -2085,7 +2234,13 @@ test_assignment(const expression& expr, data_dictionary::database db, const sstr
         [&] (const column_value& col_val) -> test_result {
             return expression_test_assignment(col_val.col->type, receiver);
         },
-        [&] (const subscript&) -> test_result {
+        [&] (const subscript& sub) -> test_result {
+            // A path into a bson value takes the type it is used as.
+            auto subscripted = try_prepare_selected_from(sub.val, db, keyspace, schema_opt, memo);
+            if (subscripted && &type_of(*subscripted)->without_reversed() == bson_type.get()
+                    && is_bson_member_conversion_target(*receiver.type)) {
+                return assignment_testable::test_result::WEAKLY_ASSIGNABLE;
+            }
             // not implemented. issue #22075
             return assignment_testable::test_result::NOT_ASSIGNABLE;
         },
