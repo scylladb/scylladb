@@ -59,6 +59,13 @@ class document {
 
     explicit document(managed_bytes data) : _data(std::move(data)) {}
 public:
+    // Default constructor creates an empty (zero-length) document.
+    // This is NOT a valid BSON document — it represents the CQL "empty"
+    // state (a zero-length cell value, distinct from NULL).
+    document() = default;
+
+    document(const document&) = default;
+    document& operator=(const document&) = default;
     document(document&&) noexcept = default;
     document& operator=(document&&) noexcept = default;
 
@@ -830,6 +837,16 @@ public:
     void add_timestamp(std::string_view key, uint64_t value) {
         write_type_and_key(type::timestamp, key);
         write_le(value);
+    }
+
+    // Copies an element read by bson::reader under a (possibly different) key.
+    // `value` is the element's raw value payload (element::value).
+    template <FragmentedView View>
+    void add_element(std::string_view key, type t, View value) {
+        write_type_and_key(t, key);
+        for (bytes_view frag : fragment_range(value)) {
+            _out.write(frag);
+        }
     }
 
     // Finalizes the document: writes the 0x00 terminator, fills in

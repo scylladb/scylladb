@@ -560,6 +560,7 @@ scylla_tests = set([
     'test/boost/bptree_test',
     'test/boost/broken_sstable_test',
     'test/boost/bson_test',
+    'test/boost/bson_type_test',
     'test/boost/btree_test',
     'test/boost/bytes_ostream_test',
     'test/boost/cache_mutation_reader_test',

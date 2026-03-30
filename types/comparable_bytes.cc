@@ -1292,6 +1292,10 @@ struct to_comparable_bytes_visitor {
         escape_zeros(serialized_bytes_view, out);
     }
 
+    void operator()(const bson_type_impl&) {
+        escape_zeros(serialized_bytes_view, out);
+    }
+
     // Encode text and ascii types
     void operator()(const string_type_impl&) {
         escape_zeros(serialized_bytes_view, out);
@@ -1414,6 +1418,10 @@ struct from_comparable_bytes_visitor {
     }
 
     void operator()(const bytes_type_impl&) {
+        unescape_zeros(comparable_bytes_view, out);
+    }
+
+    void operator()(const bson_type_impl&) {
         unescape_zeros(comparable_bytes_view, out);
     }
 
@@ -1545,6 +1553,7 @@ struct has_encoding_for_zero_sized_value_visitor {
     // Variable-length types where the encoding handles a zero-length value
     // uniformly with other values.
     bool operator()(const bytes_type_impl&) { return true; }
+    bool operator()(const bson_type_impl&) { return true; }
     bool operator()(const ascii_type_impl&) { return true; }
     bool operator()(const utf8_type_impl&) { return true; }
     bool operator()(const duration_type_impl&) { return true; }
