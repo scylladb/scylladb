@@ -336,6 +336,33 @@ to_predicates(
                 .on = on_row{},
         });
     };
+    // A path of field selections and subscripts, such as (int)doc.a.b[1] on
+    // a BSON column or u.field on a UDT column, can't narrow the search space,
+    // but it still restricts a single column, the one at the root of the path,
+    // so it is filtered like a subscript on that column.
+    static auto field_selection_or_subscript_path_predicate = [] (const binary_operator& oper) -> std::vector<predicate> {
+        const expression* root = &oper.lhs;
+        while (true) {
+            if (auto fs = as_if<field_selection>(root)) {
+                root = &fs->structure;
+            } else if (auto sub = as_if<subscript>(root)) {
+                root = &sub->val;
+            } else {
+                break;
+            }
+        }
+        auto col = as_if<column_value>(root);
+        if (!col) {
+            on_internal_error(rlogger, format("to_predicates: field selection/subscript path not rooted at a column: {}", oper.lhs));
+        }
+        return to_vector(predicate{
+            .solve_for = nullptr,
+            .filter = oper,
+            .on = on_column{col->col},
+            .op = oper.op,
+            .is_subscript = true,
+        });
+    };
     return expr::visit(overloaded_functor{
             [] (const constant& constant_val) -> std::vector<predicate> {
                 std::optional<bool> bool_val = get_bool_value(constant_val);
@@ -446,6 +473,10 @@ to_predicates(
                             });
                         },
                         [&] (const subscript& s) -> std::vector<predicate> {
+                            if (!expr::is<column_value>(s.val)
+                                    || &type_of(s.val)->without_reversed() == bson_type.get()) {
+                                return field_selection_or_subscript_path_predicate(oper);
+                            }
                             const column_value& col = get_subscripted_column(s);
 
                             if (oper.op == oper_t::EQ) {
@@ -548,7 +579,7 @@ to_predicates(
                             return cannot_solve(oper);
                         },
                         [&] (const field_selection&) -> std::vector<predicate> {
-                            return cannot_solve(oper);
+                            return field_selection_or_subscript_path_predicate(oper);
                         },
                         [&] (const bind_variable&) -> std::vector<predicate> {
                             return cannot_solve(oper);

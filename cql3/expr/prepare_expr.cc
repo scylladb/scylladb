@@ -2501,7 +2501,14 @@ static lw_shared_ptr<column_specification> get_lhs_receiver(const expression& pr
         [](const column_value& col_val) -> lw_shared_ptr<column_specification> {
             return col_val.col->column_specification;
         },
-        [](const subscript& col_val) -> lw_shared_ptr<column_specification> {
+        [&](const subscript& col_val) -> lw_shared_ptr<column_specification> {
+            // BSON subscript: the type was resolved during preparation.
+            if (col_val.type && &type_of(col_val.val)->without_reversed() == bson_type.get()) {
+                return make_lw_shared<column_specification>(
+                    schema.ks_name(), schema.cf_name(),
+                    ::make_shared<column_identifier>(format("{:user}", col_val), true),
+                    col_val.type);
+            }
             const column_value& sub_col = get_subscripted_column(col_val);
             if (sub_col.col->type->without_reversed().is_map()) {
                 return map_value_spec_of(*sub_col.col->column_specification);
@@ -2563,6 +2570,11 @@ static lw_shared_ptr<column_specification> get_lhs_receiver(const expression& pr
                 schema.ks_name(), schema.cf_name(),
                 ::make_shared<column_identifier>(format("{:user}", fun_call), true),
                 return_type);
+        },
+        [](const cast& c) -> lw_shared_ptr<column_specification> {
+            // A cast of a path into a bson value was replaced by the path when it was prepared.
+            throw exceptions::invalid_request_exception(
+                    format("Cannot use {:user} as the left-hand side of a relation: a type hint there can only give a member of a bson value its type", c));
         },
         [](const auto& other) -> lw_shared_ptr<column_specification> {
             on_internal_error(expr_logger, format("get_lhs_receiver: unexpected expression: {}", other));
@@ -2705,6 +2717,12 @@ optimize_like(const expression& e) {
 binary_operator prepare_binary_operator(binary_operator binop, data_dictionary::database db, const schema& table_schema, const dialect& d) {
     std::optional<expression> prepared_lhs_opt = try_prepare_expression(binop.lhs, db, table_schema.ks_name(), &table_schema, {});
     if (!prepared_lhs_opt) {
+        if (is<field_selection>(binop.lhs) || is<subscript>(binop.lhs)) {
+            // A path into a bson value, which has no type of its own.
+            throw exceptions::invalid_request_exception(format(
+                    "Cannot infer the type of {:user}: a member of a bson value can be of any type; add a type hint, such as (int){:user}",
+                    binop.lhs, binop.lhs));
+        }
         throw exceptions::invalid_request_exception(fmt::format("Could not infer type of {}", binop.lhs));
     }
     auto& prepared_lhs = *prepared_lhs_opt;

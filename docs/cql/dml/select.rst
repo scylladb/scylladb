@@ -37,6 +37,7 @@ Querying data from a table is done using a ``SELECT`` statement:
    relation: `column_name` `operator` `term`
            | '(' `column_name` ( ',' `column_name` )* ')' `operator` `tuple_literal`
            | TOKEN '(' `column_name` ( ',' `column_name` )* ')' `operator` `term`
+           | '(' `cql_type` ')' `column_name` ( '.' `field_name` | '[' `term` ']' )+ `operator` `term`
            | `column_name` IS [ NOT ] NULL
    operator: '=' | '<' | '>' | '<=' | '>=' | IN | NOT IN | CONTAINS | CONTAINS KEY | LIKE
    ordering_clause: `column_name` [ ASC | DESC ] ( ',' `column_name` [ ASC | DESC ] )*
@@ -378,6 +379,21 @@ The ``CONTAINS`` operator may only be used on collection columns (lists, sets, a
 map keys.
 
 The ``LIKE`` operator matches a text column against a pattern. See :ref:`LIKE Operator <like-operator>` for details.
+
+BSON field selection in WHERE
+`````````````````````````````
+
+A member of a ``bson`` column can be used in a ``WHERE`` clause, with the path syntax of
+:ref:`BSON field selection <selection-clause>`. The path must have a type hint. This requires ``ALLOW FILTERING``,
+since the database must examine each row's document to evaluate the condition::
+
+    SELECT * FROM t WHERE (int)doc.age = 42 ALLOW FILTERING
+    SELECT * FROM t WHERE (text)doc.address.city = 'London' ALLOW FILTERING
+    SELECT * FROM t WHERE pk = 1 AND (int)doc.scores[0] = 100 ALLOW FILTERING
+    SELECT * FROM t WHERE (text)doc['first name'] = 'Ann' ALLOW FILTERING
+
+If the path does not exist or the member is not compatible with the requested type, the selected value is ``NULL``
+and the row will not match equality comparisons against non-null values.
 
 .. _group-by-clause:
 

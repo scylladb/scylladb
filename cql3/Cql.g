@@ -1927,6 +1927,7 @@ relation returns [uexpression e]
     @init{
         oper_t rt;
         nesting_guard guard(*this);
+        uexpression lhs;
     }
     : K_TOKEN l=tupleOfIdentifiers type=relationType t=term
         {
@@ -1968,9 +1969,19 @@ relation returns [uexpression e]
           }); }
       | K_CONTAINS { rt = oper_t::CONTAINS; } (K_KEY { rt = oper_t::CONTAINS_KEY; })?
           t=term { $e = binary_operator(unresolved_identifier{std::move(name)}, rt, std::move(t)); }
-      | '[' key=term ']' r=elementOrFieldRelation[subscript{.val = unresolved_identifier{std::move(name)}, .sub = std::move(key)}] { $e = std::move(r); }
-      | '.' field=cident r=elementOrFieldRelation[field_selection{unresolved_identifier{std::move(name)}, std::move(field)}] { $e = std::move(r); }
+      | { lhs = unresolved_identifier{std::move(name)}; }
+        ( '.' field=cident { lhs = field_selection{std::move(lhs), std::move(field)}; }
+        | '[' key=term ']' { lhs = subscript{.val = std::move(lhs), .sub = std::move(key)}; }
+        )+
+        r=elementOrFieldRelation[std::move(lhs)] { $e = std::move(r); }
       )
+    // A type hint for a path into a bson value: (int)doc.a.b[0] = 5
+    | ('(' comparatorType ')' cident)=> '(' ct=comparatorType ')'
+      name=cident { lhs = unresolved_identifier{std::move(name)}; }
+      ( '.' field=cident { lhs = field_selection{std::move(lhs), std::move(field)}; }
+      | '[' key=term ']' { lhs = subscript{.val = std::move(lhs), .sub = std::move(key)}; }
+      )+
+      r=elementOrFieldRelation[cast{.style = cast::cast_style::c, .arg = std::move(lhs), .type = std::move(ct)}] { $e = std::move(r); }
     | ids=tupleOfIdentifiers
       ( K_IN
           ( '(' ')'
