@@ -158,3 +158,68 @@ def test_bson_cast_to_blob(cql, test_keyspace, scylla_only):
         insert = cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, ?)")
         cql.execute(insert, [p, bson_encode({'a': [1, 2]})])
         assert list(cql.execute(f"SELECT CAST(doc AS blob) FROM {table} WHERE p={p}")) == [(bson_encode({'a': [1, 2]}),)]
+
+
+# --- bson literal tests: map and list literals inserted into bson columns ---
+
+# Insert a bson literal into a bson column, and check that reading it back
+# yields the BSON encoding of expected.
+def check_json_literal(cql, test_keyspace, literal, expected):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {literal})")
+        assert list(cql.execute(f"SELECT doc FROM {table} WHERE p={p}")) == [(bson_encode(expected),)]
+
+# A simple map literal becomes a BSON document.
+def test_bson_literal_simple_map(cql, test_keyspace, scylla_only):
+    check_json_literal(cql, test_keyspace, "{'hello': 'world'}", {'hello': 'world'})
+
+# Integers are stored as int32 when they fit, and as int64 otherwise.
+def test_bson_literal_integers(cql, test_keyspace, scylla_only):
+    check_json_literal(cql, test_keyspace, "{'small': 42, 'big': 3000000000}", {'small': 42, 'big': 3000000000})
+
+# Negative integers.
+def test_bson_literal_negative_int(cql, test_keyspace, scylla_only):
+    check_json_literal(cql, test_keyspace, "{'v': -42}", {'v': -42})
+
+# Float, boolean, and null values.
+def test_bson_literal_mixed_scalars(cql, test_keyspace, scylla_only):
+    check_json_literal(cql, test_keyspace, "{'pi': 3.14, 'flag': true, 'nothing': null}",
+                       {'pi': 3.14, 'flag': True, 'nothing': None})
+
+# A nested map literal becomes an embedded document.
+def test_bson_literal_nested_document(cql, test_keyspace, scylla_only):
+    check_json_literal(cql, test_keyspace, "{'outer': {'inner': 1}}", {'outer': {'inner': 1}})
+
+# A list literal becomes a BSON array.
+def test_bson_literal_array_value(cql, test_keyspace, scylla_only):
+    check_json_literal(cql, test_keyspace, "{'tags': [1, 2, 3]}", {'tags': [1, 2, 3]})
+
+# The empty map literal becomes an empty document.
+def test_bson_literal_empty_document(cql, test_keyspace, scylla_only):
+    check_json_literal(cql, test_keyspace, "{}", {})
+
+# A complex nested structure with mixed types.
+def test_bson_literal_complex(cql, test_keyspace, scylla_only):
+    check_json_literal(cql, test_keyspace, "{'name': 'Alice', 'age': 30, 'scores': [95, 87], 'addr': {'city': 'NYC'}}",
+                       {'name': 'Alice', 'age': 30, 'scores': [95, 87], 'addr': {'city': 'NYC'}})
+
+# Inserting NULL into a bson column works.
+def test_bson_literal_null_column(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, null)")
+        assert list(cql.execute(f"SELECT doc FROM {table} WHERE p={p}")) == [(None,)]
+
+# A bson value is a document, so a list literal is not one; it can only be a
+# member of a document.
+def test_bson_literal_top_level_array(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        with pytest.raises(InvalidRequest):
+            cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({unique_key_int()}, [1, 'two', [3]])")
+
+# Document keys can't contain a NUL character (BSON keys are c-strings).
+def test_bson_literal_rejects_nul_in_key(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        with pytest.raises(InvalidRequest, match='NUL'):
+            cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({unique_key_int()}, {{'a\0b': 1}})")

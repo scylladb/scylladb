@@ -28,6 +28,7 @@
 #include "utils/like_matcher.hh"
 #include "utils/chunked_string.hh"
 #include "utils/hash.hh"
+#include "utils/bson.hh"
 
 #include <ranges>
 #include "gms/feature_service.hh"
@@ -897,6 +898,195 @@ template <> struct fmt::formatter<cql3::expr::untyped_constant::type_class> : fm
 };
 
 namespace cql3::expr {
+
+// --- bson literal support for bson_type columns ---
+//
+// When a collection literal (map or list) targets a bson (bson_type) column,
+// we convert the expression tree directly to BSON bytes at preparation time.
+// This supports syntax like:
+//   INSERT INTO t (id, doc) VALUES (1, {'name': 'Alice', 'age': 30, 'tags': [1, 2]});
+// A bson value is a document, so only a map literal converts to one; a list
+// literal converts to an array inside it.
+
+static bson::document map_literal_to_bson(const collection_constructor& c);
+static bson::document list_literal_to_bson(const collection_constructor& c);
+
+// Recursively add a JSON value to a BSON writer.
+static void bson_add_literal_value(bson::writer& w, std::string_view key, const expression& expr) {
+    expr::visit(overloaded_functor{
+        [&] (const untyped_constant& uc) {
+            const auto raw_text = uc.raw_text.linearize();
+            switch (uc.partial_type) {
+            case untyped_constant::type_class::string:
+                w.add_string(key, raw_text);
+                break;
+            case untyped_constant::type_class::integer: {
+                try {
+                    auto val = std::stoll(raw_text);
+                    if (val >= std::numeric_limits<int32_t>::min()
+                            && val <= std::numeric_limits<int32_t>::max()) {
+                        w.add_int32(key, static_cast<int32_t>(val));
+                    } else {
+                        w.add_int64(key, val);
+                    }
+                } catch (const std::exception&) {
+                    throw exceptions::invalid_request_exception(
+                        format("invalid integer in bson literal: {}", raw_text));
+                }
+                break;
+            }
+            case untyped_constant::type_class::floating_point:
+                try {
+                    w.add_double(key, std::stod(raw_text));
+                } catch (const std::exception&) {
+                    throw exceptions::invalid_request_exception(
+                        format("invalid float in bson literal: {}", raw_text));
+                }
+                break;
+            case untyped_constant::type_class::boolean:
+                w.add_bool(key, raw_text == "true");
+                break;
+            case untyped_constant::type_class::null:
+                w.add_null(key);
+                break;
+            case untyped_constant::type_class::uuid:
+                w.add_string(key, raw_text);
+                break;
+            default:
+                throw exceptions::invalid_request_exception(
+                    format("unsupported constant type in bson literal: {}", raw_text));
+            }
+        },
+        [&] (const collection_constructor& cc) {
+            switch (cc.style) {
+            case collection_constructor::style_type::map: {
+                auto doc = map_literal_to_bson(cc);
+                w.add_document(key, doc);
+                break;
+            }
+            case collection_constructor::style_type::list_or_vector: {
+                auto doc = list_literal_to_bson(cc);
+                w.add_array(key, doc);
+                break;
+            }
+            case collection_constructor::style_type::set:
+                if (cc.elements.empty()) {
+                    // {} is parsed as an empty set; treat as empty nested document.
+                    bson::writer sub;
+                    auto doc = std::move(sub).finish();
+                    w.add_document(key, doc);
+                } else {
+                    throw exceptions::invalid_request_exception(
+                        "set literals are not supported in bson literals; use a list [...]");
+                }
+                break;
+            default:
+                throw exceptions::invalid_request_exception(
+                    "unsupported collection type in bson literal");
+            }
+        },
+        [&] (const ExpressionElement auto&) {
+            throw exceptions::invalid_request_exception(
+                "only constant values are supported in bson literals; "
+                "bind markers and function calls are not yet supported");
+        },
+    }, expr);
+}
+
+static bson::document map_literal_to_bson(const collection_constructor& c) {
+    bson::writer w;
+    for (auto& entry : c.elements) {
+        auto& entry_tuple = expr::as<tuple_constructor>(entry);
+        if (entry_tuple.elements.size() != 2) {
+            on_internal_error(expr_logger, "map element is not a tuple of arity 2");
+        }
+        auto& key_expr = entry_tuple.elements[0];
+        auto& value_expr = entry_tuple.elements[1];
+
+        if (!expr::is<untyped_constant>(key_expr)) {
+            throw exceptions::invalid_request_exception(
+                "bson document keys must be string constants");
+        }
+        auto& key = expr::as<untyped_constant>(key_expr);
+        const auto key_text = key.raw_text.linearize();
+        if (key.partial_type != untyped_constant::type_class::string) {
+            throw exceptions::invalid_request_exception(
+                format("bson document keys must be strings, got: {}", key_text));
+        }
+        if (key_text.find('\0') != sstring::npos) {
+            throw exceptions::invalid_request_exception("bson document keys must not contain a NUL character");
+        }
+
+        bson_add_literal_value(w, key_text, value_expr);
+    }
+    return std::move(w).finish();
+}
+
+static bson::document list_literal_to_bson(const collection_constructor& c) {
+    bson::writer w;
+    for (size_t i = 0; i < c.elements.size(); ++i) {
+        bson_add_literal_value(w, std::to_string(i), c.elements[i]);
+    }
+    return std::move(w).finish();
+}
+
+static
+assignment_testable::test_result
+bson_literal_test_assignment(const collection_constructor& c) {
+    switch (c.style) {
+    case collection_constructor::style_type::map:
+        return assignment_testable::test_result::WEAKLY_ASSIGNABLE;
+    case collection_constructor::style_type::set:
+        // {} is parsed as an empty set; allow it for bson columns.
+        if (c.elements.empty()) {
+            return assignment_testable::test_result::WEAKLY_ASSIGNABLE;
+        }
+        return assignment_testable::test_result::NOT_ASSIGNABLE;
+    default:
+        return assignment_testable::test_result::NOT_ASSIGNABLE;
+    }
+}
+
+static
+std::optional<expression>
+bson_literal_prepare_expression(const collection_constructor& c, lw_shared_ptr<column_specification> receiver) {
+    if (!receiver) {
+        return std::nullopt;
+    }
+
+    bson::document doc;
+    switch (c.style) {
+    case collection_constructor::style_type::map:
+        doc = map_literal_to_bson(c);
+        break;
+    case collection_constructor::style_type::list_or_vector:
+        throw exceptions::invalid_request_exception(
+            "a bson value is a document, not an array; write the list as a member of a map literal, such as {'values': [...]}");
+    case collection_constructor::style_type::set:
+        if (c.elements.empty()) {
+            doc = bson::writer().finish();
+        } else {
+            throw exceptions::invalid_request_exception(
+                "set literals are not supported for bson columns");
+        }
+        break;
+    default:
+        throw exceptions::invalid_request_exception(
+            "unsupported literal type for bson column");
+    }
+
+    // Accept only values that pass the same validation as values bound by
+    // clients (for example, strings must be valid UTF-8).
+    try {
+        bson_type->validate(managed_bytes_view(doc.as_managed_bytes()));
+    } catch (const marshal_exception& e) {
+        throw exceptions::invalid_request_exception(format("invalid bson literal: {}", e.what()));
+    }
+
+    return constant(cql3::raw_value::make_value(std::move(doc).as_managed_bytes()), bson_type);
+}
+
+// --- End of bson literal support ---
 
 static
 managed_bytes
@@ -1835,6 +2025,9 @@ try_prepare_expression(const expression& expr, data_dictionary::database db, con
             return tuple_constructor_prepare_nontuple(tc, db, keyspace, schema_opt, receiver, infer_default, memo);
         },
         [&] (const collection_constructor& c) -> std::optional<expression> {
+            if (receiver && &receiver->type->without_reversed() == bson_type.get()) {
+                return bson_literal_prepare_expression(c, receiver);
+            }
             switch (c.style) {
             case collection_constructor::style_type::list_or_vector: return list_or_vector_prepare_expression(c, db, keyspace, schema_opt, receiver, infer_default, memo);
             case collection_constructor::style_type::set: return set_prepare_expression(c, db, keyspace, schema_opt, receiver, infer_default, memo);
@@ -1921,6 +2114,9 @@ test_assignment(const expression& expr, data_dictionary::database db, const sstr
             return tuple_constructor_test_assignment(tc, db, keyspace, schema_opt, receiver, memo);
         },
         [&] (const collection_constructor& c) -> test_result {
+            if (&receiver.type->without_reversed() == bson_type.get()) {
+                return bson_literal_test_assignment(c);
+            }
             switch (c.style) {
             case collection_constructor::style_type::list_or_vector: return list_or_vector_test_assignment(c, db, keyspace, schema_opt, receiver, memo);
             case collection_constructor::style_type::set: return set_test_assignment(c, db, keyspace, schema_opt, receiver, memo);

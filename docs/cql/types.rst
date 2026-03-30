@@ -249,8 +249,17 @@ A ``bson`` column holds a `BSON <https://bsonspec.org/spec.html>`_ document, as 
 named members, each of which is a string, a number, a boolean, null, an array, another document, or one of BSON's
 additional types (binary data, datetime, ObjectId, regular expressions, decimal128, and so on).
 
-A ``bson`` value can be written with a bind marker (see the encoding below), or converted from a ``blob`` holding the
-encoding, or from its hexadecimal text form, with ``CAST(x AS bson)``. It can be converted back with
+A ``bson`` value can be written as a literal, using the syntax of map and list literals::
+
+    INSERT INTO t (id, doc) VALUES (1, {'name': 'Alice', 'age': 30, 'tags': ['a', 'b'], 'address': {'city': 'NYC'}});
+
+A map literal becomes a document, whose keys must be string constants; a list literal inside it becomes an array; and
+``{}`` is the empty document. Inside them, string constants become strings, integer constants become 32-bit integers if
+they fit and 64-bit integers otherwise, floating-point constants become doubles, and ``true``, ``false``, and ``null``
+become booleans and null. Only constants are allowed (no bind markers or function calls).
+
+A ``bson`` value can also be written with a bind marker (see the encoding below), or converted from a ``blob`` holding
+the encoding, or from its hexadecimal text form, with ``CAST(x AS bson)``. It can be converted back with
 ``CAST(x AS blob)`` or ``CAST(x AS text)``.
 
 .. _bson-type-encoding:
