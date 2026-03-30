@@ -510,6 +510,7 @@ public:
     std::optional<data_type> update_user_type(const shared_ptr<const user_type_impl> updated) const;
 
     bool references_duration() const;
+    bool references_bson() const;
     std::optional<uint32_t> value_length_if_fixed() const {
         return _value_length_if_fixed;
     }

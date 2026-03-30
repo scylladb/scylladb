@@ -2127,6 +2127,7 @@ native_type returns [data_type t]
     | K_TIMEUUID  { $t = timeuuid_type; }
     | K_DATE      { $t = simple_date_type; }
     | K_TIME      { $t = time_type; }
+    | K_BSON      { $t = bson_type; }
     ;
 
 collection_type [bool internal] returns [shared_ptr<cql3::cql3_type::raw> pt]
@@ -2308,6 +2309,7 @@ type_unreserved_keyword returns [sstring str]
         | K_DATE
         | K_TIME
         | K_EMPTY
+        | K_BSON
         ) { $str = $k.text; }
     ;
 
@@ -2411,6 +2413,7 @@ K_RACK:        R A C K;
 K_ASCII:       A S C I I;
 K_BIGINT:      B I G I N T;
 K_BLOB:        B L O B;
+K_BSON:        B S O N;
 K_BOOLEAN:     B O O L E A N;
 K_COUNTER:     C O U N T E R;
 K_DECIMAL:     D E C I M A L;

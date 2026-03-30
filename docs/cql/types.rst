@@ -54,6 +54,7 @@ The native types supported by CQL are:
               : | FLOAT
               : | INET
               : | INT
+              : | BSON
               : | SMALLINT
               : | TEXT
               : | TIME
@@ -87,6 +88,8 @@ The following table gives additional information on the native data types and wh
  ``inet``                :token:`string`       An IP address, either IPv4 (4 bytes long) or IPv6 (16 bytes long). Note that
                                                there is no ``inet`` constant, IP address should be input as strings
  ``int``                 :token:`integer`      32-bit signed int
+ ``bson``                n/a                   A BSON document. See `Working with BSON`_
+                                               for details
  ``smallint``            :token:`integer`      16-bit signed int
  ``text | varchar``      :token:`string`       UTF8 encoded string
  ``time``                :token:`integer`,     A time (with no corresponding date value) with nanosecond precision. See
@@ -234,6 +237,58 @@ The values of the UUID type are encoded as 32 hex (base 16) digits,
 in five groups separated by hyphens (-), in the form 8-4-4-4-12 for a total of 36 characters (32 hexadecimal characters and 4 hyphens).
  
 Use an integer literal and not a string. For example ``123e4567-e89b-12d3-a456-426655440000`` and not ``'123e4567-e89b-12d3-a456-426655440000'``.
+
+.. _bson-type:
+
+Working with BSON
+^^^^^^^^^^^^^^^^^
+
+.. note:: The ``bson`` type is a ScyllaDB extension.
+
+A ``bson`` column holds a `BSON <https://bsonspec.org/spec.html>`_ document, as MongoDB stores: an ordered list of
+named members, each of which is a string, a number, a boolean, null, an array, another document, or one of BSON's
+additional types (binary data, datetime, ObjectId, regular expressions, decimal128, and so on).
+
+A ``bson`` value can be written with a bind marker (see the encoding below), or converted from a ``blob`` holding the
+encoding, or from its hexadecimal text form, with ``CAST(x AS bson)``. It can be converted back with
+``CAST(x AS blob)`` or ``CAST(x AS text)``.
+
+.. _bson-type-encoding:
+
+Encoding
+~~~~~~~~
+
+A ``bson`` value is encoded as the BSON document that it is. For example, the document ``{"a": 5}`` (where 5 is a
+32-bit integer) is encoded in 12 bytes::
+
+    0c 00 00 00    document length (12)
+    10             element type (int32)
+    61 00          element key: "a"
+    05 00 00 00    element value (5)
+    00             document terminator
+
+The same encoding is used for storage and on the wire: clients receive it in query results, and send it in bound
+values. Any BSON library produces and reads it, and a document that was read from MongoDB can be bound as it is.
+
+A value that is bound is stored without being changed, and selecting the column returns the same bytes. So everything
+that the encoding can express is kept, not only the document's content: the order of its members, the type of each
+number (a 64-bit integer holding 5 stays one), and the representation of each value where it has several.
+
+A ``bson`` value must be valid: it must be a well-formed BSON document, and it must follow the BSON content rules:
+keys, strings, and regular expressions are valid UTF-8, regular expression options are drawn from ``ilmsux`` and are in
+alphabetical order, and array keys are ``"0"``, ``"1"``, ``"2"``, ... in order. The deprecated BSON types (undefined,
+symbol, DBPointer, and code with scope) are not supported. A value can be up to 16 MiB long, and its documents and
+arrays can be nested up to 100 levels deep. These are MongoDB's limits too. Invalid values are rejected.
+
+A ``bson`` column cannot be part of the ``PRIMARY KEY`` of a table or of a materialized view, and cannot be indexed.
+
+A ``bson`` value is written and replaced as a whole. Concurrent writes to a ``bson`` column are not merged, even if
+they change different members of the document: the write with the later timestamp replaces the other. To modify a
+document that other clients may be modifying, use a :ref:`lightweight transaction <update-statement>` (``IF``) or a
+strongly consistent table.
+
+``bson`` values are compared by their encoded bytes. So, for example, ``5`` stored as a 32-bit integer and ``5.0``
+stored as a double are different values.
 
 
 .. _collections:

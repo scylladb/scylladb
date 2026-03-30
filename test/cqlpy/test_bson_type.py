@@ -1,0 +1,160 @@
+# Copyright 2026-present ScyllaDB
+#
+# SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+
+#############################################################################
+# Tests for the bson CQL data type (BSON-backed document storage).
+#
+# A bson value is a BSON document. Drivers don't know the type, so they send
+# and receive its encoding as-is.
+#############################################################################
+
+import struct
+
+import pytest
+from cassandra.protocol import InvalidRequest
+from .util import unique_key_int, new_test_table
+
+
+# Encode a Python dict as a BSON document. Dicts become documents and lists
+# become arrays; ints are encoded as int32 when they fit, int64 otherwise,
+# matching how the server converts bson literals.
+def bson_encode(doc):
+    def cstring(s):
+        return s.encode('utf-8') + b'\x00'
+    def element(key, value):
+        if isinstance(value, bool):
+            return b'\x08' + cstring(key) + (b'\x01' if value else b'\x00')
+        if isinstance(value, int):
+            if -2**31 <= value < 2**31:
+                return b'\x10' + cstring(key) + struct.pack('<i', value)
+            return b'\x12' + cstring(key) + struct.pack('<q', value)
+        if isinstance(value, float):
+            return b'\x01' + cstring(key) + struct.pack('<d', value)
+        if isinstance(value, str):
+            encoded = cstring(value)
+            return b'\x02' + cstring(key) + struct.pack('<i', len(encoded)) + encoded
+        if value is None:
+            return b'\x0a' + cstring(key)
+        if isinstance(value, dict):
+            return b'\x03' + cstring(key) + bson_encode(value)
+        if isinstance(value, list):
+            return b'\x04' + cstring(key) + bson_encode({str(i): v for i, v in enumerate(value)})
+        raise TypeError(f'cannot BSON-encode {value!r}')
+    body = b''.join(element(k, v) for k, v in doc.items()) + b'\x00'
+    return struct.pack('<i', len(body) + 4) + body
+
+# Encode a Python value as a bson value: a BSON document wrapping the value
+# under an empty key.
+
+
+# --- The type's name ---
+
+# BSON is not a reserved word, and JSON stays unreserved too: both can still
+# name a column.
+def test_bson_and_json_as_identifiers(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, bson bson, json int") as table:
+        p = unique_key_int()
+        cql.execute(cql.prepare(f"INSERT INTO {table}(p, bson, json) VALUES (?, ?, ?)"), [p, bson_encode({'a': 1}), 7])
+        assert list(cql.execute(f"SELECT bson, json FROM {table} WHERE p={p}")) == [(bson_encode({'a': 1}), 7)]
+
+# --- Primary keys ---
+
+# A bson column can't be part of a primary key: bson values are compared by
+# their bytes, which is not the order, or the equality, that a key of
+# documents should have. That goes for a type containing bson too.
+def test_bson_rejected_in_primary_key(cql, test_keyspace):
+    for schema in ["p bson PRIMARY KEY, v int",
+                   "p bson, v int, PRIMARY KEY (p)",
+                   "p int, c bson, v int, PRIMARY KEY (p, c)",
+                   "p int, q bson, v int, PRIMARY KEY ((p, q))",
+                   "p frozen<tuple<int, bson>> PRIMARY KEY, v int",
+                   "p int, c frozen<list<bson>>, PRIMARY KEY (p, c)"]:
+        with pytest.raises(InvalidRequest, match="bson type is not supported for PRIMARY KEY"):
+            with new_test_table(cql, test_keyspace, schema):
+                pass
+
+
+# For the same reason, a bson column can't be a key of a materialized view,
+# and can't be indexed, since an index is a view whose key is the column.
+def test_bson_rejected_in_view_key_and_index(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        with pytest.raises(InvalidRequest, match="bson column 'doc' in PRIMARY KEY of materialized view"):
+            cql.execute(f"CREATE MATERIALIZED VIEW {test_keyspace}.bson_view AS SELECT * FROM {table}"
+                        " WHERE doc IS NOT NULL AND p IS NOT NULL PRIMARY KEY (doc, p)")
+        with pytest.raises(InvalidRequest, match="Secondary indexes are not supported on bson columns"):
+            cql.execute(f"CREATE INDEX ON {table} (doc)")
+
+
+# --- Binding bson values ---
+
+# A document can be bound as a BSON library encodes it, and read back unchanged.
+@pytest.mark.parametrize("value", [{'a': 1}, {}, {'a': [1, 'two'], 'b': {'c': 2.5}}, {'': 5}, {'0': 'x', '1': 'y'},
+                                   {'big': 3000000000, 'flag': True, 'nothing': None}],
+                         ids=['document', 'empty_document', 'nested', 'empty_key', 'numeric_keys', 'scalars'])
+def test_bson_bind_document(cql, test_keyspace, scylla_only, value):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        insert = cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, ?)")
+        cql.execute(insert, [p, bson_encode(value)])
+        assert list(cql.execute(f"SELECT doc FROM {table} WHERE p={p}")) == [(bson_encode(value),)]
+
+# A value that is bound in its encoding is stored as it is, and selecting the
+# whole column returns the same bytes: nothing normalizes it. The document
+# here is valid, but has what an encoder would not write, or would write
+# differently: fields that aren't sorted, a key that appears twice, an int64
+# that fits in an int32, a negative zero, a NaN with a payload, and two
+# representations of the same decimal128 (1.0 and 1.00).
+def test_bson_bind_returns_the_same_bytes(cql, test_keyspace, scylla_only):
+    elements = b''.join([
+        b'\x10' + b'z\x00' + struct.pack('<i', 1),
+        b'\x10' + b'a\x00' + struct.pack('<i', 2),
+        b'\x10' + b'z\x00' + struct.pack('<i', 3),
+        b'\x12' + b'small\x00' + struct.pack('<q', 5),
+        b'\x01' + b'negative_zero\x00' + struct.pack('<d', -0.0),
+        b'\x01' + b'nan\x00' + bytes.fromhex('010000000000f87f'),
+        b'\x13' + b'one_point_zero\x00' + struct.pack('<QQ', 10, 0x303e000000000000),
+        b'\x13' + b'one_point_zero_zero\x00' + struct.pack('<QQ', 100, 0x303c000000000000),
+    ])
+    value = struct.pack('<i', len(elements) + 5) + elements + b'\x00'
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, b blob") as table:
+        p = unique_key_int()
+        cql.execute(cql.prepare(f"INSERT INTO {table}(p, doc, b) VALUES (?, ?, ?)"), [p, value, value])
+        assert list(cql.execute(f"SELECT doc FROM {table} WHERE p={p}")) == [(value,)]
+        # Casting to and from a blob doesn't change the bytes either.
+        assert list(cql.execute(f"SELECT CAST(doc AS blob), CAST(b AS bson) FROM {table} WHERE p={p}")) == [(value, value)]
+
+# The helper's encoding of {'a': 5} is the 12 bytes the BSON specification gives.
+def test_bson_encoding_of_document(cql, test_keyspace, scylla_only):
+    assert bson_encode({'a': 5}) == bytes.fromhex('0c000000 10 6100 05000000 00')
+
+# Bound values that aren't valid BSON documents are rejected.
+@pytest.mark.parametrize("value", [
+        b'\x01\x02\x03',                                # not BSON at all
+        bytes.fromhex('0e000000 02 6100 02000000 c300 00'),  # a string that isn't UTF-8
+        bson_encode({'1': 'x'})[:-1],                   # truncated
+        bson_encode({'a': 1}) + b'\x00',                # trailing bytes
+        bytes.fromhex('08000000 06 6100 00'),           # a deprecated type (undefined)
+    ], ids=['garbage', 'bad_utf8', 'truncated', 'trailing_bytes', 'deprecated_type'])
+def test_bson_bind_rejects_invalid_value(cql, test_keyspace, scylla_only, value):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        insert = cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, ?)")
+        with pytest.raises(InvalidRequest):
+            cql.execute(insert, [unique_key_int(), value])
+
+# An array must use the keys "0", "1", ... in order.
+def test_bson_bind_rejects_bad_array_keys(cql, test_keyspace, scylla_only):
+    array = bson_encode({'0': 1, '2': 2})
+    value = struct.pack('<i', 4 + 1 + 2 + len(array) + 1) + b'\x04a\x00' + array + b'\x00'
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        insert = cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, ?)")
+        with pytest.raises(InvalidRequest):
+            cql.execute(insert, [unique_key_int(), value])
+
+# CAST(bson AS blob) returns the encoding.
+def test_bson_cast_to_blob(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        insert = cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, ?)")
+        cql.execute(insert, [p, bson_encode({'a': [1, 2]})])
+        assert list(cql.execute(f"SELECT CAST(doc AS blob) FROM {table} WHERE p={p}")) == [(bson_encode({'a': [1, 2]}),)]

@@ -544,6 +544,10 @@ create_index_statement::validate_while_executing(data_dictionary::database db, l
                     " upgrade the whole cluster first in order to be able to create them");
         }
 
+        if (cd->type->references_bson()) {
+            throw exceptions::invalid_request_exception("Secondary indexes are not supported on bson columns");
+        }
+
         if (cd->type->references_duration()) {
             using request_validations::check_false;
             const auto& ty = *cd->type;

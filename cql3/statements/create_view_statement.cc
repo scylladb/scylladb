@@ -83,6 +83,10 @@ static bool validate_primary_key(
         throw exceptions::invalid_request_exception(format("Cannot use Duration column '{}' in PRIMARY KEY of materialized view", def->name_as_text()));
     }
 
+    if (def->type->references_bson()) {
+        throw exceptions::invalid_request_exception(format("Cannot use bson column '{}' in PRIMARY KEY of materialized view", def->name_as_text()));
+    }
+
     if (def->is_static()) {
         throw exceptions::invalid_request_exception(format("Cannot use Static column '{}' in PRIMARY KEY of materialized view", def->name_as_text()));
     }

@@ -912,6 +912,14 @@ bool abstract_type::references_duration() const {
     return find(*this, visitor{});
 }
 
+bool abstract_type::references_bson() const {
+    struct visitor {
+        bool operator()(const abstract_type&) const { return false; }
+        bool operator()(const bson_type_impl&) const { return true; }
+    };
+    return find(*this, visitor{});
+}
+
 bool abstract_type::references_user_type(const sstring& keyspace, const bytes& name) const {
     struct visitor {
         const sstring& keyspace;

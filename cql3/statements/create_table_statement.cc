@@ -353,6 +353,9 @@ std::unique_ptr<prepared_statement> create_table_statement::raw_statement::prepa
         if (t->references_duration()) {
             throw exceptions::invalid_request_exception(format("duration type is not supported for PRIMARY KEY part {}", alias->text()));
         }
+        if (t->references_bson()) {
+            throw exceptions::invalid_request_exception(format("bson type is not supported for PRIMARY KEY part {}", alias->text()));
+        }
         if (_static_columns.contains(alias)) {
             throw exceptions::invalid_request_exception(format("Static column {} cannot be part of the PRIMARY KEY", alias->text()));
         }
@@ -391,6 +394,9 @@ std::unique_ptr<prepared_statement> create_table_statement::raw_statement::prepa
             if (at->references_duration()) {
                 throw exceptions::invalid_request_exception(format("duration type is not supported for PRIMARY KEY part {}", stmt->_column_aliases[0]));
             }
+            if (at->references_bson()) {
+                throw exceptions::invalid_request_exception(format("bson type is not supported for PRIMARY KEY part {}", stmt->_column_aliases[0]));
+            }
             stmt->_clustering_key_types.emplace_back(at);
         } else {
             std::vector<data_type> types;
@@ -402,6 +408,9 @@ std::unique_ptr<prepared_statement> create_table_statement::raw_statement::prepa
                 }
                 if (type->references_duration()) {
                     throw exceptions::invalid_request_exception(format("duration type is not supported for PRIMARY KEY part {}", t->text()));
+                }
+                if (type->references_bson()) {
+                    throw exceptions::invalid_request_exception(format("bson type is not supported for PRIMARY KEY part {}", t->text()));
                 }
                 if (_static_columns.contains(t)) {
                     throw exceptions::invalid_request_exception(format("Static column {} cannot be part of the PRIMARY KEY", t->text()));
