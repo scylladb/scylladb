@@ -8,6 +8,8 @@
 
 #include "types/json_utils.hh"
 #include "types/concrete_types.hh"
+#include "utils/bson.hh"
+#include "utils/base64.hh"
 #include "mutation/counters.hh"
 #include "types/vector.hh"
 #include "utils/rjson.hh"
@@ -20,6 +22,10 @@
 #include "utils/managed_bytes.hh"
 #include "utils/chunked_string.hh"
 #include "exceptions/exceptions.hh"
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
 #include <limits>
 #include <utility>
 #include <boost/algorithm/string/trim_all.hpp>
@@ -77,6 +83,8 @@ static sstring quote_json_string(const sstring& value) {
     return std::move(oss).str();
 }
 
+
+static bytes bson_value_from_json(const rjson::value& value);
 
 template <typename T> static T to_int(const rjson::value& value) {
     int64_t result;
@@ -336,12 +344,7 @@ struct from_json_object_visitor {
         }
     }
     bytes operator()(const bson_type_impl& t) {
-        std::string_view string_v = validated_to_string_view(value, "bson_type");
-        if (string_v.size() < 2 || string_v[0] != '0' || string_v[1] != 'x') {
-            throw marshal_exception("BSON JSON strings must start with 0x");
-        }
-        string_v.remove_prefix(2);
-        return to_bytes(bson_type->from_string(string_v));
+        return bson_value_from_json(value);
     }
     bytes operator()(const boolean_type_impl& t) {
         if (!value.IsBool()) {
@@ -595,6 +598,522 @@ static sstring to_json_string_aux(const user_type_impl& t, bytes_view bv) {
     return std::move(out).str();
 }
 
+// The largest significand of a decimal128: 34 decimal digits.
+static constexpr unsigned __int128 decimal128_max_significand = [] {
+    unsigned __int128 v = 1;
+    for (int i = 0; i < 34; ++i) {
+        v *= 10;
+    }
+    return v - 1;
+}();
+static constexpr int decimal128_exponent_bias = 6176;
+static constexpr int decimal128_max_exponent = 6111;
+static constexpr int decimal128_min_exponent = -6176;
+
+// Formats a decimal128 (IEEE 754-2008 in the BID encoding, little-endian, as
+// BSON stores it) the way MongoDB Extended JSON does: the "to-scientific-string"
+// form of the General Decimal Arithmetic Specification.
+static sstring decimal128_to_string(const std::array<uint8_t, 16>& encoded) {
+    const uint64_t low = seastar::read_le<uint64_t>(reinterpret_cast<const char*>(encoded.data()));
+    const uint64_t high = seastar::read_le<uint64_t>(reinterpret_cast<const char*>(encoded.data() + 8));
+    const bool negative = high >> 63;
+    const unsigned combination = (high >> 58) & 0x1f;
+    if (combination == 0x1f) {
+        return "NaN";
+    }
+    if (combination == 0x1e) {
+        return negative ? "-Infinity" : "Infinity";
+    }
+    int exponent;
+    unsigned __int128 significand;
+    if (((high >> 61) & 3) == 3) {
+        // This form has implicit leading significand bits that put it above
+        // 34 digits. Such a value is not canonical, and reads as zero.
+        exponent = (high >> 47) & 0x3fff;
+        significand = 0;
+    } else {
+        exponent = (high >> 49) & 0x3fff;
+        significand = (static_cast<unsigned __int128>(high & 0x1ffffffffffffULL) << 64) | low;
+        if (significand > decimal128_max_significand) {
+            significand = 0;
+        }
+    }
+    exponent -= decimal128_exponent_bias;
+
+    std::string digits;
+    do {
+        digits.push_back('0' + static_cast<int>(significand % 10));
+        significand /= 10;
+    } while (significand != 0);
+    std::ranges::reverse(digits);
+
+    std::string out = negative ? "-" : "";
+    const int adjusted_exponent = exponent + static_cast<int>(digits.size()) - 1;
+    if (exponent <= 0 && adjusted_exponent >= -6) {
+        const int digits_before_point = static_cast<int>(digits.size()) + exponent;
+        if (exponent == 0) {
+            out += digits;
+        } else if (digits_before_point > 0) {
+            out += digits.substr(0, digits_before_point);
+            out += '.';
+            out += digits.substr(digits_before_point);
+        } else {
+            out += "0.";
+            out.append(-digits_before_point, '0');
+            out += digits;
+        }
+    } else {
+        out += digits[0];
+        if (digits.size() > 1) {
+            out += '.';
+            out += digits.substr(1);
+        }
+        out += fmt::format("E{}{}", adjusted_exponent < 0 ? '-' : '+', std::abs(adjusted_exponent));
+    }
+    return out;
+}
+
+// Parses the string form of a decimal128 (see decimal128_to_string()).
+// A string that a decimal128 cannot hold exactly is rejected, not rounded.
+static std::array<uint8_t, 16> decimal128_from_string(std::string_view text) {
+    const auto invalid = [&] (std::string_view why) {
+        return marshal_exception(fmt::format("Invalid decimal128 value '{}': {}", text, why));
+    };
+    std::string_view s = text;
+    bool negative = false;
+    if (!s.empty() && (s[0] == '-' || s[0] == '+')) {
+        negative = s[0] == '-';
+        s.remove_prefix(1);
+    }
+    uint64_t high;
+    uint64_t low = 0;
+    if (boost::iequals(s, "nan")) {
+        high = 0x7c00000000000000ULL;
+    } else if (boost::iequals(s, "inf") || boost::iequals(s, "infinity")) {
+        high = 0x7800000000000000ULL | (static_cast<uint64_t>(negative) << 63);
+    } else {
+        std::string digits;
+        int64_t exponent = 0;
+        size_t pos = 0;
+        while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) {
+            digits.push_back(s[pos++]);
+        }
+        if (pos < s.size() && s[pos] == '.') {
+            ++pos;
+            while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) {
+                digits.push_back(s[pos++]);
+                --exponent;
+            }
+        }
+        if (digits.empty()) {
+            throw invalid("it has no digits");
+        }
+        if (pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+            ++pos;
+            // std::from_chars() does not accept a leading '+'.
+            if (pos < s.size() && s[pos] == '+' && pos + 1 < s.size() && s[pos + 1] != '-') {
+                ++pos;
+            }
+            int64_t written_exponent = 0;
+            auto [end, ec] = std::from_chars(s.data() + pos, s.data() + s.size(), written_exponent);
+            if (ec != std::errc() || end != s.data() + s.size() || std::abs(written_exponent) > 1'000'000) {
+                throw invalid("its exponent is malformed or out of range");
+            }
+            exponent += written_exponent;
+        } else if (pos != s.size()) {
+            throw invalid("it has trailing characters");
+        }
+        digits.erase(0, std::min(digits.find_first_not_of('0'), digits.size() - 1));
+        const bool is_zero = digits == "0";
+        if (is_zero) {
+            exponent = std::clamp<int64_t>(exponent, decimal128_min_exponent, decimal128_max_exponent);
+        }
+        // Zeros can move between the significand and the exponent without
+        // changing the value; anything else would lose precision.
+        while (digits.size() > 34 || exponent < decimal128_min_exponent) {
+            if (digits.size() == 1 || digits.back() != '0') {
+                throw invalid("it cannot be represented exactly");
+            }
+            digits.pop_back();
+            ++exponent;
+        }
+        while (exponent > decimal128_max_exponent) {
+            if (digits.size() == 34) {
+                throw invalid("it cannot be represented exactly");
+            }
+            digits.push_back('0');
+            --exponent;
+        }
+        unsigned __int128 significand = 0;
+        for (char digit : digits) {
+            significand = significand * 10 + (digit - '0');
+        }
+        high = (static_cast<uint64_t>(negative) << 63)
+                | (static_cast<uint64_t>(exponent + decimal128_exponent_bias) << 49)
+                | static_cast<uint64_t>(significand >> 64);
+        low = static_cast<uint64_t>(significand);
+    }
+    std::array<uint8_t, 16> encoded;
+    seastar::write_le<uint64_t>(reinterpret_cast<char*>(encoded.data()), low);
+    seastar::write_le<uint64_t>(reinterpret_cast<char*>(encoded.data() + 8), high);
+    return encoded;
+}
+
+// Formats a finite double as a JSON number that parses back to the same
+// double, and that is recognizably not an integer (5.0, not 5), so that it
+// stays a double when read back.
+static sstring finite_double_to_json(double d) {
+    auto text = fmt::to_string(d);
+    if (text.find_first_of(".e") == std::string::npos) {
+        text += ".0";
+    }
+    return text;
+}
+
+// Convert a BSON value to a JSON string representation, using the BSON reader.
+// Handles documents (as JSON objects), arrays, and all scalar types.
+//
+// The output is MongoDB Extended JSON: values that JSON can express are
+// written plainly (the "relaxed" style), and the others as "$"-keyed wrapper
+// objects. bson_from_json() reads it back.
+template <FragmentedView View>
+static void bson_value_to_json(std::ostringstream& out, bson::type t, const bson::element<View>& elem);
+
+template <FragmentedView View>
+static void bson_doc_to_json(std::ostringstream& out, View view, bool is_array) {
+    bson::reader rdr(view);
+    out << (is_array ? '[' : '{');
+    bool first = true;
+    for (auto&& e : rdr) {
+        if (!first) {
+            out << ", ";
+        }
+        first = false;
+        if (!is_array) {
+            out << quote_json_string(e.key) << ": ";
+        }
+        bson_value_to_json(out, e.type, e);
+    }
+    out << (is_array ? ']' : '}');
+}
+
+template <FragmentedView View>
+static void bson_value_to_json(std::ostringstream& out, bson::type t, const bson::element<View>& elem) {
+    switch (t) {
+    case bson::type::double_value: {
+        double d = elem.as_double();
+        if (std::isnan(d)) {
+            out << "{\"$numberDouble\": \"NaN\"}";
+        } else if (std::isinf(d)) {
+            out << "{\"$numberDouble\": \"" << (d < 0 ? "-Infinity" : "Infinity") << "\"}";
+        } else {
+            out << finite_double_to_json(d);
+        }
+        break;
+    }
+    case bson::type::string:
+        out << quote_json_string(elem.as_string());
+        break;
+    case bson::type::javascript:
+        out << "{\"$code\": " << quote_json_string(elem.as_string()) << "}";
+        break;
+    case bson::type::document:
+        bson_doc_to_json(out, elem.as_document(), false);
+        break;
+    case bson::type::array:
+        bson_doc_to_json(out, elem.as_document(), true);
+        break;
+    case bson::type::binary: {
+        const auto data = linearized(elem.as_binary());
+        out << "{\"$binary\": {\"base64\": \"" << base64_encode(data)
+            << "\", \"subType\": \"" << fmt::format("{:02x}", elem.binary_subtype()) << "\"}}";
+        break;
+    }
+    case bson::type::object_id: {
+        auto oid = elem.as_object_id();
+        uint8_t buf[12];
+        auto tmp = oid;
+        read_fragmented(tmp, 12, reinterpret_cast<bytes::value_type*>(buf));
+        out << "{\"$oid\": \"";
+        for (int i = 0; i < 12; ++i) {
+            out << fmt::format("{:02x}", buf[i]);
+        }
+        out << "\"}";
+        break;
+    }
+    case bson::type::boolean:
+        out << (elem.as_bool() ? "true" : "false");
+        break;
+    case bson::type::datetime:
+        out << "{\"$date\": {\"$numberLong\": \"" << elem.as_datetime() << "\"}}";
+        break;
+    case bson::type::null:
+        out << "null";
+        break;
+    case bson::type::regex:
+        out << "{\"$regularExpression\": {\"pattern\": "
+            << quote_json_string(elem.as_regex_pattern())
+            << ", \"options\": "
+            << quote_json_string(elem.as_regex_options())
+            << "}}";
+        break;
+    case bson::type::int32:
+        out << elem.as_int32();
+        break;
+    case bson::type::timestamp: {
+        uint64_t ts = elem.as_timestamp();
+        uint32_t t_val = static_cast<uint32_t>(ts >> 32);
+        uint32_t i_val = static_cast<uint32_t>(ts & 0xFFFFFFFF);
+        out << "{\"$timestamp\": {\"t\": " << t_val << ", \"i\": " << i_val << "}}";
+        break;
+    }
+    case bson::type::int64:
+        out << elem.as_int64();
+        break;
+    case bson::type::decimal128: {
+        std::array<uint8_t, 16> encoded;
+        auto encoded_view = elem.as_decimal128();
+        read_fragmented(encoded_view, encoded.size(), reinterpret_cast<bytes::value_type*>(encoded.data()));
+        out << "{\"$numberDecimal\": \"" << decimal128_to_string(encoded) << "\"}";
+        break;
+    }
+    case bson::type::max_key:
+        out << "{\"$maxKey\": 1}";
+        break;
+    case bson::type::min_key:
+        out << "{\"$minKey\": 1}";
+        break;
+    }
+}
+
+// A bson value is a document, so its JSON form is a JSON object.
+static sstring bson_to_json_string(bytes_view bv) {
+    if (bv.empty()) {
+        return "null";
+    }
+    std::ostringstream out;
+    bson_doc_to_json(out, single_fragmented_view(bv), false);
+    return std::move(out).str();
+}
+
+// The JSON type of bson_to_json_string()'s output.
+static rjson::type bson_to_json_type(managed_bytes_view bv) {
+    return bv.empty() ? rjson::type::kNullType : rjson::type::kObjectType;
+}
+
+// --- JSON to BSON ---
+//
+// Reads MongoDB Extended JSON, in both its styles: "relaxed", where a number
+// is written plainly, and "canonical", where it is written as a wrapper
+// object that names its type ({"$numberLong": "5"}). bson_value_to_json()
+// writes the relaxed style, so its output reads back as the same value, with
+// one exception: an int64 that fits in 32 bits reads back as an int32.
+
+static void bson_add_json_value(bson::writer& w, std::string_view key, const rjson::value& value);
+
+static marshal_exception invalid_extended_json(std::string_view wrapper, std::string_view expected) {
+    return marshal_exception(fmt::format("Invalid extended JSON: the value of {} must be {}", wrapper, expected));
+}
+
+// Returns the member of an object by name, or nullptr.
+static const rjson::value* json_member(const rjson::value& object, std::string_view name) {
+    for (auto it = object.MemberBegin(); it != object.MemberEnd(); ++it) {
+        if (rjson::to_string_view(it->name) == name) {
+            return &it->value;
+        }
+    }
+    return nullptr;
+}
+
+template <typename Number>
+static Number number_from_extended_json(const rjson::value& value, std::string_view wrapper, std::string_view expected) {
+    if (!value.IsString()) {
+        throw invalid_extended_json(wrapper, expected);
+    }
+    const auto text = rjson::to_string_view(value);
+    Number number;
+    auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), number);
+    if (ec != std::errc() || end != text.data() + text.size()) {
+        throw invalid_extended_json(wrapper, expected);
+    }
+    return number;
+}
+
+static int64_t datetime_from_extended_json(const rjson::value& value) {
+    static constexpr std::string_view expected = "a string holding a date, a number of milliseconds, or {\"$numberLong\": \"<milliseconds>\"}";
+    if (value.IsString()) {
+        return timestamp_from_string(rjson::to_string_view(value));
+    }
+    if (value.IsInt64()) {
+        return value.GetInt64();
+    }
+    if (value.IsObject() && value.MemberCount() == 1) {
+        if (auto* milliseconds = json_member(value, "$numberLong")) {
+            return number_from_extended_json<int64_t>(*milliseconds, "$date.$numberLong", "a string holding a 64-bit integer");
+        }
+    }
+    throw invalid_extended_json("$date", expected);
+}
+
+static uint32_t timestamp_part_from_extended_json(const rjson::value& timestamp, std::string_view part) {
+    auto* value = json_member(timestamp, part);
+    if (!value || !value->IsUint()) {
+        throw invalid_extended_json("$timestamp", "{\"t\": <unsigned 32-bit integer>, \"i\": <unsigned 32-bit integer>}");
+    }
+    return value->GetUint();
+}
+
+// If `object` is one of the wrapper objects of extended JSON, adds the value
+// that it stands for, and returns true. An object whose first key is not a
+// wrapper's is an ordinary document. One that starts as a wrapper but is not
+// a well-formed one is an error; storing it as a document would silently
+// change the meaning of a value that was meant to be, say, a date.
+static bool bson_add_extended_json_value(bson::writer& w, std::string_view key, const rjson::value& object) {
+    if (object.MemberCount() != 1) {
+        return false;
+    }
+    const auto wrapper = rjson::to_string_view(object.MemberBegin()->name);
+    const rjson::value& value = object.MemberBegin()->value;
+    if (wrapper == "$numberInt") {
+        w.add_int32(key, number_from_extended_json<int32_t>(value, wrapper, "a string holding a 32-bit integer"));
+    } else if (wrapper == "$numberLong") {
+        w.add_int64(key, number_from_extended_json<int64_t>(value, wrapper, "a string holding a 64-bit integer"));
+    } else if (wrapper == "$numberDouble") {
+        static constexpr std::string_view expected = "a string holding a number, \"NaN\", \"Infinity\" or \"-Infinity\"";
+        if (!value.IsString()) {
+            throw invalid_extended_json(wrapper, expected);
+        }
+        const auto text = rjson::to_string_view(value);
+        if (text == "NaN") {
+            w.add_double(key, std::numeric_limits<double>::quiet_NaN());
+        } else if (text == "Infinity") {
+            w.add_double(key, std::numeric_limits<double>::infinity());
+        } else if (text == "-Infinity") {
+            w.add_double(key, -std::numeric_limits<double>::infinity());
+        } else {
+            w.add_double(key, number_from_extended_json<double>(value, wrapper, expected));
+        }
+    } else if (wrapper == "$numberDecimal") {
+        if (!value.IsString()) {
+            throw invalid_extended_json(wrapper, "a string holding a decimal number");
+        }
+        const auto encoded = decimal128_from_string(rjson::to_string_view(value));
+        w.add_decimal128(key, bytes_view(reinterpret_cast<const bytes::value_type*>(encoded.data()), encoded.size()));
+    } else if (wrapper == "$oid") {
+        static constexpr std::string_view expected = "a string of 24 hexadecimal digits";
+        if (!value.IsString() || value.GetStringLength() != 24) {
+            throw invalid_extended_json(wrapper, expected);
+        }
+        try {
+            w.add_object_id(key, from_hex(rjson::to_string_view(value)));
+        } catch (const std::invalid_argument&) {
+            throw invalid_extended_json(wrapper, expected);
+        }
+    } else if (wrapper == "$date") {
+        w.add_datetime(key, datetime_from_extended_json(value));
+    } else if (wrapper == "$binary") {
+        static constexpr std::string_view expected = "{\"base64\": <string>, \"subType\": <string of one or two hexadecimal digits>}";
+        const rjson::value* base64 = value.IsObject() ? json_member(value, "base64") : nullptr;
+        const rjson::value* sub_type = value.IsObject() ? json_member(value, "subType") : nullptr;
+        if (!base64 || !sub_type || value.MemberCount() != 2 || !base64->IsString() || !sub_type->IsString()) {
+            throw invalid_extended_json(wrapper, expected);
+        }
+        const auto sub_type_text = rjson::to_string_view(*sub_type);
+        uint8_t sub_type_code;
+        auto [end, ec] = std::from_chars(sub_type_text.data(), sub_type_text.data() + sub_type_text.size(), sub_type_code, 16);
+        if (ec != std::errc() || end != sub_type_text.data() + sub_type_text.size() || sub_type_text.size() > 2) {
+            throw invalid_extended_json(wrapper, expected);
+        }
+        bytes data;
+        try {
+            data = base64_decode(rjson::to_string_view(*base64));
+        } catch (const std::exception&) {
+            throw invalid_extended_json(wrapper, expected);
+        }
+        w.add_binary(key, data, sub_type_code);
+    } else if (wrapper == "$regularExpression") {
+        const rjson::value* pattern = value.IsObject() ? json_member(value, "pattern") : nullptr;
+        const rjson::value* options = value.IsObject() ? json_member(value, "options") : nullptr;
+        if (!pattern || !options || value.MemberCount() != 2 || !pattern->IsString() || !options->IsString()) {
+            throw invalid_extended_json(wrapper, "{\"pattern\": <string>, \"options\": <string>}");
+        }
+        w.add_regex(key, rjson::to_string_view(*pattern), rjson::to_string_view(*options));
+    } else if (wrapper == "$timestamp") {
+        if (!value.IsObject() || value.MemberCount() != 2) {
+            throw invalid_extended_json(wrapper, "{\"t\": <unsigned 32-bit integer>, \"i\": <unsigned 32-bit integer>}");
+        }
+        const uint64_t seconds = timestamp_part_from_extended_json(value, "t");
+        const uint64_t increment = timestamp_part_from_extended_json(value, "i");
+        w.add_timestamp(key, (seconds << 32) | increment);
+    } else if (wrapper == "$code") {
+        if (!value.IsString()) {
+            throw invalid_extended_json(wrapper, "a string");
+        }
+        w.add_javascript(key, rjson::to_string_view(value));
+    } else if (wrapper == "$minKey" || wrapper == "$maxKey") {
+        if (!value.IsInt() || value.GetInt() != 1) {
+            throw invalid_extended_json(wrapper, "1");
+        }
+        if (wrapper == "$minKey") {
+            w.add_min_key(key);
+        } else {
+            w.add_max_key(key);
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static void bson_add_json_value(bson::writer& w, std::string_view key, const rjson::value& value) {
+    if (value.IsNull()) {
+        w.add_null(key);
+    } else if (value.IsBool()) {
+        w.add_bool(key, value.GetBool());
+    } else if (value.IsString()) {
+        w.add_string(key, rjson::to_string_view(value));
+    } else if (value.IsInt()) {
+        w.add_int32(key, value.GetInt());
+    } else if (value.IsInt64()) {
+        w.add_int64(key, value.GetInt64());
+    } else if (value.IsNumber()) {
+        w.add_double(key, value.GetDouble());
+    } else if (value.IsArray()) {
+        bson::writer elements;
+        size_t index = 0;
+        for (const auto& element : value.GetArray()) {
+            bson_add_json_value(elements, fmt::to_string(index++), element);
+        }
+        w.add_array(key, std::move(elements).finish());
+    } else if (!bson_add_extended_json_value(w, key, value)) {
+        bson::writer members;
+        for (auto it = value.MemberBegin(); it != value.MemberEnd(); ++it) {
+            bson_add_json_value(members, rjson::to_string_view(it->name), it->value);
+        }
+        w.add_document(key, std::move(members).finish());
+    }
+}
+
+// Converts a JSON value to a bson value. A bson value is a document, so the
+// JSON value must be an object, and not one of the objects with which extended
+// JSON writes a scalar, such as {"$numberLong": "5"}.
+static bytes bson_value_from_json(const rjson::value& value) {
+    bson::writer holder;
+    bson_add_json_value(holder, "", value);
+    const auto held = std::move(holder).finish();
+    auto serialized = with_simplified(managed_bytes_view(held.as_managed_bytes()), [] (auto view) {
+        const auto element = bson::reader(view).next();
+        if (element.type != bson::type::document) {
+            throw marshal_exception("A bson value is a document, so its JSON form must be an object that is not an extended JSON scalar");
+        }
+        return linearized(element.as_document());
+    });
+    // The writer produces well-formed documents; this checks their contents,
+    // such as the options of a regular expression.
+    bson::validate(serialized);
+    return serialized;
+}
+
 namespace {
 // Most types allow an "empty" value (for historical reasons), which is not
 // the same as null. In JSON, such an empty value is printed as an empty string.
@@ -624,7 +1143,7 @@ struct to_json_string_visitor {
     sstring operator()(const inet_addr_type_impl& t) { return quote_json_string(t.to_string(bv)); }
     sstring operator()(const string_type_impl& t) { return quote_json_string(t.to_string(bv)); }
     sstring operator()(const bytes_type_impl& t) { return quote_json_string("0x" + t.to_string(bv)); }
-    sstring operator()(const bson_type_impl& t) { return quote_json_string("0x" + t.to_string(bv)); }
+    sstring operator()(const bson_type_impl& t) { return bson_to_json_string(bv); }
     sstring operator()(const boolean_type_impl& t) { return bv.empty() ? empty_json_string : t.to_string(bv); }
     sstring operator()(const timestamp_date_base_class& t) {
         if (bv.empty()) {
@@ -698,7 +1217,7 @@ struct to_json_type_visitor {
     rjson::type operator()(const inet_addr_type_impl& t) { return rjson::type::kStringType; }
     rjson::type operator()(const string_type_impl& t) { return rjson::type::kStringType; }
     rjson::type operator()(const bytes_type_impl& t) { return rjson::type::kStringType; }
-    rjson::type operator()(const bson_type_impl& t) { return rjson::type::kStringType; }
+    rjson::type operator()(const bson_type_impl& t) { return bson_to_json_type(bv); }
     rjson::type operator()(const boolean_type_impl& t) {
         const auto val = t.to_string(linearized(bv));
         return val == "true" ? rjson::type::kTrueType : rjson::type::kFalseType;

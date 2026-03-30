@@ -15,6 +15,7 @@
 #include "types/concrete_types.hh"
 #include "types/json_utils.hh"
 #include "utils/bson.hh"
+#include "exceptions/exceptions.hh"
 #include "db/marshal/type_parser.hh"
 #include "cql3/functions/castas_fcts.hh"
 
@@ -283,46 +284,257 @@ SEASTAR_THREAD_TEST_CASE(bson_compare_empty) {
     BOOST_REQUIRE(!bson_type->less(raw, empty));
 }
 
-// JSON: to_json_string produces "0x" + hex.
-SEASTAR_THREAD_TEST_CASE(bson_to_json) {
+// JSON: to_json_string produces a human-readable JSON object.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_hello_world) {
     auto raw = hello_world_bson();
     auto bson = to_json_string(*bson_type, raw);
-
-    auto hex = to_hex(raw);
-    auto expected = "\"0x" + hex + "\"";
-    BOOST_REQUIRE_EQUAL(bson, expected);
+    BOOST_REQUIRE_EQUAL(bson, "{\"hello\": \"world\"}");
 }
 
-// JSON: from_json_object parses "0x"-prefixed hex back to bytes.
+// JSON: to_json_string with multiple element types.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_mixed_types) {
+    bson::writer w;
+    w.add_int32("i", 42);
+    w.add_string("s", "test");
+    w.add_bool("b", true);
+    w.add_null("n");
+    w.add_double("d", 3.14);
+    auto doc = std::move(w).finish();
+    auto raw = to_bytes(doc);
+    auto bson = to_json_string(*bson_type, raw);
+    // Verify it starts and ends correctly and contains all keys
+    BOOST_REQUIRE(bson.find("\"i\": 42") != sstring::npos);
+    BOOST_REQUIRE(bson.find("\"s\": \"test\"") != sstring::npos);
+    BOOST_REQUIRE(bson.find("\"b\": true") != sstring::npos);
+    BOOST_REQUIRE(bson.find("\"n\": null") != sstring::npos);
+    BOOST_REQUIRE(bson.find("\"d\": 3.14") != sstring::npos);
+}
+
+// JSON: to_json_string with nested document.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_nested) {
+    bson::writer inner;
+    inner.add_int32("x", 1);
+    auto inner_doc = std::move(inner).finish();
+    bson::writer outer;
+    outer.add_document("nested", inner_doc);
+    auto doc = std::move(outer).finish();
+    auto raw = to_bytes(doc);
+    auto bson = to_json_string(*bson_type, raw);
+    BOOST_REQUIRE_EQUAL(bson, "{\"nested\": {\"x\": 1}}");
+}
+
+// JSON: to_json_string with array.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_array) {
+    bson::writer arr;
+    arr.add_int32("0", 10);
+    arr.add_int32("1", 20);
+    arr.add_int32("2", 30);
+    auto arr_doc = std::move(arr).finish();
+    bson::writer outer;
+    outer.add_array("nums", arr_doc);
+    auto doc = std::move(outer).finish();
+    auto raw = to_bytes(doc);
+    auto bson = to_json_string(*bson_type, raw);
+    BOOST_REQUIRE_EQUAL(bson, "{\"nums\": [10, 20, 30]}");
+}
+
+// JSON: to_json_string with empty document.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_empty_doc) {
+    auto raw = empty_bson();
+    auto bson = to_json_string(*bson_type, raw);
+    BOOST_REQUIRE_EQUAL(bson, "{}");
+}
+
+// JSON: to_json_string with int64.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_int64) {
+    bson::writer w;
+    w.add_int64("big", int64_t(1) << 40);
+    auto doc = std::move(w).finish();
+    auto raw = to_bytes(doc);
+    auto bson = to_json_string(*bson_type, raw);
+    BOOST_REQUIRE_EQUAL(bson, "{\"big\": 1099511627776}");
+}
+
+// JSON: to_json_string with boolean false.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_bool_false) {
+    bson::writer w;
+    w.add_bool("f", false);
+    auto doc = std::move(w).finish();
+    auto raw = to_bytes(doc);
+    auto bson = to_json_string(*bson_type, raw);
+    BOOST_REQUIRE_EQUAL(bson, "{\"f\": false}");
+}
+
+// JSON: to_json_string with string needing escaping.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_escape) {
+    bson::writer w;
+    w.add_string("s", "hello\"world\n");
+    auto doc = std::move(w).finish();
+    auto raw = to_bytes(doc);
+    auto bson = to_json_string(*bson_type, raw);
+    BOOST_REQUIRE_EQUAL(bson, "{\"s\": \"hello\\\"world\\n\"}");
+}
+
+// JSON: to_json_type() is an object, as a bson value is a document.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_type) {
+    auto json_type = [] (bytes raw) {
+        return to_json_type(*bson_type, managed_bytes_view(managed_bytes(raw)));
+    };
+    BOOST_REQUIRE(json_type(hello_world_bson()) == rjson::type::kObjectType);
+    BOOST_REQUIRE(json_type(empty_bson()) == rjson::type::kObjectType);
+    BOOST_REQUIRE(json_type(bytes()) == rjson::type::kNullType);
+}
+
+namespace {
+
+// A bson value is a document, so these convert a JSON value as a member, "v",
+// of one.
+bytes member_from_json(std::string_view json_text) {
+    return from_json_object(*bson_type, rjson::parse(fmt::format(R"({{"v": {}}})", json_text)));
+}
+
+// Converts JSON text to a member of a bson value, and back to JSON text.
+sstring json_round_trip(std::string_view json_text) {
+    const sstring document = to_json_string(*bson_type, member_from_json(json_text));
+    static constexpr std::string_view prefix = R"({"v": )";
+    BOOST_REQUIRE(document.starts_with(prefix) && document.ends_with("}"));
+    return document.substr(prefix.size(), document.size() - prefix.size() - 1);
+}
+
+// Converts JSON text to a member of a bson value, and returns its BSON type.
+bson::type json_bson_type(std::string_view json_text) {
+    const bytes serialized = member_from_json(json_text);
+    return bson::reader(single_fragmented_view(serialized)).next().type;
+}
+
+} // anonymous namespace
+
+// JSON: from_json_object converts a JSON object to a document.
 SEASTAR_THREAD_TEST_CASE(bson_from_json) {
-    auto raw = hello_world_bson();
-    auto hex = to_hex(raw);
-
-    auto json_str = "\"0x" + hex + "\"";
-    auto json_val = rjson::parse(json_str);
-    auto parsed = from_json_object(*bson_type, json_val);
-
-    BOOST_REQUIRE(bson_type->equal(parsed, raw));
+    auto parsed = from_json_object(*bson_type, rjson::parse(R"({"hello": "world"})"));
+    BOOST_REQUIRE(bson_type->equal(parsed, hello_world_bson()));
 }
 
-// JSON round-trip: to_json_string → parse → from_json_object.
+// JSON: a plain number becomes the narrowest of int32, int64 and double that
+// is written like it.
+SEASTAR_THREAD_TEST_CASE(bson_from_json_number_types) {
+    BOOST_REQUIRE(json_bson_type("5") == bson::type::int32);
+    BOOST_REQUIRE(json_bson_type("-2147483648") == bson::type::int32);
+    BOOST_REQUIRE(json_bson_type("2147483648") == bson::type::int64);
+    BOOST_REQUIRE(json_bson_type("5.0") == bson::type::double_value);
+    BOOST_REQUIRE(json_bson_type("1e3") == bson::type::double_value);
+    BOOST_REQUIRE(bson_type->equal(from_json_object(*bson_type, rjson::parse(R"({"n": 42})")), int32_bson(42)));
+}
+
+// JSON: the canonical extended JSON number wrappers name the type.
+SEASTAR_THREAD_TEST_CASE(bson_from_json_canonical_numbers) {
+    BOOST_REQUIRE(json_bson_type(R"({"$numberInt": "5"})") == bson::type::int32);
+    BOOST_REQUIRE(json_bson_type(R"({"$numberLong": "5"})") == bson::type::int64);
+    BOOST_REQUIRE(json_bson_type(R"({"$numberDouble": "5"})") == bson::type::double_value);
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$numberLong": "5000000000"})"), "5000000000");
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$numberDouble": "2.5"})"), "2.5");
+}
+
+// JSON: what to_json_string() writes, from_json_object() reads back.
 SEASTAR_THREAD_TEST_CASE(bson_json_round_trip) {
-    auto raw = hello_world_bson();
-    auto bson = to_json_string(*bson_type, raw);
-    auto json_val = rjson::parse(bson);
-    auto recovered = from_json_object(*bson_type, json_val);
-    BOOST_REQUIRE(bson_type->equal(recovered, raw));
+    for (std::string_view json_text : {
+            R"("hi")",
+            R"(5)",
+            R"(5000000000)",
+            R"(5.0)",
+            R"(1.5)",
+            R"(3.141592653589793)",
+            R"(1e+300)",
+            R"(true)",
+            R"(null)",
+            R"([1, "a", null, true])",
+            R"({"a": {"b": [1.25]}})",
+            R"({"$oid": "507f1f77bcf86cd799439011"})",
+            R"({"$date": {"$numberLong": "1700000000000"}})",
+            R"({"$binary": {"base64": "AQID", "subType": "80"}})",
+            R"({"$regularExpression": {"pattern": "^a", "options": "im"}})",
+            R"({"$timestamp": {"t": 1, "i": 2}})",
+            R"({"$numberDecimal": "1.50"})",
+            R"({"$numberDouble": "NaN"})",
+            R"({"$numberDouble": "Infinity"})",
+            R"({"$numberDouble": "-Infinity"})",
+            R"({"$code": "x = 1"})",
+            R"({"$minKey": 1})",
+            R"({"$maxKey": 1})",
+            R"({"doc": {"when": {"$date": {"$numberLong": "0"}}, "id": {"$oid": "000000000000000000000000"}}})",
+    }) {
+        BOOST_REQUIRE_EQUAL(json_round_trip(json_text), json_text);
+    }
 }
 
-// from_json_object rejects strings without the "0x" prefix.
-SEASTAR_THREAD_TEST_CASE(bson_from_json_rejects_no_prefix) {
-    auto json_val = rjson::parse("\"deadbeef\"");
-    BOOST_REQUIRE_THROW(from_json_object(*bson_type, json_val), marshal_exception);
+// JSON: a date may be given as text or as a number of milliseconds.
+SEASTAR_THREAD_TEST_CASE(bson_from_json_date_forms) {
+    static constexpr std::string_view canonical = R"({"$date": {"$numberLong": "1700000000000"}})";
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$date": "2023-11-14T22:13:20Z"})"), canonical);
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$date": 1700000000000})"), canonical);
+}
+
+// JSON: a decimal128 is written as a decimal number, with the exponent it
+// was given.
+SEASTAR_THREAD_TEST_CASE(bson_json_decimal128) {
+    for (std::string_view decimal : {
+            "0", "-0", "1", "-1", "1.50", "0.000001234", "1.234E-7", "1E+3", "1.5E+3", "0E-6176",
+            "9.999999999999999999999999999999999E+6144", "1E-6176", "NaN", "Infinity", "-Infinity",
+    }) {
+        auto json_text = fmt::format(R"({{"$numberDecimal": "{}"}})", decimal);
+        BOOST_REQUIRE_EQUAL(json_round_trip(json_text), json_text);
+    }
+    // Other spellings of the same values.
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$numberDecimal": "1500"})"), R"({"$numberDecimal": "1500"})");
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$numberDecimal": "+1.5e3"})"), R"({"$numberDecimal": "1.5E+3"})");
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$numberDecimal": "inf"})"), R"({"$numberDecimal": "Infinity"})");
+    // 35 significant digits do not fit, unless the excess is trailing zeros.
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$numberDecimal": "12345678901234567890123456789012340"})"),
+            R"({"$numberDecimal": "1.234567890123456789012345678901234E+34"})");
+    BOOST_REQUIRE_THROW(json_round_trip(R"({"$numberDecimal": "12345678901234567890123456789012345"})"), marshal_exception);
+    BOOST_REQUIRE_THROW(json_round_trip(R"({"$numberDecimal": "1E+6145"})"), marshal_exception);
+    BOOST_REQUIRE_THROW(json_round_trip(R"({"$numberDecimal": "1E-6177"})"), marshal_exception);
+    BOOST_REQUIRE_THROW(json_round_trip(R"({"$numberDecimal": "1.5x"})"), marshal_exception);
+    BOOST_REQUIRE_THROW(json_round_trip(R"({"$numberDecimal": ""})"), marshal_exception);
+}
+
+// JSON: a double is written with all the digits it needs to read back as
+// the same double.
+SEASTAR_THREAD_TEST_CASE(bson_to_json_double_precision) {
+    bson::writer w;
+    w.add_double("d", 0.1 + 0.2);
+    BOOST_REQUIRE_EQUAL(to_json_string(*bson_type, to_bytes(std::move(w).finish())), R"({"d": 0.30000000000000004})");
+}
+
+// JSON: an object that starts like an extended JSON wrapper, but is not a
+// well-formed one, is rejected; one with an unknown "$" key is a document.
+SEASTAR_THREAD_TEST_CASE(bson_from_json_malformed_wrappers) {
+    for (std::string_view json_text : {
+            R"({"$oid": "xyz"})",
+            R"({"$oid": "507f1f77bcf86cd79943901g"})",
+            R"({"$numberInt": 5})",
+            R"({"$numberInt": "5000000000"})",
+            R"({"$numberLong": "5x"})",
+            R"({"$numberDouble": "five"})",
+            R"({"$date": true})",
+            R"({"$binary": {"base64": "AQID"}})",
+            R"({"$binary": {"base64": "AQID", "subType": "100"}})",
+            R"({"$regularExpression": {"pattern": "a"}})",
+            R"({"$regularExpression": {"pattern": "a", "options": "z"}})",
+            R"({"$timestamp": {"t": -1, "i": 2}})",
+            R"({"$minKey": 2})",
+            R"({"$code": 1})",
+    }) {
+        BOOST_REQUIRE_THROW(json_round_trip(json_text), marshal_exception);
+    }
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$foo": 1})"), R"({"$foo": 1})");
+    BOOST_REQUIRE_EQUAL(json_round_trip(R"({"$oid": "507f1f77bcf86cd799439011", "x": 1})"),
+            R"({"$oid": "507f1f77bcf86cd799439011", "x": 1})");
 }
 
 // --- CAST function tests ---
 
-// CAST(bson AS text) produces hex string.
+// CAST(bson AS text) produces JSON text.
 SEASTAR_THREAD_TEST_CASE(bson_cast_to_text) {
     auto raw = hello_world_bson();
     auto doc = bson::document::from_managed_bytes_unsafe(managed_bytes(raw));
@@ -331,10 +543,10 @@ SEASTAR_THREAD_TEST_CASE(bson_cast_to_text) {
     auto fn = cql3::functions::get_castas_fctn(utf8_type, bson_type);
     auto result = fn(std::move(dv));
     auto& s = value_cast<sstring>(result);
-    BOOST_REQUIRE_EQUAL(s, to_hex(raw));
+    BOOST_REQUIRE_EQUAL(s, R"({"hello": "world"})");
 }
 
-// CAST(bson AS ascii) also produces hex string.
+// CAST(bson AS ascii) also produces JSON text.
 SEASTAR_THREAD_TEST_CASE(bson_cast_to_ascii) {
     auto raw = hello_world_bson();
     auto doc = bson::document::from_managed_bytes_unsafe(managed_bytes(raw));
@@ -343,14 +555,13 @@ SEASTAR_THREAD_TEST_CASE(bson_cast_to_ascii) {
     auto fn = cql3::functions::get_castas_fctn(ascii_type, bson_type);
     auto result = fn(std::move(dv));
     auto& s = value_cast<sstring>(result);
-    BOOST_REQUIRE_EQUAL(s, to_hex(raw));
+    BOOST_REQUIRE_EQUAL(s, R"({"hello": "world"})");
 }
 
-// CAST(text AS bson) parses hex string to bson::document.
+// CAST(text AS bson) parses JSON text to bson::document.
 SEASTAR_THREAD_TEST_CASE(bson_cast_from_text) {
     auto raw = hello_world_bson();
-    auto hex = to_hex(raw);
-    auto text_dv = data_value(sstring(hex));
+    auto text_dv = data_value(sstring(R"({"hello": "world"})"));
 
     auto fn = cql3::functions::get_castas_fctn(bson_type, utf8_type);
     auto result = fn(std::move(text_dv));
@@ -436,12 +647,11 @@ SEASTAR_THREAD_TEST_CASE(bson_cast_unsupported) {
         exceptions::invalid_request_exception);
 }
 
-// CAST(garbage_text AS bson) rejects invalid BSON.
+// CAST(garbage_text AS bson) rejects text that is not JSON.
 SEASTAR_THREAD_TEST_CASE(bson_cast_from_text_rejects_invalid) {
-    // "010203" is only 3 bytes — too short for any BSON document.
-    auto text_dv = data_value(sstring("010203"));
     auto fn = cql3::functions::get_castas_fctn(bson_type, utf8_type);
-    BOOST_REQUIRE_THROW(fn(std::move(text_dv)), marshal_exception);
+    BOOST_REQUIRE_THROW(fn(data_value(sstring("{hello"))), exceptions::invalid_request_exception);
+    BOOST_REQUIRE_THROW(fn(data_value(sstring(R"({"$oid": "xyz"})"))), marshal_exception);
 }
 
 // CAST(garbage_blob AS bson) rejects invalid BSON.

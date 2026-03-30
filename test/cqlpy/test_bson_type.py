@@ -12,7 +12,7 @@
 import struct
 
 import pytest
-from cassandra.protocol import InvalidRequest
+from cassandra.protocol import InvalidRequest, FunctionFailure, SyntaxException
 from .util import unique_key_int, new_test_table
 
 
@@ -159,6 +159,67 @@ def test_bson_cast_to_blob(cql, test_keyspace, scylla_only):
         cql.execute(insert, [p, bson_encode({'a': [1, 2]})])
         assert list(cql.execute(f"SELECT CAST(doc AS blob) FROM {table} WHERE p={p}")) == [(bson_encode({'a': [1, 2]}),)]
 
+# CAST(text AS bson) parses JSON text, and CAST(bson AS text) writes it.
+def test_bson_cast_text(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, t text, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, t) VALUES ({p}, '{{\"a\": [1, 2.5, \"x\"]}}')")
+        assert list(cql.execute(f"SELECT CAST(t AS bson) FROM {table} WHERE p={p}")) == [(bson_encode({'a': [1, 2.5, 'x']}),)]
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': [1, 2.5, 'x']}})")
+        assert list(cql.execute(f"SELECT CAST(doc AS text) FROM {table} WHERE p={p}")) == [('{"a": [1, 2.5, "x"]}',)]
+
+# CAST(text AS bson) rejects text that is not JSON.
+def test_bson_cast_text_invalid(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, t text") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, t) VALUES ({p}, '{{a')")
+        with pytest.raises(InvalidRequest, match='Cannot cast text to bson'):
+            cql.execute(f"SELECT CAST(t AS bson) FROM {table} WHERE p={p}")
+
+# INSERT JSON and fromJson() take a bson column's value as JSON, so the
+# output of SELECT JSON and toJson() can be written back.
+def test_bson_insert_json_round_trip(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p1 = unique_key_int()
+        p2 = unique_key_int()
+        p3 = unique_key_int()
+        value = {'name': 'Alice', 'tags': ['a', 'b'], 'address': {'zip': 12345}, 'score': 2.5, 'big': 3000000000}
+        cql.execute(cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, ?)"), [p1, bson_encode(value)])
+        [(row_json,)] = cql.execute(f"SELECT JSON p, doc FROM {table} WHERE p={p1}")
+        cql.execute(cql.prepare(f"INSERT INTO {table} JSON ?"), [row_json.replace(str(p1), str(p2), 1)])
+        [(doc_json,)] = cql.execute(f"SELECT toJson(doc) FROM {table} WHERE p={p1}")
+        cql.execute(cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, fromJson(?))"), [p3, doc_json])
+        assert list(cql.execute(f"SELECT doc FROM {table} WHERE p IN ({p2}, {p3})")) == [(bson_encode(value),)] * 2
+
+# JSON input takes MongoDB Extended JSON: the types that JSON lacks are
+# written as "$"-keyed objects, which toJson() writes too.
+@pytest.mark.parametrize("extended_json", [
+        '{"v": {"$oid": "507f1f77bcf86cd799439011"}}',
+        '{"v": {"$date": {"$numberLong": "1700000000000"}}}',
+        '{"v": {"$numberDecimal": "1.50"}}',
+        '{"v": {"$binary": {"base64": "AQID", "subType": "00"}}}',
+        '{"a": {"when": {"$date": {"$numberLong": "0"}}}}',
+    ], ids=['object_id', 'date', 'decimal128', 'binary', 'nested'])
+def test_bson_from_extended_json(cql, test_keyspace, scylla_only, extended_json):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, fromJson(?))"), [p, extended_json])
+        assert list(cql.execute(f"SELECT toJson(doc) FROM {table} WHERE p={p}")) == [(extended_json,)]
+
+# A malformed extended JSON wrapper is rejected, not stored as a document.
+def test_bson_from_extended_json_malformed(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        insert = cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, fromJson(?))")
+        with pytest.raises(FunctionFailure, match=r'\$oid'):
+            cql.execute(insert, [unique_key_int(), '{"id": {"$oid": "xyz"}}'])
+
+# toJson() writes a double with all its digits.
+def test_bson_to_json_double_precision(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'pi': 3.141592653589793, 'whole': 2.0}})")
+        assert list(cql.execute(f"SELECT toJson(doc) FROM {table} WHERE p={p}")) == [('{"pi": 3.141592653589793, "whole": 2.0}',)]
+
 
 # --- bson literal tests: map and list literals inserted into bson columns ---
 
@@ -223,3 +284,34 @@ def test_bson_literal_rejects_nul_in_key(cql, test_keyspace, scylla_only):
     with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
         with pytest.raises(InvalidRequest, match='NUL'):
             cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({unique_key_int()}, {{'a\0b': 1}})")
+
+
+# --- Converting bson values to JSON text ---
+
+# toJson() renders a document as a JSON object.
+@pytest.mark.parametrize("literal,expected", [
+        ("{'a': 1, 'b': ['x', true, null]}", '{"a": 1, "b": ["x", true, null]}'),
+        ("{}", '{}'),
+    ], ids=['document', 'empty_document'])
+def test_bson_to_json(cql, test_keyspace, scylla_only, literal, expected):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {literal})")
+        assert list(cql.execute(f"SELECT toJson(doc) FROM {table} WHERE p={p}")) == [(expected,)]
+
+# SELECT JSON embeds a document as a JSON object.
+def test_bson_select_json(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'a': 'hi'}})")
+        assert list(cql.execute(f"SELECT JSON doc FROM {table} WHERE p={p}")) == [('{"doc": {"a": "hi"}}',)]
+
+# A bson value is a document, so JSON text that is not an object is not one.
+# That includes the objects that extended JSON writes a scalar as.
+@pytest.mark.parametrize("json_text", ['5', '"hi"', '[1, 2]', 'true', '{"$numberLong": "5"}'],
+                         ids=['number', 'string', 'array', 'boolean', 'extended_scalar'])
+def test_bson_from_json_rejects_non_document(cql, test_keyspace, scylla_only, json_text):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        insert = cql.prepare(f"INSERT INTO {table}(p, doc) VALUES (?, fromJson(?))")
+        with pytest.raises(FunctionFailure, match='document'):
+            cql.execute(insert, [unique_key_int(), json_text])

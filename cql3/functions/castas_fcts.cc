@@ -11,6 +11,9 @@
 #include "utils/UUID_gen.hh"
 #include "utils/bson.hh"
 #include "types/concrete_types.hh"
+#include "types/json_utils.hh"
+#include "utils/rjson.hh"
+#include "exceptions/exceptions.hh"
 #include "cql3/functions/native_scalar_function.hh"
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <chrono>
@@ -243,14 +246,27 @@ static data_value castas_fctn_from_dv_to_string(data_value from) {
     return from.type()->to_string_impl(from);
 }
 
-// Both casts accept only valid values: a wrapped value document (see
-// "Wrapped values" in utils/bson.hh) that passes full BSON validation.
+// Text is converted to and from bson as JSON text (MongoDB Extended JSON, see
+// types/json_utils.cc), like toJson() and fromJson() do.
 static data_value castas_fctn_from_string_to_bson(data_value from) {
     const auto& s = value_cast<sstring>(from);
-    // from_string() parses the hex and validates the result.
-    auto doc = bson::document::from_managed_bytes_unsafe(bson_type->from_string(s));
+    rjson::value parsed;
+    try {
+        parsed = rjson::parse(s);
+    } catch (const rjson::error& e) {
+        throw exceptions::invalid_request_exception(format("Cannot cast text to bson: {}", e.what()));
+    }
+    auto doc = bson::document::from_managed_bytes_unsafe(managed_bytes(from_json_object(*bson_type, parsed)));
     return static_cast<const bson_type_impl&>(*bson_type).make_value(std::move(doc));
 }
+
+static data_value castas_fctn_from_bson_to_string(data_value from) {
+    const auto& doc = value_cast<bson::document>(from);
+    return to_json_string(*bson_type, to_bytes(managed_bytes_view(doc.as_managed_bytes())));
+}
+
+// The cast from a blob accepts only a valid value: a document that passes
+// full BSON validation.
 
 static data_value castas_fctn_from_blob_to_bson(data_value from) {
     const auto& b = value_cast<bytes>(from);
@@ -475,7 +491,7 @@ castas_fctn get_castas_fctn(data_type to_type, data_type from_type) {
 
     case cast_switch_case_val(kind::ascii, kind::bson):
     case cast_switch_case_val(kind::utf8, kind::bson):
-        return castas_fctn_from_dv_to_string;
+        return castas_fctn_from_bson_to_string;
     case cast_switch_case_val(kind::bson, kind::ascii):
     case cast_switch_case_val(kind::bson, kind::utf8):
         return castas_fctn_from_string_to_bson;

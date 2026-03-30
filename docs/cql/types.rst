@@ -259,8 +259,46 @@ they fit and 64-bit integers otherwise, floating-point constants become doubles,
 become booleans and null. Only constants are allowed (no bind markers or function calls).
 
 A ``bson`` value can also be written with a bind marker (see the encoding below), or converted from a ``blob`` holding
-the encoding, or from its hexadecimal text form, with ``CAST(x AS bson)``. It can be converted back with
-``CAST(x AS blob)`` or ``CAST(x AS text)``.
+the encoding with ``CAST(x AS bson)``, and back with ``CAST(x AS blob)``.
+
+To read part of a document, see :ref:`BSON field selection <selection-clause>`.
+
+JSON text
+~~~~~~~~~
+
+``SELECT JSON``, ``toJson()`` and ``CAST(x AS text)`` render a ``bson`` value as JSON text: ``{'a': [1, true]}``
+becomes ``{"a": [1, true]}``. ``INSERT JSON``, ``fromJson()`` and ``CAST(x AS bson)`` of a ``text`` value read JSON
+text, so the output of the former can be given to the latter. The text must be a JSON object, since a ``bson`` value
+is a document.
+
+The JSON text is `MongoDB Extended JSON <https://www.mongodb.com/docs/manual/reference/mongodb-extended-json/>`_.
+Values that JSON can express are written plainly. A number without a fraction or an exponent is read as a 32-bit
+integer if it fits and a 64-bit integer otherwise, and any other number as a double; a double is written with a
+fraction or an exponent (``5.0``, not ``5``), so that it reads back as a double. The BSON types that JSON lacks are
+written as objects with a single key that starts with ``$``:
+
+=============================================================== ==================================================
+ JSON text                                                       Value
+=============================================================== ==================================================
+ ``{"$numberInt": "5"}``                                         32-bit integer (read only; written as ``5``)
+ ``{"$numberLong": "5"}``                                        64-bit integer (read only; written as ``5``)
+ ``{"$numberDouble": "NaN"}``                                    Double; written this way only for ``NaN``,
+                                                                 ``Infinity`` and ``-Infinity``
+ ``{"$numberDecimal": "1.50"}``                                  decimal128
+ ``{"$oid": "507f1f77bcf86cd799439011"}``                        ObjectId
+ ``{"$date": {"$numberLong": "1700000000000"}}``                 Datetime, in milliseconds since the epoch; a
+                                                                 :ref:`timestamp <timestamps>` string or a plain
+                                                                 number is read too
+ ``{"$binary": {"base64": "AQID", "subType": "00"}}``            Binary data
+ ``{"$regularExpression": {"pattern": "^a", "options": "i"}}``   Regular expression
+ ``{"$timestamp": {"t": 1, "i": 2}}``                            Timestamp
+ ``{"$code": "x = 1"}``                                          JavaScript code
+ ``{"$minKey": 1}``, ``{"$maxKey": 1}``                          MinKey, MaxKey
+=============================================================== ==================================================
+
+Because a 64-bit integer that fits in 32 bits is written like a 32-bit one, it is read back as a 32-bit integer; write
+it as ``{"$numberLong": ...}`` to keep its type. An object that starts with one of these keys but does not have the form
+above is rejected. An object with any other key that starts with ``$`` is an ordinary document.
 
 .. _bson-type-encoding:
 
