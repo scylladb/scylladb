@@ -577,6 +577,83 @@ def test_bson_select_field_uncast_to_json(cql, test_keyspace, scylla_only):
         assert list(cql.execute(f"SELECT toJson(doc.a), toJson(doc.a.b) FROM {table} WHERE p={p}")) == [('{"a": {"b": "x"}}', '{"b": "x"}')]
 
 
+# --- IF condition (LWT) tests: (type)doc.field in UPDATE ... IF ---
+
+# IF (int)doc.field = value — condition matches, update applied.
+def test_bson_if_field_int_match(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p}, {{'age': 42}}, 0)")
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (int)doc.age = 42")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(1,)]
+
+# IF (int)doc.field = value — condition does not match, update not applied.
+def test_bson_if_field_int_no_match(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p}, {{'age': 42}}, 0)")
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (int)doc.age = 99")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(0,)]
+
+# IF (text)doc.name = 'Alice' — text field comparison.
+def test_bson_if_field_text(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p}, {{'name': 'Alice'}}, 0)")
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (text)doc.name = 'Alice'")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(1,)]
+
+# IF (int)doc.nested.val = 7 — nested field access.
+def test_bson_if_field_nested(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p}, {{'nested': {{'val': 7}}}}, 0)")
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (int)doc.nested.val = 7")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(1,)]
+
+# IF (int)doc.arr[1] = 20 — array subscript in condition.
+def test_bson_if_field_array(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p}, {{'arr': [10, 20, 30]}}, 0)")
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (int)doc.arr[1] = 20")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(1,)]
+
+# IF (int)doc.missing = null — missing field yields NULL, NULL = NULL is true in LWT.
+def test_bson_if_field_missing_null(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p}, {{'a': 1}}, 0)")
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (int)doc.missing = null")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(1,)]
+
+# IF (int)doc.field != value — not-equal operator.
+def test_bson_if_field_neq(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p}, {{'x': 5}}, 0)")
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (int)doc.x != 99")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(1,)]
+
+# IF (text)doc[0] = 'zero' — plain subscript on BSON column.
+def test_bson_if_subscript_only(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p}, {{'0': 'zero', '1': 'one'}}, 0)")
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (text)doc[0] = 'zero'")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(1,)]
+
+# IF (bson)doc.sub = {...} — a sub-document compares equal to a bson literal.
+def test_bson_if_uncast_subdocument(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p}, {{'sub': {{'a': 1}}}}, 0)")
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (bson)doc.sub = {{'a': 2}}")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(0,)]
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (bson)doc.sub = {{'a': 1}}")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p}")) == [(1,)]
+
+
 # --- WHERE clause tests: (type)doc.field in WHERE ... ALLOW FILTERING ---
 
 # WHERE (int)doc.field = value — match returns the row.
@@ -668,3 +745,57 @@ def test_bson_where_uncast_subdocument(cql, test_keyspace, scylla_only):
         cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p2}, {{'sub': {{'a': 2}}}})")
         rows = list(cql.execute(f"SELECT p FROM {table} WHERE p IN ({p1},{p2}) AND (bson)doc.sub = {{'a': 1}} ALLOW FILTERING"))
         assert rows == [(p1,)]
+
+# String subscripts and hinted bind marker subscripts work in WHERE and IF.
+def test_bson_where_and_if_string_subscript(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson, v int") as table:
+        p1 = unique_key_int()
+        p2 = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p1}, {{'first name': 'Ann', 'tags': ['a', 'b']}}, 0)")
+        cql.execute(f"INSERT INTO {table}(p, doc, v) VALUES ({p2}, {{'first name': 'Bob', 'tags': ['c']}}, 0)")
+        rows = list(cql.execute(f"SELECT p FROM {table} WHERE p IN ({p1},{p2}) AND (text)doc['first name'] = 'Ann' ALLOW FILTERING"))
+        assert rows == [(p1,)]
+        select = cql.prepare(f"SELECT p FROM {table} WHERE p IN ({p1},{p2}) AND (text)doc[(text)?][(int)?] = ? ALLOW FILTERING")
+        assert list(cql.execute(select, ['tags', 1, 'b'])) == [(p1,)]
+        cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p2} IF (text)doc['first name'] = 'Bob'")
+        assert list(cql.execute(f"SELECT v FROM {table} WHERE p={p2}")) == [(1,)]
+        with pytest.raises(InvalidRequest, match='type hint'):
+            cql.prepare(f"SELECT p FROM {table} WHERE (text)doc[?] = 'Ann' ALLOW FILTERING")
+
+
+# A path on the left-hand side of a relation needs a type hint: nothing else
+# there gives it a type.
+def test_bson_relation_needs_type_hint(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v int, doc bson") as table:
+        with pytest.raises(InvalidRequest, match='type hint'):
+            cql.execute(f"SELECT p FROM {table} WHERE doc.a = 5 ALLOW FILTERING")
+        with pytest.raises(InvalidRequest, match='type hint'):
+            cql.execute(f"UPDATE {table} SET v = 1 WHERE p = 1 IF doc.a[0] = 5")
+
+
+# --- A type hint on something that is not a path into a bson value ---
+
+# On the left-hand side of a relation, in WHERE and in IF, a type hint is only
+# for a path into a bson value.
+def test_bson_type_hint_of_non_bson(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, v int, m map<int, int>, doc bson") as table:
+        p = unique_key_int()
+        with pytest.raises(InvalidRequest, match='Cannot cast'):
+            cql.execute(f"SELECT p FROM {table} WHERE (bigint)m[1] = 0 ALLOW FILTERING")
+        with pytest.raises(InvalidRequest, match='Cannot cast'):
+            cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (bigint)m[1] = 0")
+        for operand in ['v', 'doc']:
+            with pytest.raises(SyntaxException):
+                cql.execute(f"SELECT p FROM {table} WHERE (bigint){operand} = 0 ALLOW FILTERING")
+            with pytest.raises(SyntaxException):
+                cql.execute(f"UPDATE {table} SET v = 1 WHERE p = {p} IF (bigint){operand} = 0")
+
+# A whole bson value has a type, so a type hint can't give it another.
+def test_bson_type_hint_of_whole_value(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY, doc bson") as table:
+        p = unique_key_int()
+        cql.execute(f"INSERT INTO {table}(p, doc) VALUES ({p}, {{'x': 5}})")
+        assert list(cql.execute(f"SELECT (bson)doc FROM {table} WHERE p = {p}")) == [(bson_encode({'x': 5}),)]
+        with pytest.raises(InvalidRequest, match='Cannot cast'):
+            cql.execute(f"SELECT (int)doc FROM {table} WHERE p = {p}")
+

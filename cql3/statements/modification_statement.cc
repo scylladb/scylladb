@@ -358,11 +358,17 @@ column_condition_prepare(const expr::expression& expr, data_dictionary::database
     // IF is parsed with the WHERE relation rule, which also accepts token(), multi-column and function-call relations.
     expr::for_each_boolean_factor(expr, [] (const expr::expression& condition) {
         const auto* binop = expr::as_if<expr::binary_operator>(&condition);
-        const bool lhs_is_one_column = binop && (expr::is<expr::unresolved_identifier>(binop->lhs)
-                || expr::is<expr::subscript>(binop->lhs) || expr::is<expr::field_selection>(binop->lhs));
+        // A type hint gives a path into a bson value its type: (int)doc.a.b[0].
+        const expr::expression* lhs = binop ? &binop->lhs : nullptr;
+        if (const auto* lhs_cast = lhs ? expr::as_if<expr::cast>(lhs) : nullptr;
+                lhs_cast && lhs_cast->style == expr::cast::cast_style::c) {
+            lhs = &lhs_cast->arg;
+        }
+        const bool lhs_is_one_column = lhs && (expr::is<expr::unresolved_identifier>(*lhs)
+                || expr::is<expr::subscript>(*lhs) || expr::is<expr::field_selection>(*lhs));
         if (!lhs_is_one_column) {
             throw exceptions::invalid_request_exception(format("IF condition {:user} is not supported: its left-hand side must be a column, "
-                    "a collection element or a user-defined type field", condition));
+                    "a collection element, a user-defined type field or a bson member", condition));
         }
     });
     auto prepared = expr::prepare_expression_allowing_relations(expr, db, keyspace, &schema, make_lw_shared<column_specification>("", "", make_shared<column_identifier>("IF condition", true), boolean_type), d);
