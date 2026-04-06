@@ -359,6 +359,39 @@ async def find_recovery_leader_after_apply_committed(manager: ScyllaClusterManag
     return max(zip(servers, indexes), key=lambda p: p[1])[0]
 
 
+async def wait_for_expected_rows(
+    manager: ScyllaClusterManager,
+    table: str,
+    host_ip: IPAddress,
+    expected_rows: int,
+    deadline: float,
+    consistency_level: ConsistencyLevel = ConsistencyLevel.ONE,
+) -> None:
+    """Wait until a host can read at least the expected number of rows from a table.
+
+    `table` is the fully-qualified "keyspace.table" name (as returned by new_test_table()).
+    """
+    cql = manager.get_cql()
+    server = next((srv for srv in await manager.running_servers() if srv.rpc_address == host_ip), None)
+    if server is None:
+        raise AssertionError(f"Host {host_ip} is not a running server")
+
+    hosts = await wait_for_cql_and_get_hosts(cql, [server], deadline)
+    host = hosts[0]
+
+    async def has_expected_rows() -> bool | None:
+        rows = await cql.run_async(
+            SimpleStatement(f"SELECT count(*) FROM {table}", consistency_level=consistency_level),
+            host=host,
+        )
+        if rows[0].count < expected_rows:
+            logger.info("Host %s has %s/%s rows for %s, waiting for data to converge", host_ip, rows[0].count, expected_rows, table)
+            return None
+        return True
+
+    await wait_for(has_expected_rows, deadline, label=f"verify-data-{host_ip}-{table}")
+
+
 async def wait_for_replacement_propagation(
     manager: ScyllaClusterManager,
     replaced: ServerInfo,

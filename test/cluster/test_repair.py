@@ -734,8 +734,6 @@ async def test_small_table_optimization_node_ops_ignore_stale_data(manager: Scyl
             log = await manager.server_open_log(rebuilt_node.server_id)
             mark = await log.mark()
             await manager.rebuild_node(rebuilt_node.server_id)
-            # rebuild_node() stops the node when the rebuild is done.
-            await manager.server_start(rebuilt_node.server_id)
 
             assert await has_partition(rebuilt_node, missed_pk), "the rebuild didn't sync a row from a replica"
         else:
