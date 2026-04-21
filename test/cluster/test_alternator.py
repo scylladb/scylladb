@@ -2249,3 +2249,54 @@ async def test_alternator_ttl_expiration_during_drain(manager: ScyllaClusterMana
     async def item_expired():
         return True if 'Item' not in table.get_item(Key={'p': 1}, ConsistentRead=True) else None
     assert await wait_for(item_expired, time.time() + 60)
+
+# Until the whole cluster supports the ALTERNATOR_KEYS_ONLY_INDEXES feature,
+# a GSI or LSI requested with ProjectionType=KEYS_ONLY is created as an ALL
+# index, because a node without this feature would read the view of a
+# KEYS_ONLY index as an ALL index whose items have no non-key attributes.
+# This test suppresses the feature on a single node, and checks this for a
+# GSI and an LSI created by CreateTable, and a GSI added by UpdateTable.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_keys_only_index_without_cluster_feature(manager: ScyllaClusterManager):
+    config = alternator_config | {'error_injections_at_startup': [{'name': 'suppress_features', 'value': 'ALTERNATOR_KEYS_ONLY_INDEXES'}]}
+    server = await manager.server_add(config=config)
+    alternator = get_alternator(server.ip_addr)
+    keys_only = {'ProjectionType': 'KEYS_ONLY'}
+    table = alternator.create_table(TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        KeySchema=[
+            {'AttributeName': 'p', 'KeyType': 'HASH'},
+            {'AttributeName': 'c', 'KeyType': 'RANGE'}
+        ],
+        AttributeDefinitions=[
+            {'AttributeName': 'p', 'AttributeType': 'S'},
+            {'AttributeName': 'c', 'AttributeType': 'S'},
+            {'AttributeName': 'x', 'AttributeType': 'S'}
+        ],
+        GlobalSecondaryIndexes=[
+            {'IndexName': 'gsi', 'KeySchema': [{'AttributeName': 'x', 'KeyType': 'HASH'}], 'Projection': keys_only}
+        ],
+        LocalSecondaryIndexes=[
+            {'IndexName': 'lsi', 'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}, {'AttributeName': 'x', 'KeyType': 'RANGE'}], 'Projection': keys_only}
+        ])
+    table.meta.client.update_table(TableName=table.name,
+        AttributeDefinitions=[{'AttributeName': 'z', 'AttributeType': 'S'}],
+        GlobalSecondaryIndexUpdates=[{'Create':
+            {'IndexName': 'gsi2', 'KeySchema': [{'AttributeName': 'z', 'KeyType': 'HASH'}], 'Projection': keys_only}}])
+    async def gsi2_active():
+        gsis = table.meta.client.describe_table(TableName=table.name)['Table']['GlobalSecondaryIndexes']
+        return True if all(gsi['IndexStatus'] == 'ACTIVE' for gsi in gsis) else None
+    assert await wait_for(gsi2_active, time.time() + 60)
+    item = {'p': 'p1', 'c': 'c1', 'x': 'x1', 'z': 'z1', 'y': 'y1'}
+    table.put_item(Item=item)
+    # Check that DescribeTable reports all three indexes as ALL.
+    desc = table.meta.client.describe_table(TableName=table.name)['Table']
+    for index in desc['GlobalSecondaryIndexes'] + desc['LocalSecondaryIndexes']:
+        assert index['Projection']['ProjectionType'] == 'ALL'
+    # Check that the indexes really are ALL: by default, a Query returns the
+    # projected attributes, so it returns the non-key attribute y only from
+    # an ALL index.
+    for index_name, key in [('gsi', 'x'), ('lsi', 'p'), ('gsi2', 'z')]:
+        assert full_query(table, IndexName=index_name, ConsistentRead=(index_name == 'lsi'),
+            KeyConditionExpression=f'{key} = :v', ExpressionAttributeValues={':v': item[key]}) == [item]
+    table.delete()
