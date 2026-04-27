@@ -194,6 +194,7 @@ protected:
         sstring content = rjson::print(std::move(results));
         slogger.trace("api_handler error case: {}", content);
         rep.set_status(err._http_code);
+        _response_compressor.add_crc32_header(rep, content);
         rep.write_body(_content_type, std::move(content));
     }
 };
