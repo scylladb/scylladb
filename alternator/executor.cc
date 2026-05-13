@@ -64,7 +64,6 @@
 #include <unordered_set>
 #include "service/storage_proxy.hh"
 #include "gms/feature_service.hh"
-#include "gms/gossiper.hh"
 #include "utils/error_injection.hh"
 #include "db/schema_tables.hh"
 #include "utils/rjson.hh"
@@ -214,7 +213,7 @@ void executor::maybe_audit(
     }
 }
 
-static lw_shared_ptr<keyspace_metadata> create_keyspace_metadata(std::string_view keyspace_name, service::storage_proxy& sp, gms::gossiper& gossiper, api::timestamp_type,
+static lw_shared_ptr<keyspace_metadata> create_keyspace_metadata(std::string_view keyspace_name, service::storage_proxy& sp, api::timestamp_type,
         const std::map<sstring, sstring>& tags_map, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode);
 
 static std::optional<unsigned> get_initial_tablet_count(const std::map<sstring, sstring>& tags_map,
@@ -304,8 +303,7 @@ public:
     }
 };
 
-executor::executor(gms::gossiper& gossiper,
-         service::storage_proxy& proxy,
+executor::executor(service::storage_proxy& proxy,
          sstables::dictionary_service& dicts,
          service::migration_manager& mm,
          db::system_distributed_keyspace& sdks,
@@ -314,8 +312,7 @@ executor::executor(gms::gossiper& gossiper,
          vector_search::vector_store_client& vsc,
          smp_service_group ssg,
          utils::updateable_value<uint32_t> default_timeout_in_ms)
-    : _gossiper(gossiper),
-      _dicts(dicts),
+    : _dicts(dicts),
       _proxy(proxy),
       _mm(mm),
       _sdks(sdks),
@@ -2563,7 +2560,7 @@ future<executor::request_return_type> executor::commit_table_creation(
         auto group0_guard = co_await _mm.start_group0_operation(std::nullopt, &_stop_as);
         auto ts = group0_guard.write_timestamp();
         utils::chunked_vector<mutation> schema_mutations;
-        auto ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
+        auto ksm = create_keyspace_metadata(keyspace_name, _proxy, ts, tags_map, _proxy.features(), tablets_mode);
         locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
         const auto& topo = _proxy.local_db().get_token_metadata().get_topology();
         auto rs = locator::abstract_replication_strategy::create_replication_strategy(ksm->strategy_name(), params, topo);
@@ -5773,10 +5770,40 @@ future<executor::request_return_type> executor::describe_endpoints(client_state&
     co_return rjson::print(std::move(response));
 }
 
-static locator::replication_strategy_config_options get_network_topology_options(service::storage_proxy& sp, gms::gossiper& gossiper, int rf) {
+static locator::replication_strategy_config_options get_network_topology_options(service::storage_proxy& sp, std::string_view keyspace_name, bool use_tablets, int rf = 3) {
     locator::replication_strategy_config_options options;
-    for (const auto& dc : sp.get_token_metadata_ptr()->get_datacenter_racks_token_owners() | std::views::keys) {
-        options.emplace(dc, std::to_string(rf));
+    auto tmptr = sp.get_token_metadata_ptr();
+    const auto& cfg = sp.local_db().get_config();
+    // With rack validation, each replica in a DC needs its own rack. Without
+    // it, a rack can hold more than one replica, but each replica needs its
+    // own node.
+    const bool count_racks = use_tablets && (cfg.rf_rack_valid_keyspaces() || cfg.enforce_rack_list());
+    for (const auto& [dc, racks] : tmptr->get_datacenter_racks_token_owners()) {
+        // Count only what can get a new replica: normal nodes which aren't
+        // draining, and racks with such a node. The keyspace's validation
+        // (get_allowed_racks()) uses the same rule, so while the only node of
+        // a rack is being decommissioned, we don't pick an RF which the
+        // validation rejects as exceeding the number of racks.
+        int capacity = count_racks
+                ? int(locator::get_allowed_racks(*tmptr, dc).size())
+                : int(std::ranges::count_if(racks | std::views::values | std::views::join, [&] (locator::host_id id) {
+                      const auto& node = tmptr->get_topology().get_node(id);
+                      return node.is_normal() && !node.is_draining();
+                  }));
+        int dc_rf = rf;
+        // If no rack or node of the DC can get a replica (all are draining),
+        // keep the requested RF: RF=0 would leave the table with no replicas
+        // in this DC, and nothing adds them later. CreateTable may then fail,
+        // and the client can retry after the topology change.
+        if (dc_rf > capacity && capacity > 0) {
+            dc_rf = capacity;
+            elogger.warn("Creating keyspace '{}' for Alternator with unsafe RF={} in DC '{}' "
+                         "instead of the desired RF={} because it only has {} {}.",
+                         keyspace_name, dc_rf, dc, rf, capacity,
+                         count_racks ? (capacity == 1 ? "usable rack" : "usable racks")
+                                     : (capacity == 1 ? "usable node" : "usable nodes"));
+        }
+        options.emplace(dc, std::to_string(dc_rf));
     }
     return options;
 }
@@ -5845,11 +5872,12 @@ static std::optional<unsigned> get_initial_tablet_count(const std::map<sstring, 
 
 // Create the metadata for the keyspace in which we put the alternator
 // table if it doesn't already exist.
-// Currently, we automatically configure the keyspace based on the number
-// of nodes in the cluster: A cluster with 3 or more live nodes, gets RF=3.
-// A smaller cluster (presumably, a test only), gets RF=1. The user may
-// manually create the keyspace to override this predefined behavior.
-static lw_shared_ptr<keyspace_metadata> create_keyspace_metadata(std::string_view keyspace_name, service::storage_proxy& sp, gms::gossiper& gossiper, api::timestamp_type ts,
+// The replication factor (RF) of each DC is 3. If the DC cannot hold 3
+// replicas, the RF is its number of usable racks (tablets with rack
+// validation) or its number of usable nodes (all other cases). So a small
+// DC gets a lower, unsafe RF. The user may manually create the keyspace to
+// override this predefined behavior.
+static lw_shared_ptr<keyspace_metadata> create_keyspace_metadata(std::string_view keyspace_name, service::storage_proxy& sp, api::timestamp_type ts,
             const std::map<sstring, sstring>& tags_map, const gms::feature_service& feat, const db::tablets_mode_t::mode tablets_mode) {
     auto initial_tablets = get_initial_tablet_count(tags_map, feat, tablets_mode);
     if (feat.tablets) {
@@ -5871,14 +5899,7 @@ static lw_shared_ptr<keyspace_metadata> create_keyspace_metadata(std::string_vie
         }
     }
 
-    int endpoint_count = gossiper.num_endpoints();
-    int rf = 3;
-    if (endpoint_count < rf) {
-        rf = 1;
-        elogger.warn("Creating keyspace '{}' for Alternator with unsafe RF={} because cluster only has {} nodes.",
-                     keyspace_name, rf, endpoint_count);
-    }
-    auto opts = get_network_topology_options(sp, gossiper, rf);
+    auto opts = get_network_topology_options(sp, keyspace_name, initial_tablets.has_value());
     cql3::statements::ks_prop_defs props;
     opts["class"] = sstring("NetworkTopologyStrategy");
     props.add_property(cql3::statements::ks_prop_defs::KW_REPLICATION, opts);
