@@ -357,9 +357,9 @@ std::string check_components(test_env& env, schema_ptr s, const shared_sstable& 
     }
     auto md = read_metadata(env, s, sst);
     std::set<component_type> toc;
-    for (const auto& c : sstables::test(md.sst).get_components()) {
+    md.sst->for_each_component([&] (component_type c) {
         toc.insert(c);
-    }
+    });
     BOOST_REQUIRE(toc == expected);
 
     const auto data = read_file(sst->get_filename(component_type::Data).format());
