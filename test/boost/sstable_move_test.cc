@@ -219,3 +219,26 @@ SEASTAR_THREAD_TEST_CASE(test_read_digest_during_change_state) {
     move_f.get();
     BOOST_REQUIRE(sst->state() == sstable_state::normal);
 }
+
+// unlink() proceeds without the lock if it can't allocate the mutate semaphore. A
+// change_state() during its wipe must not link the components into the new state directory.
+SEASTAR_THREAD_TEST_CASE(test_change_state_during_unlocked_unlink) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    return;
+#endif
+    auto scf = make_sstable_compressor_factory_for_tests_in_thread();
+    test_env env({}, *scf);
+    auto stop_env = defer([&env] noexcept { env.stop().get(); });
+
+    simple_schema ss;
+    auto sst = make_sstable_containing(env.make_sst_factory(ss.schema()), {ss.new_mutation("key1")}).get();
+    auto staging = std::filesystem::path(std::string(sst->get_storage().prefix())) / sstables::staging_dir;
+    touch_directory(staging.native()).get();
+
+    scoped_error_injection alloc_fail("sstable_unlink_mutate_sem_alloc_fail", true, {});
+    scoped_error_injection wipe_delay("sstable_unlink_before_wipe_delay", true, {});
+    auto unlink_f = sst->unlink();
+    BOOST_REQUIRE_THROW(sst->change_state(sstable_state::staging).get(), std::system_error);
+    unlink_f.get();
+    BOOST_REQUIRE(std::filesystem::is_empty(staging));
+}

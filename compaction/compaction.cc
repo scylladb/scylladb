@@ -703,9 +703,7 @@ protected:
     void setup_new_sstable(sstables::shared_sstable& sst) {
         _all_new_sstables.push_back(sst);
         _new_partial_sstables.insert(sst);
-        for (auto ancestor : _input_sstable_generations) {
-            sst->add_ancestor(ancestor);
-        }
+        sst->add_ancestors(_input_sstable_generations);
     }
 
     void finish_new_sstable(compaction_writer* writer) {

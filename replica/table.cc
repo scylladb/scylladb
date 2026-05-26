@@ -5910,7 +5910,7 @@ static sstables::shared_sstable current_generation_of(const sstable_list& all, c
     if (all.contains(sst)) {
         return sst;
     }
-    const auto& clone = sst->cloned_to_sstable_filename();
+    const auto* clone = sst->cloned_to_sstable_filename();
     if (!clone) {
         return nullptr;
     }
