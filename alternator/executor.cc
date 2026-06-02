@@ -3951,6 +3951,69 @@ db::timeout_clock::time_point executor::default_timeout() {
     return db::timeout_clock::now() + std::chrono::milliseconds(s_default_timeout_in_ms);
 }
 
+// If routing awareness is enabled and this node is not the right coordinator
+// for the given schema and partition key, adds the routing-hint header to ret.
+// The header format is:
+//   X-Scylla-Alternator-Routing-V1: <start_token>,<end_token>,<addr1>[/<shard1>],...
+// Tokens are int64 decimal values (as returned by dht::token::to_int64()).
+// In shard_aware mode each address is followed by /shard; in node_aware mode
+// the shard is omitted. Only replicas in the local DC are included.
+void executor::add_routing_header_if_needed(
+        request_return_type& ret,
+        const schema_ptr& schema,
+        const dht::token& token,
+        const client_state& cs) {
+    if constexpr (routing_awareness == node_awareness::none) {
+        return;
+    }
+    // The hint is optional: it must not fail a request that already
+    // succeeded, for example if the table was dropped meanwhile.
+    auto* table = schema->maybe_table();
+    if (!table) {
+        return;
+    }
+    auto erm = table->get_effective_replication_map();
+    const auto& topo = erm->get_topology();
+
+    // check_locality() returns nullopt if this node and the shard that received
+    // the request own the token. After an LWT bounce to another shard,
+    // get_original_shard() is still the shard that received the request.
+    auto routing_info = erm->check_locality(token, cs.get_original_shard());
+    // In node_aware mode, a replica node with a wrong shard needs no hint.
+    if (!routing_info || (routing_awareness == node_awareness::node_aware
+            && std::ranges::contains(routing_info->tablet_replicas, topo.my_host_id(), &locator::tablet_replica::host))) {
+        return;
+    }
+
+    const auto& [range_start, range_end] = routing_info->token_range;
+    sstring value = fmt::format("{},{}", dht::token::to_int64(range_start), dht::token::to_int64(range_end));
+
+    // Append only replicas that are in the local DC
+    const sstring& local_dc = topo.get_datacenter();
+    // A vnode range is not owned by one shard, so a vnode hint has no shards.
+    const bool with_shards = routing_awareness == node_awareness::shard_aware
+            && erm->get_replication_strategy().uses_tablets();
+    bool any_replica = false;
+    for (const auto& replica : routing_info->tablet_replicas) {
+        const auto* node = topo.find_node(replica.host);
+        if (!node || node->dc() != local_dc) {
+            continue;
+        }
+        any_replica = true;
+        sstring addr = _gossiper.get_rpc_address(replica.host);
+        if (with_shards) {
+            value += fmt::format(",{}/{}", addr, replica.shard);
+        } else {
+            value += fmt::format(",{}", addr);
+        }
+    }
+    // Without a replica in this DC, the client cannot use the hint.
+    if (!any_replica) {
+        return;
+    }
+    ret.extra_headers.emplace_back(sstring(ROUTING_HEADER_NAME), std::move(value));
+}
+
 static lw_shared_ptr<query::read_command> previous_item_read_command(service::storage_proxy& proxy,
         schema_ptr schema,
         const clustering_key& ck,
@@ -4362,6 +4425,7 @@ future<executor::request_return_type> executor::put_item(client_state& client_st
     _stats.wcu_total[stats::wcu_types::PUT_ITEM] += wcu_total;
     per_table_stats->api_operations.put_item_latency.mark(std::chrono::steady_clock::now() - start_time);
     _stats.api_operations.put_item_latency.mark(std::chrono::steady_clock::now() - start_time);
+    add_routing_header_if_needed(res, op->schema(), op->token(), client_state);
     co_return res;
 }
 
@@ -4479,6 +4543,7 @@ future<executor::request_return_type> executor::delete_item(client_state& client
     _stats.wcu_total[stats::wcu_types::DELETE_ITEM] += wcu_total;
     per_table_stats->api_operations.delete_item_latency.mark(std::chrono::steady_clock::now() - start_time);
     _stats.api_operations.delete_item_latency.mark(std::chrono::steady_clock::now() - start_time);
+    add_routing_header_if_needed(res, op->schema(), op->token(), client_state);
     co_return res;
 }
 
@@ -5678,6 +5743,7 @@ future<executor::request_return_type> executor::update_item(client_state& client
     _stats.wcu_total[stats::wcu_types::UPDATE_ITEM] += wcu_total;
     per_table_stats->api_operations.update_item_latency.mark(std::chrono::steady_clock::now() - start_time);
     _stats.api_operations.update_item_latency.mark(std::chrono::steady_clock::now() - start_time);
+    add_routing_header_if_needed(res, op->schema(), op->token(), client_state);
     co_return res;
 }
 
