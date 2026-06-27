@@ -26,7 +26,7 @@
 #include "utils/moving_average_rate.hh"
 #include <seastar/core/lowres_clock.hh>
 #include "db/commitlog/replay_position.hh"
-#include <absl/container/flat_hash_map.h>
+import abseil;
 
 #pragma once
 

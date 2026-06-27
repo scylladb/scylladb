@@ -13,8 +13,8 @@
 // pulls in (the compaction manager, sstable sets, etc.)
 
 #include <cstddef>
-#include <absl/container/flat_hash_map.h>
 #include <seastar/core/shared_ptr.hh>
+import abseil;
 
 namespace replica {
 

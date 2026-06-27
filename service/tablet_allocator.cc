@@ -46,10 +46,10 @@
 #include <seastar/coroutine/generator.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
-#include <absl/container/flat_hash_map.h>
 #include <fmt/format.h>
 #include <fmt/chrono.h>
 #include "service/topology_state_machine.hh"
+import abseil;
 
 using namespace locator;
 using namespace replica;
