@@ -3369,6 +3369,9 @@ def write_build_file(f,
         build_library_module('std.compat', os.path.join(os.path.dirname(std_module_src), 'std.compat.cc'),
                              imports=['std'], obj_cxxflags='-Wno-reserved-module-identifier')
 
+        # abseil module — uses textual standard library includes in GMF.
+        build_library_module('abseil', 'modules/abseil.cppm')
+
         # The map that module-collate.py works from: for each module, its BMI
         # and the modules that it imports.
         module_map = f'{outdir}/{mode}/modules/modules.json'
