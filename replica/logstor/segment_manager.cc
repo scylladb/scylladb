@@ -18,7 +18,6 @@
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/compaction_driver.hh"
 #include "replica/logstor/compaction_policy.hh"
-#include <absl/container/flat_hash_map.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -59,6 +58,7 @@
 #include "utils/exceptions.hh"
 #include "utils/serialized_action.hh"
 #include "replica/logstor/recovery_catalog.hh"
+import abseil;
 
 namespace replica::logstor {
 

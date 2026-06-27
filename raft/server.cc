@@ -23,7 +23,6 @@
 #include <seastar/coroutine/exception.hh>
 #include <seastar/core/pipe.hh>
 #include <seastar/rpc/rpc_types.hh>
-#include <absl/container/flat_hash_map.h>
 #include <seastar/core/gate.hh>
 
 #include "fsm.hh"
@@ -32,6 +31,8 @@
 #include "raft.hh"
 
 #include "utils/exceptions.hh"
+#include <list>
+import abseil;
 
 using namespace std::chrono_literals;
 
