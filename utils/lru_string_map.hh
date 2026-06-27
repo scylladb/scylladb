@@ -15,7 +15,6 @@
 #include <functional>
 #include <utility>
 #include <boost/intrusive/list.hpp>
-#include <absl/container/node_hash_map.h>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,6 +25,7 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include "utils/log.hh"
+import abseil;
 
 // A simple LRU cache, mapping strings to values of type Value.
 // The cache keeps track of the order of usage of the entries, and allows
