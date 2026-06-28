@@ -16,6 +16,7 @@
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/core/metrics.hh>
 #include <utility>
+#include <sys/uio.h>
 
 #include "reader_concurrency_semaphore.hh"
 #include "query/query-result.hh"

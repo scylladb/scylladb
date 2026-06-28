@@ -15,6 +15,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/util/log.hh>
 #include <seastar/core/abort_source.hh>
+#include <source_location>
 #include "bytes_ostream.hh"
 #include "internal.hh"
 #include "raft/raft_fwd.hh"

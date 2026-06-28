@@ -14,6 +14,7 @@
 #include <string>
 #include <seastar/core/future.hh>
 #include <seastar/json/json_elements.hh>
+#include <cstdint>
 
 #include "gc_clock.hh"
 
