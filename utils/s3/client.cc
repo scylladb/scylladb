@@ -12,6 +12,10 @@
 #include <cctype>
 #include <initializer_list>
 #include <memory>
+#include <time.h> // strptime
+#include <regex>
+#include <sys/stat.h>
+#include <sys/uio.h>
 #include <ranges>
 #include <span>
 #include <stdexcept>

@@ -9,6 +9,7 @@
 #include "truststore.hh"
 #include "db/config.hh"
 #include <seastar/core/smp.hh>
+#include <unordered_set>
 
 namespace vector_search {
 

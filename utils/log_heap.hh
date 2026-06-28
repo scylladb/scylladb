@@ -9,6 +9,13 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <type_traits>
+#include <sys/types.h> // ssize_t
 #include <boost/intrusive/list.hpp>
 #include <limits>
 #include <seastar/core/bitops.hh>

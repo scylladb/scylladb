@@ -8,6 +8,12 @@
 
 #pragma once
 
+#include <algorithm>
+#include <coroutine>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <utility>
 #include <boost/intrusive/list.hpp>
 #include <absl/container/node_hash_map.h>
 #include <optional>

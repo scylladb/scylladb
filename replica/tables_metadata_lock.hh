@@ -8,6 +8,7 @@
 
  #pragma once
 
+#include <memory>
 #include <vector>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/rwlock.hh>

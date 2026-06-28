@@ -7,6 +7,8 @@
  */
 
 #pragma once
+
+#include <coroutine>
 #include <seastar/core/seastar.hh>
 #include <seastar/net/tls.hh>
 #include <fmt/format.h>

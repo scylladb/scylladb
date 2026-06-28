@@ -8,6 +8,11 @@
 
 #pragma once
 
+#include <compare>
+#include <coroutine>
+#include <cstdint>
+#include <iterator>
+#include <utility>
 #include "node_reader.hh"
 #include "utils/small_vector.hh"
 #include <seastar/core/future.hh>

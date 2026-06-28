@@ -8,6 +8,12 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <iosfwd>
+#include <memory>
+#include <string>
+#include <string_view>
 #include <map>
 #include <optional>
 

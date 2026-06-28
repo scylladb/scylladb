@@ -8,6 +8,15 @@
 
 #pragma once
 
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
 #include <boost/program_options.hpp>
 #include <seastar/core/app-template.hh>
 #include "seastarx.hh"

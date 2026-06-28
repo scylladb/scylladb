@@ -11,6 +11,8 @@
 #include <boost/test/unit_test.hpp>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
+#include <vector>
 #include <fmt/format.h>
 #include "sstables/hyperloglog.hh"
 

@@ -8,6 +8,13 @@
 
 #pragma once
 
+#include <concepts>
+#include <coroutine>
+#include <cstddef>
+#include <exception>
+#include <utility>
+#include <variant>
+#include <vector>
 #include <iterator>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/loop.hh>

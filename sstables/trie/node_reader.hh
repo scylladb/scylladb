@@ -8,6 +8,10 @@
 
 #pragma once
 
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <span>
 #include <seastar/core/future.hh>
 
 // This file defines an interface between the format-agnostic part of a trie

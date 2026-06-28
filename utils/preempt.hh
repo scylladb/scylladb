@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <memory>
+#include <utility>
 #include <seastar/util/bool_class.hh>
 #include <seastar/util/noncopyable_function.hh>
 #include <seastar/core/preempt.hh>

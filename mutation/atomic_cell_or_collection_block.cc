@@ -9,6 +9,11 @@
 #include "mutation/atomic_cell_or_collection_block.hh"
 
 #include <cstring>
+#include <algorithm>
+#include <bit>
+#include <concepts>
+#include <cstdlib>
+#include <functional>
 #include <limits>
 #include <memory>
 

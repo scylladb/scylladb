@@ -8,6 +8,10 @@
 
 #pragma once
 
+#include <concepts>
+#include <coroutine>
+#include <cstddef>
+#include <functional>
 #include <stdexcept>
 #include <string_view>
 #include <vector>

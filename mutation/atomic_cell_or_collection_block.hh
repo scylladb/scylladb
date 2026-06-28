@@ -17,6 +17,8 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <type_traits>
+#include <utility>
 
 #include <seastar/core/loop.hh>
 

@@ -7,8 +7,12 @@
  */
 
 #include <algorithm>
+#include <bit>
+#include <concepts>
 #include <map>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>

@@ -37,6 +37,11 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <utility>
+
 /**
  * @file hyperloglog.hpp
  * @brief HyperLogLog cardinality estimator

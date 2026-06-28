@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cstdlib>
 #include <cstdint>
 #include <string_view>
 #include <fmt/format.h>

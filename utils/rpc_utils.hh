@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <memory>
+#include <type_traits>
 #include "utils/tuple_utils.hh"
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sharded.hh>

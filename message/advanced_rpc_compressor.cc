@@ -11,6 +11,7 @@
 #include <seastar/util/defer.hh>
 #include <seastar/util/later.hh>
 #include <numeric>
+#include <variant>
 #include "utils/small_vector.hh"
 #include "utils/log.hh"
 #include "bytes.hh"

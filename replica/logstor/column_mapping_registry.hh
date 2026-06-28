@@ -8,6 +8,7 @@
 #pragma once
 
 #include <concepts>
+#include <stdexcept>
 #include <unordered_map>
 
 #include "bytes.hh"

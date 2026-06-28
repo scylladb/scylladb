@@ -8,7 +8,13 @@
 
 #pragma once
 
+#include <cstdint>
+#include <utility>
 #include <seastar/util/log.hh>
+#include <cstddef>
+#include <cassert>
+#include <span>
+#include <source_location>
 #include "utils/assert.hh"
 
 extern seastar::logger trie_logger;

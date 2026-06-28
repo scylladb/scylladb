@@ -8,6 +8,11 @@
 
 #pragma once
 
+#include <coroutine>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <utility>
 #include "utils/assert.hh"
 #include <seastar/core/reactor.hh>
 #include <seastar/core/coroutine.hh>

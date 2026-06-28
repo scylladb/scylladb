@@ -1,5 +1,10 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
+#include <limits>
+#include <type_traits>
+#include <cstring>
 /*
  * Copyright (C) 2014-present ScyllaDB
  */

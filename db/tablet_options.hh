@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <optional>
+#include <sys/types.h> // ssize_t
 #include <map>
 
 #include <seastar/core/sstring.hh>

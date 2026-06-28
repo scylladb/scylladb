@@ -7,6 +7,9 @@
  */
 #pragma once
 
+#include <chrono>
+#include <cstddef>
+#include <utility>
 #include <seastar/core/lowres_clock.hh>
 
 #include <unordered_map>

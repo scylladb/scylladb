@@ -10,6 +10,9 @@
 
 #pragma once
 
+#include <exception>
+#include <functional>
+#include <string>
 #include <vector>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/shared_ptr.hh>

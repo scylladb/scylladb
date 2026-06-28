@@ -10,6 +10,9 @@
 
 #pragma once
 
+#include <cstddef>
+#include <optional>
+#include <string_view>
 #include "service/migration_listener.hh"
 #include "gms/endpoint_state.hh"
 #include <seastar/core/abort_source.hh>

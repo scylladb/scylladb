@@ -8,6 +8,12 @@
 
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 #include "streaming/stream_reason.hh"
 #include "tasks/task_manager.hh"
 

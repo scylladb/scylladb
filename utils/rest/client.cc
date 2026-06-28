@@ -13,6 +13,7 @@
 #include <seastar/net/dns.hh>
 #include <seastar/util/iostream.hh>
 #include <seastar/util/short_streams.hh>
+#include <coroutine>
 
 #include "client.hh"
 #include "utils/http.hh"

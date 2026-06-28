@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <cstddef>
+#include <utility>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/shared_ptr.hh>
 

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <functional>
 #include <seastar/core/future.hh>
 #include <seastar/util/bool_class.hh>
 

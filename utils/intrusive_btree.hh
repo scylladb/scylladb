@@ -8,6 +8,15 @@
 
 #pragma once
 
+#include <algorithm>
+#include <compare>
+#include <concepts>
+#include <cstddef>
+#include <cstdlib>
+#include <iterator>
+#include <utility>
+#include <vector>
+#include <sys/types.h> // ssize_t
 #include <boost/intrusive/parent_from_member.hpp>
 #include <seastar/util/alloc_failure_injector.hh>
 #include <cassert>
