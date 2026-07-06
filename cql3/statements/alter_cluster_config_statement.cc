@@ -81,7 +81,7 @@ void validate_object_storage_endpoints_in_use(query_processor& qp, const std::op
                     "Keyspace '{}' uses the object storage endpoint '{}': set a list that has it instead of removing the option",
                     metadata->name(), storage->endpoint));
         }
-        const auto type = storage->type | std::views::transform(&tolower) | std::ranges::to<std::string>();
+        const auto type = storage->type | std::views::transform([] (unsigned char c) { return ::tolower(c); }) | std::ranges::to<std::string>();
         const auto defined = std::ranges::any_of(endpoints, [&] (const db::object_storage_endpoint_param& ep) {
             return ep.key() == storage->endpoint && ep.is_storage_of_type(type);
         });
