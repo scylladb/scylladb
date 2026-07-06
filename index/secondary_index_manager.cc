@@ -248,7 +248,7 @@ static const custom_class_map::value_type* find_custom_class(const sstring& clas
     };
 
     sstring lower_class_name = class_name;
-    std::transform(lower_class_name.begin(), lower_class_name.end(), lower_class_name.begin(), ::tolower);
+    std::transform(lower_class_name.begin(), lower_class_name.end(), lower_class_name.begin(), [](unsigned char c){ return std::tolower(c); });
 
     auto class_it = classes.find(lower_class_name);
     if (class_it == classes.end()) {
