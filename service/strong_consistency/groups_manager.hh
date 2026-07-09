@@ -13,6 +13,7 @@
 #include "locator/tablet_metadata_guard.hh"
 #include "message/messaging_service.hh"
 #include "service/raft/raft_group_registry.hh"
+#include "service/raft/bounded_clock_adjtimex.hh"
 #include "service/strong_consistency/table_metrics.hh"
 #include "service/topology_guard.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
@@ -229,6 +230,16 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // without waiting for the next tick, and broken when the shard stops.
     condition_variable _colocation_cond;
     future<> _leader_colocator = make_ready_future<>();
+    // LeaseGuard clock backend, shared by all raft groups on this shard. Reads
+    // bounded-uncertainty time from the kernel NTP state. It is stateless and
+    // outlives every raft::server this manager creates (servers are stopped in
+    // stop()/schedule_raft_group_deletion() before the manager is destroyed),
+    // so passing a reference to it in each server's leaseguard configuration is
+    // safe. With leader leases disabled only its elapsed-time reading is used.
+    service::bounded_clock_adjtimex _bounded_clock;
+    // The lease duration (Delta) every group on this shard uses; see
+    // lease_duration() in the .cc.
+    std::chrono::milliseconds _lease_duration{};
 
     // Should be called on the shard that hosts the Raft group
     future<> start_raft_group(locator::global_tablet_id tablet,
