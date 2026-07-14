@@ -1449,6 +1449,7 @@ scylla_core = (['message/messaging_service.cc',
                 'service/raft/group0_voter_handler.cc',
                 'service/raft/raft_sys_table_storage.cc',
                 'service/raft/bounded_clock_adjtimex.cc',
+                'service/raft/bounded_clock_clockbound.cc',
                 'serializer.cc',
                 'release.cc',
                 'service/raft/raft_metrics.cc',
@@ -2935,7 +2936,7 @@ pkgs.append('lua53' if have_pkg('lua53') else 'lua')
 if args.skip_conan:
     # The system's versions of the libraries that conanfile.py requires,
     # whatever their version. Keep this list in sync with conanfile.py.
-    pkgs += ['libdeflate', 'libxxhash']
+    pkgs += ['libdeflate', 'libxxhash', 'clockbound']
 
 
 libs = ' '.join([maybe_static(args.staticyamlcpp, '-lyaml-cpp'), '-latomic', '-lz', '-lsnappy', '-lcrypto',
