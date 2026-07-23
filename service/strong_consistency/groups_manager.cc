@@ -80,6 +80,18 @@ static raft_ticker_type::duration get_tick_interval() {
             .value_or(raft_tick_interval);
 }
 
+// The tablet map that names gid as the group of tablet, or null when the table was dropped,
+// the tablet was renumbered by a resize, or the map names another group.
+static const tablet_map* tablet_map_of_group(const tablet_metadata& tablets, global_tablet_id tablet, raft::group_id gid) {
+    if (!tablets.has_tablet_map(tablet.table)) {
+        return nullptr;
+    }
+    const auto& tmap = tablets.get_tablet_map(tablet.table);
+    const bool named = tmap.has_raft_info() && tablet.tablet.value() < tmap.tablet_count()
+            && tmap.get_tablet_raft_info(tablet.tablet).group_id == gid;
+    return named ? &tmap : nullptr;
+}
+
 // Returns the tokens the given group is responsible for: the range of the tablet it serves, or, for
 // a group which replaces the tablet's group once a resize is finalized, the range of the tablet it
 // will serve then. The range is the same before and after the finalization, and overlaps the
@@ -714,6 +726,26 @@ future<> groups_manager::wait_for_group_deletion(raft::group_id group_id) {
     }
 }
 
+future<groups_manager::applied_seal_per_group> groups_manager::get_applied_seals(const tablet_per_group& groups) const {
+    const auto tm = _db.get_token_metadata_ptr();
+    applied_seal_per_group res;
+    res.reserve(groups.size());
+    for (const auto& [gid, tablet] : groups) {
+        co_await coroutine::maybe_yield();
+        // This shard's map may be a version past the one the caller checked the group against.
+        if (!tablet_map_of_group(tm->tablets(), tablet, gid)) {
+            continue;
+        }
+        // Not the newest data: promotion picks among the seals, so it would not change the choice,
+        // and a replica with no seals yet, such as a pending one before its snapshot transfer,
+        // holds the promotion back.
+        if (const auto boundaries = seal_boundaries_for(gid)) {
+            res[gid] = boundaries->newest;
+        }
+    }
+    co_return res;
+}
+
 void groups_manager::init_messaging_service() {
     ser::groups_manager_rpc_verbs::register_wait_for_raft_groups_to_start(&_ms,
         [this] (rpc::opt_time_point timeout, raft::server_id dst_id, table_id table) -> future<> {
@@ -758,6 +790,46 @@ void groups_manager::init_messaging_service() {
             });
         }
     );
+    ser::groups_manager_rpc_verbs::register_get_local_applied_seals(&_ms,
+        [this] (raft::server_id dst_id, service::fencing_token fence, tablet_per_group groups) -> future<applied_seal_per_group> {
+            if (_raft_gr.get_my_raft_id() != dst_id) {
+                throw raft_destination_id_not_correct{_raft_gr.get_my_raft_id(), dst_id};
+            }
+            const auto tm = _db.get_token_metadata_ptr();
+            const auto my_host = tm->get_my_id();
+            if (auto stale = _qp.proxy().check_fence(fence, my_host); stale) {
+                throw std::move(*stale);
+            }
+
+            // The fence keeps the caller's view of the tablets at most one version behind ours.
+            // A group is left out of the answer when its table was dropped meanwhile, when its
+            // tablet was renumbered by a resize, or when its replica has just left this host.
+            applied_seal_per_group result;
+            std::unordered_map<shard_id, tablet_per_group> by_shard;
+            for (const auto& [gid, tablet] : groups) {
+                co_await coroutine::maybe_yield();
+                const auto* tmap = tablet_map_of_group(tm->tablets(), tablet, gid);
+                if (!tmap) {
+                    continue;
+                }
+                if (const auto shard = locator::get_shard_for_reads(*tmap, tablet.tablet, my_host)) {
+                    by_shard[*shard].emplace(gid, tablet);
+                }
+            }
+
+            co_await coroutine::parallel_for_each(by_shard, [&] (this auto, const auto& entry) -> future<> {
+                const auto& [shard, local_groups] = entry;
+                auto seals = co_await container().invoke_on(shard, [&local_groups] (groups_manager& gm) -> future<foreign_ptr<std::unique_ptr<applied_seal_per_group>>> {
+                    co_return make_foreign(std::make_unique<applied_seal_per_group>(co_await gm.get_applied_seals(local_groups)));
+                });
+                for (const auto& [gid, ts] : *seals) {
+                    result[gid] = ts;
+                    co_await coroutine::maybe_yield();
+                }
+            });
+            co_return result;
+        }
+    );
 }
 
 future<> groups_manager::uninit_messaging_service() {
@@ -770,15 +842,14 @@ std::optional<shard_id> groups_manager::find_shard_for_tablet(global_tablet_id t
     }
     auto erm = _db.find_column_family(tablet.table).get_effective_replication_map();
     const auto& tm = erm->get_token_metadata();
-    const auto& tablet_map = tm.tablets().get_tablet_map(tablet.table);
     // The caller entered the topology session, so this map is the one the coordinator resolved
     // expected_gid from, not an older one; a tablet naming another group here is a bug.
-    if (!tablet_map.has_raft_info() || tablet.tablet.value() >= tablet_map.tablet_count()
-            || tablet_map.get_tablet_raft_info(tablet.tablet).group_id != expected_gid) {
+    const auto* tablet_map = tablet_map_of_group(tm.tablets(), tablet, expected_gid);
+    if (!tablet_map) {
         on_internal_error(logger, format("truncate_strongly_consistent_tablet: tablet {} does not map to group {} on this host",
                 tablet, expected_gid));
     }
-    return locator::get_shard_for_reads(tablet_map, tablet.tablet, tm.get_my_id());
+    return locator::get_shard_for_reads(*tablet_map, tablet.tablet, tm.get_my_id());
 }
 
 future<bool> groups_manager::truncate_tablet_group(raft::group_id gid, utils::UUID request_id,
