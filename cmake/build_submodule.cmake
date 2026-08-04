@@ -1,5 +1,6 @@
 function(build_submodule name dir)
-  cmake_parse_arguments(parsed_args "NOARCH" "" "" ${ARGN})
+  # DEPENDS: extra files whose change must rebuild the package
+  cmake_parse_arguments(parsed_args "NOARCH" "" "DEPENDS" ${ARGN})
   set(version_release "${Scylla_VERSION}-${Scylla_RELEASE}")
   set(product_version_release
     "${Scylla_PRODUCT}-${Scylla_VERSION}-${Scylla_RELEASE}")
@@ -14,6 +15,7 @@ function(build_submodule name dir)
   add_custom_command(
     OUTPUT ${reloc_pkg}
     COMMAND reloc/build_reloc.sh --version ${product_version_release} --nodeps ${reloc_args}
+    DEPENDS ${parsed_args_DEPENDS}
     WORKING_DIRECTORY "${working_dir}"
     JOB_POOL submodule_pool)
   add_custom_target(dist-${name}-tar
