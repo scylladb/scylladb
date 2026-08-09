@@ -281,3 +281,106 @@ rows repair master sent.
 
 - repair_stream_cmd::error
 Notifies an error has happened on the follower.
+
+## Repair of logstor tables
+
+Logstor tables (see `docs/dev/logstor.md`) are repaired with the same wire
+protocol and the same row level repair algorithm, with a few adjustments to the
+algorithm.
+
+### Why logstor is different
+
+- A logstor record holds a whole partition. Logstor tables have a partition key
+only, so a partition is one row at the empty clustering key, or a partition
+tombstone, or both.
+
+- A logstor write *replaces* the partition. The index keeps the record with the
+highest record timestamp, and two records of the same key are never merged.
+
+- By design, logstor does not support partial writes, so a write sets all
+the columns of the row, or deletes the partition.
+
+The LSM storage engine merges all the mutations of a partition at cell level.
+Because a write sets all the columns, this merge and the replacement rule of
+logstor give the same result, which is the version with the newer timestamp. The
+two rules give different results only for versions with equal timestamps (see
+"Known limitations" below).
+
+Repair still has to reconcile whole partitions, because a partition can produce
+two repair rows, the partition tombstone and the row. Normal row level repair
+sends only the rows that differ, so a replica can receive only one of the two
+rows, and then the replica does not store the same record as the master. The
+records of the replicas never converge, and each later repair finds the partition
+different again. This is the reason for all the adjustments below.
+
+### Sync boundaries are partition aligned
+
+Whole-partition reconciliation only works if all fragments of a partition land in
+the same sync window. A logstor partition can produce two repair rows: a
+`partition_start` carrying a partition tombstone, plus the row. A sync boundary
+between them would make the master merge a partial partition and drop the
+tombstone or the row, which can resurrect deleted data. Logstor sessions
+therefore align the sync windows to partitions.
+
+### Whole-partition convergence on the master
+
+After Step B the master's working row buffer holds every distinct version of
+every row from all replicas. For logstor tables the master then converges that
+buffer (`converge_working_row_buf_for_logstor()`):
+
+1. group the buffered rows by partition key (rows of a partition are contiguous)
+2. for every partition that repair touched, that is, one that has a row pulled
+from a follower and more than one version to merge, merge all its versions into a
+single `mutation`
+3. expand the merged mutation back into repair rows, mark them dirty so the
+master flushes and sends them, and recompute the combined hash
+4. if the expanded rows have the same hashes as the master's own rows, keep the
+master's own rows, which are not dirty, and drop the pulled rows, so that the
+master does not write a partition that it already stores
+
+This is the same cell level reconciliation the LSM merge does, with the same row
+marker, cell and tombstone rules. Repair does not rely on logstor's index level
+replacement
+rule, which compares record timestamps only: it computes the reconciled partition
+first and writes it as a single record.
+
+The rest of the pipeline is unchanged. The master flush writes the converged
+partition to the local logstor, replacing the stale version, and Step C computes
+`master - peer` over the converged rows.
+
+Step C has one adjustment. Instead of selecting the rows whose hash is in the set
+diff, `put_row_diff` uses
+`copy_partitions_from_working_row_buf_within_set_diff()`, which sends every row
+of a partition that has at least one row in the set diff. A follower must receive
+the complete converged partition; a partial partition would replace its record
+and lose data. The `needs_all_rows` case sends the whole row buffer as before, so
+it is whole-partition already.
+
+### Applying rows
+
+`make_repair_writer()` picks the writer by storage backend. Normal tables write
+streaming SSTables, which logstor does not have. Logstor tables get
+`logstor_repair_writer_impl`, which rebuilds logical mutations and applies them
+directly. The `repair_writer` interface and the repair protocol are unchanged,
+only the sink differs. The master's local flush uses the same writer.
+
+The sink consumes the fragment stream and, per partition:
+
+1. rebuilds one `mutation`
+2. computes the destination shards with `sharder.shard_for_writes(token)`
+3. sends the frozen mutation to every destination shard
+4. on the destination shard,  calls `table::apply()`, which routes to
+`logstor::write()`
+
+### Known limitations
+
+- Equal timestamps (SCYLLADB-6194): repair merges two versions that have the
+same timestamp cell by cell, but the index replaces a record with a new record of
+an equal timestamp, so a retried or replayed write can undo the repair.
+
+- Large merged partitions (SCYLLADB-6644): when the merged partition is larger
+than the maximum record size, the write fails, so repair of the tablet fails on
+every run.
+
+- Incremental repair (SCYLLADB-5765): logstor tables do not support incremental
+repair, so repair of a logstor table is always a full repair.
