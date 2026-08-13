@@ -21,7 +21,7 @@ from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError
 from test.pylib.tablets import get_tablet_replica
-from test.pylib.util import wait_for_cql_and_get_hosts
+from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.cluster.util import new_test_keyspace, new_test_table, reconnect_driver, FeatureConfig, set_cluster_config
 
 
@@ -862,6 +862,102 @@ async def test_repair_rejects_equal_start_and_end_token(manager):
     with pytest.raises(HTTPError, match="Start and end tokens must be different"):
         await manager.api.client.post_json(f"/storage_service/repair_async/ks",
                                            host=servers[0].ip_addr, params=params)
+
+
+async def test_repair_batched_stream_rack_compression_and_dict(manager: ScyllaClusterManager) -> None:
+    """
+    Batched repair over the wire with real LZ4 compression and dict training enabled -
+    the unit tests only cover the grouping logic in isolation, no rpc::sink/compression.
+
+    internode_compression: rack (cross-rack/dc only, not 'all') with the two nodes in
+    different racks, so repair traffic between them is actually compressed. zstd stays
+    at its default-disabled 0 cpu fraction, so this is the LZ4 path specifically.
+    """
+    # Small row counts: every send is batched, even a batch of 1.
+    # Hints off: they would resync node2 on restart, leaving repair no diff to send.
+    cfg = {
+        'internode_compression': 'rack',
+        'internode_compression_enable_advanced': True,
+        'internode_compression_zstd_max_cpu_fraction': 0.0,
+        'rpc_dict_training_when': 'when_leader',
+        'rpc_dict_training_min_bytes': 64 * 1024,  # >= 5 sampler pages (8096 B), or zstd training fails
+        'rpc_dict_training_min_time_seconds': 0,
+        'hinted_handoff_enabled': False,
+    }
+    cmdline = ['--logger-log-level=repair=trace']
+    node1, node2 = await manager.servers_add(2, config=cfg, cmdline=cmdline, auto_rack_dc="dc1")
+
+    cql = manager.get_cql()
+    await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 30)
+
+    async with (new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1}") as ks,
+                new_test_table(manager, ks, "pk int PRIMARY KEY, v text") as table):
+
+        write_stmt = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+        row_value = "x" * 200
+        synced_rows = 300
+        diff_rows = 150
+
+        write_stmt.consistency_level = ConsistencyLevel.ALL
+        await asyncio.gather(*[cql.run_async(write_stmt, [pk, row_value]) for pk in range(synced_rows)])
+
+        # Seed the dict trainer before repair, so repair traffic is dict-compressed too.
+        async def dict_trained():
+            rows = list(cql.execute("SELECT data FROM system.dicts"))
+            return rows if rows else None
+        await wait_for(dict_trained, time.time() + 60)
+
+        # Each node misses rows which the other one has, so the repair master both gets and puts rows.
+        write_stmt.consistency_level = ConsistencyLevel.ONE
+        total_rows = synced_rows
+        for down in (node2, node1):
+            await manager.server_stop_gracefully(down.server_id)
+            await asyncio.gather(*[cql.run_async(write_stmt, [pk, row_value])
+                                   for pk in range(total_rows, total_rows + diff_rows)])
+            total_rows += diff_rows
+            await manager.server_start(down.server_id, wait_others=1)
+            _, host2 = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 30)
+
+        # The tablet repair master is the tablet's primary replica, so either node may log each line.
+        logs = [await manager.server_open_log(s.server_id) for s in (node1, node2)]
+        marks = [await log.mark() for log in logs]
+
+        async def wait_any_log(pattern):
+            tasks = [asyncio.create_task(log.wait_for(pattern, from_mark=mark)) for log, mark in zip(logs, marks)]
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            done.pop().result()
+
+        metrics_before = await manager.metrics.query(node1.ip_addr)
+        await manager.api.repair(node1.ip_addr, *table.split("."))
+        metrics_after = await manager.metrics.query(node1.ip_addr)
+
+        # Batched algorithm was negotiated and actually used to move real data, not just offered.
+        await wait_any_log(r"common_diff_detect_algorithms=.*send_full_set_rpc_stream_batched")
+        await wait_any_log(r"send_hashes: batch of")
+        for log, mark in zip(logs, marks):
+            batches = [int(m.group(1)) for _, m in await log.grep(r"send_rows: batch of (\d+)", from_mark=mark)]
+            assert len(batches) > 1 and max(batches) > 1 and sum(batches) == diff_rows
+
+        # Compression (LZ4, zstd disabled) actually engaged on the wire.
+        def lz4_bytes(metrics, name):
+            return metrics.get(name, {"algorithm": "lz4"}) or 0
+        sent_delta = (lz4_bytes(metrics_after, "scylla_rpc_compression_bytes_sent")
+                      - lz4_bytes(metrics_before, "scylla_rpc_compression_bytes_sent"))
+        compressed_delta = (lz4_bytes(metrics_after, "scylla_rpc_compression_compressed_bytes_sent")
+                             - lz4_bytes(metrics_before, "scylla_rpc_compression_compressed_bytes_sent"))
+        assert sent_delta > 5_000, f"expected a meaningful volume of lz4-compressed repair traffic, got {sent_delta}"
+        assert 0 < compressed_delta < sent_delta
+
+        # Stop node1 so the read is served only by node2, and check it caught up.
+        await manager.server_stop_gracefully(node1.server_id)
+        count_stmt = SimpleStatement(f"SELECT count(*) FROM {table}", consistency_level=ConsistencyLevel.ONE)
+        count = cql.execute(count_stmt, host=host2).one()[0]
+        assert count == total_rows
+        await manager.server_start(node1.server_id, wait_others=1)
+        await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 30)
 
 
 # ---------------------------------------------------------------------------
