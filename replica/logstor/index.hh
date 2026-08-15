@@ -707,16 +707,19 @@ public:
         }
     }
 
-    // Returns the number of keys whose token is in the range.
-    // The batch and its read guard end before each yield, so that the count does not make a
-    // segment free wait.
-    future<uint64_t> count_keys_in_token_range(dht::token_range tr) const {
+    // Returns the number of keys whose token is in the range, or nullopt when the range holds more
+    // than `limit` keys. The count visits at most `limit` + 1 entries and does not yield.
+    std::optional<uint64_t> count_keys_in_token_range(const dht::token_range& tr, uint64_t limit) const {
+        logalloc::reclaim_lock lock(_region);
+        auto [current, end] = range_positions(tr);
         uint64_t count = 0;
-        auto s = scan(tr);
-        while (s.next_batch(default_scan_batch_size, [&count] (const scanned_entry&) { ++count; })) {
-            co_await coroutine::maybe_yield();
+        for (; current != end; ++current) {
+            if (count == limit) {
+                return std::nullopt;
+            }
+            ++count;
         }
-        co_return count;
+        return count;
     }
 
     // Returns what the index holds now.
