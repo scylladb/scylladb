@@ -44,7 +44,7 @@ public:
     collection_mutation release_collection_mutation() && { return std::move(_data); }
     bytes_view serialize() const;
     bool equals(const abstract_type& type, const atomic_cell_or_collection& other) const;
-    size_t external_memory_usage(const abstract_type&) const;
+    size_t external_memory_usage() const;
 
     class printer {
         const column_definition& _cdef;
