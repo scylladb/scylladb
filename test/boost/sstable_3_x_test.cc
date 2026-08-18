@@ -5885,6 +5885,53 @@ SEASTAR_TEST_CASE(test_legacy_udt_in_collection_table) {
   });
 }
 
+// The writer stores a UDT cell path (2-byte field index) as-is, so only the
+// reader's validation in consume_column() rejects a malformed one.
+SEASTAR_TEST_CASE(test_malformed_udt_field_index_mx) {
+  return test_env::do_with_async([] (test_env& env) {
+    sstables::scoped_no_abort_on_malformed_sstable_error no_abort;
+    auto ut = user_type_impl::get_instance("ks", to_bytes("ut"),
+            {to_bytes("a"), to_bytes("b")},
+            {int32_type, int32_type}, true);
+    auto s = schema_builder(this_smp_shard_count(), "ks", "t")
+        .with_column("pk", int32_type, column_kind::partition_key)
+        .with_column("u", ut)
+        .set_compressor_params(compression_parameters::no_compression())
+        .build();
+    auto u_cdef = s->get_column_definition(to_bytes("u"));
+    BOOST_REQUIRE(u_cdef);
+
+    auto write_and_read_malformed = [&] (bytes cell_path, const sstring& expected_msg) {
+        mutation mut{s, partition_key::from_deeply_exploded(*s, {0})};
+        auto ckey = clustering_key::make_empty();
+        {
+            collection_mutation_writer w({});
+            w.push_back(bytes_view(cell_path),
+                atomic_cell::make_live(*int32_type, write_timestamp, int32_type->decompose(0), atomic_cell::collection_member::yes));
+            mut.set_clustered_cell(ckey, *u_cdef, std::move(w).finish());
+        }
+        auto sst = make_sstable_containing(env.make_sstable(s, sstables::get_highest_sstable_version()), {std::move(mut)}, validate::no).get();
+        BOOST_REQUIRE_EXCEPTION(
+            with_closeable(sst->make_reader(s, env.make_reader_permit(), query::full_partition_range, s->full_slice()),
+                    [] (mutation_reader& reader) { return read_mutation_from_mutation_reader(reader); }).get(),
+            sstables::malformed_sstable_exception,
+            exception_predicate::message_contains(expected_msg));
+    };
+
+    // Cell path is not a 2-byte field index.
+    write_and_read_malformed(bytes(4, '\0'), "wrong size of field index");
+    // Field index (big-endian 2-byte) out of range: ut has only fields 0 and 1.
+    auto oob_path = bytes(2, '\0');
+    oob_path[1] = 5;
+    write_and_read_malformed(std::move(oob_path), "field index too big");
+    // High bit set: deserialize_field_index() reads a signed int16_t, so this
+    // sign-extends to a huge size_t index rather than 32768.
+    auto neg_path = bytes(2, '\0');
+    neg_path[0] = 0x80;
+    write_and_read_malformed(std::move(neg_path), "field index too big");
+  });
+}
+
 SEASTAR_TEST_CASE(test_compression_premature_eof) {
     return test_env::do_with_async([] (test_env& env) {
         sstables::scoped_no_abort_on_malformed_sstable_error no_abort;
