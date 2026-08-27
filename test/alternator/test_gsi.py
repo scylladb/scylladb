@@ -18,6 +18,7 @@ import time
 import itertools
 from botocore.exceptions import ClientError
 from .util import create_test_table, random_string, random_bytes, full_scan, full_query, multiset, list_tables, new_test_table, wait_for_gsi, unique_table_name, scylla_config_temporary, client_no_transform
+from .test_scan import disable_tombstone_gc
 
 # GSIs only support eventually consistent reads, so tests that involve
 # writing to a table and then expect to read something from it cannot be
@@ -2417,7 +2418,8 @@ def test_gsi_without_sort_key_query_paging(test_table_gsi_2):
 # of deleted items: A page may end on a deleted item - the GSI has a long run
 # of tombstones although the base table has just one tombstone per partition.
 # The test is scylla_only because it lowers Scylla's query_tombstone_page_limit.
-def test_gsi_without_sort_key_query_paging_deleted_items(dynamodb, test_table_gsi_2, scylla_only):
+def test_gsi_without_sort_key_query_paging_deleted_items(dynamodb, cql, test_table_gsi_2, scylla_only):
+    disable_tombstone_gc(cql, test_table_gsi_2, view=':hello')
     x = random_string()
     prefix = random_string()
     items = [{'p': f'{prefix}{i:02d}', 'x': x} for i in range(60)]
@@ -2457,7 +2459,8 @@ def test_gsi_without_sort_key_query_paging_deleted_items(dynamodb, test_table_gs
 # scylla_only because it lowers Scylla's query_tombstone_page_limit, to end a
 # page after a single tombstone. Reproduces SCYLLADB-5293.
 @pytest.mark.xfail(reason='SCYLLADB-5293')
-def test_gsi_query_paging_after_partition_tombstone(dynamodb, test_table_gsi_6, scylla_only):
+def test_gsi_query_paging_after_partition_tombstone(dynamodb, cql, test_table_gsi_6, scylla_only):
+    disable_tombstone_gc(cql, test_table_gsi_6, view=':gsi_ss')
     p = random_string()
     item = {'p': p, 's': random_string()}
     key_conditions = {'p': {'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}}

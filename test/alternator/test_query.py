@@ -19,6 +19,7 @@ from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
 
 from test.alternator.util import random_string, random_bytes, full_query, multiset, scylla_config_temporary
+from test.alternator.test_scan import disable_tombstone_gc
 
 python_compare_op_dict = {"LE": operator.le, "LT": operator.lt, "GE": operator.ge, "GT": operator.gt}
 
@@ -489,7 +490,8 @@ def test_query_no_sort_key_paging_big_item(test_table_s, scylla_only):
 # a page must not have a LastEvaluatedKey, and an item written again after
 # its deletion must be returned. The test is scylla_only because it lowers
 # Scylla's query_tombstone_page_limit.
-def test_query_no_sort_key_paging_tombstones(dynamodb, test_table_s, scylla_only):
+def test_query_no_sort_key_paging_tombstones(dynamodb, cql, test_table_s, scylla_only):
+    disable_tombstone_gc(cql, test_table_s)
     p1 = random_string()
     p2 = random_string()
     # p1 is deleted, p2 is deleted and then written again.
@@ -718,7 +720,8 @@ def test_query_reverse_paging(sort_key_op, test_table_sn):
 # temporarily lower query_tombstone_page_limit, so the test doesn't need many
 # thousands of deletions. The test is scylla_only because DynamoDB doesn't
 # have this limit.
-def test_query_paging_deleted_items(dynamodb, test_table_sn, scylla_only):
+def test_query_paging_deleted_items(dynamodb, cql, test_table_sn, scylla_only):
+    disable_tombstone_gc(cql, test_table_sn)
     p = random_string()
     live = [c for c in range(100) if c % 10 == 0]
     with test_table_sn.batch_writer() as batch:
@@ -765,6 +768,7 @@ def test_query_paging_deleted_items(dynamodb, test_table_sn, scylla_only):
 # right items or fails with a clear error. The test is scylla_only because
 # it uses CQL and lowers Scylla's query_tombstone_page_limit.
 def test_query_paging_cql_range_tombstones(dynamodb, cql, test_table_ss, scylla_only):
+    disable_tombstone_gc(cql, test_table_ss)
     p = random_string()
     # 'l' and 'y' are just after the end of a range tombstone, so a page may
     # end just before them.
