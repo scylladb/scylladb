@@ -1087,26 +1087,20 @@ private:
         // was either stopped abruptly (e.g. out of disk space) or deliberately
         // (e.g. nodetool stop COMPACTION).
         //
-        // _unused_garbage_collected_sstables is included because a sealed GC
-        // sstable that was never consumed is not tracked anywhere else: it is not
-        // in _new_unused_sstables (it only lands there once
-        // consume_unused_garbage_collected_sstables() runs) and sealing cleared
-        // its implicit deletion mark, so ~sstable() would leave its files behind.
-        //
-        // _used_garbage_collected_sstables is deliberately NOT included: those were
-        // already added to the table's sstable set and are still live there after an
-        // interrupted compaction. Marking them would delete files still referenced
-        // by the sstable set.
-        auto mark_for_deletion = [this] (const auto& sstables) {
-            for (auto& sst : sstables) {
-                log_debug("Deleting sstable {} of interrupted compaction for {}.{}", sst->get_filename(), _schema->ks_name(), _schema->cf_name());
-                sst->mark_for_deletion();
-            }
-        };
-        mark_for_deletion(_new_partial_sstables);
-        mark_for_deletion(_new_unused_sstables);
-        mark_for_deletion(_unused_garbage_collected_sstables);
-        _unused_garbage_collected_sstables.clear();
+        // Partial sstables are normally unsealed: a restart garbage collects them
+        // through their temporary TOC, so marking them is enough. One that failed
+        // in open_data() right after sealing is sealed, and only gets the mark.
+        for (auto& sst : _new_partial_sstables) {
+            sst->mark_for_deletion();
+            log_debug("Deleting partially written sstable {} of interrupted compaction for {}.{}",
+                    sst->get_filename(), _schema->ks_name(), _schema->cf_name());
+        }
+
+        // Sealed outputs never handed to the replacer and sealed GC sstables never
+        // consumed go through the pending deletion log. The used GC sstables are not
+        // included: they are in the sstable set and leave it through the replacer.
+        delete_unattached_sstables(std::exchange(_new_unused_sstables, {}));
+        delete_unattached_sstables(std::exchange(_unused_garbage_collected_sstables, {}));
     }
 protected:
     // Deletes sstables this compaction created but never attached to the table,
