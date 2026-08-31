@@ -8,8 +8,19 @@
 
 #include "test/lib/scylla_test_case.hh"
 
-#include <seastar/util/defer.hh>
+#include <chrono>
+#include <exception>
+#include <new>
+#include <optional>
+
+#include <seastar/core/deleter.hh>
 #include <seastar/core/memory.hh>
+#include <seastar/core/shared_future.hh>
+#include <seastar/core/temporary_buffer.hh>
+#include <seastar/core/thread.hh>
+#include <seastar/util/alloc_failure_injector.hh>
+#include <seastar/util/defer.hh>
+#include <seastar/util/later.hh>
 #include <seastar/util/memory-data-source.hh>
 #include "utils/base64.hh"
 #include "utils/rjson.hh"
@@ -19,6 +30,7 @@
 #include "cdc/generation.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
+#include "alternator/server.hh"
 #include "dht/token-sharding.hh"
 #include "alternator/expressions.hh"
 #include "alternator/streams.hh"
@@ -27,11 +39,282 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/core/with_scheduling_group.hh>
+#include <seastar/core/with_timeout.hh>
 
 namespace alternator {
     const cdc::stream_id& find_parent_shard_in_previous_generation(db_clock::time_point prev_timestamp, const utils::chunked_vector<cdc::stream_id>& prev_streams, const cdc::stream_id& child);
     extern const sstring SPURIOUS_RANGE_KEY_ADDED_TO_GSI_AND_USER_DIDNT_SPECIFY_RANGE_KEY_TAG_KEY;
     extern const sstring NUMBER_OF_USER_SPECIFIED_GSI_RANGE_KEYS_TAG_KEY;
+}
+
+BOOST_AUTO_TEST_CASE(test_yieldable_json_parsing_uses_content_size) {
+    // Regression test for #31298, part of #5943: the threshold applies to the
+    // sum of chunk bytes, not to the number of chunks.
+    using json_parser = alternator::server::json_parser;
+    constexpr auto threshold = json_parser::yieldable_parsing_threshold;
+    alternator::chunked_content content;
+    BOOST_REQUIRE(!json_parser::should_parse_json_yieldably(content));
+
+    content.emplace_back(threshold - 1);
+    BOOST_REQUIRE(!json_parser::should_parse_json_yieldably(content));
+    content.clear();
+
+    content.emplace_back(threshold);
+    BOOST_REQUIRE(json_parser::should_parse_json_yieldably(content));
+    content.clear();
+
+    content.emplace_back(threshold / 2);
+    content.emplace_back(threshold / 2 - 1);
+    BOOST_REQUIRE(!json_parser::should_parse_json_yieldably(content));
+
+    content.emplace_back(1);
+    BOOST_REQUIRE(json_parser::should_parse_json_yieldably(content));
+}
+
+SEASTAR_THREAD_TEST_CASE(test_yieldable_json_parsing_preserves_scheduling_group) {
+    auto run = async([] {
+        // #31298 makes the threaded path normal for large requests; it must keep
+        // charging parsing CPU to the authenticated user's service level.
+        const auto sg1 = create_scheduling_group("alternator_json_parser_test_1", 100).get();
+        auto destroy_sg1 = defer([&] noexcept { destroy_scheduling_group(sg1).get(); });
+        const auto sg2 = create_scheduling_group("alternator_json_parser_test_2", 100).get();
+        auto destroy_sg2 = defer([&] noexcept { destroy_scheduling_group(sg2).get(); });
+
+        alternator::server::json_parser parser;
+        auto stop_parser = defer([&] noexcept { parser.stop().get(); });
+        auto make_content = [] (std::optional<scheduling_group>& parsed_in) {
+            std::string document = R"({"value":")";
+            document.append(alternator::server::json_parser::yieldable_parsing_threshold, 'x');
+            document += R"("})";
+            temporary_buffer<char> buffer(document.data(), document.size());
+            auto* data = buffer.get_write();
+            auto size = buffer.size();
+            // chunked_content_stream releases this buffer while parsing it, so
+            // the deleter observes the parser thread's actual scheduling group.
+            auto deleter = make_deleter(buffer.release(), [&parsed_in] () noexcept {
+                parsed_in = current_scheduling_group();
+            });
+            alternator::chunked_content content;
+            content.emplace_back(data, size, std::move(deleter));
+            return content;
+        };
+
+        auto parse_in_group = [&parser, &make_content] (scheduling_group sg) {
+            std::optional<scheduling_group> parsed_in;
+            auto value = with_scheduling_group(sg, [&parser, content = make_content(parsed_in)] () mutable {
+                return parser.parse(std::move(content));
+            }).get();
+            BOOST_REQUIRE(parsed_in);
+            BOOST_REQUIRE(*parsed_in == sg);
+            return value;
+        };
+
+        BOOST_REQUIRE(parse_in_group(current_scheduling_group()).IsObject());
+        BOOST_REQUIRE(parse_in_group(sg1).IsObject());
+        BOOST_REQUIRE(parse_in_group(sg2).IsObject());
+    });
+    // A timeout retains the owned fixture without cancelling its live parses.
+    with_timeout(lowres_clock::now() + std::chrono::seconds(30), std::move(run)).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_yieldable_json_parsing_rejects_deep_nesting) {
+    auto run = async([] {
+        // A deeply nested request large enough for threaded parsing must return
+        // rjson::error from the nesting guard through either path, rather than
+        // overflow the parser thread's stack, including under ASAN.
+        constexpr size_t nested_levels = 4000;
+        std::string document;
+        document.reserve(nested_levels * 5 + 2);
+        for (size_t i = 0; i < nested_levels; ++i) {
+            document += R"({"":)";
+        }
+        document += "{}";
+        document.append(nested_levels, '}');
+
+        alternator::server::json_parser parser;
+        auto stop_parser = defer([&] noexcept { parser.stop().get(); });
+        auto make_content = [&document] {
+            alternator::chunked_content content;
+            content.emplace_back(document.data(), document.size());
+            return content;
+        };
+
+        BOOST_REQUIRE(alternator::server::json_parser::should_parse_json_yieldably(make_content()));
+        BOOST_REQUIRE_THROW(parser.parse(make_content()).get(), rjson::error);
+
+        const auto sg = create_scheduling_group("alternator_json_nested_test", 100).get();
+        auto destroy_sg = defer([&] noexcept { destroy_scheduling_group(sg).get(); });
+        BOOST_REQUIRE_THROW(with_scheduling_group(sg, [&parser, content = make_content()] () mutable {
+            return parser.parse(std::move(content));
+        }).get(), rjson::error);
+    });
+    // A timeout retains the owned fixture without cancelling its live parses.
+    with_timeout(lowres_clock::now() + std::chrono::seconds(30), std::move(run)).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_yieldable_json_parsing_has_per_group_admission) {
+    // Regression for #31318: a parse yielding in one service level must not
+    // hold up another service level, even with more requests queued behind it.
+    auto run = async([] {
+        const auto worker_group = current_scheduling_group();
+        const auto other_group = create_scheduling_group("alternator_json_admission_test", 100).get();
+        auto destroy_group = defer([&] noexcept { destroy_scheduling_group(other_group).get(); });
+        alternator::server::json_parser parser;
+        auto stop_parser = defer([&] noexcept { parser.stop().get(); });
+
+        auto make_content = [] (bool malformed = false) {
+            std::string document = R"({"value":")";
+            document.append(alternator::server::json_parser::yieldable_parsing_threshold, 'x');
+            document += malformed ? "\"" : "\"}";
+            alternator::chunked_content content;
+            content.emplace_back(document.data(), document.size());
+            return content;
+        };
+        auto parse_in_group = [&parser] (scheduling_group group, alternator::chunked_content content) {
+            return with_scheduling_group(group, [&parser, content = std::move(content)] () mutable {
+                return parser.parse(std::move(content));
+            }).discard_result();
+        };
+        auto drain_future = [] (future<>& f, std::exception_ptr& error) noexcept {
+            try {
+                f.get();
+            } catch (...) {
+                error = std::current_exception();
+            }
+        };
+
+        enum class failure_phase { none, before_parse, after_parse };
+        // Exercise both worker paths, parse outcomes, and setup unwinding before
+        // and after parsing starts. Release any held parse before draining it.
+        for (auto blocked_group : {worker_group, other_group}) {
+            const auto unblocked_group = blocked_group == worker_group ? other_group : worker_group;
+            for (bool malformed : {false, true}) {
+                for (auto phase : {failure_phase::none, failure_phase::before_parse, failure_phase::after_parse}) {
+                    promise<> entered;
+                    promise<> resume;
+                    promise<> queued_started;
+                    promise<> blocked_finished;
+                    // Allocate shared completion state before starting a parse.
+                    shared_promise<> independent;
+                    future<> blocked = make_ready_future<>();
+                    future<> queued = make_ready_future<>();
+                    future<> unblocked = make_ready_future<>();
+                    std::exception_ptr blocked_error;
+                    std::exception_ptr queued_error;
+                    std::exception_ptr unblocked_error;
+                    bool independent_progress = false;
+                    bool same_group_serialized = false;
+                    bool setup_failed = false;
+                    bool entered_parser = false;
+                    bool deleted_outside_parser = false;
+                    try {
+                        auto drain = defer([&] noexcept {
+                            drain_future(blocked, blocked_error);
+                            drain_future(queued, queued_error);
+                            drain_future(unblocked, unblocked_error);
+                        });
+                        auto release = defer([&] noexcept { resume.set_value(); });
+                        // yield() schedules setup outside any Seastar thread, so
+                        // the hook can distinguish setup cleanup from real parsing.
+                        blocked = seastar::yield().then([&, content = make_content(malformed)] () mutable {
+                            BOOST_REQUIRE(!thread::running_in_thread());
+                            auto buffer = std::move(content.front());
+                            content.clear();
+                            auto* data = buffer.get_write();
+                            auto size = buffer.size();
+                            auto deleter = make_deleter(buffer.release(), [&] () noexcept {
+                                if (!thread::running_in_thread()) {
+                                    deleted_outside_parser = true;
+                                    return;
+                                }
+                                entered_parser = true;
+                                entered.set_value();
+                                resume.get_future().get();
+                            });
+                            auto& injector = memory::local_failure_injector();
+                            auto cancel_injection = defer([&] noexcept { injector.cancel(); });
+                            if (phase == failure_phase::before_parse) {
+#ifdef SEASTAR_ENABLE_ALLOC_FAILURE_INJECTION
+                                // clear() freed the chunked vector's backing store.
+                                // Fail its next emplacement, with the hook still local.
+                                injector.fail_after(0);
+#else
+                                // Builds without allocation injection model the same unwind.
+                                throw std::bad_alloc();
+#endif
+                            }
+                            content.emplace_back(data, size, std::move(deleter));
+                            injector.cancel();
+                            return parse_in_group(blocked_group, std::move(content));
+                        }).then_wrapped([&] (future<> f) noexcept {
+                            blocked_finished.set_value();
+                            return f;
+                        });
+                        if (phase == failure_phase::before_parse) {
+                            // Observe failure before the release guard runs. Otherwise
+                            // that guard could hide a deleter waiting during setup.
+                            with_timeout(lowres_clock::now() + std::chrono::seconds(5), blocked_finished.get_future()).get();
+                        } else {
+                            with_timeout(lowres_clock::now() + std::chrono::seconds(5), entered.get_future()).get();
+                            if (phase == failure_phase::after_parse) {
+                                // Model a later input/shared-state allocation failing.
+                                throw std::bad_alloc();
+                            }
+                            queued = with_scheduling_group(blocked_group, [&parser, &queued_started, content = make_content()] () mutable {
+                                queued_started.set_value();
+                                return parser.parse(std::move(content)).discard_result();
+                            });
+                            with_timeout(lowres_clock::now() + std::chrono::seconds(5), queued_started.get_future()).get();
+                            unblocked = parse_in_group(unblocked_group, make_content()).then_wrapped([&] (future<> f) noexcept {
+                                if (f.failed()) {
+                                    independent.set_exception(f.get_exception());
+                                } else {
+                                    independent.set_value();
+                                }
+                            });
+                            try {
+                                // A failure watchdog, not a delay used for ordering.
+                                independent.get_shared_future(lowres_clock::now() + std::chrono::seconds(5)).get();
+                                independent_progress = true;
+                            } catch (...) {
+                                // Release and drain before reporting the failed check.
+                            }
+                            same_group_serialized = !queued.available();
+                        }
+                    } catch (const std::bad_alloc&) {
+                        setup_failed = true;
+                    }
+
+                    BOOST_TEST_CONTEXT("persistent worker blocked: " << (blocked_group == worker_group)
+                            << ", malformed: " << malformed << ", failure phase: " << static_cast<int>(phase)) {
+                        BOOST_REQUIRE_EQUAL(setup_failed, phase == failure_phase::after_parse);
+                        if (phase == failure_phase::none) {
+                            BOOST_REQUIRE(independent_progress);
+                            BOOST_REQUIRE(same_group_serialized);
+                        }
+                        BOOST_REQUIRE(!queued_error);
+                        BOOST_REQUIRE(!unblocked_error);
+                        if (phase == failure_phase::before_parse) {
+                            BOOST_REQUIRE(deleted_outside_parser);
+                            BOOST_REQUIRE(!entered_parser);
+                            BOOST_REQUIRE(blocked_error);
+                            BOOST_REQUIRE_THROW(std::rethrow_exception(blocked_error), std::bad_alloc);
+                        } else if (malformed) {
+                            BOOST_REQUIRE(blocked_error);
+                            BOOST_REQUIRE_THROW(std::rethrow_exception(blocked_error), rjson::error);
+                        } else {
+                            BOOST_REQUIRE(!blocked_error);
+                        }
+                    }
+                }
+            }
+        }
+    });
+    // Bound setup, recovery and teardown as well as independent progress.
+    // A timeout retains the async fixture until it finishes, keeping the parser
+    // and scheduling group alive if a regression prevents a parse from draining.
+    with_timeout(lowres_clock::now() + std::chrono::seconds(30), std::move(run)).get();
 }
 
 // Builds a schema_ptr simulating a GSI with an irrelevant to the user
