@@ -2039,8 +2039,20 @@ public:
     }
 
     void drop_unfixable_sstables() {
+        // This runs instead of replace_remaining_exhausted_sstables(), so nothing
+        // else will clean up after the compaction. None of the new sstables was
+        // attached. The sealed ones have a complete TOC, so they go through the
+        // pending deletion log; the partial ones are normally unsealed, so marking
+        // them is enough, as in delete_sstables_for_interrupted_compaction(). Done before
+        // the replacement below, which therefore cannot skip it by throwing.
+        for (auto& sst : _new_partial_sstables) {
+            sst->mark_for_deletion();
+        }
+        delete_unattached_sstables(std::exchange(_new_unused_sstables, {}));
+
         if (!_sstables.empty() || !used_garbage_collected_sstables().empty()) {
             std::vector<sstables::shared_sstable> old_sstables;
+            old_sstables.reserve(_sstables.size() + used_garbage_collected_sstables().size());
             std::move(_sstables.begin(), _sstables.end(), std::back_inserter(old_sstables));
 
             // Remove Garbage Collected SSTables from the SSTable set if any was previously added.
@@ -2048,11 +2060,6 @@ public:
             old_sstables.insert(old_sstables.end(), used_gc_sstables.begin(), used_gc_sstables.end());
 
             _replacer(get_compaction_completion_desc(std::move(old_sstables), {}));
-        }
-
-        // Mark new sstables for deletion as well
-        for (auto& sst : std::views::concat(_new_partial_sstables, _new_unused_sstables)) {
-            sst->mark_for_deletion();
         }
     }
 
