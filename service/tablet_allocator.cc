@@ -755,12 +755,6 @@ class load_balancer {
 
         utils::chunked_vector<skipped_candidate> skipped_candidates;
 
-        std::optional<double> capacity_per_shard() const {
-            return dusage.transform([&] (auto du) {
-                return load_type(du.capacity) / shard_count;
-            });
-        }
-
         const sstring& dc() const {
             return node->dc_rack().dc;
         }
@@ -849,6 +843,7 @@ class load_balancer {
     const uint64_t _target_tablet_size = default_target_tablet_size;
 
     const unsigned _tablets_per_shard_goal;
+    const locator::group0_leader_shard_skew _group0_leader_shard_skew;
 
     uint64_t target_max_tablet_size(uint64_t target_tablet_size) const noexcept {
         return target_tablet_size * 2;
@@ -1137,9 +1132,11 @@ public:
             load_balancer_stats_manager& stats,
             uint64_t target_tablet_size,
             unsigned tablets_per_shard_goal,
+            locator::group0_leader_shard_skew group0_leader_shard_skew,
             std::unordered_set<host_id> skiplist)
         : _target_tablet_size(target_tablet_size)
         , _tablets_per_shard_goal(tablets_per_shard_goal)
+        , _group0_leader_shard_skew(group0_leader_shard_skew)
         , _db(db)
         , _cluster_config_manager(cluster_config_manager)
         , _tm(std::move(tm))
@@ -1370,9 +1367,13 @@ public:
 
         load.shards.resize(load.shard_count);
         if (load.dusage) {
-            for (auto& sload : load.shards) {
-                sload.dusage = disk_usage{ load.dusage->capacity / load.shard_count, 0 };
+            uint64_t shard_capacity = load.dusage->capacity / load.shard_count;
+            unsigned group0_leader_shard_ratio = _group0_leader_shard_skew.ratio_for(host);
+            for (shard_id i = 0; i < load.shard_count; ++i) {
+                load.shards[i].dusage = disk_usage{
+                    locator::apply_group0_leader_shard_ratio(shard_capacity, i, load.shard_count, group0_leader_shard_ratio, _target_tablet_size), 0 };
             }
+            load.dusage->capacity -= shard_capacity - load.shards[0].dusage->capacity;
         }
     }
 
@@ -1596,15 +1597,15 @@ public:
 
                 lblogger.debug("target node: {}, avg_load={}", target, target_info.avg_load);
 
-                auto dst = global_shard_id {target, load_sketch.get_least_loaded_shard(target)};
+                auto& src_tmap = tmeta.get_tablet_map(source.gid.table);
+                auto src_tablet_size = get_tablet_group_size(src_tmap, source.gid.table, source.gid.tablet, source.replica.host);
+                auto dst = global_shard_id {target, load_sketch.get_best_shard_for(target, src_tablet_size)};
 
                 lblogger.trace("target shard: {}, tablets={}, load={}", dst.shard,
                             target_info.shards[dst.shard].tablet_count,
                             target_info.shard_load(dst.shard, _target_tablet_size));
 
                 tablet_transition_kind kind = tablet_transition_kind::migration;
-                auto& src_tmap = tmeta.get_tablet_map(source.gid.table);
-                auto src_tablet_size = get_tablet_group_size(src_tmap, source.gid.table, source.gid.tablet, source.replica.host);
                 migration_tablet_set source_tablets {
                     .tablet_s = source.gid,     // Ignore the merge co-location.
                     .tablet_set_disk_size = src_tablet_size,
@@ -1973,7 +1974,7 @@ public:
 
                         lblogger.debug("target node: {}, avg_load={}", target, nodes[target].avg_load);
 
-                        auto dst = global_shard_id {target, state.load_sketch->get_least_loaded_shard(target)};
+                        auto dst = global_shard_id {target, state.load_sketch->get_best_shard_for(target, rf_tablet_size)};
 
                         lblogger.trace("target shard: {}, tablets={}, load={}", dst.shard,
                                     nodes[target].shards[dst.shard].tablet_count,
@@ -2333,6 +2334,8 @@ public:
         locator::load_sketch sketch(_tm, _table_load_stats, _force_capacity_based_balancing ? _target_tablet_size : 0);
         sketch.set_minimal_tablet_size(_minimal_tablet_size);
         sketch.set_force_capacity_based_load(_force_capacity_based_balancing);
+        sketch.set_group0_leader_shard_skew(_group0_leader_shard_skew);
+        sketch.set_min_shard0_capacity(_target_tablet_size);
         // A node which keeps a table under vnodes-to-tablets migration in vnodes storage
         // reports no tablet sizes for it, and nothing is balanced for such a table. Its
         // missing sizes must not keep the node from balancing, nor block draining a node.
@@ -3546,13 +3549,27 @@ public:
         std::make_heap(src_shards.begin(), src_shards.end(), node_load.shards_by_load_cmp());
 
         load_type max_load = 0; // Tracks max load among shards which ran out of candidates.
+        // Only a node with a skewed shard (tablets_group0_leader_shard_ratio) tries other dsts/srcs after a rejection.
+        const bool skewed = node_load.dusage && std::ranges::any_of(node_load.shards, [&] (const auto& s) {
+            return s.dusage->capacity != node_load.shards[0].dusage->capacity;
+        });
+        // Per src, the capacities of the dsts that rejected its current candidate (e.g. a skewed shard 0
+        // near its floor); shards of those capacities are skipped for it. Reset on every emitted migration.
+        std::vector<utils::small_vector<uint64_t, 2>> rejected_capacities(skewed ? node_load.shard_count : 0);
+        bool any_rejected = false;
 
         while (true) {
             co_await coroutine::maybe_yield();
 
             if (src_shards.empty()) {
-                lblogger.debug("Unable to balance node {}: ran out of candidates, max load: {}, avg load: {}",
-                               host, max_load, node_load.avg_load);
+                if (skewed) {
+                    // Sources are also dropped when no move improves balance, the normal end state here.
+                    lblogger.debug("Node {} has no move that improves balance, max load: {}, avg load: {}",
+                                   host, max_load, node_load.avg_load);
+                } else {
+                    lblogger.debug("Unable to balance node {}: ran out of candidates, max load: {}, avg load: {}",
+                                   host, max_load, node_load.avg_load);
+                }
                 break;
             }
 
@@ -3570,7 +3587,27 @@ public:
             } else {
                 std::pop_heap(src_shards.begin(), src_shards.end(), node_load.shards_by_load_cmp());
                 src = src_shards.back();
-                dst = sketch.get_least_loaded_shard(host);
+                auto dst_opt = sketch.get_least_loaded_shard(host, [&] (shard_id shard) {
+                    return skewed && !rejected_capacities[src].empty()
+                            && (shard == src || std::ranges::contains(rejected_capacities[src], node_load.shards[shard].dusage->capacity));
+                });
+                // After a rejection the next dst is not the least-loaded shard, so "balanced" says nothing
+                // about the node; if it wouldn't improve balance, src is done, try the remaining sources.
+                auto dst_no_improvement = [&] {
+                    auto dst_load = node_load.shard_load(*dst_opt);
+                    auto src_load = node_load.shard_load(src);
+                    return skewed && !rejected_capacities[src].empty() && dst_load && src_load
+                            && (*dst_load >= *src_load || is_balanced(*dst_load, *src_load));
+                };
+                if (!dst_opt || dst_no_improvement()) {
+                    lblogger.debug("No shard can accept the current candidate from shard {} of {}", src, host);
+                    if (node_load.shards[src].dusage) {
+                        max_load = std::max(max_load, node_load.shards[src].dusage->get_load());
+                    }
+                    src_shards.pop_back();
+                    continue;
+                }
+                dst = *dst_opt;
             }
 
             auto push_back = seastar::defer([&] noexcept {
@@ -3613,15 +3650,24 @@ public:
             auto tablets = candidate.tablets;
             auto& tmap = tmeta.get_tablet_map(tablets.table());
 
-            if (!shuffle && (src == dst || !check_intranode_convergence(node_load, src, dst, tablets))) {
-                lblogger.debug("Node {} is balanced", host);
-                break;
-            }
-
+            // Skip a stale candidate before it can be rejected, which would drop src.
             if (already_scheduled(tablets)) {
                 lblogger.debug("Candidate {} skipped because it is already scheduled", tablets);
                 state.migrating_candidates++;
                 erase_candidates(nodes, tmap, tablets);
+                continue;
+            }
+
+            // src == dst was already handled above and can't happen here.
+            if (!shuffle && !check_intranode_convergence(node_load, src, dst, tablets)) {
+                if (!skewed) {
+                    lblogger.debug("Node {} is balanced", host);
+                    break;
+                }
+                // Same-capacity shards are at least as loaded as dst and would reject too. Exclude
+                // them and src, so only a differently-sized shard is left to try, then src is popped.
+                rejected_capacities[src].push_back(node_load.shards[dst].dusage->capacity);
+                any_rejected = true;
                 continue;
             }
 
@@ -3642,6 +3688,11 @@ public:
             state.stats->migrations_produced++;
             state.stats->intranode_migrations_produced++;
             mark_as_scheduled(mig);
+            if (std::exchange(any_rejected, false)) {
+                for (auto& caps : rejected_capacities) {
+                    caps.clear();
+                }
+            }
 
             erase_candidates(nodes, tmap, tablets);
 
@@ -4099,16 +4150,20 @@ public:
             if (node.drained) {
                 continue;
             }
-            shard_count += node.shard_count;
+            // A skewed shard 0 would dominate the overcommit; keep it out of both max and average.
+            const bool skewed_shard0 = node.shard_count > 1 && node.shards[0].dusage->capacity != node.shards[1].dusage->capacity;
+            shard_count += node.shard_count - skewed_shard0;
             load_type this_node_max_shard_load = 0;
             load_type node_load = 0;
             for (shard_id shard = 0; shard < node.shard_count; shard++) {
                 co_await coroutine::maybe_yield();
                 load_type load = double(node.shards[shard].tablet_count_per_table[table]) * _target_tablet_size
-                        / *node.capacity_per_shard();
-                total_load += load;
+                        / node.shards[shard].dusage->capacity;
                 node_load += load;
-                max_shard_load = std::max(max_shard_load, load);
+                if (shard != 0 || !skewed_shard0) {
+                    total_load += load;
+                    max_shard_load = std::max(max_shard_load, load);
+                }
                 this_node_max_shard_load = std::max(this_node_max_shard_load, load);
             }
             node_load /= node.shard_count;
@@ -4294,7 +4349,10 @@ public:
 
             // Pick best target shard.
 
-            auto dst = global_shard_id {target, state.load_sketch->get_least_loaded_shard(target)};
+            // The candidate depends on dst, so its size is unknown: assume the largest tablet.
+            // Only matters for non-uniform shard capacities.
+            const auto assumed_size = _force_capacity_based_balancing ? _target_tablet_size : target_max_tablet_size(_target_tablet_size);
+            auto dst = global_shard_id {target, state.load_sketch->get_best_shard_for(target, assumed_size)};
             lblogger.trace("target shard: {}, tablets={}, load={}", dst.shard,
                            target_info.shards[dst.shard].tablet_count,
                            target_info.shard_load(dst.shard));
@@ -4912,14 +4970,22 @@ class tablet_allocator_impl : public tablet_allocator::impl
     bool _use_tablet_aware_balancing = true;
     locator::load_stats_ptr _load_stats;
 private:
+    // Looked up per call, not cached: tests that inject registry options invalidate find() pointers.
+    unsigned group0_leader_shard_ratio() const {
+        return unsigned(_cluster_config_manager.local().resolve_integer_config(
+                db::cluster_config_registry::option_name::tablets_group0_leader_shard_ratio, {}));
+    }
+
     load_balancer make_load_balancer(token_metadata_ptr tm,
             service::topology* topology,
             db::system_keyspace* sys_ks,
             locator::load_stats_ptr table_load_stats,
+            locator::group0_leader_shard_skew skew,
             std::unordered_set<host_id> skiplist) {
         load_balancer lb(_db, _cluster_config_manager.local(), tm, topology, sys_ks, std::move(table_load_stats), _load_balancer_stats,
             _db.get_config().target_tablet_size_in_bytes(),
             _db.get_config().tablets_per_shard_goal(),
+            skew,
             std::move(skiplist));
         lb.set_use_table_aware_balancing(_use_tablet_aware_balancing);
         lb.set_initial_scale(_db.get_config().tablets_initial_scale_factor());
@@ -4949,7 +5015,7 @@ public:
     }
 
     future<migration_plan> balance_tablets(token_metadata_ptr tm, service::topology* topology, db::system_keyspace* sys_ks, locator::load_stats_ptr table_load_stats, std::unordered_set<host_id> skiplist) {
-        auto lb = make_load_balancer(tm, topology, sys_ks, table_load_stats ? table_load_stats : _load_stats, std::move(skiplist));
+        auto lb = make_load_balancer(tm, topology, sys_ks, table_load_stats ? table_load_stats : _load_stats, group0_leader_shard_skew(*tm), std::move(skiplist));
         co_await coroutine::switch_to(_background);
         co_return co_await lb.make_plan();
     }
@@ -4966,14 +5032,24 @@ public:
         _use_tablet_aware_balancing = use_tablet_aware_balancing;
     }
 
+    // The skew host is persisted in group0 and carried by the tablet metadata, so every shard agrees on it.
+    // Without load_stats_v2 the balancer counts tablets and can't skew, so allocation must not skew either.
+    locator::group0_leader_shard_skew group0_leader_shard_skew(const locator::token_metadata& tm) {
+        const auto& host = tm.tablets().shard0_skew_host();
+        if (!host || !_db.features().tablet_load_stats_v2) {
+            return {};
+        }
+        return locator::group0_leader_shard_skew{*host, group0_leader_shard_ratio()};
+    }
+
     // Allocates new tablets for a table which is not co-located with another table.
     tablet_map allocate_tablets_for_new_base_table(const tablet_aware_replication_strategy* tablet_rs, const schema& s) {
         auto tm = _db.get_shared_token_metadata().get();
-        auto lb = make_load_balancer(tm, nullptr, nullptr, nullptr, {});
+        auto lb = make_load_balancer(tm, nullptr, nullptr, nullptr, {}, {});
         auto plan = lb.make_sizing_plan({{s.shared_from_this(), tablet_rs}}).get();
         auto& table_plan = plan.tables[s.id()];
         auto tablet_count = table_plan.target_tablet_count_aligned;
-        auto map = tablet_rs->allocate_tablets_for_new_table(s.shared_from_this(), tm, tablet_count).get();
+        auto map = tablet_rs->allocate_tablets_for_new_table(s.shared_from_this(), tm, tablet_count, group0_leader_shard_skew(*tm)).get();
         return map;
     }
 
@@ -4984,7 +5060,7 @@ public:
             const size_per_table_map& size_per_table) {
         target_pow2_per_table_map target_pow2s;
         auto tm_ptr = _db.get_shared_token_metadata().get();
-        auto lb = make_load_balancer(tm_ptr, nullptr, nullptr, nullptr, {});
+        auto lb = make_load_balancer(tm_ptr, nullptr, nullptr, nullptr, {}, {});
 
         std::vector<load_balancer::new_table_info> new_tables;
         for (const auto& [tid, size] : size_per_table) {
@@ -5280,6 +5356,10 @@ tablet_allocator_impl& tablet_allocator::impl() {
 
 void tablet_allocator::on_leadership_lost() {
     impl().on_leadership_lost();
+}
+
+locator::group0_leader_shard_skew tablet_allocator::group0_leader_shard_skew(const locator::token_metadata& tm) {
+    return impl().group0_leader_shard_skew(tm);
 }
 
 load_balancer_stats_manager& tablet_allocator::stats() {
