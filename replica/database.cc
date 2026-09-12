@@ -51,7 +51,7 @@
 #include "sstables/compress.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
-#include <boost/container/static_vector.hpp>
+#include <inplace_vector>
 #include "mutation/frozen_mutation.hh"
 #include "mutation/async_utils.hh"
 #include <seastar/core/do_with.hh>
@@ -177,15 +177,15 @@ public:
     }
 };
 
-const boost::container::static_vector<std::pair<size_t, boost::container::static_vector<table*, 16>>, 10>
+const std::inplace_vector<std::pair<size_t, std::inplace_vector<table*, 16>>, 10>
 phased_barrier_top_10_counts(const database::tables_metadata& tables_metadata, std::function<size_t(table&)> op_count_getter) {
-    using table_list = boost::container::static_vector<table*, 16>;
+    using table_list = std::inplace_vector<table*, 16>;
     using count_and_tables = std::pair<size_t, table_list>;
     const auto less = [] (const count_and_tables& a, const count_and_tables& b) {
         return a.first < b.first;
     };
 
-    boost::container::static_vector<count_and_tables, 10> res;
+    std::inplace_vector<count_and_tables, 10> res;
     count_and_tables* min_element = nullptr;
 
     tables_metadata.for_each_table([&] (table_id tid, lw_shared_ptr<table> table) {

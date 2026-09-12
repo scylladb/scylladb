@@ -28,7 +28,6 @@
 #include <functional>
 #include <iterator>
 #include <queue>
-#include <boost/container/static_vector.hpp>
 
 logging::logger slogger("mc_writer");
 
@@ -126,7 +125,7 @@ struct clustering_block {
         managed_bytes_view value;
         std::reference_wrapper<const abstract_type> type;
     };
-    boost::container::static_vector<described_value, clustering_block::max_block_size> values;
+    std::inplace_vector<described_value, clustering_block::max_block_size> values;
 };
 
 class clustering_blocks_input_range

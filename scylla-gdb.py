@@ -951,16 +951,28 @@ class std_deque:
 
 
 class static_vector:
+    """Make `std::inplace_vector` (and the older `boost::container::static_vector`)
+    usable in python as a read-only container."""
+
     def __init__(self, ref):
         self.ref = ref
+        # std::inplace_vector has its size and storage as direct members;
+        # boost::container::static_vector inherits a holder for them from
+        # boost::container::vector, and fields() does not list inherited members.
+        self.boost = '_M_size' not in {f.name for f in ref.type.strip_typedefs().fields()}
 
     def __len__(self):
-        return int(self.ref['m_holder']['m_size'])
+        if self.boost:
+            return int(self.ref['m_holder']['m_size'])
+        return int(self.ref['_M_size'])
 
     def __iter__(self):
         t = self.ref.type.strip_typedefs()
         value_type = t.template_argument(0)
-        data = self.ref['m_holder']['storage']['data'].cast(value_type.pointer())
+        if self.boost:
+            data = self.ref['m_holder']['storage']['data'].cast(value_type.pointer())
+        else:
+            data = self.ref['_M_elems'].cast(value_type.pointer())
         for i in range(self.__len__()):
             yield data[i]
 

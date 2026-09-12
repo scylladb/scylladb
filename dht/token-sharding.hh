@@ -10,7 +10,7 @@
 
 #include "dht/token.hh"
 #include <seastar/core/smp.hh>
-#include <boost/container/static_vector.hpp>
+#include <inplace_vector>
 
 namespace dht {
 
@@ -31,7 +31,7 @@ struct shard_and_token {
 
 /// Represents a set of shards that own a given token on a single host.
 /// It can be either of: none, single shard (no tablet migration), or two shards (during intra-node tablet migration).
-using shard_replica_set = boost::container::static_vector<unsigned, 2>;
+using shard_replica_set = std::inplace_vector<unsigned, 2>;
 
 /// Describes which replica set should be used during tablet migration.
 enum class write_replica_set_selector {
