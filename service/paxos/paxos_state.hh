@@ -8,6 +8,7 @@
  */
 #pragma once
 #include <chrono>
+#include <inplace_vector>
 #include <seastar/core/lowres_clock.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/timer.hh>
@@ -86,7 +87,7 @@ private:
     static thread_local token_lock_map _coordinator_lock;
 
     using token_guard_foreign_ptr = foreign_ptr<lw_shared_ptr<token_guard>>;
-    using replica_guard = boost::container::static_vector<token_guard_foreign_ptr, 2>;
+    using replica_guard = std::inplace_vector<token_guard_foreign_ptr, 2>;
     static future<replica_guard> get_replica_lock(const schema& s, const dht::token& token,
         clock_type::time_point timeout);
 

@@ -27,7 +27,6 @@
 #include <boost/circular_buffer.hpp>
 #include <boost/container/deque.hpp>
 #include <boost/container/small_vector.hpp>
-#include <boost/container/static_vector.hpp>
 #include <boost/dynamic_bitset.hpp>
 #include <boost/endian/conversion.hpp>
 #include <boost/functional/hash.hpp>
@@ -116,6 +115,7 @@
 #include <gnutls/crypto.h>
 #include <hwloc.h>
 #include <initializer_list>
+#include <inplace_vector>
 #include <iomanip>
 #include <iosfwd>
 #include <iostream>

@@ -35,6 +35,7 @@
 #include "transport/messages/result_message.hh"
 #include "sstables/partition_index_cache.hh"
 #include <fstream>
+#include <inplace_vector>
 
 using namespace std::chrono_literals;
 using namespace seastar;
@@ -395,12 +396,12 @@ public:
         fs::create_directory(output_dir);
 
         // scylla_version() string format is "<version>-<release"
-        boost::container::static_vector<std::string, 2> version_parts;
+        std::inplace_vector<std::string, 2> version_parts;
         auto version = scylla_version();
         boost::algorithm::split(version_parts, version, [](char c) { return c == '-';});
 
         // release format is "<scylla-build>.<date>.<git-commit-hash>"
-        boost::container::static_vector<std::string, 3> release_parts;
+        std::inplace_vector<std::string, 3> release_parts;
         boost::algorithm::split(release_parts, version_parts[1], [](char c) { return c == '.';});
         _metadata.version = version_parts[0];
         _metadata.date = release_parts[1];

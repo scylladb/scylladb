@@ -19,8 +19,7 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
-
-#include <boost/container/static_vector.hpp>
+#include <inplace_vector>
 
 #include <seastar/util/defer.hh>
 
@@ -35,7 +34,7 @@ namespace utils {
 // an insert() or an erase() which cannot otherwise fail. A throwing move would
 // leave a block half rearranged, with no way back. A value is moved both by
 // construction (into a vacated slot, or into the block a split moves the upper
-// half into) and by assignment (the entries a static_vector::insert() or
+// half into) and by assignment (the entries a inplace_vector::insert() or
 // ::erase() shifts over, and the blocks a rotation moves in insert_block() or
 // in remove_at()), so both have to be nothrow.
 //
@@ -113,7 +112,7 @@ class interval_index {
         // values.size().
         std::array<Key, block_size> starts{};
         std::array<Key, block_size> ends{};
-        boost::container::static_vector<Value, block_size> values;
+        std::inplace_vector<Value, block_size> values;
 
         unsigned size() const noexcept { return values.size(); }
         bool full() const noexcept { return size() == block_size; }
