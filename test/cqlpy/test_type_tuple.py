@@ -152,6 +152,8 @@ def test_parentheses_around_a_single_term(cql, table2, scylla_only):
         # around two or more terms are a tuple in either reading.
         assert list(cql.execute(f"SELECT tuple(1) FROM {table2} WHERE p={p}")) == [((1,),)]
         assert list(cql.execute(f"SELECT (1, 2) FROM {table2} WHERE p={p}")) == [((1, 2),)]
+        # GROUP is the next clause, not a column to cast to the type in the parentheses.
+        assert list(cql.execute(f"SELECT p FROM {table2} WHERE p=({p}) GROUP BY p")) == [(p,)]
     finally:
         cql.execute("ALTER CLUSTER WITH cql_parentheses_around_a_single_term_make_a_tuple = NULL")
         # The tests that follow expect the default reading.
@@ -228,3 +230,42 @@ def test_one_element_tuple_in_stored_aggregate_initcond(cql, test_keyspace, scyl
             assert stored == "tuple(7)"
             desc = cql.execute(f"DESCRIBE AGGREGATE {test_keyspace}.{agg}").one().create_statement
             assert "INITCOND tuple(7)" in desc
+
+# "(a) b" is a type hint, or C-style cast, and GROUP, PER and BYPASS are not
+# reserved words, so any of them could be a column b to cast. When it opens the
+# next clause of the SELECT it must be read as that, and not as the operand of
+# a cast to the "type" (1, 2).
+def test_clause_after_tuple_literal(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int, c frozen<tuple<int, int>>, v int, PRIMARY KEY (p, c)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, (1, 2), 3)')
+        for relation in ['c = (1, 2)', 'c > (0, 0)']:
+            for clause in ['GROUP BY p', 'PER PARTITION LIMIT 1']:
+                assert list(cql.execute(f'SELECT p, v FROM {table} WHERE p = 1 AND {relation} {clause}')) == [(1, 3)]
+
+# The same for BYPASS CACHE, which is a Scylla extension.
+def test_bypass_cache_after_parentheses(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c frozen<tuple<int, int>>, v int, PRIMARY KEY (p, c)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, (1, 2), 3)')
+        assert list(cql.execute(f'SELECT p, v FROM {table} WHERE p = 1 AND c = (1, 2) BYPASS CACHE')) == [(1, 3)]
+        # Here the parentheses hold what could be the name of a type. This is
+        # rejected, but for comparing with a column and not as a syntax error.
+        for clause in ['BYPASS CACHE', 'GROUP BY p', 'PER PARTITION LIMIT 1']:
+            with pytest.raises(InvalidRequest, match='cannot be used as a value'):
+                cql.execute(f'SELECT p, v FROM {table} WHERE p = 1 AND c = (v) {clause}')
+
+# The same for BYPASS LARGE_DATA_GUARDRAILS, a Scylla extension of DELETE.
+def test_bypass_large_data_guardrails_after_parentheses(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c frozen<tuple<int, int>>, v int, PRIMARY KEY (p, c)') as table:
+        for relation in ['c = (1, 2)', '(c) = ((1, 2))', 'c IN ((1, 2))', 'c > (0, 0)', 'c = (1, 2) IF EXISTS', 'c = (1, 2) IF v = (int)3']:
+            cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, (1, 2), 3)')
+            cql.execute(f'DELETE FROM {table} WHERE p = 1 AND {relation} BYPASS LARGE_DATA_GUARDRAILS')
+            assert list(cql.execute(f'SELECT p FROM {table}')) == []
+    with new_test_table(cql, test_keyspace, 'p frozen<tuple<int>> PRIMARY KEY, t tuple<int>') as table:
+        for condition in ['', 'IF t = tuple(2)', 'IF t = (2)']:
+            cql.execute(f'INSERT INTO {table} (p, t) VALUES ((1), (2))')
+            cql.execute(f'DELETE FROM {table} WHERE p = (1) {condition} BYPASS LARGE_DATA_GUARDRAILS')
+            assert list(cql.execute(f'SELECT p FROM {table}')) == []
+        cql.execute(f'INSERT INTO {table} (p, t) VALUES ((1), (2))')
+        delete = f'DELETE FROM {table} WHERE p = (1) BYPASS LARGE_DATA_GUARDRAILS'
+        cql.execute(f'BEGIN BATCH {delete} {delete}; APPLY BATCH')
+        assert list(cql.execute(f'SELECT p FROM {table}')) == []

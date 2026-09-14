@@ -70,6 +70,7 @@ class column_identifier_raw final {
 private:
     const sstring _raw_text;
     sstring _text;
+    bool _keep_case;
 public:
     column_identifier_raw(sstring raw_text, bool keep_case);
 
@@ -81,6 +82,10 @@ public:
     bool operator==(const column_identifier_raw& other) const;
 
     const sstring& text() const;
+
+    // Whether the case of the name is significant: the parser sets this for a
+    // quoted name, and only for one.
+    bool keep_case() const { return _keep_case; }
 
     sstring to_string() const;
     sstring to_cql_string() const;
