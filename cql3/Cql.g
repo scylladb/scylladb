@@ -2063,7 +2063,9 @@ relation returns [uexpression e]
               .style = collection_constructor::style_type::list_or_vector,
               .elements = std::move(in_values)
           }); }
-      | K_CONTAINS { rt = oper_t::CONTAINS; } (K_KEY { rt = oper_t::CONTAINS_KEY; })?
+      // "key" is an unreserved keyword, so in "a CONTAINS key" it could also be a
+      // column named key.  Take it as part of the operator, CONTAINS KEY.
+      | K_CONTAINS { rt = oper_t::CONTAINS; } ((K_KEY)=> K_KEY { rt = oper_t::CONTAINS_KEY; })?
           t=term { $e = binary_operator(unresolved_identifier{std::move(name)}, rt, std::move(t)); }
       | '[' key=term ']' r=elementOrFieldRelation[subscript{.val = unresolved_identifier{std::move(name)}, .sub = std::move(key)}] { $e = std::move(r); }
       | '.' field=cident r=elementOrFieldRelation[field_selection{unresolved_identifier{std::move(name)}, std::move(field)}] { $e = std::move(r); }
