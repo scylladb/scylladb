@@ -8,6 +8,8 @@
 
 #include "generic_server.hh"
 
+#include "utils/on_internal_error.hh"
+
 #include <exception>
 #include <fmt/ranges.h>
 #include <seastar/core/when_all.hh>
@@ -16,6 +18,7 @@
 #include <seastar/core/smp.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
+#include <seastar/util/defer.hh>
 #include <utility>
 
 namespace generic_server {
@@ -262,6 +265,14 @@ future<> server::stop() {
     co_await shutdown();
     _abort_source.request_abort();
     co_await std::exchange(_all_connections_stopped, make_ready_future<>());
+    // Only here, rather than in shutdown(): a listener's gate empties when the last
+    // connection accepted on it is gone, and shutdown() gives up waiting for the
+    // connections after a timeout, so closing the gates there could wait forever for
+    // connections it had already stopped waiting for.
+    for (auto&& [name, l] : _listeners) {
+        co_await l.connections_gate.close();
+    }
+    _listeners.clear();
 }
 
 future<> server::shutdown() {
@@ -276,11 +287,13 @@ future<> server::shutdown() {
     size_t nr = 0;
     size_t nr_total = _listeners.size();
     _logger.debug("abort accept nr_total={}", nr_total);
-    for (auto&& l : _listeners) {
-        l.abort_accept();
+    for (auto&& [name, l] : _listeners) {
+        l.socket.abort_accept();
         _logger.debug("abort accept {} out of {} done", ++nr, nr_total);
     }
-     co_await std::move(_listeners_stopped);
+    for (auto&& [name, l] : _listeners) {
+        co_await std::move(l.accept_loop);
+    }
 
     // Shutdown RX side of the connections, so no new requests could be received.
     // Leave the TX side so the responses to ongoing requests could be sent.
@@ -313,7 +326,7 @@ future<> server::shutdown() {
 }
 
 future<>
-server::listen(socket_address addr, std::shared_ptr<seastar::tls::credentials_builder> builder, bool is_shard_aware, bool keepalive, std::optional<file_permissions> unix_domain_socket_permissions, bool proxy_protocol, std::function<server&()> get_shard_instance) {
+server::listen(const sstring& name, socket_address addr, std::shared_ptr<seastar::tls::credentials_builder> builder, bool is_shard_aware, bool keepalive, std::optional<file_permissions> unix_domain_socket_permissions, bool proxy_protocol, std::function<server&()> get_shard_instance) {
     // Credentials are built once per builder, and shared by every listener that
     // was given that same builder - the caller is expected to hand out one
     // builder per distinct set of TLS options, and the same builder on every
@@ -325,6 +338,7 @@ server::listen(socket_address addr, std::shared_ptr<seastar::tls::credentials_bu
         // building a second, unreloadable set of its own.
         auto [it, inserted] = _credentials.try_emplace(builder.get());
         auto& entry = it->second;
+        ++entry.users;
         if (!inserted) {
             // Someone else is building, or has already built, the credentials
             // for this builder.
@@ -333,7 +347,7 @@ server::listen(socket_address addr, std::shared_ptr<seastar::tls::credentials_bu
             entry.builder = builder;
             try {
                 if (!get_shard_instance || this_shard_id() == 0) {
-                    credentials = co_await builder->build_reloadable_server_credentials([this, key = builder.get(), get_shard_instance = std::move(get_shard_instance)](const tls::credentials_builder& b, const std::unordered_set<sstring>& files, std::exception_ptr ep) -> future<> {
+                    credentials = co_await builder->build_reloadable_server_credentials([this, builder, get_shard_instance = std::move(get_shard_instance)](const tls::credentials_builder& b, const std::unordered_set<sstring>& files, std::exception_ptr ep) -> future<> {
                         // A reload can fire while the server is being shut down, and
                         // there is nothing left to reload into then. Holding the gate
                         // keeps this server and its peers on the other shards alive for
@@ -350,7 +364,7 @@ server::listen(socket_address addr, std::shared_ptr<seastar::tls::credentials_bu
                             if (get_shard_instance) {
                                 co_await smp::invoke_on_others([&]() -> future<> {
                                     auto& s = get_shard_instance();
-                                    auto it = s._credentials.find(key);
+                                    auto it = s._credentials.find(builder.get());
                                     if (it == s._credentials.end()) {
                                         return make_ready_future<>();
                                     }
@@ -376,8 +390,8 @@ server::listen(socket_address addr, std::shared_ptr<seastar::tls::credentials_bu
                     credentials = builder->build_server_credentials();
                 }
             } catch (...) {
-                // Fail whoever is waiting for us, and drop the entry so that a
-                // later listen() with this builder can try again.
+                // Fail whoever is waiting for us, and drop the entry, users and all, so
+                // that a later listen() with this builder can try again.
                 auto ex = std::current_exception();
                 entry.credentials.set_exception(ex);
                 _credentials.erase(builder.get());
@@ -386,6 +400,9 @@ server::listen(socket_address addr, std::shared_ptr<seastar::tls::credentials_bu
             entry.credentials.set_value(credentials);
         }
     }
+    auto release_credentials_on_failure = defer([this, key = builder.get()] noexcept {
+        release_credentials(key);
+    });
     listen_options lo;
     lo.reuse_address = true;
     lo.unix_domain_socket_permissions = unix_domain_socket_permissions;
@@ -402,15 +419,104 @@ server::listen(socket_address addr, std::shared_ptr<seastar::tls::credentials_bu
     } catch (...) {
         throw std::runtime_error(format("{} error while listening on {} -> {:t}", _server_name, addr, std::current_exception()));
     }
-    _listeners.emplace_back(std::move(ss));
+    auto [it, inserted] = _listeners.try_emplace(name, std::move(ss), addr, name);
+    if (!inserted) {
+        on_internal_error(_logger, format("{}: a listener called {} is already being served", _server_name, name));
+    }
+    it->second.credentials_key = builder.get();
+    release_credentials_on_failure.cancel();
     // Each listener's do_accepts loop needs at least 1 unit to accept.
     _conns_cpu_concurrency_semaphore.signal(1);
-    _listeners_stopped = when_all(std::move(_listeners_stopped), do_accepts(_listeners.size() - 1, keepalive, addr, is_tls)).discard_result();
+    it->second.accept_loop = do_accepts(it->second, keepalive, is_tls);
 }
 
-future<> server::do_accepts(int which, bool keepalive, socket_address server_addr, bool is_tls) {
+std::optional<socket_address> server::listener_address(const sstring& name) const {
+    auto it = _listeners.find(name);
+    return it == _listeners.end() ? std::nullopt : std::make_optional(it->second.addr);
+}
+
+future<> server::unlisten(const sstring& name) {
+    auto it = _listeners.find(name);
+    if (it == _listeners.end()) {
+        co_return;
+    }
+    auto& listener = it->second;
+    _logger.info("Stopping listening on {} ({})", listener.addr, name);
+
+    // Stop accepting first, so that the set of connections to drain stops growing. The
+    // flag goes up before the abort, so that the accept loop reads the abort as being
+    // asked to stop rather than as a failure to log and carry on from.
+    listener.stopping = true;
+    listener.socket.abort_accept();
+    co_await std::move(listener.accept_loop);
+    // The unit listen() gave this listener's accept loop.
+    _conns_cpu_concurrency_semaphore.consume(1);
+
+    shared_future<> drained(listener.connections_gate.close());
+    const bool finished_in_time = co_await drain_connections_of(listener.addr, drained);
+
+    release_credentials(listener.credentials_key);
+    // Close the socket whether or not the connections are done, so that its address is free
+    // to listen on again.
+    listener.socket = {};
+    auto node = _listeners.extract(name);
+    if (finished_in_time) {
+        co_return;
+    }
+    // What is left is requests that outlast their closed connections, for as long as their own
+    // timeouts allow. The connections hold the listener's gate until then, so keep that alive
+    // in the background. stop() waits for the holder of the server's gate.
+    if (auto holder = _gate.try_hold()) {
+        (void)drained.get_future().finally([node = std::move(node), holder = std::move(*holder)] {});
+    } else {
+        co_await drained.get_future();
+    }
+}
+
+void server::release_credentials(const seastar::tls::credentials_builder* key) noexcept {
+    auto it = _credentials.find(key);
+    if (it != _credentials.end() && --it->second.users == 0) {
+        _credentials.erase(it);
+    }
+}
+
+future<bool> server::drain_connections_of(socket_address addr, const shared_future<>& drained) {
+    // Shut down the read side, so that no new request arrives on these connections, and
+    // leave the write side alone so the responses to the requests already in flight can
+    // still be sent - the same order, and for the same reason, as shutdown() uses for the
+    // server as a whole.
+    co_await for_each_gently([addr] (connection& c) {
+        if (c._server_addr != addr) {
+            return;
+        }
+        if (!c.shutdown_input()) {
+            c.shutdown_output();
+        }
+    });
+
+    // Then wait for them to finish. Every connection accepted on this listener holds its
+    // gate, whose close() `drained` is, so that is exactly "when the last of them is done".
+    try {
+        co_await drained.get_future(seastar::lowres_clock::now() + _shutdown_timeout);
+        co_return true;
+    } catch (const timed_out_error&) {
+        _logger.info("Timed out draining the connections of the listener on {}, closing them", addr);
+    }
+
+    // A client that does not read its responses would hold its connection, and whoever is
+    // waiting for the listener to go away, for as long as it likes. Close what is left.
+    co_await for_each_gently([addr] (connection& c) {
+        if (c._server_addr == addr) {
+            c.shutdown();
+        }
+    });
+    co_return false;
+}
+
+future<> server::do_accepts(listener_entry& listener, bool keepalive, bool is_tls) {
+    const socket_address server_addr = listener.addr;
     co_await coroutine::switch_to(get_scheduling_group_for_new_connection());
-    while (!_gate.is_closed()) {
+    while (!_gate.is_closed() && !listener.stopping) {
         seastar::gate::holder holder(_gate);
         bool shed = false;
         size_t waiters_at_block = 0;
@@ -430,9 +536,9 @@ future<> server::do_accepts(int which, bool keepalive, socket_address server_add
                     }
                 }
             }
-            accept_result cs_sa = co_await _listeners[which].accept();
+            accept_result cs_sa = co_await listener.socket.accept();
             co_await coroutine::switch_to(get_scheduling_group_for_new_connection());
-            if (_gate.is_closed()) {
+            if (_gate.is_closed() || listener.stopping) {
                 break;
             }
             auto fd = std::move(cs_sa.connection);
@@ -441,6 +547,11 @@ future<> server::do_accepts(int which, bool keepalive, socket_address server_add
             fd.set_keepalive(keepalive);
             auto conn = make_connection(server_addr, std::move(fd), std::move(addr),
                     _conns_cpu_concurrency_semaphore, std::move(units));
+            // What ties this connection to the listener it arrived on: the address
+            // selects it when that listener is taken away, and the hold is what makes
+            // taking the listener away wait for it.
+            conn->_server_addr = server_addr;
+            conn->_hold_listener = listener.connections_gate.hold();
             if (shed) {
                 // We establish a connection even during shedding to notify the client;
                 // otherwise, they might hang waiting for a response.
@@ -489,6 +600,10 @@ future<> server::do_accepts(int which, bool keepalive, socket_address server_add
                 });
             });
         } catch (...) {
+            if (listener.stopping) {
+                // The abort that unlisten() asked for, rather than a failure.
+                break;
+            }
             _logger.debug("accept failed: {:t}", std::current_exception());
         }
     }
