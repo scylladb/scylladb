@@ -298,6 +298,8 @@ public:
             .max_relations_in_where_clause = _db.local().get_config().max_relations_in_where_clause(),
             .in_bind_variable_name_uses_uppercase_operator = _db.local().get_config().cql_in_bind_variable_name_uses_uppercase_operator(),
             .max_type_nesting = cql3::cql3_type::max_nesting(_cluster_config_manager.local()),
+            .parentheses_around_a_single_term_make_a_tuple = _cluster_config_manager.local().resolve_boolean_config(
+                    *db::cluster_config_registry::find(db::cluster_config_registry::option_name::cql_parentheses_around_a_single_term_make_a_tuple), {}),
         };
     }
 private:
