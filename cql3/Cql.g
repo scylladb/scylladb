@@ -1796,8 +1796,11 @@ tupleLiteral returns [uexpression tt]
 
 value returns [uexpression value]
     : c=constant           { $value = std::move(c); }
+    // A user-defined type literal and a map literal both open with '{', and are
+    // told apart by whether the first key is a bare field name: "{a: 1}" is a
+    // user-defined type literal, never a map whose key is the column a.
+    | ('{' ident ':') => u=usertypeLiteral { $value = std::move(u); }
     | l=collectionLiteral  { $value = std::move(l); }
-    | u=usertypeLiteral    { $value = std::move(u); }
     | K_NULL               { $value = make_untyped_null(); }
     | e=marker             { $value = std::move(e); }
     ;
