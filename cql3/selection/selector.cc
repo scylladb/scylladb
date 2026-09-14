@@ -21,8 +21,11 @@ raw_selector::to_prepared_selectors(const std::vector<::shared_ptr<raw_selector>
     std::vector<prepared_selector> r;
     r.reserve(raws.size());
     for (auto&& raw : raws) {
+        auto prepared = expr::prepare_expression(raw->selectable_, db, ks, &schema, nullptr);
+        // Not supported in the WHERE and IF clauses either.
+        expr::verify_no_column_in_subscript(prepared, "SELECT clause");
         r.emplace_back(prepared_selector{
-            .expr = expr::prepare_expression(raw->selectable_, db, ks, &schema, nullptr),
+            .expr = std::move(prepared),
             .alias = raw->alias,
         });
     }

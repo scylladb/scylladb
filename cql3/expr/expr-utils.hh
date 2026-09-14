@@ -218,6 +218,16 @@ void verify_no_aggregate_functions(const expression& expr, std::string_view cont
 // BM25_SCORE(), whose value comes from the search in a SELECT's ORDER BY. Throws on error.
 void verify_no_aggregate_or_search_functions(const expression& expr, std::string_view context_for_errors);
 
+// Check that no subscript in a prepared expression, like "x" in "m[x]", names a
+// column. Throws on error.
+void verify_no_column_in_subscript(const expression& expr, std::string_view context_for_errors);
+
+// Check that the relations in a prepared expression name columns only as what is
+// being compared: not on the right-hand side, nor in a subscript on the left.
+// Throws on error.  statement_restrictions reads every restriction as a column
+// compared with a value, and evaluates the value without a row to read from.
+void verify_no_column_used_as_value(const expression& expr, std::string_view context_for_errors);
+
 // Prepares a binary operator received from the parser.
 // Does some basic type checks but no advanced validation.
 extern binary_operator prepare_binary_operator(binary_operator binop, data_dictionary::database db, const schema& table_schema, const dialect& d);

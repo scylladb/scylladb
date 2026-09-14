@@ -2513,6 +2513,35 @@ verify_no_aggregate_or_search_functions(const expression& expr, std::string_view
     });
 }
 
+static
+const column_value*
+find_any_column(const expression& expr) {
+    return find_in_expression<column_value>(expr, [] (const column_value&) { return true; });
+}
+
+void
+verify_no_column_in_subscript(const expression& expr, std::string_view context_for_errors) {
+    for_each_expression<subscript>(expr, [&] (const subscript& sub) {
+        if (auto* col = find_any_column(sub.sub)) {
+            throw exceptions::invalid_request_exception(fmt::format(
+                    "Column {} cannot be used as a subscript in the {}: a subscript must be a value",
+                    col->col->name_as_text(), context_for_errors));
+        }
+    });
+}
+
+void
+verify_no_column_used_as_value(const expression& expr, std::string_view context_for_errors) {
+    for_each_expression<binary_operator>(expr, [&] (const binary_operator& binop) {
+        if (auto* col = find_any_column(binop.rhs)) {
+            throw exceptions::invalid_request_exception(fmt::format(
+                    "Column {} cannot be used as a value in the {}: the right-hand side of a relation must be a value",
+                    col->col->name_as_text(), context_for_errors));
+        }
+        verify_no_column_in_subscript(binop.lhs, context_for_errors);
+    });
+}
+
 unsigned
 aggregation_depth(const cql3::expr::expression& e) {
     static constexpr auto max_over_range = [] (std::ranges::range auto&& rng) -> unsigned {
