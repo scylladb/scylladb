@@ -139,6 +139,17 @@ inline int max_expression_nesting = 12;
         return tuple_constructor{std::move(elements)};
     }
 
+    // Is the term just a reference to a column?
+    static bool is_column_reference(const expression& e) {
+        return expr::is<expr::unresolved_identifier>(e);
+    }
+
+    // Is the expression just a reference to the named column?
+    static bool is_column_named(const expression& e, const cql3::column_identifier::raw& name) {
+        auto* id = expr::as_if<expr::unresolved_identifier>(&e);
+        return id && *id->ident == name;
+    }
+
     // Can't use static variable, since it needs to be defined out-of-line
     static const std::unordered_set<sstring>& _reserved_type_names() {
         static std::unordered_set<sstring> s = {
@@ -1855,44 +1866,66 @@ columnOperationDifferentiator[operations_type& operations, ::shared_ptr<cql3::co
     | '[' K_SCYLLA_TIMEUUID_LIST_INDEX '(' k=term ')' ']' collectionColumnOperation[operations, key, std::move(k), true]
     ;
 
+// In "SET l = l + [1]" the column being updated is the first operand, and in
+// "SET l = [1] + l" it is the second.  Accept a column or a value as either
+// operand, and check afterwards which of them is the column being updated.
+//
+// The rule for a value is "term", which does not accept a column name, hence this
+// rule.  It will go away once terms and selectors share one grammar.
+termOrColumn returns [uexpression e]
+    : c=cident { $e = unresolved_identifier{std::move(c)}; }
+    | t=term   { $e = std::move(t); }
+    ;
+
 normalColumnOperation[operations_type& operations, ::shared_ptr<cql3::column_identifier::raw> key]
-    : t=term ('+' c=cident )?
+    @init{ std::optional<expression> lhs; }
+    : K_SCYLLA_COUNTER_SHARD_LIST '(' t=term ')'
       {
-          if (!c) {
-              operations.emplace_back(std::move(key), std::make_unique<cql3::operation::set_value>(std::move(t)));
-          } else {
-              if (*key != *c) {
-                add_recognition_error("Only expressions of the form X = <value> + X are supported.");
+          operations.emplace_back(std::move(key), std::make_unique<cql3::operation::set_counter_value_from_tuple_list>(std::move(t)));
+      }
+    | l=termOrColumn { lhs = std::move(l); }
+      ( '+' u=termOrColumn
+        {
+          // A column on the right makes it a prepend, "X = <value> + X"; anything
+          // else an append, "X = X + <value>".  Either way the column being
+          // assigned has to be the operand that names one.
+          if (is_column_reference(u.value())) {
+              if (is_column_reference(*lhs)) {
+                  add_recognition_error("A column can only be updated with a value, not with another column.");
+              } else if (!is_column_named(u.value(), *key)) {
+                  add_recognition_error("Only expressions of the form X = <value> + X are supported.");
               }
-              operations.emplace_back(std::move(key), std::make_unique<cql3::operation::prepend>(std::move(t)));
-          }
-      }
-    | c=cident sig=('+' | '-') t=term
-      {
-          if (*key != *c) {
-              add_recognition_error("Only expressions of the form X = X " + $sig.text + "<value> are supported.");
-          }
-          std::unique_ptr<cql3::operation::raw_update> op;
-          if ($sig.text == "+") {
-              op = std::make_unique<cql3::operation::addition>(std::move(t));
+              operations.emplace_back(std::move(key), std::make_unique<cql3::operation::prepend>(std::move(*lhs)));
           } else {
-              op = std::make_unique<cql3::operation::subtraction>(std::move(t));
+              if (!is_column_named(*lhs, *key)) {
+                  add_recognition_error("Only expressions of the form X = X +<value> are supported.");
+              }
+              operations.emplace_back(std::move(key), std::make_unique<cql3::operation::addition>(std::move(u)));
           }
-          operations.emplace_back(std::move(key), std::move(op));
-      }
-    | c=cident i=INTEGER
-      {
+        }
+      | '-' u=termOrColumn
+        {
+          if (is_column_reference(*lhs) && is_column_reference(u.value())) {
+              add_recognition_error("A column can only be updated with a value, not with another column.");
+          } else if (!is_column_named(*lhs, *key)) {
+              add_recognition_error("Only expressions of the form X = X -<value> are supported.");
+          }
+          operations.emplace_back(std::move(key), std::make_unique<cql3::operation::subtraction>(std::move(u)));
+        }
+      | i=INTEGER
+        {
           // Note that this production *is* necessary because X = X - 3 will in fact be lexed as [ X, '=', X, INTEGER].
-          if (*key != *c) {
+          if (!is_column_named(*lhs, *key)) {
               // We don't yet allow a '+' in front of an integer, but we could in the future really, so let's be future-proof in our error message
               add_recognition_error("Only expressions of the form X = X " + sstring($i.text[0] == '-' ? "-" : "+") + " <value> are supported.");
           }
           operations.emplace_back(std::move(key), std::make_unique<cql3::operation::addition>(untyped_constant{untyped_constant::integer, $i.text}));
-      }
-    | K_SCYLLA_COUNTER_SHARD_LIST '(' t=term ')'
-      {
-          operations.emplace_back(std::move(key), std::make_unique<cql3::operation::set_counter_value_from_tuple_list>(std::move(t)));
-      }
+        }
+      |
+        {
+          operations.emplace_back(std::move(key), std::make_unique<cql3::operation::set_value>(std::move(*lhs)));
+        }
+      )
     ;
 
 collectionColumnOperation[operations_type& operations,
