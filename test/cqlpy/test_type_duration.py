@@ -120,7 +120,9 @@ def test_type_duration_negative_part(cql, table1):
 # In math or physics lingo, "y" is a dimension, not a unit vector.
 def test_type_duration_missing_multiplier(cql, table1):
     p = unique_key_int()
-    with pytest.raises(SyntaxException):
+    # "y" alone is an identifier, not a duration. Cassandra rejects it as a syntax
+    # error, and Scylla as an unknown column name, which is an InvalidRequest.
+    with pytest.raises((SyntaxException, InvalidRequest)):
         cql.execute(f"INSERT INTO {table1} (p, d) VALUES ({p}, y)")
 
 # Only integer multipliers of each units is allowed. If you want half a year,
@@ -180,7 +182,9 @@ def test_type_duration_iso_8601(cql, table1):
 # duration, but here we see it's not accepted in ISO 8601 format:
 def test_type_duration_iso_8601_mix_w(cql, table1):
     p = unique_key_int()
-    with pytest.raises(SyntaxException):
+    # This is an identifier, not a duration. Cassandra rejects it as a syntax
+    # error, and Scylla as an unknown column name, which is an InvalidRequest.
+    with pytest.raises((SyntaxException, InvalidRequest)):
         cql.execute(f"INSERT INTO {table1} (p, d) VALUES ({p}, P2Y3W)")
 
 # Test the "alternative" ISO 8601 format,
@@ -214,9 +218,12 @@ def test_type_duration_iso_8601_alternative_missing_t(cql, table1):
 def test_type_duration_iso_8601_case_sensitive(cql, table1):
     p = unique_key_int()
     cql.execute(f"INSERT INTO {table1} (p, d) VALUES ({p}, P1Y2D)") # works
-    with pytest.raises(SyntaxException):
+    # The mixed-case spellings are identifiers, not durations. Cassandra rejects
+    # them as syntax errors, and Scylla as unknown column names, which is an
+    # InvalidRequest.
+    with pytest.raises((SyntaxException, InvalidRequest)):
         cql.execute(f"INSERT INTO {table1} (p, d) VALUES ({p}, P1y2D)")
-    with pytest.raises(SyntaxException):
+    with pytest.raises((SyntaxException, InvalidRequest)):
         cql.execute(f"INSERT INTO {table1} (p, d) VALUES ({p}, p1Y2D)")
     with pytest.raises(SyntaxException):
         cql.execute(f"INSERT INTO {table1} (p, d) VALUES ({p}, P0001-03-00t02:10:00)")
