@@ -536,35 +536,45 @@ selectClause returns [std::vector<shared_ptr<raw_selector>> expr]
 
 selector returns [shared_ptr<raw_selector> s]
     @init{ shared_ptr<cql3::column_identifier> alias; }
-    : us=unaliasedSelector (K_AS c=ident { alias = c; })? { $s = ::make_shared<raw_selector>(std::move(us), alias); }
+    : us=term (K_AS c=ident { alias = c; })? { $s = ::make_shared<raw_selector>(std::move(us), alias); }
     ;
 
-unaliasedSelector returns [uexpression tmp]
+// The body of a term.  This rule used to be the selector-only half of CQL's
+// notion of a term; the two are the same thing, and what each context actually
+// accepts is settled when the term is prepared, where the schema and the
+// expected type are known - see cql3/expr/prepare_expr.cc.  So the C-style cast
+// and the literals, which only a term used to have, are reachable from here now,
+// and column names, WRITETIME, TTL, COUNT(*), SQL CAST and the '.' and '[]'
+// suffixes, which only a selector used to have, are reachable from a term.
+//
+// TODO: fold into term, whose only alternative this now is.
+termBody returns [uexpression tmp]
     @init { nesting_guard guard(*this); std::vector<expression> elements; }
     :  ( c=cident                                  { tmp = unresolved_identifier{std::move(c)}; }
        | v=value                                   { tmp = std::move(v); }
-       | tl=tupleLiteral                           { tmp = std::move(tl); }
+       | ll=listLiteral                            { tmp = std::move(ll); }
        | K_COUNT '(' countArgument ')'             { tmp = make_count_rows_function_expression(); }
-       | K_WRITETIME '(' a=subscriptExpr ')'       { tmp = column_mutation_attribute{column_mutation_attribute::attribute_kind::writetime,
+       | K_WRITETIME '(' a=term ')'                { tmp = column_mutation_attribute{column_mutation_attribute::attribute_kind::writetime,
                                                                                               std::move(a)}; }
-       | K_TTL       '(' a=subscriptExpr ')'       { tmp = column_mutation_attribute{column_mutation_attribute::attribute_kind::ttl,
+       | K_TTL       '(' a=term ')'                { tmp = column_mutation_attribute{column_mutation_attribute::attribute_kind::ttl,
                                                                                               std::move(a)}; }
-       | K_TUPLE '(' s1=unaliasedSelector { elements.push_back(std::move(s1)); }
-             ( ',' sn=unaliasedSelector { elements.push_back(std::move(sn)); } )* ')'
+       // SQL spells a tuple of one element ROW(x), there being no way to tell "(x)"
+       // from a parenthesized x; CQL spells it tuple(x).  Only the unquoted keyword
+       // is the constructor: a function named "tuple" is called by quoting its name,
+       // "tuple"(x), or by qualifying it with its keyspace, ks.tuple(x).
+       | K_TUPLE '(' t1=term { elements.push_back(std::move(t1)); }
+             ( ',' tn=term { elements.push_back(std::move(tn)); } )* ')'
                                                    { tmp = tuple_constructor{std::move(elements)}; }
-       | f=functionName args=selectionFunctionArgs { tmp = function_call{std::move(f), std::move(args)}; }
-       | K_CAST      '(' arg=unaliasedSelector K_AS t=native_type ')'  { tmp = cast{.style = cast::cast_style::sql, .arg = std::move(arg), .type = std::move(t)}; }
+       | f=functionName args=functionArgs          { tmp = function_call{std::move(f), std::move(args)}; }
+       | K_CAST      '(' arg=term K_AS t=native_type ')'  { tmp = cast{.style = cast::cast_style::sql, .arg = std::move(arg), .type = std::move(t)}; }
+       | p=parenExpression                         { tmp = std::move(p); }
        )
-       ( '.' fi=cident { tmp = field_selection{std::move(tmp), std::move(fi)}; }
+       // Greedy on purpose: in "(int)x.y" the '.' belongs to the cast's operand,
+       // giving a cast of x.y, which is how the same expression reads in C.
+       ( options { greedy = true; }
+       : '.' fi=cident { tmp = field_selection{std::move(tmp), std::move(fi)}; }
        | '[' sub=term ']' { tmp = subscript{std::move(tmp), std::move(sub)}; }
        )*
-    ;
-
-selectionFunctionArgs returns [std::vector<expression> a]
-    : '(' ')'
-    | '(' s1=unaliasedSelector { a.push_back(std::move(s1)); }
-          ( ',' sn=unaliasedSelector { a.push_back(std::move(sn)); } )*
-      ')'
     ;
 
 countArgument
@@ -589,7 +599,7 @@ orderByClause[raw::select_statement::parameters::orderings_type& orderings, bool
         raw::select_statement::ordering ordering = raw::select_statement::ordering::ascending;
         std::optional<expression> ann_ordering;
     }
-    : f=functionName fc_args=selectionFunctionArgs
+    : f=functionName fc_args=functionArgs
     {
         if (!orderings.empty()) {
             throw exceptions::invalid_request_exception(
@@ -1843,11 +1853,6 @@ braceCollectionLiteral returns [uexpression value]
     | '{' '}' { $value = collection_constructor{collection_constructor::style_type::set, {}}; }
     ;
 
-collectionLiteral returns [uexpression value]
-    : l=listLiteral            { $value = std::move(l); }
-    | b=braceCollectionLiteral { $value = std::move(b); }
-    ;
-
 usertypeLiteral returns [uexpression ut]
     @init{ usertype_constructor::elements_map_type m; }
     @after{ $ut = usertype_constructor{std::move(m)}; }
@@ -1858,7 +1863,7 @@ usertypeLiteral returns [uexpression ut]
 // A comma-separated term list and the closing ')', with the opening '(' already
 // consumed, so that parenExpression can left-factor the '('.
 termListTail[std::vector<expression>& elements]
-    : t1=termOrColumn { elements.push_back(std::move(t1)); } ( ',' tn=termOrColumn { elements.push_back(std::move(tn)); } )* ')'
+    : t1=term { elements.push_back(std::move(t1)); } ( ',' tn=term { elements.push_back(std::move(tn)); } )* ')'
     ;
 
 tupleLiteral returns [uexpression tt]
@@ -1874,7 +1879,7 @@ value returns [uexpression value]
     // terms and selectors share one grammar they will, and "{a: 1}" has always
     // meant the user-defined type.
     | ('{' ident ':') => u=usertypeLiteral { $value = std::move(u); }
-    | l=collectionLiteral  { $value = std::move(l); }
+    | b=braceCollectionLiteral { $value = std::move(b); }
     | K_NULL               { $value = make_untyped_null(); }
     | e=marker             { $value = std::move(e); }
     ;
@@ -1972,17 +1977,7 @@ parameterizedCastType returns [shared_ptr<cql3_type::raw> t]
     ;
 
 term returns [uexpression term1]
-    @init { nesting_guard guard(*this); std::vector<expression> elements; }
-    : v=value                          { $term1 = std::move(v); }
-    // SQL spells a tuple of one element ROW(x), there being no way to tell "(x)"
-    // from a parenthesized x; CQL spells it tuple(x).  Only the unquoted keyword
-    // is the constructor: a function named "tuple" is called by quoting its name,
-    // "tuple"(x), or by qualifying it with its keyspace, ks.tuple(x).
-    | K_TUPLE '(' t1=term { elements.push_back(std::move(t1)); }
-          ( ',' tn=term { elements.push_back(std::move(tn)); } )* ')'
-                                       { $term1 = tuple_constructor{std::move(elements)}; }
-    | f=functionName args=functionArgs { $term1 = function_call{std::move(f), std::move(args)}; }
-    | p=parenExpression                { $term1 = std::move(p); }
+    : b=termBody { $term1 = std::move(b); }
     ;
 
 columnOperation[operations_type& operations]
@@ -1999,25 +1994,14 @@ columnOperationDifferentiator[operations_type& operations, ::shared_ptr<cql3::co
 // In "SET l = l + [1]" the column being updated is the first operand, and in
 // "SET l = [1] + l" it is the second.  Accept a column or a value as either
 // operand, and check afterwards which of them is the column being updated.
-// A term cannot be a bare column name, but both operands of a column update can:
-// "SET l = l + [1]" and "SET l = [1] + l" are both spelled with one.  So can the
-// target of a C-style cast, "(t)x" or "(ks.t)x", be spelled like one; see
-// parenExpression.  This will go away once terms and selectors share one grammar
-// and a term can be a column.
-termOrColumn returns [uexpression e]
-    : c=cident { $e = unresolved_identifier{std::move(c)}; }
-    | s=cident '.' f=cident { $e = field_selection{unresolved_identifier{std::move(s)}, std::move(f)}; }
-    | t=term   { $e = std::move(t); }
-    ;
-
 normalColumnOperation[operations_type& operations, ::shared_ptr<cql3::column_identifier::raw> key]
     @init{ std::optional<expression> lhs; }
     : K_SCYLLA_COUNTER_SHARD_LIST '(' t=term ')'
       {
           operations.emplace_back(std::move(key), std::make_unique<cql3::operation::set_counter_value_from_tuple_list>(std::move(t)));
       }
-    | l=termOrColumn { lhs = std::move(l); }
-      ( '+' u=termOrColumn
+    | l=term { lhs = std::move(l); }
+      ( '+' u=term
         {
           // A column on the right makes it a prepend, "X = <value> + X"; anything
           // else an append, "X = X + <value>".  Either way the column being
@@ -2036,7 +2020,7 @@ normalColumnOperation[operations_type& operations, ::shared_ptr<cql3::column_ide
               operations.emplace_back(std::move(key), std::make_unique<cql3::operation::addition>(std::move(u)));
           }
         }
-      | '-' u=termOrColumn
+      | '-' u=term
         {
           if (is_column_reference(*lhs) && is_column_reference(u.value())) {
               add_recognition_error("A column can only be updated with a value, not with another column.");
@@ -2078,17 +2062,6 @@ udtColumnOperation[operations_type& operations,
       {
           operations.emplace_back(std::move(key), std::make_unique<cql3::operation::set_field>(std::move(field), std::move(t)));
       }
-    ;
-
-columnRefExpr returns [uexpression e]
-    : column=cident { e = unresolved_identifier{column}; }
-    ;
-
-subscriptExpr returns [uexpression e]
-    : col=columnRefExpr { e = std::move(col); }
-        ( '[' sub=term ']'  { e = subscript{std::move(e), std::move(sub)}; }
-        | '.' fi=cident     { e = field_selection{std::move(e), std::move(fi)}; }
-        )?
     ;
 
 singleColumnInValuesOrMarkerExpr returns [uexpression e]
@@ -2156,8 +2129,8 @@ relation returns [uexpression e]
     // A column may be named "tuple" too; followed by '(' it is the constructor.
     // The choice is nested so that the predicate does not join the decision
     // among the other alternatives of relation.
-    | ( (K_TUPLE '(')=> K_TUPLE '(' s1=unaliasedSelector { elements.push_back(std::move(s1)); }
-            ( ',' sn=unaliasedSelector { elements.push_back(std::move(sn)); } )* ')'
+    | ( (K_TUPLE '(')=> K_TUPLE '(' t1=term { elements.push_back(std::move(t1)); }
+            ( ',' tn=term { elements.push_back(std::move(tn)); } )* ')'
           { lhs = tuple_constructor{std::move(elements)}; }
         ( type=relationType t=term
             { $e = binary_operator(std::move(*lhs), type, std::move(t)); }
@@ -2166,7 +2139,7 @@ relation returns [uexpression e]
             { $e = binary_operator(std::move(*lhs), oper_t::IN, std::move(in_tuples)); }
         )
     | name=cident
-      ( ('.' fn=qualifiedFunctionName)? fn_args=selectionFunctionArgs type=relationType t=term
+      ( ('.' fn=qualifiedFunctionName)? fn_args=functionArgs type=relationType t=term
         {
           sstring ks = fn.empty() ? "" : name->text();
           sstring fname = fn.empty() ? name->text() : std::move(fn);
@@ -2244,7 +2217,7 @@ tupleOfTupleLiterals returns [std::vector<expression> literals]
 
 // A tuple where only a tuple can stand - the right-hand side of a multi-column
 // relation - so the constructor spelling raises no question of what "tuple" is.
-// (Elsewhere the constructor is an alternative of term, unaliasedSelector and relation.)
+// (Elsewhere the constructor is an alternative of termBody and relation.)
 tupleLiteralOrConstructor returns [uexpression tt]
     @init{ std::vector<expression> l; }
     : t=tupleLiteral { $tt = std::move(t); }
