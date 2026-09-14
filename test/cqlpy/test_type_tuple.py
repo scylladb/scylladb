@@ -14,7 +14,7 @@
 import time
 import pytest
 from cassandra.protocol import InvalidRequest, SyntaxException
-from .util import eventually, new_test_table, unique_key_int, new_function, new_cql, is_scylla
+from .util import eventually, new_test_table, unique_key_int, new_function, new_aggregate, new_materialized_view, new_cql, is_scylla
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):
@@ -185,3 +185,31 @@ def test_tuple_constructor_and_function_named_tuple(scylla_only, cql, test_keysp
         # (and function calls other than token() are not supported there).
         with pytest.raises(InvalidRequest, match='Only the token function'):
             ncql.execute(f'SELECT p FROM {table2} WHERE "tuple"(t1) = 107 ALLOW FILTERING')
+
+# The CQL text the database stores for itself - a view's WHERE clause, an
+# aggregate's INITCOND - spells a one-element tuple tuple(x), so that it means
+# the same thing however the cluster reads "(x)".  Both are written by the
+# database's own printers, and both are read back when the schema is loaded.
+def test_one_element_tuple_in_stored_view_where_clause(cql, test_keyspace, scylla_only, parentheses_make_a_tuple):
+    schema = "p int, c int, v int, PRIMARY KEY (p, c)"
+    with new_test_table(cql, test_keyspace, schema) as table:
+        where = "p IS NOT NULL AND (c) > (1)"
+        with new_materialized_view(cql, table, "*", "c, p", where) as mv:
+            mv_name = mv.split(".")[1]
+            stored = cql.execute(f"SELECT where_clause FROM system_schema.views WHERE keyspace_name = '{test_keyspace}' AND view_name = '{mv_name}'").one().where_clause
+            assert stored == "p IS NOT null AND tuple(c) > tuple(1)"
+            desc = cql.execute(f"DESCRIBE MATERIALIZED VIEW {mv}").one().create_statement
+            assert "tuple(c) > tuple(1)" in desc
+            # The view is whole: its WHERE clause was read back to build it.
+            cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (1, 2, 3)")
+            cql.execute(f"INSERT INTO {table} (p, c, v) VALUES (1, 0, 3)")
+            assert sorted(r.c for r in cql.execute(f"SELECT c FROM {mv}")) == [2]
+
+def test_one_element_tuple_in_stored_aggregate_initcond(cql, test_keyspace, scylla_only, parentheses_make_a_tuple):
+    sfunc_body = "(acc tuple<int>, v int) CALLED ON NULL INPUT RETURNS tuple<int> LANGUAGE lua AS 'return acc'"
+    with new_function(cql, test_keyspace, sfunc_body) as sfunc:
+        with new_aggregate(cql, test_keyspace, f"(int) SFUNC {sfunc} STYPE tuple<int> INITCOND (7)") as agg:
+            stored = cql.execute(f"SELECT initcond FROM system_schema.aggregates WHERE keyspace_name = '{test_keyspace}' AND aggregate_name = '{agg}'").one().initcond
+            assert stored == "tuple(7)"
+            desc = cql.execute(f"DESCRIBE AGGREGATE {test_keyspace}.{agg}").one().create_statement
+            assert "INITCOND tuple(7)" in desc
