@@ -220,6 +220,11 @@ public:
     // Nodes report the unrepaired size of each tablet replica in their load stats, and the
     // load balancer may trigger auto repair on it.
     gms::feature tablet_unrepaired_load_stats { *this, "TABLET_UNREPAIRED_LOAD_STATS"sv };
+    // All nodes can read tuple(x), and the view WHERE clauses and aggregate INITCONDs
+    // stored in the schema tables use it for one-element tuples.  Those stored as (x) are
+    // rewritten by the command that enables the feature; see
+    // topology_coordinator::enable_features and cql3::stored_statement_dialect.
+    gms::feature tuple_constructor { *this, "TUPLE_CONSTRUCTOR"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

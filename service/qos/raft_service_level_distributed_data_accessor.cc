@@ -80,7 +80,7 @@ future<utils::chunked_vector<mutation>> raft_service_level_distributed_data_acce
 future<> raft_service_level_distributed_data_accessor::set_service_level(sstring service_level_name, qos::service_level_options slo, service::group0_batch& mc) const {
     validate_state(_group0_client);
     auto muts = co_await raft_service_level_distributed_data_accessor::set_service_level_mutations(_qp, service_level_name, slo, mc.write_timestamp());
-    mc.add_mutations(std::move(muts), format("set_service_level with service_level={}, timeout={}, workload_type={}", service_level_name, timeout_to_data_value(slo.timeout).to_parsable_string(), data_value(qos::service_level_options::to_string(slo.workload))));
+    mc.add_mutations(std::move(muts), format("set_service_level with service_level={}, timeout={}, workload_type={}", service_level_name, timeout_to_data_value(slo.timeout).to_parsable_string(false), data_value(qos::service_level_options::to_string(slo.workload))));
 }
 
 future<> raft_service_level_distributed_data_accessor::drop_service_level(sstring service_level_name, service::group0_batch& mc) const {

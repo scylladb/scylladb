@@ -24,6 +24,7 @@
 #include <seastar/util/closeable.hh>
 
 #include "schema/schema_builder.hh"
+#include "view_info.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/eventually.hh"
@@ -1116,6 +1117,31 @@ SEASTAR_THREAD_TEST_CASE(node_view_update_backlog) {
         b2.fetch();
     }).get();
     BOOST_REQUIRE(b2.load() == backlog(100));
+}
+
+// A write can hold on to a view's schema from before the TUPLE_CONSTRUCTOR
+// feature was enabled, and be the first to need its restrictions after it was.
+// The view's WHERE clause then still spells a one-element tuple "(x)", and must
+// be read as such even though the feature is enabled.
+SEASTAR_TEST_CASE(test_view_with_old_spelling_of_one_element_tuple) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("create table t (p int, c text, primary key (p, c))").get();
+        e.execute_cql("create materialized view mv as select * from t "
+                "where p is not null and tuple(c) > tuple('a:b') primary key (c, p)").get();
+        BOOST_REQUIRE(e.local_db().features().tuple_constructor);
+
+        auto base = e.local_db().find_schema("ks", "t");
+        auto view = e.local_db().find_schema("ks", "mv");
+        BOOST_REQUIRE_EQUAL(view->view_info()->where_clause(), "p IS NOT null AND tuple(c) > tuple('a:b')");
+        auto slice_of = [&] (const schema_ptr& view) {
+            return fmt::to_string(view->view_info()->partition_slice(e.data_dictionary()).default_row_ranges());
+        };
+
+        auto old_view = schema_builder(view)
+                .with_view_info(base, view->view_info()->include_all_columns(), "p IS NOT null AND (c) > ('a:b')")
+                .build();
+        BOOST_REQUIRE_EQUAL(slice_of(old_view), slice_of(view));
+    });
 }
 
 BOOST_AUTO_TEST_SUITE_END()

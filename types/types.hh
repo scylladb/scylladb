@@ -373,7 +373,10 @@ public:
     // Differs from operator<< for collections. The field names of a user-defined
     // type are quoted when needed (see cql3::util::maybe_quote()), e.g., a field
     // named A is printed as "A".
-    sstring to_parsable_string() const;
+    // A one-element tuple is spelled "(x)", or tuple(x) when asked, which is the
+    // spelling a reader that takes "(x)" for a parenthesized x needs; see
+    // cql3::stored_statement_dialect.
+    sstring to_parsable_string(bool one_element_tuple_as_constructor) const;
 };
 
 template<typename T>
