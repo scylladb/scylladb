@@ -69,6 +69,7 @@ inline constexpr std::string_view repair_hints_batchlog_flush_discard_unreplayed
 inline constexpr std::string_view auto_scrub_period_seconds = "auto_scrub_period_seconds";
 inline constexpr std::string_view repair_hints_batchlog_flush_timeout_in_seconds = "repair_hints_batchlog_flush_timeout_in_seconds";
 inline constexpr std::string_view max_type_nesting = "max_type_nesting";
+inline constexpr std::string_view cql_parentheses_around_a_single_term_make_a_tuple = "cql_parentheses_around_a_single_term_make_a_tuple";
 inline constexpr std::string_view lsa_background_reclaim_goal_in_mb = "lsa_background_reclaim_goal_in_mb";
 inline constexpr std::string_view tablet_repair_max_shards_percent = "tablet_repair_max_shards_percent";
 inline constexpr std::string_view compaction_controller = "compaction_controller";

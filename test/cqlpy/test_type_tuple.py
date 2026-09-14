@@ -14,7 +14,7 @@
 import time
 import pytest
 from cassandra.protocol import InvalidRequest, SyntaxException
-from .util import new_test_table, unique_key_int, new_function, new_cql
+from .util import eventually, new_test_table, unique_key_int, new_function, new_cql, is_scylla
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):
@@ -103,6 +103,59 @@ def test_tuple_constructor(cql, table2, scylla_only):
     assert list(cql.execute(f"SELECT t1, t2 FROM {table2} WHERE t1 = tuple(1) AND t2 = (2, 3) ALLOW FILTERING")) == [((1,), (2, 3))]
     # Spelling is not case-sensitive, as for any other unquoted name.
     assert list(cql.execute(f"SELECT TUPLE(1) FROM {table2} WHERE p={p}")) == [((1,),)]
+
+# Make "(x)" a one-element tuple, as it is in Cassandra, regardless of the
+# default of Scylla's cluster configuration option. Does nothing on Cassandra.
+@pytest.fixture
+def parentheses_make_a_tuple(cql):
+    if not is_scylla(cql):
+        yield
+        return
+    cql.execute("ALTER CLUSTER WITH cql_parentheses_around_a_single_term_make_a_tuple = true")
+    try:
+        # The node applies a change of the option asynchronously.
+        def check():
+            assert list(cql.execute("SELECT (1) FROM system.local")) == [((1,),)]
+        eventually(check)
+        yield
+    finally:
+        cql.execute("ALTER CLUSTER WITH cql_parentheses_around_a_single_term_make_a_tuple = NULL")
+
+# Setting cql_parentheses_around_a_single_term_make_a_tuple to true is meant to
+# be compatible with Cassandra, so this test should pass on both.
+def test_parentheses_around_a_single_term_compatible(cql, test_keyspace, parentheses_make_a_tuple):
+    schema = 'p int, c int, t tuple<int>, n tuple<frozen<tuple<int>>>, l list<frozen<tuple<int>>>, m map<frozen<tuple<int>>, int>, PRIMARY KEY (p, c)'
+    with new_test_table(cql, test_keyspace, schema) as table:
+        cql.execute(f"INSERT INTO {table} (p, c, t, n, l, m) VALUES (1, 2, (3), ((4)), [(5), (6)], {{(7): 8}})")
+        assert list(cql.execute(f"SELECT t, n, l, m FROM {table}")) == [((3,), ((4,),), [(5,), (6,)], {(7,): 8})]
+        for where in ['t = (3)', 't > (2)', 'l CONTAINS (5)', 'm CONTAINS KEY (7)', 'p = 1 AND (c) = (2)', 'p = 1 AND (c) > (1)', 'p = 1 AND (c) IN ((1), (2))']:
+            assert list(cql.execute(f"SELECT c FROM {table} WHERE {where} ALLOW FILTERING")) == [(2,)]
+        assert list(cql.execute(f"SELECT c FROM {table} WHERE t = (4) ALLOW FILTERING")) == []
+
+# Which of the two readings of "(x)" is in force is a cluster configuration
+# option, so that the reading CQL has always had can be kept.
+def test_parentheses_around_a_single_term(cql, table2, scylla_only):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table2}(p) VALUES ({p})")
+    # The node applies a change of the option asynchronously.
+    def eventually_parenthesized_1_is(expected):
+        def check():
+            assert list(cql.execute(f"SELECT (1) FROM {table2} WHERE p={p}")) == [(expected,)]
+        eventually(check)
+    # By default "(1)" is the one-element tuple...
+    assert list(cql.execute(f"SELECT (1) FROM {table2} WHERE p={p}")) == [((1,),)]
+    cql.execute("ALTER CLUSTER WITH cql_parentheses_around_a_single_term_make_a_tuple = false")
+    try:
+        # ... and read the other way it is simply 1.
+        eventually_parenthesized_1_is(1)
+        # The constructor builds the tuple in either reading, and parentheses
+        # around two or more terms are a tuple in either reading.
+        assert list(cql.execute(f"SELECT tuple(1) FROM {table2} WHERE p={p}")) == [((1,),)]
+        assert list(cql.execute(f"SELECT (1, 2) FROM {table2} WHERE p={p}")) == [((1, 2),)]
+    finally:
+        cql.execute("ALTER CLUSTER WITH cql_parentheses_around_a_single_term_make_a_tuple = NULL")
+        # The tests that follow expect the default reading.
+        eventually_parenthesized_1_is((1,))
 
 # A tuple has at least one element; "tuple()" is not an empty one. Cassandra
 # doesn't have this syntax, and looks for a function named "tuple".

@@ -213,6 +213,15 @@ constexpr std::array registry_options = {
         // 0 would reject every collection, tuple, vector and user type.
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<unsigned>::max()},
     },
+    // A CQL dialect setting is a property of how statements are parsed: a statement can touch
+    // several tables and comes to a node chosen by the client, so only the CLUSTER scope
+    // makes sense.
+    option{
+        .name = option_name::cql_parentheses_around_a_single_term_make_a_tuple,
+        .description = "Read \"(x)\" in CQL as a one-element tuple; when false, as a parenthesized x. tuple(x) is the one-element tuple either way. true is compatible with Cassandra",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = true,
+    },
     option{
         .name = option_name::lsa_background_reclaim_goal_in_mb,
         .description = "Amount of free memory per shard, in MiB, which the background reclaimer tries to maintain. 0 disables background reclaiming",
