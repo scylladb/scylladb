@@ -166,7 +166,9 @@ def test_tuple_constructor_in_relation_needs_columns(cql, test_keyspace, scylla_
     with new_test_table(cql, test_keyspace, 'p int, c int, m map<int, int>, PRIMARY KEY (p, c)') as table:
         cql.execute(f"INSERT INTO {table}(p, c) VALUES (1, 2)")
         assert list(cql.execute(f"SELECT c FROM {table} WHERE p = 1 AND tuple(c) = tuple(2)")) == [(2,)]
-        for lhs, rhs in [('tuple(c, m[1])', '(2, 1)'),
+        for lhs, rhs in [('tuple(c, (int)1)', '(2, 1)'),
+                         ('tuple((int)1)', 'tuple(1)'),
+                         ('tuple(c, m[1])', '(2, 1)'),
                          ('tuple(tuple(c))', 'tuple(tuple(2))'),
                          ('tuple(c, blobasint(0x00000001))', '(2, 1)')]:
             with pytest.raises(InvalidRequest, match='[Oo]nly columns'):
@@ -269,3 +271,10 @@ def test_bypass_large_data_guardrails_after_parentheses(cql, test_keyspace, scyl
         delete = f'DELETE FROM {table} WHERE p = (1) BYPASS LARGE_DATA_GUARDRAILS'
         cql.execute(f'BEGIN BATCH {delete} {delete}; APPLY BATCH')
         assert list(cql.execute(f'SELECT p FROM {table}')) == []
+
+# A parenthesized term with nothing after it is a one-element tuple, not a type
+# name waiting for an operand. Cassandra doesn't infer the type of an untyped
+# literal in a select clause, so this test is scylla_only.
+def test_one_element_tuple_literal_selector(cql, scylla_only, parentheses_make_a_tuple):
+    assert list(cql.execute("SELECT (1)")) == [((1,),)]
+    assert list(cql.execute("SELECT ((1))")) == [(((1,),),)]

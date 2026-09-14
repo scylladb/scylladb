@@ -709,3 +709,19 @@ def test_user_type_unqualified(cql, test_keyspace):
         finally:
             ncql.execute(f'DROP TYPE {ut}')
     assert not list(cql.execute(fields))
+
+# A user-defined type literal and a map literal both open with '{', and are told
+# apart by their keys: "{a: 1}" is a UDT literal, "{'a': 1}" a map.  The
+# first is never read as a map keyed by the column a.
+def test_udt_literal_is_not_a_map_literal(cql, test_keyspace):
+    with new_type(cql, test_keyspace, "(x int, y int)") as typ:
+        schema = f"p int PRIMARY KEY, u frozen<{typ}>, m map<text, int>"
+        with new_test_table(cql, test_keyspace, schema) as table:
+            p = unique_key_int()
+            cql.execute(f"INSERT INTO {table} (p, u) VALUES ({p}, {{x: 1, y: 2}})")
+            assert list(cql.execute(f"SELECT u.x, u.y FROM {table} WHERE p = {p}")) == [(1, 2)]
+            cql.execute(f"INSERT INTO {table} (p, m) VALUES ({p}, {{'k': 1}})")
+            assert list(cql.execute(f"SELECT m FROM {table} WHERE p = {p}")) == [({'k': 1},)]
+            # A bare name makes it a UDT literal, which a map column refuses.
+            with pytest.raises(InvalidRequest, match='user type literal'):
+                cql.execute(f"INSERT INTO {table} (p, m) VALUES ({p}, {{k: 1}})")
