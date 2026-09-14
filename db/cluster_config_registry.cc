@@ -26,6 +26,7 @@
 #include <seastar/core/smp.hh>
 #include <seastar/core/thread.hh>
 
+#include "db/listener_config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature_service.hh"
 #include "types/types.hh"
@@ -69,6 +70,7 @@ config_value parse_auto_scrub_period_seconds(std::string_view value);
 config_value parse_compaction_controller(std::string_view value);
 config_value parse_object_storage_endpoints(std::string_view value);
 seastar::sstring canonicalize_object_storage_endpoints(std::string_view value);
+config_value parse_listeners(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -249,6 +251,19 @@ constexpr std::array registry_options = {
         .scopes = scope_set::of<scope::cluster>(),
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
+    },
+    option{
+        .name = option_name::listeners,
+        .description = "The client-facing sockets to listen on, as a map of listener name to listener configuration",
+        .scopes = node_oriented_scopes,
+        // Empty: no listeners of its own, so a node falls back on the per-protocol options
+        // in scylla.yaml. Not a set of default listeners, because those depend on options
+        // the registry cannot see.
+        .default_value = std::string_view("{}"),
+        .custom_parser = parse_listeners,
+        .custom_expected_description = "a JSON map of listener name to listener",
+        .custom_canonicalizer = db::canonicalize_listeners,
+        .accepts_cql_literal = true,
     },
 };
 
@@ -453,6 +468,8 @@ static std::optional<seastar::sstring> validate_with_custom_parser(const option&
 // Nothing above the registry bounds a text value (it is a map cell in a schema table), and it
 // is echoed by DESCRIBE, so cap it here.
 constexpr size_t max_text_value_length = 4096;
+// A handful of listeners with TLS options of their own runs past the general limit.
+constexpr size_t max_listeners_value_length = 64 * 1024;
 
 // A text value is otherwise unconstrained, but it has to survive being echoed back as CQL.
 // DESCRIBE renders every effective value both as a property right-hand side and inside a
@@ -461,9 +478,9 @@ constexpr size_t max_text_value_length = 4096;
 // of the value into CQL; a `*/` would end the block comment. Neither can be escaped inside
 // a CQL string literal, so they are rejected at the door instead - the alternative is a
 // dump that silently stops being replayable.
-std::optional<seastar::sstring> validate_text(std::string_view value) {
-    if (value.size() > max_text_value_length) {
-        return fmt::format("must not exceed {} bytes", max_text_value_length);
+std::optional<seastar::sstring> validate_text(std::string_view value, size_t max_length = max_text_value_length) {
+    if (value.size() > max_length) {
+        return fmt::format("must not exceed {} bytes", max_length);
     }
     if (value.find('\n') != std::string_view::npos || value.find('\r') != std::string_view::npos) {
         return seastar::sstring("must not contain a line break");
@@ -490,6 +507,17 @@ config_value parse_object_storage_endpoints(std::string_view value) {
 
 seastar::sstring canonicalize_object_storage_endpoints(std::string_view value) {
     return seastar::sstring(db::object_storage_endpoint_param::canonical_list_json(value));
+}
+
+config_value parse_listeners(std::string_view value) {
+    try {
+        if (auto error = validate_text(db::canonicalize_listeners(value), max_listeners_value_length)) {
+            throw marshal_exception(*error);
+        }
+    } catch (const std::invalid_argument& e) {
+        throw marshal_exception(e.what());
+    }
+    return value;
 }
 
 template <typename T>

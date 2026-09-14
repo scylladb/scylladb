@@ -23,7 +23,8 @@ class config;
 
 /// Description of a single client-facing listening socket.
 ///
-/// A listener is derived from the per-protocol configuration options
+/// A listener is either spelled out by the user in the "listeners"
+/// configuration option, or derived from the legacy per-protocol options
 /// (native_transport_port, alternator_https_port, and friends).
 struct listener_config {
     enum class protocol_type {
@@ -61,9 +62,24 @@ struct listener_config {
 /// to - by.
 using listener_configs = std::unordered_map<sstring, listener_config>;
 
-/// The listeners the given protocol is to serve, as derived from the
-/// per-protocol configuration options.
-listener_configs get_listeners(const config&, listener_config::protocol_type);
+/// The listeners the given protocol is to serve.
+///
+/// `configured` is the set of listeners the "listeners" cluster config option resolved to
+/// for this node. When it is non-empty it is the sole source of truth and the per-protocol
+/// options in scylla.yaml are ignored; when it is empty the listeners are derived from
+/// those options instead, so a cluster that never set the option keeps the listeners it
+/// has always had.
+listener_configs get_listeners(const config&, const listener_configs& configured, listener_config::protocol_type);
+
+/// Parse a set of listeners out of the text of the "listeners" cluster config option: a JSON
+/// object of listener name to listener. Throws std::invalid_argument, with a message for the
+/// operator, when the text is not a set of listeners a node could serve.
+listener_configs decode_listeners(std::string_view);
+
+/// The form the option is stored in: compact JSON with sorted listener names, a fixed key
+/// order and defaults left out, so that two spellings of the same set of listeners are the
+/// same value. Throws like decode_listeners().
+sstring canonicalize_listeners(std::string_view);
 
 std::string_view to_string(listener_config::protocol_type);
 

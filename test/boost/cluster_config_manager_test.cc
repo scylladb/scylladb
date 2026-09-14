@@ -1357,6 +1357,46 @@ SEASTAR_TEST_CASE(test_object_storage_endpoints_option_replaces_the_node_list) {
     });
 }
 
+// The "listeners" option takes a JSON map of listeners. Two spellings of one set are stored as
+// the same text, whatever their key order, line breaks and written-out defaults, and that text is
+// accepted as a value itself. Anything a node could not make a set of listeners of is rejected.
+BOOST_AUTO_TEST_CASE(test_listeners_option_is_validated_and_canonicalized) {
+    namespace registry = db::cluster_config_registry;
+    const auto* opt = registry::find(registry::option_name::listeners);
+    BOOST_REQUIRE(opt);
+
+    const std::string_view canonical = R"({"a":{"protocol":"cql","port":9142,"tls":{"certificate":"c","require_client_auth":"true"}},"b":{"protocol":"alternator","port":8000}})";
+    for (std::string_view spelling : {
+            canonical,
+            std::string_view(R"({
+                "b": {"port": 8000, "proxy_protocol": false, "protocol": "alternator"},
+                "a": {"tls": {"require_client_auth": true, "certificate": "c"}, "port": 9142, "protocol": "cql"}
+            })")}) {
+        BOOST_REQUIRE_EQUAL(registry::validate_value(*opt, spelling).value_or("valid"), "valid");
+        BOOST_REQUIRE_EQUAL(registry::canonicalize_value(*opt, spelling), canonical);
+    }
+    BOOST_REQUIRE(!registry::validate_value(*opt, "{}"));
+    BOOST_REQUIRE(!registry::validate_value(*opt, R"({"a": {"protocol": "cql", "port": 9042, "tls": {"require_client_auth": "optional"}}})"));
+
+    for (std::string_view bad : {
+            "",
+            "[]",
+            "{a: {protocol: cql, port: 9042}}",
+            R"({"a": {"protocol": "cql", "port": "9042"}})",
+            R"({"a": {"protocol": "cql", "port": 65536}})",
+            R"({"a": {"protocol": "cql", "port": 0}})",
+            R"({"a": {"protocol": "cql", "port": 9042, "port": 9043}})",
+            R"({"a": {"protocol": "cql", "port": 9042}, "a": {"protocol": "cql", "port": 9043}})",
+            R"({"a": {"protocol": "cql", "port": 9042, "shard_aware": "true"}})",
+            R"({"a": {"protocol": "cql", "port": 9042, "tls": {"require_client_auth": "treu"}}})",
+            R"({"a": {"protocol": "cql", "port": 9042, "tls": {"enable_session_tickets": "optional"}}})",
+            R"({"a": {"protocol": "cql", "port": 9042, "tls": {"certificate": true}}})",
+            R"({"a": {"protocol": "cql", "port": 9042, "tls": {}}})",
+            R"({"a": {"protocol": "cql", "port": 9042, "address": "x*/y"}})"}) {
+        BOOST_REQUIRE_MESSAGE(registry::validate_value(*opt, bad), bad);
+    }
+}
+
 // A callback registered after the manager is ready gets its initial delivery without a
 // further config write or an explicit refresh: the registration requests the pass itself.
 SEASTAR_TEST_CASE(test_callback_registered_after_ready_gets_initial_delivery) {

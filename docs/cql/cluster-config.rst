@@ -104,7 +104,8 @@ The datacenter, rack, or node named in the statement must exist in the cluster.
 
 Values are validated against the option's type before anything is stored: a boolean option accepts
 ``true`` and ``false`` (in any letter case), an integer option accepts a signed 64-bit integer
-within the option's range, and so on, and a text option accepts at most 4096 bytes. An option may
+within the option's range, and so on, and a text option accepts at most 4096 bytes,
+unless its description says otherwise. An option may
 introduce further restrictions (see ``auto_scrub_period_seconds`` in
 :ref:`Available options <cql-cluster-config-options>`). An unknown
 option name, an option used at a scope it does not support, or a value of the wrong type is
@@ -402,6 +403,13 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``listeners``
+     - text
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The sockets a node serves CQL and Alternator clients on, as a map of listener name to
+       listener. Takes a CQL literal, or a string holding JSON; at most 65536 bytes long in the
+       compact form it is stored in. An empty map, the default, leaves the per-protocol options
+       of ``scylla.yaml`` in charge. See :doc:`Protocol Listeners </operating-scylla/listeners>`.
 
 .. _cql-cluster-config-yaml-options:
 
