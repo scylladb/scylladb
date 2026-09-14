@@ -139,6 +139,85 @@ inline int max_expression_nesting = 12;
         return tuple_constructor{std::move(elements)};
     }
 
+    // The native types by CQL name, for a C-style cast to one of them: it reaches
+    // make_c_cast() as an identifier rather than as a type.
+    static const std::unordered_map<sstring, cql3_type>& _native_types() {
+        static thread_local const auto types = std::invoke([] {
+            std::unordered_map<sstring, cql3_type> m;
+            for (const auto& type : cql3_type::values()) {
+                // Not a type that a user can name.
+                if (type != cql3_type::empty) {
+                    m.emplace(type.to_string(), type);
+                }
+            }
+            // An alias, which values() does not list.
+            m.emplace("varchar", cql3_type::text);
+            return m;
+        });
+        return types;
+    }
+
+    // Reads an already-parsed term back as the name of a type: a native type, or
+    // a user-defined type optionally qualified by a keyspace.  Returns nullptr if
+    // the term is not shaped like a type name.  See parenExpression.
+    shared_ptr<cql3_type::raw> term_as_type_name(const expression& e) {
+        auto user_type = [] (shared_ptr<cql3::column_identifier> ks, const sstring& name) {
+            return cql3_type::raw::user_type(cql3::ut_name(std::move(ks),
+                    ::make_shared<cql3::column_identifier>(name, true)));
+        };
+        if (auto* id = expr::as_if<expr::unresolved_identifier>(&e)) {
+            const sstring& name = id->ident->text();
+            if (auto i = _native_types().find(name); i != _native_types().end()) {
+                return cql3_type::raw::from(i->second);
+            }
+            if (_reserved_type_names().contains(name) || name == "empty") {
+                add_recognition_error("Invalid (reserved) user type name " + name);
+                return cql3_type::raw::from(cql3_type(bytes_type));
+            }
+            return user_type(nullptr, name);
+        }
+        // "ks.t" parses as a field selection, the keyspace standing in for a value.
+        if (auto* fs = expr::as_if<expr::field_selection>(&e)) {
+            if (auto* ks = expr::as_if<expr::unresolved_identifier>(&fs->structure)) {
+                return user_type(::make_shared<cql3::column_identifier>(ks->ident->text(), true),
+                                 fs->field->text());
+            }
+        }
+        return nullptr;
+    }
+
+    // Builds a C-style cast from a parenthesized term list that turned out to be
+    // followed by an operand, so the list has to have named a type.
+    expression make_c_cast(std::vector<expression> elements, expression arg) {
+        auto type = elements.size() == 1 ? term_as_type_name(elements[0]) : nullptr;
+        if (!type) {
+            add_recognition_error(fmt::format("Invalid type name in cast: ({})",
+                    fmt::join(elements | std::views::transform([] (const expression& e) {
+                        return fmt::format("{:user}", e); }), ", ")));
+            return arg;
+        }
+        type->set_max_nesting(_dialect.max_type_nesting);
+        return cast{.style = cast::cast_style::c, .arg = std::move(arg), .type = std::move(type)};
+    }
+
+    // For the semantic predicates in parenExpression.
+    bool next_token_is(ANTLR_UINT32 token_type) {
+        return this->LA(1) == token_type;
+    }
+
+    // Could this parenthesized term list be the target of a C-style cast?  Says
+    // nothing about whether the name denotes a type that exists - term_as_type_name()
+    // decides that, once the parse has committed.
+    static bool is_shaped_like_a_type_name(const std::vector<expression>& elements) {
+        if (elements.size() != 1) {
+            return false;
+        }
+        if (auto* fs = expr::as_if<expr::field_selection>(&elements[0])) {
+            return expr::is<expr::unresolved_identifier>(fs->structure);
+        }
+        return expr::is<expr::unresolved_identifier>(elements[0]);
+    }
+
     // Is the term just a reference to a column?
     static bool is_column_reference(const expression& e) {
         return expr::is<expr::unresolved_identifier>(e);
@@ -1776,22 +1855,15 @@ usertypeLiteral returns [uexpression ut]
     : '{' k1=ident ':' v1=term { m.emplace(std::move(*k1), std::move(v1)); } ( ',' kn=ident ':' vn=term { m.emplace(std::move(*kn), std::move(vn)); } )* '}'
     ;
 
-// A parenthesized list of terms, with the opening '(' already consumed.  Split
-// out so that parenTerm can left-factor the '(' it shares with the C-style cast.
-//
-// The list is a tuple, except for the one case where the parentheses could just
-// as well be grouping: "(x)" around a single term is a one-element tuple only in
-// the dialect CQL has always had, and is otherwise simply x.  A grammar that
-// grows operators needs the latter, so that "(a + b) * c" multiplies rather than
-// building a tuple; tuple(x) is then how a one-element tuple is spelled.
-tupleLiteralTail returns [uexpression tt]
-    @init{ std::vector<expression> l; }
-    @after{ $tt = make_parenthesized_term(std::move(l)); }
-    : t1=term { l.push_back(std::move(t1)); } ( ',' tn=term { l.push_back(std::move(tn)); } )* ')'
+// A comma-separated term list and the closing ')', with the opening '(' already
+// consumed, so that parenExpression can left-factor the '('.
+termListTail[std::vector<expression>& elements]
+    : t1=termOrColumn { elements.push_back(std::move(t1)); } ( ',' tn=termOrColumn { elements.push_back(std::move(tn)); } )* ')'
     ;
 
 tupleLiteral returns [uexpression tt]
-    : '(' t=tupleLiteralTail { $tt = std::move(t); }
+    @init{ std::vector<expression> l; }
+    : '(' termListTail[l] { $tt = make_parenthesized_term(std::move(l)); }
     ;
 
 value returns [uexpression value]
@@ -1845,16 +1917,58 @@ functionArgs returns [std::vector<expression> a]
        ')'
     ;
 
-// The two parenthesized forms of a term, left-factored on the shared '('.
+// The two parenthesized forms of a term: a tuple, and a C-style cast.
 //
-// Telling them apart is possible only because a term cannot start with a bare
-// identifier: the sole term beginning with IDENT is a function call, which is
-// followed by '(', while a type name is followed by ')' or '<'.  So '(' IDENT ')'
-// can only be a cast to a user-defined type, never a one-element tuple.
-parenTerm returns [uexpression pterm]
-    : '(' ( c=comparatorType ')' t=term { $pterm = cast{.style = cast::cast_style::c, .arg = std::move(t), .type = c}; }
-          | tt=tupleLiteralTail         { $pterm = std::move(tt); }
+// Lookahead cannot separate them.  "(a)" is a one-element tuple while "(a)b"
+// casts b to the user-defined type a, and telling which is which means scanning
+// past a balanced ')' - something an LL parser cannot do.  Only the cast targets
+// that open with a type keyword followed by '<' are separable that way; the rest
+// are shaped exactly like a term, so they are parsed as one and read back as a
+// type name by make_c_cast() once an operand turns out to follow.
+parenExpression returns [uexpression pexpr]
+    @init{ std::vector<expression> elements; }
+    : '(' ( t=parameterizedCastType ')' a=term
+                { if (t) { t->set_max_nesting(_dialect.max_type_nesting); }
+                  $pexpr = cast{.style = cast::cast_style::c, .arg = std::move(a), .type = std::move(t)}; }
+          | termListTail[elements]
+            // Three tokens can also follow a finished term, so an operand
+            // starting with one of them is indistinguishable from the
+            // continuation: K_AS is the selector alias in "SELECT (a, b) AS x",
+            // '[' the subscript in "(a, b)[0]", and ':' the map separator in
+            // "{(a, b): 1}".  The first two always lose to the continuation; the
+            // third only when what precedes it could not have named a type, so
+            // that the type hint "(int):v" still reaches its bind marker.
+            //
+            // A clause that opens with an unreserved keyword can follow as well.
+            // The keyword could be a column to cast, but a column name is never
+            // followed by the clause's second keyword.
+            ( (K_GROUP K_BY | K_PER K_PARTITION | K_BYPASS K_CACHE)=>
+                     { $pexpr = make_parenthesized_term(std::move(elements)); }
+            | { !next_token_is(K_AS)
+                && !next_token_is(LBRACKET)
+                && (!next_token_is(COLON) || is_shaped_like_a_type_name(elements)) }?=>
+              a=term { $pexpr = make_c_cast(std::move(elements), std::move(a)); }
+            |        { $pexpr = make_parenthesized_term(std::move(elements)); }
+            )
           )
+    ;
+
+// The C-style cast targets that a single token of lookahead separates from a
+// term: each opens with a type keyword followed by '<'.  The keywords are all
+// unreserved, so "(list)" is the tuple holding the column named list, while
+// "(list<int>)" is a cast.
+parameterizedCastType returns [shared_ptr<cql3_type::raw> t]
+    : c=collection_type[false]  { $t = std::move(c); }
+    | tt=tuple_type[false]      { $t = std::move(tt); }
+    | vt=vector_type            { $t = std::move(vt); }
+    | K_FROZEN '<' f=comparator_type[false] '>'
+      {
+        try {
+            $t = cql3::cql3_type::raw::frozen(f);
+        } catch (exceptions::invalid_request_exception& e) {
+            add_recognition_error(e.what());
+        }
+      }
     ;
 
 term returns [uexpression term1]
@@ -1868,7 +1982,7 @@ term returns [uexpression term1]
           ( ',' tn=term { elements.push_back(std::move(tn)); } )* ')'
                                        { $term1 = tuple_constructor{std::move(elements)}; }
     | f=functionName args=functionArgs { $term1 = function_call{std::move(f), std::move(args)}; }
-    | p=parenTerm                      { $term1 = std::move(p); }
+    | p=parenExpression                { $term1 = std::move(p); }
     ;
 
 columnOperation[operations_type& operations]
@@ -1885,11 +1999,14 @@ columnOperationDifferentiator[operations_type& operations, ::shared_ptr<cql3::co
 // In "SET l = l + [1]" the column being updated is the first operand, and in
 // "SET l = [1] + l" it is the second.  Accept a column or a value as either
 // operand, and check afterwards which of them is the column being updated.
-//
-// The rule for a value is "term", which does not accept a column name, hence this
-// rule.  It will go away once terms and selectors share one grammar.
+// A term cannot be a bare column name, but both operands of a column update can:
+// "SET l = l + [1]" and "SET l = [1] + l" are both spelled with one.  So can the
+// target of a C-style cast, "(t)x" or "(ks.t)x", be spelled like one; see
+// parenExpression.  This will go away once terms and selectors share one grammar
+// and a term can be a column.
 termOrColumn returns [uexpression e]
     : c=cident { $e = unresolved_identifier{std::move(c)}; }
+    | s=cident '.' f=cident { $e = field_selection{unresolved_identifier{std::move(s)}, std::move(f)}; }
     | t=term   { $e = std::move(t); }
     ;
 
@@ -2717,6 +2834,16 @@ INTEGER
 
 QMARK
     : '?'
+    ;
+
+// Named so that parenExpression can name them in a semantic predicate; ANTLR
+// maps every ':' and '[' in the grammar onto these tokens.
+COLON
+    : ':'
+    ;
+
+LBRACKET
+    : '['
     ;
 
 /*
