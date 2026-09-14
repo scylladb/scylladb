@@ -63,7 +63,7 @@ SEASTAR_TEST_CASE(test_parse_create_table_above_nesting_limit) {
             lists_40 = fmt::format("frozen<list<{}>>", lists_40);
         }
         auto schema = table_helper::parse_new_cf_statement(env.local_qp(),
-                fmt::format("CREATE TABLE ks.t (k int PRIMARY KEY, v {})", lists_40));
+                fmt::format("CREATE TABLE ks.t (k int PRIMARY KEY, v {})", lists_40)).get();
         BOOST_REQUIRE_EQUAL(cql3::cql3_type::nesting(*schema->get_column_definition(to_bytes("v"))->type), 40);
     });
 }
