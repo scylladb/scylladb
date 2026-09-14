@@ -100,8 +100,14 @@ async def connect(endpoint: Endpoint, *, tls: bool | None = None, proxy_protocol
 
 # CQL binary protocol v4, see doc/native_protocol_v4.spec.
 CQL_HEADER = struct.Struct('>BBhBI')
+CQL_OPCODE_STARTUP = 0x01
+CQL_OPCODE_READY = 0x02
+CQL_OPCODE_AUTHENTICATE = 0x03
 CQL_OPCODE_OPTIONS = 0x05
 CQL_OPCODE_SUPPORTED = 0x06
+CQL_OPCODE_PREPARE = 0x09
+CQL_OPCODE_AUTH_RESPONSE = 0x0f
+CQL_OPCODE_AUTH_SUCCESS = 0x10
 
 
 def parse_string_multimap(body: bytes) -> dict[str, list[str]]:
@@ -127,19 +133,56 @@ def parse_string_multimap(body: bytes) -> dict[str, list[str]]:
     return result
 
 
+async def cql_options_on(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> dict[str, list[str]]:
+    """Perform a CQL OPTIONS/SUPPORTED exchange over a connection that is already
+    open, and return what the server says it supports.
+
+    Separate from cql_options() so that a test can hold a connection across a
+    reconfiguration and then ask whether it still works.
+    """
+    writer.write(CQL_HEADER.pack(0x04, 0x00, 0, CQL_OPCODE_OPTIONS, 0))
+    await writer.drain()
+    version, _, _, opcode, length = CQL_HEADER.unpack(await reader.readexactly(CQL_HEADER.size))
+    body = await reader.readexactly(length)
+    assert version == 0x84, f"Not a CQL v4 response frame: {version:#x}"
+    assert opcode == CQL_OPCODE_SUPPORTED, f"Expected SUPPORTED, got opcode {opcode:#x}: {body!r}"
+    return parse_string_multimap(body)
+
+
+async def cql_send_prepare(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, statement: str) -> None:
+    """Start a CQL session over an open connection, and send a PREPARE without waiting for
+    the response.
+    """
+    async def send(opcode: int, body: bytes) -> None:
+        writer.write(CQL_HEADER.pack(0x04, 0x00, 0, opcode, len(body)) + body)
+        await writer.drain()
+
+    async def receive_opcode() -> int:
+        _, _, _, opcode, length = CQL_HEADER.unpack(await reader.readexactly(CQL_HEADER.size))
+        await reader.readexactly(length)
+        return opcode
+
+    def string(s: str) -> bytes:
+        return struct.pack('>H', len(s)) + s.encode()
+
+    await send(CQL_OPCODE_STARTUP, struct.pack('>H', 1) + string('CQL_VERSION') + string('3.0.0'))
+    opcode = await receive_opcode()
+    if opcode == CQL_OPCODE_AUTHENTICATE:
+        token = b'\0cassandra\0cassandra'
+        await send(CQL_OPCODE_AUTH_RESPONSE, struct.pack('>i', len(token)) + token)
+        assert await receive_opcode() == CQL_OPCODE_AUTH_SUCCESS
+    else:
+        assert opcode == CQL_OPCODE_READY
+    await send(CQL_OPCODE_PREPARE, struct.pack('>i', len(statement)) + statement.encode())
+
+
 async def cql_options(endpoint: Endpoint, **kwargs) -> dict[str, list[str]]:
     """Perform a CQL OPTIONS/SUPPORTED exchange, and return what the server says
     it supports. Doubles as a check that the listener speaks CQL.
     """
     reader, writer = await connect(endpoint, **kwargs)
     try:
-        writer.write(CQL_HEADER.pack(0x04, 0x00, 0, CQL_OPCODE_OPTIONS, 0))
-        await writer.drain()
-        version, _, _, opcode, length = CQL_HEADER.unpack(await reader.readexactly(CQL_HEADER.size))
-        body = await reader.readexactly(length)
-        assert version == 0x84, f"Not a CQL v4 response frame: {version:#x}"
-        assert opcode == CQL_OPCODE_SUPPORTED, f"Expected SUPPORTED, got opcode {opcode:#x}: {body!r}"
-        return parse_string_multimap(body)
+        return await cql_options_on(reader, writer)
     finally:
         writer.close()
 
