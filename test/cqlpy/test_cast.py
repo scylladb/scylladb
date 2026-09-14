@@ -31,8 +31,8 @@
 # but Cassandra rejects them.
 
 import pytest
-from cassandra.protocol import InvalidRequest
-from .util import unique_name, unique_key_int
+from cassandra.protocol import InvalidRequest, SyntaxException
+from .util import unique_name, unique_key_int, new_test_table
 import uuid
 
 @pytest.fixture(scope="module")
@@ -255,3 +255,88 @@ def test_cast_function_by_name_errors(cql, table1):
     # marker - fails
     with pytest.raises(InvalidRequest):
         cql.prepare(f'SELECT cast_as_int(?) FROM {table1} WHERE pk = {p}')
+
+# The following tests check C-style casts, "(T)x", in a select clause. Both
+# Cassandra and Scylla allow them there, as they do CAST(x AS T) (see
+# test_cast_data.py), but these are different operations: CAST converts, while
+# a C-style cast reinterprets. Where a cast is rejected, Cassandra's error is
+# often different from Scylla's.
+def test_cast_in_select_clause(cql, table1):
+    pk = unique_key_int()
+    cql.execute(f"INSERT INTO {table1} (pk, int_col) VALUES ({pk}, 5)")
+    five = int(5).to_bytes(4, 'big')
+    assert list(cql.execute(f"SELECT (blob)int_col FROM {table1} WHERE pk = {pk}")) == [(five,)]
+    # The alias has to win over reading AS as the operand of a cast to the
+    # user-defined type "int_col".
+    assert list(cql.execute(f"SELECT (blob)int_col AS b FROM {table1} WHERE pk = {pk}")) == [(five,)]
+    assert list(cql.execute(f"SELECT (blob)(int)5 FROM {table1} WHERE pk = {pk}")) == [(five,)]
+
+# A cast needs no table to select from. A SELECT without FROM is a Scylla
+# extension.
+def test_cast_in_select_without_from(cql, scylla_only):
+    assert list(cql.execute("SELECT (blob)(int)5")) == [(int(5).to_bytes(4, 'big'),)]
+
+# The target of a C-style cast may be a parameterized type, not only a scalar.
+# None of these conversions is allowed, but each has to reach the type check
+# rather than fail to parse.
+def test_cast_to_parameterized_type(cql, table1):
+    for target in ['list<int>', 'set<int>', 'map<int, int>', 'tuple<int, int>',
+                   'frozen<list<int>>', 'vector<float, 3>']:
+        with pytest.raises(InvalidRequest, match='[Cc]ast|Cannot assign value'):
+            cql.execute(f"SELECT ({target})int_col FROM {table1}")
+
+# A cast target that is just a name is a user-defined type, optionally qualified
+# by a keyspace.  Neither exists here, so both are reported as unknown types -
+# the point being that neither is a syntax error.
+def test_cast_to_user_defined_type(cql, table1, test_keyspace):
+    with pytest.raises(InvalidRequest, match='[Uu]nknown type'):
+        cql.execute(f"SELECT (no_such_type_at_all)int_col FROM {table1}")
+    with pytest.raises(InvalidRequest, match='[Uu]nknown type'):
+        cql.execute(f"SELECT ({test_keyspace}.no_such_type_at_all)int_col FROM {table1}")
+    # Names CQL reserves for itself are refused outright. Cassandra reports
+    # this one as an unknown type too.
+    with pytest.raises((SyntaxException, InvalidRequest), match='reserved|[Uu]nknown type'):
+        cql.execute(f"SELECT (empty)int_col FROM {table1}")
+
+# "(T)" is spelled exactly like a one-element tuple, so what is inside the
+# parentheses is only read as a type once an operand turns out to follow it -
+# and then it really has to be a type name. Cassandra gives a generic syntax
+# error.
+def test_cast_target_must_be_a_type_name(cql, table1):
+    with pytest.raises(SyntaxException, match='Invalid type name in cast|expecting K_FROM'):
+        cql.execute(f"SELECT (1, 2)int_col FROM {table1}")
+    with pytest.raises(SyntaxException, match='Invalid type name in cast|expecting K_FROM'):
+        cql.execute(f"SELECT (1)2 FROM {table1}")
+
+# A type hint can be given to a named bind marker, even though ':' is also what
+# separates the key of a map literal from its value. Cassandra parses this too,
+# but gives the bind marker the type of the column and not that of the hint, so
+# this test is scylla_only.
+def test_cast_named_bind_marker(cql, table1, scylla_only):
+    pk = unique_key_int()
+    prepared = cql.prepare(f"INSERT INTO {table1} (pk, blob_col) VALUES ({pk}, (int):v)")
+    cql.execute(prepared, {'v': 1234})
+    assert list(cql.execute(f"SELECT blob_col FROM {table1} WHERE pk = {pk}")) == [(int(1234).to_bytes(4, 'big'),)]
+
+# '[' after the ')' subscripts what precedes it, so an identifier-shaped target
+# cannot be given a list literal to cast - it would be indistinguishable from
+# subscripting a one-element tuple.  A target that opens with a type keyword is
+# separable by lookahead and keeps its list literal (see the next test).
+# Cassandra fails this with an internal server error, so this test is
+# scylla_only.
+def test_cast_operand_cannot_be_a_list_literal(cql, table1, scylla_only):
+    with pytest.raises(SyntaxException):
+        cql.execute(f"SELECT (blob)[1, 2] FROM {table1}")
+
+def test_cast_of_a_list_literal(cql, table1):
+    pk = unique_key_int()
+    cql.execute(f"INSERT INTO {table1} (pk) VALUES ({pk})")
+    assert list(cql.execute(f"SELECT (frozen<list<int>>)[1, 2] FROM {table1} WHERE pk = {pk}")) == [([1, 2],)]
+
+# GROUP, PER and BYPASS are not reserved words, so they can name a column, and
+# the parser has to tell "(int) group" from the start of a GROUP BY clause.
+# test_clause_after_tuple_literal in test_type_tuple.py checks the clauses.
+def test_cast_of_column_named_like_a_clause(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, group int, per int, bypass int') as table:
+        cql.execute(f'INSERT INTO {table} (p, group, per, bypass) VALUES (1, 2, 3, 4)')
+        assert list(cql.execute(f'SELECT (int) group, (int) per, (int) bypass FROM {table}')) == [(2, 3, 4)]

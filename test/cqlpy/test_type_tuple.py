@@ -237,3 +237,10 @@ def test_bypass_cache_after_parentheses(cql, test_keyspace, scylla_only):
         for clause in ['BYPASS CACHE', 'GROUP BY p', 'PER PARTITION LIMIT 1']:
             with pytest.raises(InvalidRequest, match='cannot be used as a value'):
                 cql.execute(f'SELECT p, v FROM {table} WHERE p = 1 AND c = (v) {clause}')
+
+# A parenthesized term with nothing after it is a one-element tuple, not a type
+# name waiting for an operand. Cassandra doesn't infer the type of an untyped
+# literal in a select clause, so this test is scylla_only.
+def test_one_element_tuple_literal_selector(cql, scylla_only, parentheses_make_a_tuple):
+    assert list(cql.execute("SELECT (1)")) == [((1,),)]
+    assert list(cql.execute("SELECT ((1))")) == [(((1,),),)]

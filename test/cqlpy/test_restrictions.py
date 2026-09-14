@@ -12,7 +12,7 @@
 
 import pytest
 from .util import new_test_table, unique_key_int
-from cassandra.protocol import InvalidRequest
+from cassandra.protocol import InvalidRequest, SyntaxException
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):
@@ -157,3 +157,54 @@ def test_multi_column_restriction_eq(cql, table3):
     # The tuple (1,2) is too short, so should also fail.
     with pytest.raises(InvalidRequest):
         cql.execute(f'SELECT * FROM {table3} WHERE a={p} AND (b,c,d) = (1, 2)')
+
+# The following tests check that a relation cannot use a column where it needs a
+# value. Neither Cassandra nor Scylla supports this. For Cassandra it is a syntax
+# error, while Scylla parses it and says which column cannot be used, and where.
+
+# Comparing two columns.
+def test_column_on_the_right_of_a_relation(cql, table1):
+    for where in ['a = b', 'b > a', 'a IN (b)', 'b IN (a, 1)', 'b = TTL(b)']:
+        with pytest.raises((InvalidRequest, SyntaxException), match='cannot be used as a value|no viable alternative'):
+            cql.execute(f"SELECT * FROM {table1} WHERE {where} ALLOW FILTERING")
+
+# The value compared with token() or with a key is evaluated before there is any
+# row to read, so a column there used to crash the node rather than just fail.
+def test_column_on_the_right_of_a_key_relation(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int, c int, t bigint, PRIMARY KEY (p, c)") as table:
+        for where in ['token(p) = t', '(c) = (p)', 'p = 1 AND (c) IN ((p), (1))']:
+            with pytest.raises((InvalidRequest, SyntaxException), match='cannot be used as a value|no viable alternative'):
+                cql.execute(f"SELECT * FROM {table} WHERE {where} ALLOW FILTERING")
+
+@pytest.fixture(scope="module")
+def table_with_column_named_key(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace,
+                        "p int PRIMARY KEY, l list<int>, m map<int, int>, key int") as table:
+        yield table
+
+# "key" is an unreserved keyword, so "l CONTAINS key" could be read either as CONTAINS KEY missing its operand or
+# as a comparison against the column named key.  It is read as the operator.
+def test_contains_key_is_read_as_the_operator(cql, table_with_column_named_key):
+    table = table_with_column_named_key
+    cql.execute(f"SELECT * FROM {table} WHERE m CONTAINS KEY 1 ALLOW FILTERING")
+    with pytest.raises(SyntaxException):
+        cql.execute(f"SELECT * FROM {table} WHERE l CONTAINS key ALLOW FILTERING")
+    # The column is still reachable as the operand, and refused there for the
+    # same reason any column on the right of a relation is.
+    with pytest.raises((InvalidRequest, SyntaxException), match='cannot be used as a value|no viable alternative'):
+        cql.execute(f"SELECT * FROM {table} WHERE m CONTAINS KEY key ALLOW FILTERING")
+
+# A subscript on the left-hand side is a value too, so it cannot name a column.
+def test_column_in_the_subscript_of_a_relation(cql, table_with_column_named_key):
+    for where in ['m[p] = 1', 'm["key"] = 1', 'm[TTL("key")] = 1']:
+        with pytest.raises((InvalidRequest, SyntaxException), match='cannot be used as a subscript|no viable alternative'):
+            cql.execute(f"SELECT * FROM {table_with_column_named_key} WHERE {where} ALLOW FILTERING")
+
+# The left-hand side of an IN can be a column or a tuple of columns, but not a
+# function call. In particular, Scylla's tuple constructor is allowed there -
+# "tuple(c) IN (...)" - and looks like a function call, but that should not
+# allow other functions.
+@pytest.mark.parametrize('function_call', ['token(a)', 'f(b)', 'ks.f(b)'])
+def test_function_call_on_the_left_of_in(cql, table1, function_call):
+    with pytest.raises(SyntaxException):
+        cql.execute(f"SELECT * FROM {table1} WHERE {function_call} IN ((1), (2)) ALLOW FILTERING")

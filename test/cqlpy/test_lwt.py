@@ -476,6 +476,19 @@ def test_lwt_counter_syntax_numeric_types(cql, test_keyspace, scylla_only):
             row = cql.execute(f'SELECT {col} FROM {table} WHERE p = {p}').one()
             assert getattr(row, col) == 1, f'expected 1 after subtraction for type {t}, got {getattr(row, col)}'
 
+# An IF condition compares a column with a value, so a column cannot be used on
+# the right, or in a subscript, as it cannot be in a WHERE clause. For Cassandra
+# this is a syntax error; Scylla parses it, and says what is wrong with it.
+def test_lwt_condition_column_used_as_value(cql, test_keyspace, table1):
+    p = unique_key_int()
+    for cond in ['r = s', 's = r', 'r > s', 'r = TTL(r)']:
+        with pytest.raises((InvalidRequest, SyntaxException), match='cannot be used as a value|no viable alternative'):
+            cql.execute(f'UPDATE {table1} SET r = 1 WHERE p={p} AND c=1 IF {cond}')
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, r int, m map<int, int>') as table:
+        for cond in ['m[r] = 1', 'm[TTL(r)] = 1']:
+            with pytest.raises((InvalidRequest, SyntaxException), match='cannot be used as a subscript|no viable alternative'):
+                cql.execute(f'UPDATE {table} SET r = 1 WHERE p={p} IF {cond}')
+
 # Currently, the syntax "SET r = p + 1" (different column on LHS and RHS) is
 # NOT allowed - the CQL grammar only allows "X = X +/- value", so mismatching
 # columns is a syntax error, regardless of whether the statement has an IF

@@ -8,7 +8,7 @@
 
 import time
 import pytest
-from cassandra.protocol import InvalidRequest
+from cassandra.protocol import InvalidRequest, SyntaxException
 from .util import unique_name, unique_key_int, new_test_table, new_type, new_function
 
 
@@ -448,3 +448,26 @@ def test_writetime_mixed_map_and_map_element(cql, table1):
     cql.execute(f'UPDATE {table1} USING TIMESTAMP {timestamp1} SET m = m + {{1:10}}  WHERE p={p}')
     cql.execute(f'UPDATE {table1} USING TIMESTAMP {timestamp2} SET m = m + {{2:20}} WHERE p={p}')
     assert list(cql.execute(f"SELECT m, m[1], m[2], WRITETIME(m[2]), WRITETIME(m[1]) FROM {table1} WHERE p={p}")) == [({1: 10, 2: 20}, 10, 20, timestamp2, timestamp1)]
+
+# The argument of WRITETIME() and TTL() has to be a column, or an element or a
+# field of one. For Cassandra anything else is a syntax error, while Scylla
+# parses it and says that a column is expected.
+def test_writetime_of_a_general_expression(cql, table1):
+    with pytest.raises((InvalidRequest, SyntaxException), match='WRITETIME expects a column|no viable alternative'):
+        cql.execute(f"SELECT WRITETIME(1) FROM {table1}")
+    with pytest.raises((InvalidRequest, SyntaxException), match='TTL expects a column|no viable alternative'):
+        cql.execute(f"SELECT TTL('x') FROM {table1}")
+    # A subscripted column is still what it always was.
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table1} (p, m) VALUES ({p}, {{1: 2}})")
+    assert list(cql.execute(f"SELECT WRITETIME(m[1]) FROM {table1} WHERE p = {p}"))[0][0] is not None
+
+# A subscript must be a value. Taking it from a column of the same row would be
+# a reasonable extension, but it is not supported in the WHERE or IF clauses
+# either (see test_column_in_the_subscript_of_a_relation in test_restrictions.py
+# and test_lwt_condition_column_used_as_value in test_lwt.py). They should all
+# gain it together. For Cassandra this is a syntax error.
+@pytest.mark.parametrize('selector', ['m[p]', 'WRITETIME(m[p])', 'TTL(m[p])'])
+def test_column_in_the_subscript_of_a_selector(cql, table1, selector):
+    with pytest.raises((InvalidRequest, SyntaxException), match='cannot be used as a subscript|expecting K_FROM|no viable alternative'):
+        cql.execute(f'SELECT {selector} FROM {table1}')
