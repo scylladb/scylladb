@@ -154,6 +154,9 @@ A term is thus one of:
   reinterpret between byte-compatible types (e.g. ``(blob)int_value``) or a numeric widening
   (e.g. ``(bigint)int_value``). A lossy (narrowing), cross-family, or unrelated conversion is
   rejected; use ``CAST(x AS T)`` for those.
+
+  If ``T`` is a plain name, such as ``blob``, then after ``(T)`` the word ``AS`` starts a
+  column alias and ``[`` starts a subscript, so neither can begin ``x``.
 - A bind marker, which denotes a variable to be bound at execution time. See the section on :ref:`prepared-statements`
   for details. A bind marker can be either anonymous (``?``) or named (``:some_name``). The latter form provides a more
   convenient way to refer to the variable for binding it and should generally be preferred.
