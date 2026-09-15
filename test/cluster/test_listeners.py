@@ -472,6 +472,179 @@ async def test_listeners_change_without_a_restart(manager: ScyllaClusterManager,
     assert 'CQL_VERSION' in await cql_options(deployment.endpoints['cql_ssl'])
 
 
+async def test_alternator_listeners_change_without_a_restart(manager: ScyllaClusterManager,
+                                                             deployment: Deployment,
+                                                             leased_addresses: tuple[str, str]) -> None:
+    """The Alternator listeners follow the option too, on a running node."""
+    first, _ = leased_addresses
+    added = Endpoint(first, IGNORED_LEGACY_PORT)
+
+    listeners = dict(deployment.listeners)
+    listeners['alternator_added'] = {'protocol': 'alternator', 'address': added.address,
+                                     'port': added.port}
+    removed = deployment.endpoints['alternator']
+    del listeners['alternator']
+
+    await set_listeners_live(manager, deployment.server, listeners)
+
+    async def added_is_serving() -> bool | None:
+        try:
+            return 'TableNames' in await alternator_list_tables(added) or None
+        except Exception:
+            return None
+
+    await wait_for(added_is_serving, time.time() + 60)
+    await assert_not_listening(removed)
+    # The encrypted Alternator listener nobody touched carried on serving.
+    assert 'TableNames' in await alternator_list_tables(
+            deployment.endpoints['alternator_https_proxy_protocol'])
+
+
+async def test_alternator_server_follows_its_first_and_last_listener(
+        manager: ScyllaClusterManager, deployment: Deployment) -> None:
+    """Taking every Alternator listener away stops the Alternator server, and
+    giving it a listener again starts it, on a node that keeps running
+    throughout. That is also what lets a node that came up with no Alternator
+    listeners - the default - start serving Alternator once some are configured.
+    """
+    cql = manager.get_cql()
+    alternator_names = [name for name, listener in deployment.listeners.items()
+                        if listener['protocol'] == 'alternator']
+
+    no_alternator = {name: listener for name, listener in deployment.listeners.items()
+                     if listener['protocol'] != 'alternator'}
+    await set_listeners_live(manager, deployment.server, no_alternator)
+    await wait_until_served(cql, 'alternator', False)
+    for name in alternator_names:
+        await assert_not_listening(deployment.endpoints[name])
+
+    # First with an unencrypted listener alone, so that the encrypted one comes to a
+    # server that started without any.
+    only_unencrypted = dict(no_alternator, alternator=deployment.listeners['alternator'])
+    await set_listeners_live(manager, deployment.server, only_unencrypted)
+    await wait_until_served(cql, 'alternator', True)
+    assert 'TableNames' in await alternator_list_tables(deployment.endpoints['alternator'])
+
+    await set_listeners_live(manager, deployment.server, deployment.listeners)
+    encrypted = deployment.endpoints['alternator_https_proxy_protocol']
+
+    async def encrypted_is_serving() -> bool | None:
+        try:
+            return 'TableNames' in await alternator_list_tables(encrypted) or None
+        except Exception:
+            return None
+
+    await wait_for(encrypted_is_serving, time.time() + 60)
+    for name in alternator_names:
+        assert 'TableNames' in await alternator_list_tables(deployment.endpoints[name])
+
+
+async def test_an_alternator_listener_that_cannot_be_opened_does_not_hold_back_the_others(
+        manager: ScyllaClusterManager, deployment: Deployment,
+        leased_addresses: tuple[str, str]) -> None:
+    """Like test_a_cql_listener_that_cannot_be_opened_does_not_hold_back_the_others,
+    for Alternator.
+    """
+    first, _ = leased_addresses
+    added = Endpoint(first, IGNORED_LEGACY_PORT)
+    removed = deployment.endpoints['alternator']
+    log = await manager.server_open_log(deployment.server.server_id)
+    mark = await log.mark()
+
+    with OccupiedPort(first, OCCUPIED_PORT) as occupied:
+        listeners = dict(deployment.listeners)
+        listeners['alternator_blocked'] = {'protocol': 'alternator', 'address': occupied.address,
+                                           'port': occupied.port}
+        listeners['alternator_added'] = {'protocol': 'alternator', 'address': added.address,
+                                         'port': added.port}
+        del listeners['alternator']
+        await set_listeners_live(manager, deployment.server, listeners)
+
+        await log.wait_for(f"Failed to listen for Alternator clients on {occupied.address}:{occupied.port}",
+                           from_mark=mark, timeout=60)
+        await log.wait_for("Could not open the Alternator listeners", from_mark=mark, timeout=60)
+
+        assert 'TableNames' in await alternator_list_tables(added)
+        await assert_not_listening(removed)
+        assert 'TableNames' in await alternator_list_tables(
+                deployment.endpoints['alternator_https_proxy_protocol'])
+        served = await served_addresses(manager.get_cql(), 'alternator')
+        assert f"{added.address}:{added.port}" in served
+        assert f"{occupied.address}:{occupied.port}" not in served
+
+
+async def test_alternator_listeners_that_resolve_to_one_address_are_rejected(
+        manager: ScyllaClusterManager, deployment: Deployment) -> None:
+    """Two Alternator listeners, one leaving the address out and one spelling it, can be
+    on the same address and port, which only shows on the node. It must not pick one of
+    them, which could be the plaintext one: it keeps serving the listeners it had.
+    """
+    server = deployment.server
+    log = await manager.server_open_log(server.server_id)
+    mark = await log.mark()
+
+    listeners = dict(deployment.listeners)
+    listeners['alternator_a'] = {'protocol': 'alternator', 'port': IGNORED_LEGACY_PORT}
+    listeners['alternator_b'] = {'protocol': 'alternator', 'address': server.ip_addr,
+                                 'port': IGNORED_LEGACY_PORT, 'tls': True}
+    del listeners['alternator']
+    await set_listeners_live(manager, server, listeners)
+
+    await log.wait_for("Listeners 'alternator_a' and 'alternator_b' are both on", from_mark=mark, timeout=60)
+    await assert_not_listening(Endpoint(server.ip_addr, IGNORED_LEGACY_PORT))
+    assert 'TableNames' in await alternator_list_tables(deployment.endpoints['alternator'])
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_alternator_credentials_failing_on_one_shard_change_no_listener(
+        manager: ScyllaClusterManager, deployment: Deployment,
+        leased_addresses: tuple[str, str]) -> None:
+    """TLS credentials that cannot be built on one shard reject the change on every shard,
+    rather than leave the shards serving different listeners. The next change that needs the
+    same credentials builds them.
+    """
+    first, _ = leased_addresses
+    server = deployment.server
+    removed = deployment.endpoints['alternator']
+    added = Endpoint(first, IGNORED_LEGACY_PORT, tls=True)
+    log = await manager.server_open_log(server.server_id)
+    mark = await log.mark()
+
+    listeners = dict(deployment.listeners)
+    del listeners['alternator']
+    async def assert_served_by_every_shard(endpoint: Endpoint) -> None:
+        # A connection goes to the shard with the fewest, so with idle ones held open, the
+        # requests made in between go to different shards.
+        idle = []
+        try:
+            for _ in range(6):
+                assert 'TableNames' in await asyncio.wait_for(alternator_list_tables(endpoint), 30)
+                idle.append((await connect(endpoint))[1])
+        finally:
+            for writer in idle:
+                writer.close()
+
+    # Options no other listener uses, so that credentials have to be built for them.
+    listeners['alternator_added'] = {'protocol': 'alternator', 'address': added.address, 'port': added.port,
+                                     'tls': {**TLS_OPTIONS, 'enable_session_tickets': False}}
+    # Only shard 0 gets to the injection.
+    await manager.api.enable_injection(server.ip_addr, 'alternator_build_credentials_fail', one_shot=True)
+    await set_listeners_live(manager, server, listeners)
+    await log.wait_for("Failed to apply the Alternator listeners, keeping the previous ones",
+                       from_mark=mark, timeout=60)
+    await assert_not_listening(added)
+    await assert_served_by_every_shard(removed)
+
+    # Any other change to the option has the node try again.
+    listeners['alternator_added_2'] = {'protocol': 'alternator', 'address': added.address, 'port': OCCUPIED_PORT}
+    mark = await log.mark()
+    await set_listeners_live(manager, server, listeners)
+    # Logged once every shard opened its listeners.
+    await log.wait_for("Alternator server listening on", from_mark=mark, timeout=60)
+    await assert_served_by_every_shard(added)
+    await assert_not_listening(removed)
+
+
 async def test_a_listener_that_did_not_change_keeps_its_connections(
         manager: ScyllaClusterManager, deployment: Deployment,
         leased_addresses: tuple[str, str]) -> None:
