@@ -1330,10 +1330,15 @@ future<foreign_ptr<std::unique_ptr<cql_server::response>>>
 cql_server::connection::connection(cql_server& server, socket_address server_addr, connected_socket&& fd, socket_address addr, named_semaphore& sem, semaphore_units<named_semaphore_exception_factory> initial_sem_units)
     : generic_server::connection{server, std::move(fd), sem, std::move(initial_sem_units)}
     , _server(server)
+    , _current_scheduling_group(server.get_scheduling_group_for_new_connection())
     , _server_port(server_addr.port())
     , _client_state(service::client_state::external_tag{}, server._auth_service, &server._sl_controller, server.timeout_config(), addr, bool(server._used_by_maintenance_socket), &server._abort_source)
-    , _current_scheduling_group(server.get_scheduling_group_for_new_connection())
 {
+    // With make_shared's 16-byte header, 752 fills the 768-byte pool; growth moves to 896.
+    // Debug builds have larger seastar primitives.
+#ifndef SEASTAR_DEBUG
+    static_assert(sizeof(connection) <= 752);
+#endif
     ++_server._stats.connects;
     ++_server._stats.connections;
     if (clogger.is_enabled(logging::log_level::trace)) {

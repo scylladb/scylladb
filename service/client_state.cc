@@ -20,6 +20,7 @@
 #include "db/system_distributed_keyspace.hh"
 #include "replica/database.hh"
 #include "utils/overloaded_functor.hh"
+#include <seastar/net/unix_address.hh>
 #include <seastar/core/coroutine.hh>
 #include "service/paxos/paxos_state.hh"
 #include "service/qos/service_level_controller.hh"
@@ -419,12 +420,22 @@ service::forwarded_client_state::forwarded_client_state(const client_state& cs)
     , remote_port(cs.get_client_port())
 { }
 
+socket_address service::client_state::remote_socket_address() const {
+    // External clients bypass auth only on the maintenance socket; it is AF_UNIX, with no IP to rebuild.
+    if (!_is_internal && _bypass_auth_checks) {
+        return socket_address(unix_domain_addr(""));
+    }
+    return socket_address(_remote_address, _remote_port);
+}
+
 service::client_state::client_state(const client_state* cs,
         seastar::sharded<auth::service>* auth_service,
         seastar::sharded<qos::service_level_controller>* sl_controller,
         abort_source* as)
         : _keyspace(cs->_keyspace)
         , _user(cs->_user)
+        , _original_shard(cs->_original_shard)
+        , _remote_port(cs->_remote_port)
         , _auth_state(cs->_auth_state)
         , _user_connection(cs->_user_connection)
         , _is_internal(cs->_is_internal)
@@ -436,7 +447,6 @@ service::client_state::client_state(const client_state* cs,
         , _timeout_config(cs->_timeout_config)
         , _as(as)
         , _enabled_protocol_extensions(cs->_enabled_protocol_extensions)
-        , _original_shard(cs->_original_shard)
 {}
 
 service::client_state::client_state(service::client_state::external_tag,
@@ -446,7 +456,8 @@ service::client_state::client_state(service::client_state::external_tag,
         const socket_address& remote_address,
         bool bypass_auth_checks,
         abort_source* as)
-        : _is_internal(false)
+        : _remote_port(remote_address.port())
+        , _is_internal(false)
         , _bypass_auth_checks(bypass_auth_checks)
         , _remote_address(remote_address)
         , _auth_service(&auth_service)
