@@ -575,7 +575,8 @@ async def process_coverage(options):
                                                                filter = coverage_utils.PROFILED_ELF_TYPES,
                                                                semaphore = semaphore,
                                                                logger = logger)
-    sources_to_exclude = [line for line in open("coverage_excludes.txt", 'r').read().split('\n') if line and not line.startswith('#')]
+    with open("coverage_excludes.txt", 'r') as f:
+        sources_to_exclude = [line for line in f.read().split('\n') if line and not line.startswith('#')]
 
     # All suites of a mode write their raw profiles into one directory, so a binary run
     # by several suites (e.g. Scylla) has one profile per mode.
