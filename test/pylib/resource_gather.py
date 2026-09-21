@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import atexit
 import getpass
 import logging
 import os
@@ -73,6 +74,14 @@ CGROUP_INITIAL = get_cgroup()
 CGROUP_TESTS = CGROUP_INITIAL.parent / 'tests'
 
 
+@lru_cache(maxsize=None)
+def get_sqlite_writer(db_path: Path) -> SQLiteWriter:
+    """Return the process-wide telemetry writer, creating it on first use."""
+    writer = SQLiteWriter(db_path)
+    atexit.register(writer.close)
+    return writer
+
+
 class ResourceGather(ABC):
 
     def setup_test_tracking(self) -> None:
@@ -107,7 +116,7 @@ class ResourceGatherRecord(ResourceGather):
         self.test = test
         self.worker_id = worker_id or "master"
         self.db_path = temp_dir / DEFAULT_DB_NAME
-        self.sqlite_writer = SQLiteWriter(self.db_path)
+        self.sqlite_writer = get_sqlite_writer(self.db_path)
         self.logger = logging.getLogger(__name__)
 
         directory_path = str(test.suite.suite_path.relative_to(TOP_SRC_DIR))
@@ -140,9 +149,6 @@ class ResourceGatherRecord(ResourceGather):
     def write_metrics_to_db(self, metrics: Metric, success: bool = False) -> None:
         metrics.success = success
         self.sqlite_writer.write_row(metrics, METRICS_TABLE)
-
-    def teardown_test_tracking(self) -> None:
-        self.sqlite_writer.close()
 
 
 class ResourceGatherOn(ResourceGatherRecord):
