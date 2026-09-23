@@ -1971,49 +1971,10 @@ relation returns [uexpression e]
       | '.' field=cident r=elementOrFieldRelation[field_selection{unresolved_identifier{std::move(name)}, std::move(field)}] { $e = std::move(r); }
       )
     | ids=tupleOfIdentifiers
-      ( K_IN
-          ( '(' ')'
-              {
-                $e = binary_operator(
-                    ids,
-                    oper_t::IN,
-                    collection_constructor {
-                      .style = collection_constructor::style_type::list_or_vector,
-                      .elements = std::vector<expression>()
-                    }
-                  );
-              }
-          | tupleInMarker=marker /* (a, b, c) IN ? */
-              {
-                $e = binary_operator(
-                    ids,
-                    oper_t::IN,
-                    std::move(tupleInMarker)
-                  );
-              }
-          | literals=tupleOfTupleLiterals /* (a, b, c) IN ((1, 2, 3), (4, 5, 6), ...) */
-              {
-                $e = binary_operator(
-                    ids,
-                    oper_t::IN,
-                    collection_constructor {
-                      .style = collection_constructor::style_type::list_or_vector,
-                      .elements = std::move(literals)
-                    }
-                  );
-              }
-          | markers=tupleOfMarkersForTuples /* (a, b, c) IN (?, ?, ...) */
-              {
-                $e = binary_operator(
-                    ids,
-                    oper_t::IN,
-                    collection_constructor {
-                      .style = collection_constructor::style_type::list_or_vector,
-                      .elements = std::move(markers)
-                    }
-                  );
-              }
-          )
+      ( K_IN in_tuples=multiColumnInValues
+          {
+              $e = binary_operator(ids, oper_t::IN, std::move(in_tuples));
+          }
       | type=relationType literal=tupleLiteral /* (a, b, c) > (1, 2, 3) or (a, b, c) > (?, ?, ?) */
           {
               $e = binary_operator(ids, type, std::move(literal));
@@ -2044,6 +2005,19 @@ singleColumnInValues returns [std::vector<expression> list]
 
 tupleOfTupleLiterals returns [std::vector<expression> literals]
     : '(' t1=tupleLiteral { $literals.emplace_back(std::move(t1)); } (',' ti=tupleLiteral { $literals.emplace_back(std::move(ti)); })* ')'
+    ;
+
+// What a multi-column relation may be IN: nothing, a marker, tuples, or markers
+// for tuples.
+multiColumnInValues returns [uexpression e]
+    : '(' ')'                        /* (a, b, c) IN () */
+        { $e = collection_constructor{collection_constructor::style_type::list_or_vector, {}}; }
+    | m=marker                       /* (a, b, c) IN ? */
+        { $e = std::move(m); }
+    | l=tupleOfTupleLiterals         /* (a, b, c) IN ((1, 2, 3), (4, 5, 6), ...) */
+        { $e = collection_constructor{collection_constructor::style_type::list_or_vector, std::move(l)}; }
+    | ms=tupleOfMarkersForTuples     /* (a, b, c) IN (?, ?, ...) */
+        { $e = collection_constructor{collection_constructor::style_type::list_or_vector, std::move(ms)}; }
     ;
 
 tupleOfMarkersForTuples returns [std::vector<expression> markers]
