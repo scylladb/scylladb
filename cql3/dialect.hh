@@ -43,7 +43,15 @@ struct fmt::formatter<cql3::dialect> {
 
     template <typename FormatContext>
     auto format(const cql3::dialect& d, FormatContext& ctx) const {
-        return fmt::format_to(ctx.out(), "cql3::dialect{{duplicate_bind_variable_names_refer_to_same_variable={}, max_relations_in_where_clause={}, in_bind_variable_name_uses_uppercase_operator={}, max_type_nesting={}}}",
-                d.duplicate_bind_variable_names_refer_to_same_variable, d.max_relations_in_where_clause, d.in_bind_variable_name_uses_uppercase_operator, d.max_type_nesting);
+        return fmt::format_to(ctx.out(), "cql3::dialect{{"
+                "duplicate_bind_variable_names_refer_to_same_variable={}"
+                ", max_relations_in_where_clause={}"
+                ", in_bind_variable_name_uses_uppercase_operator={}"
+                ", max_type_nesting={}"
+                "}}",
+                d.duplicate_bind_variable_names_refer_to_same_variable,
+                d.max_relations_in_where_clause,
+                d.in_bind_variable_name_uses_uppercase_operator,
+                d.max_type_nesting);
     }
 };
