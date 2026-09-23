@@ -13,8 +13,8 @@
 
 import time
 import pytest
-from cassandra.protocol import InvalidRequest
-from .util import new_test_table, unique_key_int
+from cassandra.protocol import InvalidRequest, SyntaxException
+from .util import new_test_table, unique_key_int, new_function, new_cql
 
 @pytest.fixture(scope="module")
 def table1(cql, test_keyspace):
@@ -83,3 +83,52 @@ def test_parenthesized_value_is_tuple(cql, test_keyspace):
         cql.execute(f"INSERT INTO {table}(p, t) VALUES ({p}, (3))")
         assert list(cql.execute(f"SELECT t FROM {table} WHERE p = {p}")) == [((3,),)]
         assert list(cql.execute(f"SELECT p FROM {table} WHERE p = {p} AND t = (3) ALLOW FILTERING")) == [(p,)]
+
+@pytest.fixture(scope="module")
+def table2(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, t1 tuple<int>, t2 tuple<int, int>') as table:
+        yield table
+
+# Test that "tuple(x)" works and means a tuple with a single element x. In
+# Cassandra, the syntax "(x)" is the way to write a single-element tuple, but
+# this syntax becomes ambiguous once general expressions are supported (is
+# "(a+b)" parentheses on an expression, or a tuple with a single element?), so
+# Scylla introduced the syntax "tuple(x)" to specify a single-element tuple.
+# This is a Scylla-only extension, so this test is scylla_only.
+def test_tuple_constructor(cql, table2, scylla_only):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table2}(p, t1, t2) VALUES ({p}, tuple(1), tuple(2, 3))")
+    assert list(cql.execute(f"SELECT t1, t2 FROM {table2} WHERE p={p}")) == [((1,), (2, 3))]
+    # It is the same tuple the parentheses build.
+    assert list(cql.execute(f"SELECT t1, t2 FROM {table2} WHERE t1 = tuple(1) AND t2 = (2, 3) ALLOW FILTERING")) == [((1,), (2, 3))]
+    # Spelling is not case-sensitive, as for any other unquoted name.
+    assert list(cql.execute(f"SELECT TUPLE(1) FROM {table2} WHERE p={p}")) == [((1,),)]
+
+# A tuple has at least one element; "tuple()" is not an empty one. Cassandra
+# doesn't have this syntax, and looks for a function named "tuple".
+def test_tuple_constructor_needs_an_element(cql, table2, scylla_only):
+    with pytest.raises(SyntaxException):
+        cql.execute(f"SELECT tuple() FROM {table2}")
+
+# Only the unquoted keyword is the constructor. A user-defined function named
+# "tuple" (or "TUPLE") is still called by quoting its name, or by qualifying it
+# with its keyspace.
+def test_tuple_constructor_and_function_named_tuple(scylla_only, cql, test_keyspace, table2):
+    p = unique_key_int()
+    cql.execute(f"INSERT INTO {table2}(p, t1) VALUES ({p}, (7))")
+    with new_function(cql, test_keyspace, "(x tuple<int>) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return x[1] + 100'", name="tuple"), \
+         new_function(cql, test_keyspace, "(x tuple<int>) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return x[1] + 200'", name='"TUPLE"'), \
+         new_cql(cql) as ncql:
+        ncql.execute(f"USE {test_keyspace}")
+        def select(selector):
+            return list(ncql.execute(f"SELECT {selector} FROM {table2} WHERE p={p}"))[0][0]
+        assert select("tuple(t1)") == ((7,),)
+        assert select("TUPLE(t1)") == ((7,),)
+        assert select('"tuple"(t1)') == 107
+        assert select('"TUPLE"(t1)') == 207
+        assert select(f"{test_keyspace}.tuple(t1)") == 107
+        assert select(f'{test_keyspace}."TUPLE"(t1)') == 207
+        # In a relation too, the quoted name is a function call, not the constructor
+        # (and function calls other than token() are not supported there).
+        with pytest.raises(InvalidRequest, match='Only the token function'):
+            ncql.execute(f'SELECT p FROM {table2} WHERE "tuple"(t1) = 107 ALLOW FILTERING')

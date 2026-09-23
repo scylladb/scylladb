@@ -16,6 +16,12 @@ struct dialect {
     // operator is spelled in lowercase, as Cassandra spells it)
     bool in_bind_variable_name_uses_uppercase_operator = true;
     unsigned max_type_nesting = 32; // maximum nesting depth of a type, see cql3_type::nesting()
+    // "(x)" around a single term is a one-element tuple, as CQL has always read
+    // it.  Read as a parenthesized term instead, it is simply x - which is what
+    // a grammar with operators needs it to be, so that "(a + b) * c" multiplies
+    // rather than building a tuple.  tuple(x) spells the one-element tuple
+    // either way.
+    bool parentheses_around_a_single_term_make_a_tuple = true;
     bool operator==(const dialect&) const = default;
 };
 
@@ -32,6 +38,9 @@ internal_dialect() {
         .max_relations_in_where_clause = std::numeric_limits<unsigned>::max(),
         .in_bind_variable_name_uses_uppercase_operator = true,
         .max_type_nesting = std::numeric_limits<unsigned>::max(),
+        // Statements the database stored for itself were written when "(x)" was
+        // a tuple, and are re-read here.
+        .parentheses_around_a_single_term_make_a_tuple = true,
     };
 }
 
@@ -48,10 +57,12 @@ struct fmt::formatter<cql3::dialect> {
                 ", max_relations_in_where_clause={}"
                 ", in_bind_variable_name_uses_uppercase_operator={}"
                 ", max_type_nesting={}"
+                ", parentheses_around_a_single_term_make_a_tuple={}"
                 "}}",
                 d.duplicate_bind_variable_names_refer_to_same_variable,
                 d.max_relations_in_where_clause,
                 d.in_bind_variable_name_uses_uppercase_operator,
-                d.max_type_nesting);
+                d.max_type_nesting,
+                d.parentheses_around_a_single_term_make_a_tuple);
     }
 };

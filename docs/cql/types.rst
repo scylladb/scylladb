@@ -615,7 +615,7 @@ thought as anonymous UDTs with anonymous fields. Tuple types and tuple literals 
 .. code-block::
    
    tuple_type: TUPLE '<' `cql_type` ( ',' `cql_type` )* '>'
-   tuple_literal: '(' `term` ( ',' `term` )* ')'
+   tuple_literal: '(' `term` ( ',' `term` )* ')' | TUPLE '(' `term` ( ',' `term` )* ')'
 
 and can be used thusly::
 
@@ -630,6 +630,23 @@ Unlike other "composed" types (collections and UDT), a tuple is always ``frozen<
 `frozen` keyword), and it is not possible to update only some elements of a tuple (without updating the whole tuple).
 Also, a tuple literal should always provide values for all the components of the tuple type (some of
 those values can be null, but they need to be explicitly declared as so).
+
+A one-element tuple is best written ``tuple(x)``, because ``(x)`` can also be
+read as a parenthesized ``x``, like the ``(a + b)`` in ``(a + b) * c``.
+``tuple(...)`` works for any number of elements::
+
+    INSERT INTO durations (event, duration) VALUES ('ev1', tuple(3, 'hours'));
+
+``(x)`` itself keeps the reading CQL has always had, a one-element tuple.
+Parentheses around two or more terms are a tuple in any reading, and
+``tuple()`` is not a value — a tuple has at least one element.
+
+Unquoted, ``tuple`` is always the constructor, in any letter case. A
+:ref:`user-defined function <udfs>` named ``tuple`` is therefore no longer called
+by ``tuple(x)``; call it by quoting its name, ``"tuple"(x)``, or by qualifying it
+with its keyspace, ``ks.tuple(x)``. An unquoted ``tuple`` also cannot name a
+function in ``CREATE FUNCTION``, ``DROP FUNCTION`` and similar statements unless
+it is qualified by a keyspace.
 
 .. _vectors:
 
