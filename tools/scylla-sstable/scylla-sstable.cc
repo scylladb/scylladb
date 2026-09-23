@@ -1775,6 +1775,7 @@ public:
                 {sstables::sstable_feature::CorrectEmptyCounters, "CorrectEmptyCounters"},
                 {sstables::sstable_feature::CorrectUDTsInCollections, "CorrectUDTsInCollections"},
                 {sstables::sstable_feature::CorrectLastPiBlockWidth, "CorrectLastPiBlockWidth"},
+                {sstables::sstable_feature::CorrectCardinalityEstimator, "CorrectCardinalityEstimator"},
         };
         _writer.StartObject();
         _writer.Key("mask");
