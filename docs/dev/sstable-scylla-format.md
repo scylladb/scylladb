@@ -155,6 +155,10 @@ by Scylla with issue #6130 fixed)
 bit 6: CorrectLastPiBlockWidth (if set, indicates that the width of the last promoted index block never includes
 the partition end marker)
 
+bit 7: CorrectCardinalityEstimator (if set, indicates that the cardinality sketch in Statistics.db
+uses the full 64-bit hash; older sketches rank keys from other hash bits, so they can't be merged
+with newer ones and are wrong at large cardinalities)
+
 ## extension_attributes subcomponent
 
     extension_attributes = extension_attribute_count extension_attribute*
