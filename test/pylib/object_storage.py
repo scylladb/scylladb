@@ -105,6 +105,10 @@ class S3Server:
         """Create a single object in the test bucket."""
         self.get_resource().Bucket(self.bucket_name).put_object(Key=key, Body=body)
 
+    def delete_object(self, key: str):
+        """Delete a single object of the test bucket."""
+        self.get_resource().Object(self.bucket_name, key).delete()
+
     def create_test_bucket(self, test_name: str):
         """Create a unique per-test bucket using boto3."""
         self.bucket_name = _make_bucket_name(test_name)
@@ -207,6 +211,13 @@ class GSFront:
                f'?uploadType=media&name={urllib.parse.quote(key, safe="")}')
         with urllib.request.urlopen(urllib.request.Request(url, data=body, method='POST')) as resp:
             assert resp.status == 200, f'upload of {key} failed: {resp.status}'
+
+    def delete_object(self, key: str):
+        """Delete a single object of the test bucket via the native JSON API:
+        the S3-compatibility layer of fake-gcs-server rejects single deletes."""
+        url = f'{self.endpoint}/storage/v1/b/{self.bucket_name}/o/{urllib.parse.quote(key, safe="")}'
+        with urllib.request.urlopen(urllib.request.Request(url, method='DELETE')) as resp:
+            assert resp.status in (200, 204), f'delete of {key} failed: {resp.status}'
 
     def create_test_bucket(self, test_name: str):
         """Create a unique per-test bucket using boto3."""
