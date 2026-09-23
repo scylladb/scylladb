@@ -677,6 +677,7 @@ const std::vector<sstables::shared_sstable> load_sstables(schema_ptr schema, sst
             auto open_cfg = sstables::sstable_open_config{
                 .load_first_and_last_position_metadata = false,
                 .keep_sharding_metadata = true,
+                .keep_cardinality_sketch = true,
             };
             co_await sst->load(schema->get_sharder(), open_cfg);
         } catch (...) {
