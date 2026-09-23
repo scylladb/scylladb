@@ -124,6 +124,12 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
         state_filter[loc.datacenter] = filter;
     }
 
+    if (dc_locations.empty()) {
+        // The location rows are per tag, not per table, so a request for other
+        // tables of the tag would report success without backing them up.
+        throw std::invalid_argument(fmt::format("Snapshot '{}' is already backed up to every requested location", snapshot_name));
+    }
+
     auto new_locations = dc_locations | std::views::transform([&](auto& p) {
         return db::snapshot_remote_location_entry {
             .snapshot_name = snapshot_name,

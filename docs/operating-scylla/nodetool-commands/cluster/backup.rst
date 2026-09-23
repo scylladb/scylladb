@@ -57,7 +57,7 @@ ScyllaDB nodetool cluster backup command supports the following options:
 
   .. warning:: Do not back up a snapshot again to a location it was already backed up to successfully.
      The snapshot is recorded as backed up to that location as a whole, not per table, so no further tables are uploaded,
-     and the command may fail. To back up other tables, or to back up the same tables again, take a new snapshot.
+     and the command fails. To back up other tables, or to back up the same tables again, take a new snapshot.
 
   For example:
 
