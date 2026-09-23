@@ -19,6 +19,7 @@ struct dialect {
     unsigned max_relations_in_where_clause;
     bool in_bind_variable_name_uses_uppercase_operator [[version 2026.4]] = true;
     unsigned max_type_nesting [[version 2027.1]] = 32;
+    bool parentheses_around_a_single_term_make_a_tuple [[version 2027.1]] = true;
 };
 
 }

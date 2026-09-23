@@ -2357,6 +2357,16 @@ binary_operator prepare_binary_operator(binary_operator binop, data_dictionary::
         throw exceptions::invalid_request_exception(fmt::format("Could not infer type of {}", binop.lhs));
     }
     auto& prepared_lhs = *prepared_lhs_opt;
+    // The tuple(...) constructor can hold any term, but a relation on a tuple restricts
+    // the columns it lists.  Look at the unprepared tuple to recognize it, since one
+    // without columns is prepared into a constant.
+    if (is<tuple_constructor>(binop.lhs)) {
+        const auto* tuple = as_if<tuple_constructor>(&prepared_lhs);
+        if (!tuple || !std::ranges::all_of(tuple->elements, [] (const expression& e) { return is<column_value>(e); })) {
+            throw exceptions::invalid_request_exception(fmt::format(
+                    "Only columns can appear in a tuple on the left-hand side of a relation: {:user}", binop.lhs));
+        }
+    }
     if (const auto* fc = as_if<function_call>(&prepared_lhs); fc && is_external_function_call(*fc)) {
         // An external function is a placeholder the statement has to deal with; what it needs
         // depends on its kind. Search decides which of its values a relation compares, before the

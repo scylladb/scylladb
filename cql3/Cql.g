@@ -130,6 +130,15 @@ inline int max_expression_nesting = 12;
     std::unordered_map<cql3::column_identifier, size_t> _named_bind_variables_indexes;
     std::vector<std::unique_ptr<TokenType>> _missing_tokens;
 
+    // What a parenthesized list of terms builds.  A single term is a one-element
+    // tuple only in the dialect CQL has always had; see tupleLiteral.
+    expression make_parenthesized_term(std::vector<expression> elements) {
+        if (elements.size() == 1 && !_dialect.parentheses_around_a_single_term_make_a_tuple) {
+            return std::move(elements[0]);
+        }
+        return tuple_constructor{std::move(elements)};
+    }
+
     // Can't use static variable, since it needs to be defined out-of-line
     static const std::unordered_set<sstring>& _reserved_type_names() {
         static std::unordered_set<sstring> s = {
@@ -441,7 +450,7 @@ selector returns [shared_ptr<raw_selector> s]
     ;
 
 unaliasedSelector returns [uexpression tmp]
-    @init { nesting_guard guard(*this); }
+    @init { nesting_guard guard(*this); std::vector<expression> elements; }
     :  ( c=cident                                  { tmp = unresolved_identifier{std::move(c)}; }
        | v=value                                   { tmp = std::move(v); }
        | K_COUNT '(' countArgument ')'             { tmp = make_count_rows_function_expression(); }
@@ -449,6 +458,9 @@ unaliasedSelector returns [uexpression tmp]
                                                                                               std::move(a)}; }
        | K_TTL       '(' a=subscriptExpr ')'       { tmp = column_mutation_attribute{column_mutation_attribute::attribute_kind::ttl,
                                                                                               std::move(a)}; }
+       | K_TUPLE '(' s1=unaliasedSelector { elements.push_back(std::move(s1)); }
+             ( ',' sn=unaliasedSelector { elements.push_back(std::move(sn)); } )* ')'
+                                                   { tmp = tuple_constructor{std::move(elements)}; }
        | f=functionName args=selectionFunctionArgs { tmp = function_call{std::move(f), std::move(args)}; }
        | K_CAST      '(' arg=unaliasedSelector K_AS t=native_type ')'  { tmp = cast{.style = cast::cast_style::sql, .arg = std::move(arg), .type = std::move(t)}; }
        )
@@ -1741,9 +1753,15 @@ usertypeLiteral returns [uexpression ut]
     : '{' k1=ident ':' v1=term { m.emplace(std::move(*k1), std::move(v1)); } ( ',' kn=ident ':' vn=term { m.emplace(std::move(*kn), std::move(vn)); } )* '}'
     ;
 
+// A parenthesized list of terms.  It is a tuple, except for the one case where
+// the parentheses could just as well be grouping: "(x)" around a single term is
+// a one-element tuple only in the dialect CQL has always had, and is otherwise
+// simply x.  A grammar that grows operators needs the latter, so that
+// "(a + b) * c" multiplies rather than building a tuple; tuple(x) is then how a
+// one-element tuple is spelled.
 tupleLiteral returns [uexpression tt]
     @init{ std::vector<expression> l; }
-    @after{ $tt = tuple_constructor{std::move(l)}; }
+    @after{ $tt = make_parenthesized_term(std::move(l)); }
     : '(' t1=term { l.push_back(std::move(t1)); } ( ',' tn=term { l.push_back(std::move(tn)); } )* ')'
     ;
 
@@ -1767,7 +1785,15 @@ intValue returns [uexpression value]
     ;
 
 functionName returns [cql3::functions::function_name s]
-    : (ks=keyspaceName '.')? f=allowedFunctionName   { $s.keyspace = std::move(ks); $s.name = std::move(f); }
+    : ks=keyspaceName '.' f=qualifiedFunctionName  { $s.keyspace = std::move(ks); $s.name = std::move(f); }
+    | f=allowedFunctionName                        { $s.name = std::move(f); }
+    ;
+
+// Unquoted, "tuple" is the tuple constructor (see term), so it names a function
+// only when qualified by a keyspace.
+qualifiedFunctionName returns [sstring s]
+    : f=allowedFunctionName { $s = std::move(f); }
+    | K_TUPLE               { $s = "tuple"; }
     ;
 
 allowedFunctionName returns [sstring s]
@@ -1787,8 +1813,15 @@ functionArgs returns [std::vector<expression> a]
     ;
 
 term returns [uexpression term1]
-    @init { nesting_guard guard(*this); }
+    @init { nesting_guard guard(*this); std::vector<expression> elements; }
     : v=value                          { $term1 = std::move(v); }
+    // SQL spells a tuple of one element ROW(x), there being no way to tell "(x)"
+    // from a parenthesized x; CQL spells it tuple(x).  Only the unquoted keyword
+    // is the constructor: a function named "tuple" is called by quoting its name,
+    // "tuple"(x), or by qualifying it with its keyspace, ks.tuple(x).
+    | K_TUPLE '(' t1=term { elements.push_back(std::move(t1)); }
+          ( ',' tn=term { elements.push_back(std::move(tn)); } )* ')'
+                                       { $term1 = tuple_constructor{std::move(elements)}; }
     | f=functionName args=functionArgs { $term1 = function_call{std::move(f), std::move(args)}; }
     | '(' c=comparatorType ')' t=term  { $term1 = cast{.style = cast::cast_style::c, .arg = std::move(t), .type = c}; }
     ;
@@ -1925,6 +1958,8 @@ relationType returns [oper_t op = oper_t{}]
 relation returns [uexpression e]
     @init{
         oper_t rt;
+        std::optional<expression> lhs;
+        std::vector<expression> elements;
         nesting_guard guard(*this);
     }
     : K_TOKEN l=tupleOfIdentifiers type=relationType t=term
@@ -1934,8 +1969,20 @@ relation returns [uexpression e]
             type,
             std::move(t));
         }
+    // A column may be named "tuple" too; followed by '(' it is the constructor.
+    // The choice is nested so that the predicate does not join the decision
+    // among the other alternatives of relation.
+    | ( (K_TUPLE '(')=> K_TUPLE '(' s1=unaliasedSelector { elements.push_back(std::move(s1)); }
+            ( ',' sn=unaliasedSelector { elements.push_back(std::move(sn)); } )* ')'
+          { lhs = tuple_constructor{std::move(elements)}; }
+        ( type=relationType t=term
+            { $e = binary_operator(std::move(*lhs), type, std::move(t)); }
+        // tuple(c) IN (...): the one-column tuple spelled with the constructor.
+        | K_IN in_tuples=multiColumnInValues
+            { $e = binary_operator(std::move(*lhs), oper_t::IN, std::move(in_tuples)); }
+        )
     | name=cident
-      ( ('.' fn=allowedFunctionName)? fn_args=selectionFunctionArgs type=relationType t=term
+      ( ('.' fn=qualifiedFunctionName)? fn_args=selectionFunctionArgs type=relationType t=term
         {
           sstring ks = fn.empty() ? "" : name->text();
           sstring fname = fn.empty() ? name->text() : std::move(fn);
@@ -1970,16 +2017,17 @@ relation returns [uexpression e]
       | '[' key=term ']' r=elementOrFieldRelation[subscript{.val = unresolved_identifier{std::move(name)}, .sub = std::move(key)}] { $e = std::move(r); }
       | '.' field=cident r=elementOrFieldRelation[field_selection{unresolved_identifier{std::move(name)}, std::move(field)}] { $e = std::move(r); }
       )
+      )
     | ids=tupleOfIdentifiers
       ( K_IN in_tuples=multiColumnInValues
           {
               $e = binary_operator(ids, oper_t::IN, std::move(in_tuples));
           }
-      | type=relationType literal=tupleLiteral /* (a, b, c) > (1, 2, 3) or (a, b, c) > (?, ?, ?) */
+      | type=relationType literal=tupleLiteralOrConstructor /* (a, b, c) > (1, 2, 3) or (a, b, c) > (?, ?, ?) */
           {
               $e = binary_operator(ids, type, std::move(literal));
           }
-      | type=relationType K_SCYLLA_CLUSTERING_BOUND literal=tupleLiteral /* (a, b, c) > (1, 2, 3) or (a, b, c) > (?, ?, ?) */
+      | type=relationType K_SCYLLA_CLUSTERING_BOUND literal=tupleLiteralOrConstructor /* (a, b, c) > (1, 2, 3) or (a, b, c) > (?, ?, ?) */
           {
               $e = binary_operator(ids, type, std::move(literal), cql3::expr::comparison_order::clustering);
           }
@@ -2004,7 +2052,17 @@ singleColumnInValues returns [std::vector<expression> list]
     ;
 
 tupleOfTupleLiterals returns [std::vector<expression> literals]
-    : '(' t1=tupleLiteral { $literals.emplace_back(std::move(t1)); } (',' ti=tupleLiteral { $literals.emplace_back(std::move(ti)); })* ')'
+    : '(' t1=tupleLiteralOrConstructor { $literals.emplace_back(std::move(t1)); } (',' ti=tupleLiteralOrConstructor { $literals.emplace_back(std::move(ti)); })* ')'
+    ;
+
+// A tuple where only a tuple can stand - the right-hand side of a multi-column
+// relation - so the constructor spelling raises no question of what "tuple" is.
+// (Elsewhere the constructor is an alternative of term, unaliasedSelector and relation.)
+tupleLiteralOrConstructor returns [uexpression tt]
+    @init{ std::vector<expression> l; }
+    : t=tupleLiteral { $tt = std::move(t); }
+    | K_TUPLE '(' t1=term { l.push_back(std::move(t1)); } ( ',' tn=term { l.push_back(std::move(tn)); } )* ')'
+      { $tt = tuple_constructor{std::move(l)}; }
     ;
 
 // What a multi-column relation may be IN: nothing, a marker, tuples, or markers
@@ -2161,11 +2219,12 @@ non_type_ident returns [shared_ptr<cql3::column_identifier> id]
     | t=QUOTED_NAME              { $id = ::make_shared<cql3::column_identifier>($t.text, true); }
     | k=basic_unreserved_keyword { $id = ::make_shared<cql3::column_identifier>(k, false); }
     | kk=K_KEY                   { $id = ::make_shared<cql3::column_identifier>($kk.text, false); }
+    | kt=K_TUPLE                 { $id = ::make_shared<cql3::column_identifier>($kt.text, false); }
     ;
 
 unreserved_keyword returns [sstring str]
     : u=unreserved_function_keyword     { $str = u; }
-    | k=(K_TTL | K_COUNT | K_WRITETIME | K_KEY) { $str = $k.text; }
+    | k=(K_TTL | K_COUNT | K_WRITETIME | K_KEY | K_TUPLE) { $str = $k.text; }
     ;
 
 unreserved_function_keyword returns [sstring str]
@@ -2214,7 +2273,6 @@ basic_unreserved_keyword returns [sstring str]
         | K_INTERNALS
         | K_STATIC
         | K_FROZEN
-        | K_TUPLE
         | K_VECTOR
         | K_FUNCTION
         | K_FUNCTIONS
