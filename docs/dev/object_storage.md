@@ -485,9 +485,9 @@ An object storage can copy an object only inside one endpoint. So the backup and
 
 The restore recognizes a backup in the unified layout when the backup has the same endpoint, bucket and prefix as the table. The object names of such a backup do not contain the generation. The restore takes the `sstable_id` from `system_distributed.snapshot_sstables`, and the generation, version and format from the `toc_name` of the manifest.
 
-The snapshot can be dropped while the restore runs. So after the restore creates the node reference of a shared SSTable, the restore checks that the snapshot still has its reference `refs/snapshot-{tag}/{generation}`. If not, the restore removes the node reference and the entry, and fails. The components are deleted if no other reference is left.
+The backup can be dropped while the restore runs. So after the restore creates the node reference of a shared SSTable, the restore checks that the backup still has its reference `refs/backups/{tag}/{generation}`. If not, the restore removes the node reference and the entry, and fails. The components are deleted if no other reference is left.
 
-No backup writes the unified layout yet. `/storage_service/backup` and the cluster backup keep the generation in the component names. So today every restore copies.
+Only the in-place backup of a table on object storage is in the unified layout. `/storage_service/backup` and the cluster backup of a local table keep the generation in the component names, so a restore of those works by copying.
 
 The restore creates each entry with the `creating` status, before it writes any object. The entry gets the `sealed` status when the restored SSTable is attached to the table. So after a failed or aborted restore, the entries which are not `sealed` are left. Boot time garbage collection removes them and their objects. For a shared SSTable, garbage collection removes only the node reference. The components stay while another reference exists.
 
@@ -775,16 +775,23 @@ catalog: the same writes as the local snapshot, same order, under the attempt
 b) Backup
 This is mostly an in-place promotion.
 The components are already in the table's own bucket and pinned by the snapshot references since snapshot time,
-so nothing is uploaded and no new references are created.
+so nothing is uploaded.
+Each node creates one backup reference per sstable it backs up, `bucket/sstables/3gqe…tor/refs/backups/<tag>/<gen>`.
+The backup references cover exactly the sstables of the manifest, and they are the backup's own claim on the components,
+independent of the snapshot references.
+The destination named in the backup request must be the table's own location (endpoint, bucket and prefix),
+any other destination is rejected before the backup starts.
 The `snapshot_remote_locations` catalog rows flip state to `remote`.
 For the `snapshot_sstables` catalog, the per-node handler rewrites each uploaded sstable's row with the state promoted.
-The only new created object on remote is the manifest at `scylla-bucket/sstables/snapshots/ks/t/<tag>/manifest.json`.
+The only new created objects on remote are the backup references and the manifest at `scylla-bucket/sstables/snapshots/ks/t/<tag>/manifest.json`.
 
 ~~~
 bucket:
+  scylla-bucket/sstables/3gqe…tor/refs/backups/tagalong/3gqe_1lnj_...
+      (one empty object per sstable of the manifest, created before the row
+       is promoted)
   scylla-bucket/sstables/snapshots/ks/t/tagalong/manifest.json
-      (the only new object; the components are already in place, pinned by the
-       snapshot references since snapshot time)
+      (the components are already in place, nothing is copied)
 
 catalog:
   snapshot_remote_locations ('tagalong','dc1') -> endpoint, 'scylla-bucket',
@@ -800,8 +807,8 @@ the target table's sstables are cloned by reference sharing, each node creates i
 ~~~
 bucket:
   scylla-bucket/sstables/3gqe…tor/refs/nodes/aaaa0001/<clone generation>
-      (the clone's node ref, created after verifying that the snapshot
-       reference still exists; the clone is undone if the snapshot vanished
+      (the clone's node ref, created after verifying that the backup
+       reference still exists; the clone is undone if the backup vanished
        mid-restore)
   no components are copied; a backup elsewhere on the same endpoint is
   byte-copied under a fresh sstable id; a backup on another endpoint is rejected

@@ -3042,19 +3042,19 @@ def sstable_refs(object_storage, sid):
 
 def craft_in_place_backup(object_storage, backup_prefix, manifest_key, tag):
     '''Create by hand a backup in the unified layout, like a backup of a table on object
-    storage: the components under sstables/{sstable_id}/{component}, and a snapshot
-    reference sstables/{sstable_id}/refs/snapshot-{tag}/{generation} for each sstable.
+    storage: the components under sstables/{sstable_id}/{component}, and a backup
+    reference sstables/{sstable_id}/refs/backups/{tag}/{generation} for each sstable.
     The manifest still names each sstable by its TOC name, which gives the generation,
     version and format.
 
     The components are copied from a backup of a local table, whose component names
-    contain the generation. Returns the components, the snapshot references, and the
+    contain the generation. Returns the components, the backup references, and the
     key of the manifest relative to the sstables/ prefix.'''
     resource = object_storage.get_resource()
     bucket = resource.Bucket(object_storage.bucket_name)
     manifest = json.load(bucket.Object(manifest_key).get()['Body'])
     components = {}
-    snapshot_refs = set()
+    backup_refs = set()
     for sst in manifest['sstables']:
         # 'me-{generation}-big-TOC.txt' gives the prefix of the component names and the generation
         stem = sst['toc_name'].removesuffix('TOC.txt')
@@ -3064,9 +3064,9 @@ def craft_in_place_backup(object_storage, backup_prefix, manifest_key, tag):
             resource.Object(object_storage.bucket_name, key).copy_from(
                     CopySource={'Bucket': object_storage.bucket_name, 'Key': o.key})
             components[key] = o.size
-        ref = f"sstables/{sst['id']}/refs/snapshot-{tag}/{generation}"
+        ref = f"sstables/{sst['id']}/refs/backups/{tag}/{generation}"
         resource.Object(object_storage.bucket_name, ref).put(Body=b'')
-        snapshot_refs.add(ref)
+        backup_refs.add(ref)
 
     # The restore reads the manifest relative to the location it is given, and that
     # location is the location of the table itself, which is what says the components
@@ -3074,7 +3074,7 @@ def craft_in_place_backup(object_storage, backup_prefix, manifest_key, tag):
     in_place_manifest = f'sstables/{manifest_key}'
     resource.Object(object_storage.bucket_name, in_place_manifest).copy_from(
             CopySource={'Bucket': object_storage.bucket_name, 'Key': manifest_key})
-    return components, snapshot_refs, manifest_key
+    return components, backup_refs, manifest_key
 
 
 @pytest.mark.parametrize("topology", [
@@ -3087,7 +3087,7 @@ async def test_restore_tablets_shares_components_left_in_place(build_mode: str, 
     '''Restore of a backup in the unified layout, in the location of the restored table,
     copies nothing. The restore registers each sstable with the sstable_id of the backup
     sstable and adds a node reference. Each replica which restores an sstable adds one
-    node reference. After the drop of the restored keyspace, the snapshot reference
+    node reference. After the drop of the restored keyspace, the backup reference
     keeps the components.
 
     The test creates the backup by hand, because no backup writes the unified layout
@@ -3107,13 +3107,13 @@ async def test_restore_tablets_shares_components_left_in_place(build_mode: str, 
                                                   f"WITH tablets = {{'min_tablet_count': {tablet_count}}}", num_keys)
 
     crafted = {}
-    snapshot_refs = set()
+    backup_refs = set()
     manifests = []
     for s in servers:
         components, refs, manifest = craft_in_place_backup(object_storage, f'{s.server_id}/{snap_name}',
                                                            f'{s.server_id}/{snap_name}/manifest.json', snap_name)
         crafted |= components
-        snapshot_refs |= refs
+        backup_refs |= refs
         manifests.append(manifest)
     assert crafted, 'The backup lists no sstable'
     backup_ids = backup_sstable_ids(object_storage, [f'sstables/{m}' for m in manifests])
@@ -3146,36 +3146,36 @@ async def test_restore_tablets_shares_components_left_in_place(build_mode: str, 
                       if '/refs/' not in key and not key.endswith('manifest.json')}
         assert components == crafted, 'The restore copied components which were already in place'
 
-        # Every replica which restored an sstable references it, next to the snapshot
-        # reference of the backup. A replica which restored it is a registry entry, so
+        # Every replica which restored an sstable references it, next to the backup
+        # reference. A replica which restored it is a registry entry, so
         # the two counts have to match.
         for sid, replicas in Counter(str(r.sstable_id) for r in live).items():
             refs = sstable_refs(object_storage, sid)
             node_refs = {r for r in refs if r.startswith('nodes/')}
             assert len(node_refs) == replicas, f'sstable {sid} has {len(node_refs)} node references for {replicas} replicas: {sorted(refs)}'
-            assert refs - node_refs, f'sstable {sid} lost the snapshot reference of the backup: {sorted(refs)}'
+            assert refs - node_refs, f'sstable {sid} lost the backup reference: {sorted(refs)}'
 
         restored = {x.pk: x.value for x in await cql.run_async(f"SELECT pk, value FROM {ks}.{cf};")}
         assert restored == {str(i): i for i in range(num_keys)}, f'Unexpected contents after restore: {len(restored)} rows'
 
     # Leaving the context dropped the restored keyspace. It only owned node references, so
-    # the drop has to remove those and leave the components alone: the snapshot reference
-    # of the backup still holds them. The drop deletes them in the background, hence the wait.
+    # the drop has to remove those and leave the components alone: the backup reference
+    # still holds them. The drop deletes them in the background, hence the wait.
     async def node_refs_gone():
         return all(not any(r.startswith('nodes/') for r in sstable_refs(object_storage, sid)) for sid in restored_ids) or None
     await wait_for(node_refs_gone, time.time() + 120)
 
     left = bucket_objects(object_storage)
     assert_objects_intact(crafted, left, 'drop of the restored keyspace')
-    assert snapshot_refs <= left.keys(), f'The drop removed snapshot references of the backup: {sorted(snapshot_refs - left.keys())}'
+    assert backup_refs <= left.keys(), f'The drop removed backup references: {sorted(backup_refs - left.keys())}'
 
 
-async def test_restore_tablets_fails_when_the_snapshot_does_not_hold_the_components(build_mode: str, manager: ScyllaClusterManager, s3_storage):
-    '''Restore of a backup in the unified layout shares the components, so the snapshot
-    of the backup must hold them. Here only another snapshot holds them. A restore sees
-    the same when its snapshot is dropped while the restore runs. The restore must fail
+async def test_restore_tablets_fails_when_the_backup_does_not_hold_the_components(build_mode: str, manager: ScyllaClusterManager, s3_storage):
+    '''Restore of a backup in the unified layout shares the components, so the backup
+    must hold them. Here only another backup holds them. A restore sees
+    the same when its backup is dropped while the restore runs. The restore must fail
     and remove its node references and registry entries. The components must stay,
-    because the other snapshot holds them.
+    because the other backup holds them.
 
     S3 only: the test creates the backup with the S3 API, and the GCS server of the
     tests does not provide the S3 API.'''
@@ -3193,12 +3193,12 @@ async def test_restore_tablets_fails_when_the_snapshot_does_not_hold_the_compone
         snap_name, _ = await populate_and_backup(manager, cql, servers, object_storage, src_ks, cf,
                                                   f"WITH tablets = {{'min_tablet_count': {tablet_count}}}", num_keys)
 
-    other_snapshot = unique_name('other_')
+    other_backup = unique_name('other_')
     crafted = {}
     manifests = []
     for s in servers:
         components, _, manifest = craft_in_place_backup(object_storage, f'{s.server_id}/{snap_name}',
-                                                        f'{s.server_id}/{snap_name}/manifest.json', other_snapshot)
+                                                        f'{s.server_id}/{snap_name}/manifest.json', other_backup)
         crafted |= components
         manifests.append(manifest)
     assert crafted, 'The backup lists no sstable'
