@@ -10,6 +10,7 @@
 
 #include "replica/querier.hh"
 #include "mutation_query.hh"
+#include "partition_slice_builder.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/cql_test_env.hh"
@@ -521,20 +522,17 @@ public:
     }
 };
 
-// A partition of a table without clustering columns has at most one row, so
-// the page after one which stopped at a row starts after the row's partition
-// (as the pager makes it) - and it reuses the querier of the previous page.
-SEASTAR_THREAD_TEST_CASE(lookup_without_clustering_columns_with_stop_at_row) {
-    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
-            .with_column("pk", int32_type, column_kind::partition_key)
-            .with_column("v", int32_type)
-            .build();
-    utils::chunked_vector<mutation> mutations;
-    for (int32_t i = 0; i < 10; ++i) {
-        mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(i)));
-        m.set_clustered_cell(clustering_key::make_empty(), "v", data_value(i), api::new_timestamp());
-        mutations.push_back(std::move(m));
-    }
+// Reads a page of three rows from `mutations` with `slice`, and saves its
+// querier. The caller chooses them so that the page stops at the last row
+// which the query reads of a partition. The next page then starts after that
+// partition (as the pager makes it). Checks that the next page reuses the
+// querier, and that it returns one row of each remaining partition and
+// nothing of the partition which the first page stopped in.
+//
+// Each partition must have a partition tombstone which is older than its
+// rows. It makes the reader's consumer see every partition which the reader
+// emits, also one without rows.
+static void check_reuse_after_stop_at_last_row(schema_ptr s, const query::partition_slice& slice, utils::chunked_vector<mutation> mutations) {
     std::ranges::sort(mutations, [] (const mutation& a, const mutation& b) {
         return a.decorated_key().tri_compare(*a.schema(), b.decorated_key()) < 0;
     });
@@ -549,24 +547,72 @@ SEASTAR_THREAD_TEST_CASE(lookup_without_clustering_columns_with_stop_at_row) {
     const auto key = query_id(utils::UUID{1, 1});
     const auto range = dht::partition_range::make_open_ended_both_sides();
 
-    auto q = replica::querier(source, s, sem.make_tracking_only_permit(s, "test", db::no_timeout, {}), range, s->full_slice(),
+    auto q = replica::querier(source, s, sem.make_tracking_only_permit(s, "test", db::no_timeout, {}), range, slice,
             nullptr, tombstone_gc_state::no_gc());
-    auto [dk, ck] = q.consume_page(dummy_result_builder{}, s->full_slice(), 3, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
-    BOOST_REQUIRE(dk && dk->equal(*s, mutations[2].decorated_key()));
+    auto [dk, ck] = q.consume_page(dummy_result_builder{}, slice, 3, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
+    // Insert the querier before any check, so that the cache closes it.
     cache.insert_data_querier(key, std::move(q), nullptr);
+    BOOST_REQUIRE(dk && dk->equal(*s, mutations[2].decorated_key()));
 
     const auto next_range = dht::partition_range(dht::partition_range::bound(*dk, false), range.end());
-    auto reused = cache.lookup_data_querier(key, *s, next_range, s->full_slice(), sem, nullptr, db::no_timeout);
+    auto reused = cache.lookup_data_querier(key, *s, next_range, slice, sem, nullptr, db::no_timeout);
+    const auto close_reused = defer([&] noexcept {
+        if (reused) {
+            reused->close().get();
+        }
+    });
     // Check that the next page reuses the querier.
     BOOST_REQUIRE(reused);
     BOOST_REQUIRE_EQUAL(cache.get_stats().drops, 0);
     // Check that the reused querier continues from the next partition, and
-    // returns all the remaining rows.
-    auto page = reused->consume_page(counting_result_builder{}, s->full_slice(), 100, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
-    reused->close().get();
-    BOOST_REQUIRE_EQUAL(page.rows, 7);
-    BOOST_REQUIRE_EQUAL(page.partitions.size(), 7);
+    // returns a row of each remaining partition.
+    auto page = reused->consume_page(counting_result_builder{}, slice, 100, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
+    BOOST_REQUIRE_EQUAL(page.rows, mutations.size() - 3);
+    BOOST_REQUIRE_EQUAL(page.partitions.size(), mutations.size() - 3);
     BOOST_REQUIRE(page.partitions.front().equal(*s, mutations[3].decorated_key()));
+}
+
+// A partition of a table without clustering columns has at most one row, so
+// the page after one which stopped at a row starts after the row's partition
+// (as the pager makes it) - and it reuses the querier of the previous page.
+SEASTAR_THREAD_TEST_CASE(lookup_without_clustering_columns_with_stop_at_row) {
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("v", int32_type)
+            .build();
+    utils::chunked_vector<mutation> mutations;
+    for (int32_t i = 0; i < 10; ++i) {
+        mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(i)));
+        const auto ts = api::new_timestamp();
+        m.partition().apply(tombstone(ts - 1, gc_clock::now()));
+        m.set_clustered_cell(clustering_key::make_empty(), "v", data_value(i), ts);
+        mutations.push_back(std::move(m));
+    }
+    check_reuse_after_stop_at_last_row(s, s->full_slice(), std::move(mutations));
+}
+
+// A DISTINCT query reads one row of each partition, and its rows have no
+// clustering key. So the page after one which stopped at a row starts after
+// the row's partition, also when the partition has more rows - and it reuses
+// the querier of the previous page.
+SEASTAR_THREAD_TEST_CASE(lookup_distinct_with_stop_at_row) {
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("v", int32_type)
+            .build();
+    utils::chunked_vector<mutation> mutations;
+    for (int32_t i = 0; i < 10; ++i) {
+        mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(i)));
+        const auto ts = api::new_timestamp();
+        m.partition().apply(tombstone(ts - 1, gc_clock::now()));
+        for (int32_t j = 0; j < 3; ++j) {
+            m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(j)), "v", data_value(i), ts);
+        }
+        mutations.push_back(std::move(m));
+    }
+    const auto slice = partition_slice_builder(*s).with_option<query::partition_slice::option::distinct>().build();
+    check_reuse_after_stop_at_last_row(s, slice, std::move(mutations));
 }
 
 /*
