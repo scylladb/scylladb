@@ -260,9 +260,7 @@ Procedure
 
             .. code-block:: shell
 
-               docker exec -it some-scylla supervisorctl start scylla
-
-            (with *some-scylla* container already running)
+               docker start some-scylla
 
    #. Wait until the node is UP and has returned to the ScyllaDB cluster using :doc:`nodetool status </operating-scylla/nodetool-commands/status/>`.
       This operation may take a long time due to resharding. To monitor
@@ -553,9 +551,7 @@ following:
 
                .. code-block:: shell
 
-                  docker exec -it some-scylla supervisorctl start scylla
-
-               (with *some-scylla* container already running)
+                  docker start some-scylla
 
       #. Wait until the node is UP and has returned to the ScyllaDB cluster using :doc:`nodetool status </operating-scylla/nodetool-commands/status/>`.
          This operation may take a long time due to resharding. To monitor
