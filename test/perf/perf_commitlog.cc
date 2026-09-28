@@ -8,7 +8,6 @@
 
 #include <fstream>
 
-#include <json/json.h>
 
 #include <seastar/testing/test_runner.hh>
 
@@ -26,6 +25,7 @@
 #include "utils/UUID_gen.hh"
 import fmt;
 import boost;
+import jsoncpp;
 
 struct test_config {
     unsigned concurrency;

@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <numeric>
 #include <sstream>
-#include <json/json.h>
 
 
 #include "test/lib/cql_test_env.hh"
@@ -28,6 +27,7 @@
 #include "backlog_controller.hh"
 #include "types/map.hh"
 #include "transport/messages/result_message.hh"
+import jsoncpp;
 
 namespace {
 

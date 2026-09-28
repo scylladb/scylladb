@@ -275,7 +275,6 @@
 #include <variant>
 #include <vector>
 
-#include <json/json.h>
 
 #include <seastar/testing/test_runner.hh>
 
@@ -308,6 +307,7 @@
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
 import fmt;
+import jsoncpp;
 
 using namespace replica::logstor;
 
