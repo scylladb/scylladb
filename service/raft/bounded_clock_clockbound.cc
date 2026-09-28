@@ -19,7 +19,7 @@
 
 #include "utils/log.hh"
 
-static logging::logger logger("bounded_clock_clockbound");
+static logging::logger clockbound_logger("bounded_clock_clockbound");
 
 namespace {
 
@@ -101,7 +101,7 @@ std::optional<raft::time_bounds> bounded_clock_clockbound::interval_now() {
     // (rate-limited: interval_now() is on the raft lease hot path).
     if (clockbound_now(_ctx, &res, &err) != nullptr) {
         static thread_local logging::logger::rate_limit rate_limit{std::chrono::seconds(60)};
-        logger.log(seastar::log_level::warn, rate_limit,
+        clockbound_logger.log(seastar::log_level::warn, rate_limit,
                 "clockbound_now() failed ({}); LeaseGuard cannot use a trusted clock and is "
                 "falling back to quorum reads. Is the clockbound daemon still running?",
                 error_detail(err));
@@ -118,13 +118,13 @@ std::optional<raft::time_bounds> bounded_clock_clockbound::interval_now() {
     // which degrades to the quorum-read fallback.
     if (res.clock_status == CLOCKBOUND_STA_FREE_RUNNING) {
         static thread_local logging::logger::rate_limit rate_limit{std::chrono::seconds(60)};
-        logger.log(seastar::log_level::warn, rate_limit,
+        clockbound_logger.log(seastar::log_level::warn, rate_limit,
                 "ClockBound clock is free-running; its error bound grows until the clockbound daemon "
                 "synchronizes again, and LeaseGuard falls back to quorum reads once it becomes unknown. "
                 "Check the clockbound daemon and its time sources.");
     } else if (res.clock_status != CLOCKBOUND_STA_SYNCHRONIZED) {
         static thread_local logging::logger::rate_limit rate_limit{std::chrono::seconds(60)};
-        logger.log(seastar::log_level::warn, rate_limit,
+        clockbound_logger.log(seastar::log_level::warn, rate_limit,
                 "ClockBound clock is not synchronized (status: {}); LeaseGuard is falling back to "
                 "quorum reads until it recovers. Check the clockbound daemon and clock synchronization.",
                 status_name(res.clock_status));

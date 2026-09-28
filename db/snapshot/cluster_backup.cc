@@ -18,6 +18,7 @@
 #include <seastar/core/thread.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/util/short_streams.hh>
+#include "seastarx.hh"
 
 #include "cluster_backup.hh"
 #include "manifest.hh"

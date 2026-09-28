@@ -25,6 +25,7 @@
 #include <seastar/core/gate.hh>
 #include <seastar/core/rwlock.hh>
 #include <seastar/core/condition-variable.hh>
+#include "seastarx.hh"
 
 using namespace seastar;
 

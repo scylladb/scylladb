@@ -32,6 +32,7 @@
 #include <any>
 #include <optional>
 #include <tuple>
+#include "seastarx.hh"
 #include <array>
 #include <absl/container/btree_set.h>
 #include <seastar/net/tls.hh>

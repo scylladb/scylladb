@@ -28,6 +28,7 @@
 #include "credentials_providers/aws_credentials_provider_chain.hh"
 #include "utils/s3/client_fwd.hh"
 #include "utils/s3/throttling_controller.hh"
+#include "seastarx.hh"
 
 using namespace seastar;
 class memory_data_sink_buffers;

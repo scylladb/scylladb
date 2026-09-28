@@ -15,6 +15,7 @@
 #include <cassert>
 #include <span>
 #include <source_location>
+#include "seastarx.hh"
 #include "utils/assert.hh"
 
 extern seastar::logger trie_logger;

@@ -11,6 +11,7 @@
 #include "dht/token.hh"
 #include <seastar/core/smp.hh>
 #include <inplace_vector>
+#include "seastarx.hh"
 
 namespace dht {
 

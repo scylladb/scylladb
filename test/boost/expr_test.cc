@@ -36,6 +36,7 @@
 #include "exceptions/exceptions.hh"
 #include <seastar/util/defer.hh>
 #include "schema/schema_builder.hh"
+#include "seastarx.hh"
 
 using namespace cql3;
 using namespace cql3::expr;

@@ -19,6 +19,7 @@
 #include <seastar/core/future-util.hh>
 
 using namespace seastar;
+#include "seastarx.hh"
 
 // Calls the given function as fast as the Seastar reactor allows and waits on each call.
 // The function is passed an incrementing integer (incremented by one for each call, starting at 0).

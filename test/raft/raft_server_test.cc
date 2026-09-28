@@ -6,6 +6,7 @@
 #include "test/lib/error_injection.hh"
 #include <seastar/util/defer.hh>
 #include <seastar/core/when_all.hh>
+#include "seastarx.hh"
 
 #ifdef SEASTAR_DEBUG
 // Increase tick time to allow debug to process messages

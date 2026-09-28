@@ -25,6 +25,7 @@
 
 #include "locator/types.hh"
 #include "inet_address_vectors.hh"
+#include "seastarx.hh"
 
 using namespace seastar;
 
