@@ -3372,7 +3372,7 @@ def write_build_file(f,
         # Wrapper modules for third-party libraries whose headers include the
         # standard library textually; like abseil, they keep those includes
         # in their global module fragment. modules/<name>.cppm exports <name>.
-        wrapper_modules = ['rapidjson']
+        wrapper_modules = ['rapidjson', 'jsoncpp']
         for name in wrapper_modules:
             build_library_module(name, f'modules/{name}.cppm')
 
