@@ -10,10 +10,10 @@
 #include "api/api-doc/system.json.hh"
 #include "api/api-doc/metrics.json.hh"
 
-#include <rapidjson/document.h>
 
 #include "utils/log.hh"
 import boost;
+import rapidjson;
 
 extern logging::logger apilog;
 
