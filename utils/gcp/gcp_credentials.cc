@@ -13,15 +13,14 @@
 
 
 
-#define CPP_JWT_USE_VENDORED_NLOHMANN_JSON
-#include <jwt/jwt.hpp>
-
 #include "utils/http.hh"
 #include "utils/overloaded_functor.hh"
 #include "utils/to_string.hh"
 #include "utils/rest/client.hh"
 #include "utils/assert.hh"
 import fmt;
+import jwt_cpp;
+#include <time.h>
 
 static logger gcp_cred_log("gcp_credentials");
 
