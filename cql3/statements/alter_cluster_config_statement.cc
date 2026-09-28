@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <ranges>
 
-#include <seastar/core/coroutine.hh>
 
 #include "cql3/statements/prepared_statement.hh"
 #include "cql3/statements/cf_prop_defs.hh"

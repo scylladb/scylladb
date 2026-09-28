@@ -13,8 +13,6 @@
 #include "bytes.hh"
 #include <algorithm>
 #include <ranges>
-#include <seastar/core/format.hh>
-#include <seastar/util/log.hh>
 import fmt;
 
 namespace exceptions {

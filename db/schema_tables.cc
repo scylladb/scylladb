@@ -27,7 +27,6 @@
 #include "utils/to_string.hh"
 #include <algorithm>
 #include <ranges>
-#include <seastar/coroutine/all.hh>
 #include "utils/log.hh"
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
@@ -52,13 +51,6 @@
 #include "utils/hashers.hh"
 
 
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/rpc/rpc_types.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/on_internal_error.hh>
 
 
 #include "compaction/compaction_strategy.hh"

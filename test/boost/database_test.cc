@@ -6,18 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-
 #include <boost/test/tools/old/interface.hpp>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shard_id.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/bitops.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/util/file.hh>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -66,9 +55,6 @@
 #include "test/boost/database_test.hh"
 #include "test/lib/random_schema.hh"
 #include "dht/i_partitioner.hh"
-#include <seastar/core/reactor.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/core/with_timeout.hh>
 #include "service/qos/service_level_controller.hh"
 #include "service/storage_service.hh"
 #include "locator/tablets.hh"

@@ -8,14 +8,6 @@
 
 #pragma once
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/util/bool_class.hh>
 
 #include <cstddef>
 #include <cstdint>

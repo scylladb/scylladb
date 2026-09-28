@@ -28,7 +28,6 @@
 #include "locator/tablets.hh"
 #include "utils/chunked_vector.hh"
 
-#include <seastar/coroutine/maybe_yield.hh>
 
 namespace db {
 

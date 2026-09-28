@@ -30,16 +30,6 @@
 #include "utils/s3/aws_error.hh"
 #include "utils/s3/client.hh"
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/util/defer.hh>
 #include <seastar/testing/test_fixture.hh>
 
 #include "utils/base64.hh"

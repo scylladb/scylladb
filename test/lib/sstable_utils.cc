@@ -17,9 +17,6 @@
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/boost/sstable_test.hh"
 #include "test/lib/simple_schema.hh"
-#include <seastar/core/reactor.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/coroutine.hh>
 
 using namespace sstables;
 using namespace std::chrono_literals;

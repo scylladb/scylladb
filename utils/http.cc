@@ -11,7 +11,6 @@
 #include "rest/client.hh"
 #include "db/config.hh"
 
-#include <seastar/coroutine/all.hh>
 import boost;
 
 future<shared_ptr<tls::certificate_credentials>> utils::http::system_trust_credentials() {

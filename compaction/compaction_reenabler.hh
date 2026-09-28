@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <seastar/core/gate.hh>
+import seastar;
 
 namespace compaction {
     class compaction_manager;

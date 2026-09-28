@@ -16,8 +16,6 @@
 #include <stdexcept>
 #include <type_traits>
 
-#include <seastar/core/circular_buffer_fixed_capacity.hh>
-#include <seastar/core/lowres_clock.hh>
 
 #include "utils/rate.hh"
 #include "seastarx.hh"

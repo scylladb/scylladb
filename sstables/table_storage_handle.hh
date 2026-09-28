@@ -10,8 +10,6 @@
 
 #include <memory>
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/shared_ptr.hh>
 
 #include "schema/schema_fwd.hh"
 

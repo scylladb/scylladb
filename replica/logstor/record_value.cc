@@ -13,8 +13,6 @@
 #include <stdexcept>
 
 import fmt;
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/log.hh>
 
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/frozen_mutation.hh"

@@ -11,7 +11,7 @@
 
 #include <cstdlib>
 #include <string>
-#include <seastar/net/socket_defs.hh>
+import seastar;
 
 // Common values used in multiple LDAP tests.
 namespace {

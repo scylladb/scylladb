@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <seastar/core/metrics_types.hh>
+import seastar;
 
 namespace replica::logstor {
 

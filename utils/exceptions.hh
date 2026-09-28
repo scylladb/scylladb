@@ -12,7 +12,7 @@
 // a C++20 module: `import std` does not provide macros, <version> does.
 #include <version>
 
-#include <seastar/core/align.hh>
+import seastar;
 
 #include <exception>
 #include <functional>

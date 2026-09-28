@@ -9,6 +9,7 @@
 #pragma once
 
 #include <optional>
+#include <deque>
 #include "utils/hashing.hh"
 #include "keys/keys.hh"
 #include "mutation/tombstone.hh"

@@ -10,7 +10,6 @@
 #include <boost/test/unit_test.hpp>
 
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/alloc_failure_injector.hh>
 #include "utils/assert.hh"
 #include "utils/bptree.hh"
 #include "collection_stress.hh"

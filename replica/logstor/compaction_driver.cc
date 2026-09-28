@@ -13,10 +13,6 @@
 #include <optional>
 #include <ranges>
 #include <utility>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/util/log.hh>
 
 namespace replica::logstor {
 

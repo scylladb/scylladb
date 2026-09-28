@@ -12,8 +12,6 @@
 #include <ranges>
 #include <stdexcept>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/file.hh>
 
 #include "cql3/dialect.hh"
 #include "cql3/util.hh"

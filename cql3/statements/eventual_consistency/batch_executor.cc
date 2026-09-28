@@ -27,7 +27,6 @@
 
 #include <ranges>
 
-#include <seastar/coroutine/exception.hh>
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;

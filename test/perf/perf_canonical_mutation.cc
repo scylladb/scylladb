@@ -10,8 +10,6 @@
 #include "mutation/mutation.hh"
 #include "schema/schema_builder.hh"
 #include "utils/UUID_gen.hh"
-#include <seastar/core/app-template.hh>
-#include <seastar/core/reactor.hh>
 #include "seastarx.hh"
 #include "test/perf/perf.hh"
 

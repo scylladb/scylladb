@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/on_internal_error.hh>
 #include "bti_node_sink.hh"
 #include "bti_page_footer.hh"
 #include "utils/div_ceil.hh"

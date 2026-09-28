@@ -8,8 +8,7 @@
 
 #pragma once
 
-#include <seastar/core/thread.hh>
-#include <seastar/util/bool_class.hh>
+import seastar;
 
 namespace utils {
 

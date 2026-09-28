@@ -12,7 +12,6 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "cql3/query_processor.hh"
 #include "db/cluster_config_manager.hh"

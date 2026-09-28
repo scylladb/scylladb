@@ -10,9 +10,6 @@
 
 #include <exception>
 #include <optional>
-#include <seastar/core/abort_source.hh>
-
-using namespace seastar;
 #include "seastarx.hh"
 
 namespace utils {

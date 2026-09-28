@@ -13,7 +13,6 @@
 #include "replica/tablets.hh"
 #include "types/tuple.hh"
 #include <bit>
-#include <seastar/core/format.hh>
 import fmt;
 
 namespace cql_transport::messages {

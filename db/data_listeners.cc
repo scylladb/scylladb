@@ -10,7 +10,6 @@
 #include "replica/database.hh"
 #include "readers/filtering.hh"
 
-#include <seastar/coroutine/exception.hh>
 
 #include <tuple>
 

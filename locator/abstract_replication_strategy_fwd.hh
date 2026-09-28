@@ -10,8 +10,6 @@
 
 #include <map>
 #include <variant>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sstring.hh>
 #include "locator/types.hh"
 
 /// Forward declarations, lightweight pointer typedefs and replication

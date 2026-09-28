@@ -13,7 +13,6 @@
 #include "bytes.hh"
 #include "utils/s3/creds.hh"
 
-#include <seastar/http/request.hh>
 
 using namespace std::chrono_literals;
 

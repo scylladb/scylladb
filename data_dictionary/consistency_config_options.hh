@@ -10,7 +10,7 @@
 
 #include <cstdint>
 #include <optional>
-#include <seastar/core/sstring.hh>
+import seastar;
 
 namespace data_dictionary {
 enum class consistency_config_option : uint8_t {

@@ -18,9 +18,6 @@
 #include "replica/logstor/key_utils.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "db/cache_tracker.hh"
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/alloc_failure_injector.hh>
 #include <algorithm>
 #include <array>
 #include <limits>

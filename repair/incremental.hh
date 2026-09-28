@@ -11,9 +11,8 @@
 #include "sstables/sstables.hh"
 #include "sstables/sstable_set.hh"
 #include <optional>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/util/log-level.hh>
 #include "sstables/shared_sstable.hh"
+import seastar;
 
 struct incremental_repair_meta {
     lw_shared_ptr<sstables::sstable_set> sst_set;

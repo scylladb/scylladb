@@ -9,15 +9,11 @@
 #include <boost/test/unit_test.hpp>
 #include <boost/test/tools/output_test_stream.hpp>
 #include <chrono>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/sleep.hh>
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
 #include "locator/token_metadata.hh"
 #include "locator/simple_strategy.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include <seastar/core/sharded.hh>
 #include "locator/everywhere_replication_strategy.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/local_strategy.hh"

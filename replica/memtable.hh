@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <seastar/core/lowres_clock.hh>
 #include "replica/database_fwd.hh"
 #include "dht/decorated_key.hh"
 #include "dht/ring_position.hh"

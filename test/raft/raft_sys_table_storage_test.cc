@@ -9,8 +9,6 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include <deque>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/smp.hh>
 
 #include "db/config.hh"
 #include "raft/raft.hh"

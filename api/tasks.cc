@@ -7,8 +7,6 @@
  */
 
 #include <atomic>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/exception.hh>
 
 #include "api/api.hh"
 #include "api/data_dictionary.hh"

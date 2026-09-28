@@ -18,7 +18,6 @@
 #include "cql3/expr/expression.hh"
 #include "exceptions/coordinator_result.hh"
 
-#include <seastar/core/shared_ptr.hh>
 
 #include <memory>
 #include <optional>

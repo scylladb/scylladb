@@ -9,11 +9,10 @@
 #include "utils/alien_worker.hh"
 #include <cerrno>
 #include <pthread.h>
-#include <seastar/util/log.hh>
 #include <signal.h>
+import fmt;
 #include "utils/assert.hh"
 
-using namespace seastar;
 
 namespace utils {
 

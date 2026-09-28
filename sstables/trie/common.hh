@@ -10,7 +10,6 @@
 
 #include <cstdint>
 #include <utility>
-#include <seastar/util/log.hh>
 #include <cstddef>
 #include <cassert>
 #include <span>

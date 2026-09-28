@@ -12,9 +12,6 @@
 #include <coroutine>
 
 
-#include <seastar/core/reactor.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/util/log.hh>
 
 #define CPP_JWT_USE_VENDORED_NLOHMANN_JSON
 #include <jwt/jwt.hpp>

@@ -14,7 +14,6 @@
 
 import fmt;
 
-#include <seastar/core/future.hh>
 
 #include "mutation/mutation.hh"
 #include "seastarx.hh"

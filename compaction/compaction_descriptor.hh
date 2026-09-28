@@ -21,6 +21,7 @@
 #include "utils/chunked_vector.hh"
 #include "tombstone_gc.hh"
 #include "schema/schema_fwd.hh"
+import seastar;
 
 namespace compaction {
 

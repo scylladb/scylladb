@@ -11,8 +11,6 @@
 
 #include <vector>
 #include <chrono>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/on_internal_error.hh>
 #include "sstables/shared_sstable.hh"
 #include "sstables/sstables.hh"
 #include "compaction_strategy.hh"

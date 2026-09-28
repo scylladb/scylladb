@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <seastar/util/bool_class.hh>
 
 #include "keys/compound.hh"
 #include "mutation/position_in_partition.hh"

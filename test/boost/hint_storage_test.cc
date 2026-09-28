@@ -18,7 +18,6 @@
 #include <string>
 #include <string_view>
 
-#include <seastar/core/smp.hh>
 
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"

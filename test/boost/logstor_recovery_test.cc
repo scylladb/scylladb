@@ -18,11 +18,7 @@
 #include <tuple>
 #include <vector>
 
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shard_id.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"

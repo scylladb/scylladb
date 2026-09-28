@@ -11,8 +11,6 @@
 #include <map>
 #include <vector>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
 
 #include "types/types.hh"
 #include "seastarx.hh"

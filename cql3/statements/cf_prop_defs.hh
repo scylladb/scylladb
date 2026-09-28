@@ -15,7 +15,6 @@
 #include "schema/schema_builder.hh"
 #include "compaction/compaction_strategy.hh"
 #include "utils/UUID.hh"
-#include <seastar/util/bool_class.hh>
 
 namespace data_dictionary {
 class database;

@@ -10,7 +10,6 @@
 
 #include <memory>
 #include <vector>
-#include <seastar/core/sharded.hh>
 #include "gc_clock.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/phased_barrier.hh"

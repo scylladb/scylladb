@@ -14,8 +14,6 @@
 #include <variant>
 #include <yaml-cpp/yaml.h>
 
-#include <seastar/util/log.hh>
-
 #include "utils/s3/creds.hh"
 #include "utils/http.hh"
 #include "utils/rjson.hh"

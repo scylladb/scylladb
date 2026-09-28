@@ -7,9 +7,9 @@
  */
 
 import fmt;
-#include <seastar/core/thread.hh>
 
 #include "db/config.hh"
+#include <iostream>
 #include "db/extensions.hh"
 #include "tools/utils.hh"
 #include "utils/assert.hh"

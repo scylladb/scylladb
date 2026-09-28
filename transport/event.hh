@@ -11,9 +11,8 @@
 #pragma once
 
 #include "gms/inet_address.hh"
+#include <set>
 
-#include <seastar/core/sstring.hh>
-#include <seastar/net/api.hh>
 #include "service/client_routes.hh"
 
 namespace cql_transport {
