@@ -12,6 +12,7 @@
 #include "utils/UUID_gen.hh"
 #include <seastar/core/app-template.hh>
 #include <seastar/core/reactor.hh>
+#include "seastarx.hh"
 #include "test/perf/perf.hh"
 
 // Builds a partition with rows [first_row, first_row + rows), all columns set.

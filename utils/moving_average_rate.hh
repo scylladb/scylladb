@@ -20,6 +20,7 @@
 #include <seastar/core/lowres_clock.hh>
 
 #include "utils/rate.hh"
+#include "seastarx.hh"
 
 namespace utils {
 

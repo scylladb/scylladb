@@ -16,6 +16,7 @@
 #include <regex>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include "seastarx.hh"
 #include <ranges>
 #include <span>
 #include <stdexcept>

@@ -63,6 +63,7 @@
 #include "utils/UUID_gen.hh"
 #include "init.hh"
 #include "key_cache.hh"
+#include "seastarx.hh"
 #include "utils/assert.hh"
 
 static seastar::logger logg{"encryption"};

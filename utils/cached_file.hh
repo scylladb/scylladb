@@ -24,6 +24,7 @@
 #include <seastar/core/file.hh>
 #include <seastar/core/layered_file.hh>
 #include <seastar/coroutine/maybe_yield.hh>
+#include "seastarx.hh"
 
 using namespace seastar;
 

@@ -15,6 +15,7 @@
 
 #include "gms/inet_address.hh"
 #include "locator/host_id.hh"
+#include "seastarx.hh"
 
 using namespace seastar;
 

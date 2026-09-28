@@ -15,6 +15,7 @@
 
 #include "protocol_server.hh"
 #include "service/maintenance_mode.hh"
+#include "seastarx.hh"
 
 using namespace seastar;
 

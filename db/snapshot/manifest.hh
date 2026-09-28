@@ -15,6 +15,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/json/json_elements.hh>
 #include <cstdint>
+#include "seastarx.hh"
 
 #include "gc_clock.hh"
 

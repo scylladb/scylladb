@@ -14,6 +14,7 @@
 #include <unordered_set>
 
 #include <fmt/format.h>
+#include "seastarx.hh"
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 

@@ -55,6 +55,7 @@
 #include "utils/checked-file-impl.hh"
 #include "utils/disk-error-handler.hh"
 #include "idl/commitlog.dist.impl.hh"
+#include "seastarx.hh"
 #include "locator/abstract_replication_strategy.hh"
 
 BOOST_AUTO_TEST_SUITE(commitlog_test)

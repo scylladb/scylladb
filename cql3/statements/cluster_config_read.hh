@@ -15,6 +15,7 @@
 #include <seastar/core/sstring.hh>
 
 #include "types/types.hh"
+#include "seastarx.hh"
 
 namespace cql3 {
 class query_processor;
