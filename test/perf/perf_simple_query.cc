@@ -8,7 +8,6 @@
 
 #include "db/consistency_level_type.hh"
 #include "utils/assert.hh"
-#include <json/json.h>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/perf/perf.hh"
@@ -33,6 +32,7 @@
 #include "seastarx.hh"
 import fmt;
 import boost;
+import jsoncpp;
 
 static const sstring table_name = "cf";
 
