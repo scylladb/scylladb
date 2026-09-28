@@ -47,9 +47,6 @@
 #include <cstdio>
 #include <ftw.h>
 #include <unistd.h>
-#include <boost/algorithm/cxx11/is_sorted.hpp>
-#include <boost/range/algorithm.hpp>
-#include <boost/icl/interval_map.hpp>
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/test_utils.hh"
@@ -64,6 +61,7 @@
 #include "sstables/exceptions.hh"
 #include "db/config.hh"
 import fmt;
+import boost;
 
 namespace fs = std::filesystem;
 

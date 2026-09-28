@@ -18,7 +18,6 @@
 #include <string>
 #include <string_view>
 
-#include <boost/program_options.hpp>
 #include <seastar/core/smp.hh>
 
 #include "db/commitlog/commitlog.hh"
@@ -30,6 +29,7 @@
 #include "test/lib/tmpdir.hh"
 #include "utils/UUID_gen.hh"
 import fmt;
+import boost;
 
 namespace fs = std::filesystem;
 

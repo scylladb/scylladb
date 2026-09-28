@@ -11,7 +11,6 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/util/closeable.hh>
-#include <boost/program_options.hpp>
 
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"
@@ -21,6 +20,7 @@
 #include "replica/memtable.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "dht/i_partitioner.hh"
+import boost;
 
 static
 partition_key new_key(schema_ptr s) {

@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <iomanip>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -24,7 +25,6 @@
 #include "schema/schema_registry.hh"
 #include "utils/assert.hh"
 #include "utils/overloaded_functor.hh"
-import fmt;
 
 namespace query {
 

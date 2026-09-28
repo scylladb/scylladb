@@ -46,8 +46,8 @@
 #include "alternator/ttl_tag.hh"
 
 #include <cmath>
+import boost;
 
-#include <boost/lexical_cast.hpp>
 #include "cql3/statements/index_target.hh"
 
 extern logging::logger dblog;

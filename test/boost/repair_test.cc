@@ -19,7 +19,6 @@
 #include "service/storage_proxy.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include <limits>
-#include <boost/lexical_cast.hpp>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/util/short_streams.hh>
@@ -30,6 +29,7 @@
 #include "repair/incremental.hh"
 #include "sstables/exceptions.hh"
 #include "db/config.hh"
+import boost;
 
 BOOST_AUTO_TEST_SUITE(repair_test)
 

@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/date_time/gregorian/greg_date.hpp>
-#include <boost/date_time/posix_time/posix_time.hpp>
 #include <random>
 #include <ranges>
 #include "lua.hh"
@@ -21,6 +19,7 @@
 #include <seastar/core/align.hh>
 #include <lua.hpp>
 #include "seastarx.hh"
+import boost;
 
 // Lua 5.4 added an extra parameter to lua_resume
 

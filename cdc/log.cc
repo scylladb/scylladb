@@ -9,7 +9,6 @@
 #include <utility>
 #include <algorithm>
 #include <unordered_set>
-#include <boost/range/irange.hpp>
 #include <seastar/core/thread.hh>
 #include <seastar/core/metrics.hh>
 
@@ -49,6 +48,7 @@
 #include "utils/labels.hh"
 #include "alternator/executor.hh"
 #include "service/query_state.hh"
+import boost;
 
 namespace std {
 

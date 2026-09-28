@@ -12,8 +12,6 @@
 #include <optional>
 #include <stdexcept>
 
-#include <boost/variant/apply_visitor.hpp>
-#include <boost/variant/static_visitor.hpp>
 import fmt;
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/util/log.hh>
@@ -30,6 +28,7 @@ import fmt;
 #include "serializer_impl.hh"
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
+import boost;
 
 namespace replica::logstor {
 

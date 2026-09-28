@@ -59,9 +59,7 @@
 #include <cstdio>
 #include <ftw.h>
 #include <unistd.h>
-#include <boost/icl/interval_map.hpp>
 #include <limits>
-#include <boost/lexical_cast.hpp>
 #include "test/lib/test_services.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
@@ -81,6 +79,7 @@
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_version.hh"
 import fmt;
+import boost;
 
 BOOST_AUTO_TEST_SUITE(sstable_compaction_test)
 

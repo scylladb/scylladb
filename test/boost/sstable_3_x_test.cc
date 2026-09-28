@@ -12,7 +12,6 @@ import fmt;
 #include <iterator>
 #include <algorithm>
 
-#include <boost/range/irange.hpp>
 #include <boost/test/unit_test.hpp>
 
 #include <seastar/core/thread.hh>
@@ -49,6 +48,7 @@ import fmt;
 #include "sstables/column_translation.hh"
 #include "sstables/hyperloglog.hh"
 #include "utils/chunked_string.hh"
+import boost;
 
 using namespace sstables;
 

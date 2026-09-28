@@ -45,7 +45,6 @@
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "exceptions/exceptions.hh"
-#include <boost/intrusive/list.hpp>
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/latency.hh"
@@ -103,6 +102,7 @@
 #include "utils/labels.hh"
 #include "debug.hh"
 import fmt;
+import boost;
 
 using namespace std::chrono_literals;
 

@@ -17,8 +17,8 @@
 
 #include "seastarx.hh"
 
-#include <boost/smart_ptr/intrusive_ptr.hpp>
 import fmt;
+import boost;
 
 namespace sstables {
 

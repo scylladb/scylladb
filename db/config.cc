@@ -11,9 +11,6 @@
 #include <unordered_map>
 #include <sstream>
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim_all.hpp>
-#include <boost/program_options.hpp>
 #include <yaml-cpp/yaml.h>
 
 
@@ -51,6 +48,7 @@
 static logging::logger cfglogger("config");
 #include <seastar/util/file.hh>
 import fmt;
+import boost;
 
 namespace utils {
 

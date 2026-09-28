@@ -12,7 +12,6 @@
 #include "replica/tablets.hh"
 #include "service/storage_service.hh"
 #include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
 
 
 #include <seastar/net/inet_address.hh>
@@ -48,7 +47,6 @@
 #include "utils/rjson.hh"
 #include "schema/schema_builder.hh"
 #include "service/migration_manager.hh"
-#include <boost/regex.hpp>
 #include "service/qos/qos_common.hh"
 #include "utils/UUID_gen.hh"
 #include "tombstone_gc_extension.hh"
@@ -71,6 +69,7 @@
 #include "service/raft/raft_group0_client.hh"
 #include "cql3/query_processor.hh"
 import fmt;
+import boost;
 
 
 BOOST_AUTO_TEST_SUITE(cql_query_test)

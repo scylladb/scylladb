@@ -8,7 +8,6 @@
 
 
 #include <boost/test/tools/old/interface.hpp>
-#include <boost/algorithm/string/erase.hpp>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/shard_id.hh>
 #include <seastar/core/smp.hh>
@@ -73,6 +72,7 @@
 #include "service/qos/service_level_controller.hh"
 #include "service/storage_service.hh"
 #include "locator/tablets.hh"
+import boost;
 import fmt;
 
 using namespace std::chrono_literals;

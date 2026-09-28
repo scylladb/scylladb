@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <vector>
 #include <random>
-#include <boost/program_options.hpp>
 #include "perf.hh"
 
 using per_key_t = int64_t;
@@ -143,6 +142,7 @@ public:
 #include "schema/schema_builder.hh"
 #include "types/types.hh"
 import fmt;
+import boost;
 
 // Exercises the cell storage of a row (atomic_cell_or_collection_block_tree),
 // with the keys as column ids, and small atomic cells as the values.

@@ -16,7 +16,6 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/util/defer.hh>
 #include "replica/memtable.hh"
-#include <boost/version.hpp>
 #include <sys/sdt.h>
 #include "read_context.hh"
 #include "real_dirty_memory_accounter.hh"
@@ -32,6 +31,7 @@
 #include "utils/error_injection.hh"
 #include "utils/chunked_vector.hh"
 import fmt;
+import boost;
 
 namespace cache {
 
