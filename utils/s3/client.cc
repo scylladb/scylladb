@@ -42,6 +42,8 @@
 #include <seastar/http/request.hh>
 #include <seastar/http/url.hh>
 #include <seastar/http/exception.hh>
+
+namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 #include "default_aws_retry_strategy.hh"
 #include "utils/s3/aws_throttling_controller.hh"
 #include "utils/s3/noop_throttling_controller.hh"
