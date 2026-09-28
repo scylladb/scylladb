@@ -275,7 +275,6 @@
 #include <variant>
 #include <vector>
 
-#include <fmt/ranges.h>
 #include <json/json.h>
 
 #include <seastar/core/align.hh>
@@ -322,6 +321,7 @@
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
 #include <seastar/core/seastar.hh>
+import fmt;
 
 using namespace replica::logstor;
 

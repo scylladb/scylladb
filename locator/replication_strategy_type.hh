@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <fmt/core.h>
+import fmt;
 
 namespace locator {
 

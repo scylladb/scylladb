@@ -12,8 +12,6 @@
 #include <source_location>
 #include <algorithm>
 
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
 #include <seastar/core/sleep.hh>
 #include <seastar/core/do_with.hh>
@@ -70,6 +68,7 @@
 #include "readers/evictable.hh"
 #include "readers/queue.hh"
 #include "locator/tablets.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(mutation_reader_test)
 

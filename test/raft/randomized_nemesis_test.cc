@@ -8,7 +8,6 @@
 
 #include "raft/raft.hh"
 #include "utils/assert.hh"
-#include <fmt/ranges.h>
 #include <seastar/core/reactor.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/core/timed_out_error.hh>
@@ -34,6 +33,7 @@
 #include "test/raft/ticker.hh"
 #include "test/raft/generator.hh"
 #include "test/raft/helpers.hh"
+import fmt;
 
 
 namespace std {

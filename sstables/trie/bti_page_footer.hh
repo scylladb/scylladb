@@ -26,12 +26,12 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
-#include <fmt/format.h>
 #include <seastar/core/byteorder.hh>
 #include "sstables/checksum_utils.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/version.hh"
 #include "common.hh"
+import fmt;
 
 namespace sstables::trie {
 

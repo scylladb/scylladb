@@ -7,7 +7,6 @@
  */
 
 #include "db/row_cache.hh"
-#include <fmt/ranges.h>
 #include <seastar/core/memory.hh>
 #include <seastar/core/future-util.hh>
 #include <seastar/core/metrics.hh>
@@ -32,6 +31,7 @@
 #include "utils/labels.hh"
 #include "utils/error_injection.hh"
 #include "utils/chunked_vector.hh"
+import fmt;
 
 namespace cache {
 

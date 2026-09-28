@@ -20,7 +20,6 @@
 #include <filesystem>
 #include <concepts>
 
-#include <fmt/ranges.h>
 
 #include <seastar/core/align.hh>
 #include <seastar/core/seastar.hh>
@@ -61,6 +60,7 @@
 #include "utils/labels.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
+import fmt;
 
 static logging::logger clogger("commitlog");
 

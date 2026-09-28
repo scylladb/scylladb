@@ -19,10 +19,10 @@
 #include <seastar/core/seastar.hh>
 #include <seastar/net/api.hh>
 
-#include <fmt/chrono.h>
 
 #include "cql3/query_processor.hh"
 #include "db/config.hh"
+import fmt;
 
 namespace cql3 {
 

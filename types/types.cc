@@ -32,7 +32,6 @@
 #include <ctime>
 #include <cstdlib>
 #include <netinet/in.h>
-#include <fmt/chrono.h>
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/date_time/c_local_time_adjustor.hpp>
 #include <boost/locale/encoding_utf.hpp>
@@ -57,6 +56,7 @@
 #include "types/list.hh"
 #include "types/set.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
+import fmt;
 
 static_assert(std::is_nothrow_move_constructible_v<data_value>);
 static_assert(std::is_nothrow_move_assignable_v<data_value>);

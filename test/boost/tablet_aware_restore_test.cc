@@ -12,8 +12,6 @@
 #include "test/lib/s3_fixture.hh"
 #include "utils/assert.hh"
 #include <seastar/core/sstring.hh>
-#include <fmt/ranges.h>
-#include <fmt/format.h>
 
 #include <seastar/core/future.hh>
 #include <seastar/testing/test_case.hh>
@@ -44,6 +42,7 @@
 #include "test/boost/database_test.hh"
 #include "seastarx.hh"
 #include "service/storage_service.hh"
+import fmt;
 
 using namespace std::string_literals;
 

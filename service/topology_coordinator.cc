@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
-#include <fmt/ranges.h>
 
 #include <memory>
 #include <seastar/core/abort_source.hh>
@@ -93,6 +92,7 @@
 #include <seastar/core/metrics_registration.hh>
 #include "utils/labels.hh"
 #include "utils/assert.hh"
+import fmt;
 
 using token = dht::token;
 using inet_address = gms::inet_address;

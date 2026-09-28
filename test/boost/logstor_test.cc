@@ -18,7 +18,6 @@
 #include <ranges>
 #include <span>
 #include <vector>
-#include <fmt/format.h>
 #include <seastar/core/byteorder.hh>
 #include <seastar/core/memory.hh>
 #include <seastar/core/metrics_api.hh>

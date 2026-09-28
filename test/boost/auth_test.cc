@@ -8,7 +8,6 @@
 
 
 #include <cstdint>
-#include <fmt/ranges.h>
 
 #include <seastar/core/future.hh>
 #include <seastar/core/future-util.hh>
@@ -35,6 +34,7 @@
 #include "utils/chunked_string.hh"
 #include "utils/error_injection.hh"
 #include "replica/database.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(auth_test)
 

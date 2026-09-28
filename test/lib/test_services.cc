@@ -25,10 +25,10 @@
 #include <boost/program_options.hpp>
 #include <filesystem>
 #include <iostream>
-#include <fmt/ranges.h>
 #include <seastar/util/defer.hh>
 #include "sstables/generation_type.hh"
 #include "sstables/storage.hh"
+import fmt;
 
 static const sstring some_keyspace("ks");
 static const sstring some_column_family("cf");

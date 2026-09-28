@@ -18,7 +18,6 @@
 #include <type_traits>
 #include <vector>
 
-#include <fmt/format.h>
 
 #include <seastar/core/align.hh>
 #include <seastar/core/aligned_buffer.hh>
@@ -40,6 +39,7 @@
 #include "utils/disk-error-handler.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
+import fmt;
 
 using namespace replica::logstor;
 

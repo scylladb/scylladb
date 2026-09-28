@@ -20,7 +20,6 @@
 #include "service/storage_service.hh"
 #include "db/system_keyspace.hh"
 #include "mutation/atomic_cell.hh"
-#include <fmt/ranges.h>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include "test/lib/cql_test_env.hh"
@@ -66,6 +65,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "transport/messages/result_message.hh"
+import fmt;
 
 namespace service {
 // Test access to the private storage_service::topology_state_load()

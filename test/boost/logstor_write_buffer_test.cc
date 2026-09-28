@@ -15,7 +15,6 @@
 #include <optional>
 #include <stdexcept>
 #include <vector>
-#include <fmt/format.h>
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/core/reactor.hh>
@@ -33,6 +32,7 @@
 #include "schema/schema_builder.hh"
 #include "test/lib/logstor_record_utils.hh"
 #include "test/lib/mutation_assertions.hh"
+import fmt;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

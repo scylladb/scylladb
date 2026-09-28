@@ -16,7 +16,6 @@
 #include <boost/program_options.hpp>
 #include <yaml-cpp/yaml.h>
 
-#include <fmt/ranges.h>
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/format.hh>
@@ -51,6 +50,7 @@
 
 static logging::logger cfglogger("config");
 #include <seastar/util/file.hh>
+import fmt;
 
 namespace utils {
 

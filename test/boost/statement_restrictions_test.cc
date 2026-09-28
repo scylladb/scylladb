@@ -13,7 +13,6 @@
 #include <vector>
 #include <bit>
 
-#include <fmt/ranges.h>
 
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "cql3/expr/expr-utils.hh"
@@ -23,6 +22,7 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/test_utils.hh"
 #include "replica/database.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(statement_restrictions_test)
 

@@ -9,7 +9,6 @@
 
 #include "db/hints/manager.hh"
 
-#include <fmt/ranges.h>
 
 // Seastar features.
 #include <seastar/core/abort_source.hh>
@@ -52,6 +51,7 @@
 #include <algorithm>
 #include <exception>
 #include <variant>
+import fmt;
 
 namespace db::hints {
 

@@ -9,6 +9,10 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
+import fmt;
+#include <memory>
+#include <vector>
 #include <limits>
 #include <new>
 #include "common.hh"

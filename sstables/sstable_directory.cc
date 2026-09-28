@@ -7,8 +7,6 @@
  */
 
 #include <type_traits>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/util/file.hh>
@@ -29,6 +27,7 @@
 #include "utils/s3/client.hh"
 #include "replica/database.hh"
 #include "dht/auto_refreshing_sharder.hh"
+import fmt;
 
 static logging::logger dirlog("sstable_directory");
 

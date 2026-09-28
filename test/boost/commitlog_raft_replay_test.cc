@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <unordered_set>
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -51,6 +50,7 @@
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"
+import fmt;
 
 // A seam into raft_commitlog_replay_buffer's parked records: finish_replay()
 // needs a database, a query processor and tablet metadata.

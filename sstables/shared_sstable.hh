@@ -12,11 +12,13 @@
 #include <utility>
 #include <functional>
 #include <unordered_set>
+#include <ostream>
+#include <string>
 
-#include <fmt/format.h>
 #include "seastarx.hh"
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
+import fmt;
 
 namespace sstables {
 

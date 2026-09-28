@@ -11,9 +11,6 @@
 #include <fcntl.h>
 #include <coroutine>
 
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
 #include <seastar/core/reactor.hh>
 #include <seastar/core/fstream.hh>
@@ -26,6 +23,7 @@
 #include "utils/to_string.hh"
 #include "utils/rest/client.hh"
 #include "utils/assert.hh"
+import fmt;
 
 static logger gcp_cred_log("gcp_credentials");
 

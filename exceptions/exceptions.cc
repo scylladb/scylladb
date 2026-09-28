@@ -13,9 +13,9 @@
 #include "bytes.hh"
 #include <algorithm>
 #include <ranges>
-#include <fmt/ranges.h>
 #include <seastar/core/format.hh>
 #include <seastar/util/log.hh>
+import fmt;
 
 namespace exceptions {
 

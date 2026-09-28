@@ -29,9 +29,6 @@
 #include <seastar/core/reactor.hh>
 #include <seastar/core/metrics.hh>
 
-#include <fmt/ranges.h>
-#include <fmt/ostream.h>
-#include <fmt/std.h>
 #include "utils/to_string.hh"
 
 #include "encryption.hh"
@@ -65,6 +62,7 @@
 #include "key_cache.hh"
 #include "seastarx.hh"
 #include "utils/assert.hh"
+import fmt;
 
 static seastar::logger logg{"encryption"};
 

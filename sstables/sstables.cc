@@ -13,7 +13,6 @@
 #include <vector>
 #include <limits>
 #include <algorithm>
-#include <fmt/ranges.h>
 #include <seastar/core/future.hh>
 #include <seastar/core/future-util.hh>
 #include <seastar/core/sstring.hh>
@@ -102,6 +101,7 @@
 #include <charconv>
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"
+import fmt;
 
 thread_local disk_error_signal_type sstable_read_error;
 thread_local disk_error_signal_type sstable_write_error;

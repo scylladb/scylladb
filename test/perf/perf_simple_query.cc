@@ -11,7 +11,6 @@
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/classification.hpp>
 #include <json/json.h>
-#include <fmt/ranges.h>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/perf/perf.hh"
@@ -38,6 +37,7 @@
 #include <seastar/core/loop.hh>
 #include <ranges>
 #include "seastarx.hh"
+import fmt;
 
 static const sstring table_name = "cf";
 

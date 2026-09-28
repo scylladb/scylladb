@@ -9,7 +9,6 @@
 #include "generic_server.hh"
 
 #include <exception>
-#include <fmt/ranges.h>
 #include <seastar/core/when_all.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/core/reactor.hh>
@@ -19,6 +18,7 @@
 #include <utility>
 #include <unordered_set>
 #include <coroutine>
+import fmt;
 
 namespace generic_server {
 

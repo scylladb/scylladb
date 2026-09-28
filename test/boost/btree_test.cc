@@ -9,7 +9,6 @@
 #include <boost/test/data/test_case.hpp>
 #include <boost/test/unit_test.hpp>
 #include <algorithm>
-#include <fmt/core.h>
 #include <functional>
 #include <iterator>
 #include <new>
@@ -25,6 +24,7 @@
 #include "btree_validation.hh"
 #include "tree_test_key.hh"
 #include "utils/intrusive_btree.hh"
+import fmt;
 
 using namespace intrusive_b;
 using namespace seastar;

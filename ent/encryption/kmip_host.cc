@@ -21,8 +21,6 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/reactor.hh>
 
-#include <fmt/core.h>
-#include <fmt/ostream.h>
 
 // workaround cryptsoft sdk issue:
 #define strcasestr  kmip_strcasestr
@@ -1192,6 +1190,7 @@ std::ostream& operator<<(std::ostream& os, const kmip_host::key_options& opts) {
 #else
 
 #include "kmip_host.hh"
+import fmt;
 
 namespace encryption {
 

@@ -16,13 +16,12 @@
 #include "readers/multishard.hh"
 #include "compaction/compaction_manager.hh"
 
-#include <fmt/core.h>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/try_future.hh>
 
-#include <fmt/ostream.h>
 #include "locator/tablets.hh"
+import fmt;
 
 namespace replica {
 

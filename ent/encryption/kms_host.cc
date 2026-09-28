@@ -22,9 +22,6 @@
 
 #include <rapidxml.h>
 
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include "utils/to_string.hh"
 
 #include "kms_host.hh"
@@ -44,6 +41,7 @@
 #include "marshal_exception.hh"
 #include "db/config.hh"
 #include "utils/assert.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 using namespace std::string_literals;

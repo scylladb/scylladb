@@ -20,8 +20,8 @@
 #include "db/config.hh"
 #include "types/vector.hh"
 
-#include <fmt/ranges.h>
 #include "replica/database.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(user_types_test)
 

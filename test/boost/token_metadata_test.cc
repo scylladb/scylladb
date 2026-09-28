@@ -9,7 +9,6 @@
 #include <boost/test/unit_test.hpp>
 #include <boost/test/tools/output_test_stream.hpp>
 #include <chrono>
-#include <fmt/ranges.h>
 #include <seastar/util/closeable.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/sleep.hh>
@@ -18,8 +17,8 @@
 #include "locator/token_metadata.hh"
 #include "locator/simple_strategy.hh"
 #include "locator/everywhere_replication_strategy.hh"
-#include <fmt/std.h>
 #include "service/topology_state_machine.hh"
+import fmt;
 
 using namespace locator;
 

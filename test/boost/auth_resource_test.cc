@@ -12,7 +12,7 @@
 #include "test/lib/test_utils.hh"
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
+import fmt;
 
 BOOST_AUTO_TEST_CASE(root_of) {
     //

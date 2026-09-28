@@ -8,8 +8,6 @@
 
 #include "utils/assert.hh"
 #include <seastar/core/sstring.hh>
-#include <fmt/ranges.h>
-#include <fmt/format.h>
 
 #include <seastar/core/future.hh>
 #include <seastar/testing/test_case.hh>
@@ -35,6 +33,7 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/gcs_fixture.hh"
+import fmt;
 
 namespace fs = std::filesystem;
 

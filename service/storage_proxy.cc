@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <ranges>
 
-#include <fmt/ranges.h>
 #include <seastar/core/sleep.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/util/later.hh>
@@ -100,6 +99,7 @@
 #include "locator/util.hh"
 #include "utils/labels.hh"
 #include "debug.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 

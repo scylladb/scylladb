@@ -29,7 +29,6 @@
 #include <seastar/testing/test_fixture.hh>
 #include <seastar/testing/thread_test_case.hh>
 
-#include <fmt/ranges.h>
 
 #include "ent/encryption/azure_host.hh"
 #include "ent/encryption/encryption.hh"
@@ -70,6 +69,8 @@
 #include "seastarx.hh"
 #include "cql3/query_processor.hh"
 #include "debug.hh"
+
+import fmt;
 
 using namespace std::chrono_literals;
 

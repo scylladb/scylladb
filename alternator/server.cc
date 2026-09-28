@@ -12,7 +12,6 @@
 #include "utils/chunked_string.hh"
 #include "gms/application_state.hh"
 #include "utils/log.hh"
-#include <fmt/ranges.h>
 #include <seastar/http/function_handlers.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/core/coroutine.hh>
@@ -43,6 +42,7 @@
 #include "utils/exceptions.hh"
 #include <zlib.h>
 #include "alternator/http_compression.hh"
+import fmt;
 
 static logging::logger slogger("alternator-server");
 

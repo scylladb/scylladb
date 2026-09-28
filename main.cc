@@ -12,8 +12,8 @@
 #include <string_view>
 #include <vector>
 #include <ranges>
-#include <fmt/ranges.h>
 #include <fcntl.h>
+#include <limits>
 
 #include <gnutls/pkcs11.h>
 
@@ -156,6 +156,7 @@
 namespace fs = std::filesystem;
 #include <seastar/core/metrics_api.hh>
 #include <seastar/core/relabel_config.hh>
+import fmt;
 
 seastar::metrics::metric_groups app_metrics;
 

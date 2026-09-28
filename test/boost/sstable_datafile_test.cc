@@ -7,7 +7,6 @@
  */
 
 #include "utils/assert.hh"
-#include <fmt/ranges.h>
 
 #include <seastar/core/sstring.hh>
 #include <seastar/core/memory.hh>
@@ -64,6 +63,7 @@
 #include "test/lib/gcs_fixture.hh"
 #include "sstables/exceptions.hh"
 #include "db/config.hh"
+import fmt;
 
 namespace fs = std::filesystem;
 

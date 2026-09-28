@@ -10,7 +10,6 @@
 #include <boost/test/unit_test.hpp>
 #include <boost/multiprecision/cpp_int.hpp>
 
-#include <fmt/ranges.h>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -28,6 +27,7 @@
 #include "compaction/compaction_manager.hh"
 #include "schema/schema_builder.hh"
 #include "replica/database.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(cql_query_large_test)
 

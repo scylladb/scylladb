@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/format.h>
 #include <exception>
 #include <algorithm>
 #include <cctype>
@@ -65,6 +64,7 @@
 #include "utils/base64.hh"
 #include "db_clock.hh"
 #include "utils/log.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 using namespace aws;

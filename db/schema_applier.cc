@@ -23,7 +23,6 @@
 
 #include <ranges>
 
-#include <fmt/ranges.h>
 
 #include "absl-flat_hash_map.hh"
 #include "service/storage_service.hh"
@@ -63,6 +62,7 @@
 #include "types/list.hh"
 #include "types/set.hh"
 #include "mutation/async_utils.hh"
+import fmt;
 
 namespace db {
 

@@ -12,7 +12,6 @@
 #include <seastar/core/shard_id.hh>
 #include "message/msg_addr.hh"
 #include "utils/assert.hh"
-#include <fmt/ranges.h>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
@@ -147,6 +146,7 @@
 #include "gms/feature_service.hh"
 #include "utils/error_injection.hh"
 #include "idl/sstables_loader.dist.impl.hh"
+import fmt;
 
 namespace netw {
 

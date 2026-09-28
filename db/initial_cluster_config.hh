@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-#include <fmt/format.h>
+import fmt;
 
 #include <seastar/core/future.hh>
 

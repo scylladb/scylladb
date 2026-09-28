@@ -11,7 +11,6 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <exception>
-#include <fmt/core.h>
 
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/semaphore.hh>
@@ -34,6 +33,7 @@
 #include "tasks/types.hh"
 #include "gms/gossip_address_map.hh"
 #include "seastarx.hh"
+import fmt;
 
 struct tablets_unsupported : std::runtime_error {
     tablets_unsupported() : std::runtime_error("tablets are not supported for this operation") {}

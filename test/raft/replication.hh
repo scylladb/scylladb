@@ -11,7 +11,6 @@
 #include <memory>
 #include <random>
 #include <bit>
-#include <fmt/std.h>
 #include <seastar/core/app-template.hh>
 #include <seastar/core/condition-variable.hh>
 #include <seastar/core/gate.hh>
@@ -39,6 +38,7 @@
 #include "test/lib/eventually.hh"
 #include "test/lib/random_utils.hh"
 #include "seastarx.hh"
+import fmt;
 
 // Test Raft library with declarative test definitions
 //

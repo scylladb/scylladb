@@ -31,7 +31,6 @@
 #include <chrono>
 #include <exception>
 #include <optional>
-#include <fmt/ranges.h>
 #include <seastar/core/sharded.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/coroutine/as_future.hh>
@@ -135,6 +134,7 @@
 #include <unistd.h>
 #include <variant>
 #include <utility>
+import fmt;
 
 using token = dht::token;
 using UUID = utils::UUID;

@@ -27,7 +27,7 @@
 #include <random>
 #include <span>
 #include <string_view>
-#include <fmt/format.h>
+import fmt;
 
 template<class T>
 concept RpcBuf = std::same_as<T, rpc::rcv_buf> || std::same_as<T, rpc::snd_buf>;

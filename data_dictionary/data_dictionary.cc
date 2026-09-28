@@ -16,15 +16,13 @@
 #include "schema/schema.hh"
 #include "cql3/util.hh"
 #include "gms/feature_service.hh"
-#include <fmt/core.h>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include <ios>
 #include <ostream>
 #include <array>
 #include "replica/database.hh"
 #include "utils/overloaded_functor.hh"
 #include "locator/abstract_replication_strategy.hh"
+import fmt;
 
 namespace data_dictionary {
 

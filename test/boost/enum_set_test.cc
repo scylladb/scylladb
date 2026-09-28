@@ -14,8 +14,7 @@
 #include <unordered_set>
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ostream.h>
-#include <fmt/ranges.h>
+import fmt;
 
 
 enum class fruit { apple = 3, pear = 7, banana = 8 };

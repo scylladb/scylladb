@@ -36,7 +36,6 @@
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/range/algorithm_ext.hpp>
 
-#include <fmt/ranges.h>
 
 #include <limits>
 
@@ -60,6 +59,7 @@
 #include "idl/node_ops.dist.hh"
 #include "utils/user_provided_param.hh"
 #include "utils/labels.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 

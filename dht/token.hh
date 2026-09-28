@@ -14,12 +14,12 @@
 
 #include <limits>
 #include <seastar/net/byteorder.hh>
-#include <fmt/format.h>
 #include <functional>
 #include <utility>
 #include <compare>
 #include <byteswap.h>
 #include "utils/assert.hh"
+import fmt;
 
 namespace dht {
 

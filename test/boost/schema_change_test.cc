@@ -9,7 +9,6 @@
 
 #include "bytes.hh"
 #include <iostream>
-#include <fmt/ranges.h>
 #include <seastar/core/thread.hh>
 #include <utility>
 #undef SEASTAR_TESTING_MAIN
@@ -40,6 +39,7 @@
 #include "cql3/query_processor.hh"
 #include "transport/messages/result_message.hh"
 #include "service/migration_listener.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(schema_change_test)
 

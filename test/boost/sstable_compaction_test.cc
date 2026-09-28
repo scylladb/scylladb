@@ -7,7 +7,6 @@
  */
 
 #include <iterator>
-#include <fmt/ranges.h>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/future-util.hh>
 #include <seastar/core/align.hh>
@@ -59,6 +58,7 @@
 #include <ftw.h>
 #include <unistd.h>
 #include <boost/icl/interval_map.hpp>
+#include <limits>
 #include <boost/lexical_cast.hpp>
 #include "test/lib/test_services.hh"
 #include "test/lib/cql_test_env.hh"
@@ -78,6 +78,7 @@
 #include "sstables/storage.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_version.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(sstable_compaction_test)
 

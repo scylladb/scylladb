@@ -8,7 +8,6 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <fmt/format.h>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <stdexcept>
@@ -37,6 +36,7 @@
 #include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "cql3/untyped_result_set.hh"
+import fmt;
 
 using namespace std::string_literals;
 

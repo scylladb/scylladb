@@ -8,7 +8,6 @@
 
 
 #include "utils/assert.hh"
-#include <fmt/ranges.h>
 
 #include <boost/test/unit_test.hpp>
 #include "query/query-result-set.hh"
@@ -32,6 +31,7 @@
 #include "mutation/mutation_rebuilder.hh"
 #include "mutation/frozen_mutation_consumer.hh"
 #include "readers/mutation_source.hh"
+import fmt;
 
 using namespace std::literals::chrono_literals;
 

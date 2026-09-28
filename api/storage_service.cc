@@ -30,7 +30,6 @@
 #include <string>
 #include <boost/algorithm/string/trim_all.hpp>
 #include <boost/functional/hash.hpp>
-#include <fmt/ranges.h>
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"
 #include "service/topology_state_machine.hh"
@@ -64,6 +63,7 @@
 #include "db/view/view_builder.hh"
 #include "utils/rjson.hh"
 #include "utils/user_provided_param.hh"
+import fmt;
 
 using namespace seastar::httpd;
 using namespace std::chrono_literals;

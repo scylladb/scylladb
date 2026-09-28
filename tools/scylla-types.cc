@@ -12,7 +12,6 @@
 
 #include <seastar/core/coroutine.hh>
 
-#include <fmt/ranges.h>
 #include "keys/compound.hh"
 #include "types/tuple.hh"
 #include "types/json_utils.hh"
@@ -26,6 +25,7 @@
 #include "sstables/key.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/chunked_string.hh"
+import fmt;
 
 using namespace seastar;
 using namespace tools::utils;

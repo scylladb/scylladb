@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <vector>
 #include <random>
-#include <fmt/core.h>
 #include <boost/program_options.hpp>
 #include "perf.hh"
 
@@ -139,6 +138,7 @@ public:
 };
 
 #include "utils/compact-radix-tree.hh"
+import fmt;
 
 class radix_tester : public collection_tester {
 public:

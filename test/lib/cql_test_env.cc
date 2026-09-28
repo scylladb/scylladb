@@ -27,7 +27,6 @@
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
 #include "cql3/cql_config.hh"
 #include "timeout_config.hh"
-#include <fmt/ranges.h>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/shared_ptr.hh>
@@ -95,6 +94,7 @@
 #include "transport/messages/result_message.hh"
 
 #include <sys/time.h>
+import fmt;
 
 using namespace std::chrono_literals;
 
