@@ -9,6 +9,7 @@
 #include "rjson.hh"
 #include <coroutine>
 #include <iomanip>
+#include "utils/assert.hh"
 #ifdef SANITIZE
 #endif
 
@@ -18,6 +19,14 @@
 namespace rjson {
 
 allocator the_allocator;
+
+void throw_assertion_failure(const char* condition) {
+    throw rjson::error(fmt::format("JSON assert failed on condition '{}', at: {}", condition, current_backtrace_tasklocal()));
+}
+
+void abort_on_assertion_failure(const char* condition, const char* file, unsigned line, const char* function) noexcept {
+    __assert_fail(condition, file, line, function);
+}
 
 // chunked_content_stream is a wrapper of a chunked_content which
 // presents the Stream concept that the rapidjson library expects as input

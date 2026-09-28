@@ -3369,6 +3369,13 @@ def write_build_file(f,
         # abseil module — uses textual standard library includes in GMF.
         build_library_module('abseil', 'modules/abseil.cppm')
 
+        # Wrapper modules for third-party libraries whose headers include the
+        # standard library textually; like abseil, they keep those includes
+        # in their global module fragment. modules/<name>.cppm exports <name>.
+        wrapper_modules = ['rapidjson']
+        for name in wrapper_modules:
+            build_library_module(name, f'modules/{name}.cppm')
+
         # fmt module — fmt's own module source, which imports std when
         # FMT_IMPORT_STD is defined, so it doesn't bring a second copy of the
         # standard library's declarations to its importers. Its declarations are
