@@ -16,8 +16,6 @@
 #include "concrete_types.hh"
 #include <exception>
 #include <iterator>
-#include <seastar/core/format.hh>
-#include <seastar/core/shared_ptr.hh>
 #include "types/types.hh"
 #include "utils/assert.hh"
 #include "utils/serialization.hh"
@@ -30,7 +28,6 @@
 #include <ctime>
 #include <cstdlib>
 #include <netinet/in.h>
-#include <seastar/net/inet_address.hh>
 #include <type_traits>
 #include <unordered_set>
 #include "utils/big_decimal.hh"

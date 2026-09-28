@@ -12,12 +12,6 @@
 #include <set>
 #include <unordered_set>
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/util/short_streams.hh>
 #include "seastarx.hh"
 
 #include "cluster_backup.hh"

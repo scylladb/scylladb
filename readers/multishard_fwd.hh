@@ -8,7 +8,8 @@
 
 #pragma once
 
-#include <seastar/util/bool_class.hh>
+import seastar;
+
 
 using multishard_reader_buffer_hint = seastar::bool_class<struct multishard_reader_buffer_hint_tag>;
 using read_ahead = seastar::bool_class<struct read_ahead_tag>;

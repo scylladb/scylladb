@@ -15,11 +15,6 @@
 #include <stdexcept>
 #include <vector>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/segment_ref.hh"

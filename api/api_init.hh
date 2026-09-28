@@ -7,8 +7,6 @@
  */
 #pragma once
 
-#include <seastar/http/httpd.hh>
-#include <seastar/core/future.hh>
 
 #include <functional>
 

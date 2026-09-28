@@ -12,14 +12,11 @@
 #include "seastarx.hh"
 #include <utility>
 #include <sys/stat.h>
-#include <seastar/util/memory-data-sink.hh>
-#include <seastar/util/memory-data-source.hh>
 #include <cassert>
 #include <coroutine>
 #include <memory>
 #include "utils/assert.hh"
 
-using namespace seastar;
 
 class noop_file_impl : public file_impl {
 public:

@@ -12,18 +12,10 @@
 
 
 // Seastar features.
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/file-types.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/util/file.hh>
 
 // Scylla includes.
 #include "db/hints/internal/hint_logger.hh"
 #include "db/hints/manager.hh"
-#include <seastar/core/future.hh>
 #include "utils/disk-error-handler.hh"
 #include "utils/lister.hh"
 

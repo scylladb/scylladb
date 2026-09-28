@@ -22,12 +22,6 @@
 #include <openssl/sha.h>
 #include <openssl/hmac.h>
 
-#include <seastar/core/seastar.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/metrics.hh>
 
 #include "utils/to_string.hh"
 

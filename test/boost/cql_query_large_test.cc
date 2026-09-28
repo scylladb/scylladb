@@ -17,7 +17,6 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/test_utils.hh"
 
-#include <seastar/core/future-util.hh>
 #include "transport/messages/result_message.hh"
 #include "types/map.hh"
 #include "types/list.hh"

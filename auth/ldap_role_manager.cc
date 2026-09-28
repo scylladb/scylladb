@@ -9,11 +9,6 @@
 #include "ldap_role_manager.hh"
 
 #include <ldap.h>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/util/log.hh>
-#include <seastar/core/coroutine.hh>
 #include <vector>
 
 #include "common.hh"

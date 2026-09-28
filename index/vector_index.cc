@@ -20,7 +20,6 @@
 #include "index/target_parser.hh"
 #include "types/concrete_types.hh"
 #include "types/types.hh"
-#include <seastar/core/sstring.hh>
 #include "cql3/statements/index_prop_defs.hh"
 import boost;
 

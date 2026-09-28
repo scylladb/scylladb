@@ -41,10 +41,6 @@
 #include <iterator>
 #include <ranges>
 #include <utility>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/generator.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/switch_to.hh>
 #include "service/topology_state_machine.hh"
 import abseil;
 import fmt;

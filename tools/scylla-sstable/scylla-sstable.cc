@@ -8,10 +8,6 @@
 
 #include <filesystem>
 #include <set>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/units.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/closeable.hh>
 
 #include "init.hh"
 #include "compaction/compaction.hh"
@@ -71,7 +67,6 @@
 #include "sstables/exceptions.hh"
 import fmt;
 
-using namespace seastar;
 using namespace sstables;
 
 using json_writer = mutation_json::json_writer;

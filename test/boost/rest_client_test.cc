@@ -6,20 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-
 #include "utils/rest/client.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
+import seastar;
 
-#include <seastar/http/client.hh>
-#include <seastar/http/connection_factory.hh>
-#include <seastar/http/exception.hh>
-#include <seastar/http/httpd.hh>
-#include <seastar/http/retry_strategy.hh>
-#include <seastar/net/api.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/short_streams.hh>
 
 void simple_rest_client() {
     auto host = tests::getenv_safe("MOCK_S3_SERVER_HOST");

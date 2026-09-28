@@ -17,17 +17,6 @@
 #include <string_view>
 #include <vector>
 
-#include <seastar/core/aligned_buffer.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/util/log.hh>
 
 
 #include "bytes_fwd.hh"

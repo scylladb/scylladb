@@ -11,13 +11,6 @@
 
 #include <unordered_map>
 
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/metrics.hh>
 
 #include "utils/assert.hh"
 #include "utils/disk-error-handler.hh"

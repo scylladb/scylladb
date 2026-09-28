@@ -6,12 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "replica/logstor/logstor.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/try_future.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/log.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/metrics.hh>
 #include "keys/keys.hh"
 #include "mutation/frozen_mutation.hh"
 #include "replica/logstor/key_utils.hh"

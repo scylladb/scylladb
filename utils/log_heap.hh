@@ -17,7 +17,6 @@
 #include <type_traits>
 #include <sys/types.h> // ssize_t
 #include <limits>
-#include <seastar/core/bitops.hh>
 #include "seastarx.hh"
 import boost;
 

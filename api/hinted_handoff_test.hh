@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include <seastar/core/sharded.hh>
+import seastar;
 
 namespace service {
 class storage_proxy;

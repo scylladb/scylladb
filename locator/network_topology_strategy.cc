@@ -14,8 +14,6 @@
 #include <random>
 
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 #include "locator/network_topology_strategy.hh"
 #include "locator/load_sketch.hh"

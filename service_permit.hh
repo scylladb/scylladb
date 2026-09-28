@@ -10,8 +10,7 @@
 
 #include <cstddef>
 #include <utility>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/shared_ptr.hh>
+import seastar;
 
 class service_permit {
     seastar::lw_shared_ptr<seastar::semaphore_units<>> _permit;

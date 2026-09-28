@@ -15,7 +15,6 @@
 #include <unordered_map>
 
 
-#include <seastar/core/on_internal_error.hh>
 
 #include "cql3/functions/aggregate_function.hh"
 #include "cql3/functions/user_function.hh"

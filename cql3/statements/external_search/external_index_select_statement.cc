@@ -23,9 +23,8 @@
 #include "query/query_result_merger.hh"
 #include "service/storage_proxy.hh"
 #include "utils/result_loop.hh"
+import seastar;
 
-#include <seastar/core/future.hh>
-#include <seastar/coroutine/exception.hh>
 
 #include <algorithm>
 #include <utility>

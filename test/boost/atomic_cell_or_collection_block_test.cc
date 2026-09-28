@@ -16,12 +16,11 @@
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/defer.hh>
 
 #include "mutation/atomic_cell_or_collection_block.hh"
 #include "utils/logalloc.hh"
 #include "test/lib/random_utils.hh"
+import seastar;
 
 using block = atomic_cell_or_collection_block;
 using builder = atomic_cell_or_collection_block_builder;

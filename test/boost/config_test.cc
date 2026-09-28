@@ -14,7 +14,6 @@
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/core/future-util.hh>
 #include <yaml-cpp/yaml.h>
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"

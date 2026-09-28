@@ -12,7 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <seastar/core/future.hh>
+import seastar;
 
 // This file defines an interface between the format-agnostic part of a trie
 // reader (the cursor which can be set to a specific key and then

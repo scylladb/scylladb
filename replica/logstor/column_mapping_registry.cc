@@ -15,11 +15,11 @@
 #include <utility>
 
 import fmt;
-#include <seastar/util/log.hh>
 
 #include "serializer_impl.hh"
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
+import seastar;
 
 namespace replica::logstor {
 

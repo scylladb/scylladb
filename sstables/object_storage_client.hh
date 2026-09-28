@@ -14,8 +14,6 @@
 #include <unordered_map>
 #include <span>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/semaphore.hh>
 
 #include "utils/lister.hh"
 #include "utils/s3/creds.hh"
@@ -39,7 +37,6 @@ namespace utils {
 class upload_progress;
 }
 
-using namespace seastar;
 
 class memory_data_sink_buffers;
 class abstract_lister;

@@ -14,12 +14,6 @@
 #include <regex>
 #include <algorithm>
 
-#include <seastar/net/dns.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/reactor.hh>
 
 
 // workaround cryptsoft sdk issue:

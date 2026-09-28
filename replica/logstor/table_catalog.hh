@@ -7,7 +7,6 @@
  */
 #pragma once
 
-#include <seastar/core/sstring.hh>
 
 #include "dht/token.hh"
 #include "schema/schema_fwd.hh"

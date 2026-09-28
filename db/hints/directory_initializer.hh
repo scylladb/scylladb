@@ -11,8 +11,6 @@
 
 #include <memory>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/sstring.hh>
 
 #include "seastarx.hh"
 

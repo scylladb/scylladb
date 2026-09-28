@@ -10,11 +10,6 @@
 
 #include <memory>
 #include <utility>
-#include <seastar/util/bool_class.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/core/preempt.hh>
-#include <seastar/core/thread.hh>
-
 #include "seastarx.hh"
 
 class is_preemptible_tag;

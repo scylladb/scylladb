@@ -88,7 +88,6 @@ options {
 #include "cql3/ut_name.hh"
 #include "cql3/functions/function_name.hh"
 #include "cql3/expr/expression.hh"
-#include <seastar/core/sstring.hh>
 #include "CqlLexer.hpp"
 
 #include <algorithm>

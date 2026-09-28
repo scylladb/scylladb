@@ -9,7 +9,7 @@
 #pragma once
 
 #include <cstddef>
-#include <seastar/core/scheduling.hh>
+import seastar;
 
 namespace replica {
 

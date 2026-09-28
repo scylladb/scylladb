@@ -9,7 +9,7 @@
 #pragma once
 
 #include "utils/entangled.hh"
-#include <seastar/core/shared_ptr.hh>
+#include "seastarx.hh"
 
 namespace lsa {
 

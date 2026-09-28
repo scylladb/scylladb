@@ -14,14 +14,6 @@
 #include <yaml-cpp/yaml.h>
 
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/json/json_elements.hh>
-#include <seastar/util/log.hh>
-#include <seastar/util/log-cli.hh>
-#include <seastar/net/tls.hh>
 
 #include "cdc/cdc_extension.hh"
 #include "tombstone_gc_extension.hh"
@@ -42,11 +34,8 @@
 #include "backlog_controller_fwd.hh"
 #include "utils/config_file_impl.hh"
 #include "exceptions/exceptions.hh"
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/relabel_config.hh>
 
 static logging::logger cfglogger("config");
-#include <seastar/util/file.hh>
 import fmt;
 import boost;
 

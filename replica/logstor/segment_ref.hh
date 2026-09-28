@@ -9,9 +9,6 @@
 
 #include <functional>
 
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/util/log.hh>
 
 #include "replica/logstor/segment_types.hh"
 #include "seastarx.hh"

@@ -9,9 +9,8 @@
 #pragma once
 
 #include <coroutine>
-#include <seastar/core/seastar.hh>
-#include <seastar/net/tls.hh>
 import fmt;
+import seastar;
 
 namespace test::vector_search {
 

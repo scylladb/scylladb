@@ -19,9 +19,6 @@
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "utils/hash.hh"
 
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 #include <deque>
 #include <source_location>

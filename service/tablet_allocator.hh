@@ -16,9 +16,6 @@
 #include "locator/token_metadata_fwd.hh"
 #include <chrono>
 #include <optional>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/bool_class.hh>
 
 namespace db {
 class system_keyspace;

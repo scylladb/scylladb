@@ -13,11 +13,6 @@
 #include <algorithm>
 
 
-#include <seastar/core/sleep.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/closeable.hh>
 
 #include "sstables/generation_type.hh"
 #undef SEASTAR_TESTING_MAIN

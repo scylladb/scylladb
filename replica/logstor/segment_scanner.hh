@@ -16,9 +16,6 @@
 #include <utility>
 #include <vector>
 
-#include <seastar/core/fstream.hh>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/temporary_buffer.hh>
 
 #include "replica/logstor/ondisk.hh"
 #include "utils/small_vector.hh"

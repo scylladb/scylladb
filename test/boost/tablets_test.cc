@@ -10,8 +10,6 @@
 
 #include "utils/UUID.hh"
 #include <boost/test/tools/old/interface.hpp>
-#include <seastar/core/shard_id.hh>
-#include <seastar/coroutine/as_future.hh>
 #include <source_location>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -22,7 +20,6 @@
 #include "mutation/atomic_cell.hh"
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
-#include <seastar/core/metrics_api.hh>
 #include "test/lib/cql_test_env.hh"
 #include "message/messaging_service.hh"
 #include "test/lib/log.hh"

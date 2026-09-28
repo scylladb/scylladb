@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/memory.hh>
 
 #include "api/storage_service.hh"
 #include "api/api-doc/storage_service.json.hh"

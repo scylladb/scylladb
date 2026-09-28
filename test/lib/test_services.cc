@@ -24,7 +24,6 @@
 #include "utils/overloaded_functor.hh"
 #include <filesystem>
 #include <iostream>
-#include <seastar/util/defer.hh>
 #include "sstables/generation_type.hh"
 #include "sstables/storage.hh"
 import fmt;

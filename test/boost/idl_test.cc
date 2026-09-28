@@ -11,7 +11,6 @@
 #include "utils/assert.hh"
 #include <boost/test/unit_test.hpp>
 
-#include <seastar/util/variant_utils.hh>
 
 
 #include <vector>

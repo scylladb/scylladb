@@ -20,14 +20,6 @@
 #include <stdexcept>
 #include <vector>
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/align.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/util/later.hh>
-#include <seastar/util/memory-data-source.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include <seastar/testing/thread_test_case.hh>
 

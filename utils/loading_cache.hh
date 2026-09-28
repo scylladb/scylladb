@@ -16,9 +16,6 @@
 #include <algorithm>
 
 
-#include <seastar/core/loop.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/gate.hh>
 
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"

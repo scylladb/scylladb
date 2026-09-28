@@ -14,7 +14,6 @@
 #include <optional>
 #include <span>
 
-#include <seastar/core/align.hh>
 
 namespace replica::logstor {
 

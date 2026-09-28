@@ -21,9 +21,6 @@
 #include <vector>
 
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/core/thread.hh>
 
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature_service.hh"

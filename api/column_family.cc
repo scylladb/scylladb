@@ -7,6 +7,8 @@
  */
 
 #include "column_family.hh"
+#include <time.h> // gmtime_r()
+using namespace std::chrono_literals;
 #include "locator/abstract_replication_strategy.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "api/api.hh"
@@ -16,8 +18,6 @@
 #include "api/api-doc/storage_service.json.hh"
 #include "api/api-doc/system.json.hh"
 #include <vector>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/http/exception.hh>
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/metadata_collector.hh"

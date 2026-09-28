@@ -11,9 +11,6 @@
 #include <sys/types.h> // ssize_t
 #include <map>
 
-#include <seastar/core/sstring.hh>
-
-using namespace seastar;
 #include "seastarx.hh"
 
 namespace gms { class feature_service; }

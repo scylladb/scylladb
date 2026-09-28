@@ -8,14 +8,6 @@
 
 #pragma once
 
-#include <seastar/core/file.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/metrics_registration.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/queue.hh>
-#include <seastar/core/units.hh>
-#include <seastar/http/client.hh>
 #include <filesystem>
 #include <initializer_list>
 #include <span>
@@ -31,7 +23,6 @@
 #include "seastarx.hh"
 import fmt;
 
-using namespace seastar;
 class memory_data_sink_buffers;
 
 namespace s3 {

@@ -14,12 +14,10 @@
 #include <functional>
 #include <optional>
 
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/loop.hh>
-
 #include "schema/schema_fwd.hh"
 #include "sstables/open_info.hh"
 #include "compaction_descriptor.hh"
+import seastar;
 
 class reader_permit;
 

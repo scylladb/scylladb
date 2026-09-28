@@ -15,7 +15,6 @@ import fmt;
 #include "mutation/position_range_utils.hh"
 #include "schema/schema_builder.hh"
 
-#include <seastar/core/smp.hh>
 
 static schema_ptr make_schema() {
     return schema_builder(this_smp_shard_count(), "ks", "cf")

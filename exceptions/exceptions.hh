@@ -19,8 +19,6 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/lowres_clock.hh>
 #include <unordered_map>
 #include "bytes_fwd.hh"
 

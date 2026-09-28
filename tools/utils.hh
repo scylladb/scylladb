@@ -17,7 +17,6 @@
 #include <utility>
 #include <variant>
 #include <vector>
-#include <seastar/core/app-template.hh>
 #include "seastarx.hh"
 import boost;
 

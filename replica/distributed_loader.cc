@@ -10,11 +10,6 @@
 #include "sstables/shared_sstable.hh"
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/smp.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/closeable.hh>
 #include "distributed_loader.hh"
 #include "replica/database.hh"
 #include "replica/global_table_ptr.hh"

@@ -20,8 +20,6 @@
 #include <type_traits>
 #include <utility>
 
-#include <seastar/core/loop.hh>
-
 #include "mutation/cell_hash.hh"
 #include "seastarx.hh"
 #include "utils/allocation_strategy.hh"

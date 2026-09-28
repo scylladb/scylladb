@@ -14,12 +14,6 @@
 
 #include <exception>
 #include <stdexcept>
-#include <seastar/core/when_all.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/util/file.hh>
-#include <seastar/util/closeable.hh>
 
 #include "db/config.hh"
 #include "db/extensions.hh"
