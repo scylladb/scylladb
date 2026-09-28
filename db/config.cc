@@ -11,7 +11,6 @@
 #include <unordered_map>
 #include <sstream>
 
-#include <yaml-cpp/yaml.h>
 
 
 
@@ -38,6 +37,7 @@
 static logging::logger cfglogger("config");
 import fmt;
 import boost;
+import yaml_cpp;
 
 namespace utils {
 
