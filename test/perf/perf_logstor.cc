@@ -269,11 +269,6 @@
 // functions are on the path, then add a test here for the ones that look expensive - a method on
 // `logstor_bench` and a name in `test_kinds`.
 
-#include <charconv>
-#include <filesystem>
-#include <ranges>
-#include <variant>
-#include <vector>
 
 
 #include <seastar/testing/test_runner.hh>
@@ -308,6 +303,7 @@
 #include "idl/mutation.dist.impl.hh"
 import fmt;
 import jsoncpp;
+import std.compat;
 
 using namespace replica::logstor;
 

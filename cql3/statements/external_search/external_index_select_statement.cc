@@ -24,11 +24,9 @@
 #include "service/storage_proxy.hh"
 #include "utils/result_loop.hh"
 import seastar;
+import std.compat;
 
 
-#include <algorithm>
-#include <utility>
-#include <variant>
 
 namespace cql3::statements {
 

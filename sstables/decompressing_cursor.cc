@@ -8,9 +8,6 @@
 
 #include "sstables/decompressing_cursor.hh"
 
-#include <algorithm>
-#include <cstring>
-#include <optional>
 
 
 
@@ -20,6 +17,7 @@
 #include "sstables/sstables.hh"
 #include "tracing/traced_file.hh"
 import fmt;
+import std.compat;
 
 namespace sstables {
 

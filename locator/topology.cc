@@ -6,10 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <bit>
-#include <coroutine>
-#include <ranges>
-#include <utility>
 
 
 #include "utils/log.hh"
@@ -19,6 +15,7 @@
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"
 import fmt;
+import std.compat;
 
 struct node_printer {
     const locator::node* v;

@@ -9,9 +9,6 @@
 
 #pragma once
 
-#include <functional>
-#include <optional>
-#include <variant>
 #include "sstables/component_type.hh"
 #include "sstables/types_fwd.hh"
 #include "sstables/sstable_set.hh"
@@ -21,6 +18,7 @@
 #include "utils/chunked_vector.hh"
 #include "tombstone_gc.hh"
 #include "schema/schema_fwd.hh"
+import std.compat;
 
 namespace compaction {
 

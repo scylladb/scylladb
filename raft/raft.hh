@@ -8,10 +8,6 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <vector>
-#include <unordered_set>
-#include <functional>
-#include <source_location>
 #include "seastarx.hh"
 #include "bytes_ostream.hh"
 #include "internal.hh"
@@ -20,6 +16,7 @@
 #include "bounded_clock.hh"
 import boost;
 import fmt;
+import std.compat;
 
 namespace raft {
 // Keeps user defined command. A user is responsible to serialize

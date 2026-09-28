@@ -8,11 +8,6 @@
 
 #pragma once
 
-#include <array>
-#include <limits>
-#include <optional>
-#include <span>
-#include <variant>
 
 
 #include "dht/token.hh"
@@ -23,6 +18,7 @@
 #include "serializer.hh"
 #include "utils/managed_bytes.hh"
 #include "utils/overloaded_functor.hh"
+import std.compat;
 
 namespace replica::logstor::ondisk {
 

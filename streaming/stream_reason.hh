@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <cstdint>
-#include <string_view>
 import fmt;
+import std.compat;
 
 namespace streaming {
 

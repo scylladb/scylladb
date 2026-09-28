@@ -8,8 +8,6 @@
 
 #pragma once
 
-#include <list>
-#include <unordered_set>
 
 #include "serializer.hh"
 #include "utils/chunked_string.hh"
@@ -19,6 +17,7 @@
 #include "utils/small_vector.hh"
 #include "utils/log.hh"
 import abseil;
+import std.compat;
 
 namespace seastar {
 extern logger seastar_logger;

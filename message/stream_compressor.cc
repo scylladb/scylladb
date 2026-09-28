@@ -7,11 +7,7 @@
  */
 
 #include "stream_compressor.hh"
-#include <cassert>
 
-#include <array>
-#include <memory>
-#include <bit>
 #include "utils/small_vector.hh"
 #include "seastarx.hh"
 #include "utils/crc.hh"
@@ -19,6 +15,7 @@
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #include "utils/assert.hh"
+import std.compat;
 
 namespace netw {
 

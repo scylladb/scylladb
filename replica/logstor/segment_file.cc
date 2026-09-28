@@ -8,17 +8,6 @@
 #include "replica/logstor/segment_file.hh"
 #include <cerrno>
 
-#include <algorithm>
-#include <charconv>
-#include <cstring>
-#include <limits>
-#include <ranges>
-#include <set>
-#include <stdexcept>
-#include <string>
-#include <system_error>
-#include <utility>
-#include <vector>
 
 
 #include "exceptions/exceptions.hh"
@@ -27,6 +16,7 @@
 #include "utils/disk-error-handler.hh"
 #include "utils/error_injection.hh"
 #include "utils/lister.hh"
+import std.compat;
 
 namespace replica::logstor {
 

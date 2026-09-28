@@ -13,8 +13,8 @@
 #include "reader_concurrency_semaphore.hh"
 #include "readers/foreign.hh"
 #include "readers/queue.hh"
-#include <vector>
 #include "tracing/trace_state.hh"
+import std.compat;
 
 namespace mutation_writer {
 

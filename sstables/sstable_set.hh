@@ -9,16 +9,13 @@
 #pragma once
 
 #include "readers/mutation_reader_fwd.hh"
-#include <set>
 #include "readers/mutation_reader.hh"
 #include "sstables/progress_monitor.hh"
 #include "sstables/types_fwd.hh"
 #include "utils/file_size_stats.hh"
 #include "shared_sstable.hh"
 #include "dht/ring_position.hh"
-#include <type_traits>
-#include <vector>
-#include <tuple>
+import std.compat;
 
 namespace utils {
 class estimated_histogram;

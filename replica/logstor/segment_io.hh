@@ -8,15 +8,10 @@
 
 #pragma once
 
-#include <functional>
-#include <iterator>
-#include <optional>
-#include <span>
-#include <type_traits>
-#include <vector>
 
 
 #include "replica/logstor/ondisk.hh"
+import std.compat;
 
 namespace replica::logstor {
 

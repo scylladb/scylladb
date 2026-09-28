@@ -20,8 +20,8 @@
 #include "replica/database.hh"
 #include "replica/global_table_ptr.hh"
 #include "replica/tables_metadata_lock.hh"
+import std.compat;
 
-#include <unordered_map>
 
 namespace db {
 

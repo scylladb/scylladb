@@ -9,14 +9,11 @@
 
 #pragma once
 
-#include <vector>
-#include <optional>
-#include <unordered_map>
-#include <utility>
 
 #include "seastarx.hh"
 #include "locator/tablet_types.hh"
 #include "bytes_fwd.hh"
+import std.compat;
 
 namespace cql_transport {
 namespace messages {

@@ -8,22 +8,14 @@
 
 #define BOOST_TEST_MODULE core
 
-#include <algorithm>
-#include <iterator>
-#include <ranges>
 
 #include <boost/test/unit_test.hpp>
 
-#include <algorithm>
-#include <array>
-#include <ranges>
-#include <string>
-#include <string_view>
-#include <vector>
 
 #include "sstables/compress.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/framed_chunk.hh"
+import std.compat;
 
 BOOST_AUTO_TEST_CASE(segmented_offsets_basic_functionality) {
     sstables::compression::segmented_offsets offsets;

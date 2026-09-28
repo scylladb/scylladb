@@ -12,8 +12,8 @@
 // headers (such as replica/database.hh) need not include it and everything it
 // pulls in (the compaction manager, sstable sets, etc.)
 
-#include <cstddef>
 import abseil;
+import std.compat;
 
 namespace replica {
 

@@ -12,10 +12,9 @@
 #include "cql3/statements/view_prop_defs.hh"
 
 #include "locator/token_metadata_fwd.hh"
+import std.compat;
 
 
-#include <utility>
-#include <vector>
 
 namespace cql3 {
 

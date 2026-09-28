@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 #include "cql3/cql3_type.hh"
 #include "cql3/description.hh"
 #include "cql3/lists.hh"
@@ -14,22 +13,13 @@
 #include "cql3/sets.hh"
 #include "cql3/util.hh"
 #include "concrete_types.hh"
-#include <exception>
-#include <iterator>
 #include "types/types.hh"
 #include "utils/assert.hh"
 #include "utils/serialization.hh"
 #include "vint-serialization.hh"
-#include <cmath>
-#include <chrono>
-#include <sstream>
-#include <string>
-#include <concepts>
 #include <ctime>
 #include <cstdlib>
 #include <netinet/in.h>
-#include <type_traits>
-#include <unordered_set>
 #include "utils/big_decimal.hh"
 #include "utils/date.h"
 #include "utils/utf8.hh"
@@ -49,6 +39,7 @@
 #include "types/listlike_partial_deserializing_iterator.hh"
 import fmt;
 import boost;
+import std.compat;
 
 static_assert(std::is_nothrow_move_constructible_v<data_value>);
 static_assert(std::is_nothrow_move_assignable_v<data_value>);

@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include <map>
 
 #include "schema/schema.hh"
 #include "schema/schema_registry.hh"
@@ -22,6 +21,7 @@
 #include "types/map.hh"
 #include "test/lib/key_utils.hh"
 #include "mutation/atomic_cell_or_collection.hh"
+import std.compat;
 
 // Helper for working with the following table:
 //

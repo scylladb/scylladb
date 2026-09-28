@@ -9,11 +9,8 @@
 #include "storage.hh"
 
 #include <cerrno>
-#include <algorithm>
 #include <cctype>
 
-#include <exception>
-#include <stdexcept>
 
 #include "db/config.hh"
 #include "db/extensions.hh"
@@ -36,6 +33,7 @@
 #include "utils/io-wrappers.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace sstables {
 

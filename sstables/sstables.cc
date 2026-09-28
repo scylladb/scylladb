@@ -7,16 +7,6 @@
  */
 
 #include "utils/log.hh"
-#include <atomic>
-#include <cmath>
-#include <complex>
-#include <concepts>
-#include <cstdlib>
-#include <vector>
-#include <limits>
-#include <algorithm>
-#include <expected>
-#include <iterator>
 #include <cerrno>
 
 #include "utils/error_injection.hh"
@@ -77,11 +67,12 @@
 #include "utils/labels.hh"
 #include "utils/io-wrappers.hh"
 
-#include <charconv>
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"
 import fmt;
 import boost;
+import std.compat;
+#include <cstdlib>
 
 thread_local disk_error_signal_type sstable_read_error;
 thread_local disk_error_signal_type sstable_write_error;

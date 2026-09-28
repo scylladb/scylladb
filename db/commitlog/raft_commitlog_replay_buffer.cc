@@ -25,9 +25,8 @@
 #include "idl/commitlog.dist.impl.hh"
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
+import std.compat;
 
-#include <algorithm>
-#include <unordered_map>
 
 namespace db {
 

@@ -12,9 +12,9 @@
 #include "utils/digest_algorithm.hh"
 #include "query-request.hh"
 #include "keys/full_position.hh"
-#include <optional>
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 namespace query {
 

@@ -8,12 +8,6 @@
 
 #pragma once
 
-#include <functional>
-#include <optional>
-#include <string_view>
-#include <tuple>
-#include <cstdint>
-#include <vector>
 
 
 
@@ -24,6 +18,7 @@
 #include "utils/config_file.hh"
 #include "utils/hash.hh"
 import abseil;
+import std.compat;
 
 namespace cql3 {
 class query_processor;

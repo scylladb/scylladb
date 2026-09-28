@@ -7,8 +7,8 @@
  */
 #pragma once
 
-#include <vector>
 #include "enum_set.hh"
+import std.compat;
 
 namespace cql_transport {
 

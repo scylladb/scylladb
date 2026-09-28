@@ -9,16 +9,12 @@
 
 #pragma once
 
-#include <cstdint>
 #include "bytes.hh"
 #include "utils/allocation_strategy.hh"
 #include "utils/fragment_range.hh"
 #include "utils/managed_bytes_fwd.hh"
-#include <type_traits>
-#include <utility>
-#include <iterator>
-#include <cstddef>
 import fmt;
+import std.compat;
 
 class bytes_ostream;
 

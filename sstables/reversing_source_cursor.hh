@@ -8,13 +8,12 @@
 
 #pragma once
 
-#include <cstddef>
-#include <memory>
 
 
 #include "seastarx.hh"
 #include "sstables/consumer.hh"
 #include "sstables/sstable_position.hh"
+import std.compat;
 
 namespace sstables {
 

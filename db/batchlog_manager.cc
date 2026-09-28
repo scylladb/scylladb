@@ -8,9 +8,6 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <chrono>
-#include <exception>
-#include <ranges>
 
 #include "batchlog_manager.hh"
 #include "batchlog.hh"
@@ -34,6 +31,7 @@
 #include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
 #include "db/commitlog/commitlog.hh"
+import std.compat;
 
 static logging::logger blogger("batchlog_manager");
 

@@ -10,12 +10,6 @@
 
 #pragma once
 
-#include <cstddef>
-#include <functional>
-#include <unordered_set>
-#include <unordered_map>
-#include <iostream>
-#include <random>
 
 #include "enum_set.hh"
 
@@ -23,6 +17,7 @@
 #include "inet_address_vectors.hh"
 #include "seastarx.hh"
 import boost;
+import std.compat;
 
 
 struct sort_by_proximity_topology;

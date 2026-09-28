@@ -12,8 +12,6 @@
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/updateable_value.hh"
 #include "utils/serialized_action.hh"
-#include <vector>
-#include <functional>
 #include "compaction.hh"
 #include "compaction_backlog_manager.hh"
 #include "compaction/compaction_descriptor.hh"
@@ -27,6 +25,7 @@
 #include "utils/pluggable.hh"
 #include "compaction/compaction_reenabler.hh"
 #include "utils/disk_space_monitor.hh"
+import std.compat;
 
 namespace db {
 class compaction_history_entry;

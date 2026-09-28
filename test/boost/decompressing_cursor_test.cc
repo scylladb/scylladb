@@ -10,14 +10,6 @@
 #include <sys/uio.h>
 #include <sys/stat.h>
 
-#include <algorithm>
-#include <array>
-#include <optional>
-#include <cstring>
-#include <span>
-#include <stdexcept>
-#include <string>
-#include <vector>
 
 #include <boost/test/unit_test.hpp>
 #include <seastar/testing/thread_test_case.hh>
@@ -27,6 +19,7 @@
 #include "sstables/compressor.hh"
 #include "sstables/file_cursor.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
+import std.compat;
 
 namespace {
 

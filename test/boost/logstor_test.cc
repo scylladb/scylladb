@@ -6,18 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include <boost/test/unit_test.hpp>
-#include <algorithm>
-#include <chrono>
-#include <array>
-#include <cmath>
-#include <deque>
-#include <functional>
-#include <stdexcept>
-#include <map>
-#include <numeric>
-#include <ranges>
-#include <span>
-#include <vector>
 
 #include "exceptions/exceptions.hh"
 #include "mutation/canonical_mutation.hh"
@@ -54,6 +42,7 @@
 #include "utils/disk-error-handler.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
+import std.compat;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

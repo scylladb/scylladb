@@ -10,8 +10,7 @@
 #include "raft/raft.hh"
 #include "db/commitlog/commitlog.hh"
 #include "utils/chunked_vector.hh"
-#include <deque>
-#include <optional>
+import std.compat;
 
 namespace service::strong_consistency {
 

@@ -8,14 +8,10 @@
 
 #pragma once
 
-#include <map>
-#include <unordered_map>
-#include <functional>
-#include <set>
-#include <unordered_set>
 #include "seastarx.hh"
 #include "db/schema_features.hh"
 #include "gms/feature.hh"
+import std.compat;
 
 namespace db {
 class system_keyspace;

@@ -8,11 +8,7 @@
 #include "replica/logstor/compaction_driver.hh"
 #include "replica/logstor/compaction.hh"
 #include "utils/exceptions.hh"
-#include <algorithm>
-#include <exception>
-#include <optional>
-#include <ranges>
-#include <utility>
+import std.compat;
 
 namespace replica::logstor {
 

@@ -7,8 +7,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <cstdint>
-#include <random>
 
 
 #include <seastar/testing/test_case.hh>
@@ -16,6 +14,7 @@
 #include "ent/encryption/encryption.hh"
 #include "ent/encryption/symmetric_key.hh"
 import boost;
+import std.compat;
 
 using namespace encryption;
 

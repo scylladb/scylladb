@@ -8,12 +8,9 @@
 
 #pragma once
 
-#include <algorithm>
-#include <cstdint>
-#include <map>
-#include <optional>
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 namespace cdc {
 

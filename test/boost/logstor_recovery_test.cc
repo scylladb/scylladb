@@ -8,15 +8,6 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <algorithm>
-#include <array>
-#include <numeric>
-#include <optional>
-#include <random>
-#include <stdexcept>
-#include <span>
-#include <tuple>
-#include <vector>
 
 #include <seastar/testing/thread_test_case.hh>
 
@@ -29,6 +20,7 @@
 #include "test/lib/logstor_test_utils.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/tmpdir.hh"
+import std.compat;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

@@ -18,8 +18,8 @@
 #include "service/view_update_backlog_broker.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
+import std.compat;
 
-#include <charconv>
 
 namespace service {
 

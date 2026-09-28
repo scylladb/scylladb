@@ -8,11 +8,10 @@
 
 #pragma once
 
-#include <unordered_map>
-#include <optional>
 #include "reader_concurrency_semaphore.hh"
 #include "utils/serialized_action.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 // The reader_concurrency_semaphore_group is a group of semaphores that shares a common pool of memory.
 // The total memory is divided based on the shared_pool_fraction parameter:

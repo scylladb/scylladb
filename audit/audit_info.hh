@@ -8,13 +8,7 @@
 
 #pragma once
 
-#include <functional>
-#include <memory>
-#include <optional>
-#include <set>
-#include <string_view>
-#include <utility>
-#include <vector>
+import std.compat;
 
 
 #include "seastarx.hh"

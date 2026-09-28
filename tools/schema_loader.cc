@@ -7,7 +7,6 @@
  */
 
 #include "utils/assert.hh"
-#include <algorithm>
 
 #include "cdc/cdc_partitioner.hh"
 #include "cdc/log.hh"
@@ -51,6 +50,7 @@
 #include "view_info.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace {
 

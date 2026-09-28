@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <coroutine>
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
 #include "raft/raft.hh"
@@ -18,6 +16,7 @@
 #include "idl/commitlog.dist.impl.hh"
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
+import std.compat;
 
 namespace service::strong_consistency {
 namespace {

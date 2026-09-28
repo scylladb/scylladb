@@ -8,10 +8,6 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <algorithm>
-#include <random>
-#include <ranges>
-#include <set>
 #include "auth/resource.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "locator/host_id.hh"
@@ -48,6 +44,7 @@
 #include "unimplemented.hh"
 #include "idl/migration_manager.dist.hh"
 #include "db/commitlog/commitlog.hh"
+import std.compat;
 
 namespace service {
 

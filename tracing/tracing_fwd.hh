@@ -14,16 +14,11 @@
 // other widely-included headers.  Does NOT pull in the heavy tracing
 // machinery (sharded<tracing>, reactor, metrics, ...).
 
-#include <cstdint>
-#include <stdexcept>
-#include <string>
-#include <vector>
-#include <chrono>
-#include <utility>
 #include "utils/UUID.hh"
 #include "enum_set.hh"
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 namespace tracing {
 

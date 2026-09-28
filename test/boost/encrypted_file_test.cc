@@ -7,9 +7,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <cstdint>
-#include <limits>
-#include <random>
 
 
 #include <seastar/testing/test_case.hh>
@@ -23,6 +20,7 @@
 #include "test/lib/exception_utils.hh"
 #include "test/lib/limiting_data_source.hh"
 #include "utils/io-wrappers.hh"
+import std.compat;
 
 
 using namespace encryption;

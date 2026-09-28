@@ -9,12 +9,6 @@
 
 #pragma once
 
-#include <cstdint>
-#include <set>
-#include <optional>
-#include <unordered_map>
-#include <utility>
-#include <vector>
 #include "db/view/view_build_status.hh"
 #include "gms/inet_address.hh"
 #include "gms/generation-number.hh"
@@ -32,6 +26,7 @@
 #include "db/view/view_building_state.hh"
 #include "service/topology_state_machine_fwd.hh"
 #include "utils/chunked_vector.hh"
+import std.compat;
 
 class canonical_mutation;
 

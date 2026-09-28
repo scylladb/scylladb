@@ -25,8 +25,6 @@
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/to_string.hh"
-#include <algorithm>
-#include <ranges>
 #include "utils/log.hh"
 #include "schema/frozen_schema.hh"
 #include "schema/schema_registry.hh"
@@ -79,6 +77,7 @@
 #include "mutation/async_utils.hh"
 import fmt;
 import boost;
+import std.compat;
 
 using namespace db;
 using namespace std::chrono_literals;

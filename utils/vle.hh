@@ -9,10 +9,8 @@
 #pragma once
 
 
-#include <algorithm>
-#include <bit>
-#include <cstdint>
 import seastar;
+import std.compat;
 
 namespace utils {
 

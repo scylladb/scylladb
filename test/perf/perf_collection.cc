@@ -6,10 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <set>
-#include <vector>
-#include <random>
 #include "perf.hh"
 
 using per_key_t = int64_t;
@@ -136,6 +132,7 @@ public:
 
 #include "utils/compact-radix-tree.hh"
 import boost;
+import std.compat;
 
 class radix_tester : public collection_tester {
 public:

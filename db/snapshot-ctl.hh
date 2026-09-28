@@ -12,14 +12,12 @@
 
 #pragma once
 
-#include <unordered_map>
-#include <optional>
-#include <vector>
 
 #include "replica/database_fwd.hh"
 #include "tasks/task_manager.hh"
 #include "sstables/types.hh"
 #include "seastarx.hh"
+import std.compat;
 
 
 namespace netw { class messaging_service; }

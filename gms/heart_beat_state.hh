@@ -12,8 +12,8 @@
 
 #include "gms/generation-number.hh"
 #include "gms/version_generator.hh"
-#include <limits>
 import fmt;
+import std.compat;
 
 namespace gms {
 /**

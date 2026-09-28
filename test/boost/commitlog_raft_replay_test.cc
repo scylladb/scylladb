@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <unordered_set>
 #include <boost/test/unit_test.hpp>
 
 #undef SEASTAR_TESTING_MAIN
@@ -47,6 +45,7 @@
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"
 import fmt;
+import std.compat;
 
 // A seam into raft_commitlog_replay_buffer's parked records: finish_replay()
 // needs a database, a query processor and tablet metadata.

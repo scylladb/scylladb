@@ -28,15 +28,11 @@
 #include "sstables/types.hh"
 #include "idl/streaming.dist.hh"
 #include "service/topology_guard.hh"
-#include "gms/feature_service.hh"
-#include <vector>
-#include <cfloat>
-#include <filesystem>
-#include <array>
 #include "replica/exceptions.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/labels.hh"
 import fmt;
+import std.compat;
 
 namespace streaming {
 

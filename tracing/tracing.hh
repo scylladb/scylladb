@@ -9,14 +9,11 @@
  */
 #pragma once
 
-#include <vector>
-#include <random>
-#include <deque>
-#include <set>
 #include "gc_clock.hh"
 #include "gms/inet_address.hh"
 #include "utils/log.hh"
 #include "tracing/tracing_fwd.hh"
+import std.compat;
 
 namespace service {
 class migration_manager;

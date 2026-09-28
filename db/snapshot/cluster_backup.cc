@@ -7,10 +7,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <array>
-#include <filesystem>
-#include <set>
-#include <unordered_set>
 
 #include "seastarx.hh"
 
@@ -40,6 +36,7 @@
 #include "utils/memory_data_sink.hh"
 #include "idl/snapshot_backup.dist.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 extern logging::logger snap_log;
 

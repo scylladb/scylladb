@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <vector>
 #include "gms/gossip_address_map.hh"
 #include "gms/inet_address.hh"
 #include "node_ops/node_ops_ctl.hh"
@@ -23,6 +22,7 @@
 #include "utils/chunked_vector.hh"
 #include "utils/disk_space_monitor.hh"
 #include "seastarx.hh"
+import std.compat;
 
 
 class row_level_repair_gossip_helper;

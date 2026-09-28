@@ -8,9 +8,6 @@
 
 #pragma once
 
-#include <set>
-#include <unordered_map>
-#include <unordered_set>
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "locator/tablet_types.hh"
 #include "raft/raft_fwd.hh"
@@ -19,6 +16,7 @@
 #include "sstables/shared_sstable.hh"
 #include "utils/UUID.hh"
 #include "service/migration_listener.hh"
+import std.compat;
 
 namespace replica {
 class database;

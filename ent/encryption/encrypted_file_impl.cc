@@ -8,9 +8,6 @@
  */
 
 #include <fcntl.h>
-#include <cassert>
-#include <utility>
-#include <coroutine>
 
 #include "symmetric_key.hh"
 #include "encryption.hh"
@@ -18,6 +15,7 @@
 #include "encrypted_file_impl.hh"
 #include "utils/assert.hh"
 import fmt;
+import std.compat;
 
 namespace encryption {
 

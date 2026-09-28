@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fstream>
 
 
 #include <seastar/testing/test_runner.hh>
@@ -26,6 +25,7 @@
 import fmt;
 import boost;
 import jsoncpp;
+import std.compat;
 
 struct test_config {
     unsigned concurrency;

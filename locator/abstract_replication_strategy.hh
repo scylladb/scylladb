@@ -8,9 +8,6 @@
 
 #pragma once
 
-#include <memory>
-#include <functional>
-#include <unordered_map>
 #include "gms/inet_address.hh"
 #include "locator/token_range_splitter.hh"
 #include "dht/token-sharding.hh"
@@ -22,6 +19,7 @@
 #include "data_dictionary/consistency_config_options.hh"
 #include "locator/replication_strategy_type.hh"
 #include "locator/abstract_replication_strategy_fwd.hh"
+import std.compat;
 
 // forward declaration since replica/database.hh includes this file
 namespace replica {

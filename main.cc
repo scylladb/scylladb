@@ -6,14 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <exception>
-#include <functional>
-#include <string_view>
-#include <vector>
-#include <ranges>
 #include <fcntl.h>
-#include <limits>
 
 #include <gnutls/pkcs11.h>
 
@@ -74,7 +67,6 @@
 #include "repair/row_level.hh"
 #include "vector_search/vector_store_client.hh"
 #include <cstdio>
-#include <stdexcept>
 #include <unistd.h>
 #include <sys/time.h>
 #include <sys/resource.h>
@@ -138,6 +130,7 @@
 
 namespace fs = std::filesystem;
 import fmt;
+import std.compat;
 
 seastar::metrics::metric_groups app_metrics;
 

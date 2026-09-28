@@ -10,8 +10,6 @@
 
 #pragma once
 
-#include <span>
-#include <vector>
 #include "cql3/expr/expression.hh"
 #include "cql3/expr/restrictions.hh"
 #include "cql3/prepare_context.hh"
@@ -19,6 +17,7 @@
 #include "query/query-request.hh"
 #include "schema/schema_fwd.hh"
 #include "service/pager/query_plan.hh"
+import std.compat;
 
 namespace cql3 {
 

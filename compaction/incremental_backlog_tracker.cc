@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <iterator>
+import std.compat;
 
 #include "incremental_backlog_tracker.hh"
 #include "compaction.hh"

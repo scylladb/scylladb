@@ -27,8 +27,8 @@
 #include "replica/database.hh"
 #include "auth/service.hh"
 
-#include <stdexcept>
 import boost;
+import std.compat;
 
 bool is_system_keyspace(std::string_view keyspace);
 

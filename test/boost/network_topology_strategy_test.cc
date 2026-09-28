@@ -27,15 +27,6 @@
 #include "gms/gossiper.hh"
 #include "schema/schema_builder.hh"
 #include "db/view/view.hh"
-#include <ranges>
-#include <vector>
-#include <string>
-#include <map>
-#include <set>
-#include <iostream>
-#include <sstream>
-#include <compare>
-#include <ranges>
 #include "test/lib/log.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/key_utils.hh"
@@ -46,6 +37,7 @@
 #include "db/config.hh"
 import fmt;
 import boost;
+import std.compat;
 
 using namespace locator;
 

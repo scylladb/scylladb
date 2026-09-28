@@ -13,17 +13,10 @@
 #include "seastarx.hh"
 #include <seastar/testing/thread_test_case.hh>
 #include <boost/test/unit_test.hpp>
-
-#include <algorithm>
-#include <bit>
-#include <chrono>
 #include <cstdlib>
-#include <cstring>
-#include <memory>
-#include <random>
-#include <span>
-#include <string_view>
+
 import fmt;
+import std.compat;
 
 template<class T>
 concept RpcBuf = std::same_as<T, rpc::rcv_buf> || std::same_as<T, rpc::snd_buf>;

@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <numeric>
-#include <variant>
 #include "utils/small_vector.hh"
 #include "utils/log.hh"
 #include "bytes.hh"
@@ -16,6 +14,7 @@
 #include "stream_compressor.hh"
 #include "dict_trainer.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 namespace netw {
 

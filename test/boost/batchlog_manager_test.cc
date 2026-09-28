@@ -8,7 +8,6 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <cstdint>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -33,6 +32,7 @@
 #include "utils/rjson.hh"
 #include "db/system_keyspace.hh"
 #include "replica/database.hh"
+import std.compat;
 
 using namespace std::chrono_literals;
 

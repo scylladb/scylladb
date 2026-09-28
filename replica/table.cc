@@ -6,10 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <array>
 
 
 #include "dht/decorated_key.hh"
+#include <cerrno>
 #include "readers/mutation_reader.hh"
 #include "replica/database.hh"
 #include "replica/data_dictionary_impl.hh"
@@ -68,6 +68,7 @@
 #include "readers/compacting.hh"
 #include "replica/schema_describe_helper.hh"
 #include "repair/incremental.hh"
+import std.compat;
 
 namespace replica {
 

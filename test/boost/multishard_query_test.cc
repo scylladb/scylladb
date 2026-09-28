@@ -32,10 +32,9 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 
-#include <utility>
-#include <algorithm>
 #include "replica/database.hh"
 import fmt;
+import std.compat;
 
 namespace {
 

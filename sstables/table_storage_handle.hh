@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <memory>
+import std.compat;
 
 
 #include "schema/schema_fwd.hh"

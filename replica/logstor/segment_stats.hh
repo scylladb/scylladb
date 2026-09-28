@@ -7,10 +7,8 @@
  */
 #pragma once
 
-#include <algorithm>
-#include <array>
-#include <cstdint>
 import seastar;
+import std.compat;
 
 namespace replica::logstor {
 

@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 #include <boost/test/unit_test.hpp>
 
@@ -29,6 +28,7 @@
 #include "cql3/functions/vector_similarity_fcts.hh"
 #include "types/tuple.hh"
 import boost;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(cql_functions_test)
 

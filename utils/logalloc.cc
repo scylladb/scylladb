@@ -6,10 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstring>
-#include <stack>
-#include <ranges>
-#include <coroutine>
 #include <sys/mman.h>
 
 
@@ -23,14 +19,14 @@
 #include "utils/coarse_steady_clock.hh"
 #include "utils/labels.hh"
 
-#include <random>
-#include <chrono>
 
 using namespace std::chrono_literals;
 
 #ifdef SEASTAR_ASAN_ENABLED
 #include <sanitizer/asan_interface.h>
 import boost;
+#include <cstring>
+import std.compat;
 // For each aligned 8 byte segment, the algorithm used by address
 // sanitizer can represent any addressable prefix followed by a
 // poisoned suffix. The details are at:

@@ -6,19 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <exception>
-#include <algorithm>
-#include <cctype>
-#include <initializer_list>
-#include <memory>
 #include <time.h> // strptime
-#include <regex>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include "seastarx.hh"
-#include <ranges>
-#include <span>
-#include <stdexcept>
 #if __has_include(<rapidxml.h>)
 #include <rapidxml.h>
 #else
@@ -49,6 +40,8 @@ namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 #include "utils/log.hh"
 import fmt;
 import boost;
+import std.compat;
+#include <cerrno>
 
 using namespace std::chrono_literals;
 using namespace aws;

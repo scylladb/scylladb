@@ -9,7 +9,6 @@
 #pragma once
 
 #include "db/view/view_update_generator.hh"
-#include <deque>
 #include "mutation/mutation_fragment_v2.hh"
 
 namespace db {

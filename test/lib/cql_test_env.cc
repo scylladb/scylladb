@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <iterator>
-#include <random>
 #include <boost/test/unit_test.hpp>
 #include "gms/generation-number.hh"
 #include "db/view/view_building_worker.hh"
@@ -87,6 +85,7 @@
 
 #include <sys/time.h>
 import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 

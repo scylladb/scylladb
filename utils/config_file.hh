@@ -10,15 +10,13 @@
 #pragma once
 
 
-#include <unordered_map>
-#include <string_view>
-#include <memory>
 
 
 #include "utils/updateable_value.hh"
 
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 namespace seastar { class file; }
 namespace seastar::json { class json_return_type; }

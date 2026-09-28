@@ -8,9 +8,6 @@
 
 import fmt;
 #include "utils/assert.hh"
-#include <set>
-#include <iterator>
-#include <algorithm>
 
 #include <boost/test/unit_test.hpp>
 
@@ -43,6 +40,7 @@ import fmt;
 #include "sstables/exceptions.hh"
 #include "utils/chunked_string.hh"
 import boost;
+import std.compat;
 
 using namespace sstables;
 

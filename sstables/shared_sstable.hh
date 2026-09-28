@@ -9,16 +9,12 @@
 
 #pragma once
 
-#include <utility>
-#include <functional>
-#include <unordered_set>
-#include <ostream>
-#include <string>
 
 #include "seastarx.hh"
 
 import fmt;
 import boost;
+import std.compat;
 
 namespace sstables {
 

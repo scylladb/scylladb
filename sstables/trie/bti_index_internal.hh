@@ -8,11 +8,10 @@
 
 #pragma once
 
-#include <bit>
-#include <utility>
 #include "bti_index.hh"
 #include "common.hh"
 #include "utils/div_ceil.hh"
+import std.compat;
 
 // This file contains some declarations which aren't needed by users of BTI readers/writers,
 // but are exposed here for testing, or because they are shared between readers and writers.

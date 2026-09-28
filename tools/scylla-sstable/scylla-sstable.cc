@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <filesystem>
-#include <set>
 
 #include "init.hh"
 #include "compaction/compaction.hh"
@@ -66,6 +64,7 @@
 #include "cql3/query_processor.hh"
 #include "sstables/exceptions.hh"
 import fmt;
+import std.compat;
 
 using namespace sstables;
 

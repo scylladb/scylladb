@@ -28,11 +28,11 @@
 #include "keys/keys.hh"
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
-#include <ranges>
 #include "seastarx.hh"
 import fmt;
 import boost;
 import jsoncpp;
+import std.compat;
 
 static const sstring table_name = "cf";
 

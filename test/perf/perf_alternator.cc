@@ -6,16 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <functional>
-#include <algorithm>
-#include <vector>
 #include <signal.h>
-#include <tuple>
 
 #include "db/config.hh"
 #include "test/perf/perf.hh"
 #include "test/lib/random_utils.hh"
 import boost;
+import std.compat;
 
 
 namespace perf {

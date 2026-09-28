@@ -9,15 +9,11 @@
 
 #ifdef HAVE_KMIP
 
-#include <deque>
 // <cstdlib> pulls <bits/c++config.h> in normal linkage before the OpenSSL
 // headers include it inside their extern "C" block (which would otherwise
 // re-declare __glibcxx_assert_fail etc. with C linkage, clashing with the
 // std module).
 #include <cstdlib>
-#include <unordered_map>
-#include <regex>
-#include <algorithm>
 
 
 
@@ -1190,6 +1186,7 @@ std::ostream& operator<<(std::ostream& os, const kmip_host::key_options& opts) {
 
 #include "kmip_host.hh"
 import fmt;
+import std.compat;
 
 namespace encryption {
 

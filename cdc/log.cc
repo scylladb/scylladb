@@ -6,9 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <utility>
-#include <algorithm>
-#include <unordered_set>
 
 #include "cdc/log.hh"
 #include "cdc/generation.hh"
@@ -47,6 +44,7 @@
 #include "alternator/executor.hh"
 #include "service/query_state.hh"
 import boost;
+import std.compat;
 
 namespace std {
 

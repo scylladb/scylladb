@@ -9,11 +9,6 @@
 #include "utils/gcp/object_storage.hh"
 #include "utils/gcp/gcp_credentials.hh"
 
-#include <ranges>
-#include <map>
-#include <sstream>
-#include <unordered_set>
-#include <filesystem>
 #include <boost/test/unit_test.hpp>
 
 
@@ -39,6 +34,7 @@
 #include "seastarx.hh"
 #include <seastar/testing/test_fixture.hh>
 import boost;
+import std.compat;
 
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;

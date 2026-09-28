@@ -35,15 +35,10 @@
 #include "locator/load_sketch.hh"
 #include "replica/database.hh"
 #include "gms/feature_service.hh"
-#include <algorithm>
-#include <bit>
-#include <deque>
-#include <iterator>
-#include <ranges>
-#include <utility>
 #include "service/topology_state_machine.hh"
 import abseil;
 import fmt;
+import std.compat;
 
 using namespace locator;
 using namespace replica;

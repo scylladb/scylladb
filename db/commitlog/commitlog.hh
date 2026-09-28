@@ -9,7 +9,6 @@
 
 #pragma once
 
-#include <memory>
 
 #include "replay_position.hh"
 #include "commitlog_entry.hh"
@@ -20,6 +19,7 @@
 namespace seastar { class file; }
 
 #include "seastarx.hh"
+import std.compat;
 
 class commitlog_mutation_entry_writer;
 class commitlog_raft_batch_writer;

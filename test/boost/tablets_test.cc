@@ -10,7 +10,6 @@
 
 #include "utils/UUID.hh"
 #include <boost/test/tools/old/interface.hpp>
-#include <source_location>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/random_utils.hh"
@@ -57,13 +56,13 @@
 #include "service/strong_consistency/groups_manager.hh"
 #include "gms/gossiper.hh"
 
-#include <atomic>
 #include "utils/assert.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "transport/messages/result_message.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace service {
 // Test access to the private storage_service::topology_state_load()

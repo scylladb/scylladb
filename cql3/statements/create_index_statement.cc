@@ -42,8 +42,8 @@
 #include "tombstone_gc_extension.hh"
 #include "index/secondary_index.hh"
 
-#include <stdexcept>
 import boost;
+import std.compat;
 
 namespace cql3 {
 

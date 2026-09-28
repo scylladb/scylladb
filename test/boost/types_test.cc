@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <string_view>
 #include "test/lib/scylla_test_case.hh"
 #include "utils/UUID_gen.hh"
 #include "types/types.hh"
@@ -25,6 +24,7 @@
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
 import boost;
+import std.compat;
 
 using namespace std::literals::chrono_literals;
 using namespace std::literals::string_view_literals;

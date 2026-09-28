@@ -7,15 +7,6 @@
  */
 #pragma once
 
-#include <chrono>
-#include <cstdint>
-#include <filesystem>
-#include <memory>
-#include <optional>
-#include <ranges>
-#include <string>
-#include <string_view>
-#include <vector>
 
 
 
@@ -24,6 +15,7 @@
 #include "replica/logstor/segment_types.hh"
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 namespace replica::logstor {
 

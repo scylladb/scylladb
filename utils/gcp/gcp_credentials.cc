@@ -9,7 +9,6 @@
 
 #include "gcp_credentials.hh"
 #include <fcntl.h>
-#include <coroutine>
 
 
 
@@ -22,6 +21,7 @@ namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 import fmt;
 import jwt_cpp;
 #include <time.h>
+import std.compat;
 
 static logger gcp_cred_log("gcp_credentials");
 

@@ -8,11 +8,6 @@
  */
 
 #include "utils/assert.hh"
-#include <memory>
-#include <vector>
-#include <algorithm>
-#include <unordered_map>
-#include <ranges>
 #include "utils/chunked_vector.hh"
 
 
@@ -28,6 +23,7 @@
 #include "mutation/mutation_partition_view.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "raft_commitlog_replay_buffer.hh"
+import std.compat;
 
 static logging::logger rlogger("commitlog_replayer");
 

@@ -10,10 +10,9 @@
 #include "lang/wasm_instance_cache.hh"
 #include "rust/wasmtime_bindings.hh"
 #include "db/functions/function_name.hh"
-#include <chrono>
 #include "test/lib/scylla_test_case.hh"
-#include <atomic>
 #include <dlfcn.h>
+import std.compat;
 
 SEASTAR_TEST_CASE(test_long_udf_yields) {
     auto wasm_engine = wasmtime::create_engine(1024 * 1024);

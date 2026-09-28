@@ -9,14 +9,12 @@
 #pragma once
 
 import seastar;
-#include <vector>
-#include <memory>
-#include <span>
 
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #define LZ4_STATIC_LINKING_ONLY
 #include <lz4.h>
+import std.compat;
 
 namespace netw {
 

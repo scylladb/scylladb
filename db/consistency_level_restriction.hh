@@ -9,9 +9,9 @@
 
 #pragma once
 
-#include <unordered_map>
 #include "seastarx.hh"
 #include "db/consistency_level_type.hh"
+import std.compat;
 
 namespace db {
 

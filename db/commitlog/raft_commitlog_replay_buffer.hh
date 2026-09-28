@@ -8,15 +8,13 @@
 
 #pragma once
 
-#include <deque>
-#include <optional>
-#include <unordered_map>
 #include "utils/chunked_vector.hh"
 #include "raft/raft.hh"
 #include "dht/token.hh"
 #include "db/commitlog/replay_position.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/state_machine.hh"
+import std.compat;
 
 // Test seam, defined by commitlog_raft_replay_test.
 class raft_replay_buffer_tester;

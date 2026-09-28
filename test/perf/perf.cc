@@ -7,7 +7,6 @@
  */
 
 #include "perf.hh"
-#include <ranges>
 #include "seastarx.hh"
 #include "reader_concurrency_semaphore.hh"
 #include "schema/schema.hh"
@@ -15,10 +14,9 @@
 #include <signal.h>
 #include <time.h>
 #include "release.hh"
-#include <fstream>
-#include <stdexcept>
 #include "tracing/trace_state.hh"
 import boost;
+import std.compat;
 
 
 uint64_t perf_mallocs() {

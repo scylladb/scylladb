@@ -7,12 +7,12 @@
  */
 
 #pragma once
-#include <optional>
 #include "mutation/frozen_mutation.hh"
 #include "repair/decorated_key_with_hash.hh"
 #include "repair/hash.hh"
 #include "repair/sync_boundary.hh"
 #include "seastarx.hh"
+import std.compat;
 
 
 using is_dirty_on_master = bool_class<class is_dirty_on_master_tag>;

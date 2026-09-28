@@ -9,7 +9,6 @@
 #include "utils/assert.hh"
 #include <lua.hpp>
 #include <time.h>
-#include <random>
 
 #include "lang/lua_scylla_types.hh"
 #include "reader_permit.hh"
@@ -21,6 +20,7 @@
 #include "types/tuple.hh"
 #include "dht/i_partitioner.hh"
 import fmt;
+import std.compat;
 
 // Lua 5.4 added an extra parameter to lua_resume
 

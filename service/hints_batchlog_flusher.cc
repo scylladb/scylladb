@@ -8,8 +8,6 @@
 
 #include "service/hints_batchlog_flusher.hh"
 
-#include <algorithm>
-#include <vector>
 
 
 #include "gms/gossiper.hh"
@@ -19,6 +17,7 @@
 #include "utils/log.hh"
 #include "utils/on_internal_error.hh"
 import fmt;
+import std.compat;
 
 namespace service {
 

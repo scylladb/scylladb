@@ -13,9 +13,6 @@
 #include "shared_sstable.hh"
 #include "open_info.hh"
 #include "sstables_registry.hh"
-#include <unordered_set>
-#include <unordered_map>
-#include <variant>
 #include "schema/schema_fwd.hh"
 #include "encoding_stats.hh"
 #include "filter.hh"
@@ -46,6 +43,7 @@
 #include "utils/file_size_stats.hh"
 
 import fmt;
+import std.compat;
 
 class sstable_assertions;
 class cached_file;

@@ -8,9 +8,6 @@
 
 #pragma once
 
-#include <memory>
-#include <random>
-#include <bit>
 #include <seastar/testing/random.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_case.hh>
@@ -27,6 +24,7 @@
 #include "test/lib/random_utils.hh"
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 // Test Raft library with declarative test definitions
 //

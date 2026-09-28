@@ -10,8 +10,6 @@
 
 #pragma once
 
-#include <string_view>
-#include <unordered_map>
 
 
 #include "cql3/prepared_statements_cache.hh"
@@ -39,6 +37,7 @@
 #include "utils/enum_option.hh"
 #include "service/storage_proxy_fwd.hh"
 #include "service/pager/query_plan.hh"
+import std.compat;
 
 namespace utils {
 class chunked_string;

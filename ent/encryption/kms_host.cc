@@ -6,10 +6,6 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <deque>
-#include <unordered_map>
-#include <regex>
-#include <algorithm>
 
 
 #include <rapidxml.h>
@@ -34,6 +30,7 @@
 #include "db/config.hh"
 #include "utils/assert.hh"
 import fmt;
+import std.compat;
 
 namespace seastar::http::internal { sstring url_encode(std::string_view); }
 

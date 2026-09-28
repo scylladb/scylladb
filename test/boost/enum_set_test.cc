@@ -10,11 +10,10 @@
 
 #include "enum_set.hh"
 
-#include <iterator>
-#include <unordered_set>
 
 #include <boost/test/unit_test.hpp>
 import fmt;
+import std.compat;
 
 
 enum class fruit { apple = 3, pear = 7, banana = 8 };

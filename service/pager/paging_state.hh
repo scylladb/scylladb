@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include <optional>
 
 #include "bytes_fwd.hh"
 #include "keys/keys.hh"
@@ -20,6 +19,7 @@
 #include "locator/host_id.hh"
 #include "service/pager/query_plan.hh"
 #include "seastarx.hh"
+import std.compat;
 
 namespace service {
 

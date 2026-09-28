@@ -9,9 +9,6 @@
 #pragma once
 
 #include "message/messaging_service_fwd.hh"
-#include <cstdint>
-#include <vector>
-#include <list>
 #include "utils/UUID.hh"
 #include "dht/i_partitioner.hh"
 #include "bytes.hh"
@@ -21,6 +18,7 @@
 #include "streaming/stream_reason.hh"
 #include "sstables/open_info.hh"
 import fmt;
+import std.compat;
 
 
 namespace seastar::metrics {

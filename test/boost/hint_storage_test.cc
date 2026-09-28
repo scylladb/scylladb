@@ -9,14 +9,6 @@
 #include <boost/test/unit_test.hpp>
 #include "test/lib/scylla_test_case.hh"
 
-#include <algorithm>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <memory>
-#include <set>
-#include <string>
-#include <string_view>
 
 
 #include "db/commitlog/commitlog.hh"
@@ -29,6 +21,7 @@
 #include "utils/UUID_gen.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace fs = std::filesystem;
 

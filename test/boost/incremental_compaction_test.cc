@@ -5,9 +5,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <filesystem>
-#include <memory>
-#include <utility>
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -38,6 +35,7 @@
 #include "seastarx.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace fs = std::filesystem;
 

@@ -7,7 +7,6 @@
  */
 
 
-#include <random>
 #include "compaction/compaction_garbage_collector.hh"
 #include "mutation_query.hh"
 #include "utils/assert.hh"
@@ -55,6 +54,7 @@
 #include "readers/from_fragments.hh"
 import fmt;
 import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

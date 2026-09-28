@@ -23,9 +23,7 @@
 
 #include "service/raft/bounded_clock_adjtimex.hh"
 
-#include <chrono>
-#include <optional>
-#include <random>
+import std.compat;
 
 using namespace std::chrono_literals;
 namespace ch = std::chrono;

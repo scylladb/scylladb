@@ -6,13 +6,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 
 #include "api/api.hh"
 #include "api/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
 #include "schema/schema.hh"
+import std.compat;
 
 namespace api {
 

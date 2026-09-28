@@ -7,7 +7,6 @@
  */
 
 #include "utils/assert.hh"
-#include <iterator>
 
 #include "cql3_type.hh"
 #include "cql3/util.hh"
@@ -24,6 +23,7 @@
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
 import boost;
+import std.compat;
 
 namespace cql3 {
 

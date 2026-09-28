@@ -8,12 +8,11 @@
 
 #pragma once
 
-#include <memory>
-#include <vector>
 
 
 #include "seastarx.hh"
 #include "utils/config_file.hh"
+import std.compat;
 
 namespace db {
 

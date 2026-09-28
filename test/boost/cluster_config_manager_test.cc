@@ -8,14 +8,8 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <memory>
-#include <optional>
-#include <tuple>
-#include <variant>
-#include <vector>
 
 #undef SEASTAR_TESTING_MAIN
-#include <limits>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 
@@ -31,6 +25,7 @@
 #include "test/lib/eventually.hh"
 #include "utils/logalloc.hh"
 #include "seastarx.hh"
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(cluster_config_manager_test)
 

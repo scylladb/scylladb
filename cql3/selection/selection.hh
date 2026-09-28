@@ -21,7 +21,6 @@
 #include "cql3/values.hh"
 #include "exceptions/exceptions.hh"
 #include "unimplemented.hh"
-#include <span>
 
 namespace data_dictionary {
 class database;

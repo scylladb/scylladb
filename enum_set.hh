@@ -11,17 +11,8 @@
 #include "utils/assert.hh"
 #include "seastarx.hh"
 
-#include <algorithm>
-#include <cstddef>
-#include <cstdint>
-#include <iterator>
-#include <optional>
-#include <ranges>
-#include <stdexcept>
-#include <type_traits>
-#include <limits>
-#include <bitset>
 import seastar;
+import std.compat;
 
 /**
  *

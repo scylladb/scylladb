@@ -11,10 +11,6 @@
 #include "cql3/description.hh"
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
-#include <functional>
-#include <optional>
-#include <unordered_map>
-#include <ranges>
 
 #include "cql3/column_specification.hh"
 #include "types/types.hh"
@@ -31,6 +27,7 @@
 #include "schema_fwd.hh"
 #include "db/view/base_info.hh"
 import boost;
+import std.compat;
 
 namespace dht {
 

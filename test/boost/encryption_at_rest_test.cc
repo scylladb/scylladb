@@ -8,10 +8,6 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <cstdint>
-#include <fstream>
-#include <random>
-#include <regex>
 
 
 #include <seastar/testing/test_case.hh>
@@ -60,6 +56,7 @@
 #include "debug.hh"
 
 import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 

@@ -8,8 +8,6 @@
 
 #pragma once
 
-#include <functional>
-#include <vector>
 
 
 #include "replica/database_config.hh"
@@ -24,6 +22,7 @@
 #include "cql3/statements/batch_statement.hh"
 #include "bytes.hh"
 #include "schema/schema.hh"
+import std.compat;
 
 namespace replica {
 class database;

@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <typeindex>
 #include "init.hh"
 #include "gms/inet_address.hh"
 #include "seastarx.hh"
@@ -14,6 +13,7 @@
 
 #include "sstables/sstable_compressor_factory.hh"
 #include "gms/feature_service.hh"
+import std.compat;
 
 logging::logger startlog("init");
 

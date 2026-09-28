@@ -8,9 +8,6 @@
 
 #pragma once
 
-#include <cstdint>
-#include <memory>
-#include <optional>
 
 
 #include "reader_permit.hh"
@@ -19,6 +16,7 @@
 #include "sstables/sstable_position.hh"
 #include "sstables/shared_sstable.hh"
 #include "tracing/trace_state.hh"
+import std.compat;
 
 class compressor;
 

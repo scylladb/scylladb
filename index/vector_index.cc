@@ -22,6 +22,7 @@
 #include "types/types.hh"
 #include "cql3/statements/index_prop_defs.hh"
 import boost;
+import std.compat;
 
 namespace secondary_index {
 

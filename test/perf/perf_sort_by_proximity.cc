@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 #include "inet_address_vectors.hh"
 #include "seastarx.hh"
 
@@ -17,6 +16,7 @@
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 struct sort_by_proximity_topology {
     static constexpr size_t DCS = 1;

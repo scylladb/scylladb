@@ -12,8 +12,8 @@
 #include "replica/database_fwd.hh"
 #include "schema/schema_fwd.hh"
 #include "tasks/task_manager.hh"
+import std.compat;
 
-#include <optional>
 
 namespace sstables {
 class sstable_directory;

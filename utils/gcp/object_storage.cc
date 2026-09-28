@@ -11,9 +11,6 @@
 #include "gcp_credentials.hh"
 #include "object_storage_retry_strategy.hh"
 
-#include <algorithm>
-#include <numeric>
-#include <deque>
 
 
 #include <sys/uio.h>
@@ -31,6 +28,8 @@ namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 #include "utils/overloaded_functor.hh"
 #include "utils/assert.hh"
 import boost;
+import std.compat;
+#include <cerrno>
 
 static logger gcp_storage("gcp_storage");
 

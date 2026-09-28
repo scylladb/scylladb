@@ -6,9 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <cctype>
-#include <unordered_map>
 
 
 #include "keys/compound.hh"
@@ -25,6 +22,7 @@
 #include "utils/managed_bytes.hh"
 #include "utils/chunked_string.hh"
 import fmt;
+import std.compat;
 
 using namespace tools::utils;
 

@@ -29,8 +29,8 @@
 #include "utils/chunked_string.hh"
 #include "utils/hash.hh"
 
-#include <ranges>
 #include "gms/feature_service.hh"
+import std.compat;
 
 namespace cql3::expr {
 

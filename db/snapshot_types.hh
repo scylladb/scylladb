@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <string_view>
 
 
 #include "schema/schema_fwd.hh"
@@ -17,6 +16,7 @@
 #include "sstables/types.hh"
 #include "utils/UUID.hh"
 import fmt;
+import std.compat;
 
 namespace utils {
 template <typename, size_t>

@@ -10,13 +10,8 @@
 
 #pragma once
 
-#include <functional>
-#include <unordered_set>
-#include <unordered_map>
 #include "gms/inet_address.hh"
 #include "dht/ring_position.hh"
-#include <optional>
-#include <memory>
 #include "utils/interval.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/phased_barrier.hh"
@@ -26,6 +21,7 @@
 #include "locator/topology.hh"
 #include "locator/token_metadata_fwd.hh"
 import boost;
+import std.compat;
 
 struct sort_by_proximity_topology;
 

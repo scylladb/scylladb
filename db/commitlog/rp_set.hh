@@ -9,9 +9,9 @@
 
 #pragma once
 
-#include <unordered_map>
 
 #include "replay_position.hh"
+import std.compat;
 
 namespace db {
 

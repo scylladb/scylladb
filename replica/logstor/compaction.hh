@@ -7,7 +7,6 @@
  */
 #pragma once
 
-#include <coroutine>
 #include "types.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/chunked_vector.hh"
@@ -16,14 +15,7 @@
 #include "segment_stats.hh"
 #include "segment_ref.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
-#include <algorithm>
-#include <array>
-#include <limits>
-#include <ranges>
-#include <optional>
-#include <vector>
-#include <functional>
-#include <utility>
+import std.compat;
 
 namespace replica {
 class compaction_group;

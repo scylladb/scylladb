@@ -21,13 +21,9 @@
 #include "utils/disk-error-handler.hh"
 #include "utils/error_injection.hh"
 #include "utils/runtime.hh"
+import std.compat;
 
 // STD.
-#include <algorithm>
-#include <chrono>
-#include <exception>
-#include <utility>
-#include <vector>
 
 namespace db::hints {
 namespace internal {

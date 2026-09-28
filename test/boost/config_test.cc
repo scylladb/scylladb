@@ -9,7 +9,6 @@
 
 #include <boost/test/unit_test.hpp>
 #include <cstdlib>
-#include <iostream>
 
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
@@ -20,6 +19,7 @@
 import fmt;
 import boost;
 import yaml_cpp;
+import std.compat;
 
 using namespace db;
 

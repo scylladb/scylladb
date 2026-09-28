@@ -15,13 +15,10 @@
 #include <boost/test/unit_test.hpp>
 
 
-#include <random>
-#include <algorithm>
-#include <array>
-#include <cmath>
 
 #include "db/heat_load_balance.hh"
 import boost;
+import std.compat;
 
 // me_first() cycles the node_hit_rate vector to have "me" as first, as we
 // expect to happen in practice on real nodes. We are worried about bugs in

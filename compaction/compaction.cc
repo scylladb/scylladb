@@ -9,14 +9,7 @@
 /*
  */
 
-#include <vector>
-#include <map>
-#include <functional>
-#include <utility>
-#include <cassert>
-#include <algorithm>
 
-#include <ranges>
 
 
 #include "compaction/compaction_garbage_collector.hh"
@@ -48,6 +41,8 @@
 #include "tombstone_gc.hh"
 #include "replica/database.hh"
 #include "mutation/timestamp.hh"
+import std.compat;
+#include <cassert>
 
 
 can_gc_fn always_gc = [] (tombstone, is_shadowable) { return true; };

@@ -8,10 +8,7 @@
 
 #pragma once
 
-#include <chrono>
 
-#include <stdexcept>
-#include <unordered_map>
 
 #include "utils/log.hh"
 #include "raft/raft.hh"
@@ -20,6 +17,7 @@
 #include "db/view/view_building_state.hh"
 #include "service/qos/service_level_controller.hh"
 #include "locator/tablet_types.hh"
+import std.compat;
 
 namespace db {
 class cluster_config_manager;

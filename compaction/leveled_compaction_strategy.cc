@@ -10,8 +10,8 @@
 #include "leveled_manifest.hh"
 #include "compaction_strategy_state.hh"
 #include "sstables/sstable_set_impl.hh"
-#include <algorithm>
 #include "tombstone_gc.hh"
+import std.compat;
 
 namespace compaction {
 

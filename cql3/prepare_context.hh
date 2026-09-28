@@ -12,11 +12,9 @@
 
 #include "seastarx.hh"
 
-#include <optional>
-#include <vector>
-#include <cstddef>
 #include "cql3/expr/expression.hh"
 #include "cql3/dialect.hh"
+import std.compat;
 
 class schema;
 

@@ -9,15 +9,10 @@
 #pragma once
 
 #include "seastarx.hh"
-#include <cstddef>
-#include <functional>
-#include <memory>
-#include <span>
-#include <variant>
-#include <vector>
 #include "schema/schema_fwd.hh"
 #include "service_permit.hh"
 #include "utils/rjson.hh"
+import std.compat;
 
 namespace s3 { class client; }
 namespace service { class storage_proxy; }

@@ -8,18 +8,14 @@
 
 #pragma once
 
-#include <ranges>
-#include <iostream>
 #include "seastarx.hh"
 #include "utils/extremum_tracking.hh"
 #include "utils/estimated_histogram.hh"
 #include <seastar/testing/linux_perf_event.hh>
 #include "reader_permit.hh"
 
-#include <chrono>
-#include <iosfwd>
-#include <vector>
 import jsoncpp;
+import std.compat;
 
 template <typename Func>
 void time_it(Func func, int iterations = 5, int iterations_between_clock_readings = 1000) {

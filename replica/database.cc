@@ -6,9 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
-#include <exception>
 #include "db/view/view.hh"
 #include "locator/network_topology_strategy.hh"
 #include "locator/tablets.hh"
@@ -24,7 +22,6 @@
 #include "utils/lister.hh"
 #include "replica/database.hh"
 #include "replica/streaming_reader_lifecycle_policy.hh"
-#include <memory>
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "db/system_keyspace_sstables_registry.hh"
@@ -81,12 +78,11 @@
 #include "service/paxos/paxos_state.hh"
 #include "tracing/trace_keyspace_helper.hh"
 
-#include <algorithm>
-#include <flat_set>
 #include "service/topology_state_machine.hh"
 #include "replica/compaction_group.hh"
 import fmt;
 import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 using namespace db;

@@ -8,12 +8,11 @@
 
 #pragma once
 
-#include <memory>
-#include <vector>
 #include "gc_clock.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/phased_barrier.hh"
 #include "readers/multishard.hh"
+import std.compat;
 
 namespace replica { class database; }
 

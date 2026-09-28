@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <algorithm>
-#include <cstdint>
-#include <limits>
+import std.compat;
 
 namespace utils {
 

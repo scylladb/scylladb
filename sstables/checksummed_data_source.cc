@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstdint>
-#include <coroutine>
 
 
 #include "types.hh"
@@ -15,6 +13,7 @@
 #include "checksum_utils.hh"
 #include "data_source_types.hh"
 #include "checksummed_data_source.hh"
+import std.compat;
 
 namespace sstables {
 

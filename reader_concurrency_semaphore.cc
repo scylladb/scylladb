@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <utility>
 #include <sys/uio.h>
 
 #include "reader_concurrency_semaphore.hh"
@@ -18,6 +17,7 @@
 #include "utils/human_readable.hh"
 #include "utils/memory_limit_reached.hh"
 #include "tracing/trace_state.hh"
+import std.compat;
 
 logger rcslog("reader_concurrency_semaphore");
 

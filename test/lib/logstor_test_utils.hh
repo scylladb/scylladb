@@ -7,14 +7,6 @@
  */
 #pragma once
 
-#include <algorithm>
-#include <filesystem>
-#include <map>
-#include <memory>
-#include <stdexcept>
-#include <string>
-#include <utility>
-#include <vector>
 
 #include <boost/test/unit_test.hpp>
 
@@ -33,6 +25,7 @@
 #include "schema/schema_fwd.hh"
 #include "utils/updateable_value.hh"
 import fmt;
+import std.compat;
 
 // What a test needs around a logstor instance to write to it and read from it: the cache it shares
 // with the row cache of a database, and a compaction group to write into. A test has neither a

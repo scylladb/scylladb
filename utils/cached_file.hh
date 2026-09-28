@@ -19,9 +19,8 @@
 #include "tracing/trace_state.hh"
 #include "utils/cached_file_stats.hh"
 
-#include <functional>
-#include <span>
 #include "seastarx.hh"
+import std.compat;
 
 
 /// \brief A read-through cache of a file.

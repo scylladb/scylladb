@@ -8,11 +8,6 @@
 
 #pragma once
 
-#include <string>
-#include <optional>
-#include <filesystem>
-#include <unordered_map>
-#include <span>
 
 
 #include "utils/lister.hh"
@@ -20,6 +15,7 @@
 #include "sstables/storage.hh"
 #include "sstables/types.hh"
 import fmt;
+import std.compat;
 
 namespace seastar {
 class abort_source;

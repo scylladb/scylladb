@@ -11,7 +11,6 @@
 
 #pragma once
 
-#include <variant>
 #include "absl-flat_hash_map.hh"
 #include "gms/endpoint_state.hh"
 #include "gms/i_endpoint_state_change_subscriber.hh"
@@ -47,6 +46,7 @@
 #include "utils/sequenced_set.hh"
 #include "utils/serialized_action.hh"
 #include "service/topology_coordinator.hh"
+import std.compat;
 
 class node_ops_cmd_request;
 class node_ops_cmd_response;

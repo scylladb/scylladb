@@ -11,12 +11,9 @@
 #include <sys/uio.h>
 #include "seastarx.hh"
 #include <seastar/util/internal/iovec_utils.hh>
-#include <utility>
 #include <sys/stat.h>
-#include <cassert>
-#include <coroutine>
-#include <memory>
 #include "utils/assert.hh"
+import std.compat;
 
 
 class noop_file_impl : public file_impl {

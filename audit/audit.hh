@@ -18,12 +18,8 @@
 #include "audit/preprocessed_audit_rules.hh"
 
 #include "enum_set.hh"
+import std.compat;
 
-#include <functional>
-#include <memory>
-#include <optional>
-#include <set>
-#include <vector>
 
 namespace db {
 

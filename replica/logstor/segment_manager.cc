@@ -18,17 +18,14 @@
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/compaction_driver.hh"
 #include "replica/logstor/compaction_policy.hh"
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <concepts>
-#include <type_traits>
 #include "replica/logstor/write_buffer.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 #include "utils/serialized_action.hh"
 #include "replica/logstor/recovery_catalog.hh"
 import abseil;
+import std.compat;
+#include <cerrno>
 
 namespace replica::logstor {
 

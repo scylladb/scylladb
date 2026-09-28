@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <iosfwd>
 
 
-#include <ranges>
 
 #include "schema/schema_fwd.hh"
 #include "tombstone.hh"
@@ -31,6 +29,7 @@
 #ifdef SEASTAR_DEBUG
 #include "utils/assert.hh"
 import boost;
+import std.compat;
 #endif
 
 class mutation_fragment;

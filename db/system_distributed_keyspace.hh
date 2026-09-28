@@ -15,11 +15,9 @@
 #include "locator/host_id.hh"
 #include "dht/token.hh"
 #include "sstables/types.hh"
+import std.compat;
 
-#include <chrono>
 
-#include <optional>
-#include <unordered_map>
 
 namespace cql3 {
 class query_processor;

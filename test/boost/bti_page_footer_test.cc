@@ -11,7 +11,6 @@
 // table, and the raw data (row index headers and the Partitions.db trailer)
 // that is written around the footers.
 
-#include <random>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_case.hh>
 #include "sstables/compress.hh"
@@ -30,6 +29,7 @@
 #include "utils/cached_file.hh"
 #include "utils/i_filter.hh"
 #include "utils/memory_data_sink.hh"
+import std.compat;
 
 using namespace sstables::trie;
 using sstables::sstable_position;

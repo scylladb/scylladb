@@ -8,8 +8,8 @@
 
 #pragma once
 
-#include <cstddef>
 import seastar;
+import std.compat;
 
 namespace replica {
 

@@ -10,7 +10,7 @@
 #include "utils/assert.hh"
 #include "utils/on_internal_error.hh"
 
-#include <algorithm>
+import std.compat;
 
 
 position_range position_range::from_range(const query::clustering_range& range) {

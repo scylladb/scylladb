@@ -9,7 +9,7 @@
 
 #include "raft/bounded_clock.hh"
 
-#include <chrono>
+import std.compat;
 
 namespace service {
 

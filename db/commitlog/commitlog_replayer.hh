@@ -9,11 +9,10 @@
 
 #pragma once
 
-#include <functional>
-#include <memory>
 
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"
+import std.compat;
 
 namespace replica {
 class database;

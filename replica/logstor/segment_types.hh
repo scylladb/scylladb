@@ -7,10 +7,8 @@
  */
 #pragma once
 
-#include <compare>
-#include <cstdint>
-#include <limits>
 import fmt;
+import std.compat;
 
 // The identifiers and positions of segments and of the records in them. They depend on nothing
 // else in logstor, so that headers included nearly everywhere, such as replica/database.hh,

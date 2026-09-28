@@ -8,8 +8,6 @@
 
 #include "db/cluster_config_manager.hh"
 
-#include <algorithm>
-#include <utility>
 
 
 
@@ -23,6 +21,7 @@
 #include "utils/on_internal_error.hh"
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 namespace db {
 

@@ -17,12 +17,9 @@
 #include "utils/div_ceil.hh"
 #include "utils/pretty_printers.hh"
 
-#include <coroutine>
 
-#include <functional>
-#include <optional>
-#include <vector>
 import abseil;
+import std.compat;
 
 namespace locator {
 

@@ -8,15 +8,13 @@
 
 #pragma once
 
-#include <optional>
-#include <span>
-#include <tuple>
 #include "gc_clock.hh"
 #include "db/commitlog/replay_position.hh"
 #include "dht/token.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/interval.hh"
 #include "utils/chunked_vector.hh"
+import std.compat;
 
 namespace locator { class abstract_replication_strategy; }
 namespace db { class system_keyspace; }

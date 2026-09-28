@@ -8,10 +8,6 @@
 
 #pragma once
 
-#include <optional>
-#include <vector>
-#include <map>
-#include <memory>
 
 
 #include "compaction_strategy_type.hh"
@@ -19,6 +15,7 @@
 #include "compaction_strategy_impl.hh"
 #include "compaction_backlog_manager.hh"
 #include "sstables/shared_sstable.hh"
+import std.compat;
 
 namespace sstables {
 class sstable_set_impl;

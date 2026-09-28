@@ -45,8 +45,6 @@
 #include "cql3/query_processor.hh"
 #include "auth/authenticator.hh"
 
-#include <cassert>
-#include <string>
 
 #include <snappy-c.h>
 #include <lz4.h>
@@ -66,6 +64,8 @@
 #include "utils/histogram_metrics_helper.hh"
 #include "utils/error_injection.hh"
 #include "audit/audit.hh"
+#include <cassert>
+import std.compat;
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;

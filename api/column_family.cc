@@ -17,14 +17,11 @@ using namespace std::chrono_literals;
 #include "api/api-doc/compaction_manager.json.hh"
 #include "api/api-doc/storage_service.json.hh"
 #include "api/api-doc/system.json.hh"
-#include <vector>
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/metadata_collector.hh"
 #include "utils/assert.hh"
 #include "utils/estimated_histogram.hh"
-#include <algorithm>
-#include <sstream>
 #include "db/data_listeners.hh"
 #include "db/config.hh"
 #include "db/extensions.hh"
@@ -33,6 +30,7 @@ using namespace std::chrono_literals;
 #include "compaction/compaction_manager.hh"
 #include "unimplemented.hh"
 import fmt;
+import std.compat;
 
 extern logging::logger apilog;
 

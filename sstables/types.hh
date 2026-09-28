@@ -19,16 +19,12 @@
 #include "sstables/key.hh"
 #include "sstables/file_writer.hh"
 #include "db/commitlog/replay_position.hh"
-#include <vector>
-#include <unordered_map>
-#include <type_traits>
-#include <concepts>
-#include <bit>
 #include "version.hh"
 #include "encoding_stats.hh"
 #include "types_fwd.hh"
 #include "schema/schema_fwd.hh"
 import boost;
+import std.compat;
 
 // While the sstable code works with char, bytes_view works with int8_t
 // (signed char). Rather than change all the code, let's do a cast.

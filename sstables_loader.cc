@@ -33,11 +33,10 @@
 #include "utils/rjson.hh"
 #include "table_helper.hh"
 
-#include <cfloat>
-#include <algorithm>
-#include <set>
 #include "utils/assert.hh"
 import fmt;
+#include <cfloat>
+import std.compat;
 
 static logging::logger llog("sstables_loader");
 

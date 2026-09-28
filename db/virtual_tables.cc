@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 
 #include "auth/authenticated_user.hh"
@@ -46,6 +45,7 @@
 #include "idl/storage_proxy.dist.hh"
 #include "vector_search/vector_store_client.hh"
 import boost;
+import std.compat;
 
 using namespace locator;
 

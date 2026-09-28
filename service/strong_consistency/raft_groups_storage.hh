@@ -12,14 +12,11 @@
 #include "utils/UUID.hh"
 #include "utils/chunked_vector.hh"
 
-#include <optional>
-#include <vector>
-#include <deque>
-#include <functional>
 
 
 #include "seastarx.hh"
 #include "raft_commitlog.hh"
+import std.compat;
 
 namespace cql3 {
 

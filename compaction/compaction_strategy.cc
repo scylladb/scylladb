@@ -9,8 +9,6 @@
 /*
  */
 
-#include <vector>
-#include <chrono>
 #include "sstables/shared_sstable.hh"
 #include "sstables/sstables.hh"
 #include "compaction_strategy.hh"
@@ -29,6 +27,7 @@
 #include "sstables/sstable_set_impl.hh"
 #include "tombstone_gc.hh"
 import fmt;
+import std.compat;
 
 namespace compaction {
 

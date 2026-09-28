@@ -8,7 +8,6 @@
  */
 
 #include "db/hints/internal/hint_storage.hh"
-#include <coroutine>
 
 
 // Seastar features.
@@ -20,17 +19,8 @@
 #include "utils/lister.hh"
 
 // STD.
-#include <concepts>
-#include <filesystem>
-#include <functional>
-#include <list>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <type_traits>
-#include <unordered_map>
-#include <vector>
 import fmt;
+import std.compat;
 
 namespace fs = std::filesystem;
 

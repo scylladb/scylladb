@@ -9,13 +9,9 @@
 #include <seastar/testing/perf_tests.hh>
 #include <seastar/testing/random.hh>
 
-#include <algorithm>
-#include <limits>
-#include <numeric>
-#include <random>
-#include <vector>
 
 #include "utils/array-search.hh"
+import std.compat;
 
 namespace {
 

@@ -10,8 +10,6 @@
 
 #pragma once
 
-#include <memory>
-#include <optional>
 
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"
@@ -20,6 +18,7 @@
 #include "gc_clock.hh"
 #include "service/raft/group0_state_machine.hh"
 #include "service/maintenance_mode.hh"
+import std.compat;
 
 class mutation;
 

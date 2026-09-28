@@ -7,20 +7,18 @@
  */
 
 #include "token_metadata.hh"
-#include <optional>
 #include "locator/snitch_base.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/log.hh"
 #include "partition_range_compat.hh"
-#include <unordered_map>
-#include <algorithm>
 #include "utils/assert.hh"
 #include "utils/stall_free.hh"
 #include "gms/gossiper.hh"
 #include "service/topology_state_machine.hh"
 import boost;
+import std.compat;
 
 namespace locator {
 

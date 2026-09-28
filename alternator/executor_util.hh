@@ -15,14 +15,6 @@
 
 #pragma once
 
-#include <map>
-#include <optional>
-#include <set>
-#include <string>
-#include <string_view>
-#include <unordered_map>
-#include <unordered_set>
-#include <vector>
 
 
 #include "utils/rjson.hh"
@@ -34,6 +26,7 @@
 #include "audit/audit_info.hh"
 #include "utils/managed_bytes.hh"
 #include "exceptions/coordinator_result.hh"
+import std.compat;
 
 class index_metadata;
 

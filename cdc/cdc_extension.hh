@@ -7,7 +7,6 @@
 
 #pragma once
 
-#include <map>
 
 
 #include "bytes_fwd.hh"
@@ -15,6 +14,7 @@
 #include "gc_clock.hh"
 #include "schema/schema.hh"
 #include "serializer_impl.hh"
+import std.compat;
 
 namespace cdc {
 

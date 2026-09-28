@@ -6,11 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <random>
 
 #include "test/perf/perf_sstable.hh"
 #include "utils/assert.hh"
 import boost;
+import std.compat;
 
 using namespace sstables;
 

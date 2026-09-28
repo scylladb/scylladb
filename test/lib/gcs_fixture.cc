@@ -6,11 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <string>
-#include <coroutine>
-#include <memory>
-#include <regex>
-#include <iostream>
 
 
 #include "gcs_fixture.hh"
@@ -23,6 +18,7 @@
 #include "utils/http.hh"
 #include "seastarx.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 namespace fs = std::filesystem;
 namespace tp = tests::proc;

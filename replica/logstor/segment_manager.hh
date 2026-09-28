@@ -7,10 +7,6 @@
  */
 #pragma once
 
-#include <chrono>
-#include <cstdint>
-#include <filesystem>
-#include <functional>
 #include "bytes_fwd.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "replica/logstor/segment_io.hh"
@@ -19,6 +15,7 @@
 #include "replica/logstor/segment_stats.hh"
 #include "types.hh"
 #include "utils/updateable_value.hh"
+import std.compat;
 
 namespace replica {
 

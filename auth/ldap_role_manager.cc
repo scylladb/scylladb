@@ -9,7 +9,6 @@
 #include "ldap_role_manager.hh"
 
 #include <ldap.h>
-#include <vector>
 
 #include "common.hh"
 #include "auth/config.hh"
@@ -20,6 +19,7 @@
 #include "utils/exponential_backoff_retry.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace {
 

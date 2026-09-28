@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <chrono>
 #include "schema/schema.hh"
 #include "gc_clock.hh"
 #include "tombstone_gc.hh"
@@ -20,6 +19,7 @@
 #include "gms/feature_service.hh"
 #include "compaction/compaction_manager.hh"
 import boost;
+import std.compat;
 
 extern logging::logger dblog;
 

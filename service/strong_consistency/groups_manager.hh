@@ -20,9 +20,8 @@
 #include "utils/hash.hh"
 
 
-#include <deque>
-#include <source_location>
 #include "seastarx.hh"
+import std.compat;
 
 namespace cql3 {
 class query_processor;

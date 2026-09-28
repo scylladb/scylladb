@@ -6,20 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <cctype>
-#include <chrono>
-#include <concepts>
 #include <cstdlib>
-#include <future>
-#include <limits>
-#include <iterator>
-#include <numeric>
-#include <fstream>
 
-#include <stdexcept>
-#include <ranges>
-#include <unordered_map>
 #include <unistd.h>
 #include <time.h>
 
@@ -43,6 +31,9 @@
 #include <string.h> // strerror_r()
 import fmt;
 import boost;
+import std.compat;
+#include <cerrno>
+#include <cctype>
 
 namespace bpo = boost::program_options;
 
