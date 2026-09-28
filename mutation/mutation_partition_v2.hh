@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <boost/intrusive/parent_from_member.hpp>
-
 #include "mutation_partition.hh"
+import boost;
 
 #include <ranges>
 

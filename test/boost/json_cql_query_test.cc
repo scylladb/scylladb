@@ -8,7 +8,6 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
 
 #include <seastar/net/inet_address.hh>
 
@@ -27,6 +26,7 @@
 #include "types/list.hh"
 #include "utils/rjson.hh"
 #include "replica/database.hh"
+import boost;
 
 BOOST_AUTO_TEST_SUITE(json_cql_query_test)
 

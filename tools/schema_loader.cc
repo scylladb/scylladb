@@ -8,7 +8,6 @@
 
 #include "utils/assert.hh"
 #include <algorithm>
-#include <boost/algorithm/string.hpp>
 #include <seastar/core/fstream.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/short_streams.hh>
@@ -54,6 +53,7 @@
 #include "tools/read_mutation.hh"
 #include "view_info.hh"
 import fmt;
+import boost;
 
 namespace {
 

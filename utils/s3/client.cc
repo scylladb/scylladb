@@ -41,7 +41,6 @@
 #include <seastar/util/lazy.hh>
 #include <seastar/http/request.hh>
 #include <seastar/http/exception.hh>
-#include <boost/algorithm/string/replace.hpp>
 #include "default_aws_retry_strategy.hh"
 #include "utils/s3/aws_throttling_controller.hh"
 #include "utils/s3/noop_throttling_controller.hh"
@@ -64,6 +63,7 @@
 #include "db_clock.hh"
 #include "utils/log.hh"
 import fmt;
+import boost;
 
 using namespace std::chrono_literals;
 using namespace aws;

@@ -8,7 +8,6 @@
 
 #include "utils/assert.hh"
 #include <iterator>
-#include <boost/regex.hpp>
 
 #include "cql3_type.hh"
 #include "cql3/util.hh"
@@ -24,6 +23,7 @@
 #include "types/concrete_types.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
+import boost;
 
 namespace cql3 {
 

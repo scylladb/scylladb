@@ -21,7 +21,7 @@
 #include "utils/small_vector.hh"
 #include "utils/updateable_value.hh"
 #include <seastar/core/units.hh>
-#include <boost/regex.hpp>
+import boost;
 
 struct client_data;
 

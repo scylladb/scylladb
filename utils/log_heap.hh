@@ -16,10 +16,10 @@
 #include <iterator>
 #include <type_traits>
 #include <sys/types.h> // ssize_t
-#include <boost/intrusive/list.hpp>
 #include <limits>
 #include <seastar/core/bitops.hh>
 #include "seastarx.hh"
+import boost;
 
 namespace bi = boost::intrusive;
 

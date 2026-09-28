@@ -35,8 +35,6 @@
 #include <seastar/coroutine/switch_to.hh>
 #include <chrono>
 #include "locator/host_id.hh"
-#include <boost/range/algorithm/set_algorithm.hpp>
-#include <boost/range/algorithm/partition.hpp>
 #include <utility>
 #include "gms/generation-number.hh"
 #include "locator/token_metadata.hh"
@@ -52,6 +50,7 @@
 #include "service/topology_state_machine.hh"
 #include "raft/raft_fwd.hh"
 import fmt;
+import boost;
 
 namespace gms {
 

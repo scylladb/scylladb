@@ -11,8 +11,6 @@
 #include <cerrno>
 #include <algorithm>
 #include <cctype>
-#include <boost/algorithm/string.hpp>
-#include <boost/algorithm/string/erase.hpp>
 
 #include <exception>
 #include <stdexcept>
@@ -43,6 +41,7 @@
 #include "utils/checked-file-impl.hh"
 #include "utils/io-wrappers.hh"
 import fmt;
+import boost;
 
 namespace sstables {
 

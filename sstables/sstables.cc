@@ -8,6 +8,8 @@
 
 #include "utils/log.hh"
 #include <atomic>
+#include <cmath>
+#include <complex>
 #include <concepts>
 #include <cstdlib>
 #include <vector>
@@ -57,8 +59,6 @@
 #include "digest_checked_data_source.hh"
 #include "index_reader.hh"
 #include "downsampling.hh"
-#include <boost/algorithm/string.hpp>
-#include <boost/regex.hpp>
 #include <seastar/core/align.hh>
 #include <sys/stat.h>
 #include "mutation/range_tombstone_list.hh"
@@ -102,6 +102,7 @@
 #include "db/system_keyspace.hh"
 #include "utils/assert.hh"
 import fmt;
+import boost;
 
 thread_local disk_error_signal_type sstable_read_error;
 thread_local disk_error_signal_type sstable_write_error;

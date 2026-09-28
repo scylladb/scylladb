@@ -8,7 +8,6 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <boost/program_options.hpp>
 #include <cstdlib>
 #include <iostream>
 
@@ -21,6 +20,7 @@
 #include "db/object_storage_endpoint_param.hh"
 #include "utils/updateable_value.hh"
 import fmt;
+import boost;
 
 using namespace db;
 

@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/lexical_cast.hpp>
 #include <algorithm>
 #include "cql3/cql3_type.hh"
 #include "cql3/description.hh"
@@ -27,15 +26,10 @@
 #include <chrono>
 #include <sstream>
 #include <string>
-#include <boost/regex.hpp>
 #include <concepts>
 #include <ctime>
 #include <cstdlib>
 #include <netinet/in.h>
-#include <boost/date_time/posix_time/posix_time.hpp>
-#include <boost/date_time/c_local_time_adjustor.hpp>
-#include <boost/locale/encoding_utf.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
 #include <seastar/net/inet_address.hh>
 #include <type_traits>
 #include <unordered_set>
@@ -57,6 +51,7 @@
 #include "types/set.hh"
 #include "types/listlike_partial_deserializing_iterator.hh"
 import fmt;
+import boost;
 
 static_assert(std::is_nothrow_move_constructible_v<data_value>);
 static_assert(std::is_nothrow_move_assignable_v<data_value>);

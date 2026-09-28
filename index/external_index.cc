@@ -18,8 +18,8 @@
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 
-#include <boost/algorithm/string.hpp>
 #include <ranges>
+import boost;
 
 namespace secondary_index {
 
