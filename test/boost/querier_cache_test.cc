@@ -18,12 +18,9 @@
 #include "test/lib/eventually.hh"
 #include "db/config.hh"
 
-#include <seastar/core/sleep.hh>
-#include <seastar/core/thread.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
 
 #include "readers/from_mutations.hh"
 #include "readers/empty.hh"

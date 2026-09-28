@@ -18,7 +18,6 @@
 #include "tasks/virtual_task_hint.hh"
 #include "utils/UUID_gen.hh"
 #include <cmath>
-#include <seastar/coroutine/maybe_yield.hh>
 
 namespace service {
 

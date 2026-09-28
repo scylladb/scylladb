@@ -22,17 +22,6 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/byteorder.hh>
 
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"

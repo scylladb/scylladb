@@ -14,7 +14,6 @@
 #include <boost/test/unit_test.hpp>
 
 
-#include <seastar/net/inet_address.hh>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -26,8 +25,6 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/eventually.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
 #include "transport/messages/result_message.hh"
 #include "transport/messages/result_message_base.hh"
 #include "types/types.hh"
@@ -63,7 +60,6 @@
 #include "db/cluster_config_registry.hh"
 #include "locator/token_metadata.hh"
 #include "locator/topology.hh"
-#include <seastar/core/smp.hh>
 #include "seastarx.hh"
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"

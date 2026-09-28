@@ -6,10 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/later.hh>
 #include <numeric>
 #include <variant>
 #include "utils/small_vector.hh"
@@ -19,7 +15,6 @@
 #include "advanced_rpc_compressor_protocol.hh"
 #include "stream_compressor.hh"
 #include "dict_trainer.hh"
-#include <seastar/core/on_internal_error.hh>
 #include "utils/assert.hh"
 
 namespace netw {

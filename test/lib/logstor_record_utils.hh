@@ -13,9 +13,6 @@
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/util/memory-data-source.hh>
 
 #include "dht/i_partitioner.hh"
 #include "mutation/mutation.hh"

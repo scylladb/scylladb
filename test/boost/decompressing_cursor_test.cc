@@ -7,6 +7,8 @@
  */
 
 #include "sstables/decompressing_cursor.hh"
+#include <sys/uio.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <array>
@@ -18,11 +20,7 @@
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/file.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/later.hh>
-#include <seastar/util/memory-data-source.hh>
 
 #include "sstables/checksum_utils.hh"
 #include "sstables/compress.hh"

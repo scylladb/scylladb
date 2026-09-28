@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "replica/logstor/segment_file.hh"
+#include <cerrno>
 
 #include <algorithm>
 #include <charconv>
@@ -19,15 +20,6 @@
 #include <utility>
 #include <vector>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/try_future.hh>
 
 #include "exceptions/exceptions.hh"
 #include "replica/logstor/ondisk.hh"

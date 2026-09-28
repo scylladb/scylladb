@@ -11,14 +11,6 @@
 #include <regex>
 #include <algorithm>
 
-#include <seastar/net/dns.hh>
-#include <seastar/net/api.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/json/formatter.hh>
-#include <seastar/http/url.hh>
 
 #include <rapidxml.h>
 
@@ -42,6 +34,8 @@
 #include "db/config.hh"
 #include "utils/assert.hh"
 import fmt;
+
+namespace seastar::http::internal { sstring url_encode(std::string_view); }
 
 using namespace std::chrono_literals;
 using namespace std::string_literals;

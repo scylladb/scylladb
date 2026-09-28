@@ -10,17 +10,14 @@
 #include "seekable_source.hh"
 #include <sys/uio.h>
 #include "seastarx.hh"
+#include <seastar/util/internal/iovec_utils.hh>
 #include <utility>
 #include <sys/stat.h>
-#include <seastar/util/internal/iovec_utils.hh>
-#include <seastar/util/memory-data-sink.hh>
-#include <seastar/util/memory-data-source.hh>
 #include <cassert>
 #include <coroutine>
 #include <memory>
 #include "utils/assert.hh"
 
-using namespace seastar;
 
 class noop_file_impl : public file_impl {
 public:
@@ -138,7 +135,7 @@ file create_file_for_sink(data_sink sink) {
         }
 
         future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent*) override {
-            internal::sanitize_iovecs(iov, _disk_read_dma_alignment);
+            seastar::internal::sanitize_iovecs(iov, _disk_read_dma_alignment);
             size_t res = 0;
             for (auto& iv : iov) {
                 res += co_await do_write_dma(pos + res, iv.iov_base, iv.iov_len);

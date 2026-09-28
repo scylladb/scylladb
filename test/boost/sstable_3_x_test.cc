@@ -14,12 +14,8 @@ import fmt;
 
 #include <boost/test/unit_test.hpp>
 
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/file.hh>
 
 #include "sstables/sstables.hh"
 #include "compaction/compaction_manager.hh"

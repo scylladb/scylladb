@@ -10,8 +10,6 @@
 #include <seastar/testing/on_internal_error.hh>
 #include <unordered_set>
 #include <ranges>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/smp.hh>
 
 #include "db/config.hh"
 #include "raft/raft.hh"

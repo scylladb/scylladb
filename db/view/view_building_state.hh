@@ -10,7 +10,6 @@
 #pragma once
 
 #include <ranges>
-#include <seastar/core/condition-variable.hh>
 #include "db/view/view_build_status.hh"
 #include "locator/host_id.hh"
 #include "locator/tablet_types.hh"

@@ -24,24 +24,6 @@
 #else
 #include <rapidxml/rapidxml.hpp>
 #endif
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/pipe.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/units.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/lazy.hh>
-#include <seastar/http/request.hh>
-#include <seastar/http/url.hh>
-#include <seastar/http/exception.hh>
 
 namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 #include "default_aws_retry_strategy.hh"

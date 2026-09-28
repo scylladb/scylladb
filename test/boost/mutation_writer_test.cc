@@ -6,12 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/thread.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/bool_class.hh>
-#include <seastar/util/closeable.hh>
 
 #include "mutation/mutation_fragment.hh"
 #include "mutation/mutation_rebuilder.hh"

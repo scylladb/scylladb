@@ -11,11 +11,6 @@
 #include <functional>
 #include <vector>
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
 
 #include "replica/database_config.hh"
 #include "locator/token_metadata.hh"

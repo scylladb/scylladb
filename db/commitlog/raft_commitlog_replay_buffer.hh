@@ -11,7 +11,6 @@
 #include <deque>
 #include <optional>
 #include <unordered_map>
-#include <seastar/core/future.hh>
 #include "utils/chunked_vector.hh"
 #include "raft/raft.hh"
 #include "dht/token.hh"

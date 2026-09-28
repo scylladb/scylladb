@@ -8,16 +8,11 @@
 
 #pragma once
 
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/future.hh>
 
 #include "protocol_server.hh"
 #include "service/maintenance_mode.hh"
 #include "seastarx.hh"
 
-using namespace seastar;
 
 namespace auth { class service; }
 namespace service {

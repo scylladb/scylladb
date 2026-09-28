@@ -27,7 +27,6 @@
 #include "transport/messages/result_message.hh"
 #include "types/types.hh"
 #include "auth/service.hh"
-#include <seastar/core/when_all.hh>
 import fmt;
 
 auto make_manager(cql_test_env& env) {

@@ -19,9 +19,6 @@
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
 #include "utils/hash.hh"
 
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 #include <deque>
 #include <source_location>

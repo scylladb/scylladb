@@ -9,11 +9,6 @@
 
 #include <cstdint>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/util/defer.hh>
 
 #include "exceptions/exceptions.hh"
 #include "service/raft/raft_group0_client.hh"

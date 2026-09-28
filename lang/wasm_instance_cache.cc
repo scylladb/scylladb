@@ -8,12 +8,7 @@
 
 #include "lang/wasm_instance_cache.hh"
 #include "lang/wasm.hh"
-#include <seastar/core/metrics.hh>
-#include <seastar/core/scheduling.hh>
 #include <exception>
-#include <seastar/core/units.hh>
-#include <seastar/core/shared_mutex.hh>
-#include <seastar/util/defer.hh>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -28,7 +23,7 @@ static size_t compiled_size(const wasmtime::Module& module) noexcept {
 static size_t wasm_stack_size() noexcept {
     // Wasm stack contains 2 stacks - one for wasm functions and one for
     // host functions, both of which are 128KB - and a guard page.
-    return 256 * KB + getpagesize();
+    return 256 * seastar::KB + getpagesize();
 }
 
 module_handle::module_handle(wasmtime::Module& module, instance_cache& cache, wasmtime::Engine& engine)
@@ -49,7 +44,7 @@ module_handle::~module_handle() noexcept {
     _cache.remove_module_ref(_module);
 }
 
-static constexpr size_t WASM_PAGE_SIZE = 64 * KB;
+static constexpr size_t WASM_PAGE_SIZE = 64 * seastar::KB;
 
 instance_cache::stats& instance_cache::shard_stats() {
     return _stats;

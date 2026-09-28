@@ -28,9 +28,6 @@
 
 #include <algorithm>
 #include <unordered_map>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 namespace db {
 

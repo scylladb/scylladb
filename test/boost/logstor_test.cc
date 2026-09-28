@@ -18,18 +18,6 @@
 #include <ranges>
 #include <span>
 #include <vector>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/util/memory-data-source.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/core/with_timeout.hh>
 
 #include "exceptions/exceptions.hh"
 #include "mutation/canonical_mutation.hh"
@@ -53,8 +41,6 @@
 #include "db/schema_tables.hh"
 #include "gms/feature_service.hh"
 #include "init.hh"
-#include <seastar/core/metrics_api.hh>
-#include <seastar/core/simple-stream.hh>
 #include "partition_slice_builder.hh"
 #include "serializer_impl.hh"
 #include "test/lib/exception_utils.hh"

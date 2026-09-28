@@ -12,8 +12,6 @@
 
 #include <algorithm>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 
 position_range position_range::from_range(const query::clustering_range& range) {
     auto bv_range = bound_view::from_range(range);

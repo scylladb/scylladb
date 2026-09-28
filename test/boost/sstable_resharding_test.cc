@@ -2,10 +2,6 @@
 #include <memory>
 #include <utility>
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/sharded.hh>
 #include "sstables/sstables.hh"
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/s3_fixture.hh"

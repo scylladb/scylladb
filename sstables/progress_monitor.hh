@@ -10,7 +10,6 @@
 #pragma once
 
 
-#include <seastar/core/shared_ptr.hh>
 #include "shared_sstable.hh"
 #include "sstables/sstable_position.hh"
 

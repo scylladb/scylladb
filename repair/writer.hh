@@ -1,7 +1,5 @@
 #pragma once
 
-#include <seastar/core/future.hh>
-#include <seastar/core/shared_ptr.hh>
 #include "schema/schema_fwd.hh"
 #include "reader_permit.hh"
 #include "service/topology_guard.hh"
@@ -11,7 +9,6 @@
 #include "./sstables/shared_sstable.hh"
 #include "seastarx.hh"
 
-using namespace seastar;
 
 namespace db {
     class system_distributed_keyspace;

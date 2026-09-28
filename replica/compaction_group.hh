@@ -6,9 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/rwlock.hh>
 
 #include "database_fwd.hh"
 #include "replica/compaction_group_fwd.hh"
@@ -24,7 +21,6 @@
 #include "sstables/sstable_set.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/moving_average_rate.hh"
-#include <seastar/core/lowres_clock.hh>
 #include "db/commitlog/replay_position.hh"
 import abseil;
 

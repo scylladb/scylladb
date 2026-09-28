@@ -13,7 +13,6 @@
 #include <map>
 #include <memory>
 
-#include <seastar/core/sstring.hh>
 
 #include "compaction_strategy_type.hh"
 #include "incremental_compaction_strategy.hh"

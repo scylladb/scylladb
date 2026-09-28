@@ -8,10 +8,8 @@
 
 #include <seastar/testing/on_internal_error.hh>
 #include "test/lib/cql_test_env.hh"
-#include <seastar/core/manual_clock.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
-#include <seastar/rpc/rpc_types.hh>
 #include "utils/error_injection.hh"
 #include "db/timeout_clock.hh"
 #include "test/lib/cql_assertions.hh"
@@ -19,7 +17,6 @@
 #include "types/list.hh"
 #include "utils/log.hh"
 #include <chrono>
-#include <seastar/core/when_all.hh>
 #include "utils/assert.hh"
 
 BOOST_AUTO_TEST_SUITE(error_injection_test)

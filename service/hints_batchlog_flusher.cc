@@ -11,8 +11,6 @@
 #include <algorithm>
 #include <vector>
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 
 #include "gms/gossiper.hh"
 #include "locator/token_metadata.hh"

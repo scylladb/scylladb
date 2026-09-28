@@ -16,10 +16,6 @@
 #include <cstring>
 #include <limits>
 #include <random>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/with_scheduling_group.hh>
-#include <seastar/util/closeable.hh>
 #include <seastar/testing/linux_perf_event.hh>
 
 #include "test/lib/cql_test_env.hh"

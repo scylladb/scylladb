@@ -17,9 +17,6 @@
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/scheduling.hh>
-#include <seastar/coroutine/as_future.hh>
 
 #include "db/cache_tracker.hh"
 #include "dht/i_partitioner_fwd.hh"

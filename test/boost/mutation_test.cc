@@ -16,11 +16,6 @@
 #include "utils/xx_hasher.hh"
 
 
-#include <seastar/core/sstring.hh>
-#include <seastar/core/do_with.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/util/alloc_failure_injector.hh>
-#include <seastar/util/closeable.hh>
 
 #include "replica/database.hh"
 #include "utils/UUID_gen.hh"
@@ -58,7 +53,6 @@
 #include "keys/clustering_key_filter.hh"
 #include "readers/from_mutations.hh"
 #include "readers/from_fragments.hh"
-#include <seastar/core/reactor.hh>
 import fmt;
 import boost;
 

@@ -11,8 +11,6 @@
 #include <algorithm>
 #include <vector>
 #include <unordered_map>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/bool_class.hh>
 #include "dht/i_partitioner_fwd.hh"
 #include "dht/token.hh"
 #include "schema/schema_fwd.hh"
@@ -25,7 +23,6 @@
 #include "seastarx.hh"
 #include "utils/assert.hh"
 
-using namespace seastar;
 
 namespace replica {
 class database;

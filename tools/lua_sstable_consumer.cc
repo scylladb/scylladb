@@ -10,10 +10,6 @@
 #include <lua.hpp>
 #include <time.h>
 #include <random>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/util/short_streams.hh>
 
 #include "lang/lua_scylla_types.hh"
 #include "reader_permit.hh"

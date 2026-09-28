@@ -8,7 +8,6 @@
 
 #include <algorithm>
 
-#include <seastar/http/exception.hh>
 
 #include "api/api.hh"
 #include "api/data_dictionary.hh"

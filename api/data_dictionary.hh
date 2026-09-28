@@ -12,8 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include <seastar/core/sstring.hh>
-#include <seastar/http/request.hh>
 
 #include "api/api_init.hh"
 #include "schema/schema_fwd.hh"

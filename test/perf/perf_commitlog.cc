@@ -10,10 +10,6 @@
 
 #include <json/json.h>
 
-#include <seastar/core/app-template.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/on_internal_error.hh>
 #include <seastar/testing/test_runner.hh>
 
 #include "test/lib/tmpdir.hh"

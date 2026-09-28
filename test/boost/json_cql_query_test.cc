@@ -9,15 +9,12 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <seastar/net/inet_address.hh>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
 #include "transport/messages/result_message.hh"
 #include "types/vector.hh"
 #include "utils/big_decimal.hh"

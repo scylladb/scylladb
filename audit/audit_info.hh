@@ -16,7 +16,6 @@
 #include <utility>
 #include <vector>
 
-#include <seastar/core/sstring.hh>
 
 #include "seastarx.hh"
 #include "audit/audit_rule.hh"

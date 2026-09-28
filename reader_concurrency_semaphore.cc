@@ -6,15 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/seastar.hh>
-#include <seastar/core/format.hh>
-#include <seastar/core/file.hh>
-#include <seastar/util/lazy.hh>
-#include <seastar/util/log.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/core/metrics.hh>
 #include <utility>
 #include <sys/uio.h>
 

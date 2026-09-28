@@ -10,8 +10,6 @@
 
 #include "utils/UUID.hh"
 #include <boost/test/tools/old/interface.hpp>
-#include <seastar/core/shard_id.hh>
-#include <seastar/coroutine/as_future.hh>
 #include <source_location>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>

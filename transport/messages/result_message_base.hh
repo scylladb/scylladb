@@ -13,7 +13,6 @@
 #include <optional>
 #include <unordered_map>
 #include <utility>
-#include <seastar/core/sstring.hh>
 
 #include "seastarx.hh"
 #include "locator/tablet_types.hh"

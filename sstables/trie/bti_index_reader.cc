@@ -15,7 +15,6 @@
 #include "trie_traversal.hh"
 #include "bti_key_translation.hh"
 #include "utils/i_filter.hh"
-#include <seastar/core/fstream.hh>
 #include <limits>
 import fmt;
 

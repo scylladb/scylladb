@@ -15,10 +15,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/shared_future.hh>
 
 #include "gc_clock.hh"
 #include "locator/host_id.hh"

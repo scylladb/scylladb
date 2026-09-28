@@ -11,7 +11,6 @@
 #include <chrono>
 #include <string_view>
 #include <utility>
-#include <seastar/core/coroutine.hh>
 #include "alternator/error.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"

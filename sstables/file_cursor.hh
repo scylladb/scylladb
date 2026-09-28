@@ -14,12 +14,6 @@
 #include <optional>
 #include <string_view>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/deleter.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/future.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/temporary_buffer.hh>
 
 #include "seastarx.hh"
 #include "utils/assert.hh"

@@ -7,15 +7,10 @@
  */
 
 #include "utils/assert.hh"
-#include <seastar/core/sstring.hh>
 
-#include <seastar/core/future.hh>
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/core/sleep.hh>
 #include <seastar/testing/test_fixture.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
 
 #include "db/config.hh"
 #include "sstables/sstables_manager.hh"

@@ -13,7 +13,6 @@
 #include <optional>
 #include <type_traits>
 
-#include <seastar/util/noncopyable_function.hh>
 
 #include "cql3/dialect.hh"
 #include "cql3/uninitialized.hh"

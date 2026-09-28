@@ -9,8 +9,6 @@
 #undef SEASTAR_TESTING_MAIN
 #include <boost/test/unit_test.hpp>
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/smp.hh>
 
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"

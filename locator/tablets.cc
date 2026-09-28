@@ -29,8 +29,6 @@
 #include <chrono>
 
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
 #include <type_traits>
 import fmt;
 

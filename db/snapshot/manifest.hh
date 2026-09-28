@@ -12,8 +12,6 @@
 #include <filesystem>
 #include <optional>
 #include <string>
-#include <seastar/core/future.hh>
-#include <seastar/json/json_elements.hh>
 #include <cstdint>
 #include "seastarx.hh"
 

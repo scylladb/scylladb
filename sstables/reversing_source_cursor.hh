@@ -11,8 +11,6 @@
 #include <cstddef>
 #include <memory>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/temporary_buffer.hh>
 
 #include "seastarx.hh"
 #include "sstables/consumer.hh"

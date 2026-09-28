@@ -17,17 +17,13 @@
 #include <iostream>
 #include <random>
 
-#include <seastar/core/future.hh>
 #include "enum_set.hh"
-#include <seastar/core/sstring.hh>
-#include <seastar/util/bool_class.hh>
 
 #include "locator/types.hh"
 #include "inet_address_vectors.hh"
 #include "seastarx.hh"
 import boost;
 
-using namespace seastar;
 
 struct sort_by_proximity_topology;
 

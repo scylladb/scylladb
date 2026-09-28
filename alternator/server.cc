@@ -12,14 +12,6 @@
 #include "utils/chunked_string.hh"
 #include "gms/application_state.hh"
 #include "utils/log.hh"
-#include <seastar/http/function_handlers.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/coroutine/try_future.hh>
-#include <seastar/util/defer.hh>
 #include "seastarx.hh"
 #include "error.hh"
 #include "service/client_state.hh"

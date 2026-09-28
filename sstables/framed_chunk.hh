@@ -13,9 +13,6 @@
 #include <optional>
 #include <string_view>
 
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/temporary_buffer.hh>
 
 #include "seastarx.hh"
 #include "sstables/checksum_utils.hh"

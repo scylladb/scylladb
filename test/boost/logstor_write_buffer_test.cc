@@ -15,16 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <vector>
-#include <seastar/core/abort_source.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/semaphore.hh>
-#include <seastar/core/simple-stream.hh>
-#include <seastar/core/temporary_buffer.hh>
-#include <seastar/core/thread.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/util/memory-data-source.hh>
 
 #include "replica/logstor/ondisk.hh"
 #include "replica/logstor/segment_io.hh"

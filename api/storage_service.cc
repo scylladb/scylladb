@@ -35,12 +35,6 @@
 #include "gms/gossiper.hh"
 #include "db/system_keyspace.hh"
 #include "db/snapshot_types.hh"
-#include <seastar/http/exception.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/exception.hh>
 #include "repair/row_level.hh"
 #include "locator/snitch_base.hh"
 #include "locator/tablets.hh"

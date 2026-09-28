@@ -13,15 +13,6 @@
 #include <optional>
 
 
-#include <seastar/core/align.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/maybe_yield.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/log.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 #include "sstables/checksum_utils.hh"
 #include "sstables/exceptions.hh"

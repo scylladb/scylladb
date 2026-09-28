@@ -16,9 +16,6 @@
 #include "readers/multishard.hh"
 #include "compaction/compaction_manager.hh"
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/try_future.hh>
 
 #include "locator/tablets.hh"
 import fmt;

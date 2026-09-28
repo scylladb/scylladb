@@ -12,15 +12,6 @@
 #include "utils/exceptions.hh"
 #include <ranges>
 #include <map>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/as_future.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/core/pipe.hh>
-#include <seastar/rpc/rpc_types.hh>
-#include <seastar/core/gate.hh>
 
 #include "fsm.hh"
 #include "log_indexed_container.hh"

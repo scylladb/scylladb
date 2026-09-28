@@ -12,9 +12,6 @@
 #include <coroutine>
 
 
-#include <seastar/core/reactor.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/util/log.hh>
 
 namespace seastar::http::internal { sstring url_encode(std::string_view in); }
 

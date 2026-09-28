@@ -12,7 +12,6 @@
 #include <memory>
 #include <span>
 #include <optional>
-#include <seastar/core/shared_ptr.hh>
 #include "sstables/abstract_index_reader.hh"
 #include "sstables/framed_chunk.hh"
 #include "utils/assert.hh"

@@ -20,7 +20,6 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <seastar/util/closeable.hh>
 
 #include "schema/schema_builder.hh"
 #include "test/lib/cql_test_env.hh"
@@ -38,7 +37,6 @@
 
 #include "readers/from_mutations.hh"
 #include "readers/evictable.hh"
-#include <seastar/core/with_scheduling_group.hh>
 #include "utils/assert.hh"
 import fmt;
 

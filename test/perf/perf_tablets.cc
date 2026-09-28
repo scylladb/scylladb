@@ -9,12 +9,6 @@
 #include "utils/assert.hh"
 #include <limits>
 
-#include <seastar/core/sharded.hh>
-#include <seastar/core/app-template.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/util/defer.hh>
 
 #include "locator/tablets.hh"
 #include "replica/tablet_mutation_builder.hh"

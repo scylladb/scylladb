@@ -24,9 +24,6 @@
 
 #include <memory>
 #include <ranges>
-#include <seastar/util/log.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 namespace data_dictionary {
 class keyspace_metadata;

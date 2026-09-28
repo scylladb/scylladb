@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <set>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -24,10 +25,6 @@
 #include "db_clock.hh"
 #include "mutation_query.hh"
 #include "system_keyspace_view_types.hh"
-#include <seastar/core/gate.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/noncopyable_function.hh>
 #include "cdc/generation_id.hh"
 #include "locator/host_id.hh"
 #include "virtual_tables.hh"

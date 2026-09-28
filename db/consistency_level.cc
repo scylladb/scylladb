@@ -12,7 +12,6 @@
 #include "db/consistency_level_validations.hh"
 
 #include "exceptions/exceptions.hh"
-#include <seastar/core/sstring.hh>
 #include "locator/host_id.hh"
 #include "schema/schema.hh"
 #include "replica/database.hh"

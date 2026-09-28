@@ -10,10 +10,6 @@
 
 #include <string_view>
 
-#include <seastar/core/future.hh>
-#include <seastar/core/abort_source.hh>
-#include <seastar/util/noncopyable_function.hh>
-#include <seastar/core/sstring.hh>
 
 #include "types/types.hh"
 #include "service/raft/group0_fwd.hh"

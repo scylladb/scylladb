@@ -9,10 +9,6 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include "test/lib/cql_assertions.hh"
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/defer.hh>
 
 #include "clocks-impl.hh"
 #include "test/lib/cql_test_env.hh"
@@ -29,7 +25,6 @@
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"
-#include <seastar/core/metrics_api.hh>
 #include "replica/database.hh"
 import fmt;
 

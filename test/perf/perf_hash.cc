@@ -7,6 +7,7 @@
  */
 
 #include "utils/murmur_hash.hh"
+#include <iostream>
 #include "test/perf/perf.hh"
 
 volatile uint64_t black_hole;

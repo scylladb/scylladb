@@ -7,10 +7,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/thread.hh>
-#include <seastar/util/file.hh>
 
 #include "manifest.hh"
+#include <cerrno>
 #include "db/snapshot_types.hh"
 #include "dht/token.hh"
 #include "sstables/sstables_manager.hh"

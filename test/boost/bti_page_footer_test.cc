@@ -14,9 +14,6 @@
 #include <random>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_case.hh>
-#include <seastar/core/file.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/defer.hh>
 #include "sstables/compress.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/framed_chunk.hh"

@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <seastar/core/coroutine.hh>
-#include <seastar/util/closeable.hh>
 #include "seastarx.hh"
 
 #include "storage_manager.hh"

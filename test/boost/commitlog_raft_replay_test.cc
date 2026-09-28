@@ -13,10 +13,6 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/defer.hh>
 
 #include "clocks-impl.hh"
 #include "db/commitlog/commitlog.hh"

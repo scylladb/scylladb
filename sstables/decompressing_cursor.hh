@@ -12,9 +12,6 @@
 #include <memory>
 #include <optional>
 
-#include <seastar/core/fstream.hh>
-#include <seastar/core/iostream.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 #include "reader_permit.hh"
 #include "sstables/consumer.hh"

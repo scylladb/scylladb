@@ -10,7 +10,6 @@
 #include "dht/i_partitioner.hh"
 #include <functional>
 #include <limits>
-#include <seastar/coroutine/maybe_yield.hh>
 #include <optional>
 #include "dht/token.hh"
 #include "types.hh"
@@ -23,7 +22,6 @@
 #include "utils/phased_barrier.hh"
 #include <utility>
 #include <variant>
-#include <seastar/util/bool_class.hh>
 #include "replica/logstor/cache.hh"
 
 namespace replica::logstor {

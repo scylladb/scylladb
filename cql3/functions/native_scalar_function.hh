@@ -13,8 +13,6 @@
 #include "native_function.hh"
 #include "scalar_function.hh"
 #include "exceptions/exceptions.hh"
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/util/log.hh>
 #include "utils/on_internal_error.hh"
 
 namespace cql3 {

@@ -14,8 +14,6 @@
 #include <span>
 #include <variant>
 
-#include <seastar/core/align.hh>
-#include <seastar/core/simple-stream.hh>
 
 #include "dht/token.hh"
 #include "dht/decorated_key.hh"

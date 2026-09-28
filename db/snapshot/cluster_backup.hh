@@ -12,7 +12,6 @@
 #include <set>
 #include <string>
 #include <unordered_set>
-#include <seastar/core/future.hh>
 #include "seastarx.hh"
 
 #include "tasks/task_manager.hh"

@@ -40,10 +40,6 @@
 #include <iterator>
 #include <deque>
 
-#include <seastar/core/file.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/fstream.hh>
 
 #include "types/types.hh"
 #include "sstables/types.hh"

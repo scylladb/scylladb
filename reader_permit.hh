@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <seastar/util/optimized_optional.hh>
+#include <sys/types.h> // ssize_t
 #include "seastarx.hh"
 
 #include "db/timeout_clock.hh"

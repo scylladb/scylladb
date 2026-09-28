@@ -20,25 +20,6 @@
 #include <concepts>
 
 
-#include <seastar/core/align.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/file.hh>
-#include <seastar/core/rwlock.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/fstream.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/chunked_fifo.hh>
-#include <seastar/core/queue.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/coroutine/exception.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
-#include <seastar/coroutine/switch_to.hh>
-#include <seastar/net/byteorder.hh>
-#include <seastar/util/defer.hh>
 
 #include "seastarx.hh"
 

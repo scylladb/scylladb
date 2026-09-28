@@ -15,7 +15,6 @@
 #include <utility>
 
 
-#include <seastar/core/smp.hh>
 
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"

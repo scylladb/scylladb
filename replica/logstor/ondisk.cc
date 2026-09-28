@@ -13,9 +13,6 @@
 #include <cstddef>
 #include <stdexcept>
 #include <utility>
-#include <seastar/core/byteorder.hh>
-#include <seastar/core/on_internal_error.hh>
-#include <seastar/util/log.hh>
 
 #include "utils/crc.hh"
 import fmt;

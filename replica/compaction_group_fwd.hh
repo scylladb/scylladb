@@ -13,7 +13,6 @@
 // pulls in (the compaction manager, sstable sets, etc.)
 
 #include <cstddef>
-#include <seastar/core/shared_ptr.hh>
 import abseil;
 
 namespace replica {

@@ -7,10 +7,6 @@
  */
 
 #include "utils/assert.hh"
-#include <seastar/core/format.hh>
-#include <seastar/core/coroutine.hh>
-#include <seastar/core/when_all.hh>
-#include <seastar/core/on_internal_error.hh>
 #include "utils/allocation_strategy.hh"
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"

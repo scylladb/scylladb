@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <seastar/util/alloc_failure_injector.hh>
 #include <cassert>
 #include <type_traits>
 #include "utils/assert.hh"

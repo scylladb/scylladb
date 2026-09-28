@@ -7,15 +7,6 @@
  */
 
 #include <iterator>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/core/align.hh>
-#include <seastar/core/condition-variable.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/core/loop.hh>
-#include <seastar/util/closeable.hh>
-#include <seastar/util/short_streams.hh>
-#include <seastar/core/coroutine.hh>
 
 #include "sstables/generation_type.hh"
 #include "sstables/sstables.hh"

@@ -10,7 +10,6 @@
 #include <cctype>
 #include <unordered_map>
 
-#include <seastar/core/coroutine.hh>
 
 #include "keys/compound.hh"
 #include "types/tuple.hh"
@@ -27,7 +26,6 @@
 #include "utils/chunked_string.hh"
 import fmt;
 
-using namespace seastar;
 using namespace tools::utils;
 
 namespace bpo = boost::program_options;

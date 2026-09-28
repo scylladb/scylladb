@@ -8,14 +8,10 @@
 
 #pragma once
 
-#include <seastar/core/future.hh>
 #include "dht/i_partitioner_fwd.hh"
 #include "audit/audit_info.hh"
 #include "schema/schema_builder.hh"
 #include "seastarx.hh"
-#include <seastar/core/future.hh>
-#include <seastar/core/sharded.hh>
-#include <seastar/util/noncopyable_function.hh>
 
 #include "service/migration_manager.hh"
 #include "service/client_state.hh"

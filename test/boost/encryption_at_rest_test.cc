@@ -13,17 +13,6 @@
 #include <random>
 #include <regex>
 
-#include <seastar/core/future-util.hh>
-#include <seastar/core/seastar.hh>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/core/metrics_api.hh>
-#include <seastar/util/defer.hh>
-#include <seastar/net/dns.hh>
-#include <seastar/net/tls.hh>
-#include <seastar/http/client.hh>
-#include <seastar/http/request.hh>
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/test_fixture.hh>

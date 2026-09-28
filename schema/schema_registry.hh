@@ -9,15 +9,10 @@
 #pragma once
 
 #include <unordered_map>
-#include <seastar/core/shared_ptr.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/shared_future.hh>
-#include <seastar/core/condition-variable.hh>
 #include "db/timeout_clock.hh"
 #include "schema_fwd.hh"
 #include "frozen_schema.hh"
 #include "replica/database_fwd.hh"
-#include <seastar/core/weak_ptr.hh>
 
 namespace db {
 class schema_ctxt;

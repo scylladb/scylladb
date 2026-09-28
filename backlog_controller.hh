@@ -7,13 +7,6 @@
  */
 
 #pragma once
-#include <seastar/core/scheduling.hh>
-#include <seastar/core/timer.hh>
-#include <seastar/core/lowres_clock.hh>
-#include <seastar/core/gate.hh>
-#include <seastar/core/file.hh>
-#include <seastar/util/bool_class.hh>
-#include <seastar/util/log.hh>
 #include <chrono>
 #include <optional>
 #include <cmath>
