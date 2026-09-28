@@ -9,9 +9,9 @@
 #pragma once
 
 #include "mutation_partition.hh"
-import boost;
 
-#include <ranges>
+import boost;
+import std.compat;
 
 namespace db { class large_data_cache_tracker; }
 

@@ -12,8 +12,7 @@
 // them without the full topology state machine (which includes raft/raft.hh,
 // gms/feature_service.hh and more).
 
-#include <cstdint>
-#include <optional>
+import std.compat;
 
 namespace service {
 

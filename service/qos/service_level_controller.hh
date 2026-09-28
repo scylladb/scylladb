@@ -10,17 +10,15 @@
 
 
 #include "auth/authenticated_user.hh"
-#include <deque>
 #include "seastarx.hh"
 #include "auth/service.hh"
 #include "cql3/description.hh"
-#include <map>
-#include <unordered_map>
 #include "qos_common.hh"
 #include "mutation/mutation.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "qos_configuration_change_subscriber.hh"
 #include "service/raft/group0_fwd.hh"
+import std.compat;
 
 namespace db {
     class system_keyspace;

@@ -10,11 +10,7 @@
 
 #include "auth/password_authenticator.hh"
 
-#include <random>
-#include <string_view>
-#include <optional>
 
-#include <variant>
 
 #include "auth/authenticated_user.hh"
 #include "auth/authentication_options.hh"
@@ -30,6 +26,7 @@
 #include "db/system_keyspace.hh"
 #include "utils/error_injection.hh"
 #include "service/raft/raft_group_registry.hh"
+import std.compat;
 
 namespace auth {
 

@@ -8,12 +8,6 @@
 
 #pragma once
 
-#include <filesystem>
-#include <initializer_list>
-#include <span>
-#include <stdexcept>
-#include <utility>
-#include <unordered_map>
 #include "utils/lister.hh"
 #include "utils/object_storage_metrics.hh"
 #include "utils/s3/creds.hh"
@@ -22,6 +16,7 @@
 #include "utils/s3/throttling_controller.hh"
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 class memory_data_sink_buffers;
 

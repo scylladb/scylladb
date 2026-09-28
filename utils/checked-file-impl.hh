@@ -8,14 +8,8 @@
 
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
-#include <exception>
-#include <functional>
-#include <memory>
-#include <vector>
 #include <sys/uio.h>
-#include <coroutine>
+import std.compat;
 #include "utils/disk-error-handler.hh"
 
 #include "seastarx.hh"

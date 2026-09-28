@@ -10,8 +10,7 @@
 
 #include "cql3/role_name.hh"
 
-#include <algorithm>
-#include <cctype>
+import std.compat;
 
 namespace cql3 {
 

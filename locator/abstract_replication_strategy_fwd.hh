@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <map>
-#include <variant>
 #include "locator/types.hh"
+import std.compat;
 
 /// Forward declarations, lightweight pointer typedefs and replication
 /// strategy option types for locator/abstract_replication_strategy.hh.

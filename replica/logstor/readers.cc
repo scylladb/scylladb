@@ -11,9 +11,6 @@
 // logstor::make_mutation_sources_for_dump() makes the sources for a MUTATION_FRAGMENTS() query.
 
 #include "replica/logstor/logstor.hh"
-#include <algorithm>
-#include <queue>
-#include <vector>
 #include "mutation/mutation_fragment.hh"
 #include "query/query-request.hh"
 #include "readers/forwardable.hh"
@@ -21,6 +18,7 @@
 #include "replica/logstor/record_value.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/single_row_partition.hh"
+import std.compat;
 
 namespace replica::logstor {
 

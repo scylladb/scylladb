@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <vector>
+import std.compat;
 
 
 #include "db/cluster_config_manager.hh"

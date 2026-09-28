@@ -7,9 +7,8 @@
  */
 
 #include "rjson.hh"
-#include <coroutine>
-#include <iomanip>
 #include "utils/assert.hh"
+import std.compat;
 #ifdef SANITIZE
 #endif
 

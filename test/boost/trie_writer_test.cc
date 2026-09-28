@@ -8,9 +8,6 @@
 
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_case.hh>
-#include <numeric>
-#include <random>
-#include <set>
 #include "test/lib/log.hh"
 #include "test/lib/test_utils.hh"
 #include "test/lib/key_utils.hh"
@@ -20,6 +17,7 @@
 #include "utils/assert.hh"
 import fmt;
 import xxhash;
+import std.compat;
 
 using namespace sstables::trie;
 

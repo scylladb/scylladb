@@ -10,9 +10,6 @@
 
 #include "auth/resource.hh"
 
-#include <algorithm>
-#include <iterator>
-#include <unordered_map>
 
 
 
@@ -23,6 +20,7 @@
 #include "utils/log.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace auth {
 

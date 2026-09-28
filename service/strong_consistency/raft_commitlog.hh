@@ -14,10 +14,7 @@
 #include "locator/tablet_types.hh"
 #include "service/strong_consistency/state_machine.hh"
 #include "utils/chunked_vector.hh"
-#include <deque>
-#include <optional>
-#include <span>
-#include <unordered_map>
+import std.compat;
 
 namespace cql3 {
 class query_processor;

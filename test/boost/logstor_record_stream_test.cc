@@ -11,15 +11,6 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <algorithm>
-#include <chrono>
-#include <functional>
-#include <optional>
-#include <set>
-#include <span>
-#include <stdexcept>
-#include <vector>
-
 #include <seastar/testing/on_internal_error.hh>
 #include <seastar/testing/thread_test_case.hh>
 
@@ -39,6 +30,7 @@
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/phased_barrier.hh"
+import std.compat;
 import fmt;
 
 using namespace replica::logstor;

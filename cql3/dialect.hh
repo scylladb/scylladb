@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <limits>
 import fmt;
+import std.compat;
 
 
 namespace cql3 {

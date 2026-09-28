@@ -7,12 +7,12 @@
  */
 #pragma once
 
-#include <functional>
 
 
 #include "replica/logstor/segment_types.hh"
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 namespace replica::logstor {
 

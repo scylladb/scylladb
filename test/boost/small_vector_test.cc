@@ -9,12 +9,7 @@
 #define BOOST_TEST_MODULE small_vector
 
 #include <boost/test/unit_test.hpp>
-#include <algorithm>
-#include <functional>
-#include <generator>
-#include <memory>
-#include <ranges>
-#include <sstream>
+import std.compat;
 
 #include "utils/small_vector.hh"
 

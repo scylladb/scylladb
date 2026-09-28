@@ -6,11 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cmath>
-#include <random>
-#include <algorithm>
-#include <numeric>
-#include <sstream>
 
 
 #include "test/lib/cql_test_env.hh"
@@ -28,6 +23,7 @@
 #include "types/map.hh"
 #include "transport/messages/result_message.hh"
 import jsoncpp;
+import std.compat;
 
 namespace {
 

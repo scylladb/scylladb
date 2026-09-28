@@ -16,9 +16,8 @@
 #include "sstables/mx/types.hh"
 #include "sstables/writer.hh"
 #include "utils/assert.hh"
+import std.compat;
 
-#include <array>
-#include <bit>
 
 namespace sstables::trie {
 

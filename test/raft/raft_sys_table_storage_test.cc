@@ -8,7 +8,6 @@
 
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
-#include <deque>
 
 #include "db/config.hh"
 #include "raft/raft.hh"
@@ -39,6 +38,7 @@
 #include "service/strong_consistency/state_machine.hh"
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
+import std.compat;
 
 namespace raft{
 

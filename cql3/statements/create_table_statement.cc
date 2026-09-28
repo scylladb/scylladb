@@ -9,9 +9,9 @@
  */
 
 
+import std.compat;
 #include "cql3/statements/cf_prop_defs.hh"
 #include "utils/assert.hh"
-#include <cinttypes>
 
 
 #include "cql3/statements/create_table_statement.hh"

@@ -9,9 +9,7 @@
 #pragma once
 
 #include "utils/chunked_vector.hh"
-#include <algorithm>
-#include <chrono>
-#include <vector>
+import std.compat;
 import seastar;
 
 namespace vector_search {

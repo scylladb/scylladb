@@ -9,11 +9,7 @@
 
 #pragma once
 
-#include <string>
-#include <string_view>
-#include <variant>
-#include <vector>
-#include <compare>
+import std.compat;
 #include "utils/s3/creds.hh"
 import fmt;
 

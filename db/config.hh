@@ -9,8 +9,6 @@
 
 #pragma once
 
-#include <unordered_map>
-#include <filesystem>
 
 
 #include "locator/replication_strategy_type.hh"
@@ -26,6 +24,7 @@
 #include "db/consistency_level_type.hh"
 #include "db/tri_mode_restriction.hh"
 #include "sstables/compressor.hh"
+import std.compat;
 
 namespace boost::program_options {
 

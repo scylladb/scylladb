@@ -35,10 +35,6 @@
 
 #include "utils/assert.hh"
 #include "utils/div_ceil.hh"
-#include <vector>
-#include <cstdint>
-#include <iterator>
-#include <deque>
 
 
 #include "types/types.hh"
@@ -46,6 +42,7 @@
 #include "sstables/version.hh"
 #include "sstables/sstable_position.hh"
 #include "checksum_utils.hh"
+import std.compat;
 
 class reader_permit;
 

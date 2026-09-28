@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <variant>
-#include <stdexcept>
 
 
 #undef SEASTAR_TESTING_MAIN
@@ -25,6 +23,7 @@
 #include "transport/messages/result_message.hh"
 #include "utils/overloaded_functor.hh"
 #include "replica/database.hh"
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(extensions_test)
 

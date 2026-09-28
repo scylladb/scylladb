@@ -15,8 +15,6 @@
 #include "auth/authenticator.hh"
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "timeout_config.hh"
-#include <memory>
-#include <type_traits>
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/result.hh"
 #include "service_permit.hh"
@@ -38,6 +36,7 @@
 #include "transport/forward.hh"
 #include "service/qos/service_level_controller.hh"
 import boost;
+import std.compat;
 
 namespace cql3 {
 

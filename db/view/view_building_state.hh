@@ -9,7 +9,6 @@
 
 #pragma once
 
-#include <ranges>
 #include "db/view/view_build_status.hh"
 #include "locator/host_id.hh"
 #include "locator/tablet_types.hh"
@@ -17,6 +16,7 @@
 #include "utils/UUID.hh"
 #include "schema/schema_fwd.hh"
 import fmt;
+import std.compat;
 
 namespace db {
 

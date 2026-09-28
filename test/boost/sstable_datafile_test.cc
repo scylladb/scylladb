@@ -20,7 +20,6 @@
 #include "schema/schema_builder.hh"
 #include "replica/database.hh"
 #include "sstables/sstable_writer.hh"
-#include <memory>
 #include "test/boost/sstable_test.hh"
 #include <seastar/testing/test_case.hh>
 #include "dht/i_partitioner.hh"
@@ -35,7 +34,6 @@
 #include "partition_slice_builder.hh"
 #include "replica/memtable-sstable.hh"
 
-#include <cstdio>
 #include <ftw.h>
 #include <unistd.h>
 #include "test/lib/sstable_utils.hh"
@@ -53,6 +51,7 @@
 #include "db/config.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace fs = std::filesystem;
 

@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 #include "replica/querier.hh"
 #include "mutation_query.hh"
@@ -26,6 +25,7 @@
 #include "readers/empty.hh"
 #include "replica/database.hh"
 import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(querier_cache_test)
 

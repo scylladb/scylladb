@@ -8,7 +8,6 @@
 
 #include "cql3/util.hh"
 #include "utils/assert.hh"
-#include <chrono>
 
 #include "cql3/untyped_result_set.hh"
 #include "db/config.hh"
@@ -24,6 +23,7 @@
 #include "utils/managed_string.hh"
 #include "utils/labels.hh"
 #include "service/raft/raft_group0_client.hh"
+import std.compat;
 
 namespace qos {
 static logging::logger sl_logger("service_level_controller");

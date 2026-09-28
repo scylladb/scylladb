@@ -8,11 +8,9 @@
 
 #pragma once
 
-#include <iosfwd>
-#include <variant>
-#include <vector>
 #include "raft/raft_fwd.hh"
 #include "gms/inet_address.hh"
+import std.compat;
 
 namespace service {
 

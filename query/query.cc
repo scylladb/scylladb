@@ -6,11 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <iomanip>
-#include <limits>
-#include <memory>
-#include <stdexcept>
-#include <iomanip>
 #include "query-request.hh"
 #include "query-result.hh"
 #include "query-result-writer.hh"
@@ -24,6 +19,7 @@
 #include "utils/assert.hh"
 #include "utils/overloaded_functor.hh"
 import fmt;
+import std.compat;
 
 namespace query {
 

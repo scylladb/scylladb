@@ -14,9 +14,8 @@
 #include "data_dictionary/storage_options.hh"
 #include "locator/abstract_replication_strategy_fwd.hh"
 #include "data_dictionary/consistency_config_options.hh"
+import std.compat;
 
-#include <optional>
-#include <set>
 
 namespace data_dictionary {
 class keyspace_metadata;

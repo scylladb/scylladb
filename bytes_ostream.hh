@@ -11,12 +11,7 @@
 #include "bytes.hh"
 #include "utils/assert.hh"
 #include "utils/managed_bytes.hh"
-#include <algorithm>
-#include <bit>
-#include <concepts>
-#include <limits>
-#include <stdexcept>
-#include <ranges>
+import std.compat;
 
 
 class bytes_ostream_fragment_iterator {

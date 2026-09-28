@@ -8,10 +8,6 @@
 
 #pragma once
 
-#include <ostream>
-#include <variant>
-#include <concepts>
-#include <algorithm>
 
 #include "cql3/column_identifier.hh"
 #include "cql3/cql3_type.hh"
@@ -20,6 +16,7 @@
 #include "cql3/values.hh"
 #include "utils/chunked_string.hh"
 import fmt;
+import std.compat;
 
 class row;
 

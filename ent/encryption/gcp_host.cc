@@ -6,10 +6,6 @@
 /*
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
-#include <deque>
-#include <unordered_map>
-#include <regex>
-#include <algorithm>
 
 
 #include <rapidxml.h>
@@ -42,6 +38,8 @@
 #include "utils/assert.hh"
 import fmt;
 import boost;
+#include <cerrno>
+import std.compat;
 
 using namespace std::chrono_literals;
 using namespace std::string_literals;

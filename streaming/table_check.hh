@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <functional>
 #include "schema/schema_fwd.hh"
 
 using table_dropped = bool_class<class table_dropped_tag>;

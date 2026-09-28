@@ -10,11 +10,6 @@
 #undef SEASTAR_TESTING_MAIN
 
 #include <boost/test/unit_test.hpp>
-#include <algorithm>
-#include <chrono>
-#include <optional>
-#include <stdexcept>
-#include <vector>
 #include <seastar/testing/thread_test_case.hh>
 
 #include "replica/logstor/ondisk.hh"
@@ -24,6 +19,7 @@
 #include "test/lib/logstor_record_utils.hh"
 #include "test/lib/mutation_assertions.hh"
 import fmt;
+import std.compat;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

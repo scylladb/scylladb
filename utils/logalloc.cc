@@ -6,10 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstring>
-#include <stack>
-#include <ranges>
-#include <coroutine>
 #include <sys/mman.h>
 
 
@@ -22,10 +18,8 @@
 #include "utils/vle.hh"
 #include "utils/coarse_steady_clock.hh"
 #include "utils/labels.hh"
-
-#include <random>
-#include <chrono>
 import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

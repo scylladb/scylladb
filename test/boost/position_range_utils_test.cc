@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <ranges>
+import std.compat;
 
 #include <boost/test/unit_test.hpp>
 import fmt;

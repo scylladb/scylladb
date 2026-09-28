@@ -7,9 +7,7 @@
  */
 
 #pragma once
-#include <chrono>
-#include <optional>
-#include <cmath>
+import std.compat;
 
 #include "utils/updateable_value.hh"
 #include "seastarx.hh"

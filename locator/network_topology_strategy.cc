@@ -8,10 +8,6 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <algorithm>
-#include <coroutine>
-#include <functional>
-#include <random>
 
 
 
@@ -23,6 +19,7 @@
 #include "utils/hash.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace std {
 

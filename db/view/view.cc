@@ -8,19 +8,8 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <chrono>
-#include <deque>
-#include <exception>
-#include <functional>
-#include <optional>
-#include <ranges>
-#include <stdexcept>
-#include <unordered_set>
-#include <vector>
-#include <algorithm>
 
 
-#include <flat_map>
 
 #include "db/config.hh"
 #include "schema/schema_builder.hh"
@@ -89,6 +78,7 @@
 #include "cql3/selection/selection.hh"
 #include "db/commitlog/commitlog.hh"
 import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 

@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include <variant>
 #include "cdc/log.hh"
 #include "inet_address_vectors.hh"
 #include "replica/database_fwd.hh"
@@ -37,6 +36,7 @@
 #include "timeout_config.hh"
 #include "service/storage_proxy_fwd.hh"
 #include "service/fencing_token.hh"
+import std.compat;
 
 class reconcilable_result;
 class frozen_mutation_and_schema;

@@ -8,15 +8,12 @@
 
 #pragma once
 
-#include <array>
-#include <cstdint>
-#include <optional>
-#include <string_view>
 
 
 #include "seastarx.hh"
 #include "sstables/checksum_utils.hh"
 #include "sstables/version.hh"
+import std.compat;
 
 class compressor;
 

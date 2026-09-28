@@ -21,9 +21,8 @@
 #include "utils/hash.hh"
 #include "utils/UUID.hh"
 #include "raft/raft_fwd.hh"
+import std.compat;
 
-#include <memory>
-#include <ranges>
 
 namespace data_dictionary {
 class keyspace_metadata;

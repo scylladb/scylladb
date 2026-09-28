@@ -7,9 +7,7 @@
  */
 #pragma once
 
-#include <concepts>
-#include <stdexcept>
-#include <unordered_map>
+import std.compat;
 
 #include "bytes.hh"
 #include "schema/schema.hh"

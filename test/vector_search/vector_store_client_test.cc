@@ -22,18 +22,9 @@
 #include "test/lib/cql_assertions.hh"
 #include "test/lib/log.hh"
 #include "cql3/query_processor.hh"
-#include <cstdio>
-#include <functional>
-#include <chrono>
-#include <memory>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <tuple>
-#include <variant>
-#include <vector>
-#include <algorithm>
-#include <ranges>
-#include <filesystem>
+import std.compat;
 
 namespace {
 

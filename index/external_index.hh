@@ -8,8 +8,7 @@
 
 #pragma once
 
-#include <algorithm>
-#include <vector>
+import std.compat;
 
 #include "schema/schema.hh"
 

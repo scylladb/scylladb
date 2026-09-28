@@ -8,7 +8,8 @@
 
 #pragma once
 
-#include <iterator>
+#include <sys/types.h> // ssize_t
+import std.compat;
 
 template<typename T>
 class anchorless_list_base_hook {

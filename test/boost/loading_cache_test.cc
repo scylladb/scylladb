@@ -9,7 +9,6 @@
 #include <boost/test/unit_test.hpp>
 #include "utils/loading_shared_values.hh"
 #include "utils/loading_cache.hh"
-#include <chrono>
 
 
 #include "seastarx.hh"
@@ -24,10 +23,8 @@
 #include "test/lib/exception_utils.hh"
 #include "exceptions/exceptions.hh"
 #include "cql3/query_processor.hh"
+import std.compat;
 
-#include <vector>
-#include <numeric>
-#include <random>
 
 using namespace std::chrono_literals;
 

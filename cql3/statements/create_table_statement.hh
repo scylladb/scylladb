@@ -18,12 +18,9 @@
 #include "schema/schema_fwd.hh"
 
 #include "utils/chunked_vector.hh"
+import std.compat;
 
 
-#include <unordered_map>
-#include <vector>
-#include <set>
-#include <optional>
 
 namespace cql3 {
 

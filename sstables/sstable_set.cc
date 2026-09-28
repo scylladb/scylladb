@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 #include "utils/assert.hh"
 
@@ -21,6 +20,7 @@
 #include "readers/empty.hh"
 #include "readers/combined.hh"
 import boost;
+import std.compat;
 
 namespace sstables {
 

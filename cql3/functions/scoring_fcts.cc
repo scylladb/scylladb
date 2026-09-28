@@ -16,9 +16,7 @@
 #include "types/types.hh"
 #include "utils/log.hh"
 
-#include <algorithm>
-#include <cctype>
-#include <utility>
+import std.compat;
 
 namespace cql3 {
 namespace functions {

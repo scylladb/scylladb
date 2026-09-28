@@ -6,14 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <tuple>
 #include "gms/generation-number.hh"
 #include "gms/inet_address.hh"
 #include "message/msg_addr.hh"
 #include "utils/assert.hh"
 
 #include "message/messaging_service.hh"
-#include <coroutine>
 #include "gms/gossiper.hh"
 #include "service/storage_service.hh"
 #include "service/qos/service_level_controller.hh"
@@ -135,7 +133,7 @@
 #include "gms/feature_service.hh"
 #include "utils/error_injection.hh"
 #include "idl/sstables_loader.dist.impl.hh"
-import fmt;
+import std.compat;
 
 namespace netw {
 

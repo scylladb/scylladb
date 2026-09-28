@@ -8,7 +8,6 @@
 
 #include "service/mapreduce_service.hh"
 
-#include <stdexcept>
 
 #include "db/consistency_level.hh"
 #include "dht/sharder.hh"
@@ -42,6 +41,8 @@
 #include "service/topology_state_machine.hh"
 #include "locator/tablets.hh"
 #include "cql3/selection/selector.hh"
+
+import std.compat;
 
 using namespace std::chrono_literals;
 

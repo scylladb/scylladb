@@ -7,7 +7,8 @@
  */
 
 #pragma once
-#include <cstdint>
+
+import std.compat;
 import seastar;
 
 namespace vector_search {

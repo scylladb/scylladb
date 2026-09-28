@@ -8,11 +8,11 @@
 
 
 #include "simple_strategy.hh"
-#include <coroutine>
 #include "exceptions/exceptions.hh"
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
 import boost;
+import std.compat;
 
 namespace locator {
 

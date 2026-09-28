@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import std.compat;
 #include "utils/alien_worker.hh"
 #include <cerrno>
 #include <pthread.h>

@@ -8,23 +8,13 @@
 
 #pragma once
 
-#include <algorithm>
-#include <compare>
-#include <concepts>
-#include <cstddef>
-#include <cstdlib>
-#include <iterator>
-#include <utility>
-#include <vector>
-#include <sys/types.h> // ssize_t
-#include <cassert>
-#include <type_traits>
 #include "utils/assert.hh"
 #include "utils/collection-concepts.hh"
 #include "utils/neat-object-id.hh"
 #include "utils/allocation_strategy.hh"
 import fmt;
 import boost;
+import std.compat;
 
 namespace intrusive_b {
 

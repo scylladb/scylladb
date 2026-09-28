@@ -11,8 +11,7 @@
 #include "i_filter.hh"
 #include "bytes.hh"
 #include "utils/large_bitset.hh"
-#include <array>
-#include <cstdlib>
+import std.compat;
 #include "utils/bloom_calculations.hh"
 #include "bloom_filter.hh"
 

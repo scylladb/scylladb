@@ -13,13 +13,7 @@
 #include <version>
 
 import seastar;
-
-#include <exception>
-#include <functional>
-#include <memory>
-#include <optional>
-#include <system_error>
-#include <type_traits>
+import std.compat;
 
 namespace seastar { class logger; }
 

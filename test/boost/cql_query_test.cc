@@ -64,6 +64,7 @@
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "cql3/query_processor.hh"
+import std.compat;
 import fmt;
 import boost;
 

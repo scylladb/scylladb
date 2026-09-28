@@ -11,6 +11,7 @@
 
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 namespace sstables {
 

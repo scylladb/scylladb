@@ -8,12 +8,7 @@
 
 #pragma once
 
-#include <algorithm>
-#include <cstddef>
-#include <functional>
-#include <iterator>
-#include <utility>
-#include <vector>
+import std.compat;
 
 namespace utils {
 

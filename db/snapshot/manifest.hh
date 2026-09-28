@@ -9,13 +9,10 @@
 
 #pragma once
 
-#include <filesystem>
-#include <optional>
-#include <string>
-#include <cstdint>
 #include "seastarx.hh"
 
 #include "gc_clock.hh"
+import std.compat;
 
 namespace sstables {
     struct sstable_snapshot_metadata;

@@ -6,14 +6,11 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <exception>
 #include "auth/authentication_options.hh"
 #include "auth/authorizer.hh"
 #include "auth/resource.hh"
 #include "auth/service.hh"
 
-#include <algorithm>
-#include <chrono>
 
 
 
@@ -42,7 +39,6 @@
 #include "db/functions/function_name.hh"
 #include "utils/log.hh"
 #include "schema/schema_fwd.hh"
-#include <variant>
 #include "service/migration_manager.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "mutation/timestamp.hh"
@@ -53,6 +49,7 @@
 #include "service_permit.hh"
 #include "utils/managed_string.hh"
 import boost;
+import std.compat;
 
 using namespace std::chrono_literals;
 

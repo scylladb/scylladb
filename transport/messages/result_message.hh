@@ -10,7 +10,6 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <concepts>
 
 #include "cql3/result_set.hh"
 #include "cql3/prepared_statements_cache.hh"
@@ -23,6 +22,7 @@
 #include "exceptions/coordinator_result.hh"
 #include "locator/host_id.hh"
 #include "types/types.hh"
+import std.compat;
 
 
 namespace cql_transport {

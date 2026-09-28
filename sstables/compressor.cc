@@ -8,7 +8,6 @@
 
 #define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
-#include <charconv>
 #include <lz4.h>
 #include <zlib.h>
 #include <snappy-c.h>
@@ -22,6 +21,7 @@
 #include "utils/config_file_impl.hh"
 #include "utils/unqualified_name.hh"
 #include "gms/feature_service.hh"
+import std.compat;
 
 // SHA256
 using dict_id = std::array<std::byte, 32>;

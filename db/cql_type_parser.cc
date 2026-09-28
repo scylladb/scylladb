@@ -6,7 +6,6 @@
 /*
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
-#include <unordered_map>
 
 #include "replica/database.hh"
 #include "cql3/util.hh"
@@ -14,6 +13,7 @@
 #include "types/types.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "utils/sorting.hh"
+import std.compat;
 
 static ::shared_ptr<cql3::cql3_type::raw> parse_raw(const sstring& str) {
     // A stored type was accepted when it was created, so parse it under the

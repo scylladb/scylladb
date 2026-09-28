@@ -8,8 +8,6 @@
 
 #include "mutation/counters.hh"
 
-#include <algorithm>
-#include <random>
 
 #include <seastar/testing/random.hh>
 
@@ -20,6 +18,7 @@
 #include "mutation/mutation.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation_partition_view.hh"
+import std.compat;
 
 void verify_shard_order(counter_cell_view ccv) {
     if (ccv.shards().begin() == ccv.shards().end()) {

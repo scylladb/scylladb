@@ -7,11 +7,7 @@
  */
 #pragma once
 
-#include <chrono>
-#include <cstddef>
-#include <utility>
-#include <unordered_map>
-#include <list>
+import std.compat;
 
 #include "seastarx.hh"
 namespace utils {

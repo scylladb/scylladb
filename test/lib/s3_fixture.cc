@@ -6,10 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstdlib>
-#include <optional>
-#include <regex>
-#include <string>
+import std.compat;
 
 #include <boost/test/unit_test.hpp>
 #include <boost/test/unit_test_log.hpp>

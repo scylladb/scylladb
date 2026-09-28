@@ -22,12 +22,11 @@
 #include "replica/compaction_group.hh"
 #include "utils/assert.hh"
 #include "utils/overloaded_functor.hh"
-#include <filesystem>
-#include <iostream>
 #include "sstables/generation_type.hh"
 #include "sstables/storage.hh"
 import fmt;
 import boost;
+import std.compat;
 
 static const sstring some_keyspace("ks");
 static const sstring some_column_family("cf");

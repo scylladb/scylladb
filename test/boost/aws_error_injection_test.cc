@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import std.compat;
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/scylla_test_case.hh"
@@ -13,7 +14,6 @@
 #include "test/lib/tmpdir.hh"
 #include "utils/exceptions.hh"
 #include "utils/s3/client.hh"
-#include <cstdlib>
 
 using namespace std::string_view_literals;
 

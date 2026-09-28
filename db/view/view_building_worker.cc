@@ -6,11 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <iterator>
-#include <ranges>
-#include <stdexcept>
-#include <unordered_set>
-#include <utility>
 
 #include "db/view/view_building_worker.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
@@ -26,6 +21,7 @@
 #include "sstables/sstables.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "locator/tablets.hh"
+import std.compat;
 
 using namespace std::chrono_literals;
 

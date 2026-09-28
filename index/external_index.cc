@@ -18,7 +18,7 @@
 #include "utils/UUID_gen.hh"
 #include "utils/rjson.hh"
 
-#include <ranges>
+import std.compat;
 import boost;
 
 namespace secondary_index {

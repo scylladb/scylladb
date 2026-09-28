@@ -8,11 +8,9 @@
 
 #include "generic_server.hh"
 
-#include <exception>
-#include <utility>
-#include <unordered_set>
-#include <coroutine>
 import fmt;
+import std.compat;
+#include <cerrno>
 
 namespace generic_server {
 

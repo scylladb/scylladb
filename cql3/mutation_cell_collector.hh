@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <optional>
-#include <concepts>
-#include <utility>
+import std.compat;
 
 #include "mutation/mutation.hh"
 

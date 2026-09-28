@@ -9,10 +9,7 @@
 #define BOOST_TEST_MODULE hyperloglog
 
 #include <boost/test/unit_test.hpp>
-#include <cmath>
-#include <cstdint>
-#include <stdexcept>
-#include <vector>
+import std.compat;
 import fmt;
 #include "sstables/hyperloglog.hh"
 

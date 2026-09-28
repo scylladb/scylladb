@@ -10,9 +10,9 @@
 
 #pragma once
 
-#include <optional>
 #include "gms/inet_address.hh"
 #include "locator/types.hh"
+import std.compat;
 
 namespace gms {
 

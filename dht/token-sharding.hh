@@ -9,7 +9,7 @@
 #pragma once
 
 #include "dht/token.hh"
-#include <inplace_vector>
+import std.compat;
 #include "seastarx.hh"
 
 namespace dht {

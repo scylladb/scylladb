@@ -20,12 +20,6 @@
 #include "cell_locking.hh"
 #include "db_clock.hh"
 #include "gc_clock.hh"
-#include <chrono>
-#include <functional>
-#include <unordered_map>
-#include <set>
-#include <optional>
-#include <cstring>
 #include "types/types.hh"
 #include "db/commitlog/replay_position.hh"
 #include "db/commitlog/commitlog_types.hh"
@@ -48,7 +42,6 @@
 #include "db/timeout_clock.hh"
 #include "replica/querier.hh"
 #include "cache_temperature.hh"
-#include <unordered_set>
 #include "utils/error_injection.hh"
 #include "utils/updateable_value.hh"
 #include "readers/multishard_fwd.hh"
@@ -75,6 +68,7 @@
 #include "seastarx.hh"
 #include "service/topology_state_machine_fwd.hh"
 import boost;
+import std.compat;
 
 class cell_locker;
 class cell_locker_stats;

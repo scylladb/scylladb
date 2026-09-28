@@ -8,14 +8,9 @@
 
 #pragma once
 
-#include <cstdint>
-#include <utility>
-#include <cstddef>
-#include <cassert>
-#include <span>
-#include <source_location>
 #include "seastarx.hh"
 #include "utils/assert.hh"
+import std.compat;
 
 extern seastar::logger trie_logger;
 

@@ -9,9 +9,9 @@
 #pragma once
 
 #include "exceptions.hh"
-#include <memory>
 #include "seastarx.hh"
 #include "sstables/checksum_utils.hh"
+import std.compat;
 
 namespace sstables {
 

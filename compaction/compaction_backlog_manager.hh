@@ -8,9 +8,7 @@
 
 #pragma once
 
-#include <unordered_set>
-#include <limits>
-#include <memory>
+import std.compat;
 #include "sstables/shared_sstable.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"

@@ -9,11 +9,7 @@
 #pragma once
 
 #include "seastarx.hh"
-#include <optional>
-#include <string>
-#include <string_view>
-#include <vector>
-#include <map>
+import std.compat;
 #include "utils/chunked_vector.hh"
 
 namespace seastar::http { struct request; }

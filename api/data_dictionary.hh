@@ -8,14 +8,12 @@
 
 #pragma once
 
-#include <memory>
-#include <utility>
-#include <vector>
 
 
 #include "api/api_init.hh"
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"
+import std.compat;
 
 namespace api {
 

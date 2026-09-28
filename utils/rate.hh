@@ -8,8 +8,7 @@
 
 #pragma once
 
-#include <algorithm>
-#include <chrono>
+import std.compat;
 
 namespace utils {
 

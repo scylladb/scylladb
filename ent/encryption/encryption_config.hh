@@ -9,7 +9,6 @@
 
 #pragma once
 
-#include <unordered_map>
 #include "utils/config_file.hh"
 
 namespace encryption {

@@ -9,9 +9,7 @@
 
 #pragma once
 
-#include <coroutine>
 #include "utils/assert.hh"
-#include <filesystem>
 
 
 #include "data_dictionary/storage_options.hh"
@@ -25,6 +23,7 @@
 #include "locator/host_id.hh"
 #include "utils/disk-error-handler.hh"
 #include "utils/small_vector.hh"
+import std.compat;
 
 namespace data_dictionary {
 class storage_options;

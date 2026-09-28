@@ -10,8 +10,6 @@
 
 #pragma once
 
-#include <concepts>
-#include <initializer_list>
 #include "mutation/timestamp.hh"
 #include "bytes.hh"
 #include "db/consistency_level_type.hh"
@@ -22,6 +20,7 @@
 #include "utils/small_vector.hh"
 #include "service/storage_proxy_fwd.hh"
 #include "locator/tablet_types.hh"
+import std.compat;
 
 namespace service {
 class query_state;

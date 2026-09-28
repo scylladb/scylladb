@@ -8,11 +8,7 @@
 
 #include "replica/logstor/column_mapping_registry.hh"
 
-#include <new>
-#include <exception>
-#include <type_traits>
-#include <stdexcept>
-#include <utility>
+import std.compat;
 
 import fmt;
 

@@ -10,6 +10,7 @@
 
 #include "utils/entangled.hh"
 #include "seastarx.hh"
+import std.compat;
 
 namespace lsa {
 

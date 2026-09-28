@@ -9,8 +9,6 @@
 
 #pragma once
 
-#include <memory>
-#include <type_traits>
 #include "utils/tuple_utils.hh"
 import seastar;
 

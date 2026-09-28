@@ -8,8 +8,7 @@
 
 #include "utils/assert.hh"
 #include "pretty_printers.hh"
-#include <tuple>
-#include <cassert>
+import std.compat;
 
 template <typename Suffixes>
 static constexpr std::tuple<size_t, std::string_view, std::string_view>

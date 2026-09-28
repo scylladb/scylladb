@@ -8,10 +8,6 @@
 
 #pragma once
 
-#include <set>
-#include <cstdint>
-#include <list>
-#include <ranges>
 #include "db_clock.hh"
 #include "utils/log.hh"
 #include "locator/host_id.hh"
@@ -21,6 +17,7 @@
 #include "utils/chunked_vector.hh"
 #include "utils/serialized_action.hh"
 #include "utils/updateable_value.hh"
+import std.compat;
 
 namespace repair {
 class task_manager_module;

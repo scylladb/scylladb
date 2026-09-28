@@ -10,12 +10,6 @@
 
 #pragma once
 
-#include <string_view>
-#include <optional>
-#include <stdexcept>
-#include <tuple>
-#include <vector>
-#include <unordered_set>
 
 
 #include "auth/permission.hh"
@@ -25,6 +19,7 @@
 #include "utils/small_vector.hh"
 #include "cql3/cql3_type.hh"
 import fmt;
+import std.compat;
 
 namespace auth {
 

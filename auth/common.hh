@@ -8,13 +8,13 @@
 
 #pragma once
 
-#include <string_view>
 
 
 #include "types/types.hh"
 #include "service/raft/group0_fwd.hh"
 #include "service/raft/raft_timeout.hh"
 #include "timeout_config.hh"
+import std.compat;
 
 using namespace std::chrono_literals;
 

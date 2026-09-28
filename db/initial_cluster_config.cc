@@ -8,9 +8,7 @@
 
 #include "db/initial_cluster_config.hh"
 
-#include <algorithm>
-#include <ranges>
-#include <stdexcept>
+import std.compat;
 
 
 #include "cql3/dialect.hh"

@@ -10,8 +10,7 @@
 
 #include "utils/assert.hh"
 #include "cql3/keyspace_element_name.hh"
-#include <algorithm>
-#include <cctype>
+import std.compat;
 
 namespace cql3 {
 

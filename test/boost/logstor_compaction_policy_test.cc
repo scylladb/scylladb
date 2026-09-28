@@ -9,14 +9,6 @@
 // combined_tests has the main function.
 #undef SEASTAR_TESTING_MAIN
 
-#include <algorithm>
-#include <cmath>
-#include <deque>
-#include <limits>
-#include <random>
-#include <ranges>
-#include <utility>
-#include <vector>
 
 #include <seastar/testing/thread_test_case.hh>
 
@@ -25,6 +17,7 @@
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/compaction_rate_controller.hh"
+import std.compat;
 
 using namespace replica::logstor;
 

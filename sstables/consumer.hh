@@ -15,8 +15,8 @@
 #include "utils/fragmented_temporary_buffer.hh"
 #include "utils/small_vector.hh"
 #include "exceptions.hh"
+import std.compat;
 
-#include <variant>
 
 template<typename T, ContiguousSharedBuffer Buffer>
 inline T consume_be(Buffer& p) {

@@ -14,8 +14,8 @@
 #include "readers/mutation_reader.hh"
 #include "utils/top_k.hh"
 #include "schema/schema_registry.hh"
+import std.compat;
 
-#include <set>
 
 class frozen_mutation;
 

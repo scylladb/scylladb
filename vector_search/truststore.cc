@@ -8,7 +8,7 @@
 
 #include "truststore.hh"
 #include "db/config.hh"
-#include <unordered_set>
+import std.compat;
 
 namespace vector_search {
 

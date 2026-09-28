@@ -11,7 +11,7 @@
 #include "mutation/position_in_partition.hh"
 #include "utils/chunked_vector.hh"
 
-#include <optional>
+import std.compat;
 
 
 // Assumes that the bounds of `r` are of 'clustered' type

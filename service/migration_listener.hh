@@ -10,10 +10,7 @@
 
 #pragma once
 
-#include <exception>
-#include <functional>
-#include <string>
-#include <vector>
+import std.compat;
 #include "utils/atomic_vector.hh"
 #include "utils/chunked_vector.hh"
 

@@ -9,12 +9,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include "utils/largest_k.hh"
+import std.compat;
 
-#include <functional>
-#include <memory>
-#include <ranges>
-#include <string>
-#include <vector>
 
 using utils::largest_k;
 

@@ -8,7 +8,6 @@
 
 #define BOOST_TEST_MODULE core
 
-#include <string_view>
 
 #include <boost/test/unit_test.hpp>
 
@@ -18,6 +17,7 @@
 #include "cql3/role_options.hh"
 #include "cql3/statements/raw/parsed_statement.hh"
 #include "cql3/util.hh"
+import std.compat;
 
 //
 // Test basic CQL identifier quoting

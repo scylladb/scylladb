@@ -8,8 +8,7 @@
 
 #pragma once
 
-#include <cstdint>
-#include <optional>
+import std.compat;
 import seastar;
 
 namespace data_dictionary {

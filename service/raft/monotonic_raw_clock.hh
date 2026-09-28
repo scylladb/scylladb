@@ -9,8 +9,8 @@
 
 #include "raft/bounded_clock.hh"
 
-#include <chrono>
-#include <ctime>
+import std.compat;
+#include <time.h>
 
 namespace service {
 

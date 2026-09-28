@@ -9,15 +9,11 @@
 #pragma once
 
 
-#include <cstddef>
-#include <cstdint>
-#include <optional>
-#include <span>
-#include <vector>
 
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"
 #include "utils/chunked_vector.hh"
+import std.compat;
 
 namespace db {
 class system_keyspace;

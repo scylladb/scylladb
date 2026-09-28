@@ -6,8 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <random>
-#include <ranges>
 #include "lua.hh"
 #include "lang/lua_scylla_types.hh"
 #include "exceptions/exceptions.hh"
@@ -19,6 +17,7 @@
 #include <lua.hpp>
 #include "seastarx.hh"
 import boost;
+import std.compat;
 
 // Lua 5.4 added an extra parameter to lua_resume
 

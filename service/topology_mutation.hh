@@ -8,10 +8,6 @@
 
 #pragma once
 
-#include <concepts>
-#include <cstdint>
-#include <set>
-#include <unordered_set>
 
 
 #include "dht/token.hh"
@@ -21,6 +17,7 @@
 #include "service/topology_state_machine.hh"
 #include "mutation/timestamp.hh"
 #include "utils/UUID.hh"
+import std.compat;
 
 namespace service {
 

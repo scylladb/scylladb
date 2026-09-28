@@ -7,9 +7,6 @@
  */
 
 
-#include <algorithm>
-#include <exception>
-#include <ranges>
 #include "db/view/view_building_coordinator.hh"
 #include "db/view/view_build_status.hh"
 #include "locator/tablets.hh"
@@ -29,6 +26,7 @@
 #include "idl/view.dist.hh"
 #include "utils/error_injection.hh"
 #include "utils/log.hh"
+import std.compat;
 
 static logging::logger vbc_logger("view_building_coordinator");
 

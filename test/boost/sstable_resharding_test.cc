@@ -1,6 +1,4 @@
 #include <boost/test/unit_test.hpp>
-#include <memory>
-#include <utility>
 
 #include "sstables/sstables.hh"
 #include "test/lib/scylla_test_case.hh"
@@ -18,6 +16,7 @@
 #include "test/lib/gcs_fixture.hh"
 #include "db/config.hh"
 import fmt;
+import std.compat;
 
 using namespace sstables;
 

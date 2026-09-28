@@ -12,9 +12,8 @@
 
 #include "types/types.hh"
 #include "data_dictionary/data_dictionary.hh"
-#include <iosfwd>
-#include <limits>
 #include "enum_set.hh"
+import std.compat;
 
 namespace data_dictionary {
 class database;

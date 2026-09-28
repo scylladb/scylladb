@@ -9,9 +9,7 @@
 
 #include "replica/logstor/compaction_policy.hh"
 #include "replica/logstor/segment_stats.hh"
-#include <chrono>
-#include <cstddef>
-#include <cstdint>
+import std.compat;
 
 namespace replica::logstor {
 

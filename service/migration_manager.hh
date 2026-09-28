@@ -10,9 +10,6 @@
 
 #pragma once
 
-#include <cstddef>
-#include <optional>
-#include <string_view>
 #include "service/migration_listener.hh"
 #include "gms/endpoint_state.hh"
 #include "gms/inet_address.hh"
@@ -25,8 +22,8 @@
 #include "service/raft/raft_timeout.hh"
 #include "inet_address_vectors.hh"
 #include "db/timeout_clock.hh"
+import std.compat;
 
-#include <vector>
 
 class canonical_mutation;
 namespace cql3 {

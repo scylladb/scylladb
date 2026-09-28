@@ -19,14 +19,7 @@
 #include "gms/feature_service.hh"
 #include "schema/schema_builder.hh"
 #include "sstables/sstables_manager.hh"
-#include <optional>
-#include <stdexcept>
 #include <time.h>
-#include <algorithm>
-#include <functional>
-#include <iterator>
-#include <chrono>
-#include <string>
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"
 #include "service/topology_state_machine.hh"
@@ -56,6 +49,7 @@
 #include "utils/user_provided_param.hh"
 import fmt;
 import boost;
+import std.compat;
 
 using namespace seastar::httpd;
 using namespace std::chrono_literals;

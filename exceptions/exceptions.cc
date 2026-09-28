@@ -11,9 +11,8 @@
 #include "exceptions.hh"
 
 #include "bytes.hh"
-#include <algorithm>
-#include <ranges>
 import fmt;
+import std.compat;
 
 namespace exceptions {
 

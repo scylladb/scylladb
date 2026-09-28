@@ -8,15 +8,7 @@
 
 #pragma once
 
-#include <algorithm>
-#include <coroutine>
-#include <cstddef>
-#include <cstdint>
-#include <functional>
-#include <utility>
-#include <optional>
-#include <string>
-#include <string_view>
+import std.compat;
 #include "seastarx.hh"
 #include "utils/log.hh"
 import abseil;

@@ -8,6 +8,7 @@
 #pragma once
 
 #include "seastarx.hh"
+import std.compat;
 
 namespace service {
 

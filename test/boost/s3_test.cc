@@ -7,9 +7,6 @@
  */
 
 
-#include <algorithm>
-#include <unordered_set>
-#include <regex>
 #include <boost/test/unit_test.hpp>
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/log.hh"
@@ -34,6 +31,7 @@
 #include "gc_clock.hh"
 #include "seastarx.hh"
 import boost;
+import std.compat;
 
 using namespace std::string_view_literals;
 using namespace std::chrono_literals;

@@ -9,9 +9,8 @@
 
 #pragma once
 
-#include <cstdlib>
-#include <string>
 import seastar;
+import std.compat;
 
 // Common values used in multiple LDAP tests.
 namespace {

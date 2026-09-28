@@ -6,18 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <cctype>
-#include <charconv>
-#include <limits>
-#include <ostream>
-#include <random>
-#include <ranges>
 
 #include "dht/token.hh"
 #include "dht/token-sharding.hh"
 #include "utils/assert.hh"
 import boost;
+import std.compat;
 
 namespace dht {
 

@@ -29,11 +29,11 @@
 #include "tracing/trace_keyspace_helper.hh"
 #include "db/view/view_update_checks.hh"
 #include "ent/encryption/replicated_key_provider.hh"
-#include <unordered_map>
 #include "db/view/view_builder.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
 import fmt;
+import std.compat;
 
 extern logging::logger dblog;
 

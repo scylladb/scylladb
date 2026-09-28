@@ -9,14 +9,8 @@
 
 #pragma once
 
-#include <algorithm>
-#include <array>
-#include <cstddef>
-#include <cstdint>
-#include <iterator>
-#include <type_traits>
 #include <sys/types.h> // ssize_t
-#include <limits>
+import std.compat;
 #include "seastarx.hh"
 import boost;
 

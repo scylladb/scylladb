@@ -9,9 +9,7 @@
 
 #include "schema_applier.hh"
 
-#include <memory>
 
-#include <ranges>
 
 
 #include "absl-flat_hash_map.hh"
@@ -52,6 +50,7 @@
 #include "types/set.hh"
 #include "mutation/async_utils.hh"
 import fmt;
+import std.compat;
 
 namespace db {
 
