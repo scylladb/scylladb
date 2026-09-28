@@ -9,11 +9,11 @@
 
 #pragma once
 
-#include <yaml-cpp/node/convert.h>
 
 
 #include "config_file.hh"
 import boost;
+import yaml_cpp;
 
 namespace utils {
 
