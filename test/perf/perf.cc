@@ -17,11 +17,12 @@
 #include "schema/schema.hh"
 #include "utils/logalloc.hh"
 #include <signal.h>
+#include <time.h>
 #include "release.hh"
-#include <boost/algorithm/string.hpp>
 #include <fstream>
 #include <stdexcept>
 #include "tracing/trace_state.hh"
+import boost;
 
 
 uint64_t perf_mallocs() {

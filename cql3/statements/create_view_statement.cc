@@ -15,7 +15,6 @@
 #include <unordered_set>
 #include <vector>
 
-#include <boost/regex.hpp>
 
 #include <seastar/core/coroutine.hh>
 #include "cql3/column_identifier.hh"
@@ -34,6 +33,7 @@
 #include "replica/database.hh"
 #include "cql3/cql_config.hh"
 #include "cql3/selection/raw_selector.hh"
+import boost;
 
 namespace cql3 {
 

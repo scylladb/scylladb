@@ -8,8 +8,6 @@
 
 
 #include <random>
-#include <boost/range/algorithm_ext/push_back.hpp>
-#include <boost/range/combine.hpp>
 #include "compaction/compaction_garbage_collector.hh"
 #include "mutation_query.hh"
 #include "utils/assert.hh"
@@ -62,6 +60,7 @@
 #include "readers/from_fragments.hh"
 #include <seastar/core/reactor.hh>
 import fmt;
+import boost;
 
 using namespace std::chrono_literals;
 

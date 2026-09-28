@@ -26,10 +26,7 @@
 #include <functional>
 #include <iterator>
 #include <chrono>
-#include <boost/regex.hpp>
 #include <string>
-#include <boost/algorithm/string/trim_all.hpp>
-#include <boost/functional/hash.hpp>
 #include "service/raft/raft_group0_client.hh"
 #include "service/storage_service.hh"
 #include "service/topology_state_machine.hh"
@@ -64,6 +61,7 @@
 #include "utils/rjson.hh"
 #include "utils/user_provided_param.hh"
 import fmt;
+import boost;
 
 using namespace seastar::httpd;
 using namespace std::chrono_literals;

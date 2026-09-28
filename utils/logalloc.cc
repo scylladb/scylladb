@@ -6,9 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/intrusive/list.hpp>
-#include <boost/intrusive/set.hpp>
-#include <boost/intrusive/slist.hpp>
 #include <cstring>
 #include <stack>
 #include <ranges>
@@ -46,6 +43,7 @@ using namespace std::chrono_literals;
 
 #ifdef SEASTAR_ASAN_ENABLED
 #include <sanitizer/asan_interface.h>
+import boost;
 // For each aligned 8 byte segment, the algorithm used by address
 // sanitizer can represent any addressable prefix followed by a
 // poisoned suffix. The details are at:

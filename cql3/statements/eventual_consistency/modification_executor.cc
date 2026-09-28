@@ -25,8 +25,8 @@
 #include "service/storage_proxy.hh"
 #include "utils/error_injection.hh"
 #include "utils/result.hh"
+import boost;
 
-#include <boost/lexical_cast.hpp>
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;

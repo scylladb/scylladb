@@ -16,6 +16,7 @@
 #include "test/lib/exception_utils.hh"
 #include "test/lib/test_utils.hh"
 import fmt;
+import boost;
 
 BOOST_AUTO_TEST_SUITE(user_function_test)
 

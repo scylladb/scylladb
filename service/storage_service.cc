@@ -75,7 +75,6 @@
 #include "streaming/stream_blob.hh"
 #include "service/paxos/paxos_state.hh"
 #include "dht/range_streamer.hh"
-#include <boost/range/algorithm.hpp>
 #include "transport/server.hh"
 #include <seastar/core/rwlock.hh>
 #include "db/batchlog_manager.hh"
@@ -128,13 +127,12 @@
 #include "view_info.hh"
 #include "debug.hh"
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
 #include <stdexcept>
 #include <unistd.h>
 #include <variant>
 #include <utility>
 import fmt;
+import boost;
 
 using token = dht::token;
 using UUID = utils::UUID;

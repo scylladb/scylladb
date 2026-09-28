@@ -7,12 +7,11 @@
  */
 
 import fmt;
+import boost;
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
 #include <limits>
-#include <boost/icl/interval.hpp>
-#include <boost/icl/interval_map.hpp>
 #include <unordered_set>
 
 #include "schema/schema_builder.hh"

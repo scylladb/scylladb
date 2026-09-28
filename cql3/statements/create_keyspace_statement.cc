@@ -28,8 +28,8 @@
 #include "replica/database.hh"
 #include "auth/service.hh"
 
-#include <boost/regex.hpp>
 #include <stdexcept>
+import boost;
 
 bool is_system_keyspace(std::string_view keyspace);
 

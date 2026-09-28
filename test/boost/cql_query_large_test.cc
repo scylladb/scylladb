@@ -8,7 +8,6 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
 
 
 #undef SEASTAR_TESTING_MAIN
@@ -28,6 +27,7 @@
 #include "schema/schema_builder.hh"
 #include "replica/database.hh"
 import fmt;
+import boost;
 
 BOOST_AUTO_TEST_SUITE(cql_query_large_test)
 

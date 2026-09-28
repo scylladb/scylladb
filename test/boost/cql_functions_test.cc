@@ -9,7 +9,6 @@
 #include <algorithm>
 
 #include <boost/test/unit_test.hpp>
-#include <boost/multiprecision/cpp_int.hpp>
 
 #include <seastar/net/inet_address.hh>
 
@@ -31,6 +30,7 @@
 #include "schema/schema_builder.hh"
 #include "cql3/functions/vector_similarity_fcts.hh"
 #include "types/tuple.hh"
+import boost;
 
 BOOST_AUTO_TEST_SUITE(cql_functions_test)
 

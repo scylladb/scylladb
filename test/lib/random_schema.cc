@@ -8,7 +8,6 @@
 
 #include <algorithm>
 
-#include <boost/range/algorithm/unique.hpp>
 
 #include <seastar/coroutine/maybe_yield.hh>
 
@@ -31,6 +30,7 @@
 #include "utils/UUID_gen.hh"
 #include "replica/schema_describe_helper.hh"
 #include "replica/database.hh"
+import boost;
 
 namespace tests {
 

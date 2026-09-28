@@ -8,8 +8,6 @@
 
 #include <fstream>
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
 #include <json/json.h>
 
 #include <seastar/core/app-template.hh>
@@ -31,6 +29,7 @@
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
 import fmt;
+import boost;
 
 struct test_config {
     unsigned concurrency;

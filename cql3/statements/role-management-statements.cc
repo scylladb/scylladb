@@ -32,8 +32,8 @@
 #include "transport/messages/result_message.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "service/query_state.hh"
+import boost;
 
-#include <boost/algorithm/string.hpp>
 
 namespace cql3 {
 

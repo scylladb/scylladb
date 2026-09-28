@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <boost/lexical_cast.hpp>
 #include <seastar/core/sleep.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/util/closeable.hh>
@@ -35,6 +34,7 @@
 #include "readers/combined.hh"
 #include "readers/from_fragments.hh"
 #include "readers/from_mutations.hh"
+import boost;
 
 BOOST_AUTO_TEST_SUITE(scrub_test)
 

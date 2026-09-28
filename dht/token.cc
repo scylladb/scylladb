@@ -13,11 +13,11 @@
 #include <ostream>
 #include <random>
 #include <ranges>
-#include <boost/lexical_cast.hpp>
 
 #include "dht/token.hh"
 #include "dht/token-sharding.hh"
 #include "utils/assert.hh"
+import boost;
 
 namespace dht {
 

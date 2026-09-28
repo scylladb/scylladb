@@ -30,7 +30,6 @@
 #include <functional>
 #include <unordered_map>
 #include <set>
-#include <boost/functional/hash.hpp>
 #include <optional>
 #include <cstring>
 #include "types/types.hh"
@@ -85,6 +84,7 @@
 #include "db/large_data_handler.hh"
 #include "seastarx.hh"
 #include "service/topology_state_machine_fwd.hh"
+import boost;
 
 class cell_locker;
 class cell_locker_stats;

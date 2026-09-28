@@ -11,8 +11,6 @@
 #include <algorithm>
 #include <optional>
 
-#include <boost/variant/apply_visitor.hpp>
-#include <boost/variant/static_visitor.hpp>
 
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/frozen_mutation.hh"
@@ -25,6 +23,7 @@
 #include "serializer_impl.hh"
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
+import boost;
 
 namespace replica::logstor {
 

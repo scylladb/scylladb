@@ -42,8 +42,8 @@
 #include "sstables/decompressing_cursor.hh"
 #include "sstables/trie/bti_index.hh"
 #include "sstables/consumer.hh"
+import boost;
 
-#include <boost/range/combine.hpp>
 
 using namespace sstables;
 

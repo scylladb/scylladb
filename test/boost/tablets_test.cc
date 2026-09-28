@@ -59,13 +59,13 @@
 #include "service/strong_consistency/groups_manager.hh"
 #include "gms/gossiper.hh"
 
-#include <boost/regex.hpp>
 #include <atomic>
 #include "utils/assert.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "transport/messages/result_message.hh"
 import fmt;
+import boost;
 
 namespace service {
 // Test access to the private storage_service::topology_state_load()

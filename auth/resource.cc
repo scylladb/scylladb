@@ -14,8 +14,6 @@
 #include <iterator>
 #include <unordered_map>
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
 
 #include <seastar/core/on_internal_error.hh>
 
@@ -25,6 +23,7 @@
 #include "db/marshal/type_parser.hh"
 #include "utils/log.hh"
 import fmt;
+import boost;
 
 namespace auth {
 

@@ -58,7 +58,6 @@
 #include <seastar/core/loop.hh>
 #include <seastar/core/when_all.hh>
 #include <seastar/coroutine/maybe_yield.hh>
-#include <boost/range/algorithm/find_end.hpp>
 #include <string_view>
 #include <unordered_set>
 #include "service/storage_proxy.hh"
@@ -82,6 +81,7 @@
 #include "service/raft/raft_group0_client.hh"
 #include "audit/audit.hh"
 import fmt;
+import boost;
 
 using namespace std::chrono_literals;
 

@@ -22,13 +22,13 @@
 #include "replica/compaction_group.hh"
 #include "utils/assert.hh"
 #include "utils/overloaded_functor.hh"
-#include <boost/program_options.hpp>
 #include <filesystem>
 #include <iostream>
 #include <seastar/util/defer.hh>
 #include "sstables/generation_type.hh"
 #include "sstables/storage.hh"
 import fmt;
+import boost;
 
 static const sstring some_keyspace("ks");
 static const sstring some_column_family("cf");

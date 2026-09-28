@@ -37,7 +37,6 @@
 #include <sstream>
 #include <compare>
 #include <ranges>
-#include <boost/algorithm/cxx11/iota.hpp>
 #include "test/lib/log.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/key_utils.hh"
@@ -48,6 +47,7 @@
 #include "db/schema_tables.hh"
 #include "db/config.hh"
 import fmt;
+import boost;
 
 using namespace locator;
 

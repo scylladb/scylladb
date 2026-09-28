@@ -16,8 +16,6 @@
 #include "partition_range_compat.hh"
 #include <unordered_map>
 #include <algorithm>
-#include <boost/icl/interval.hpp>
-#include <boost/icl/interval_map.hpp>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/smp.hh>
@@ -25,6 +23,7 @@
 #include "utils/stall_free.hh"
 #include "gms/gossiper.hh"
 #include "service/topology_state_machine.hh"
+import boost;
 
 namespace locator {
 

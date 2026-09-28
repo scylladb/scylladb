@@ -5,7 +5,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <boost/range/iterator_range_core.hpp>
 #include <filesystem>
 #include <memory>
 #include <utility>
@@ -43,6 +42,7 @@
 #include "test/lib/log.hh"
 #include "seastarx.hh"
 import fmt;
+import boost;
 
 namespace fs = std::filesystem;
 
