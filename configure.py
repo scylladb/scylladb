@@ -2682,6 +2682,7 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         '-DSeastar_LD_FLAGS={}'.format(semicolon_separated(mode_config['lib_ldflags'], seastar_cxx_ld_flags)),
         '-DSeastar_API_LEVEL=10',
         '-DSeastar_DEPRECATED_OSTREAM_FORMATTERS=OFF',
+        '-DSeastar_MODULE=ON',
         # Consume fmt via `import fmt;`. Seastar exports SEASTAR_IMPORT_FMT and
         # SEASTAR_FMT_VERSION through seastar.pc's cflags, and thus onto
         # Scylla's own TU compiles.
@@ -3381,6 +3382,11 @@ def write_build_file(f,
         # macro-based and stays textual).
         build_library_module('boost', 'modules/boost.cppm')
 
+        # seastar module — built by Seastar's own CMake (Seastar_MODULE=ON in
+        # configure_seastar()), which puts its object into libseastar.
+        seastar_pcm = f'$builddir/{mode}/seastar/CMakeFiles/seastar.dir/seastar.pcm'
+        add_library_module('seastar', seastar_pcm, obj=None)
+
         # The map that module-collate.py works from: for each module, its BMI
         # and the modules that it imports.
         module_map = f'{outdir}/{mode}/modules/modules.json'
@@ -3395,7 +3401,7 @@ def write_build_file(f,
         # importing a module references its initializer, which pulls in its
         # object, and with it whatever that object references.
         library_modules_lib = f'$builddir/{mode}/modules/liblibrary-modules.a'
-        f.write(f'build {library_modules_lib}: ar.{mode} {" ".join(m["obj"] for m in library_modules.values())}\n')
+        f.write(f'build {library_modules_lib}: ar.{mode} {" ".join(m["obj"] for m in library_modules.values() if m["obj"])}\n')
 
         def write_scanned_compile(obj, rule, src, implicit='', order_only='', scan_in=None, scan_flags='', edge_vars={}):
             """Write a compile edge, with the edges that find out which modules it imports."""
@@ -3601,7 +3607,6 @@ def write_build_file(f,
             compiles[obj] = cc
         for obj in compiles:
             src = compiles[obj]
-            seastar_dep = f'$builddir/{mode}/seastar/libseastar.{seastar_lib_ext}'
             abseil_dep = ' '.join(f'$builddir/{mode}/abseil/{lib}' for lib in abseil_libs)
             edge_vars = {}
             if src in modeval['per_src_extra_cxxflags']:
@@ -3613,7 +3618,7 @@ def write_build_file(f,
             obj = swagger.objects(gen_dir)[0]
             src = swagger.source
             f.write('build {} | {} : swagger {} | {}/scripts/seastar-json2code.py\n'.format(hh, cc, src, args.seastar_path))
-            write_scanned_compile(obj, f'cxx.{mode}', cc, implicit=f'{profile_dep}')
+            write_scanned_compile(obj, f'cxx.{mode}', cc, implicit=f'{profile_dep} {seastar_dep}')
         for hh in serializers:
             src = serializers[hh]
             f.write('build {}: serializer {} | idl-compiler.py\n'.format(hh, src))
@@ -3638,16 +3643,15 @@ def write_build_file(f,
 
                     if '-DSANITIZE' in modeval['cxxflags'] and has_sanitize_address_use_after_scope:
                         flags += ' -fno-sanitize-address-use-after-scope'
-                write_scanned_compile(obj, f'cxx.{mode}', cc, implicit=f'{profile_dep}', order_only=" ".join(serializers),
+                write_scanned_compile(obj, f'cxx.{mode}', cc, implicit=f'{profile_dep} {seastar_dep}', order_only=" ".join(serializers),
                                       edge_vars={'obj_cxxflags': flags})
         f.write(f'build $builddir/{mode}/gen/empty.cc: gen\n')
         for hh in headers:
-            write_scanned_compile(f'$builddir/{mode}/{hh}.o', f'checkhh.{mode}', hh, implicit=f'$builddir/{mode}/gen/empty.cc {profile_dep}',
+            write_scanned_compile(f'$builddir/{mode}/{hh}.o', f'checkhh.{mode}', hh, implicit=f'$builddir/{mode}/gen/empty.cc {profile_dep} {seastar_dep}',
                                   order_only=gen_headers_dep, scan_in=f'$builddir/{mode}/gen/empty.cc', scan_flags=f'-include {hh}')
 
-        seastar_dep = f'$builddir/{mode}/seastar/libseastar.{seastar_lib_ext}'
         seastar_testing_dep = f'$builddir/{mode}/seastar/libseastar_testing.{seastar_lib_ext}'
-        f.write(f'build {seastar_dep}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
+        f.write(f'build {seastar_dep} {seastar_pcm}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
         f.write('  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/seastar\n')
         f.write('  target = seastar\n')
