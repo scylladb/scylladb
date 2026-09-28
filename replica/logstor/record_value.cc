@@ -8,10 +8,6 @@
 
 #include "replica/logstor/record_value.hh"
 
-#include <algorithm>
-#include <optional>
-#include <stdexcept>
-
 import fmt;
 
 #include "mutation/converting_mutation_partition_applier.hh"
@@ -27,6 +23,7 @@ import fmt;
 #include "idl/mutation.dist.hh"
 #include "idl/mutation.dist.impl.hh"
 import boost;
+import std.compat;
 
 namespace replica::logstor {
 

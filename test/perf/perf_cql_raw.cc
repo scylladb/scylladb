@@ -6,9 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstdlib>
-#include <limits>
-#include <memory>
+import std.compat;
 #include <signal.h>
 
 #include "db/config.hh"
@@ -16,9 +14,6 @@
 #include "test/lib/random_utils.hh"
 #include "transport/server.hh"
 #include "transport/response.hh"
-#include <cstring>
-#include <unordered_map>
-#include <stack>
 import boost;
 
 import fmt;

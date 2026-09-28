@@ -9,8 +9,7 @@
 #define BOOST_TEST_MODULE moving_average_rate
 
 #include <boost/test/unit_test.hpp>
-#include <chrono>
-#include <stdexcept>
+import std.compat;
 
 
 #include "utils/moving_average_rate.hh"

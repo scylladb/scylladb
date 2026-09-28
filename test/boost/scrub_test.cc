@@ -31,6 +31,7 @@
 #include "readers/combined.hh"
 #include "readers/from_fragments.hh"
 #include "readers/from_mutations.hh"
+import std.compat;
 import boost;
 
 BOOST_AUTO_TEST_SUITE(scrub_test)

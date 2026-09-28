@@ -3,6 +3,7 @@
 #include "utils/error_injection.hh"
 #include "test/lib/error_injection.hh"
 #include "seastarx.hh"
+import std.compat;
 import fmt;
 
 #ifdef SEASTAR_DEBUG

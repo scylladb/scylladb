@@ -17,9 +17,9 @@
 
 #include "schema/schema_fwd.hh"
 #include "locator/token_metadata_fwd.hh"
+import std.compat;
 
 
-#include <vector>
 
 
 namespace cql3 {

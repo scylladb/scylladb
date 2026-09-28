@@ -37,11 +37,6 @@
 
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
-#include <utility>
-
 /**
  * @file hyperloglog.hpp
  * @brief HyperLogLog cardinality estimator
@@ -49,13 +44,7 @@
  * @author Hideaki Ohno
  */
 
-#include <vector>
-#include <bit>
-#include <cmath>
-#include <optional>
-#include <sstream>
-#include <stdexcept>
-#include <algorithm>
+import std.compat;
 
 #include "seastarx.hh"
 

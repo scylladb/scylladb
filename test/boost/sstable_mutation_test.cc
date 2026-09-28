@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 #include <boost/test/unit_test.hpp>
 #include "sstables/generation_type.hh"
@@ -34,6 +33,7 @@
 #include "test/lib/log.hh"
 
 #include "readers/from_fragments.hh"
+import std.compat;
 
 using namespace sstables;
 using namespace std::chrono_literals;

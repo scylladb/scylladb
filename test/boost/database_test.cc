@@ -11,7 +11,6 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
-#include <utility>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/result_set_assertions.hh"
@@ -60,6 +59,7 @@
 #include "locator/tablets.hh"
 import boost;
 import fmt;
+import std.compat;
 
 using namespace std::chrono_literals;
 using namespace sstables;

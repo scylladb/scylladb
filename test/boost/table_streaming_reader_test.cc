@@ -9,9 +9,6 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 
-#include <algorithm>
-#include <map>
-#include <set>
 
 #include "dht/i_partitioner.hh"
 #include "test/lib/cql_test_env.hh"
@@ -26,6 +23,7 @@
 #include "test/lib/sstable_utils.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(table_streaming_reader_test)
 

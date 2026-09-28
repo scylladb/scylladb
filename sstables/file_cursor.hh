@@ -8,17 +8,13 @@
 
 #pragma once
 
-#include <algorithm>
-#include <cstdint>
-#include <cstring>
-#include <optional>
-#include <string_view>
 
 
 #include "seastarx.hh"
 #include "utils/assert.hh"
 #include "reader_permit.hh"
 #include "sstables/exceptions.hh"
+import std.compat;
 
 namespace sstables {
 

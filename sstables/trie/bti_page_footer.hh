@@ -23,14 +23,12 @@
 //
 // See docs/architecture/sstable/sstable3/sstable-mu-format.rst.
 
-#include <cstdint>
-#include <span>
-#include <string_view>
 #include "sstables/checksum_utils.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/version.hh"
 #include "common.hh"
 import fmt;
+import std.compat;
 
 namespace sstables::trie {
 

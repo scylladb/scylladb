@@ -8,8 +8,6 @@
 
 
 
-#include <string_view>
-#include <variant>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -29,6 +27,7 @@
 #include "gms/feature_service.hh"
 #include "view_info.hh"
 #include "mutation/async_utils.hh"
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(schema_registry_test)
 

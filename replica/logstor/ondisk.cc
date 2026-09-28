@@ -8,14 +8,11 @@
 
 #include "replica/logstor/ondisk.hh"
 
-#include <algorithm>
-#include <array>
 #include <cstddef>
-#include <stdexcept>
-#include <utility>
 
 #include "utils/crc.hh"
 import fmt;
+import std.compat;
 
 namespace replica::logstor {
 

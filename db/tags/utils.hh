@@ -8,13 +8,11 @@
 
 #pragma once
 
-#include <functional>
-#include <map>
-#include <optional>
 #include "seastarx.hh"
 
 #include "schema/schema.hh"
 #include "service/migration_manager.hh"
+import std.compat;
 
 namespace db {
 

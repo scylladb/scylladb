@@ -7,10 +7,6 @@
  */
 #pragma once
 
-#include <chrono>
-#include <cstdint>
-#include <filesystem>
-#include <functional>
 #include "bytes_fwd.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "replica/logstor/column_mapping_registry.hh"
@@ -21,6 +17,7 @@
 #include "types.hh"
 #include "utils/phased_barrier.hh"
 #include "utils/updateable_value.hh"
+import std.compat;
 
 namespace tests::logstor {
 class segment_manager_test_access;

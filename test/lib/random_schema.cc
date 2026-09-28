@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 
 
 
@@ -30,6 +29,7 @@
 #include "replica/schema_describe_helper.hh"
 #include "replica/database.hh"
 import boost;
+import std.compat;
 
 namespace tests {
 

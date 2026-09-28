@@ -11,12 +11,7 @@
 #include "replica/logstor/compaction_rate_controller.hh"
 #include "replica/logstor/segment_stats.hh"
 #include "utils/updateable_value.hh"
-#include <chrono>
-#include <cstddef>
-#include <cstdint>
-#include <list>
-#include <optional>
-#include <vector>
+import std.compat;
 
 namespace replica::logstor {
 

@@ -7,13 +7,13 @@
  */
 
 #include "utils/hashers.hh"
-#include <cassert>
 #include "utils/xx_hasher.hh"
 #include "utils/simple_hashers.hh"
 #include "utils/managed_bytes.hh"
 
 #include "utils/assert.hh"
 import cryptopp;
+import std.compat;
 
 static_assert(Hasher<hasher>);
 

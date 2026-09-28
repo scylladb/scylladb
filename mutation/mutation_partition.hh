@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <iosfwd>
 
 
-#include <ranges>
 
 #include "schema/schema_fwd.hh"
 #include "tombstone.hh"
@@ -29,6 +27,7 @@
 #include "utils/immutable-collection.hh"
 #include "mutation/compact_and_expire_result.hh"
 import boost;
+import std.compat;
 
 #ifdef SEASTAR_DEBUG
 #include "utils/assert.hh"

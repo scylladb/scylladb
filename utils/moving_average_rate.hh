@@ -8,13 +8,7 @@
 
 #pragma once
 
-#include <algorithm>
-#include <bit>
-#include <chrono>
-#include <cstddef>
-#include <cstdint>
-#include <stdexcept>
-#include <type_traits>
+import std.compat;
 
 
 #include "utils/rate.hh"

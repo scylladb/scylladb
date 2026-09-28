@@ -6,10 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+import std.compat;
 #include "audit/audit_syslog_storage_helper.hh"
 
 #include <sys/socket.h>
-#include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
 #include <syslog.h>

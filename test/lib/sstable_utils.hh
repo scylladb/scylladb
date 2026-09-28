@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <optional>
 
 #include "sstables/sstables.hh"
 #include "sstables/shared_sstable.hh"
@@ -20,6 +19,7 @@
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "db_clock.hh"
+import std.compat;
 
 using namespace sstables;
 using namespace std::chrono_literals;

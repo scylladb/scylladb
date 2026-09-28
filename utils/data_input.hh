@@ -9,15 +9,8 @@
 #ifndef UTILS_DATA_INPUT_HH_
 #define UTILS_DATA_INPUT_HH_
 
-
-#include <algorithm>
-#include <cstddef>
-#include <cstdint>
-#include <stdexcept>
-#include <string_view>
-#include <utility>
 #include "bytes_fwd.hh"
-#include <concepts>
+import std.compat;
 
 class data_input {
 public:

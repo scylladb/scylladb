@@ -3,10 +3,8 @@
 
 #pragma once
 
-#include <cstdint>
-#include <optional>
-#include <variant>
 #include "gc_clock.hh"
+import std.compat;
 
 namespace service {
 

@@ -10,13 +10,13 @@
 
 #pragma once
 
-#include <algorithm>
 
 #include "utils/assert.hh"
 #include "sstables/sstables.hh"
 #include "incremental_compaction_strategy.hh"
 #include "utils/interval.hh"
 #include "utils/log.hh"
+import std.compat;
 
 namespace compaction {
 

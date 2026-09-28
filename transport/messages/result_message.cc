@@ -12,8 +12,8 @@
 #include "locator/tablets.hh"
 #include "replica/tablets.hh"
 #include "types/tuple.hh"
-#include <bit>
 import fmt;
+import std.compat;
 
 namespace cql_transport::messages {
 

@@ -8,12 +8,11 @@
 
 #pragma once
 
-#include <algorithm>
-#include <array>
 
 #include "bytes_fwd.hh"
 #include "utils/serialization.hh"
 import xxhash;
+import std.compat;
 
 class xx_hasher {
     static constexpr size_t digest_size = 16;

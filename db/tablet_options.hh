@@ -7,9 +7,8 @@
 
 #pragma once
 
-#include <optional>
 #include <sys/types.h> // ssize_t
-#include <map>
+import std.compat;
 
 #include "seastarx.hh"
 

@@ -9,7 +9,6 @@
 
 #include "gcp_credentials.hh"
 #include <fcntl.h>
-#include <coroutine>
 
 
 
@@ -21,6 +20,7 @@
 import fmt;
 import jwt_cpp;
 #include <time.h>
+import std.compat;
 
 static logger gcp_cred_log("gcp_credentials");
 

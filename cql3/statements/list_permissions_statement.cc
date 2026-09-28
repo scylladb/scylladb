@@ -8,7 +8,6 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
-#include <vector>
 
 #include "list_permissions_statement.hh"
 #include "auth/authorizer.hh"
@@ -19,6 +18,7 @@
 #include "service/raft/raft_group0_client.hh"
 #include "service/query_state.hh"
 #include "auth/service.hh"
+import std.compat;
 
 shared_ptr<const cql3::metadata> cql3::statements::list_permissions_statement::get_result_metadata() const {
     return ::make_shared<cql3::metadata>(

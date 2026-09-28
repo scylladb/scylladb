@@ -7,7 +7,7 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <chrono>
+import std.compat;
 #include <seastar/testing/test_case.hh>
 
 #include "transport/generic_server.hh"

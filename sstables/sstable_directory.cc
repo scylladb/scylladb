@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <type_traits>
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
@@ -24,6 +23,7 @@
 #include "dht/auto_refreshing_sharder.hh"
 import fmt;
 import boost;
+import std.compat;
 
 static logging::logger dirlog("sstable_directory");
 

@@ -12,9 +12,9 @@
 #include "utils/log.hh"
 #include "lang/wasm.hh"
 #include "utils/managed_string.hh"
+import std.compat;
 
 
-#include <ranges>
 
 namespace cql3 {
 namespace functions {

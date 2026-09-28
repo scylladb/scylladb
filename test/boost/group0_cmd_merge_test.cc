@@ -25,6 +25,7 @@
 #include "test/lib/simple_schema.hh"
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
+import std.compat;
 #include "seastarx.hh"
 #include "replica/database.hh"
 import fmt;

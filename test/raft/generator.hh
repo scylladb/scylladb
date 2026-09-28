@@ -8,10 +8,7 @@
 
 #pragma once
 
-#include <algorithm>
-#include <array>
-#include <unordered_set>
-#include <random>
+import std.compat;
 
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"

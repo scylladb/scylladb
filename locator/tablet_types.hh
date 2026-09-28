@@ -22,8 +22,8 @@
 #include "utils/tagged_integer.hh"
 #include "seastarx.hh"
 #include "dht/token.hh"
-#include <utility>
 import fmt;
+import std.compat;
 
 namespace locator {
 

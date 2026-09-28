@@ -9,8 +9,6 @@
 
 #pragma once
 
-#include <memory>
-#include <optional>
 
 #include "db/functions/function_name.hh"
 #include "db/functions/function.hh"
@@ -26,6 +24,7 @@
 #include "query_id.hh"
 #include "bytes.hh"
 import fmt;
+import std.compat;
 
 using cql_protocol_version_type = uint8_t;
 

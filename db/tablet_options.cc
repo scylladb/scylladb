@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstdlib>
+import std.compat;
 #include <strings.h>
 
 #include "exceptions/exceptions.hh"

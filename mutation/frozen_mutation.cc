@@ -7,7 +7,6 @@
  */
 
 #include "frozen_mutation.hh"
-#include <coroutine>
 #include "schema/schema_registry.hh"
 #include "mutation_partition.hh"
 #include "mutation.hh"
@@ -20,6 +19,7 @@
 #include "readers/mutation_reader.hh"
 #include "converting_mutation_partition_applier.hh"
 #include "mutation_partition_view.hh"
+import std.compat;
 
 //
 // Representation layout:

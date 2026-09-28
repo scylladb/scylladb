@@ -10,8 +10,7 @@
 
 #pragma once
 
-#include <optional>
-#include <type_traits>
+import std.compat;
 
 
 #include "cql3/dialect.hh"

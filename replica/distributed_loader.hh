@@ -9,13 +9,12 @@
 #pragma once
 
 
-#include <vector>
-#include <functional>
 #include "seastarx.hh"
 #include "compaction/compaction_descriptor.hh"
 #include "db/system_keyspace.hh"
 #include "sstables/sstable_directory.hh"
 #include "service/topology_state_machine_fwd.hh"
+import std.compat;
 
 namespace replica {
 class database;

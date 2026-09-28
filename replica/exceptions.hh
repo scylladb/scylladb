@@ -8,11 +8,7 @@
 
 #pragma once
 
-#include <string_view>
-#include <utility>
-#include <cstdint>
-#include <exception>
-#include <variant>
+import std.compat;
 
 import seastar;
 

@@ -8,9 +8,6 @@
 
 #pragma once
 
-#include <stdexcept>
-#include <unordered_map>
-#include <exception>
 
 
 #include "gms/inet_address.hh"
@@ -28,6 +25,7 @@
 #include "gms/gossip_address_map.hh"
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 struct tablets_unsupported : std::runtime_error {
     tablets_unsupported() : std::runtime_error("tablets are not supported for this operation") {}

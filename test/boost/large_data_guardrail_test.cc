@@ -7,7 +7,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <deque>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
@@ -30,6 +29,7 @@
 #include "compaction/compaction_group_view.hh"
 #include "tasks/types.hh"
 #include "utils/error_injection.hh"
+import std.compat;
 
 using sstables::large_data_record;
 using sstables::large_data_type;

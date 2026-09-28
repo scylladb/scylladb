@@ -10,12 +10,9 @@
 #include "seekable_source.hh"
 #include <sys/uio.h>
 #include "seastarx.hh"
-#include <utility>
 #include <sys/stat.h>
-#include <cassert>
-#include <coroutine>
-#include <memory>
 #include "utils/assert.hh"
+import std.compat;
 
 
 class noop_file_impl : public file_impl {

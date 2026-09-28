@@ -10,10 +10,6 @@
  * Copyright (C) 2020-present ScyllaDB
  */
 
-#include <algorithm>
-#include <set>
-#include <stdexcept>
-#include <unordered_set>
 
 #include "db/snapshot-ctl.hh"
 #include "db/snapshot/backup_task.hh"
@@ -29,6 +25,7 @@
 #include "service/storage_proxy.hh"
 #include "idl/snapshot_backup.dist.hh"
 #include "utils/error_injection.hh"
+import std.compat;
 
 using namespace std::chrono_literals;
 

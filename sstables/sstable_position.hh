@@ -8,13 +8,10 @@
 
 #pragma once
 
-#include <compare>
-#include <cstdint>
-#include <limits>
-#include <optional>
 
 #include "utils/assert.hh"
 import fmt;
+import std.compat;
 
 namespace sstables {
 

@@ -19,13 +19,9 @@
 #include "utils/fragmented_temporary_buffer.hh"
 #include "enum_set.hh"
 #include "gc_clock.hh"
+import std.compat;
 
 // STD.
-#include <list>
-#include <map>
-#include <optional>
-#include <set>
-#include <unordered_map>
 
 namespace service {
 class storage_proxy;

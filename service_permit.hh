@@ -8,9 +8,8 @@
 
 #pragma once
 
-#include <cstddef>
-#include <utility>
 import seastar;
+import std.compat;
 
 class service_permit {
     seastar::lw_shared_ptr<seastar::semaphore_units<>> _permit;

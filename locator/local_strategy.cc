@@ -6,10 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
 #include "local_strategy.hh"
 #include "dht/token.hh"
 #include "exceptions/exceptions.hh"
+import std.compat;
 
 
 namespace locator {

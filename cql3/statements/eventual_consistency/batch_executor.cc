@@ -24,8 +24,8 @@
 #include "utils/result.hh"
 #include "utils/unique_view.hh"
 #include "transport/messages/result_message.hh"
+import std.compat;
 
-#include <ranges>
 
 
 template<typename T = void>

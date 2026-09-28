@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <cstdint>
 
 #include "exceptions/exceptions.hh"
 #include "service/raft/raft_group0_client.hh"
@@ -30,6 +29,7 @@
 #include "utils/error_injection.hh"
 #include "replica/database.hh"
 import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(auth_test)
 

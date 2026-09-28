@@ -8,13 +8,12 @@
 
 #pragma once
 
-#include <functional>
-#include <unordered_set>
 #include "raft/server.hh"
 #include "service/raft/raft_rpc.hh"
 #include "service/strong_consistency/state_machine.hh"
 #include "seastarx.hh"
 #include "utils/estimated_histogram.hh"
+import std.compat;
 
 namespace service { struct raft_metrics_options; }
 

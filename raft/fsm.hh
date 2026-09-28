@@ -7,7 +7,6 @@
  */
 #pragma once
 
-#include <ranges>
 
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
@@ -15,6 +14,7 @@
 #include "raft.hh"
 #include "tracker.hh"
 #include "log.hh"
+import std.compat;
 
 namespace raft {
 

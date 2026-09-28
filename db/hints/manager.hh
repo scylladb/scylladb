@@ -24,11 +24,9 @@
 #include "gms/inet_address.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/updateable_value.hh"
+import std.compat;
 
 // STD.
-#include <chrono>
-#include <span>
-#include <unordered_map>
 
 namespace utils {
 class directories;

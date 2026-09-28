@@ -8,20 +8,13 @@
 
 #pragma once
 
-#include <array>
-#include <deque>
-#include <optional>
-#include <span>
-#include <stdexcept>
-#include <vector>
-
-
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/segment_ref.hh"
 #include "replica/logstor/segment_scanner.hh"
 #include "replica/logstor/write_buffer.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/phased_barrier.hh"
+import std.compat;
 
 namespace replica::logstor {
 

@@ -13,11 +13,9 @@
 #include "service/raft/raft_group0_client.hh"
 #include "utils/cross-shard-barrier.hh"
 #include "replica/database.hh"
+import std.compat;
 
 
-#include <optional>
-#include <unordered_map>
-#include <vector>
 
 namespace db {
 

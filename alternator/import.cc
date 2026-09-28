@@ -8,9 +8,6 @@
 
 #include "alternator/import.hh"
 
-#include <chrono>
-#include <string_view>
-#include <utility>
 #include "alternator/error.hh"
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
@@ -22,6 +19,7 @@
 #include "tracing/trace_state.hh"
 #include "utils/UUID.hh"
 #include "utils/rjson.hh"
+import std.compat;
 
 namespace alternator {
 

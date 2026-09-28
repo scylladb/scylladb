@@ -14,10 +14,10 @@
 #include "replica/logstor/types.hh"
 #include "replica/exceptions.hh"
 #include "utils/managed_bytes.hh"
-#include <random>
 
 import xxhash;
 #include "seastarx.hh"
+import std.compat;
 
 namespace replica::logstor {
 

@@ -7,7 +7,6 @@
  */
 
 #include "utils/assert.hh"
-#include <deque>
 #include "counters.hh"
 #include "mutation.hh"
 #include "combine.hh"

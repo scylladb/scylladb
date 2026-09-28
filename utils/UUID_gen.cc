@@ -16,8 +16,8 @@
 #include <net/if_arp.h>
 #endif // __linux__
 
-#include <atomic>
-#include <cstdlib>
+import std.compat;
+#include <stdlib.h> // rand_r()
 #include "utils/hashers.hh"
 
 namespace utils {

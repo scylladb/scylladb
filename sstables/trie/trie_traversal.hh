@@ -8,17 +8,13 @@
 
 #pragma once
 
-#include <compare>
-#include <coroutine>
-#include <cstdint>
-#include <iterator>
-#include <utility>
 #include "node_reader.hh"
 #include "utils/small_vector.hh"
 #include "common.hh"
 #include "utils/assert.hh"
 #include "comparable_bytes_iterator.hh"
 import seastar;
+import std.compat;
 
 namespace sstables::trie {
 

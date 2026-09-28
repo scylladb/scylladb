@@ -12,12 +12,7 @@
  * in the salt and rounds= setting must contain a valid iteration count,
  * on error "*" is returned.
  */
-#include <cctype>
-#include <cstdlib>
-#include <cstdio>
-#include <cstring>
-#include <cstdint>
-#include <coroutine>
+import std.compat;
 
 #include "crypt_sha512.hh"
 

@@ -9,7 +9,6 @@
 
 #pragma once
 
-#include <optional>
 
 
 
@@ -17,6 +16,7 @@
 #include "utils/assert.hh"
 #include "seastarx.hh"
 import boost;
+import std.compat;
 
 namespace bs2 = boost::signals2;
 

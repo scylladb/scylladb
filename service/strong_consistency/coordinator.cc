@@ -27,9 +27,9 @@
 #include "tracing/trace_state.hh"
 
 
-#include <algorithm>
 #include "seastarx.hh"
 import fmt;
+import std.compat;
 
 namespace service::strong_consistency {
 

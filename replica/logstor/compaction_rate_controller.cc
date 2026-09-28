@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 #include "replica/logstor/compaction_rate_controller.hh"
-#include <algorithm>
+import std.compat;
 
 namespace replica::logstor {
 

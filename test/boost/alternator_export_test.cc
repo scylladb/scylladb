@@ -36,27 +36,8 @@
 #include "bytes.hh"
 #include "utils/hashers.hh"
 
-#include <chrono>
-#include <cstdint>
-#include <functional>
-#include <initializer_list>
-#include <map>
-#include <optional>
-#include <ranges>
-#include <set>
-#include <span>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <tuple>
-#include <cstdlib>
-#include <exception>
-#include <string>
-#include <string_view>
-#include <utility>
-#include <variant>
-#include <vector>
 #include "replica/database.hh"
+import std.compat;
 
 // Tests of the export (sink) and import (source) pipelines from alternator/export.hh.
 // Except for the test_s3_* ones, which need an S3 server, they use the in-memory storage backend,

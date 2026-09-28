@@ -9,11 +9,9 @@
 #include "service/raft/bounded_clock_clockbound.hh"
 #include "service/raft/monotonic_raw_clock.hh"
 
-#include <chrono>
-#include <cstring>
-#include <stdexcept>
-#include <string_view>
+import std.compat;
 #include <time.h>
+#include <string.h>
 #include <clockbound.h>
 import fmt;
 

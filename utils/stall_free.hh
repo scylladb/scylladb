@@ -8,16 +8,7 @@
 
 #pragma once
 
-#include <array>
-#include <concepts>
-#include <cstddef>
-#include <optional>
-#include <string>
-#include <type_traits>
-#include <utility>
-#include <list>
-#include <algorithm>
-#include <functional>
+import std.compat;
 #include "utils/collection-concepts.hh"
 
 #include "seastarx.hh"

@@ -7,9 +7,6 @@
  */
 
 
-#include <algorithm>
-#include <ranges>
-#include <stdexcept>
 
 #include "sstables/dictionary_service.hh"
 
@@ -29,6 +26,7 @@
 #include "utils/log.hh"
 
 #include "idl/sstable_dicts.dist.hh"
+import std.compat;
 
 namespace sstables {
 

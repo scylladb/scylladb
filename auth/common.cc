@@ -8,7 +8,6 @@
 
 #include "auth/common.hh"
 
-#include <optional>
 
 #include "mutation/canonical_mutation.hh"
 #include "mutation/timestamp.hh"
@@ -18,6 +17,7 @@
 #include "timeout_config.hh"
 #include "db/config.hh"
 #include "service/raft/raft_group0_client.hh"
+import std.compat;
 
 namespace auth {
 

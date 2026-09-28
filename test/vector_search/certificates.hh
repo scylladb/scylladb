@@ -7,10 +7,9 @@
  */
 
 #pragma once
-
-#include <coroutine>
 import fmt;
 import seastar;
+import std.compat;
 
 namespace test::vector_search {
 

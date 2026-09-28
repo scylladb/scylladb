@@ -18,10 +18,9 @@
 #include "db/hints/resource_manager.hh"
 #include "db/timeout_clock.hh"
 #include "enum_set.hh"
+import std.compat;
 
 // STD.
-#include <cassert>
-#include <filesystem>
 
 namespace db::hints {
 

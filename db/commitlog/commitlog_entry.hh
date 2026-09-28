@@ -9,14 +9,13 @@
 #pragma once
 
 #include "utils/assert.hh"
-#include <optional>
-#include <string_view>
 #include "commitlog_types.hh"
 #include "mutation/frozen_mutation.hh"
 #include "schema/schema_fwd.hh"
 #include "schema/schema.hh"
 #include "raft/raft.hh"
 #include "replay_position.hh"
+import std.compat;
 
 namespace detail {
 

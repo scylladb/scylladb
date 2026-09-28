@@ -17,9 +17,9 @@
 #include "test/lib/log.hh"
 #include "test/lib/random_utils.hh"
 #include "serializer_impl.hh"
-#include <limits>
 
 #include "raft/fsm.hh"
+import std.compat;
 
 using seastar::make_lw_shared;
 

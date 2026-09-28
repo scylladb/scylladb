@@ -10,7 +10,7 @@
 
 #include "sstables/sstables.hh"
 #include "sstables/sstable_set.hh"
-#include <optional>
+import std.compat;
 #include "sstables/shared_sstable.hh"
 import seastar;
 

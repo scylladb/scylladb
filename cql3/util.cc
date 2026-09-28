@@ -4,6 +4,7 @@
 
 /* Copyright 2020-present ScyllaDB */
 
+import std.compat;
 #include "utils/assert.hh"
 #include "cql3/CqlParser.hpp"
 #include "cql3/parser.hh"

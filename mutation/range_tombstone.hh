@@ -8,8 +8,7 @@
 
 #pragma once
 
-#include <optional>
-#include <deque>
+import std.compat;
 #include "utils/hashing.hh"
 #include "keys/keys.hh"
 #include "mutation/tombstone.hh"

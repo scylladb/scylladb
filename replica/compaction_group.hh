@@ -24,6 +24,7 @@
 #include "db/commitlog/replay_position.hh"
 import abseil;
 import seastar;
+import std.compat;
 
 #pragma once
 

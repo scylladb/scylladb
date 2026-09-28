@@ -15,8 +15,8 @@
 #include "sstables/types.hh"
 #include "sstables/version.hh"
 #include "utils/log.hh"
+import std.compat;
 
-#include <vector>
 
 namespace replica {
 class table;

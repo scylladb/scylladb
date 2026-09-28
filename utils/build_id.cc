@@ -4,11 +4,9 @@
 
 #include "utils/assert.hh"
 #include "build_id.hh"
-#include <cstring>
 #include "seastarx.hh"
 #include <link.h>
-#include <sstream>
-#include <cassert>
+import std.compat;
 
 import fmt;
 static const Elf64_Nhdr* get_nt_build_id(dl_phdr_info* info) {

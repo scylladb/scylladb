@@ -10,17 +10,13 @@
 
 #pragma once
 
-#include <vector>
 #include "db/consistency_level_type.hh"
 #include "db/write_type.hh"
 #include "db/operation_type.hh"
 #include "locator/host_id.hh"
 #include "utils/small_vector.hh"
-#include <memory>
-#include <optional>
-#include <stdexcept>
-#include <unordered_map>
 #include "bytes_fwd.hh"
+import std.compat;
 
 namespace exceptions {
 

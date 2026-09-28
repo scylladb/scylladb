@@ -6,10 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <chrono>
-#include <cstdint>
-#include <exception>
-#include <optional>
 
 #include "cdc/log.hh"
 #include "exceptions/exceptions.hh"
@@ -50,6 +46,7 @@
 #include "utils/error_injection.hh"
 
 #include "ttl.hh"
+import std.compat;
 
 static logging::logger tlogger("alternator_ttl");
 

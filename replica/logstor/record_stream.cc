@@ -7,14 +7,12 @@
  */
 #include "replica/logstor/record_stream.hh"
 
-#include <algorithm>
-#include <array>
-
 #include "replica/logstor/column_mapping_registry.hh"
 #include "replica/logstor/index.hh"
 #include "replica/logstor/table_catalog.hh"
 #include "serializer.hh"
 #include "utils/error_injection.hh"
+import std.compat;
 import fmt;
 
 namespace replica::logstor {

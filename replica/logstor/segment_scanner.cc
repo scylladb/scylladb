@@ -8,15 +8,10 @@
 
 #include "replica/logstor/segment_scanner.hh"
 
-#include <algorithm>
-#include <exception>
-#include <optional>
-#include <span>
-#include <stdexcept>
-
 #include "serializer_impl.hh"
 #include "utils/small_vector.hh"
 import fmt;
+import std.compat;
 
 namespace replica::logstor {
 

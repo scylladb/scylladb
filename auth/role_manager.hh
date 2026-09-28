@@ -8,10 +8,6 @@
 
 #pragma once
 
-#include <string_view>
-#include <memory>
-#include <optional>
-#include <unordered_set>
 
 
 #include "auth/common.hh"
@@ -20,6 +16,7 @@
 #include "seastarx.hh"
 #include "exceptions/exceptions.hh"
 #include "service/raft/group0_fwd.hh"
+import std.compat;
 
 namespace service {
 class query_state;

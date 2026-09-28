@@ -8,10 +8,6 @@
 
 #include "auth/standard_role_manager.hh"
 
-#include <optional>
-#include <stdexcept>
-#include <unordered_set>
-#include <vector>
 
 
 #include "auth/common.hh"
@@ -31,6 +27,7 @@
 #include "service/migration_manager.hh"
 #include "utils/managed_string.hh"
 #include "service/raft/raft_group_registry.hh"
+import std.compat;
 
 namespace auth {
 

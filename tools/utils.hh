@@ -8,17 +8,9 @@
 
 #pragma once
 
-#include <cstddef>
-#include <memory>
-#include <optional>
-#include <stdexcept>
-#include <string>
-#include <string_view>
-#include <utility>
-#include <variant>
-#include <vector>
 #include "seastarx.hh"
 import boost;
+import std.compat;
 
 namespace db {
     class extensions;

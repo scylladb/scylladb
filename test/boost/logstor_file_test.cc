@@ -8,15 +8,6 @@
 
 #include <boost/test/unit_test.hpp>
 
-#include <algorithm>
-#include <chrono>
-#include <cstdint>
-#include <cstring>
-#include <optional>
-#include <stdexcept>
-#include <system_error>
-#include <type_traits>
-#include <vector>
 
 
 #include <seastar/testing/thread_test_case.hh>
@@ -31,6 +22,7 @@
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 import fmt;
+import std.compat;
 
 using namespace replica::logstor;
 

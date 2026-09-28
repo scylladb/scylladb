@@ -33,10 +33,8 @@
 #include "seastarx.hh"
 
 // STD.
-#include <algorithm>
-#include <exception>
-#include <variant>
 import fmt;
+import std.compat;
 
 namespace db::hints {
 

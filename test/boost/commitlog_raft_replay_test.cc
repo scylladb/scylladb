@@ -6,9 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <algorithm>
-#include <functional>
-#include <unordered_set>
 #include <boost/test/unit_test.hpp>
 
 #undef SEASTAR_TESTING_MAIN
@@ -47,6 +44,7 @@
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"
 import fmt;
+import std.compat;
 
 BOOST_AUTO_TEST_SUITE(commitlog_raft_replay_test)
 

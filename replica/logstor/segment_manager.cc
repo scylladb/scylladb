@@ -19,15 +19,6 @@
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/compaction_driver.hh"
 #include "replica/logstor/compaction_policy.hh"
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <concepts>
-#include <exception>
-#include <functional>
-#include <type_traits>
-#include <unordered_map>
-#include <unordered_set>
 #include "replica/logstor/write_buffer.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
@@ -35,6 +26,7 @@
 #include "utils/small_vector.hh"
 #include "replica/logstor/table_catalog.hh"
 import abseil;
+import std.compat;
 
 namespace replica::logstor {
 

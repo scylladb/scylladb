@@ -8,8 +8,6 @@
 
 #pragma once
 
-#include <exception>
-#include <optional>
 #include "seastarx.hh"
 
 namespace utils {

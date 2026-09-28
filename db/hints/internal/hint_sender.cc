@@ -11,8 +11,6 @@
 #include <sys/stat.h>
 
 // Seastar features.
-#include <chrono>
-#include <exception>
 
 // Scylla includes.
 #include "db/hints/internal/common.hh"
@@ -32,14 +30,9 @@
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/mutation_partition_view.hh"
 #include "gc_clock.hh"
+import std.compat;
 
 // STD.
-#include <algorithm>
-#include <ranges>
-#include <span>
-#include <stdexcept>
-#include <string_view>
-#include <utility>
 
 using namespace std::chrono_literals;
 

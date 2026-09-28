@@ -14,8 +14,7 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "tablet_allocator_fwd.hh"
 #include "locator/token_metadata_fwd.hh"
-#include <chrono>
-#include <optional>
+import std.compat;
 
 namespace db {
 class system_keyspace;

@@ -8,10 +8,8 @@
 
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
-#include <utility>
 #include "seastarx.hh"
+import std.compat;
 
 namespace utils {
 
