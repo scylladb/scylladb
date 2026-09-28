@@ -10,13 +10,13 @@
 
 #include <string_view>
 
-#include <fmt/format.h>
 
 #include "schema/schema_fwd.hh"
 #include "dht/token.hh"
 #include "locator/host_id.hh"
 #include "sstables/types.hh"
 #include "utils/UUID.hh"
+import fmt;
 
 namespace utils {
 template <typename, size_t>

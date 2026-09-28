@@ -41,12 +41,12 @@
 #include "utils/throttle.hh"
 #include "utils/rjson.hh"
 
-#include <fmt/ranges.h>
 #include "readers/from_mutations.hh"
 #include "readers/delegating_impl.hh"
 #include "readers/empty.hh"
 #include <seastar/testing/thread_test_case.hh>
 #include "service/raft/raft_group0_client.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 

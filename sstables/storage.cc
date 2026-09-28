@@ -16,7 +16,6 @@
 
 #include <exception>
 #include <stdexcept>
-#include <fmt/std.h>
 #include <seastar/core/when_all.hh>
 #include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
@@ -43,6 +42,7 @@
 #include "utils/to_string.hh"
 #include "utils/checked-file-impl.hh"
 #include "utils/io-wrappers.hh"
+import fmt;
 
 namespace sstables {
 

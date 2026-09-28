@@ -7,7 +7,6 @@
  */
 
 #include <cmath>
-#include <fmt/ranges.h>
 #include <seastar/core/on_internal_error.hh>
 #include "alternator/executor.hh"
 #include "alternator/executor_util.hh"
@@ -82,6 +81,7 @@
 #include "sstables/dictionary_service.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "audit/audit.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 

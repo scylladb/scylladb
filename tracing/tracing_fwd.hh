@@ -20,10 +20,10 @@
 #include <vector>
 #include <chrono>
 #include <utility>
-#include <fmt/format.h>
 #include "utils/UUID.hh"
 #include "enum_set.hh"
 #include "seastarx.hh"
+import fmt;
 
 namespace tracing {
 

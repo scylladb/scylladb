@@ -24,8 +24,8 @@
 #include <seastar/core/sstring.hh>
 #include "seastarx.hh"
 #include "dht/token.hh"
-#include <fmt/core.h>
 #include <utility>
+import fmt;
 
 namespace locator {
 

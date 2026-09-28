@@ -21,8 +21,6 @@
 #include <boost/algorithm/string/split.hpp>
 #include <boost/lexical_cast.hpp>
 #include <boost/make_shared.hpp>
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/core/when_all.hh>
@@ -58,6 +56,7 @@
 #include "utils/rjson.hh"
 #include "utils/UUID.hh"
 #include "locator/token_metadata.hh"
+import fmt;
 
 namespace bpo = boost::program_options;
 

@@ -13,7 +13,6 @@
 #include <seastar/core/loop.hh>
 #include <seastar/core/metrics_api.hh>
 
-#include <fmt/ranges.h>
 #include "db/config.hh"
 #include "locator/tablets.hh"
 #include "replica/tablets.hh"
@@ -30,6 +29,7 @@
 #include "utils/error_injection.hh"
 #include "readers/from_mutations.hh"
 #include "service/storage_service.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(sstable_set_test)
 

@@ -10,7 +10,6 @@
 #include <coroutine>
 #include <ranges>
 #include <utility>
-#include <fmt/std.h>
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
@@ -24,6 +23,7 @@
 #include "utils/assert.hh"
 #include "utils/stall_free.hh"
 #include "utils/to_string.hh"
+import fmt;
 
 struct node_printer {
     const locator::node* v;

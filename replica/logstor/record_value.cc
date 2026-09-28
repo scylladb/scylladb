@@ -14,7 +14,7 @@
 
 #include <boost/variant/apply_visitor.hpp>
 #include <boost/variant/static_visitor.hpp>
-#include <fmt/format.h>
+import fmt;
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/util/log.hh>
 

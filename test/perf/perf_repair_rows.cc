@@ -21,7 +21,6 @@
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/testing/linux_perf_event.hh>
-#include <fmt/core.h>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/data_model.hh"
@@ -37,6 +36,7 @@
 #include "repair/row_level.hh"
 #include "types/map.hh"
 #include "types/types.hh"
+import fmt;
 
 namespace {
 

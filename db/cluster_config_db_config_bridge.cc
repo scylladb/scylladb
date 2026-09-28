@@ -14,8 +14,6 @@
 #include <unordered_set>
 #include <utility>
 
-#include <fmt/format.h>
-#include <fmt/ranges.h>
 
 #include <seastar/core/smp.hh>
 
@@ -25,6 +23,7 @@
 #include "db/object_storage_endpoint_param.hh"
 #include "utils/log.hh"
 #include "utils/on_internal_error.hh"
+import fmt;
 
 namespace db {
 

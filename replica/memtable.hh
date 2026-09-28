@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include <fmt/core.h>
 #include <seastar/core/lowres_clock.hh>
 #include "replica/database_fwd.hh"
 #include "dht/decorated_key.hh"
@@ -25,6 +24,7 @@
 #include "readers/mutation_source.hh"
 #include "db/large_data_handler.hh"
 #include "tombstone_gc.hh"
+import fmt;
 
 class frozen_mutation;
 class row_cache;

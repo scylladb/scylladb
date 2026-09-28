@@ -13,11 +13,9 @@
 
 #include <seastar/util/variant_utils.hh>
 
-#include <fmt/ranges.h>
 
 #include <vector>
 #include <optional>
-#include <fmt/ranges.h>
 
 #include "test/lib/test_utils.hh"
 #include "bytes.hh"
@@ -174,6 +172,7 @@ struct const_template_arg_test_object {
 
 #include "idl/idl_test.dist.hh"
 #include "idl/idl_test.dist.impl.hh"
+import fmt;
 
 BOOST_AUTO_TEST_CASE(test_simple_compound)
 {

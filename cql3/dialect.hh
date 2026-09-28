@@ -4,8 +4,8 @@
 #pragma once
 
 #include <limits>
+import fmt;
 
-#include <fmt/core.h>
 
 namespace cql3 {
 

@@ -1835,14 +1835,11 @@ for t in sorted(scylla_tests):
 
 for t in sorted(perf_tests | perf_standalone_tests):
     deps[t] = [t + '.cc'] + scylla_tests_dependencies
-    deps[t] += ['test/perf/perf.cc', 'seastar/tests/perf/linux_perf_event.cc']
-
-perf_tests_seastar_deps = [
-    'seastar/tests/perf/perf_tests.cc'
-]
-
-for t in sorted(perf_tests):
-    deps[t] += perf_tests_seastar_deps
+    deps[t] += ['test/perf/perf.cc']
+    # The Seastar perf-test framework (perf_tests.cc), linux_perf_event.cc and
+    # random.cc come from Seastar's libseastar_perf_testing, which perf tests
+    # link (see below), rather than recompiling Seastar's sources with Scylla's
+    # flags.
 
 deps['test/boost/combined_tests'] += [
     'test/boost/aggregate_fcts_test.cc',
@@ -1965,13 +1962,9 @@ deps['test/boost/summary_test'] = ['test/boost/summary_test.cc']
 deps['test/boost/anchorless_list_test'] = ['test/boost/anchorless_list_test.cc']
 deps['test/boost/sstable_position_test'] = ['test/boost/sstable_position_test.cc']
 deps['test/boost/index_position_resolver_test'] = ['test/boost/index_position_resolver_test.cc']
-deps['test/perf/perf_canonical_mutation'] += ['seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_mutation'] += ['seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_collection'] += ['seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_repair_rows'] += ['seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_commitlog'] += ['test/perf/perf.cc', 'seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_logstor'] += ['test/perf/perf.cc', 'seastar/tests/perf/linux_perf_event.cc']
-deps['test/perf/perf_row_cache_reads'] += ['test/perf/perf.cc', 'seastar/tests/perf/linux_perf_event.cc']
+deps['test/perf/perf_commitlog'] += ['test/perf/perf.cc']
+deps['test/perf/perf_logstor'] += ['test/perf/perf.cc']
+deps['test/perf/perf_row_cache_reads'] += ['test/perf/perf.cc']
 deps['test/boost/reusable_buffer_test'] = [
     "test/boost/reusable_buffer_test.cc",
     "test/lib/log.cc",
@@ -2689,6 +2682,10 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         '-DSeastar_LD_FLAGS={}'.format(semicolon_separated(mode_config['lib_ldflags'], seastar_cxx_ld_flags)),
         '-DSeastar_API_LEVEL=10',
         '-DSeastar_DEPRECATED_OSTREAM_FORMATTERS=OFF',
+        # Consume fmt via `import fmt;`. Seastar exports SEASTAR_IMPORT_FMT and
+        # SEASTAR_FMT_VERSION through seastar.pc's cflags, and thus onto
+        # Scylla's own TU compiles.
+        '-DSeastar_IMPORT_FMT=ON',
         '-DSeastar_UNUSED_RESULT_ERROR=ON',
         '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
         '-DSeastar_SCHEDULING_GROUPS_COUNT=27',
@@ -2820,9 +2817,10 @@ def configure_fmt(build_dir, mode, mode_config, compiler_cache=None):
         '-DFMT_TEST=OFF',
         '-DFMT_DOC=OFF',
         '-DFMT_FUZZ=OFF',
-        # We don't consume fmt's C++20 module; building it drags in module
-        # dependency scanning, which Scylla otherwise disables.
-        '-DFMT_MODULE=OFF',
+        # Seastar_IMPORT_FMT requires an fmt that provides the fmt-module target.
+        # We don't build that target: we compile fmt's module source ourselves,
+        # so that it can import our std module.
+        '-DFMT_MODULE=ON',
     ]
 
     if compiler_cache:
@@ -3217,6 +3215,7 @@ def write_build_file(f,
         seastar_lib_ext = 'so' if modeval['build_seastar_shared_libs'] else 'a'
         seastar_dep = f'$builddir/{mode}/seastar/libseastar.{seastar_lib_ext}'
         seastar_testing_dep = f'$builddir/{mode}/seastar/libseastar_testing.{seastar_lib_ext}'
+        seastar_perf_testing_dep = f'$builddir/{mode}/seastar/libseastar_perf_testing.{seastar_lib_ext}'
         abseil_dep = ' '.join(f'$builddir/{mode}/abseil/{lib}' for lib in abseil_libs)
         fmt_dep = fmt_lib(mode, modeval)
         # Other compiles get their sanitizer flags from Seastar's cflags. The
@@ -3237,7 +3236,7 @@ def write_build_file(f,
               description = CXX $out
               depfile = $out.d
             rule cxx_build_module.{mode}
-              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {module_sanitizer_flags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags -Wno-reserved-module-identifier -x c++-module -fmodule-output=$pcm -c -o $out $in
+              command = $cxx_launcher $cxx -MD -MT $out -MF $out.d {module_sanitizer_flags} $cxxflags_{mode} $cxxflags $obj_cxxflags $module_flags -x c++-module -fmodule-output=$pcm -c -o $out $in
               description = CXX-MODULE $out
               depfile = $out.d
             # Scan a translation unit for the modules it imports (P1689).
@@ -3372,6 +3371,15 @@ def write_build_file(f,
         # abseil module — uses textual standard library includes in GMF.
         build_library_module('abseil', 'modules/abseil.cppm')
 
+        # fmt module — fmt's own module source, which imports std when
+        # FMT_IMPORT_STD is defined, so it doesn't bring a second copy of the
+        # standard library's declarations to its importers. Its declarations are
+        # detached from the 'fmt' module so that they get traditional mangling,
+        # and `import fmt;` and textual #include <fmt/...> TUs share one
+        # consistent set of fmt symbols.
+        build_library_module('fmt', 'fmt/src/fmt.cc', imports=['std'],
+                             obj_cxxflags='-DFMT_IMPORT_STD -DFMT_ATTACH_TO_GLOBAL_MODULE')
+
         # The map that module-collate.py works from: for each module, its BMI
         # and the modules that it imports.
         module_map = f'{outdir}/{mode}/modules/modules.json'
@@ -3491,10 +3499,18 @@ def write_build_file(f,
                 # quickly re-link the test unstripped by adding a "_g"
                 # to the test name, e.g., "ninja build/release/testname_g"
                 link_rule = perf_tests_link_rule if binary.startswith('test/perf/') else tests_link_rule
-                f.write('build $builddir/{}/{}: {}.{} {} | {} {} {} {}\n'.format(mode, binary, link_rule, mode, str.join(' ', objs), seastar_dep, seastar_testing_dep, abseil_dep, fmt_dep))
-                f.write('   libs = {}\n'.format(local_libs))
-                f.write('build $builddir/{}/{}_g: {}.{} {} | {} {} {} {}\n'.format(mode, binary, regular_link_rule, mode, str.join(' ', objs), seastar_dep, seastar_testing_dep, abseil_dep, fmt_dep))
-                f.write('   libs = {}\n'.format(local_libs))
+                # perf tests link Seastar's libseastar_perf_testing (the PERF_TEST
+                # framework + linux_perf_event + random) instead of recompiling
+                # those Seastar sources.
+                perf_local_libs = local_libs
+                perf_extra_dep = ''
+                if 'test/perf/perf.cc' in srcs or binary.startswith('test/perf/'):
+                    perf_local_libs += f' {seastar_perf_testing_dep}'
+                    perf_extra_dep = f' {seastar_perf_testing_dep}'
+                f.write('build $builddir/{}/{}: {}.{} {} | {} {} {}{}\n'.format(mode, binary, link_rule, mode, str.join(' ', objs), seastar_dep, seastar_testing_dep, abseil_dep, perf_extra_dep))
+                f.write('   libs = {}\n'.format(perf_local_libs))
+                f.write('build $builddir/{}/{}_g: {}.{} {} | {} {} {}{}\n'.format(mode, binary, regular_link_rule, mode, str.join(' ', objs), seastar_dep, seastar_testing_dep, abseil_dep, perf_extra_dep))
+                f.write('   libs = {}\n'.format(perf_local_libs))
             else:
                 if binary == 'scylla':
                     local_libs += f' {seastar_testing_libs}'
@@ -3642,6 +3658,12 @@ def write_build_file(f,
         f.write(f'  pool = submodule_pool\n')
         f.write(f'  subdir = $builddir/{mode}/fmt\n')
         f.write(f'  target = fmt\n')
+        f.write(f'  profile_dep = {profile_dep}\n')
+
+        f.write(f'build {seastar_perf_testing_dep}: ninja $builddir/{mode}/seastar/build.ninja | always {fmt_lib(mode, modeval)} {profile_dep}\n')
+        f.write('  pool = submodule_pool\n')
+        f.write(f'  subdir = $builddir/{mode}/seastar\n')
+        f.write('  target = seastar_perf_testing\n')
         f.write(f'  profile_dep = {profile_dep}\n')
 
         for lib in abseil_libs:

@@ -17,7 +17,6 @@
 #include "utils/preempt.hh"
 #include "utils/xx_hasher.hh"
 
-#include <fmt/ranges.h>
 
 #include <seastar/core/sstring.hh>
 #include <seastar/core/do_with.hh>
@@ -62,6 +61,7 @@
 #include "readers/from_mutations.hh"
 #include "readers/from_fragments.hh"
 #include <seastar/core/reactor.hh>
+import fmt;
 
 using namespace std::chrono_literals;
 

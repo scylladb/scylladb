@@ -29,12 +29,12 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/util/log.hh>
 
-#include <fmt/format.h>
 
 #include "bytes_fwd.hh"
 #include "replica/logstor/segment_ref.hh"
 #include "replica/logstor/segment_types.hh"
 #include "seastarx.hh"
+import fmt;
 
 namespace replica::logstor {
 

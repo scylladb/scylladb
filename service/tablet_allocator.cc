@@ -41,15 +41,13 @@
 #include <iterator>
 #include <ranges>
 #include <utility>
-#include <fmt/ranges.h>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/coroutine/generator.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
-#include <fmt/format.h>
-#include <fmt/chrono.h>
 #include "service/topology_state_machine.hh"
 import abseil;
+import fmt;
 
 using namespace locator;
 using namespace replica;

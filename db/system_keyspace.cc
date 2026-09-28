@@ -10,7 +10,6 @@
 #include <boost/range/algorithm.hpp>
 #include <boost/functional/hash.hpp>
 #include <boost/icl/interval_map.hpp>
-#include <fmt/ranges.h>
 #include <ranges>
 
 #include <seastar/core/coroutine.hh>
@@ -64,6 +63,7 @@
 #include "utils/chunked_string.hh"
 
 #include <unordered_map>
+import fmt;
 
 using days = std::chrono::duration<int, std::ratio<24 * 3600>>;
 

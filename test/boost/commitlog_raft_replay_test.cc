@@ -10,7 +10,6 @@
 #include <functional>
 #include <unordered_set>
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -52,6 +51,7 @@
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
 #include "mutation/mutation.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(commitlog_raft_replay_test)
 

@@ -11,7 +11,6 @@
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_case.hh>
 #include <xxhash.h>
-#include <fmt/ranges.h>
 #include <numeric>
 #include <random>
 #include <set>
@@ -22,6 +21,7 @@
 #include "utils/bit_cast.hh"
 #include "sstables/trie/trie_writer.hh"
 #include "utils/assert.hh"
+import fmt;
 
 using namespace sstables::trie;
 

@@ -6,16 +6,12 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/base.h>
-#include <fmt/core.h>
 #include <iostream>
 #include <seastar/util/defer.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <string>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
 #include "cdc/log.hh"
 #include "cdc/cdc_options.hh"
@@ -47,6 +43,7 @@
 #include "service/raft/raft_group0_client.hh"
 #include "mutation/canonical_mutation.hh"
 #include "service/raft/group0_state_machine.hh"
+import fmt;
 
 using namespace std::string_literals;
 

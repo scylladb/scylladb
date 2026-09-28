@@ -9,7 +9,7 @@
 #include <ranges>
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
+import fmt;
 #include "test/lib/scylla_test_case.hh"
 
 #include "mutation/position_range_utils.hh"

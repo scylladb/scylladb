@@ -40,10 +40,10 @@
 #include <cfloat>
 #include <filesystem>
 #include <array>
-#include <fmt/ranges.h>
 #include "replica/exceptions.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "utils/labels.hh"
+import fmt;
 
 namespace streaming {
 

@@ -12,9 +12,9 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <fmt/format.h>
 
 #include "utils/assert.hh"
+import fmt;
 
 namespace sstables {
 

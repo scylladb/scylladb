@@ -19,8 +19,6 @@
 #include <string_view>
 
 #include <boost/program_options.hpp>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include <seastar/core/smp.hh>
 
 #include "db/commitlog/commitlog.hh"
@@ -31,6 +29,7 @@
 #include "init.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/UUID_gen.hh"
+import fmt;
 
 namespace fs = std::filesystem;
 

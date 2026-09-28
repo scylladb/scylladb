@@ -8,9 +8,6 @@
 
 #include <filesystem>
 #include <set>
-#include <fmt/chrono.h>
-#include <fmt/ostream.h>
-#include <fmt/ranges.h>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/units.hh>
 #include <seastar/util/short_streams.hh>
@@ -72,6 +69,7 @@
 #include "utils/pretty_printers.hh"
 #include "cql3/query_processor.hh"
 #include "sstables/exceptions.hh"
+import fmt;
 
 using namespace seastar;
 using namespace sstables;

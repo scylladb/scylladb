@@ -9,7 +9,6 @@
 #include <atomic>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/exception.hh>
-#include <fmt/ranges.h>
 
 #include "api/api.hh"
 #include "api/data_dictionary.hh"
@@ -22,6 +21,7 @@
 #include "tasks/task_manager.hh"
 #include "replica/database.hh"
 #include "service/storage_service.hh"
+import fmt;
 
 using namespace seastar::httpd;
 

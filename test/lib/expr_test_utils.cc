@@ -7,7 +7,7 @@
  */
 
 #include "expr_test_utils.hh"
-#include <fmt/ranges.h>
+import fmt;
 
 namespace cql3 {
 namespace expr {

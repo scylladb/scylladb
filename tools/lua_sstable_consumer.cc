@@ -7,7 +7,6 @@
  */
 
 #include "utils/assert.hh"
-#include <fmt/chrono.h>
 #include <lua.hpp>
 #include <time.h>
 #include <random>
@@ -25,6 +24,7 @@
 #include "types/collection.hh"
 #include "types/tuple.hh"
 #include "dht/i_partitioner.hh"
+import fmt;
 
 // Lua 5.4 added an extra parameter to lua_resume
 

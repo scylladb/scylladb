@@ -11,7 +11,6 @@
 #include <seastar/core/app-template.hh>
 #include <boost/program_options.hpp>
 #include <xxhash.h>
-#include <fmt/std.h>
 #include "readers/from_mutations.hh"
 #include "schema/schema_builder.hh"
 #include "sstables/sstable_writer.hh"
@@ -20,6 +19,7 @@
 #include "test/lib/sstable_test_env.hh"
 #include "test/lib/sstable_utils.hh"
 #include "readers/compacting.hh"
+import fmt;
 
 namespace bpo = boost::program_options;
 

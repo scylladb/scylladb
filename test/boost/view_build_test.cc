@@ -7,7 +7,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
 
 #include "replica/database.hh"
 #include "db/view/node_view_update_backlog.hh"
@@ -41,6 +40,7 @@
 #include "readers/evictable.hh"
 #include <seastar/core/with_scheduling_group.hh>
 #include "utils/assert.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(view_build_test)
 

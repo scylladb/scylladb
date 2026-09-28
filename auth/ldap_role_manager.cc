@@ -9,8 +9,6 @@
 #include "ldap_role_manager.hh"
 
 #include <boost/algorithm/string/replace.hpp>
-#include <fmt/format.h>
-#include <fmt/ranges.h>
 #include <ldap.h>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/sstring.hh>
@@ -27,6 +25,7 @@
 #include "db/config.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/http.hh"
+import fmt;
 
 namespace {
 

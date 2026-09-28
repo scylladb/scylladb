@@ -9,7 +9,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
-#include <fmt/ranges.h>
+#include <iomanip>
 #include "query-request.hh"
 #include "query-result.hh"
 #include "query-result-writer.hh"
@@ -24,6 +24,7 @@
 #include "schema/schema_registry.hh"
 #include "utils/assert.hh"
 #include "utils/overloaded_functor.hh"
+import fmt;
 
 namespace query {
 

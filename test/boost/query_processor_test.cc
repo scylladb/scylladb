@@ -8,7 +8,6 @@
 
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
 #include <iterator>
 #include <cstdint>
 
@@ -24,6 +23,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "replica/database.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(query_processor_test)
 

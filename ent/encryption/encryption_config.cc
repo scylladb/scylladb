@@ -13,8 +13,8 @@
 #include "init.hh"
 #include "encryption_config.hh"
 #include "encryption.hh"
+import fmt;
 
-#include <fmt/ranges.h>
 
 encryption::encryption_config::encryption_config()
                 : config_file()

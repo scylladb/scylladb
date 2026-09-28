@@ -11,7 +11,6 @@
 
 #include <vector>
 #include <chrono>
-#include <fmt/ranges.h>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/on_internal_error.hh>
 #include "sstables/shared_sstable.hh"
@@ -31,6 +30,7 @@
 #include "incremental_backlog_tracker.hh"
 #include "sstables/sstable_set_impl.hh"
 #include "tombstone_gc.hh"
+import fmt;
 
 namespace compaction {
 

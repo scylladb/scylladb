@@ -78,8 +78,7 @@ set(FMT_INSTALL OFF CACHE BOOL "" FORCE)
 set(FMT_TEST OFF CACHE BOOL "" FORCE)
 set(FMT_DOC OFF CACHE BOOL "" FORCE)
 set(FMT_FUZZ OFF CACHE BOOL "" FORCE)
-# We don't consume fmt's C++20 module; building it drags in module dependency
-# scanning, which Scylla otherwise disables.
+# We compile fmt's module source ourselves; see scylla-fmtmodule.
 set(FMT_MODULE OFF CACHE BOOL "" FORCE)
 add_subdirectory(fmt)
 
@@ -150,6 +149,14 @@ if(is_multi_config)
     add_dependencies(Seastar::seastar_testing Seastar)
 else()
     set(Seastar_TESTING ON CACHE BOOL "" FORCE)
+    # Consume fmt through `import fmt;`; pairs with the attach-to-global fmt
+    # module below. Seastar_IMPORT_FMT itself stays off: it only affects
+    # Seastar's install interface, and with it Seastar expects fmt::fmt-module
+    # to be the IMPORTED target of an installed fmt and sets properties on it,
+    # while we compile the bundled fmt's module ourselves. The
+    # SEASTAR_IMPORT_FMT block below defines what Scylla's targets need.
+    set(Seastar_IMPORT_FMT OFF CACHE BOOL "" FORCE)
+    set(scylla_import_fmt ON)
     set(Seastar_API_LEVEL 10 CACHE STRING "" FORCE)
     set(Seastar_DEPRECATED_OSTREAM_FORMATTERS OFF CACHE BOOL "" FORCE)
     set(Seastar_APPS ON CACHE BOOL "" FORCE)
@@ -328,6 +335,25 @@ if(_std_module_src STREQUAL "")
 endif()
 message(STATUS "Found std module source: ${_std_module_src}")
 
+# Consume fmt via `import fmt;` (Seastar_IMPORT_FMT). Seastar keeps this off its
+# target INTERFACE so its own targets stay textual, so define it here for
+# Scylla's own targets (created below; fmt/seastar/abseil were added earlier and
+# are unaffected). fmt's macros aren't in the module, so also supply
+# SEASTAR_FMT_VERSION, derived from the bundled fmt (find_package(fmt) above
+# reports the version of the host's fmt package, not of the bundled one), and
+# FMT_ATTACH_TO_GLOBAL_MODULE, which is inert outside fmt's module; configure.py
+# gets the same three from seastar.pc.
+if(scylla_import_fmt)
+  get_target_property(_bundled_fmt_version fmt VERSION)
+  string(REPLACE "." ";" _fmt_version_components "${_bundled_fmt_version}")
+  list(GET _fmt_version_components 0 _fmt_version_major)
+  list(GET _fmt_version_components 1 _fmt_version_minor)
+  list(GET _fmt_version_components 2 _fmt_version_patch)
+  math(EXPR _fmt_version_int
+    "${_fmt_version_major} * 10000 + ${_fmt_version_minor} * 100 + ${_fmt_version_patch}")
+  add_compile_definitions(SEASTAR_IMPORT_FMT SEASTAR_FMT_VERSION=${_fmt_version_int} FMT_ATTACH_TO_GLOBAL_MODULE)
+endif()
+
 # C++20 modules: build the std module from libstdc++'s source.
 # All targets that consume 'import std;' link against this.
 # The std.compat module (re-exporting the C library names into the global
@@ -362,6 +388,34 @@ set_target_properties(scylla-abseilmodule PROPERTIES CXX_SCAN_FOR_MODULES ON)
 list(APPEND scylla_cxx_module_targets scylla-abseilmodule)
 list(APPEND scylla_cxx_module_flags
   -fmodule-file=abseil=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-abseilmodule.dir/abseil.pcm)
+
+# C++20 modules: fmt formatting library module.
+# Compile fmt's own module source, with FMT_IMPORT_STD, so that it imports std
+# rather than bringing a second copy of the standard library's declarations to
+# its importers. FMT_ATTACH_TO_GLOBAL_MODULE detaches the module's declarations
+# from the named 'fmt' module (traditional mangling), so `import fmt;` and
+# textual #include <fmt/...> TUs share one consistent set of fmt symbols.
+#
+# Don't let CMake scan it: it would make fmt import a BMI of std from a
+# synthetic target, while fmt's importers use the one that scylla-stdmodule's
+# own compile emits (see below), and clang crashes when it reads both. So this
+# isn't in a CXX_MODULES file set, and passes the module flags itself.
+add_library(scylla-fmtmodule STATIC fmt/src/fmt.cc)
+set_target_properties(scylla-fmtmodule PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+target_include_directories(scylla-fmtmodule PRIVATE fmt/include)
+target_compile_definitions(scylla-fmtmodule PRIVATE FMT_IMPORT_STD FMT_ATTACH_TO_GLOBAL_MODULE)
+target_compile_options(scylla-fmtmodule PRIVATE
+  -fmodule-file=std=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-stdmodule.dir/std.pcm
+  "SHELL:-x c++-module"
+  -fmodule-output=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-fmtmodule.dir/fmt.pcm)
+target_link_libraries(scylla-fmtmodule PUBLIC scylla-stdmodule)
+# Linking a static library doesn't make compiles wait for it, so depend on the
+# library file, which is built after std.pcm.
+set_source_files_properties(fmt/src/fmt.cc PROPERTIES
+  OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/libscylla-stdmodule.a)
+list(APPEND scylla_cxx_module_targets scylla-fmtmodule)
+list(APPEND scylla_cxx_module_flags
+  -fmodule-file=fmt=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/scylla-fmtmodule.dir/fmt.pcm)
 
 add_library(scylla-main STATIC)
 
@@ -412,6 +466,7 @@ target_link_libraries(scylla-main
     zstd::zstd_static
     scylla-stdmodule
     scylla-abseilmodule
+    scylla-fmtmodule
 )
 
 option(Scylla_CHECK_HEADERS

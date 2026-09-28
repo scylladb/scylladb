@@ -24,7 +24,7 @@
 #include "types/map.hh"
 #include "utils/assert.hh"
 #include "utils/overloaded_functor.hh"
-#include <fmt/format.h>
+import fmt;
 
 namespace alternator {
 

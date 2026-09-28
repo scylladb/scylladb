@@ -38,7 +38,7 @@
 #include "utils/cached_file.hh"
 #include "utils/i_filter.hh"
 #include "utils/memory_data_sink.hh"
-#include <fmt/std.h>
+import fmt;
 
 // Focused coverage for the BTI physical-payload packing primitives. These
 // are pure functions with no I/O, so a plain BOOST_AUTO_TEST_CASE suffices.

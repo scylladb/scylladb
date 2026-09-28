@@ -24,8 +24,6 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <utility>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/result_set_assertions.hh"
@@ -75,6 +73,7 @@
 #include "service/qos/service_level_controller.hh"
 #include "service/storage_service.hh"
 #include "locator/tablets.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 using namespace sstables;

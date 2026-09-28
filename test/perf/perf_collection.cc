@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <vector>
 #include <random>
-#include <fmt/core.h>
 #include <boost/program_options.hpp>
 #include "perf.hh"
 
@@ -143,6 +142,7 @@ public:
 #include "mutation/mutation_partition.hh"
 #include "schema/schema_builder.hh"
 #include "types/types.hh"
+import fmt;
 
 // Exercises the cell storage of a row (atomic_cell_or_collection_block_tree),
 // with the keys as column ids, and small atomic cells as the values.

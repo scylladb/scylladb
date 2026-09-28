@@ -1,5 +1,4 @@
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
 #include <memory>
 #include <utility>
 
@@ -22,6 +21,7 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/gcs_fixture.hh"
 #include "db/config.hh"
+import fmt;
 
 using namespace sstables;
 

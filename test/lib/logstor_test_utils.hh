@@ -19,7 +19,6 @@
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/format.h>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/metrics_api.hh>
@@ -41,6 +40,7 @@
 #include "replica/logstor/write_buffer.hh"
 #include "schema/schema_fwd.hh"
 #include "utils/updateable_value.hh"
+import fmt;
 
 // What a test needs around a logstor instance to write to it and read from it: the cache it shares
 // with the row cache of a database, and a compaction group to write into. A test has neither a

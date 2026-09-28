@@ -9,8 +9,8 @@
 #include <list>
 #include <random>
 #include <ranges>
-#include <fmt/ranges.h>
 #include "heat_load_balance.hh"
+import fmt;
 
 logging::logger hr_logger("heat_load_balance");
 

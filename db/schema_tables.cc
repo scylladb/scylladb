@@ -51,7 +51,6 @@
 #include "db/extensions.hh"
 #include "utils/hashers.hh"
 
-#include <fmt/ranges.h>
 
 #include <seastar/util/noncopyable_function.hh>
 #include <seastar/rpc/rpc_types.hh>
@@ -87,6 +86,7 @@
 #include "cql3/column_specification.hh"
 #include "types/types.hh"
 #include "mutation/async_utils.hh"
+import fmt;
 
 using namespace db;
 using namespace std::chrono_literals;
