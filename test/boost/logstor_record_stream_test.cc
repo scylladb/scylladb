@@ -20,8 +20,6 @@
 #include <stdexcept>
 #include <vector>
 
-#include <fmt/format.h>
-
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/align.hh>
 #include <seastar/core/gate.hh>
@@ -49,6 +47,7 @@
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/tmpdir.hh"
 #include "utils/phased_barrier.hh"
+import fmt;
 
 using namespace replica::logstor;
 using namespace tests::logstor;

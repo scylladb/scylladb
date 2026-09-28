@@ -7,7 +7,6 @@
  */
 
 #include <boost/test/unit_test.hpp>
-#include <fmt/ranges.h>
 #include "db/tablet_options.hh"
 #include "gms/inet_address.hh"
 #include "gms/feature_service.hh"
@@ -48,6 +47,7 @@
 #include <seastar/core/coroutine.hh>
 #include "db/schema_tables.hh"
 #include "db/config.hh"
+import fmt;
 
 using namespace locator;
 

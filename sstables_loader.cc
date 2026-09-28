@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/map_reduce.hh>
 #include <seastar/core/shared_ptr.hh>
@@ -49,6 +48,7 @@
 #include <algorithm>
 #include <set>
 #include "utils/assert.hh"
+import fmt;
 
 static logging::logger llog("sstables_loader");
 

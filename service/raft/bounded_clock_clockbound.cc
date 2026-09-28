@@ -15,7 +15,7 @@
 #include <string_view>
 #include <time.h>
 #include <clockbound.h>
-#include <fmt/format.h>
+import fmt;
 
 #include "utils/log.hh"
 

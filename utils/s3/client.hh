@@ -29,6 +29,7 @@
 #include "utils/s3/client_fwd.hh"
 #include "utils/s3/throttling_controller.hh"
 #include "seastarx.hh"
+import fmt;
 
 using namespace seastar;
 class memory_data_sink_buffers;

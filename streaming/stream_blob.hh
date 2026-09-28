@@ -24,9 +24,8 @@
 #include "service/topology_guard.hh"
 #include "streaming/stream_reason.hh"
 #include "sstables/open_info.hh"
+import fmt;
 
-#include <fmt/core.h>
-#include <fmt/ostream.h>
 
 namespace seastar::metrics {
 class metric_groups;

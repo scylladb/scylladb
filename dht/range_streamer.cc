@@ -15,11 +15,11 @@
 #include "streaming/stream_plan.hh"
 #include "db/config.hh"
 #include "locator/abstract_replication_strategy.hh"
-#include <fmt/ranges.h>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/sleep.hh>
 #include "utils/assert.hh"
 #include "utils/stall_free.hh"
+import fmt;
 
 namespace dht {
 

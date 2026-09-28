@@ -12,7 +12,6 @@
 #include <seastar/core/seastar.hh>
 #include <seastar/net/api.hh>
 
-#include <fmt/ranges.h>
 #include "utils/to_string.hh"
 
 #include "auth/saslauthd_authenticator.hh"
@@ -24,6 +23,7 @@
 #include "seastarx.hh"
 #include "auth/service.hh"
 #include <seastar/core/when_all.hh>
+import fmt;
 
 const auto sockpath = std::getenv("SASLAUTHD_MUX_PATH");
 

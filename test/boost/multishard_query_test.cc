@@ -32,10 +32,10 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 
-#include <fmt/ranges.h>
 #include <utility>
 #include <algorithm>
 #include "replica/database.hh"
+import fmt;
 
 namespace {
 

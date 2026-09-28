@@ -8,7 +8,6 @@
  */
 
 #include <fcntl.h>
-#include <fmt/format.h>
 #include <seastar/core/align.hh>
 #include <seastar/core/file.hh>
 #include <seastar/core/byteorder.hh>
@@ -22,6 +21,7 @@
 #include "utils/serialization.hh"
 #include "encrypted_file_impl.hh"
 #include "utils/assert.hh"
+import fmt;
 
 namespace encryption {
 

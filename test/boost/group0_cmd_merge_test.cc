@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -30,6 +29,7 @@
 #include "seastarx.hh"
 #include "replica/database.hh"
 #include <seastar/core/when_all.hh>
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(group0_cmd_merge_test)
 

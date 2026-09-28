@@ -10,7 +10,6 @@
 #include "sstables/shared_sstable.hh"
 #include "utils/assert.hh"
 #include "utils/error_injection.hh"
-#include <fmt/std.h>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/coroutine/maybe_yield.hh>
@@ -39,6 +38,7 @@
 #include "db/view/view_builder.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
+import fmt;
 
 extern logging::logger dblog;
 

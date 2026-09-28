@@ -19,7 +19,6 @@
 #include <vector>
 #include <algorithm>
 
-#include <fmt/ranges.h>
 
 #include <seastar/core/future-util.hh>
 #include <seastar/core/coroutine.hh>
@@ -94,6 +93,7 @@
 #include "schema/schema_builder.hh"
 #include "cql3/selection/selection.hh"
 #include "db/commitlog/commitlog.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 

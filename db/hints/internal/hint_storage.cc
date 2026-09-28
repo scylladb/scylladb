@@ -10,8 +10,6 @@
 #include "db/hints/internal/hint_storage.hh"
 #include <coroutine>
 
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
 // Seastar features.
 #include <seastar/core/coroutine.hh>
@@ -40,6 +38,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
+import fmt;
 
 namespace fs = std::filesystem;
 

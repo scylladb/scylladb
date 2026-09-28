@@ -12,7 +12,6 @@
 #include <cstring>
 #include <optional>
 
-#include <fmt/std.h>
 
 #include <seastar/core/align.hh>
 #include <seastar/core/coroutine.hh>
@@ -29,6 +28,7 @@
 #include "sstables/file_cursor.hh"
 #include "sstables/sstables.hh"
 #include "tracing/traced_file.hh"
+import fmt;
 
 namespace sstables {
 

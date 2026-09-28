@@ -14,7 +14,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include <fmt/format.h>
+import fmt;
 #include <seastar/util/log.hh>
 
 #include "serializer_impl.hh"

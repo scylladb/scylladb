@@ -18,7 +18,6 @@
 #include "test/lib/eventually.hh"
 #include "db/config.hh"
 
-#include <fmt/ranges.h>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/thread.hh>
 #undef SEASTAR_TESTING_MAIN
@@ -29,6 +28,7 @@
 #include "readers/from_mutations.hh"
 #include "readers/empty.hh"
 #include "replica/database.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(querier_cache_test)
 

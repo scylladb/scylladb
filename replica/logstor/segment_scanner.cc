@@ -14,8 +14,6 @@
 #include <span>
 #include <stdexcept>
 
-#include <fmt/format.h>
-
 #include <seastar/core/align.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/core/simple-stream.hh>
@@ -24,6 +22,7 @@
 
 #include "serializer_impl.hh"
 #include "utils/small_vector.hh"
+import fmt;
 
 namespace replica::logstor {
 

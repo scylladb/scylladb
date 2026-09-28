@@ -8,7 +8,6 @@
 
 #include <fstream>
 
-#include <fmt/ranges.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/classification.hpp>
 #include <json/json.h>
@@ -32,6 +31,7 @@
 #include "db/commitlog/rp_set.hh"
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
+import fmt;
 
 struct test_config {
     unsigned concurrency;

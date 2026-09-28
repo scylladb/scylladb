@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
 #include <seastar/core/thread.hh>
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
@@ -37,6 +36,7 @@
 #include "readers/generating.hh"
 #include "readers/combined.hh"
 #include "utils/assert.hh"
+import fmt;
 
 BOOST_AUTO_TEST_SUITE(mutation_writer_test)
 

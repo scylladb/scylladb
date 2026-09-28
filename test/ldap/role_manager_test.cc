@@ -13,8 +13,6 @@
 #include "auth/password_authenticator.hh"
 #include "db/config.hh"
 
-#include <fmt/format.h>
-#include <fmt/ranges.h>
 #include "utils/to_string.hh"
 #include <seastar/testing/test_case.hh>
 
@@ -30,6 +28,7 @@
 #include "types/types.hh"
 #include "auth/service.hh"
 #include <seastar/core/when_all.hh>
+import fmt;
 
 auto make_manager(cql_test_env& env) {
     auto stop_role_manager = [] (auth::standard_role_manager* m) {

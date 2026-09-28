@@ -11,7 +11,6 @@
 #include <boost/program_options.hpp>
 #include <cstdlib>
 #include <iostream>
-#include <fmt/ranges.h>
 
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
@@ -21,6 +20,7 @@
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "utils/updateable_value.hh"
+import fmt;
 
 using namespace db;
 

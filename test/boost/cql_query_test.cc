@@ -14,8 +14,6 @@
 #include <boost/test/unit_test.hpp>
 #include <boost/multiprecision/cpp_int.hpp>
 
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 
 #include <seastar/net/inet_address.hh>
 
@@ -72,6 +70,7 @@
 #include "replica/database.hh"
 #include "service/raft/raft_group0_client.hh"
 #include "cql3/query_processor.hh"
+import fmt;
 
 
 BOOST_AUTO_TEST_SUITE(cql_query_test)

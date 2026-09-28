@@ -15,7 +15,6 @@
 #include <seastar/core/gate.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/iostream.hh>
-#include <fmt/core.h>
 
 #include "utils/log.hh"
 
@@ -34,6 +33,7 @@
 
 #include <seastar/core/metrics.hh>
 #include "seastarx.hh"
+import fmt;
 
 using namespace seastar;
 using namespace sstables;

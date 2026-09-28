@@ -6,7 +6,6 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
-#include <fmt/ranges.h>
 #include <bit>
 
 #include <seastar/core/sharded.hh>
@@ -35,6 +34,7 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/key_utils.hh"
 #include "service/storage_service.hh"
+import fmt;
 
 using namespace locator;
 using namespace replica;

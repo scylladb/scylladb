@@ -17,13 +17,12 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/util/defer.hh>
 
-#include <fmt/format.h>
-
 #include "replica/logstor/column_mapping_registry.hh"
 #include "replica/logstor/index.hh"
 #include "replica/logstor/table_catalog.hh"
 #include "serializer.hh"
 #include "utils/error_injection.hh"
+import fmt;
 
 namespace replica::logstor {
 

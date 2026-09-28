@@ -9,8 +9,6 @@
 #include <algorithm>
 
 #include <exception>
-#include <fmt/ranges.h>
-#include <fmt/std.h>
 #include <seastar/core/rwlock.hh>
 #include "db/view/view.hh"
 #include "locator/network_topology_strategy.hh"
@@ -103,6 +101,7 @@
 #include <flat_set>
 #include "service/topology_state_machine.hh"
 #include "replica/compaction_group.hh"
+import fmt;
 
 using namespace std::chrono_literals;
 using namespace db;

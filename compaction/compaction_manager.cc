@@ -18,7 +18,6 @@
 #include <array>
 #include <memory>
 #include <ranges>
-#include <fmt/ranges.h>
 #include <seastar/core/future.hh>
 #include <seastar/core/metrics.hh>
 #include <seastar/core/coroutine.hh>
@@ -36,6 +35,7 @@
 #include "tombstone_gc-internals.hh"
 #include <cmath>
 #include "utils/labels.hh"
+import fmt;
 
 static logging::logger cmlog("compaction_manager");
 logging::logger compaction::compaction_rates_logger("compaction_rates");

@@ -16,9 +16,8 @@
 #include "bti_key_translation.hh"
 #include "utils/i_filter.hh"
 #include <seastar/core/fstream.hh>
-#include <fmt/format.h>
-#include <fmt/std.h>
 #include <limits>
+import fmt;
 
 template <>
 struct fmt::formatter<sstables::trie::trail_entry> : fmt::formatter<string_view> {

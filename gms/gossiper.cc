@@ -23,8 +23,6 @@
 #include "utils/log.hh"
 #include "db/system_keyspace.hh"
 #include <algorithm>
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
 #include <ranges>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/thread.hh>
@@ -53,6 +51,7 @@
 #include "utils/labels.hh"
 #include "service/topology_state_machine.hh"
 #include "raft/raft_fwd.hh"
+import fmt;
 
 namespace gms {
 
