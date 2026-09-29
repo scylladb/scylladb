@@ -21,7 +21,7 @@ from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas
 from test.pylib.util import unique_name, wait_for, wait_for_first_completed
 from test.cluster.util import wait_for_cql_and_get_hosts, create_new_test_keyspace, new_test_keyspace, reconnect_driver, \
     get_topology_coordinator, parse_replication_options, get_replication, get_replica_count, get_current_group0_config, \
-    FeatureConfig
+    FeatureConfig, ensure_group0_leader_on
 from contextlib import nullcontext as does_not_raise
 import time
 import pytest
@@ -2887,6 +2887,91 @@ async def test_rf_extend_abort_with_down_node(request: pytest.FixtureRequest, ma
         for t in replicas:
             assert len(t.replicas) == 1
             assert t.replicas[0][0] == dc1_host_id
+
+async def test_rf_shrink_with_down_node_without_load_stats(manager: ScyllaClusterManager) -> None:
+    """Test that the removal of a DC from a keyspace is planned while the DC's node is
+    down (not excluded) and the topology coordinator has no load stats for it.
+
+    A coordinator keeps the last load stats of a node which goes down, so it has none
+    only for a node which was already down when it became the coordinator. The load
+    balancer used to throw for such a node while planning the removal of its replicas,
+    so the coordinator failed with an error on every pass and planned nothing.
+
+    Setup:
+    - dc1 has 2 racks: rack1a (1 node) and rack1b (1 node)
+    - dc2 has 1 node in rack2a
+
+    Steps:
+    1. Create a keyspace replicated to both DCs.
+    2. Stop the dc2 node (do NOT exclude it).
+    3. Move the topology coordinator to another node and wait for it to refresh load stats.
+    4. ALTER KEYSPACE to remove dc2.
+    5. Verify that the load balancer plans the removal of the replicas without an error.
+    6. Start the dc2 node and verify that the RF change completes.
+    """
+    config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
+    cmdline = ["--enforce-rack-list", "true", "--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+
+    dc1_servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
+                   await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'})]
+    dc2_server = await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc2', 'rack': 'rack2a'})
+
+    dc1_host_ids = [await manager.get_host_id(s.server_id) for s in dc1_servers]
+    dc2_host_id = await manager.get_host_id(dc2_server.server_id)
+
+    cql = manager.get_cql()
+    dc1_host = (await wait_for_cql_and_get_hosts(cql, dc1_servers, time.time() + 30))[0]
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a', 'rack1b'], 'dc2': ['rack2a']}"
+                                          " AND tablets = {'initial': 4}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY, v int);")
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.t (pk, v) VALUES ({k}, {k});") for k in range(10)])
+
+        replicas = await get_all_tablet_replicas(manager, dc1_servers[0], ks, "t")
+        assert len(replicas) > 0
+        for t in replicas:
+            assert dc2_host_id in [rep[0] for rep in t.replicas]
+
+        old_coord, new_coord = dc1_servers
+        await ensure_group0_leader_on(manager, old_coord)
+
+        # Let the topology settle, so that nothing else is in progress when the node stops.
+        await manager.api.quiesce_topology(old_coord.ip_addr)
+
+        # Stop the dc2 node but do NOT exclude it
+        await manager.server_stop(dc2_server.server_id, convict=True)
+        await manager.others_not_see_server(dc2_server.ip_addr)
+
+        # The new coordinator has never seen the dc2 node up, so the load stats it
+        # collects have nothing for that node.
+        log = await manager.server_open_log(new_coord.server_id)
+        mark = await log.mark()
+        await ensure_group0_leader_on(manager, new_coord)
+        await log.wait_for(f"Unable to refresh table load on {dc2_host_id} because it's down", "Refreshed table load stats for all DC", from_mark=mark)
+
+        # Remove dc2. Its replicas are on the down node.
+        async def alter_keyspace():
+            await cql.run_async(f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a', 'rack1b'], 'dc2': []}};",
+                                host=dc1_host)
+
+        mark = await log.mark()
+        alter_task = asyncio.create_task(alter_keyspace())
+
+        load_stats_error = "Can't provide accurate load computation with incomplete load_stats"
+        _, matches = await log.wait_for(f"Plan for dc2/rack2a: migrations: |{load_stats_error}", from_mark=mark)
+        assert load_stats_error not in matches[0][0]
+
+        await manager.server_start(dc2_server.server_id)
+        await alter_task
+
+        await check_system_schema_keyspaces(manager, ks, {'dc1': ['rack1a', 'rack1b']}, None)
+
+        replicas = await get_all_tablet_replicas(manager, dc1_servers[0], ks, "t")
+        assert len(replicas) > 0
+        for t in replicas:
+            assert len(t.replicas) == 2
+            for rep in t.replicas:
+                assert rep[0] in dc1_host_ids
 
 
 @pytest.mark.asyncio
