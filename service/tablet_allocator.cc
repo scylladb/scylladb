@@ -1083,6 +1083,10 @@ class load_balancer {
     // Number of tablet repairs (kind repair) each host takes part in, as master or follower,
     // in progress or planned in this round.
     std::unordered_map<host_id, size_t> _repair_count;
+    // Fraction of each table's token space in transition, in [0, 1]: from tablet metadata, and
+    // accumulated over the round by mark_as_scheduled(). Keyed by co-location group base table.
+    absl::flat_hash_map<table_id, double> _token_space_in_transition_per_table;
+    absl::flat_hash_map<table_id, double> _scheduled_token_space_per_table;
     locator::load_stats_ptr _table_load_stats;
     load_balancer_stats_manager& _stats;
     std::unordered_set<host_id> _skiplist;
@@ -1157,6 +1161,23 @@ private:
                 return false;
         }
         on_internal_error(lblogger, format("Invalid transition stage: {}", static_cast<int>(trinfo->stage)));
+    }
+
+    // Whether a transition of `kind` uses up its table's token space budget. Transitions which move
+    // replicas make requests pay the double-quorum overhead. Repairs and restores keep the replicas,
+    // so they do not affect requests.
+    static bool uses_token_space(tablet_transition_kind kind) {
+        switch (kind) {
+            case tablet_transition_kind::migration:
+            case tablet_transition_kind::intranode_migration:
+            case tablet_transition_kind::rebuild:
+            case tablet_transition_kind::rebuild_v2:
+                return true;
+            case tablet_transition_kind::repair:
+            case tablet_transition_kind::restore:
+                return false;
+        }
+        on_internal_error(lblogger, format("Invalid tablet transition kind: {}", static_cast<int>(kind)));
     }
 
     using migration_vector = migration_plan::migrations_vector;
@@ -1575,6 +1596,7 @@ public:
                 continue;
             }
             const auto& tmap = _tm->tablets().get_tablet_map(table);
+            double fraction = 0;
             for (auto&& [tid, trinfo]: tmap.transitions()) {
                 co_await coroutine::maybe_yield();
                 if (is_streaming(&trinfo)) {
@@ -1584,7 +1606,11 @@ public:
                         apply_repair_count(tinfo.replicas);
                     }
                 }
+                if (uses_token_space(trinfo.transition)) {
+                    fraction += tmap.token_space_fraction(tid);
+                }
             }
+            _token_space_in_transition_per_table[table] = fraction;
         }
     }
 
@@ -3851,7 +3877,11 @@ public:
     }
 
     void mark_as_scheduled(const tablet_migration_info& mig) {
-        _scheduled_tablets.insert(mig.tablet);
+        if (_scheduled_tablets.insert(mig.tablet).second && uses_token_space(mig.kind)) {
+            const auto& tmap = _tm->tablets().get_tablet_map(mig.tablet.table);
+            _scheduled_token_space_per_table[_tm->tablets().get_base_table(mig.tablet.table)]
+                    += tmap.token_space_fraction(mig.tablet.tablet);
+        }
     }
 
     void mark_as_scheduled(const migration_plan::migrations_vector& migs) {
