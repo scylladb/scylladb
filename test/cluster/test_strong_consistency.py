@@ -12,6 +12,7 @@ from typing import Tuple
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import gather_safely, unique_name, wait_for, Host
+from test.cluster.strong_consistency.config import boot_sc_cluster_in_racks
 from test.cluster.util import ensure_raft_group_leader_on, get_topology_coordinator, create_new_test_keyspace, new_test_keyspace, new_test_table, \
     reconnect_driver, DEFAULT_CMDLINE, wait_for_leader, get_table_raft_group_id
 from test.pylib.internal_types import HostID, ServerInfo
@@ -3270,20 +3271,10 @@ async def boot_cluster_led_from_rack3(manager: ScyllaClusterManager):
         '--logger-log-level', 'raft_topology=debug',
         '--logger-log-level', 'debug_error_injection=debug',
     ]
-    servers = await manager.servers_add(2, cmdline=cmdline, property_file=[
-        {'dc': 'dc1', 'rack': 'rack3'},
-        {'dc': 'dc1', 'rack': 'rack3'},
-    ])
-    servers += await manager.servers_add(2, cmdline=cmdline,
-                                         config={'error_injections_at_startup': ['avoid_being_raft_leader']},
-                                         property_file=[
-        {'dc': 'dc1', 'rack': 'rack1'},
-        {'dc': 'dc1', 'rack': 'rack2'},
-    ])
+    servers = await boot_sc_cluster_in_racks(manager, ['rack3', 'rack3', 'rack1', 'rack2'], {'rack1', 'rack2'},
+                                             cmdline=cmdline)
     cql, hosts = await manager.get_ready_cql(servers)
     host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
-
-    await manager.disable_tablet_balancing()
     return servers, cql, hosts, host_ids
 
 
