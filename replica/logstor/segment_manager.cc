@@ -1481,9 +1481,22 @@ future<seg_ptr> segment_manager_impl::allocate_segment() {
     }
 }
 
+// Gives a segment back for reuse. Nothing on disk changes, so recovery reads the records of the
+// segment until a new write replaces them.
+// The caller must make sure that the next recovery makes the same decision about each record of
+// the segment as the store makes now. Each record must meet one of these rules:
+// - At a live record, the caller follows publish before free, so a copy of the record is in a
+//   segment that the index points to, and the readers of the old location are done.
+// - At an erased record, the caller follows erase before free, so a saved erased range covers the
+//   record, and the readers of the erased location are done. The records of a token range that
+//   left the shard and the records of a dropped table are erased records, because the cleanup and
+//   the drop save an erased range before they free a segment.
+// - At a dead record, a newer record of the same key is durable on this shard, and recovery
+//   prefers the newer record.
+// - At a record that the index never pointed to, the write of the record failed, or the record is
+//   a copy of a durable record with the same key, timestamp and value. Recovery can keep such a
+//   record, because a failed write can take effect.
 void segment_manager_impl::free_segment(log_segment_id segment_id) noexcept {
-    // Before freeing a segment, ensure there are no ongoing operations that use
-    // locations in this segment. See for example `await_read_guards`.
     logstor_logger.trace("Free segment {}", segment_id);
 
     // This runs on the release path of segment_ref (including from its destructor), so it must
@@ -2103,7 +2116,8 @@ future<> compaction_manager_impl::do_compaction(logstor_group& cg, compaction_ba
 
     logstor_logger.debug("Compaction complete: in {} out {}", compaction_segments_in, compaction_segments_out);
 
-    // wait for read operations that use the old locations
+    // Publish before free. The index points to the copies, so the sources can be freed when the
+    // readers of the old locations are done.
     co_await index.await_read_guards();
     co_await utils::get_local_injector().inject("logstor_compaction_wait_before_remove_segments", utils::wait_for_message(std::chrono::seconds{60}));
 
@@ -2212,8 +2226,8 @@ future<> compaction_manager_impl::do_split_compaction(logstor_group& src, mutati
 
         _stats.bytes_read += nonempty_segments.size() * _sm.get_segment_size();
 
-        // All records are safely written to new segments in src.
-        // Wait for the read guards of the old locations before freeing the source segments.
+        // Publish before free. The index points to the copies in the new segments of `src`, so the
+        // sources can be freed when the readers of the old locations are done.
         co_await index.await_read_guards();
 
         // Remove and free the source segments of this batch.
@@ -2299,7 +2313,8 @@ future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, 
         co_await when_all_succeed(updates.begin(), updates.end());
         co_await buf.close();
 
-        // wait for read operations that use the old locations before freeing the old segments
+        // Publish before free. The index points to the copies in the new segment, so the release of
+        // the buffer can free the source segments when the readers of the old locations are done.
         co_await cg.logstor_index().await_read_guards();
     }());
 
