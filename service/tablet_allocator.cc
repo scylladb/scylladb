@@ -983,6 +983,13 @@ class load_balancer {
     struct streaming_shard_load {
         size_t read_load = 0;
         size_t write_load = 0;
+        // Bytes streamed from and to the shard. Only migrations of measured size are counted.
+        uint64_t read_bytes = 0;
+        uint64_t write_bytes = 0;
+        // Cleared by a transition of unknown size: the byte counters then understate the shard's
+        // work, so nothing may be batched on top of it.
+        bool read_measured = true;
+        bool write_measured = true;
     };
     // Per-shard streaming load of the whole cluster, kept for the whole planning round, so
     // that the streaming concurrency caps hold across all scopes. Seeded with the transitions
@@ -1119,15 +1126,59 @@ private:
         }
     }
 
+    // What a transition streams, with the measured size which locator::get_migration_streaming_info()
+    // cannot fill in, having no access to tablet statistics. They shadow it in the load balancer, so
+    // that no streaming info is built without a size.
+    tablet_migration_streaming_info get_migration_streaming_info(const locator::topology& topology, const tablet_map& tmap,
+                                                                 table_id table, tablet_id tid,
+                                                                 const tablet_transition_info& trinfo) const {
+        auto info = locator::get_migration_streaming_info(topology, tmap.get_tablet_info(tid), trinfo);
+        info.size_in_bytes = streaming_size(tmap, table, tid, trinfo.transition, info);
+        return info;
+    }
+
+    tablet_migration_streaming_info get_migration_streaming_info(const locator::topology& topology, const tablet_map& tmap,
+                                                                 const tablet_migration_info& mig) const {
+        auto info = locator::get_migration_streaming_info(topology, tmap.get_tablet_info(mig.tablet.tablet), mig);
+        info.size_in_bytes = streaming_size(tmap, mig.tablet.table, mig.tablet.tablet, mig.kind, info);
+        return info;
+    }
+
     using migration_streaming_info_vector = utils::small_vector<tablet_migration_streaming_info, 2>;
-    static migration_streaming_info_vector
-    get_migration_streaming_infos(const locator::topology& topology, const tablet_map& tmap, const migration_vector& infos) {
+    migration_streaming_info_vector
+    get_migration_streaming_infos(const locator::topology& topology, const tablet_map& tmap, const migration_vector& infos) const {
         migration_streaming_info_vector streaming_infos;
         for (auto& info : infos) {
-            auto& ti = tmap.get_tablet_info(info.tablet.tablet);
-            streaming_infos.push_back(get_migration_streaming_info(topology, ti, info));
+            streaming_infos.push_back(get_migration_streaming_info(topology, tmap, info));
         }
         return streaming_infos;
+    }
+
+    // The tablet's size on the replicas a transition of `kind` streams from, if known.
+    std::optional<uint64_t> streaming_size(const tablet_map& tmap, table_id table, tablet_id tid, tablet_transition_kind kind,
+                                           const tablet_migration_streaming_info& info) const {
+        switch (kind) {
+            case tablet_transition_kind::migration:
+            case tablet_transition_kind::intranode_migration:
+            case tablet_transition_kind::repair:
+                return exact_tablet_group_size(tmap, table, tid, info.read_from);
+            case tablet_transition_kind::rebuild:
+            case tablet_transition_kind::rebuild_v2:
+                // A rebuild left without a source streams nothing, so it counts as an empty tablet
+                // group, clamped like a measured one.
+                if (info.read_from.empty()) {
+                    auto it = _tm->tablets().all_table_groups().find(table);
+                    if (it == _tm->tablets().all_table_groups().end()) {
+                        return std::nullopt;
+                    }
+                    return it->second.size() * _minimal_tablet_size;
+                }
+                return exact_tablet_group_size(tmap, table, tid, info.read_from);
+            case tablet_transition_kind::restore:
+                // Downloads sstables rather than streaming from the replicas.
+                return std::nullopt;
+        }
+        on_internal_error(lblogger, format("Invalid tablet transition kind: {}", static_cast<int>(kind)));
     }
 public:
     load_balancer(replica::database& db, const db::cluster_config_manager& cluster_config_manager, token_metadata_ptr tm,
@@ -1386,8 +1437,7 @@ public:
             for (auto&& [tid, trinfo]: tmap.transitions()) {
                 co_await coroutine::maybe_yield();
                 if (is_streaming(&trinfo)) {
-                    auto& tinfo = tmap.get_tablet_info(tid);
-                    apply_load(get_migration_streaming_info(topo, tinfo, trinfo));
+                    apply_load(get_migration_streaming_info(topo, tmap, table, tid, trinfo));
                 }
             }
         }
@@ -1500,8 +1550,8 @@ public:
                 locator::tablet_transition_kind::repair, tablet_replica_set(), {}, service::session_id());
         for (auto& plan : plans) {
             co_await coroutine::maybe_yield();
-            tablet_migration_streaming_info tmsi;
-            tmsi = get_migration_streaming_info(topo, plan.tinfo, trinfo);
+            auto& repaired_tmap = _tm->tablets().get_tablet_map(plan.gid.table);
+            auto tmsi = get_migration_streaming_info(topo, repaired_tmap, plan.gid.table, plan.gid.tablet, trinfo);
             if (can_accept_load(tmsi)) {
                 apply_load(tmsi);
                 ret.add(plan.gid);
@@ -1516,9 +1566,19 @@ public:
         co_return ret;
     }
 
-    uint64_t get_tablet_group_size(const tablet_map& tmap, table_id table, tablet_id tid, host_id host) const {
+    using estimate_missing_sizes = bool_class<struct estimate_missing_sizes_tag>;
+
+    // Size of a tablet group on a given replica.
+    //
+    // With estimate_missing_sizes::yes a tablet without statistics counts as _target_tablet_size, so
+    // that balancing always has a number to work with. With ::no the size is reported as unknown
+    // instead, which is what size-based batching needs: it must not relax the concurrency limits
+    // based on an estimate. Either way every tablet is clamped to _minimal_tablet_size, so that an
+    // empty tablet still counts for something and batching cannot stack any number of them.
+    std::optional<uint64_t> get_tablet_group_size(const tablet_map& tmap, table_id table, tablet_id tid, host_id host,
+                                                  estimate_missing_sizes estimate) const {
         if (_force_capacity_based_balancing) {
-            return _target_tablet_size;
+            return estimate ? std::make_optional(_target_tablet_size) : std::nullopt;
         }
 
         uint64_t tablet_group_size = 0;
@@ -1531,9 +1591,39 @@ public:
             auto& ti = member_tmap.get_tablet_info(tid);
             auto trinfo = member_tmap.get_tablet_transition_info(tid);
             auto tablet_size_opt = get_tablet_size(host, rb_tid, ti, trinfo);
+            if (!tablet_size_opt && !estimate) {
+                return std::nullopt;
+            }
             tablet_group_size += std::max(tablet_size_opt.value_or(_target_tablet_size), _minimal_tablet_size);
         }
+        if (!estimate && colocated_tables.empty()) {
+            return std::nullopt; // Nothing was measured, so the size is not known.
+        }
         return tablet_group_size;
+    }
+
+    uint64_t get_tablet_group_size(const tablet_map& tmap, table_id table, tablet_id tid, host_id host) const {
+        return *get_tablet_group_size(tmap, table, tid, host, estimate_missing_sizes::yes);
+    }
+
+    // Averaged over the replicas which take part in streaming, because ingestion can populate them
+    // asymmetrically (e.g. --primary-range) and any single replica may hold nothing.
+    std::optional<uint64_t> exact_tablet_group_size(const tablet_map& tmap, table_id table, tablet_id tid,
+                                                    const std::unordered_set<tablet_replica>& replicas) const {
+        uint64_t total = 0;
+        size_t count = 0;
+        for (auto&& r : replicas) {
+            auto size = get_tablet_group_size(tmap, table, tid, r.host, estimate_missing_sizes::no);
+            if (!size) {
+                return std::nullopt;
+            }
+            total += *size;
+            count++;
+        }
+        if (!count) {
+            return std::nullopt;
+        }
+        return total / count;
     }
 
     future<migration_plan> make_rack_list_colocation_plan_for_dc(
@@ -1991,7 +2081,7 @@ public:
                             .src = std::nullopt,
                             .dst = pending_replica,
                         };
-                        auto mig_streaming_info = get_migration_streaming_info(topo, ti, mig);
+                        auto mig_streaming_info = get_migration_streaming_info(topo, tmap, mig);
                         pick(*state.load_sketch, dst.host, dst.shard, source_tablets);
                         bool accepted = can_accept_load(mig_streaming_info);
                         if (accepted) {
@@ -2015,7 +2105,7 @@ public:
                             .src = *replica,
                             .dst = std::nullopt,
                         };
-                        auto mig_streaming_info = get_migration_streaming_info(topo, ti, mig);
+                        auto mig_streaming_info = get_migration_streaming_info(topo, tmap, mig);
                         // The node being shrunk may be excluded/down and lack complete tablet stats.
                         // Since we're removing a replica (not placing one), accurate load data isn't needed.
                         auto* rep_node = topo.find_node(replica->host);
@@ -2271,7 +2361,7 @@ public:
                 }
 
                 auto mig = create_migration_info(t2_id, src, dst);
-                auto mig_streaming_info = get_migration_streaming_info(_tm->get_topology(), *t2.info, mig);
+                auto mig_streaming_info = get_migration_streaming_info(_tm->get_topology(), tmap, mig);
                 if (!can_accept_load(mig_streaming_info)) {
                     // FIXME: we can try another pair of non-colocated replicas of same sibling tablets.
                     lblogger.debug("Load limit reached, unable to emit migration for replica ({}, {}) to co-habit the replica ({}, {})",
@@ -3075,11 +3165,18 @@ public:
     }
 
     void apply_load(const tablet_migration_streaming_info& info) {
+        auto bytes = info.size_in_bytes.value_or(0);
         for (auto&& replica : info.read_from) {
-            _streaming_load[replica].read_load += info.stream_weight;
+            auto& load = _streaming_load[replica];
+            load.read_load += info.stream_weight;
+            load.read_bytes += bytes;
+            load.read_measured &= bool(info.size_in_bytes);
         }
         for (auto&& replica : info.written_to) {
-            _streaming_load[replica].write_load += info.stream_weight;
+            auto& load = _streaming_load[replica];
+            load.write_load += info.stream_weight;
+            load.write_bytes += bytes;
+            load.write_measured &= bool(info.size_in_bytes);
         }
     }
 
@@ -4529,16 +4626,21 @@ public:
         for (auto&& [host, load] : nodes) {
             size_t read = 0;
             size_t write = 0;
+            uint64_t read_bytes = 0;
+            uint64_t write_bytes = 0;
             for (shard_id shard = 0; shard < load.shard_count; shard++) {
                 auto shard_load = streaming_load(tablet_replica{host, shard});
                 read += shard_load.read_load;
                 write += shard_load.write_load;
+                read_bytes += shard_load.read_bytes;
+                write_bytes += shard_load.write_bytes;
             }
             auto level = !only_active_ || (read + write) > 0 ? seastar::log_level::info : seastar::log_level::debug;
             lblogger.log(level, "Node {}: {}/{} load={:.6f} tablets={} shards={} tablets/shard={:.3f} state={} cap={}"
-                                " rd={} wr={}",
+                                " rd={} wr={} rd_bytes={} wr_bytes={}",
                          host, load.dc(), load.rack(), load.avg_load, load.tablet_count, load.shard_count,
-                         load.tablets_per_shard(), load.state(), load.dusage->capacity, read, write);
+                         load.tablets_per_shard(), load.state(), load.dusage->capacity, read, write,
+                         read_bytes, write_bytes);
         }
     }
 
