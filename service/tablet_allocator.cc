@@ -958,6 +958,16 @@ class load_balancer {
     size_t max_write_streaming_load;
     size_t max_read_streaming_load;
 
+    // Amount of tablet data a shard may stream regardless of the limits above: a migration which
+    // fits in it together with what the shard already streams is not subject to them. With small
+    // tablets the fixed coordination cost dominates moving the data, and the topology coordinator
+    // amortizes it across concurrent transitions. Zero disables batching.
+    uint64_t min_streaming_batch_size;
+
+    // Upper bound on the streaming load of a shard, counted like the limits above. Unlike them, it
+    // holds for batched migrations too, so that many tables or tablets cannot overload a shard.
+    size_t max_streaming_load;
+
     // Upper bound on the fraction of a table's token space in transition, to limit how many requests
     // pay the double-quorum overhead.
     double max_token_space_fraction;
@@ -1237,6 +1247,10 @@ public:
         max_read_streaming_load = db.get_config().tablet_streaming_read_concurrency_per_shard();
         max_write_streaming_load = db.get_config().tablet_streaming_write_concurrency_per_shard();
         namespace opt = db::cluster_config_registry::option_name;
+        min_streaming_batch_size = std::max<int64_t>(0, _cluster_config_manager.resolve_integer_config(
+                cluster_config_option(opt::tablet_streaming_min_batch_size_in_bytes), {}));
+        max_streaming_load = std::max<int64_t>(0, _cluster_config_manager.resolve_integer_config(
+                cluster_config_option(opt::tablet_streaming_max_transitions_per_shard), {}));
         auto token_space_pct = _cluster_config_manager.resolve_floating_point_config(
                 cluster_config_option(opt::tablet_streaming_max_token_space_percentage), {});
         // Set at runtime, so clamp before comparing against accumulated token space.
@@ -1621,6 +1635,7 @@ public:
             auto tmsi = get_migration_streaming_info(topo, repaired_tmap, plan.gid.table, plan.gid.tablet, trinfo);
             if (can_accept_load(tmsi)) {
                 apply_load(tmsi);
+                mark_as_scheduled(plan.gid);
                 ret.add(plan.gid);
             }
         }
@@ -3253,23 +3268,48 @@ public:
         }
     }
 
+    // Whether a migration of `size` may ignore the count limits on a shard already streaming
+    // streamed_bytes. Both must be measured, and together they must fit in the batch: a tablet which
+    // does not fit migrates under the count limits as before, so nothing is lost by not batching it.
+    bool can_batch(uint64_t streamed_bytes, bool shard_measured, std::optional<uint64_t> size) const {
+        return min_streaming_batch_size && shard_measured && size && streamed_bytes + *size <= min_streaming_batch_size;
+    }
+
     streaming_shard_load streaming_load(tablet_replica replica) const {
         auto it = _streaming_load.find(replica);
         return it != _streaming_load.end() ? it->second : streaming_shard_load{};
     }
 
+    // Whether a shard streaming `load` transitions in one direction, `bytes` of them if `measured`,
+    // may take `added` more, of `size` bytes (unknown if absent), under that direction's `limit`.
+    bool can_accept_load(tablet_replica r, std::string_view direction, size_t load, uint64_t bytes, bool measured,
+                         size_t added, std::optional<uint64_t> size, size_t limit) const {
+        if (load > 0 && load + added > max_streaming_load) {
+            lblogger.debug("Migration skipped because of streaming load cap on {} ({})", r, load);
+            return false;
+        }
+        if (load > 0 && load + added > limit) {
+            if (!can_batch(bytes, measured, size)) {
+                lblogger.debug("Migration skipped because of {} load limit on {} ({}, {} bytes)", direction, r, load, bytes);
+                return false;
+            }
+            lblogger.debug("Migration batched over {} load limit on {} ({}, {} bytes)", direction, r, load, bytes);
+        }
+        return true;
+    }
+
     bool can_accept_load(const tablet_migration_streaming_info& info) const {
         for (auto r : info.read_from) {
-            auto load = streaming_load(r).read_load;
-            if (load > 0 && load + info.stream_weight > max_read_streaming_load) {
-                lblogger.debug("Migration skipped because of read load limit on {} ({})", r, load);
+            auto load = streaming_load(r);
+            if (!can_accept_load(r, "read", load.read_load, load.read_bytes, load.read_measured,
+                                 info.stream_weight, info.size_in_bytes, max_read_streaming_load)) {
                 return false;
             }
         }
         for (auto r : info.written_to) {
-            auto load = streaming_load(r).write_load;
-            if (load > 0 && load + info.stream_weight > max_write_streaming_load) {
-                lblogger.debug("Migration skipped because of write load limit on {} ({})", r, load);
+            auto load = streaming_load(r);
+            if (!can_accept_load(r, "write", load.write_load, load.write_bytes, load.write_measured,
+                                 info.stream_weight, info.size_in_bytes, max_write_streaming_load)) {
                 return false;
             }
         }
@@ -3280,21 +3320,31 @@ public:
     bool can_accept_load(const migration_streaming_info_vector& infos) const {
         std::unordered_map<tablet_replica, streaming_shard_load> added;
         for (auto& info : infos) {
+            auto bytes = info.size_in_bytes.value_or(0);
             for (auto&& replica : info.read_from) {
-                added[replica].read_load += info.stream_weight;
+                auto& add = added[replica];
+                add.read_load += info.stream_weight;
+                add.read_bytes += bytes;
+                add.read_measured &= bool(info.size_in_bytes);
             }
             for (auto&& replica : info.written_to) {
-                added[replica].write_load += info.stream_weight;
+                auto& add = added[replica];
+                add.write_load += info.stream_weight;
+                add.write_bytes += bytes;
+                add.write_measured &= bool(info.size_in_bytes);
             }
         }
+        auto size = [] (uint64_t bytes, bool measured) {
+            return measured ? std::make_optional(bytes) : std::nullopt;
+        };
         for (auto& [r, add] : added) {
             auto load = streaming_load(r);
-            if (add.read_load > 0 && load.read_load > 0 && load.read_load + add.read_load > max_read_streaming_load) {
-                lblogger.debug("Migration skipped because of read load limit on {} ({})", r, load.read_load);
+            if (add.read_load > 0 && !can_accept_load(r, "read", load.read_load, load.read_bytes, load.read_measured,
+                                                      add.read_load, size(add.read_bytes, add.read_measured), max_read_streaming_load)) {
                 return false;
             }
-            if (add.write_load > 0 && load.write_load > 0 && load.write_load + add.write_load > max_write_streaming_load) {
-                lblogger.debug("Migration skipped because of write load limit on {} ({})", r, load.write_load);
+            if (add.write_load > 0 && !can_accept_load(r, "write", load.write_load, load.write_bytes, load.write_measured,
+                                                       add.write_load, size(add.write_bytes, add.write_measured), max_write_streaming_load)) {
                 return false;
             }
         }
@@ -3678,6 +3728,11 @@ public:
         return std::ranges::any_of(tablets.tablets(), [&] (const global_tablet_id& t) {
             return _scheduled_tablets.contains(t);
         });
+    }
+
+    // For repairs, which put the tablet in transition but use up no token space.
+    void mark_as_scheduled(global_tablet_id tablet) {
+        _scheduled_tablets.insert(tablet);
     }
 
     void mark_as_scheduled(const tablet_migration_info& mig) {
