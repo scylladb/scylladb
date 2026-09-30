@@ -4617,3 +4617,103 @@ async def test_repair_refused(manager: ScyllaClusterManager):
     for (log, mark), server in zip(zip(logs, marks), servers):
         matches = await log.grep(f"tablet repair .* tablet={sc_table_id}:", from_mark=mark)
         assert not matches, f"Repair for table_id={sc_table_id} on {server.ip_addr}"
+
+
+async def test_create_table_serves_immediately(manager: ScyllaClusterManager):
+    """
+    A strongly consistent table serves every coordinator role as soon as
+    CREATE TABLE returns: the statement waits for the table's raft groups to
+    start, and a group only counts as started once it knows a leader.
+    """
+    logger.info("Bootstrapping cluster")
+    servers = await manager.servers_add(4, cmdline=DEFAULT_CMDLINE, property_file=[
+        {'dc': 'dc1', 'rack': 'rack1'},
+        {'dc': 'dc1', 'rack': 'rack2'},
+        {'dc': 'dc1', 'rack': 'rack3'},
+        {'dc': 'dc1', 'rack': 'rack3'},
+    ])
+    cql, hosts = await manager.get_ready_cql(servers)
+    host_ids = [str(h) for h in await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])]
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        logs = [await manager.server_open_log(s.server_id) for s in servers]
+        marks = [await log.mark() for log in logs]
+
+        logger.info("Creating the table")
+        _, warnings = await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)", host=hosts[0],
+                                          return_warnings=True)
+        logger.info(f"CREATE TABLE returned, warnings: {warnings}")
+        assert not warnings, f"CREATE TABLE returned warnings: {warnings}"
+
+        # No client-side wait from here on: the statement's own wait is under test.
+        group_id = await get_table_raft_group_id(manager, ks, "test")
+        # Before get_tablet_replicas(): its read barrier would give a late election time to finish.
+        leader = await manager.api.get_raft_leader(servers[0].ip_addr, group_id)
+        assert leader is not None, f"Group {group_id} has no leader right after CREATE TABLE"
+        # Through every host, before get_tablet_replicas() for the same reason: the hosts are the
+        # leader, the other replicas and the non-replica, which are told apart below.
+        for pk, (host_id, host) in enumerate(zip(host_ids, hosts), 1):
+            logger.info(f"Writing and reading pk={pk} through {host_id} ({host})")
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({pk}, {10 * pk})", host=host)
+            rows = await cql.run_async(f"SELECT pk, c FROM {ks}.test WHERE pk = {pk}", host=host)
+            assert len(rows) == 1 and rows[0].c == 10 * pk, f"pk={pk} through {host_id}: {rows}"
+        replica_hosts = [str(h) for h, _ in await get_tablet_replicas(manager, servers[0], ks, "test", 0)]
+        assert len(replica_hosts) == 3, f"Expected 3 replicas, got {replica_hosts}"
+        non_replica_idx = [i for i, h in enumerate(host_ids) if h not in replica_hosts]
+        assert len(non_replica_idx) == 1 and non_replica_idx[0] in (2, 3), \
+            f"Expected exactly one non-replica, in rack3: host_ids={host_ids}, replicas={replica_hosts}"
+        non_replica = host_ids[non_replica_idx[0]]
+
+        assert leader in replica_hosts, f"Leader {leader} is not a replica: {replica_hosts}"
+        non_leader = next(h for h in replica_hosts if h != leader)
+        logger.info(f"group_id={group_id} leader={leader} non_leader={non_leader} "
+                    f"non_replica={non_replica} (servers[{non_replica_idx[0]}])")
+
+        logger.info("Checking that no node logged a timed-out or failed raft group wait")
+        for s, log, mark in zip(servers, logs, marks):
+            timed_out = await log.grep(r"update\(\): waiting for leader timed out", from_mark=mark)
+            assert timed_out == [], f"servers[{servers.index(s)}] timed out waiting for a leader: {timed_out}"
+            failed = await log.grep("wait_for_table_raft_groups_on_all_hosts: failed to complete on node", from_mark=mark)
+            assert failed == [], f"servers[{servers.index(s)}] failed a remote group wait: {failed}"
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_create_table_warns_when_group_start_delayed(manager: ScyllaClusterManager):
+    """
+    If the coordinating replica cannot start the table's raft group in time,
+    CREATE TABLE still succeeds but returns a warning.
+
+    request_timeout_in_ms is 10 s so that the statement's wait expires well
+    inside the pause injection's 1 min budget; the framework default would not.
+    """
+    logger.info("Bootstrapping cluster")
+    servers = await manager.servers_add(4, config={'request_timeout_in_ms': 10000}, cmdline=DEFAULT_CMDLINE, property_file=[
+        {'dc': 'dc1', 'rack': 'rack1'},
+        {'dc': 'dc1', 'rack': 'rack2'},
+        {'dc': 'dc1', 'rack': 'rack3'},
+        {'dc': 'dc1', 'rack': 'rack3'},
+    ])
+    cql, hosts = await manager.get_ready_cql(servers)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        log0 = await manager.server_open_log(servers[0].server_id)
+        mark = await log0.mark()
+        await manager.api.enable_injection(servers[0].ip_addr, "sc_start_raft_group_pause", one_shot=True)
+        try:
+            logger.info("Creating the table with the coordinator's raft group start paused")
+            _, warnings = await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)", host=hosts[0],
+                                              return_warnings=True)
+            logger.info(f"CREATE TABLE returned, warnings: {warnings}")
+            assert warnings and any("Failed to wait for raft groups" in w for w in warnings), \
+                f"Expected a 'Failed to wait for raft groups' warning, got {warnings}"
+            assert await log0.grep("sc_start_raft_group_pause: waiting for message", from_mark=mark), \
+                "servers[0] did not reach sc_start_raft_group_pause"
+        finally:
+            await manager.api.message_injection(servers[0].ip_addr, "sc_start_raft_group_pause")
+
+        group_id = await get_table_raft_group_id(manager, ks, "test")
+        leader = await wait_for_leader(manager, servers[0], group_id)
+        logger.info(f"Pause released, group {group_id} is led by {leader}; writing and reading pk=1 through servers[0]")
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (1, 10)", host=hosts[0])
+        rows = await cql.run_async(f"SELECT pk, c FROM {ks}.test WHERE pk = 1", host=hosts[0])
+        assert len(rows) == 1 and rows[0].c == 10, f"pk=1 through servers[0]: {rows}"
