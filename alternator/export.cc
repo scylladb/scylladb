@@ -37,6 +37,7 @@
 #include "utils/overloaded_functor.hh"
 #include "utils/rjson.hh"
 #include "utils/s3/client.hh"
+#include "utils/utf8.hh"
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/iostream.hh>
 #include <seastar/core/on_internal_error.hh>
@@ -1074,6 +1075,19 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
 
     // Required parameter
     auto table_arn = get_non_empty_string_attribute(request, "TableArn");
+    // DynamoDB's limit. The table lookup ignores some parts of the ARN (e.g. the account), and
+    // the metadata rows store the TableArn of the request, so it must be bounded.
+    if (table_arn.size() > 1024) {
+        co_return api_error::validation("TableArn attribute: must have at most 1024 characters");
+    }
+    // The metadata rows store the TableArn and the ClientToken in text columns, which refuse a
+    // value that is not valid UTF-8. The JSON parser does not check the encoding.
+    auto is_valid_utf8 = [] (std::string_view s) {
+        return utils::utf8::validate(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    };
+    if (!is_valid_utf8(table_arn)) {
+        co_return api_error::validation("TableArn attribute: must be valid UTF-8");
+    }
 
     // Validate that the table exists
     arn_parts parts;
@@ -1110,6 +1124,8 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
     auto s3_prefix = get_non_empty_string_attribute(request, "S3Prefix", "");
 
     auto export_format = get_non_empty_string_attribute(request, "ExportFormat", "DYNAMODB_JSON");
+    auto user_client_token = get_non_empty_string_attribute(request, "ClientToken", "");
+
     if (export_format != "DYNAMODB_JSON") {
         co_return api_error::validation(
                 fmt::format("ExportFormat attribute: must be DYNAMODB_JSON, not `{}`", export_format));
@@ -1121,7 +1137,19 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
                 fmt::format("ExportType attribute: must be FULL_EXPORT, not `{}`", export_type));
     }
 
+    // DynamoDB refuses a ClientToken with a '$' or with more than 1024 characters.
+    constexpr size_t max_client_token_length = 1024;
+    if (!is_valid_client_token(user_client_token) || user_client_token.size() > max_client_token_length) {
+        co_return api_error::validation(fmt::format(
+                "ClientToken attribute: must not contain '$', and must have at most {} characters",
+                max_client_token_length));
+    }
+    if (!is_valid_utf8(user_client_token)) {
+        co_return api_error::validation("ClientToken attribute: must be valid UTF-8");
+    }
+
     constexpr std::array unsupported_parameters{
+            "FilterSpecification",
             "IncrementalExportSpecification",
             "S3BucketOwner",
             "S3SseAlgorithm",
@@ -1167,20 +1195,16 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
                 std::chrono::duration<double>(export_time))).count();
     }
 
-    auto client_token = get_non_empty_string_attribute(request, "ClientToken", "");
+    if (user_client_token.empty()) {
+        co_return api_error::validation("ClientToken attribute is required");
+    }
 
     // Build the ExportDescription response
     // The actual export functionality is not implemented yet - this just returns
     // a FAILED status to indicate the export has been accepted, but immediately failed.
     rjson::value export_desc = rjson::empty_object();
 
-    // FIXME: Currently, when export is called without a client token, we use
-    // the fixed name "<empty>". This is wrong - we should return a uniquely
-    // generated client token, like AWS does, not a fixed one.
-    if (client_token.empty()) {
-        client_token = "<empty>";
-    }
-    rjson::add(export_desc, "ClientToken", rjson::from_string(client_token));
+    rjson::add(export_desc, "ClientToken", rjson::from_string(user_client_token));
 
     // FIXME: We create fake arn here, the content up to `/export/` will be likely the same in future,
     // the last part (after `/export/`) will change - we need to encode a unique identifier of some sort there to
