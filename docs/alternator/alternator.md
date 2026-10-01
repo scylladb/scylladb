@@ -240,6 +240,7 @@ attribute a, modifying only a.b[3].c, and then writing back a.
 
     getting-started
     compatibility
+    export-to-s3
     new-apis
     network
     vector-search

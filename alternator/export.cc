@@ -1823,7 +1823,7 @@ static bool is_valid_s3_bucket_name(std::string_view bucket) {
 }
 
 // DynamoDB accepts any S3 key as a prefix, but we accept only letters, digits and "/!-_.*'()",
-// which S3 documents as safe in a key name. s3::client
+// which S3 documents as safe in a key name (see docs/alternator/compatibility.md). s3::client
 // URI-encodes the path, thus other characters can work too, but S3 documents that they need
 // special handling, and no test sends them to S3 yet (SCYLLADB-6440).
 // A "." or ".." segment between slashes is refused: the encoding keeps it, and an HTTP server or

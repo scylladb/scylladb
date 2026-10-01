@@ -987,8 +987,8 @@ def test_export_bad_s3_bucket(dynamodb, test_table_s, bucket):
 
 
 # The same for S3Prefix. DynamoDB takes any S3 key as a prefix, while Alternator accepts only
-# letters, digits and "/!-_.*'()", and no "." or ".." segment between slashes,
-# so this test is for Alternator only.
+# letters, digits and "/!-_.*'()", and no "." or ".." segment between slashes (see
+# docs/alternator/compatibility.md), so this test is for Alternator only.
 @pytest.mark.parametrize('prefix', [
     'alternator export test',
     'alternator-export-test\r\nGET /other HTTP/1.1\r\nHost: h\r\n\r\n',

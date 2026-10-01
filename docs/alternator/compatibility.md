@@ -202,7 +202,9 @@ ExportTableToPointInTime needs both SELECT on the table and MODIFY on ALL
 OBJECT STORAGE. A retry with the ClientToken of an existing export, which
 returns the description of that export, also needs SELECT on ALL OBJECT
 STORAGE. DescribeExport and ListExports, with or without a TableArn,
-need only SELECT on ALL OBJECT STORAGE, and no permission on the table.
+need only SELECT on ALL OBJECT STORAGE, and no permission on the table. Thus
+the deletion of a table, or a new table with the same name, does not change
+who can see the exports of the table.
 
 Permissions are separate for a base table and each of its GSI/LSI and CDC
 log, so it's possible to give a role permissions to read one index and
@@ -416,6 +418,48 @@ Alternator Streams differ in some respects from DynamoDB Streams:
   24 hours through the old StreamArn even after re-enabling.
   <https://scylladb.atlassian.net/browse/SCYLLADB-1873>
 
+## Export to S3
+
+The export to S3 is experimental. Its behavior can change in a later
+version.
+<https://scylladb.atlassian.net/browse/SCYLLADB-2175>
+
+Alternator supports ExportTableToPointInTime, DescribeExport and ListExports.
+See [Export to S3](export-to-s3.md) for how to set up the export, and how to
+clean up after a failed one. Exports differ from DynamoDB as follows:
+
+* DynamoDB exports a table from its point-in-time recovery data, which
+  Alternator does not have. Alternator exports any table, but only as it is
+  now: ExportTime has to be in the last 5 minutes, and an item written
+  during the export may or may not be in it. The reported ExportTime is the
+  requested time, not a time at which the exported data is consistent.
+  Thus an export is not a backup
+  of the table. For a backup, use ScyllaDB's backup solutions, such as
+  snapshots or ScyllaDB Manager.
+  <https://scylladb.atlassian.net/browse/SCYLLADB-2835>
+* An export reads the table as a Scan does, so it adds load to the nodes of
+  the table. One shard of one node runs the whole export, so a large table
+  exports slowly.
+  <https://scylladb.atlassian.net/browse/SCYLLADB-2838>
+* If the node of an export stops, the export ends as FAILED, with the
+  failure code NodeShutdown or NodeFailure, and it is never resumed. If the
+  node stays down, the export is IN_PROGRESS for about an hour. A failed
+  export does not delete what it uploaded.
+  <https://scylladb.atlassian.net/browse/SCYLLADB-2839>
+* If Alternator records an export request but cannot start the export,
+  ExportTableToPointInTime returns the export with the status FAILED, not
+  an error.
+* Only a full export in the DYNAMODB_JSON format is supported.
+  IncrementalExportSpecification, FilterSpecification, S3BucketOwner,
+  S3SseAlgorithm and S3SseKmsKeyId are rejected.
+* The export writes to the bucket with the credentials of the node, not of
+  the caller.
+* S3Prefix may contain only letters, digits and `/!-_.*'()`, and no `.` or
+  `..` segment between slashes.
+* The number of running exports is limited per shard, not per account.
+* BilledSizeBytes of a completed export is 0, and DescribeExport has no
+  S3SseAlgorithm.
+
 ## Unimplemented API features
 
 In general, every DynamoDB API feature available in Amazon DynamoDB should
@@ -506,11 +550,6 @@ they should be easy to detect. Here is a list of these unimplemented features:
   Insights" are not yet supported. ScyllaDB has different ways to retrieve the
   same information, such as which items were accessed most often.
   <https://github.com/scylladb/scylla/issues/8788>
-
-* Alternator does not support the DynamoDB feature "export to S3",
-  and its operations DescribeExport, ExportTableToPointInTime, ListExports.
-  This feature was added to DynamoDB in November 2020.
-  <https://github.com/scylladb/scylla/issues/8789>
 
 * Alternator does not support the DynamoDB feature "import from S3",
   and its operations ImportTable, DescribeImport, ListImports.
