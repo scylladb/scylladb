@@ -27,6 +27,7 @@ from cassandra.query import SimpleStatement
 from contextlib import contextmanager, ExitStack
 
 from test.alternator.util import get_table_arn, is_aws, manual_request, ManualRequestError, new_test_table, create_test_table, random_string
+from test.pylib.skip_types import skip_env
 
 # NOTE: tests here use `pytest.mark.xfail(reason="Not yet implemented on Scylla and MinIO is not started")` as xfail marker as the implementation is ongoing.
 # The tests will pass against AWS.
@@ -1656,30 +1657,24 @@ def test_export_table_export_time_now(dynamodb, test_table_s_for_export_only):
     assert response['ExportDescription']['ExportTime'] == pytest.approx(second + 0.124, abs=1e-5)
 
 
-# Test that ExportTime in the past (more than 5 minutes) is rejected.
-def test_export_table_invalid_export_time_before_now(test_table_s_for_export_only, scylla_only):
-    client = test_table_s_for_export_only.meta.client
-    table_arn = get_table_arn(test_table_s_for_export_only)
-
-    with pytest.raises(ClientError, match='InvalidExportTimeException.*Export ?Time'):
-        client.export_table_to_point_in_time(
-            TableArn=table_arn,
-            S3Bucket='my-bucket',
-            ExportTime=int(time.time()) - 60 * 5 - 1,
-        )
-
-# Test that ExportTime in the future (more than 5 minutes) is rejected.
-# We add additional time (1 minute) to avoid a race (where enough time will pass before the request is processed).
-def test_export_table_invalid_export_time_in_future(test_table_s_for_export_only, scylla_only):
-    client = test_table_s_for_export_only.meta.client
-    table_arn = get_table_arn(test_table_s_for_export_only)
-
-    with pytest.raises(ClientError, match='InvalidExportTimeException.*Export ?Time'):
-        client.export_table_to_point_in_time(
-            TableArn=table_arn,
-            S3Bucket='my-bucket',
-            ExportTime=int(time.time()) + 60 * 5 + 60,
-        )
+# Test that an ExportTime out of the last 5 minutes is refused: a time more than 5 minutes before
+# now, a time in the future, and a time after 9999-12-31T23:59:59Z, which is refused before its
+# conversion to milliseconds. The time in the future is only 10 seconds ahead, inside the 5 minutes
+# around now which Scylla once accepted. DynamoDB also refuses a time in the future, and it accepts
+# an earlier time of its point-in-time recovery window. boto3 cannot send the last time, so the
+# requests are written out.
+@pytest.mark.parametrize('export_time, also_on_aws', [
+    (lambda now: now - 5 * 60 - 1, False),
+    (lambda now: now + 10, True),
+    (lambda now: 1e300, False),
+], ids=['before_5_minutes', 'future', 'after_year_9999'])
+def test_export_table_invalid_export_time(dynamodb, test_table_s_for_export_only, export_time, also_on_aws):
+    if not also_on_aws and is_aws(dynamodb):
+        skip_env('Scylla-only feature not supported by AWS')
+    payload = json.dumps({'TableArn': get_table_arn(test_table_s_for_export_only), 'S3Bucket': 'my-bucket',
+                          'ExportTime': export_time(int(time.time())), 'ClientToken': str(uuid.uuid4())})
+    with pytest.raises(ManualRequestError, match='InvalidExportTimeException.*Export ?Time'):
+        manual_request(dynamodb, 'ExportTableToPointInTime', payload)
 
 
 # ---------------------------------------------------------------------------
