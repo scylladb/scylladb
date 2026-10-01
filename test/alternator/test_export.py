@@ -1459,6 +1459,7 @@ def assert_export_row_expires(cql, export_arn):
 
 # Test that a retry gets IN_PROGRESS with the reserved ARN, if the ClientToken row exists but the
 # export row does not (a different node inserted the ClientToken row but not yet the export row).
+# The retry inserts the IN_PROGRESS export row of the owner, so that DescribeExport of the ARN agrees.
 # To make this state, we delete the export row of a finished export.
 def test_export_client_token_without_export_row(cql, test_table_s, s3):
     table = test_table_s
@@ -1476,14 +1477,32 @@ def test_export_client_token_without_export_row(cql, test_table_s, s3):
         execute_at_cl_one(cql,
             "DELETE FROM system_distributed.alternator_export_to_s3_exports WHERE export_arn = %s", [export_arn])
 
-        desc = client.export_table_to_point_in_time(**request)['ExportDescription']
-        assert desc['ExportArn'] == export_arn
-        assert desc['ExportStatus'] == 'IN_PROGRESS'
-        assert desc['ClientToken'] == token
-        # The times are those of the original export, not of this retry.
-        assert desc['StartTime'] == started['StartTime']
-        assert desc['ExportTime'] == started['ExportTime']
-        assert 'TableId' not in desc
+        node_id = execute_at_cl_one(cql,
+            "SELECT node_id FROM system_distributed.alternator_export_to_s3_client_tokens WHERE client_token = %s",
+            [token]).one().node_id
+        try:
+            desc = client.export_table_to_point_in_time(**request)['ExportDescription']
+            assert desc['ExportArn'] == export_arn
+            assert desc['ExportStatus'] == 'IN_PROGRESS'
+            assert desc['ClientToken'] == token
+            # The times are those of the original export, not of this retry.
+            assert desc['StartTime'] == started['StartTime']
+            assert desc['ExportTime'] == started['ExportTime']
+            assert 'TableId' not in desc
+            # A client polls the export which the retry returned.
+            assert client.describe_export(ExportArn=export_arn)['ExportDescription'] == desc
+            # The row belongs to the node of the ClientToken row, so that the owner takes it, or the
+            # garbage collector fails it if the owner is dead.
+            row = execute_at_cl_one(cql,
+                "SELECT node_id, export_id_token FROM system_distributed.alternator_export_to_s3_exports WHERE export_arn = %s",
+                [export_arn]).one()
+            assert row.node_id == node_id
+            assert export_arn.endswith('/export/' + row.export_id_token)
+            assert_export_row_expires(cql, export_arn)
+        finally:
+            # No fiber runs this export, and its node is alive, so nothing would finish the row.
+            execute_at_cl_one(cql,
+                "DELETE FROM system_distributed.alternator_export_to_s3_exports WHERE export_arn = %s", [export_arn])
 
 # ---------------------------------------------------------------------------
 # DescribeExport tests
@@ -1524,10 +1543,15 @@ def test_describe_export(test_table_s, s3):
         assert 'BilledSizeBytes' in desc
 
 
-# An export id that no export has, in the format of DynamoDB's export ids: the StartTime of the
-# export in milliseconds since the epoch, padded to 14 digits, a dash, and 8 hex digits.
+# An export id in the DynamoDB format: the StartTime in milliseconds since the epoch (14 digits),
+# a dash, and 8 hex digits. `accepted_at` is the StartTime in seconds since the epoch.
+def export_id_accepted_at(accepted_at):
+    return f'{int(accepted_at * 1000):014d}-{uuid.uuid4().hex[:8]}'
+
+
+# An export id that no export has.
 def unknown_export_id():
-    return f'{int(time.time() * 1000):014d}-{uuid.uuid4().hex[:8]}'
+    return export_id_accepted_at(time.time())
 
 
 # Test that DescribeExport rejects with ValidationException an ARN which carries no export id: an
@@ -2894,6 +2918,28 @@ def in_progress_export(cql, table_arn, node_id, export_status='IN_PROGRESS'):
     return export_metadata(cql, unstarted_export_arn(table_arn),
         accepted_export_row(table_arn) | {'node_id': node_id, 'export_status': export_status})
 
+# Inserts a ClientToken row with the given columns.
+def insert_client_token_row(cql, client_token, export_arn, request, node_id):
+    execute_at_cl_one(cql,
+        "INSERT INTO system_distributed.alternator_export_to_s3_client_tokens (client_token, export_arn, request, node_id) "
+        "VALUES (%s, %s, %s, %s)", [client_token, export_arn, request, node_id])
+
+# Inserts a ClientToken row of the given node without an export row (as a node that died between
+# the two inserts), and yields the reserved ARN. On exit, removes the ClientToken row and the export
+# row of the reserved ARN.
+@contextmanager
+def client_token_reservation(cql, table_arn, node_id, export_id=None, **extra_request_fields):
+    export_arn = f'{table_arn}/export/{export_id}' if export_id else unstarted_export_arn(table_arn)
+    columns = accepted_export_row(table_arn, **extra_request_fields)
+    insert_client_token_row(cql, columns['client_token'], export_arn, columns['request'], node_id)
+    try:
+        yield export_arn
+    finally:
+        execute_at_cl_one(cql,
+            "DELETE FROM system_distributed.alternator_export_to_s3_exports WHERE export_arn = %s", [export_arn])
+        execute_at_cl_one(cql,
+            "DELETE FROM system_distributed.alternator_export_to_s3_client_tokens WHERE client_token = %s", [columns['client_token']])
+
 # Test that the garbage collector marks as FAILED an IN_PROGRESS export of a
 # dead node (e.g. a restarted node). It must not change an IN_PROGRESS export of
 # a live node or a finished export of a dead node.
@@ -2940,3 +2986,59 @@ def test_export_garbage_collection_fails_export_of_removed_node(cql, scylla_only
             desc = client.describe_export(ExportArn=export_arn)['ExportDescription']
             assert desc['ExportStatus'] == 'FAILED'
             assert desc['FailureCode'] == 'NodeFailure'
+
+# Test that the garbage collector writes a FAILED export row if a node died
+# after the ClientToken row insert and before the export row insert. The
+# ExportTime of the row comes from the request, if the request has one.
+@pytest.mark.parametrize('with_export_time', [False, True])
+def test_export_garbage_collection_creates_failed_export_for_client_token_of_dead_node(cql, scylla_only, rest_api, test_table_s, with_export_time):
+    client = test_table_s.meta.client
+    table_arn = get_table_arn(test_table_s)
+    live_node_id = node_id_of(rest_api)
+
+    # A ClientToken row of a dead node without an export row, for an export accepted one
+    # hour ago.
+    accepted_at = time.time() - 3600
+    export_time = accepted_at - 60.5
+    extra_request_fields = {'ExportTime': export_time} if with_export_time else {}
+    with client_token_reservation(cql, table_arn, dead_node_id(live_node_id),
+                                  export_id=export_id_accepted_at(accepted_at), **extra_request_fields) as export_arn, \
+         export_garbage_collection(rest_api) as run_garbage_collection:
+        run_garbage_collection()
+        desc = client.describe_export(ExportArn=export_arn)['ExportDescription']
+        assert desc['ExportStatus'] == 'FAILED'
+        assert desc['FailureCode'] == 'NodeFailure'
+        # StartTime is the accept time from the export id. ExportTime is the one of the request,
+        # or the accept time. Only EndTime is the time of the round.
+        assert desc['StartTime'].timestamp() == pytest.approx(int(accepted_at * 1000) / 1000, abs=1e-3)
+        if with_export_time:
+            assert desc['ExportTime'].timestamp() == pytest.approx(export_time, abs=1e-3)
+        else:
+            assert desc['ExportTime'] == desc['StartTime']
+        assert desc['EndTime'].timestamp() > accepted_at + 1800
+        # The ClientToken row has no table id, and the table found by name can be another one.
+        assert 'TableId' not in desc
+
+# Test that an unreadable ClientToken row of a dead node (the request is not JSON, and the ARN
+# has no export id) does not stop the round: the export of that node still becomes FAILED.
+def test_export_garbage_collection_unreadable_client_token_row(cql, scylla_only, rest_api, test_table_s):
+    client = test_table_s.meta.client
+    table_arn = get_table_arn(test_table_s)
+    live_node_id = node_id_of(rest_api)
+
+    with export_garbage_collection(rest_api) as run_garbage_collection:
+        client_token = random_string(20)
+        malformed_export_arn = f'{table_arn}-not-an-export-arn'
+        insert_client_token_row(cql, client_token, malformed_export_arn, 'not json', dead_node_id(live_node_id))
+        try:
+            with in_progress_export(cql, table_arn, dead_node_id(live_node_id)) as dead_export_arn:
+                run_garbage_collection()
+                assert client.describe_export(ExportArn=dead_export_arn)['ExportDescription']['ExportStatus'] == 'FAILED'
+        finally:
+            # The round wrote an export row with the malformed ARN, which nothing else removes
+            # until its TTL expires. Every later ListExports of this cluster would warn about
+            # that ARN, so remove the row and the ClientToken row which caused it.
+            execute_at_cl_one(cql,
+                "DELETE FROM system_distributed.alternator_export_to_s3_exports WHERE export_arn = %s", [malformed_export_arn])
+            execute_at_cl_one(cql,
+                "DELETE FROM system_distributed.alternator_export_to_s3_client_tokens WHERE client_token = %s", [client_token])
