@@ -276,6 +276,12 @@ def scylla_inject_error(rest_api, err, one_shot=False, parameters={}):
         print("Disabling error injection", err)
         requests.delete(f'{rest_api}/v2/error_injection/injection/{err}')
 
+# Returns how many times Scylla entered the error injection `name` since it was enabled.
+def scylla_injection_enter_count(rest_api, name):
+    response = requests.get(f'{rest_api}/v2/error_injection/injection/{name}/enters', timeout=30)
+    response.raise_for_status()
+    return int(response.json())
+
 # Send a message to the Scylla log. E.g., we can write a message to the log
 # indicating that a test has started, which will make it easier to see which
 # test caused which errors in the log.

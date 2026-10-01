@@ -21,6 +21,7 @@ import gzip
 import decimal
 import os
 import re
+import requests
 import http.client
 import http.server
 import threading
@@ -31,7 +32,8 @@ from cassandra import ConsistencyLevel
 from cassandra.query import SimpleStatement
 from contextlib import contextmanager, ExitStack
 
-from test.alternator.util import get_table_arn, is_aws, manual_request, ManualRequestError, new_test_table, create_test_table, random_string, scylla_config_read, scylla_config_write
+from test.alternator.util import get_table_arn, is_aws, manual_request, ManualRequestError, new_test_table, create_test_table, random_string, scylla_config_read, scylla_config_write, scylla_inject_error
+from test.alternator.util import scylla_injection_enter_count
 from test.pylib.s3mock_server import S3MockServer
 from test.pylib.skip_types import skip_env
 
@@ -2279,3 +2281,91 @@ def test_export_table_old_export_time_of_retry(cql, scylla_only, test_table_s_fo
         # A new ClientToken with the same ExportTime gets InvalidExportTimeException.
         with pytest.raises(ClientError, match='InvalidExportTimeException.*Export ?Time'):
             client.export_table_to_point_in_time(ClientToken=str(uuid.uuid4()), **request)
+
+
+# ---------------------------------------------------------------------------
+# Error injection tests
+# ---------------------------------------------------------------------------
+
+# Test that a request which fails after it reserved its ClientToken, before the export fiber
+# starts, answers with a FAILED export. The request writes FAILED to the export row, or inserts the
+# FAILED row if there is none. A retry with the same ClientToken reports the same FAILED export. If
+# the token named another export, or the export row stayed IN_PROGRESS, the retry would show it.
+# The cases:
+# - export_row_insert_overloaded: the coordinator of the export row insert is overloaded. The
+#   answer is the FAILED export, not RequestLimitExceeded, because an SDK retries that error with
+#   the same ClientToken, and the retry must get the same answer.
+# - after_export_row_insertion: the request fails after it inserted the export row.
+# - final_write_update_not_applied: as above, and the conditional update of the FAILED write misses
+#   the row. This happens if the insert of the row timed out after only a minority of the replicas
+#   accepted it: the Paxos round of the update may not see the row, and the Paxos round of the
+#   insert which follows completes it. Without a second update, the row stays IN_PROGRESS.
+@pytest.mark.parametrize('injections, failing', [
+    (['export_row_insert_overloaded'], 'export_row_insert_overloaded'),
+    (['after_export_row_insertion'], 'after_export_row_insertion'),
+    (['after_export_row_insertion', 'final_write_update_not_applied'], 'after_export_row_insertion'),
+], ids=['export_row_insert_overloaded', 'after_export_row_insertion', 'final_write_update_not_applied'])
+def test_export_error_injection_request_fails(cql, scylla_only, rest_api, test_table_s, s3, injections, failing):
+    client = test_table_s.meta.client
+    table_arn = get_table_arn(test_table_s)
+    request = {'TableArn': table_arn, 'ClientToken': str(uuid.uuid4())}
+
+    with new_s3_bucket(s3) as bucket:
+        request['S3Bucket'] = bucket
+        with ExitStack() as enabled:
+            for injection in injections:
+                # final_write_update_not_applied is not one-shot: the count of a one-shot injection
+                # is gone when it is entered. The write checks it only before its first update, so
+                # the second update still applies.
+                enabled.enter_context(scylla_inject_error(rest_api, f'alternator_export_to_s3_{injection}',
+                                                          one_shot=injection != 'final_write_update_not_applied'))
+            desc = client.export_table_to_point_in_time(**request)['ExportDescription']
+            if 'final_write_update_not_applied' in injections:
+                # The update missed the row, so the write reached the second update.
+                assert scylla_injection_enter_count(rest_api, 'alternator_export_to_s3_final_write_update_not_applied') >= 1
+        # The export did not start, so the response is not IN_PROGRESS.
+        assert (desc['ExportStatus'], desc['FailureCode'], desc['ClientToken']) == ('FAILED', 'Exception', request['ClientToken'])
+        assert f'injected failure alternator_export_to_s3_{failing}' in desc['FailureMessage']
+        assert 'EndTime' in desc
+
+        again = client.export_table_to_point_in_time(**request)['ExportDescription']
+        assert (again['ExportArn'], again['ExportStatus']) == (desc['ExportArn'], 'FAILED')
+        assert client.describe_export(ExportArn=desc['ExportArn'])['ExportDescription']['ExportStatus'] == 'FAILED'
+        assert_listed_with_status(client, table_arn, desc['ExportArn'], 'FAILED')
+        # Each write of a FAILED row sets the TTL.
+        assert_export_row_expires(cql, desc['ExportArn'])
+        # The ClientToken is reserved, so different parameters cause a conflict.
+        with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
+            client.export_table_to_point_in_time(**request, S3Prefix='prefix')
+
+        # Nothing was exported: only the export fiber writes to the bucket, and it did not start.
+        # The listing of the objects does not show multipart uploads, so check them separately.
+        assert not s3.list_objects_v2(Bucket=bucket).get('Contents')
+        assert not s3.list_multipart_uploads(Bucket=bucket).get('Uploads')
+
+
+# Test that the export starts if the export row insert returns "not applied" but applied (this
+# can occur with a contended CAS). The row is ours. If we do not start the export, the row stays
+# IN_PROGRESS.
+def test_export_error_injection_export_row_insert_not_applied(scylla_only, rest_api, test_table_s, s3):
+    client = test_table_s.meta.client
+    table_arn = get_table_arn(test_table_s)
+
+    with new_s3_bucket(s3) as bucket:
+        injection = 'alternator_export_to_s3_export_row_insert_not_applied'
+        # Not one-shot: the count of a one-shot injection is gone when it is entered. The request
+        # checks the injection once.
+        with scylla_inject_error(rest_api, injection, one_shot=False):
+            desc = client.export_table_to_point_in_time(
+                TableArn=table_arn,
+                S3Bucket=bucket,
+            )['ExportDescription']
+            assert scylla_injection_enter_count(rest_api, injection) >= 1
+        assert desc['ExportStatus'] == 'IN_PROGRESS'
+
+        export_arn = desc['ExportArn']
+        final = wait_for_export(client, export_arn)
+        assert final['ExportStatus'] == 'COMPLETED'
+        assert 'ExportManifest' in final
+
+        assert_listed_with_status(client, table_arn, export_arn, 'COMPLETED')
