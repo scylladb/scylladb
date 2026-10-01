@@ -2292,6 +2292,9 @@ def test_export_table_old_export_time_of_retry(cql, scylla_only, test_table_s_fo
 # FAILED row if there is none. A retry with the same ClientToken reports the same FAILED export. If
 # the token named another export, or the export row stayed IN_PROGRESS, the retry would show it.
 # The cases:
+# - after_client_token_insertion: the request fails before it inserts the export row.
+# - after_client_token_conflict: the token insert returns "not applied" with our own row, as a
+#   contended CAS can, and the request fails on that path.
 # - export_row_insert_overloaded: the coordinator of the export row insert is overloaded. The
 #   answer is the FAILED export, not RequestLimitExceeded, because an SDK retries that error with
 #   the same ClientToken, and the retry must get the same answer.
@@ -2301,10 +2304,13 @@ def test_export_table_old_export_time_of_retry(cql, scylla_only, test_table_s_fo
 #   accepted it: the Paxos round of the update may not see the row, and the Paxos round of the
 #   insert which follows completes it. Without a second update, the row stays IN_PROGRESS.
 @pytest.mark.parametrize('injections, failing', [
+    (['after_client_token_insertion'], 'after_client_token_insertion'),
+    (['client_token_insert_not_applied', 'after_client_token_conflict'], 'after_client_token_conflict'),
     (['export_row_insert_overloaded'], 'export_row_insert_overloaded'),
     (['after_export_row_insertion'], 'after_export_row_insertion'),
     (['after_export_row_insertion', 'final_write_update_not_applied'], 'after_export_row_insertion'),
-], ids=['export_row_insert_overloaded', 'after_export_row_insertion', 'final_write_update_not_applied'])
+], ids=['after_client_token_insertion', 'after_client_token_conflict', 'export_row_insert_overloaded',
+        'after_export_row_insertion', 'final_write_update_not_applied'])
 def test_export_error_injection_request_fails(cql, scylla_only, rest_api, test_table_s, s3, injections, failing):
     client = test_table_s.meta.client
     table_arn = get_table_arn(test_table_s)
