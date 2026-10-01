@@ -2254,3 +2254,25 @@ async def test_alternator_ttl_expiration_during_drain(manager: ScyllaClusterMana
     async def item_expired():
         return True if 'Item' not in table.get_item(Key={'p': 1}, ConsistentRead=True) else None
     assert await wait_for(item_expired, time.time() + 60)
+
+
+@pytest.mark.parametrize('endpoint_count', [0, 2])
+async def test_export_needs_exactly_one_s3_endpoint(manager: ScyllaClusterManager, object_storage_factory, endpoint_count):
+    """ExportTableToPointInTime refuses a request if the node has no S3 endpoint, or more than one.
+
+    The alternator suite of test.py always configures one endpoint, so only this test checks the
+    refusal in CI.
+    """
+    endpoints = []
+    if endpoint_count:
+        endpoint = (await object_storage_factory('s3')).create_endpoint_conf()[0]
+        endpoints = [endpoint, endpoint | {'name': 'http://127.0.0.1:1'}]
+    server = await manager.server_add(config=alternator_config | {'object_storage_endpoints': endpoints})
+    table = get_alternator(server.ip_addr).create_table(TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    client = table.meta.client
+    table_arn = client.describe_table(TableName=table.name)['Table']['TableArn']
+    with pytest.raises(ClientError, match=f'ValidationException.*exactly one S3 endpoint.*found {endpoint_count}'):
+        client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='some-bucket', ClientToken='token')

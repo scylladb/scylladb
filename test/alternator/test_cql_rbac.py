@@ -921,6 +921,18 @@ def test_rbac_updatetimetolive(dynamodb, cql):
                     authorized(lambda: d.meta.client.update_time_to_live(TableName=table.name,
                         TimeToLiveSpecification={'AttributeName': 'dog', 'Enabled': True}))
 
+# ExportTableToPointInTime with an ExportTime in the future. The request
+# checks the permissions first, so a role which is allowed to export gets
+# InvalidExportTimeException. Thus a test which uses it needs no S3 server,
+# and starts no export.
+def export_in_the_future(client, table_arn):
+    try:
+        client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket', ExportTime=time.time() + 3600)
+        pytest.fail('ExportTableToPointInTime accepted an ExportTime in the future')
+    except ClientError as e:
+        if e.response['Error']['Code'] != 'InvalidExportTimeException':
+            raise
+
 # Test that ExportTableToPointInTime needs both the SELECT permission on the
 # table and the MODIFY permission on ALL OBJECT STORAGE.
 def test_rbac_export_table_to_point_in_time(dynamodb, cql, test_table_s):
@@ -928,7 +940,7 @@ def test_rbac_export_table_to_point_in_time(dynamodb, cql, test_table_s):
     with new_role(cql) as (role, key):
         with new_dynamodb(dynamodb, role, key) as d:
             tab = d.Table(test_table_s.name)
-            export = lambda: d.meta.client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')
+            export = lambda: export_in_the_future(d.meta.client, table_arn)
             with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
                 with temporary_grant(cql, 'SELECT', cql_table_name(tab), role):
                     authorized(export)
@@ -986,7 +998,7 @@ def test_rbac_exports_table_creator(dynamodb, cql):
             with temporary_grant(cql, 'CREATE', 'ALL KEYSPACES', role):
                 with new_named_table(d, unique_table_name(), **schema) as tab:
                     table_arn = get_table_arn(tab)
-                    export = lambda: client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket='my-bucket')
+                    export = lambda: export_in_the_future(client, table_arn)
                     authorized(lambda: tab.get_item(Key={'p': random_string()}))
                     unauthorized(export)
                     with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
