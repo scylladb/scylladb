@@ -2949,6 +2949,60 @@ def test_index_paging_resumes_before_range_tombstone_bound(cql, test_keyspace, s
             stmt = SimpleStatement(f'SELECT pk, ck1, ck2 FROM {table} WHERE ck1 = 0')
             assert list(cql.execute(stmt)) == [(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 0, 3)]
 
+# The number of reads of `table` which the node served as a replica. Each
+# read of one partition of the table counts once.
+def table_reads(cql, table):
+    ks, cf = table.split('.')
+    metrics = ScyllaMetrics.query(cql)
+    return metrics.get('scylla_column_family_read_latency_count', {'ks': ks, 'cf': cf}) or 0
+
+# An indexed query must stop reading the base table when a base table read
+# ends the page short. Each base table read of an index page continues a
+# short result which may not end the page. It reads the rest of the cursor's
+# partition, and then the rest of the read's partitions. If the read of the
+# rest of the partition is short again and ends the page, the read of the
+# rest of the partitions is wasted work, since the page drops its result.
+# If it failed, the page would fail.
+# The partitions are, in token order: p1 = 9, 7, 4, and then six more. They
+# all have p2 = 1, and the query reads them through the index on p2 with a
+# tombstone limit of 3. A swallowed view update failure leaves an index entry
+# for the deleted row of partition 9, so its read returns no row. The next
+# read reads partitions 7 and 4. Partition 7 has the live row c=3 between
+# three row tombstones on each side. Its read stops on the first three
+# tombstones, before it returns a row, so the page goes on with the rest of
+# partition 7. That read returns c=3 and stops short on the last three
+# tombstones, which ends the page. So the first page reads at most four
+# partitions: 9, 7, 4 and the rest of 7. Without READ_FRONTIERS, the page
+# ends with the read of partitions 7 and 4, after three.
+def test_partition_key_index_stops_reading_after_short_page(cql, test_keyspace, scylla_only):
+    injection = 'view_update_generation_failure'
+    schema = 'p1 int, p2 int, c int, PRIMARY KEY ((p1, p2), c)'
+    with new_test_table(cql, test_keyspace, schema, extra=" WITH tombstone_gc = {'mode': 'disabled'}") as table:
+        cql.execute(f'CREATE INDEX ON {table}(p2)')
+        others = [0, 5, 8, 6, 2, 1, 3]
+        cql.execute(f'INSERT INTO {table} (p1, p2, c) VALUES (9, 1, 0)')
+        try:
+            rest_api.post_request(cql, f'v2/error_injection/injection/{injection}?one_shot=True')
+            if injection not in rest_api.get_request(cql, 'v2/error_injection/injection'):
+                skip_env("error injection not enabled in this build")
+            cql.execute(f'DELETE FROM {table} WHERE p1 = 9 AND p2 = 1 AND c = 0')
+        finally:
+            rest_api.delete_request(cql, f'v2/error_injection/injection/{injection}')
+        for c in (0, 1, 2, 4, 5, 6):
+            cql.execute(f'DELETE FROM {table} WHERE p1 = 7 AND p2 = 1 AND c = {c}')
+        cql.execute(f'INSERT INTO {table} (p1, p2, c) VALUES (7, 1, 3)')
+        for p1 in [4] + others:
+            cql.execute(f'INSERT INTO {table} (p1, p2, c) VALUES ({p1}, 1, 0)')
+        # The index lists the partitions in token order, with the stale entry
+        # of partition 9 first.
+        assert [r.p1 for r in cql.execute(f'SELECT p1 FROM {table}_p2_idx_index WHERE p2 = 1')] == [9, 7, 4] + others
+        with config_value_context(cql, 'query_tombstone_page_limit', '3'):
+            stmt = SimpleStatement(f'SELECT p1, c FROM {table} WHERE p2 = 1', fetch_size=100)
+            reads_before = table_reads(cql, table)
+            cql.execute(stmt)
+            first_page_reads = table_reads(cql, table) - reads_before
+            assert first_page_reads <= 4
+
 # Reproducer for the second bug of SCYLLADB-4057: a base page without rows
 # makes the next page start after the end of the index page, so the keys
 # which the base page did not read are skipped.

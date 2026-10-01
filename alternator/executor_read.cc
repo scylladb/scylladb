@@ -602,12 +602,21 @@ static rjson::value encode_paging_state(const schema& schema, const service::pag
             ++cdef_it;
         }
     }
-    // To avoid possible conflicts (and thus having to reserve these names) we
-    // avoid adding the weight and region fields of the position to the paging
-    // state. Alternator will never need these as it doesn't have range
-    // tombstones (the only thing that can generate a position other than at(row)).
-    // We conditionally include these fields when reading CQL tables through alternator.
-    if (!is_alternator_keyspace(schema.ks_name()) && (!pos.has_key() || pos.get_bound_weight() != bound_weight::equal)) {
+    // To avoid possible conflicts (and thus having to reserve these names), we
+    // add the weight and region fields of the position to the paging state of
+    // an Alternator table only if the position has no clustering key. A page
+    // can end at the end of a partition (see query::read_frontier), or after
+    // a partition which holds only a partition tombstone, which a CQL DELETE
+    // can write. Without these fields, such a position would have no sort
+    // key, and pos_from_json() would reject it. Other positions of an
+    // Alternator table are rows, or right after rows, and the next page
+    // starts after the row's key either way. A table without a sort key does
+    // not decode the position at all.
+    // We conditionally include these fields when reading CQL tables through
+    // alternator, also for positions after a row or at a range tombstone.
+    const bool is_alternator_table = is_alternator_keyspace(schema.ks_name());
+    if (is_alternator_table ? (schema.clustering_key_size() > 0 && !pos.has_key())
+            : (!pos.has_key() || pos.get_bound_weight() != bound_weight::equal)) {
         rjson::add_with_string_name(last_evaluated_key, scylla_paging_region, rjson::empty_object());
         rjson::add(last_evaluated_key[scylla_paging_region.data()], "S", rjson::from_string(fmt::to_string(pos.region())));
         rjson::add_with_string_name(last_evaluated_key, scylla_paging_weight, rjson::empty_object());

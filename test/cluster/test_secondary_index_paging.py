@@ -11,6 +11,7 @@ import logging
 import time
 
 import pytest
+from cassandra import ConsistencyLevel  # type: ignore
 from cassandra.protocol import InvalidRequest  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 
@@ -199,3 +200,47 @@ async def test_resuming_a_pre_plan_paging_state_is_not_refused(manager: ScyllaCl
         except InvalidRequest as e:
             logger.info("the new coordinator refused the page: %s", e)
             assert "no longer available" not in str(e)
+
+
+# A paged indexed query with a LIMIT must return the rows which follow rows
+# deleted on only one replica. Replica 1 misses the deletion of the first two
+# matching rows of the partition. The base table read at CL=ALL then sees a
+# digest mismatch, and the first reconciliation round ends where replica 1
+# reached the LIMIT: after the two stale rows, which the merge finds dead.
+# That round ends the base page short with no row and a cursor inside the
+# partition.
+# The index is on a static column, so the index view has one row for the
+# partition, which the deletions leave alone. The restriction on c1 keeps
+# the partition's static-only row out of the result.
+# Without READ_FRONTIERS, the coordinator uses the old logic, which fails
+# this test: the index code turns the base page into the index view's paging
+# state, which points past the partition, so the query returns neither of
+# the two live rows after the cursor.
+@pytest.mark.xfail(reason="the node supports READ_FRONTIERS only from 'paxos: decide the values of a PREPARE phase by the frontiers of the replies'")
+@pytest.mark.parametrize("restriction", ["AND c1 = 1"])
+async def test_index_limit_after_rows_deleted_on_one_replica(manager: ScyllaClusterManager, restriction) -> None:
+    servers = await manager.servers_add(2, auto_rack_dc="dc1", config={'hinted_handoff_enabled': False})
+    cql = manager.get_cql()
+    await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+
+    async with new_test_keyspace(manager, RF2) as ks:
+        table = f"{ks}.tbl"
+        await cql.run_async(f"CREATE TABLE {table} (p int, c1 int, c2 int, s int STATIC, PRIMARY KEY (p, c1, c2))")
+        await cql.run_async(f"CREATE INDEX ON {table}(s)")
+        await wait_for_view(cql, "tbl_s_idx_index", len(servers))
+        insert = cql.prepare(f"INSERT INTO {table} (p, c1, c2, s) VALUES (0, 1, ?, 1)")
+        insert.consistency_level = ConsistencyLevel.ALL
+        for c2 in range(4):
+            await cql.run_async(insert, [c2])
+
+        await manager.server_stop_gracefully(servers[1].server_id)
+        delete = cql.prepare(f"DELETE FROM {table} WHERE p = 0 AND c1 = 1 AND c2 = ?")
+        delete.consistency_level = ConsistencyLevel.ONE
+        for c2 in range(2):
+            await cql.run_async(delete, [c2])
+        await manager.server_start(servers[1].server_id)
+        await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+
+        stmt = SimpleStatement(f"SELECT p, c2 FROM {table} WHERE s = 1 {restriction} LIMIT 2 ALLOW FILTERING", fetch_size=100,
+                consistency_level=ConsistencyLevel.ALL)
+        assert [tuple(row) for row in cql.execute(stmt)] == [(0, 2), (0, 3)]

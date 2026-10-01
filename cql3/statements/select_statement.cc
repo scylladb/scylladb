@@ -732,6 +732,74 @@ view_indexed_table_select_statement::prepare_command_for_base_query(query_proces
     return cmd;
 }
 
+namespace {
+
+// A read of the base table of an indexed query: a command and its ranges.
+struct base_table_read {
+    lw_shared_ptr<query::read_command> command;
+    dht::partition_range_vector ranges;
+};
+
+}
+
+// The reads which continue the base table read `read` of an indexed query
+// after its short result `result`, if the page may not end with `result`.
+// The reads are in the reverse order of execution. Returns nothing if the
+// page may end with `result`. `page_has_rows` tells whether the page, with
+// `result`, holds a row.
+//
+// Call it only for a result which the coordinator decided by the frontiers
+// of the replies. Such a short page ends at the common frontier of the
+// replies, which may follow only dead data, so the page may hold no row.
+// But generate_view_paging_state_from_base_query_results() can move the
+// index view's paging state only to the last row of the page. So a page
+// without rows goes on from the cursor of `result`. The continuation reads
+// the rest of the cursor's partition and then the rest of `read`'s ranges.
+// A command can restrict the clustering ranges of only one partition, so
+// the rest of the cursor's partition is a read of its own.
+static std::optional<std::vector<base_table_read>> continue_short_base_table_read(const schema& s, const base_table_read& read,
+        const query::result& result, bool page_has_rows) {
+    const auto& cursor = result.last_position();
+    if (!cursor || page_has_rows) {
+        return std::nullopt;
+    }
+    const auto& pos = cursor->position;
+    // Like query_pager::continues_cursor_partition().
+    const bool inside_partition = pos.region() == partition_region::clustered && !pos.is_after_all_clustered_rows(s);
+
+    std::vector<base_table_read> reads;
+    const dht::ring_position cursor_rp(dht::decorate_key(s, cursor->partition));
+    const dht::ring_position_comparator cmp(s);
+    dht::partition_range_vector rest;
+    for (const auto& r : read.ranges) {
+        if (r.after(cursor_rp, cmp)) {
+            continue;
+        }
+        if (r.contains(cursor_rp, cmp)) {
+            if (!r.end() || cmp(r.end()->value(), cursor_rp) > 0) {
+                rest.emplace_back(dht::partition_range::bound(cursor_rp, false), r.end());
+            }
+            continue;
+        }
+        rest.push_back(r);
+    }
+    if (!rest.empty()) {
+        reads.push_back(base_table_read{read.command, std::move(rest)});
+    }
+    if (inside_partition) {
+        // Like query_pager, which continues a partition after the key of its cursor.
+        auto row_ranges = read.command->slice.row_ranges(s, cursor->partition);
+        query::trim_clustering_row_ranges_to(s, row_ranges, pos.has_key() ? position_in_partition::after_key(s, pos) : position_in_partition(pos));
+        if (!row_ranges.empty()) {
+            auto command = make_lw_shared<query::read_command>(*read.command);
+            command->slice.clear_ranges();
+            command->slice.set_range(s, cursor->partition, std::move(row_ranges));
+            reads.push_back(base_table_read{std::move(command), {dht::partition_range::make_singular(cursor_rp)}});
+        }
+    }
+    return reads;
+}
+
 future<coordinator_result<std::tuple<foreign_ptr<lw_shared_ptr<query::result>>, lw_shared_ptr<query::read_command>>>>
 view_indexed_table_select_statement::do_execute_base_query(
         query_processor& qp,
@@ -787,6 +855,8 @@ view_indexed_table_select_statement::do_execute_base_query(
         auto& previous_result_size = query_state.previous_result_size;
         query::short_read is_short_read = query::short_read::no;
         bool page_limit_reached = false;
+        // The rows of the page, counted only for results decided by frontiers.
+        uint64_t page_row_count = 0;
         while (!is_short_read && !ranges_to_vnodes.empty() && !page_limit_reached) {
             // Starting with 1 range, we check if the result was a short read, and if not,
             // we continue exponentially, asking for 2x more ranges than before
@@ -876,16 +946,49 @@ view_indexed_table_select_statement::do_execute_base_query(
             if (previous_result_size < query::result_memory_limiter::maximum_result_size && concurrency < max_base_table_query_concurrency) {
                 concurrency *= 2;
             }
-            coordinator_result<service::storage_proxy::coordinator_query_result> rqr = co_await qp.proxy().query_result(_schema, command, std::move(prange), options.get_consistency(), {timeout, state.get_permit(), state.get_client_state(), state.get_trace_state()});
-            if (!rqr.has_value()) {
-                co_return std::move(rqr).as_failure();
+            base_table_read read{std::move(command), std::move(prange)};
+            // The reads which continue a page which may not end short, see
+            // continue_short_base_table_read(). The next read is at the back.
+            std::vector<base_table_read> continuation;
+            while (true) {
+                // Only a paged read can end short and need its ranges again.
+                coordinator_result<service::storage_proxy::coordinator_query_result> rqr = co_await qp.proxy().query_result(_schema, read.command,
+                        is_paged ? dht::partition_range_vector(read.ranges) : std::move(read.ranges),
+                        options.get_consistency(), {timeout, state.get_permit(), state.get_client_state(), state.get_trace_state()});
+                if (!rqr.has_value()) {
+                    co_return std::move(rqr).as_failure();
+                }
+                auto& qr = rqr.value();
+                is_short_read = qr.query_result->is_short_read();
+                // Results larger than 1MB should be shipped to the client immediately
+                page_limit_reached = page_limit_reached || (is_paged && qr.query_result->buf().size() >= query::result_memory_limiter::maximum_result_size);
+                previous_result_size = qr.query_result->buf().size();
+                // storage_proxy::query_result() asks the command for frontiers
+                // in place if the READ_FRONTIERS cluster feature is enabled.
+                // Without frontiers, the page ends with every short result.
+                if (read.command->slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
+                    qr.query_result->ensure_counts();
+                    page_row_count += *qr.query_result->row_count();
+                    if (is_short_read) {
+                        if (auto reads = continue_short_base_table_read(*_schema, read, *qr.query_result, page_row_count > 0)) {
+                            // The merger takes a short result as the end of the page.
+                            qr.query_result->set_short_read(query::short_read::no);
+                            is_short_read = query::short_read::no;
+                            std::ranges::move(*reads, std::back_inserter(continuation));
+                        }
+                    }
+                }
+                merger(std::move(qr.query_result));
+                // A short result which may end the page ends it. The merger
+                // drops the results after it, so the queued reads would be
+                // wasted work, and a failure of one of them would fail the
+                // page. is_short_read stays set, so the outer loop ends too.
+                if (continuation.empty() || is_short_read) {
+                    break;
+                }
+                read = std::move(continuation.back());
+                continuation.pop_back();
             }
-            auto& qr = rqr.value();
-            is_short_read = qr.query_result->is_short_read();
-            // Results larger than 1MB should be shipped to the client immediately
-            page_limit_reached = is_paged && qr.query_result->buf().size() >= query::result_memory_limiter::maximum_result_size;
-            previous_result_size = qr.query_result->buf().size();
-            merger(std::move(qr.query_result));
         }
         co_return coordinator_result<value_type>(value_type(merger.get(), std::move(cmd)));
     }
