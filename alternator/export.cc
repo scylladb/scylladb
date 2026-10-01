@@ -149,10 +149,40 @@ static future<bool> update_export(db::system_distributed_keyspace& sdks, const e
     co_return co_await helper.update_export(row, old_export_status, old_node_id, export_row_ttl);
 }
 
-// Writes the terminal state (COMPLETED / FAILED) of the `IN_PROGRESS` export row of this node.
-// Returns false if the row is not IN_PROGRESS under this node. The conditional update fails if
-// there is no row (the export can fail before the row is written). Then we insert the row. If
-// the insert fails, a row exists that we must not overwrite, unless it is our IN_PROGRESS row.
+// Replaces each byte which starts an invalid UTF-8 sequence with '?'. failure_message is a text
+// column, which refuses invalid UTF-8, and an S3 server can send such an error message. A refused
+// value would fail each retry of write_final_export_row().
+static sstring to_valid_utf8(std::string_view s) {
+    auto data = [] (std::string_view s) { return reinterpret_cast<const uint8_t*>(s.data()); };
+    if (utils::utf8::validate(data(s), s.size())) {
+        return sstring(s);
+    }
+    std::string result;
+    result.reserve(s.size());
+    while (auto pos = utils::utf8::validate_with_error_position(data(s), s.size())) {
+        result.append(s.substr(0, *pos));
+        result.push_back('?');
+        s.remove_prefix(*pos + 1);
+    }
+    result.append(s);
+    return sstring(result);
+}
+
+// Makes `row` a FAILED row. update_export() writes all columns, so this also clears the fields
+// that only a COMPLETED row has.
+static void set_failed(export_row& row, std::string_view failure_code, std::string_view failure_message) {
+    row.export_status = "FAILED";
+    row.failure_code = sstring(failure_code);
+    row.failure_message = to_valid_utf8(failure_message);
+    row.completed_at = db_clock::now();
+    row.export_manifest = std::nullopt;
+    row.item_count = std::nullopt;
+    row.billed_size_bytes = std::nullopt;
+}
+
+// One attempt of write_final_export_row(). The conditional update fails if there is no row
+// (the export can fail before the row is written). Then we insert the row. If the insert
+// fails, a row exists that we must not overwrite, unless it is our IN_PROGRESS row.
 static future<bool> try_write_final_export_row(db::system_distributed_keyspace& sdks, const export_row& row) {
     // Tests make the update miss the row, as the case below does.
     if (!utils::get_local_injector().enter("alternator_export_to_s3_final_write_update_not_applied")
@@ -172,6 +202,32 @@ static future<bool> try_write_final_export_row(db::system_distributed_keyspace& 
         co_return co_await update_export(sdks, row, "IN_PROGRESS", row.node_id);
     }
     co_return false;
+}
+
+// Writes the terminal state (COMPLETED / FAILED) of an `IN_PROGRESS` export row of this node.
+// Retries while the write throws. Each attempt is conditional (a write that timed out can still
+// apply).
+// We must not stop retrying: the garbage collector does not collect rows of a node that can
+// still run them. Without this write, the row stays `IN_PROGRESS`
+// until the node restarts or the TTL expires.
+// Returns false if the row is not IN_PROGRESS under this node: the garbage collector took it, or
+// an earlier attempt that timed out applied.
+// Throws if `as` is aborted (the node stops). Then the garbage collector of the next
+// incarnation collects the row.
+// The retries can take long. The request path cannot wait, so it writes with
+// try_write_final_export_row() and hands the retries to finish_export_in_background().
+static future<bool> write_final_export_row(db::system_distributed_keyspace& sdks, const export_row& row, abort_source& as) {
+    constexpr std::chrono::seconds first_retry_delay{1};
+    constexpr std::chrono::seconds max_retry_delay{60};
+    for (auto delay = first_retry_delay; ; delay = std::min(delay * 2, max_retry_delay)) {
+        try {
+            co_return co_await try_write_final_export_row(sdks, row);
+        } catch (...) {
+            xlogger.warn("Export {}: failed to write the final state {}, retrying in {}s: {}",
+                    row.export_arn, row.export_status, delay.count(), std::current_exception());
+        }
+        co_await seastar::sleep_abortable(delay, as);
+    }
 }
 
 // `query_processor` throws the coordinator errors. Convert overload and rate limit errors to
@@ -1699,7 +1755,7 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
         auto response = rjson::print(build_export_description_response(erow));
 
         xlogger.debug("Launching background export fiber for ClientToken {}", client_token);
-        _s3_exports->start_export(std::move(*export_slot), std::move(s3_client), schema, erow, table_arn, s3_bucket, s3_prefix);
+        _s3_exports->start_export(*export_slot, std::move(s3_client), schema, erow, table_arn, s3_bucket, s3_prefix);
         co_return std::move(response);
     }
     catch (...) {
@@ -1739,33 +1795,43 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
     }
     auto* e = try_catch<std::exception>(failure);
     if (_s3_exports->abort_requested()) {
-        erow.failure_code = sstring(node_shutdown_failure_code);
-        erow.failure_message = sstring(node_shutdown_failure_message);
+        set_failed(erow, node_shutdown_failure_code, node_shutdown_failure_message);
     } else {
-        erow.failure_code = "Exception";
-        erow.failure_message = e ? e->what() : "Unknown error";
+        set_failed(erow, "Exception", e ? e->what() : "Unknown error");
     }
-    erow.export_status = "FAILED";
-    erow.completed_at = db_clock::now();
+    // `failed_row_stored` is true if the FAILED export row of this request is stored.
+    bool failed_row_stored = false;
     try {
         if (co_await try_write_final_export_row(_sdks, erow)) {
             xlogger.debug("Export {} failed during starting up phase", erow.export_arn);
+            failed_row_stored = true;
         }
         else {
-            // The write did not apply. The garbage collector took the export and marked it FAILED.
+            // The write did not apply: the garbage collector took the export and wrote its own
+            // FAILED row, with other values. Answer with the error, so that a retry reports that row.
             xlogger.debug("Export {} failed during starting up phase, but the row is no longer ours",
                     erow.export_arn);
         }
     } catch (...) {
-        xlogger.warn("Export {}: failed to write the FAILED state: {}", erow.export_arn, std::current_exception());
-        throw;
+        // This write must not be given up (see write_final_export_row()). The request cannot
+        // wait, so a background fiber retries it, with the export slot of this request.
+        // start_export() takes that slot only when its export fiber starts, so if it throws, this
+        // request still holds the slot. If it throws because the gate is closed, the fiber below
+        // does not start either.
+        xlogger.warn("Export {}: failed to write the FAILED state, retrying in the background: {}",
+                erow.export_arn, std::current_exception());
+        _s3_exports->finish_export_in_background(std::move(*export_slot), std::move(erow));
     }
-    if (!client_token_is_ours) {
+    // Answer with this FAILED export only if a retry with the same ClientToken finds it, that is
+    // if the token row has our ARN and the FAILED export row is stored. Else answer with the
+    // error. An SDK retries it with the same ClientToken, and the retry reports what is stored. If
+    // only the write of the FAILED row threw, the retry gets IN_PROGRESS until the background
+    // fiber above writes FAILED.
+    if (!client_token_is_ours || !failed_row_stored) {
         std::rethrow_exception(failure);
     }
-    // The token row has our ARN. Answer with the FAILED export, also for an api_error such as
-    // RequestLimitExceeded. An SDK retries such an error with the same ClientToken, and the retry
-    // finds this FAILED export.
+    // Answer with the FAILED export, also for an api_error such as RequestLimitExceeded. An SDK
+    // retries such an error with the same ClientToken, and the retry finds this FAILED export.
     co_return rjson::print(build_export_description_response(erow));
 }
 
@@ -2250,6 +2316,8 @@ static sstring format_manifest_time(db_clock::time_point tp) {
 // The worker changes the row from IN_PROGRESS to COMPLETED or FAILED. The garbage collector
 // changes the row of a dead incarnation from IN_PROGRESS to FAILED. Each write is
 // conditional on the pair, so a late worker cannot overwrite a takeover.
+// The fiber retries the write of the terminal state until it applies or the node stops (see
+// write_final_export_row()). The caller holds the export slot until the fiber ends.
 static future<> run_export(
         service::storage_proxy& proxy,
         db::system_distributed_keyspace& sdks,
@@ -2398,15 +2466,11 @@ static future<> run_export(
         auto manifest_summary_content = rjson::print(summary);
         auto manifest_summary_key = co_await put_manifest("manifest-summary", std::move(manifest_summary_content));
 
-        row.export_status = "COMPLETED";
+        // Set COMPLETED only after all uploads. If an upload throws, the status stays IN_PROGRESS,
+        // and the code after this block writes FAILED.
         row.export_manifest = manifest_summary_key;
-        if (!co_await try_write_final_export_row(sdks, row)) {
-            // The garbage collector took the row. A write of FAILED does not apply either.
-            xlogger.warn("Export {} completed, but the garbage collector took its row before", row.export_arn);
-            co_return;
-        }
+        row.export_status = "COMPLETED";
         xlogger.debug("Export {} completed successfully with {} items", row.export_arn, item_count);
-        co_return;
     } catch (const std::exception& e) {
         if (as.abort_requested()) {
             failure_code = node_shutdown_failure_code;
@@ -2418,20 +2482,18 @@ static future<> run_export(
         failure_message = "Unknown error";
     }
 
-    // The export failed. Report it.
-    row.completed_at = db_clock::now();
-    xlogger.debug("Export {} failed with exception: {}", row.export_arn, failure_message);
-    row.export_status = "FAILED";
-    row.failure_code = std::move(failure_code);
-    row.failure_message = std::move(failure_message);
-    // The failure can occur after the success path set these fields (e.g. if the COMPLETED
-    // write failed). update_export() writes all columns, so clear them.
-    row.export_manifest = std::nullopt;
-    row.item_count = std::nullopt;
-    row.billed_size_bytes = std::nullopt;
-    bool updated = co_await try_write_final_export_row(sdks, row);
-    xlogger.debug("Export {} failed with {} items{}", row.export_arn, item_count,
-            updated ? "" : ", but the row is not ours any more");
+    if (row.export_status != "COMPLETED") {
+        // The success path sets the fields of a COMPLETED row before it uploads the manifests,
+        // and set_failed() clears them.
+        set_failed(row, failure_code, failure_message);
+        xlogger.debug("Export {} failed with exception: {}", row.export_arn, failure_message);
+    }
+    // A failure of this write must not make a COMPLETED export FAILED: its data and manifests are
+    // in S3. The write must not be given up either.
+    if (!co_await write_final_export_row(sdks, row, as)) {
+        xlogger.warn("Export {}: the write of {} did not apply. The garbage collector took the row, or an "
+                "earlier attempt that timed out applied", row.export_arn, row.export_status);
+    }
 }
 
 // Reads the live configuration on each call. If the limit decreases below the number of
@@ -2443,21 +2505,67 @@ auto executor::s3_exports::try_reserve_export_slot() -> std::optional<slot> {
     return slot(_running_exports);
 }
 
-void executor::s3_exports::start_export(slot export_slot, export_s3_client s3_client, schema_ptr schema, export_row row,
+void executor::s3_exports::start_export(slot& export_slot, export_s3_client s3_client, schema_ptr schema, export_row row,
         std::string table_arn, std::string s3_bucket, std::string s3_prefix) {
-    // Fire-and-forget, in the gate. `run_export()` writes failures to the export row, so an
-    // exception from it is unexpected (e.g. bad_alloc), and it is only logged. If with_gate()
-    // throws because the gate is closed (it throws at once, it does not return a failed future),
-    // the fiber does not start.
-    // The last continuation holds the export slot until the fiber finishes.
-    auto export_arn = row.export_arn;
-    (void)with_gate(_gate, [&] {
-        return futurize_invoke(run_export, _e._proxy, _e._sdks, _as, std::move(schema), std::move(row), std::move(s3_client),
-                std::move(table_arn), std::move(s3_bucket), std::move(s3_prefix))
-                .handle_exception([export_arn = std::move(export_arn)] (std::exception_ptr ep) {
-            xlogger.error("Background export fiber for {} failed unexpectedly: {}", export_arn, ep);
-        }).finally([export_slot = std::move(export_slot)] {});
-    });
+    // The copy of the row for an unexpected failure, see export_fiber(). If this copy throws, or
+    // the gate is closed, the fiber does not start, and the caller writes FAILED.
+    auto failed_row = row;
+    auto gate_holder = _gate.hold();
+    (void)export_fiber(std::move(gate_holder), std::move(export_slot), std::move(s3_client), std::move(schema), std::move(row),
+            std::move(failed_row), std::move(table_arn), std::move(s3_bucket), std::move(s3_prefix));
+}
+
+future<> executor::s3_exports::export_fiber(gate::holder gate_holder, slot export_slot, export_s3_client s3_client, schema_ptr schema, export_row row,
+        export_row failed_row, std::string table_arn, std::string s3_bucket, std::string s3_prefix) {
+    try {
+        co_await run_export(_e._proxy, _e._sdks, _as, std::move(schema), std::move(row), std::move(s3_client),
+                std::move(table_arn), std::move(s3_bucket), std::move(s3_prefix));
+        co_return;
+    } catch (...) {
+        if (_as.abort_requested()) {
+            // The node stops while run_export() retries the write of the final state. The garbage
+            // collector of the next incarnation collects the row.
+            xlogger.debug("Export {}: the node stops before the write of the final state", failed_row.export_arn);
+            co_return;
+        }
+        xlogger.error("Export fiber for {} failed unexpectedly, writing FAILED: {}", failed_row.export_arn,
+                std::current_exception());
+    }
+    // run_export() writes the result of the export, so an exception from it is unexpected (for
+    // example, bad_alloc). The row can stay IN_PROGRESS, which the garbage collector does not
+    // take while this node runs. Thus write FAILED from the copy of the row before the export.
+    set_failed(failed_row, "Exception", "Unknown error");
+    try {
+        co_await write_final_export_row(_e._sdks, failed_row, _as);
+    } catch (...) {
+        xlogger.debug("Export {}: the node stops before the write of FAILED: {}", failed_row.export_arn,
+                std::current_exception());
+    }
+}
+
+// The fiber starts in the scheduling group of its caller, a request, so it changes to the group
+// of the exports.
+future<> executor::s3_exports::finish_export_fiber(gate::holder gate_holder, slot export_slot, export_row row) {
+    // `write_final_export_row()` throws only on abort. Any other exception is unexpected. Log both.
+    try {
+        co_await coroutine::switch_to(_e._proxy.local_db().get_export_import_scheduling_group());
+        if (!co_await write_final_export_row(_e._sdks, row, _as)) {
+            xlogger.debug("Export {}: the background write of {} did not apply",
+                    row.export_arn, row.export_status);
+        }
+    } catch (...) {
+        xlogger.warn("Background fiber finishing export {} gave up: {}", row.export_arn, std::current_exception());
+    }
+}
+
+void executor::s3_exports::finish_export_in_background(slot export_slot, export_row row) {
+    if (_gate.is_closed()) {
+        // The executor stops. The garbage collector of the next incarnation collects the row.
+        return;
+    }
+    // See the declaration in export.hh for why this write is never given up and why the fiber
+    // keeps the slot.
+    (void)finish_export_fiber(_gate.hold(), std::move(export_slot), std::move(row));
 }
 
 } // namespace alternator
