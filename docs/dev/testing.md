@@ -400,7 +400,8 @@ export to it - needs the server in Scylla's `object_storage_endpoints`,
 and its address is known only once the run starts, so it cannot be written
 into `extra_scylla_config_options`. Add `object_storage_endpoint_from_env:
 true` to your test_config.yaml instead, and the servers created for that
-suite get that endpoint configured.
+suite get that endpoint configured (see `test/alternator/test_config.yaml`,
+which uses it for `test_export.py`).
 
 ## Topology pytests
 

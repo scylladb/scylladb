@@ -64,8 +64,8 @@ if "-h" in sys.argv or "--help" in sys.argv:
     run.run_pytest(sys.path[0], sys.argv)
     exit(0)
 
-# The "--s3" option starts an S3 server for Scylla and the tests (the export
-# tests need one). It runs the container of
+# The "--s3" option starts an S3 server for Scylla and the tests (e.g.,
+# test_export.py, which skips without a server). It runs the container of
 # test/pylib/s3mock_server.py, so it needs podman or docker. Thus it is off by
 # default. The address and the credentials are in the environment, which
 # Scylla and pytest inherit.
@@ -135,7 +135,7 @@ if start_s3:
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
             raise run.NotYetUp
     run.wait_for_services(s3_pid, [check_s3_server])
-    # The tests find the server through these variables.
+    # test_export.py finds the server through these variables.
     os.environ[S3MockServer.ENV_ADDRESS] = s3_ip
     os.environ[S3MockServer.ENV_PORT] = str(S3MockServer.IMAGE_PORT)
     s3_endpoint = f"http://{s3_ip}:{S3MockServer.IMAGE_PORT}"
