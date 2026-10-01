@@ -401,6 +401,16 @@ extend the options of a used server, you can do it by adding
 `extra_scylla_cmdline_options` or `extra_scylla_config_options`
 to your test_config.yaml.
 
+`test.py` starts an S3 server (versitygw, see `test/pylib/s3mock_server.py`)
+for each run. The `S3_SERVER_ADDRESS_FOR_TEST` and `S3_SERVER_PORT_FOR_TEST`
+environment variables give its address to the tests. If Scylla must use the
+server, for example for a backup or an export, the server must be in the
+`object_storage_endpoints` of Scylla. The address is known only when the run
+starts, so `extra_scylla_config_options` cannot contain it upfront. Instead,
+add `object_storage_endpoint_from_env: true` to your test_config.yaml. Then the
+Scylla servers of the suite get this endpoint (see
+`test/alternator/test_config.yaml`).
+
 ## Topology pytests
 
 Some pytest suites run against Scylla clusters
