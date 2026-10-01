@@ -191,7 +191,7 @@ public:
     bool is_known_endpoint(sstring endpoint, sstring type = "") const;
     sstring get_endpoint_type(sstring endpoint);
     future<> stop();
-    std::vector<sstring> endpoints(sstring type = "") const noexcept;
+    std::vector<sstring> endpoints(sstring type = "") const;
 
 private:
     // The functions below count the references to the directories of each
@@ -360,6 +360,11 @@ public:
     bool is_known_endpoint(sstring endpoint, sstring type = "") const {
         SCYLLA_ASSERT(_storage != nullptr);
         return _storage->is_known_endpoint(std::move(endpoint), std::move(type));
+    }
+
+    std::vector<sstring> endpoints(sstring type = "") const {
+        SCYLLA_ASSERT(_storage != nullptr);
+        return _storage->endpoints(std::move(type));
     }
 
     virtual sstable_writer_config configure_writer(sstring origin) const;
