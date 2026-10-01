@@ -2433,3 +2433,53 @@ async def test_export_of_a_node_which_stays_down_fails(manager: ScyllaClusterMan
     desc = await describe_finished_export(servers[1], export_arn)
     assert desc['ExportStatus'] == 'FAILED', desc
     assert desc['FailureCode'] == 'NodeFailure', desc
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_export_of_a_node_which_dies_soon_after_another_node_fails(manager: ScyllaClusterManager, object_storage_factory):
+    """A node-down event soon after an earlier one gets its own garbage collection round.
+
+    Each node-down event asks for a round after the unreachable timeout. The second event comes
+    half of the timeout after the first one. Then the round of the first event sees the node of the
+    export down for only half of the timeout, so it does not take the export. If the second event
+    did not get its own round, the export would stay IN_PROGRESS until the periodic round, 4 hours
+    later, and the wait at the end would fail.
+    """
+    servers, export_arn, object_storage = await start_paused_export(manager, object_storage_factory, server_count=3)
+    unreachable_timeout = 30
+    for server in servers[1:]:
+        await manager.api.enable_injection(server.ip_addr, export_unreachable_timeout_injection,
+                                           one_shot=False, parameters={'value': str(unreachable_timeout)})
+    a, b, c = servers
+    a_host_id, b_host_id, c_host_id = await asyncio.gather(*(manager.get_host_id(s.server_id) for s in servers))
+    # The first event: each of the two other nodes sees the other one die once. The nodes do not
+    # stop, so gossip marks them up again soon. Each node asks for a round after
+    # `unreachable_timeout` + 1 seconds.
+    first_event_time = time.monotonic()
+    await asyncio.gather(manager.api.convict(b.ip_addr, c_host_id), manager.api.convict(c.ip_addr, b_host_id))
+    await asyncio.sleep(unreachable_timeout / 2)
+    # The second event: the node of the export dies. server_stop(convict=True) ignores the errors
+    # of the conviction, which would leave the second event to the failure detector, at an unknown
+    # time. Thus convict here: a conviction returns after the node ran its node-down
+    # notifications, or it fails. The other nodes can see the death before the conviction, so the
+    # second event starts with the stop.
+    second_event_start = time.time()
+    await manager.server_stop(a.server_id, convict=False)
+    await asyncio.gather(manager.api.convict(b.ip_addr, a_host_id), manager.api.convict(c.ip_addr, a_host_id))
+    second_event_time = time.monotonic()
+    # If the second event came after the round of the first one (a slow test), it would get its
+    # own round anyway, and the test would check nothing.
+    assert second_event_time - first_event_time < unreachable_timeout, \
+        'the second node-down event came after the garbage collection round of the first one'
+    # The round of the first event runs `unreachable_timeout` + 1 seconds after that event, or up
+    # to a tenth of that delay later (see request_gc_round()). It must not take the export. A
+    # round takes the export only when the other nodes saw the node of the export down for
+    # `unreachable_timeout`, which they saw after the start of the second event. The collector
+    # sets the EndTime of the export to the time it marks the export FAILED, so the EndTime shows
+    # that no round took the export before. Unlike a check of the status between the two
+    # rounds, this does not depend on how long a request takes. The nodes run on this machine, so
+    # they have the clock of the test.
+    desc = await describe_finished_export(b, export_arn, timeout=unreachable_timeout + 60)
+    assert desc['ExportStatus'] == 'FAILED', desc
+    assert desc['FailureCode'] == 'NodeFailure', desc
+    assert desc['EndTime'].timestamp() >= second_event_start + unreachable_timeout, desc
