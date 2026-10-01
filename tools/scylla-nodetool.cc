@@ -40,6 +40,7 @@
 #include "utils/rjson.hh"
 #include "utils/UUID.hh"
 #include "locator/token_metadata.hh"
+#include <string.h> // strerror_r()
 import fmt;
 import boost;
 
