@@ -2523,6 +2523,52 @@ def test_export_error_injection_request_fails(cql, scylla_only, rest_api, test_t
         assert not s3.list_multipart_uploads(Bucket=bucket).get('Uploads')
 
 
+# Test that an exception which escapes run_export() (e.g. bad_alloc) does not leave the export
+# IN_PROGRESS. The garbage collector does not take the rows of a running node, so export_fiber(),
+# which runs it, writes FAILED. Its message is fixed: a message from a bad_alloc could fail too.
+def test_export_error_injection_unexpected_exception(scylla_only, rest_api, test_table_s, s3):
+    client = test_table_s.meta.client
+    table_arn = get_table_arn(test_table_s)
+
+    with new_s3_bucket(s3) as bucket:
+        with scylla_inject_error(rest_api, 'alternator_export_to_s3_unexpected_exception', one_shot=True):
+            export_arn = client.export_table_to_point_in_time(
+                TableArn=table_arn,
+                S3Bucket=bucket,
+            )['ExportDescription']['ExportArn']
+            desc = wait_for_export(client, export_arn)
+        assert desc['ExportStatus'] == 'FAILED', desc
+        assert desc['FailureCode'] == 'Exception', desc
+        assert desc['FailureMessage'] == 'Unknown error', desc
+        assert_listed_with_status(client, table_arn, export_arn, 'FAILED')
+
+
+# Test that the client gets the error, not a FAILED export, if the write of the FAILED export row
+# fails too. A retry with the same ClientToken would not find that FAILED export: a background fiber
+# repeats the write, and until then the retry gets IN_PROGRESS. After the write, retries with the
+# same ClientToken report the FAILED export.
+def test_export_error_injection_failed_row_not_stored(scylla_only, rest_api, test_table_s, s3):
+    client = test_table_s.meta.client
+    table_arn = get_table_arn(test_table_s)
+    request = {'TableArn': table_arn, 'ClientToken': str(uuid.uuid4())}
+
+    with new_s3_bucket(s3) as bucket:
+        request['S3Bucket'] = bucket
+        with scylla_inject_error(rest_api, 'alternator_export_to_s3_after_client_token_insertion', one_shot=True), \
+             scylla_inject_error(rest_api, 'alternator_export_to_s3_final_write', one_shot=True):
+            with pytest.raises(ClientError, match='InternalServerError'):
+                client.export_table_to_point_in_time(**request)
+        # The background fiber writes the FAILED row at once, but a retry can come first. Until
+        # then the export row does not exist, so repeat the request, not DescribeExport.
+        deadline = time.time() + 60
+        while (desc := client.export_table_to_point_in_time(**request)['ExportDescription'])['ExportStatus'] == 'IN_PROGRESS':
+            assert time.time() < deadline, desc
+            time.sleep(0.1)
+        assert desc['ExportStatus'] == 'FAILED', desc
+        again = client.export_table_to_point_in_time(**request)['ExportDescription']
+        assert (again['ExportArn'], again['ExportStatus']) == (desc['ExportArn'], 'FAILED')
+
+
 # Test that a ClientToken insert which fails with an unavailable error writes nothing.
 def test_export_error_injection_client_token_insert_unavailable(cql, scylla_only, rest_api, test_table_s, s3):
     injection = 'alternator_export_to_s3_client_token_insert_unavailable'
@@ -2641,3 +2687,113 @@ def start_export_on_a_shard(request_client, metrics, table_arn, bucket):
             assert 'LimitExceededException' in str(e), e
             export_arn = None
     return shard[0], export_arn
+
+
+# Test that the export fiber retries a failed write of the final state. While the write fails, the
+# export stays IN_PROGRESS, and the fiber holds the export slot. After the write succeeds, the
+# export is COMPLETED, and the fiber gives back the slot.
+def test_export_error_injection_final_write_retried(dynamodb, scylla_only, rest_api, s3, metrics,
+                                                    new_dynamodb_session):
+    injection = 'alternator_export_to_s3_final_write'
+    with new_table_s(dynamodb) as table, new_s3_bucket(s3) as bucket:
+        table.put_item(Item={'p': 'item'})
+        client = table.meta.client
+        table_arn = get_table_arn(table)
+        # A request goes to the shard of its connection, and the client does not promise to keep
+        # one connection. Thus the requests below which must reach the shard of the export use new
+        # connections until one does. The exports which start on other shards are kept in
+        # `other_exports`, and the test waits for them at the end.
+        sessions = []
+        other_exports = []
+        def new_client():
+            sessions.append(new_dynamodb_session())
+            return sessions[-1].meta.client
+
+        with scylla_config_temporary(dynamodb, 'alternator_max_concurrent_exports_per_shard', '1'):
+            with scylla_inject_error(rest_api, injection, one_shot=False):
+                with export_request_shard(metrics) as export_shard:
+                    export_arn = client.export_table_to_point_in_time(
+                        TableArn=table_arn,
+                        S3Bucket=bucket,
+                    )['ExportDescription']['ExportArn']
+                # The write of the export fiber fails, and one retry also fails. Thus the fiber
+                # retries, and it does not give up the row.
+                scylla_wait_for_injection_enters(rest_api, injection, 2)
+                desc = client.describe_export(ExportArn=export_arn)['ExportDescription']
+                assert desc['ExportStatus'] == 'IN_PROGRESS'
+                # The export fiber holds the slot of the export, so a new export on the
+                # shard of the export is refused.
+                request_client = client
+                for _ in range(100):
+                    probe_shard, probe_arn = start_export_on_a_shard(request_client, metrics, table_arn, bucket)
+                    if probe_shard == export_shard[0]:
+                        assert probe_arn is None, 'an export on the shard of the export was accepted'
+                        break
+                    if probe_arn:
+                        other_exports.append(probe_arn)
+                    request_client = new_client()
+                else:
+                    pytest.fail('no request reached the shard of the export')
+
+            # The injection is off, so the next retry writes the final state.
+            desc = wait_for_export(client, export_arn)
+            assert desc['ExportStatus'] == 'COMPLETED'
+            assert 'ExportManifest' in desc
+            assert_listed_with_status(client, table_arn, export_arn, 'COMPLETED')
+
+            # The export fiber gives back the export slot. With a limit of one export per shard,
+            # a new export on the same shard is accepted only after that. The fiber gives the slot
+            # back shortly after the write, so retry until the deadline. Only an export on the shard
+            # of the export shows the release.
+            deadline = time.time() + 30
+            while True:
+                assert time.time() < deadline, 'The export fiber did not give back the export slot within 30s'
+                accepted_shard, accepted_arn = start_export_on_a_shard(request_client, metrics, table_arn, bucket)
+                if accepted_shard == export_shard[0]:
+                    if accepted_arn:
+                        break
+                    time.sleep(0.05)
+                    continue
+                if accepted_arn:
+                    other_exports.append(accepted_arn)
+                else:
+                    time.sleep(0.05)
+                request_client = new_client()
+            for arn in [accepted_arn] + other_exports:
+                assert wait_for_export(client, arn)['ExportStatus'] == 'COMPLETED'
+
+
+# An S3 server which answers every request with an error that is not retried, and whose <Message>
+# is not valid UTF-8.
+@contextmanager
+def s3_server_with_non_utf8_error_message():
+    body = b'<Error><Code>InvalidParameterValue</Code><Message>bad value \xff</Message></Error>'
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def answer(self):
+            self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            self.send_response(400)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        do_PUT = do_POST = do_GET = do_DELETE = answer
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f'http://127.0.0.1:{server.server_address[1]}'
+    finally:
+        server.shutdown()
+
+# Test that an export becomes FAILED when the S3 error message is not valid UTF-8. failure_message is
+# a text column, which refuses invalid UTF-8, so set_failed() replaces each byte which starts an
+# invalid sequence with '?'. Otherwise each retry of the final write fails, and the export stays
+# IN_PROGRESS.
+# The `s3` fixture skips the test if Scylla has no S3 endpoint to replace.
+def test_export_fails_with_non_utf8_s3_error_message(dynamodb, scylla_only, test_table_s, s3):
+    client = test_table_s.meta.client
+    with s3_server_with_non_utf8_error_message() as url, s3_endpoint_replaced(dynamodb, url):
+        export_arn = client.export_table_to_point_in_time(
+            TableArn=get_table_arn(test_table_s), S3Bucket=unique_bucket_name())['ExportDescription']['ExportArn']
+        desc = wait_for_export(client, export_arn)
+    assert desc['ExportStatus'] == 'FAILED'
+    assert 'bad value ?' in desc['FailureMessage'], desc
+
