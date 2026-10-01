@@ -1029,6 +1029,46 @@ static rjson::value build_export_description_response(const export_row& exp) {
     return response;
 }
 
+static bool is_ascii_alnum(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+// The bucket and the prefix of a request become part of the path of the S3 requests of the export.
+// s3::client URI-encodes that path, but it keeps '/' and '.' as they are,
+// so a '/' in the bucket would send the requests to a different bucket. For the bucket, we accept
+// the characters and the length which DynamoDB accepts. DynamoDB also requires a letter or a digit
+// as the first and the last character, so we require it too.
+static bool is_valid_s3_bucket_name(std::string_view bucket) {
+    return bucket.size() >= 3 && bucket.size() <= 255
+            && is_ascii_alnum(bucket.front()) && is_ascii_alnum(bucket.back())
+            && std::ranges::all_of(bucket, [] (char c) {
+        return is_ascii_alnum(c) || c == '.' || c == '-' || c == '_';
+    });
+}
+
+// DynamoDB accepts any S3 key as a prefix, but we accept only letters, digits and "/!-_.*'()",
+// which S3 documents as safe in a key name. s3::client
+// URI-encodes the path, thus other characters can work too, but S3 documents that they need
+// special handling, and no test sends them to S3 yet (SCYLLADB-6440).
+// A "." or ".." segment between slashes is refused: the encoding keeps it, and an HTTP server or
+// proxy can resolve such a segment, so the export would write elsewhere than DescribeExport
+// reports, e.g. to another bucket with "../".
+// DynamoDB refuses a prefix of fewer than 3 or more than 948 characters. The upper limit leaves
+// space in the 1024 bytes of an S3 key for the keys that the export appends. An empty
+// `prefix` means that the request has no S3Prefix.
+static bool is_valid_s3_prefix(std::string_view prefix) {
+    static constexpr std::string_view other_safe_characters = "/!-_.*'()";
+    if ((!prefix.empty() && prefix.size() < 3) || prefix.size() > 948 || !std::ranges::all_of(prefix, [] (char c) {
+            return is_ascii_alnum(c) || other_safe_characters.find(c) != std::string_view::npos;
+        })) {
+        return false;
+    }
+    return std::ranges::none_of(prefix | std::views::split('/'), [] (auto segment) {
+        std::string_view s(segment.begin(), segment.end());
+        return s == "." || s == "..";
+    });
+}
+
 future<executor::request_return_type> executor::export_table_to_point_in_time(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.export_table_to_point_in_time++;
 
@@ -1091,6 +1131,17 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
         if (rjson::find(request, name)) {
             co_return api_error::validation(fmt::format("{} attribute is not supported", name));
         }
+    }
+
+    if (!is_valid_s3_bucket_name(s3_bucket)) {
+        co_return api_error::validation(fmt::format("S3Bucket attribute: `{}` is not a valid bucket name - "
+                "it must have 3 to 255 characters, each of them a letter, a digit, '.', '-' or '_'", s3_bucket));
+    }
+
+    if (!is_valid_s3_prefix(s3_prefix)) {
+        co_return api_error::validation(fmt::format("S3Prefix attribute: `{}` is not a valid key prefix - "
+                "it must have 3 to 948 characters, each of them a letter, a digit or one of \"/!-_.*'()\", "
+                "and no \".\" or \"..\" segment between slashes", s3_prefix));
     }
 
     // ExportTime - only "now" (or close to now) is supported
