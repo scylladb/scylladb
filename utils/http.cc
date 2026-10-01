@@ -7,6 +7,7 @@
  */
 
 #include <algorithm>
+#include <strings.h> // strcasecmp()
 #include "http.hh"
 #include "rest/client.hh"
 #include "db/config.hh"

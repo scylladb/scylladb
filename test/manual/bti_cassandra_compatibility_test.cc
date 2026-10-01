@@ -7,7 +7,6 @@
  */
 
 #include <seastar/testing/random.hh>
-#include <xxhash.h>
 #include "readers/from_mutations.hh"
 #include "schema/schema_builder.hh"
 #include "sstables/sstable_writer.hh"
@@ -18,6 +17,7 @@
 #include "readers/compacting.hh"
 import fmt;
 import boost;
+import xxhash;
 
 namespace bpo = boost::program_options;
 
