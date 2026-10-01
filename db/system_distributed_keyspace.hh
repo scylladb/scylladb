@@ -169,7 +169,8 @@ private:
 inline constexpr int32_t snapshot_table_ttl_seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days(3)).count();
 
 /* A row of alternator_export_to_s3_exports. The optional members, after the others, are the
- * columns which the export writes while it runs.
+ * columns which the export writes while it runs. For the format of `node_id`, see
+ * live_node_identifier in alternator/export.cc.
  * This row is not a member of alternator_export_table_helper below, because alternator/export.hh
  * cannot forward declare a nested type. */
 struct alternator_export_row {
