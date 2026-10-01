@@ -199,7 +199,9 @@ value of an item (when used with `ReturnValues=ALL_OLD`), it still requires
 the MODIFY permission, not the SELECT permission.
 
 ExportTableToPointInTime needs both SELECT on the table and MODIFY on ALL
-OBJECT STORAGE. DescribeExport and ListExports, with or without a TableArn,
+OBJECT STORAGE. A retry with the ClientToken of an existing export, which
+returns the description of that export, also needs SELECT on ALL OBJECT
+STORAGE. DescribeExport and ListExports, with or without a TableArn,
 need only SELECT on ALL OBJECT STORAGE, and no permission on the table.
 
 Permissions are separate for a base table and each of its GSI/LSI and CDC

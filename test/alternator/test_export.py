@@ -673,7 +673,6 @@ def test_export_with_data_full(dynamodb, s3_prefix_value, export_format_value, n
             assert manifest_summary['outputFormat'] == export_format_value
 
 # Test that sending the same ClientToken twice returns the same export.
-@pytest.mark.xfail(reason="ClientToken idempotency is not yet implemented on Scylla")
 def test_export_client_token_idempotent(test_table_s, s3):
     table = test_table_s
     client = enable_pitr(table)
@@ -768,36 +767,54 @@ def test_export_client_token_changed_export_format(dynamodb, test_table_s, test_
 
 
 # Test that trying to export the table twice using the same client token but changing some parameter value fails with ExportConflictException.
-@pytest.mark.xfail(reason="ClientToken idempotency is not yet implemented on Scylla")
+# S3Bucket is treated differently, because parametrize is run once per import and values for S3Bucket in parametrize call would stay the same
+# when reruning the test. That would produce BucketAlreadyOwnedByYou error on S3Mock (we are reusing bucket essentially),
+# failing the test (note: we do not remove buckets from S3Mock as that was taking too much time).
 @pytest.mark.parametrize("param_values", [
     ('ExportFormat', 'DYNAMODB_JSON', 'ION'),
-    ('S3Bucket', unique_bucket_name(), unique_bucket_name() + 'a' ),
+    ('S3Bucket', None, None ),
     ('S3BucketOwner', None, '000000000000'),
     ('S3Prefix', None, 'prefix' ),
     ('S3SseAlgorithm', 'AES256', 'KMS'),
 ])
-def test_export_client_token_some_value_changed(dynamodb, test_table_s, param_values):
-    client1 = enable_pitr(test_table_s)
-    table_arn1 = get_table_arn(test_table_s)
-    s3 = make_s3_client(dynamodb)
-    token = str(uuid.uuid4())
+def test_export_client_token_some_value_changed(dynamodb, test_table_s, param_values, request, s3):
     param_name, first_param_value, second_param_value = param_values
 
-    with new_s3_bucket(s3, bucket_name=(first_param_value if param_name == 'S3Bucket' else None)) as bucket:
+    # Scylla checks the parameters before the ClientToken. If Scylla does not support a value, the
+    # request with it gets ValidationException, not ExportConflictException. The test is marked
+    # just before that request, so that a failure of an earlier request is not taken for it.
+    # Scylla does not support the first value of S3SseAlgorithm, and the second values of
+    # ExportFormat and S3BucketOwner.
+    def mark_unsupported_on_scylla():
+        if not is_aws(dynamodb):
+            request.node.add_marker(pytest.mark.xfail(
+                    reason=f"{param_name} value used here is not supported on Scylla"))
+    if param_name == 'S3SseAlgorithm':
+        mark_unsupported_on_scylla()
+
+    client1 = enable_pitr(test_table_s)
+    table_arn1 = get_table_arn(test_table_s)
+    token = str(uuid.uuid4())
+    bucket_name = unique_bucket_name()
+
+    with new_s3_bucket(s3, bucket_name=(bucket_name if param_name == 'S3Bucket' else None)) as bucket:
         kwargs = {
             'S3Bucket': bucket,
         }
-        kwargs[param_name] = first_param_value
+        if param_name != 'S3Bucket':
+            kwargs[param_name] = first_param_value
         client1.export_table_to_point_in_time(
             TableArn=table_arn1,
             ClientToken=token,
             **{ k: v for k, v in kwargs.items() if v is not None }
         )
+        if param_name in ('ExportFormat', 'S3BucketOwner'):
+            mark_unsupported_on_scylla()
         with pytest.raises(ClientError, match='ExportConflictException.*Duplicate request detected'):
             kwargs = {
                 'S3Bucket': bucket,
             }
-            kwargs[param_name] = second_param_value
+            kwargs[param_name] = bucket_name + 'a' if param_name == 'S3Bucket' else second_param_value
             client1.export_table_to_point_in_time(
                 TableArn=table_arn1,
                 ClientToken=token,
@@ -1032,7 +1049,6 @@ def test_export_two_exports_without_client_token(test_table_s, s3):
 
 
 # Test that trying to export from two tables using the same client token fails.
-@pytest.mark.xfail(reason="ClientToken idempotency is not yet implemented on Scylla")
 def test_export_client_token_doesnt_work_on_two_tables(test_table_s, test_table_s_2, s3):
     client1 = enable_pitr(test_table_s)
     table_arn1 = get_table_arn(test_table_s)
@@ -1063,6 +1079,25 @@ def test_export_nonexistent_table(dynamodb, test_table_s):
             TableArn=fake_arn,
             S3Bucket=unique_bucket_name(),
         )
+
+# Test that the CDC log of a table with Streams cannot be exported. It is an internal table, which
+# ListTables does not list either.
+def test_export_cdc_log_table(dynamodb, cql, scylla_only):
+    with new_test_table(dynamodb,
+            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}],
+            StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'NEW_AND_OLD_IMAGES'}) as table:
+        # If the CDC log does not exist, the request gets TableNotFoundException also without the
+        # check under test, so wait for it.
+        log_name = table.name + '_scylla_cdc_log'
+        deadline = time.time() + 60
+        while not list(cql.execute("SELECT table_name FROM system_schema.tables WHERE keyspace_name = %s AND table_name = %s",
+                                   ['alternator_' + table.name, log_name])):
+            assert time.time() < deadline, f'the CDC log {log_name} was not created'
+            time.sleep(0.1)
+        with pytest.raises(ClientError, match='TableNotFoundException'):
+            table.meta.client.export_table_to_point_in_time(TableArn=get_table_arn(table) + '_scylla_cdc_log',
+                S3Bucket=unique_bucket_name(), ClientToken=str(uuid.uuid4()))
 
 
 # Test that exporting to a nonexistent S3 bucket fails.
@@ -1820,7 +1855,8 @@ def test_export_table_export_time_now(dynamodb, test_table_s_for_export_only, s3
 # conversion to milliseconds. The time in the future is only 10 seconds ahead, inside the 5 minutes
 # around now which Scylla once accepted. DynamoDB also refuses a time in the future, and it accepts
 # an earlier time of its point-in-time recovery window. boto3 cannot send the last time, so the
-# requests are written out.
+# requests are written out. They have a ClientToken, because the 5-minute check comes after the
+# check of it.
 @pytest.mark.parametrize('export_time, also_on_aws', [
     (lambda now: now - 5 * 60 - 1, False),
     (lambda now: now + 10, True),

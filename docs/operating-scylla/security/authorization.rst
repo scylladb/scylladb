@@ -479,7 +479,7 @@ permissions can be granted on which types of resources, and which statements are
      - ``SELECT`` on all tables with pattern search indexes, and on some :ref:`system tables <external-index-system-tables>`
    * - ``SELECT``
      - ``ALL OBJECT STORAGE``
-     - Alternator's ``DescribeExport`` and ``ListExports``
+     - Alternator's ``DescribeExport`` and ``ListExports``, and a retry of ``ExportTableToPointInTime`` with the ``ClientToken`` of an existing export
    * - ``MODIFY``
      - ``ALL OBJECT STORAGE``
      - Alternator's ``ExportTableToPointInTime`` (with ``SELECT`` on the table)

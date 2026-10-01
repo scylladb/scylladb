@@ -26,7 +26,7 @@ from .util import new_role, new_dynamodb, unique_table_name, random_string, new_
 from .test_gsi_updatetable import wait_for_gsi, wait_for_gsi_gone
 from .test_gsi import assert_index_query
 from test.alternator.test_vector import needs_vector_store, wait_for_vector_index_active, table_vs, vector_store_configured, VECTOR_STORE_TIMEOUT, need_vector_search_in_botocore
-from .test_export import unknown_export_id
+from .test_export import unknown_export_id, make_s3_client, new_s3_bucket, wait_for_export
 
 @contextmanager
 def new_dynamodb_streams(dynamodb, role, key):
@@ -1006,6 +1006,30 @@ def test_rbac_exports_table_creator(dynamodb, cql):
             with temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
                 authorized(lambda: describe_unknown_export(client, table_arn))
                 authorized(lambda: client.list_exports(TableArn=table_arn))
+
+# Test that a retry of ExportTableToPointInTime, which answers with the
+# description of the export of its ClientToken, also needs the permission of
+# DescribeExport, SELECT on ALL OBJECT STORAGE. The permissions of the export
+# itself are not enough. The export must exist, so the test needs an S3
+# server.
+def test_rbac_export_retry(dynamodb, cql, test_table_s):
+    s3 = make_s3_client(dynamodb)
+    table_arn = get_table_arn(test_table_s)
+    client_token = random_string()
+    with new_s3_bucket(s3) as bucket:
+        export = lambda client: client.export_table_to_point_in_time(TableArn=table_arn, S3Bucket=bucket, ClientToken=client_token)
+        export_arn = export(dynamodb.meta.client)['ExportDescription']['ExportArn']
+        try:
+            with new_role(cql) as (role, key):
+                with new_dynamodb(dynamodb, role, key) as d:
+                    with temporary_grant(cql, 'SELECT', cql_table_name(test_table_s), role):
+                        with temporary_grant(cql, 'MODIFY', 'ALL OBJECT STORAGE', role):
+                            unauthorized(lambda: export(d.meta.client))
+                            with temporary_grant(cql, 'SELECT', 'ALL OBJECT STORAGE', role):
+                                assert authorized(lambda: export(d.meta.client))['ExportDescription']['ExportArn'] == export_arn
+        finally:
+            # The export keeps a slot until it ends, see wait_for_exports().
+            wait_for_export(dynamodb.meta.client, export_arn)
 
 @pytest.fixture(scope="module")
 def dot_table(dynamodb):
