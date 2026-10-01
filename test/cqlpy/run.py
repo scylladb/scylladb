@@ -490,14 +490,14 @@ def check_ssl_cql(ip):
     ssl_context.verify_mode = ssl.CERT_NONE
     check_cql(ip, ssl_context)
 
-# Test that the Scylla REST API is serving.
+# Test that an HTTP server (by default the Scylla REST API) is serving.
 # Can be used as a checker function with wait_for_services() below.
-def check_rest_api(ip, port=10000):
+def check_rest_api(ip, port=10000, timeout=None):
     try:
-        requests.get(f"http://{ip}:{port}/")
+        requests.get(f"http://{ip}:{port}/", timeout=timeout)
         # getting "/" returns error status 404 but we don't care
         # as long as the server returns it
-    except requests.exceptions.ConnectionError:
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
         raise NotYetUp
     # Any other exception may indicate a problem, and is passed to the caller.
 
