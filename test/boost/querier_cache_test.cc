@@ -229,7 +229,7 @@ public:
         const auto cache_key = make_cache_key(key);
 
         auto querier = make_querier<Querier>(range, timeout);
-        auto dk_ck = querier.consume_page(dummy_result_builder{}, row_limit, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
+        auto dk_ck = querier.consume_page(dummy_result_builder{}, _s.schema()->full_slice(), row_limit, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
         auto&& dk = dk_ck.first;
         auto&& ck = dk_ck.second;
         auto permit = querier.permit();
@@ -551,7 +551,7 @@ SEASTAR_THREAD_TEST_CASE(lookup_without_clustering_columns_with_stop_at_row) {
 
     auto q = replica::querier(source, s, sem.make_tracking_only_permit(s, "test", db::no_timeout, {}), range, s->full_slice(),
             nullptr, tombstone_gc_state::no_gc());
-    auto [dk, ck] = q.consume_page(dummy_result_builder{}, 3, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
+    auto [dk, ck] = q.consume_page(dummy_result_builder{}, s->full_slice(), 3, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
     BOOST_REQUIRE(dk && dk->equal(*s, mutations[2].decorated_key()));
     cache.insert_data_querier(key, std::move(q), nullptr);
 
@@ -562,7 +562,7 @@ SEASTAR_THREAD_TEST_CASE(lookup_without_clustering_columns_with_stop_at_row) {
     BOOST_REQUIRE_EQUAL(cache.get_stats().drops, 0);
     // Check that the reused querier continues from the next partition, and
     // returns all the remaining rows.
-    auto page = reused->consume_page(counting_result_builder{}, 100, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
+    auto page = reused->consume_page(counting_result_builder{}, s->full_slice(), 100, std::numeric_limits<uint32_t>::max(), gc_clock::now()).get();
     reused->close().get();
     BOOST_REQUIRE_EQUAL(page.rows, 7);
     BOOST_REQUIRE_EQUAL(page.partitions.size(), 7);
