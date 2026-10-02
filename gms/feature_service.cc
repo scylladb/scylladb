@@ -161,6 +161,9 @@ std::set<std::string_view> feature_service::supported_feature_set() const {
     for (auto& [name, f_ref] : _registered_features) {
         features.insert(name);
     }
+    // The node does not support READ_FRONTIERS until all the code which the
+    // feature gates is in place.
+    features.erase("READ_FRONTIERS"sv);
 
     for (const sstring& s : _config.disabled_features) {
         features.erase(s);
