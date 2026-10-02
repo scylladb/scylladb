@@ -729,6 +729,33 @@ void write_counter_cell(RowWriter& w, const query::partition_slice& slice, ::ato
             .end_qr_cell();
 }
 
+// Feeds the hash of one cell, and updates `max_ts` with the timestamp of
+// the cell.
+template<typename Hasher>
+static void feed_cell_hash(Hasher& h, const cell_and_hash& c, const column_definition& def, max_timestamp& max_ts) {
+    const auto feed = [&] (const auto& cell) {
+        if constexpr (query::using_hash_of_hash_v<Hasher>) {
+            if (c.hash) {
+                feed_hash(h, *c.hash);
+            } else {
+                Hasher cellh;
+                feed_hash(cellh, cell, def);
+                feed_hash(h, cellh.finalize_uint64());
+            }
+        } else {
+            feed_hash(h, cell, def);
+        }
+    };
+    if (def.is_atomic()) {
+        max_ts.update(c.cell.as_atomic_cell(def).timestamp());
+        feed(c.cell.as_atomic_cell(def));
+    } else {
+        auto cm = c.cell.as_collection_mutation();
+        max_ts.update(cm.last_update(*def.type));
+        feed(cm);
+    }
+}
+
 template<typename Hasher>
 void appending_hash<row>::operator()(Hasher& h, const row& cells, const schema& s, column_kind kind, const query::column_id_vector& columns, max_timestamp& max_ts) const {
     for (auto id : columns) {
@@ -737,37 +764,66 @@ void appending_hash<row>::operator()(Hasher& h, const row& cells, const schema& 
             feed_hash(h, appending_hash<row>::null_hash_value);
             continue;
         }
-        auto&& def = s.column_at(kind, id);
-        if (def.is_atomic()) {
-            max_ts.update(cell_and_hash->cell.as_atomic_cell(def).timestamp());
-            if constexpr (query::using_hash_of_hash_v<Hasher>) {
-                if (cell_and_hash->hash) {
-                    feed_hash(h, *cell_and_hash->hash);
-                } else {
-                    Hasher cellh;
-                    feed_hash(cellh, cell_and_hash->cell.as_atomic_cell(def), def);
-                    feed_hash(h, cellh.finalize_uint64());
-                }
-            } else {
-                feed_hash(h, cell_and_hash->cell.as_atomic_cell(def), def);
-            }
-        } else {
-            auto cm = cell_and_hash->cell.as_collection_mutation();
-            max_ts.update(cm.last_update(*def.type));
-            if constexpr (query::using_hash_of_hash_v<Hasher>) {
-                if (cell_and_hash->hash) {
-                    feed_hash(h, *cell_and_hash->hash);
-                } else {
-                    Hasher cellh;
-                    feed_hash(cellh, cm, def);
-                    feed_hash(h, cellh.finalize_uint64());
-                }
-            } else {
-                feed_hash(h, cm, def);
-            }
-        }
+        feed_cell_hash(h, *cell_and_hash, s.column_at(kind, id), max_ts);
     }
 }
+
+namespace {
+
+// The live cells of a row, including the cells of the columns which the query
+// does not select. See query::digest_covers_liveness().
+struct live_cells_of {
+    const row& cells;
+};
+
+// What proves, in a digest which covers liveness, that a returned row is
+// live. The digest covers the tag, so replicas with different witnesses have
+// different digests. See query::digest_covers_liveness().
+enum class liveness_witness : uint8_t {
+    // A live cell of a selected column. The digest covers the selected
+    // cells anyway, so it covers nothing more.
+    selected_cell = 0,
+    // The live row marker.
+    marker = 1,
+    // The live cells of the row.
+    live_cells = 2,
+};
+
+} // anonymous namespace
+
+// Feeds each live cell with its column, and each live element of a collection
+// with its column and key. The compactor has already expired the cells and
+// applied the row's tombstones to them. Dead cells are left out, because
+// replicas purge them at different times, and they cannot make the row live.
+template<>
+struct appending_hash<live_cells_of> {
+    template<typename Hasher>
+    void operator()(Hasher& h, const live_cells_of& r, const schema& s, column_kind kind, max_timestamp& max_ts) const {
+        r.cells.for_each_cell([&] (column_id id, const cell_and_hash& c) {
+            const column_definition& def = s.column_at(kind, id);
+            if (def.is_atomic()) {
+                if (c.cell.as_atomic_cell(def).is_live()) {
+                    feed_hash(h, id);
+                    feed_cell_hash(h, c, def, max_ts);
+                }
+                return;
+            }
+            // The cached hash covers the whole collection, so feed the live
+            // elements one by one.
+            auto cm = c.cell.as_collection_mutation();
+            const tombstone tomb = cm.tomb();
+            for (auto&& [key, value] : cm) {
+                if (value.is_live(tomb, false)) {
+                    feed_hash(h, id);
+                    feed_hash(h, key);
+                    feed_hash(h, value, def);
+                    max_ts.update(value.timestamp());
+                }
+            }
+        });
+    }
+};
+
 // Instantiation for mutation_test.cc
 template void appending_hash<row>::operator()<xx_hasher>(xx_hasher& h, const row& cells, const schema& s, column_kind kind, const query::column_id_vector& columns, max_timestamp& max_ts) const;
 
@@ -793,14 +849,17 @@ void row::clear_hash() const {
     });
 }
 
+// Writes the cells of `columns`. Returns whether any of them is live. A
+// collection is live if it has a live element.
 template<typename RowWriter>
-static void get_compacted_row_slice(const schema& s,
+static bool get_compacted_row_slice(const schema& s,
     const query::partition_slice& slice,
     column_kind kind,
     const row& cells,
     const query::column_id_vector& columns,
     RowWriter& writer)
 {
+    bool any_live = false;
     for (auto id : columns) {
         const atomic_cell_or_collection* cell = cells.find_cell(id);
         if (!cell) {
@@ -812,8 +871,10 @@ static void get_compacted_row_slice(const schema& s,
                 if (!c.is_live()) {
                     writer.add().skip();
                 } else if (def.is_counter()) {
+                    any_live = true;
                     write_counter_cell(writer, slice, cell->as_atomic_cell(def));
                 } else {
+                    any_live = true;
                     write_cell(writer, slice, cell->as_atomic_cell(def));
                 }
             } else {
@@ -821,11 +882,13 @@ static void get_compacted_row_slice(const schema& s,
                 if (!mut.is_any_live(*def.type)) {
                     writer.add().skip();
                 } else {
+                    any_live = true;
                     write_cell(writer, slice, def.type, std::move(mut));
                 }
             }
         }
     }
+    return any_live;
 }
 
 bool has_any_live_data(const schema& s, column_kind kind, const row& cells, tombstone tomb, gc_clock::time_point now) {
@@ -1909,20 +1972,26 @@ mutation_querier::mutation_querier(const schema& s, query::result::partition_wri
 {
 }
 
-void mutation_querier::query_static_row(const row& r, tombstone current_tombstone)
+bool mutation_querier::returns_static_content_on_partition_with_no_rows() const {
+    return _pw.slice().options.contains(query::partition_slice::option::always_return_static_content) ||
+        !has_ck_selector(_pw.ranges());
+}
+
+bool mutation_querier::query_static_row(const row& r, tombstone current_tombstone)
 {
     const query::partition_slice& slice = _pw.slice();
+    bool selected_cell_is_live = false;
     if (!slice.static_columns.empty()) {
         if (_pw.requested_result()) {
             auto start = _static_cells_wr._out.size();
-            get_compacted_row_slice(_schema, slice, column_kind::static_column,
+            selected_cell_is_live = get_compacted_row_slice(_schema, slice, column_kind::static_column,
                                     r, slice.static_columns, _static_cells_wr);
             _memory_accounter.update(_static_cells_wr._out.size() - start);
         } else {
             seastar::measuring_output_stream stream;
             ser::qr_partition__static_row__cells<seastar::measuring_output_stream> out(stream, { });
             auto start = stream.size();
-            get_compacted_row_slice(_schema, slice, column_kind::static_column,
+            selected_cell_is_live = get_compacted_row_slice(_schema, slice, column_kind::static_column,
                                     r, slice.static_columns, out);
             _memory_accounter.update(stream.size() - start);
         }
@@ -1935,11 +2004,26 @@ void mutation_querier::query_static_row(const row& r, tombstone current_tombston
         }
     }
     _rows_wr.emplace(std::move(_static_cells_wr).end_cells().end_static_row().start_rows());
+    return selected_cell_is_live;
 }
 
 stop_iteration mutation_querier::consume(static_row&& sr, tombstone current_tombstone) {
-    query_static_row(sr.cells(), current_tombstone);
+    const bool selected_cell_is_live = query_static_row(sr.cells(), current_tombstone);
     _live_data_in_static_row = true;
+    if (_pw.requested_digest() && query::digest_covers_liveness(_pw.digest().algorithm()) && returns_static_content_on_partition_with_no_rows()) {
+        // The static row alone can make the query return the partition.
+        // Only the end of the partition tells whether it does, and the row
+        // is gone by then. So prepare now what proves that the row is live.
+        static_row_witness w{.selected_cell_is_live = selected_cell_is_live};
+        if (!selected_cell_is_live) {
+            query::default_hasher h;
+            max_timestamp max_ts;
+            feed_hash(h, live_cells_of{sr.cells()}, _schema, column_kind::static_column, max_ts);
+            w.live_cells_hash = h.finalize_uint64();
+            w.last_modified = max_ts.max;
+        }
+        _static_row_witness = w;
+    }
     return stop_iteration::no;
 }
 
@@ -1956,15 +2040,7 @@ stop_iteration mutation_querier::consume(clustering_row&& cr, row_tombstone curr
 
     const query::partition_slice& slice = _pw.slice();
 
-    if (_pw.requested_digest()) {
-        _pw.digest().feed_hash(cr.key(), _schema);
-        _pw.digest().feed_hash(current_tombstone);
-        max_timestamp max_ts{_pw.last_modified()};
-        max_ts.update(current_tombstone.tomb().timestamp);
-        _pw.digest().feed_hash(cr.cells(), _schema, column_kind::regular_column, slice.regular_columns, max_ts);
-        _pw.last_modified() = max_ts.max;
-    }
-
+    // Writes the row. Returns whether a selected cell is live.
     auto write_row = [&] (auto& rows_writer) {
         auto cells_wr = [&] {
             if (slice.options.contains(query::partition_slice::option::send_clustering_key)) {
@@ -1973,21 +2049,48 @@ stop_iteration mutation_querier::consume(clustering_row&& cr, row_tombstone curr
                 return rows_writer.add().skip_key().start_cells().start_cells();
             }
         }();
-        get_compacted_row_slice(_schema, slice, column_kind::regular_column, cr.cells(), slice.regular_columns, cells_wr);
+        const bool any_live = get_compacted_row_slice(_schema, slice, column_kind::regular_column, cr.cells(), slice.regular_columns, cells_wr);
         std::move(cells_wr).end_cells().end_cells().end_qr_clustered_row();
+        return any_live;
     };
 
     auto stop = stop_iteration::no;
+    bool selected_cell_is_live = false;
     if (_pw.requested_result()) {
         auto start = _rows_wr->_out.size();
-        write_row(*_rows_wr);
+        selected_cell_is_live = write_row(*_rows_wr);
         stop = _memory_accounter.update_and_check(_rows_wr->_out.size() - start);
     } else {
         seastar::measuring_output_stream stream;
         ser::qr_partition__rows<seastar::measuring_output_stream> out(stream, { });
         auto start = stream.size();
-        write_row(out);
+        selected_cell_is_live = write_row(out);
         stop = _memory_accounter.update_and_check(stream.size() - start);
+    }
+
+    if (_pw.requested_digest()) {
+        _pw.digest().feed_hash(cr.key(), _schema);
+        _pw.digest().feed_hash(current_tombstone);
+        max_timestamp max_ts{_pw.last_modified()};
+        max_ts.update(current_tombstone.tomb().timestamp);
+        _pw.digest().feed_hash(cr.cells(), _schema, column_kind::regular_column, slice.regular_columns, max_ts);
+        if (query::digest_covers_liveness(_pw.digest().algorithm())) {
+            // The compactor has already expired the marker and the cells,
+            // and applied the tombstones to them.
+            if (selected_cell_is_live) {
+                _pw.digest().feed_hash(liveness_witness::selected_cell);
+            } else if (cr.marker().is_live()) {
+                _pw.digest().feed_hash(liveness_witness::marker);
+                _pw.digest().feed_hash(cr.marker());
+                max_ts.update(cr.marker().timestamp());
+            } else {
+                // The row is live through a cell which the query does not
+                // select.
+                _pw.digest().feed_hash(liveness_witness::live_cells);
+                _pw.digest().feed_hash(live_cells_of{cr.cells()}, _schema, column_kind::regular_column, max_ts);
+            }
+        }
+        _pw.last_modified() = max_ts.max;
     }
 
     _live_clustering_rows++;
@@ -2002,13 +2105,21 @@ uint64_t mutation_querier::consume_end_of_stream() {
     // #589
     // If ck:s exist, and we do a restriction on them, we either have matching
     // rows, or return nothing, since cql does not allow "is null".
-    bool return_static_content_on_partition_with_no_rows =
-        _pw.slice().options.contains(query::partition_slice::option::always_return_static_content) ||
-        !has_ck_selector(_pw.ranges());
-    if (!_live_clustering_rows && (!return_static_content_on_partition_with_no_rows || !_live_data_in_static_row)) {
+    if (!_live_clustering_rows && (!returns_static_content_on_partition_with_no_rows() || !_live_data_in_static_row)) {
         _pw.retract();
         return 0;
     } else {
+        if (!_live_clustering_rows && _static_row_witness) {
+            // The partition returns only its static row. The digest covers
+            // what proves that the static row is live.
+            if (_static_row_witness->selected_cell_is_live) {
+                _pw.digest().feed_hash(liveness_witness::selected_cell);
+            } else {
+                _pw.digest().feed_hash(liveness_witness::live_cells);
+                _pw.digest().feed_hash(_static_row_witness->live_cells_hash);
+                _pw.last_modified() = std::max(_pw.last_modified(), _static_row_witness->last_modified);
+            }
+        }
         auto live_rows = std::max(_live_clustering_rows, uint64_t(1));
         _pw.row_count() += live_rows;
         _pw.partition_count() += 1;

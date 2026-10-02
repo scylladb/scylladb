@@ -42,6 +42,7 @@ class query_result stub [[writable]] {
 enum class digest_algorithm : uint8_t {
     none = 0,  // digest not required
     xxHash = 3, // default algorithm
+    xxHash_v2 = 4, // same as xxHash, and with what proves that each row is live
 };
 
 }

@@ -171,7 +171,7 @@ SEASTAR_THREAD_TEST_CASE(test_identical_replicas_with_legacy_reversed_format) {
         size_t legacy_reads = 0;
         for (uint32_t seed = 1; seed <= 5; ++seed) {
             for (auto page_size : {1, 3, 100}) {
-                const read_options opts{.page_size = page_size, .native_reverse_queries = false, .schedule_seed = seed};
+                const read_options opts{.page_size = page_size, .native_reverse_queries = false, .read_frontiers = false, .schedule_seed = seed};
                 const auto q = select_query{.partitions = std::vector<int32_t>{1}, .reversed = true};
                 const auto o = run_and_check(hs, read_case{on_replicas(mixed_partitions(), 0b11), q, opts});
                 legacy_reads += count_trace_lines(o, "legacy reversed format");
@@ -324,6 +324,171 @@ SEASTAR_THREAD_TEST_CASE(test_witnesses_of_page_resume) {
     });
 }
 
+// A case which catches a digest which does not cover what makes a
+// static-only row live. Replica 0 holds a live static cell of partition 2.
+// Replica 1 holds a later null static cell, which deletes it. A DISTINCT
+// query which selects no static column returns the partition from replica 0
+// and nothing from replica 1. If the digest of the partition covers only its
+// key, both digests cover it, because replica 1 read a tombstone of the
+// partition. They match, and the page returns the partition, which has no
+// live data.
+SEASTAR_THREAD_TEST_CASE(test_witness_of_digest_of_static_only_row) {
+    const read_case witness{
+        placed_history{
+            {static_cell_write{2, 3, 1, lifetime::permanent}, 0b1},
+            {static_cell_write{2, std::nullopt, 4, lifetime::permanent}, 0b10},
+        },
+        select_query{.distinct = true, .select_s = false, .select_v1 = false, .select_v2 = false},
+        read_options{.replica_count = 2, .page_size = 3},
+    };
+    with_harness([&] (harness& hs) {
+        run_and_check(hs, witness);
+    });
+}
+
+// Cases which catch a digest which does not cover what makes a row live. Each
+// replica holds a live version of row (1, 1), and a later tombstone of what
+// makes the row live on the other replica. So each replica returns the row,
+// and the merged row is dead. If the digests cover only the selected cells,
+// they match, and the page returns the dead row.
+SEASTAR_THREAD_TEST_CASE(test_witnesses_of_digest_of_liveness) {
+    const read_options opts{.replica_count = 2};
+    const std::vector<read_case> witnesses{
+        // The row is live through a different unselected cell on each replica.
+        read_case{
+            placed_history{
+                {regular_cell_write{1, 1, regular_column::v1, 1, 1}, 0b1},
+                {regular_cell_write{1, 1, regular_column::v2, std::nullopt, 4}, 0b1},
+                {regular_cell_write{1, 1, regular_column::v2, 1, 2}, 0b10},
+                {regular_cell_write{1, 1, regular_column::v1, std::nullopt, 3}, 0b10},
+            },
+            select_query{.select_v1 = false, .select_v2 = false},
+            opts,
+        },
+        // The row is live through its marker on replica 0, and through an
+        // unselected cell on replica 1, which holds a later expired marker.
+        read_case{
+            placed_history{
+                {row_marker_write{1, 1, 1}, 0b1},
+                {regular_cell_write{1, 1, regular_column::v2, std::nullopt, 4}, 0b1},
+                {row_marker_write{1, 1, 2, lifetime::expired}, 0b10},
+                {regular_cell_write{1, 1, regular_column::v2, 1, 3}, 0b10},
+            },
+            select_query{.select_v2 = false},
+            opts,
+        },
+    };
+    with_harness([&] (harness& hs) {
+        for (const auto& c : witnesses) {
+            const auto o = run_and_check(hs, c);
+            BOOST_REQUIRE_GT(count_trace_lines(o, "digests differ"), 0);
+        }
+    });
+}
+
+namespace {
+
+// Runs `c` without and with read_frontiers, which chooses the digest
+// algorithm: xxHash or xxHash_v2. Requires that the first round of both runs
+// decides the page as `reconciles` says, and that the coordinator plans
+// repairs iff it reconciles.
+void check_digest_decision(harness& hs, read_case c, bool reconciles) {
+    for (bool read_frontiers : {false, true}) {
+        c.options.read_frontiers = read_frontiers;
+        const auto o = run_and_check(hs, c);
+        BOOST_TEST_INFO(describe(c));
+        BOOST_CHECK_EQUAL(count_trace_lines(o, "digests differ") > 0, reconciles);
+        BOOST_TEST_INFO(describe(c));
+        BOOST_CHECK_EQUAL(count_trace_lines(o, "digests match") > 0, !reconciles);
+        BOOST_TEST_INFO(describe(c));
+        BOOST_CHECK_EQUAL(o.repair_mutations > 0, reconciles);
+    }
+}
+
+} // anonymous namespace
+
+// Cases which catch a digest of xxHash_v2 which covers less than the digest
+// of xxHash. Replica 0 holds a tombstone in partition 1, and replica 1 holds
+// nothing. Neither replica returns a row. The digest of xxHash covers the
+// key of a partition whose tombstones the replica read, so the digests
+// differ, and the reconciliation repairs replica 1. If the digest of
+// xxHash_v2 omits that key, the digests match, and replica 1 never gets the
+// tombstone. A later read which contacts replica 1 and a replica with the
+// deleted data then returns that data again, after this read did not.
+SEASTAR_THREAD_TEST_CASE(test_witnesses_of_digest_of_tombstones) {
+    const read_options opts{.replica_count = 2};
+    const std::vector<read_case> witnesses{
+        // A deleted row, without the row.
+        read_case{placed_history{{row_deletion{1, 1, 1}, 0b1}}, select_query{}, opts},
+        // A deleted row, with the row.
+        read_case{
+            placed_history{
+                {regular_cell_write{1, 1, regular_column::v1, 1, 1}, 0b1},
+                {row_deletion{1, 1, 2}, 0b1},
+            },
+            select_query{},
+            opts,
+        },
+        // A range tombstone.
+        read_case{placed_history{{range_deletion{1, bound{1, true}, bound{3, true}, 1}, 0b1}}, select_query{}, opts},
+        // A partition tombstone.
+        read_case{placed_history{{partition_deletion{1, 1}, 0b1}}, select_query{}, opts},
+    };
+    with_harness([&] (harness& hs) {
+        for (const auto& c : witnesses) {
+            check_digest_decision(hs, c, true);
+        }
+    });
+}
+
+// Cases which catch a digest of xxHash_v2 which covers more than it needs to
+// prove that the returned rows are live. In each case, both replicas return
+// the same row, and the selected cells alone prove that it survives the
+// merge. The replicas differ only in something which the query does not
+// return. The digests of xxHash match. If the digests of xxHash_v2 differ,
+// the coordinator reconciles a page whose data reply was already right.
+SEASTAR_THREAD_TEST_CASE(test_witnesses_of_digest_of_unneeded_data) {
+    const read_options opts{.replica_count = 2};
+    const std::vector<read_case> witnesses{
+        // The row has no marker. Both replicas hold its selected cell v1.
+        // Only replica 0 holds the unselected cell v2.
+        read_case{
+            placed_history{
+                {regular_cell_write{1, 1, regular_column::v1, 1, 1}, 0b11},
+                {regular_cell_write{1, 1, regular_column::v2, 2, 2}, 0b1},
+            },
+            select_query{.select_v2 = false},
+            opts,
+        },
+        // Both replicas hold the selected cell v1 of the row. Only replica 0
+        // holds its marker.
+        read_case{
+            placed_history{
+                {regular_cell_write{1, 1, regular_column::v1, 1, 1}, 0b11},
+                {row_marker_write{1, 1, 2}, 0b1},
+            },
+            select_query{},
+            opts,
+        },
+        // Both replicas hold a live row of partition 1, so the partition does
+        // not return a static-only row. Only replica 0 holds the static cell,
+        // which the query does not select.
+        read_case{
+            placed_history{
+                {regular_cell_write{1, 1, regular_column::v1, 1, 1}, 0b11},
+                {static_cell_write{1, 5, 2}, 0b1},
+            },
+            select_query{.select_s = false},
+            opts,
+        },
+    };
+    with_harness([&] (harness& hs) {
+        for (const auto& c : witnesses) {
+            check_digest_decision(hs, c, false);
+        }
+    });
+}
+
 namespace {
 
 // 1 to 4 replicas, of which all but one may be extra replicas.
@@ -370,6 +535,7 @@ read_options random_options(read_options opts) {
     opts.empty_replica_pages = tests::random::get_int(0, 3) != 0;
     opts.empty_replica_mutation_pages = opts.empty_replica_pages && tests::random::get_int(0, 3) != 0;
     opts.native_reverse_queries = opts.empty_replica_mutation_pages && tests::random::get_int(0, 3) != 0;
+    opts.read_frontiers = opts.native_reverse_queries && tests::random::get_int(0, 3) != 0;
     opts.querier_cache = tests::random::get_bool();
     opts.apply_repairs = !opts.querier_cache && tests::random::get_bool();
     opts.schedule_seed = tests::random::get_int<uint32_t>();

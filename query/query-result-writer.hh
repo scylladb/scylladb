@@ -166,6 +166,12 @@ public:
                 return std::move(pw).skip_key();
             }
         }();
+        // The writer takes the snapshot of the digest which retract()
+        // restores. The snapshot includes the key, so the digest covers the
+        // key of a partition which the result omits. Such a partition holds
+        // a tombstone which the replica cannot purge yet. Replicas which
+        // differ in such a partition then have different digests, and the
+        // reconciliation repairs them.
         if (_request != result_request::only_result) {
             _digest.feed_hash(key, s);
         }
@@ -207,8 +213,28 @@ class mutation_querier {
     bool _live_data_in_static_row{};
     uint64_t _live_clustering_rows = 0;
     std::optional<ser::qr_partition__rows<bytes_ostream>> _rows_wr;
+    // What proves that the static row is live. The digest covers it if the
+    // partition returns only its static row. See
+    // query::digest_covers_liveness().
+    struct static_row_witness {
+        // Whether a selected static cell is live. The digest covers the
+        // selected cells anyway, so the fields below are unused.
+        bool selected_cell_is_live;
+        // The hash of the live static cells.
+        uint64_t live_cells_hash = 0;
+        // The latest timestamp of these cells.
+        api::timestamp_type last_modified = api::missing_timestamp;
+    };
+    // Engaged if the digest covers liveness, and the partition has a live
+    // static row and can return it alone.
+    std::optional<static_row_witness> _static_row_witness;
 private:
-    void query_static_row(const row& r, tombstone current_tombstone);
+    // Writes the static row `r`, and feeds the digest with its selected
+    // cells. Returns whether a selected cell is live.
+    bool query_static_row(const row& r, tombstone current_tombstone);
+    // Whether the query returns a partition which has a live static row but
+    // no live clustering row.
+    bool returns_static_content_on_partition_with_no_rows() const;
     void prepare_writers();
 public:
     mutation_querier(const schema& s, query::result::partition_writer pw,
