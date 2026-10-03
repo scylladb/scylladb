@@ -522,6 +522,24 @@ position_in_partition pos_from_json(const rjson::value& item, schema_ptr schema)
     return position_in_partition::for_key(std::move(ck));
 }
 
+bool static_row_pending_from_json(const rjson::value& item, const schema& schema) {
+    if (is_alternator_keyspace(schema.ks_name())) {
+        return false;
+    }
+    const auto pending_item = rjson::find(item, scylla_paging_static_row_pending);
+    if (!pending_item) {
+        return false;
+    }
+    // An N, see encode_paging_state().
+    const auto value = rjson::to_string_view(get_typed_value(*pending_item, "N", scylla_paging_static_row_pending, "paging flag"));
+    if (value == "1") {
+        return true;
+    } else if (value == "0") {
+        return false;
+    }
+    throw api_error::validation(fmt::format("Invalid value for paging flag {}: {}", scylla_paging_static_row_pending, value));
+}
+
 big_decimal unwrap_number(const rjson::value& v, std::string_view diagnostic) {
     if (!v.IsObject() || v.MemberCount() != 1) {
         throw api_error::validation(fmt::format("{}: invalid number object", diagnostic));

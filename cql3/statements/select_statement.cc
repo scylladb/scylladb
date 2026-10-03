@@ -50,6 +50,7 @@
 #include "query/query-result-reader.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "query/query_result_merger.hh"
+#include "mutation/mutation_compactor.hh"
 #include "service/pager/query_pagers.hh"
 #include "service/storage_proxy.hh"
 #include <seastar/core/execution_stage.hh>
@@ -748,24 +749,47 @@ struct base_table_read {
 // page may end with `result`. `page_has_rows` tells whether the page, with
 // `result`, holds a row.
 //
-// Call it only for a result which the coordinator decided by the frontiers
-// of the replies. Such a short page ends at the common frontier of the
-// replies, which may follow only dead data, so the page may hold no row.
-// But generate_view_paging_state_from_base_query_results() can move the
-// index view's paging state only to the last row of the page. So a page
-// without rows goes on from the cursor of `result`. The continuation reads
-// the rest of the cursor's partition and then the rest of `read`'s ranges.
-// A command can restrict the clustering ranges of only one partition, so
-// the rest of the cursor's partition is a read of its own.
+// Call it only for a result which holds only rows decided before its
+// cursor, see storage_proxy_coordinator_query_result::rows_decided_before_cursor.
+// Such a short page ends at the common frontier of the replies, which may
+// follow only dead data, so the page may hold no row. The page also leaves
+// out the static-only row of the cursor's partition, if the data before
+// the cursor does not decide it. The pager comes back for that row through
+// its paging state, but the index view's paging state cannot express a
+// position inside a partition of every index, and
+// generate_view_paging_state_from_base_query_results() can move it only to
+// the last row of the page. So a page without rows, or with the cursor's
+// partition pending, goes on from the cursor of `result`. The continuation
+// reads the rest of the cursor's partition, with static content if the
+// partition is pending, and then the rest of `read`'s ranges. A command
+// can restrict the clustering ranges of only one partition, so the rest of
+// the cursor's partition is a read of its own.
 static std::optional<std::vector<base_table_read>> continue_short_base_table_read(const schema& s, const base_table_read& read,
         const query::result& result, bool page_has_rows) {
     const auto& cursor = result.last_position();
-    if (!cursor || page_has_rows) {
+    if (!cursor) {
         return std::nullopt;
     }
     const auto& pos = cursor->position;
     // Like query_pager::continues_cursor_partition().
     const bool inside_partition = pos.region() == partition_region::clustered && !pos.is_after_all_clustered_rows(s);
+    // Like query_pager::handle_result(). A replica returns a static-only
+    // row of a partition only to a read which selects the whole partition,
+    // or which asks for static content. The clustering ranges of the
+    // cursor's partition may be narrower than the default ones: the paging
+    // state bounds them from below, and the last row of the index view's
+    // page bounds them from above. Such a read yields no static-only row
+    // for the partition, so the continuation must not ask for one either.
+    bool pending = false;
+    const auto& slice = read.command->slice;
+    if (inside_partition && (slice.options.contains<query::partition_slice::option::always_return_static_content>()
+            || !has_ck_selector(slice.row_ranges(s, cursor->partition)))) {
+        const auto last = query::result_view::do_with(result, [] (query::result_view v) { return v.last_partition(); });
+        pending = !(last && last->key && last->key->equal(s, cursor->partition));
+    }
+    if (page_has_rows && !pending) {
+        return std::nullopt;
+    }
 
     std::vector<base_table_read> reads;
     const dht::ring_position cursor_rp(dht::decorate_key(s, cursor->partition));
@@ -794,6 +818,9 @@ static std::optional<std::vector<base_table_read>> continue_short_base_table_rea
             auto command = make_lw_shared<query::read_command>(*read.command);
             command->slice.clear_ranges();
             command->slice.set_range(s, cursor->partition, std::move(row_ranges));
+            if (pending) {
+                command->slice.options.set<query::partition_slice::option::always_return_static_content>();
+            }
             reads.push_back(base_table_read{std::move(command), {dht::partition_range::make_singular(cursor_rp)}});
         }
     }
@@ -855,7 +882,8 @@ view_indexed_table_select_statement::do_execute_base_query(
         auto& previous_result_size = query_state.previous_result_size;
         query::short_read is_short_read = query::short_read::no;
         bool page_limit_reached = false;
-        // The rows of the page, counted only for results decided by frontiers.
+        // The rows of the page, counted only for results whose rows are
+        // decided before their cursors.
         uint64_t page_row_count = 0;
         while (!is_short_read && !ranges_to_vnodes.empty() && !page_limit_reached) {
             // Starting with 1 range, we check if the result was a short read, and if not,
@@ -949,6 +977,12 @@ view_indexed_table_select_statement::do_execute_base_query(
             base_table_read read{std::move(command), std::move(prange)};
             // The reads which continue a page which may not end short, see
             // continue_short_base_table_read(). The next read is at the back.
+            // FIXME: the number of these reads is not bounded. The page goes
+            // on until it holds a row and has no pending partition, or until
+            // its ranges end, also after it reached the size limit of a page
+            // (page_limit_reached). A long run of dead data thus makes one
+            // page long. Ending the page earlier needs an index view paging
+            // state which can resume at the cursor of a base table read.
             std::vector<base_table_read> continuation;
             while (true) {
                 // Only a paged read can end short and need its ranges again.
@@ -963,10 +997,8 @@ view_indexed_table_select_statement::do_execute_base_query(
                 // Results larger than 1MB should be shipped to the client immediately
                 page_limit_reached = page_limit_reached || (is_paged && qr.query_result->buf().size() >= query::result_memory_limiter::maximum_result_size);
                 previous_result_size = qr.query_result->buf().size();
-                // storage_proxy::query_result() asks the command for frontiers
-                // in place if the READ_FRONTIERS cluster feature is enabled.
-                // Without frontiers, the page ends with every short result.
-                if (read.command->slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
+                // Without READ_FRONTIERS, the page ends with every short result.
+                if (qr.rows_decided_before_cursor) {
                     qr.query_result->ensure_counts();
                     page_row_count += *qr.query_result->row_count();
                     if (is_short_read) {

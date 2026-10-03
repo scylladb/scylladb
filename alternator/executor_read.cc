@@ -622,6 +622,16 @@ static rjson::value encode_paging_state(const schema& schema, const service::pag
         rjson::add_with_string_name(last_evaluated_key, scylla_paging_weight, rjson::empty_object());
         rjson::add(last_evaluated_key[scylla_paging_weight.data()], "N", static_cast<int>(pos.get_bound_weight()));
     }
+    // The page stopped inside a partition, before deciding whether the
+    // partition yields a static-only row. The next page must still return
+    // that row. Alternator issues no DISTINCT query, which is the other case
+    // of this flag, and its own tables have no static columns.
+    // The flag is an N rather than a BOOL, because a client may expect only
+    // the types of key attributes (S, N or B) in LastEvaluatedKey.
+    if (!is_alternator_keyspace(schema.ks_name()) && paging_state.get_partition_row_pending()) {
+        rjson::add_with_string_name(last_evaluated_key, scylla_paging_static_row_pending, rjson::empty_object());
+        rjson::add(last_evaluated_key[scylla_paging_static_row_pending.data()], "N", rjson::from_string("1"));
+    }
     return last_evaluated_key;
 }
 
@@ -670,7 +680,9 @@ static future<executor::request_return_type> do_query(service::storage_proxy& pr
         if (table_schema->clustering_key_size() > 0) {
             pos = pos_from_json(*exclusive_start_key, table_schema);
         }
-        old_paging_state = make_lw_shared<service::pager::paging_state>(pk, pos, query::max_partitions, query_id::create_null_id(), service::pager::paging_state::replicas_per_token_range{}, std::nullopt, 0, std::nullopt);
+        const bool static_row_pending = static_row_pending_from_json(*exclusive_start_key, *table_schema);
+        old_paging_state = make_lw_shared<service::pager::paging_state>(pk, pos, query::max_partitions, query_id::create_null_id(), service::pager::paging_state::replicas_per_token_range{}, std::nullopt, 0, std::nullopt,
+                static_row_pending);
     }
 
     co_await verify_permission(enforce_authorization, warn_authorization, client_state, table_schema, auth::permission::SELECT, stats);

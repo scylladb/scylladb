@@ -211,13 +211,15 @@ async def test_resuming_a_pre_plan_paging_state_is_not_refused(manager: ScyllaCl
 # partition.
 # The index is on a static column, so the index view has one row for the
 # partition, which the deletions leave alone. The restriction on c1 keeps
-# the partition's static-only row out of the result.
+# the partition's static-only row out of the result. Without it, the page
+# also leaves out the partition, whose static-only row the data before the
+# cursor does not decide.
 # Without READ_FRONTIERS, the coordinator uses the old logic, which fails
-# this test: the index code turns the base page into the index view's paging
-# state, which points past the partition, so the query returns neither of
-# the two live rows after the cursor.
+# both cases: the index code turns the base page into the index view's
+# paging state, which points past the partition, so the query returns
+# neither of the two live rows after the cursor.
 @pytest.mark.xfail(reason="the node supports READ_FRONTIERS only from 'paxos: decide the values of a PREPARE phase by the frontiers of the replies'")
-@pytest.mark.parametrize("restriction", ["AND c1 = 1"])
+@pytest.mark.parametrize("restriction", ["AND c1 = 1", ""])
 async def test_index_limit_after_rows_deleted_on_one_replica(manager: ScyllaClusterManager, restriction) -> None:
     servers = await manager.servers_add(2, auto_rack_dc="dc1", config={'hinted_handoff_enabled': False})
     cql = manager.get_cql()

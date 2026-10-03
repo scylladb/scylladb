@@ -295,6 +295,17 @@ static can_use can_be_used_for_page(querier_cache::is_user_semaphore_func& is_us
     if (!clustering_position_matches(s, slice, *pos_opt)) {
         return can_use::no_clustering_pos_mismatch;
     }
+    // The checks above accept a reader which read the partition of `pos_opt`
+    // to its end, for a page which continues that partition after the
+    // reader's last clustering key. The reader then goes on from the next
+    // partition. That is right for a page which wants only the rows after
+    // that key, because the partition has none. A page with
+    // always_return_static_content also wants the partition's static row,
+    // which the reader has passed. Only a new reader returns it.
+    if (pos_opt->position.region() == partition_region::clustered
+            && slice.options.contains<query::partition_slice::option::always_return_static_content>()) {
+        return can_use::no_position_mismatch;
+    }
     return can_use::yes;
 }
 
