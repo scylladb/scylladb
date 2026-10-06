@@ -12,6 +12,9 @@ SYSCONFIG = (SCRIPTS_DIR.parent / 'sysconfig' / 'scylla-server').read_text()
 NUMA = '/sys/devices/system/cpu/cpu0/topology/core_cpus'
 # The flags scylla_prepare requires: x86-64-v3, plus PCLMUL and AES-NI.
 CPU_FLAGS = 'fpu sse4_2 pclmulqdq aes avx avx2 bmi1 bmi2 f16c fma abm movbe xsave'
+# /proc/cpuinfo of a Neoverse N1 (AWS Graviton2).
+ARM_CPU_FEATURES = ('fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc '
+                    'dcpop asimddp ssbs')
 
 
 def sysconfig(**overrides):
@@ -41,6 +44,26 @@ def test_prepare_missing_cpu_flags(prepare, capsys, flag):
     prepare.file('/proc/cpuinfo', f'flags\t\t: {flags}\n')
     assert prepare.run('scylla_prepare') == 1
     assert f'lacks the following features: {flag}' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('flag', ['atomics', 'lrcpc', 'asimddp', 'crc32', 'aes', 'pmull', 'sha1', 'sha2', 'asimdrdm'])
+def test_prepare_missing_arm_cpu_features(prepare, monkeypatch, capsys, flag):
+    """An ARM CPU below the build's baseline can't run Scylla, so prepare must stop and name what is missing."""
+    monkeypatch.setattr('platform.machine', lambda: 'aarch64')
+    prepare.fs.remove('/proc/cpuinfo')
+    features = ' '.join(f for f in ARM_CPU_FEATURES.split() if f != flag)
+    prepare.file('/proc/cpuinfo', f'processor\t: 0\nFeatures\t: {features}\n')
+    assert prepare.run('scylla_prepare') == 1
+    assert f'lacks the following features: {flag}\n' in capsys.readouterr().out
+
+
+def test_prepare_supported_arm_cpu(prepare, monkeypatch):
+    """A Graviton2 has everything the build needs, so prepare must accept it."""
+    monkeypatch.setattr('platform.machine', lambda: 'aarch64')
+    prepare.fs.remove('/proc/cpuinfo')
+    prepare.file('/proc/cpuinfo', f'processor\t: 0\nFeatures\t: {ARM_CPU_FEATURES}\n')
+    prepare.file('/etc/sysconfig/scylla-server', sysconfig())
+    assert prepare.run('scylla_prepare') == 0
 
 
 def test_prepare_virtio(prepare):

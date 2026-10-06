@@ -39,7 +39,7 @@ ROOT_SCRIPTS |= {'scylla_raid_setup': ['--disks', '/dev/sdb'], 'scylla_setup': [
 @pytest.mark.parametrize('name,argv', ROOT_SCRIPTS.items(), ids=ROOT_SCRIPTS)
 def test_requires_root(scripts, monkeypatch, name, argv, capsys):
     """Scripts that change system config refuse to run as a regular user instead of failing half way."""
-    monkeypatch.setattr('platform.machine', lambda: 'aarch64')  # scylla_prepare checks x86 CPU flags first
+    monkeypatch.setattr('platform.machine', lambda: 's390x')  # scylla_prepare checks x86 and ARM CPU flags first
     assert scripts.run(name, *argv, uid=1000) == 1
     assert 'Requires root permission' in capsys.readouterr().out
 
