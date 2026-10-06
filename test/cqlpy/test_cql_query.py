@@ -1479,11 +1479,15 @@ def get_sstable_compression(cql, table):
     return cql.execute(f"SELECT compression FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = '{cf}'").one().compression
 
 
-def test_table_compression(cql, test_keyspace):
-    # Compression disabled: the compression options map doesn't have a
-    # sstable_compression class.
-    with new_test_table(cql, test_keyspace, "foo text PRIMARY KEY, bar text", "with compression = { }") as tb1:
-        assert 'sstable_compression' not in get_sstable_compression(cql, tb1)
+# This test is Scylla-only: it uses the old "sstable_compression" option name,
+# which current Cassandra no longer supports (it switched to "class", which
+# Scylla doesn't support yet - #8948), checks how Scylla stores the options in
+# system_schema.tables, and reads Scylla's system.config. The portable part,
+# that "compression = { }" disables compression, is checked on both by
+# test_sstable_compression.py::test_empty_compression_disables_compression.
+def test_table_compression(cql, test_keyspace, scylla_only):
+    # Compression disabled with an empty sstable_compression class: the
+    # compression options map doesn't have a sstable_compression class.
     with new_test_table(cql, test_keyspace, "foo text PRIMARY KEY, bar text", "with compression = { 'sstable_compression' : '' }") as tb5:
         assert 'sstable_compression' not in get_sstable_compression(cql, tb5)
 
