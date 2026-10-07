@@ -115,6 +115,62 @@ public:
     // Returns a view of cell's value and hash or a disengaged optional if column is not set.
     std::optional<cell_and_hash_view> find_cell_and_hash(column_id id) const;
 
+    // Builds the cells of a row a block at a time, rather than rebuilding a
+    // block for every cell, as append_cell() and apply() do.
+    //
+    // Cells are collected until a cell of another block is set, or finish()
+    // is called, so cells of the same block (columns with the same
+    // id / atomic_cell_or_collection_block_nr_cells) should be set
+    // consecutively, e.g. in increasing column id order, hence the
+    // "with_append_hint" in the setters' names. Setting cells in another
+    // order works, but is slower.
+    //
+    // Each column may be set once, and must not be set in the row already.
+    // The appended cells are not all visible in the row until finish() is
+    // called: in a row which isn't empty, the cells of completed blocks may
+    // already be visible, but the rest are not. Neither the row nor the
+    // appender may be used after an exception.
+    class cell_appender {
+        row& _row;
+        atomic_cell_or_collection_block_builder _builder;
+        block_index_type _block_index = 0;
+        // While the row is empty, the built blocks are added here, and the row's
+        // tree is built from them by finish(), with exactly sized vectors.
+        cells_type::loader _loader;
+        // The height of the row's tree.
+        unsigned _height;
+        // Whether the row may need vectors, i.e. its columns don't all fit in one
+        // block. If not, the loader is not worth its overhead.
+        bool _use_loader;
+
+        void flush();
+        // Prepares for appending `id`, returning its slot.
+        unsigned prepare_append(column_id id);
+    public:
+        // The row holds the columns of `kind` (static or regular) in schema `s`.
+        cell_appender(row& r, const schema& s, column_kind kind) noexcept
+            : _row(r)
+            , _loader(cells_height(s, kind), cells_nr_blocks(s, kind))
+            , _height(cells_height(s, kind))
+            , _use_loader(_height > 0) {
+        }
+    public:
+        cell_appender(const cell_appender&) = delete;
+        cell_appender& operator=(const cell_appender&) = delete;
+        void set_with_append_hint(column_id id, atomic_cell_or_collection&& cell);
+        void set_with_append_hint(column_id id, const atomic_cell_or_collection_view& cell);
+        // Sets a cell whose serialized form of `size` bytes is written by
+        // write(managed_bytes_mutable_view). `size` must not be zero.
+        template <std::invocable<managed_bytes_mutable_view> Writer>
+        void set_serialized_with_append_hint(column_id id, size_t size, Writer&& write) {
+            auto slot = prepare_append(id);
+            write(_builder.add_uninitialized(slot, size, {}));
+        }
+        void finish();
+        // Whether there are appended cells which finish() would add to the row.
+        bool has_pending_cells() const noexcept { return !_builder.empty() || !_loader.empty(); }
+    };
+
     // Removes cells for which func(column_id, atomic_cell_or_collection&) returns true.
     // func may also modify the cell.
     template<typename Func>

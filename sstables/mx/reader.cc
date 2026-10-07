@@ -508,9 +508,11 @@ public:
 
     data_consumer::proceed consume_row_end() {
         auto fill_cells = [this] (column_kind kind, row& cells) {
+            row::cell_appender appender(cells, *_schema, kind);
             for (auto &&c : _cells) {
-                cells.apply(*_schema, _schema->column_at(kind, c.id), std::move(c.val));
+                appender.set_with_append_hint(c.id, std::move(c.val));
             }
+            appender.finish();
             _cells.clear();
         };
 

@@ -45,6 +45,7 @@
 #include "db/config.hh"
 #include "readers/combined.hh"
 #include "sstables/exceptions.hh"
+#include "sstables/column_translation.hh"
 #include "utils/chunked_string.hh"
 
 using namespace sstables;
@@ -6160,4 +6161,49 @@ SEASTAR_TEST_CASE(test_write_column_order) {
         }
     }
   });
+}
+
+// Rows are built by appending each column once, so a column listed twice in the
+// serialization header must be rejected as malformed when the header is read,
+// rather than failing an internal check when a row is read. This covers static
+// compact tables too, whose sstables list their regular columns as static.
+SEASTAR_THREAD_TEST_CASE(test_duplicate_column_in_serialization_header) {
+    auto make_column_descs = [] (std::initializer_list<sstring> names) {
+        utils::chunked_vector<serialization_header::column_desc> descs;
+        for (const auto& name : names) {
+            descs.push_back({bytes_array_vint_size{to_bytes(name)}, bytes_array_vint_size{to_bytes(int32_type->name())}});
+        }
+        return descs;
+    };
+    auto check_rejects_duplicate = [&] (const schema& s, bool is_static, const sstring& column_name) {
+        const auto features = sstable_enabled_features::all();
+        auto translate = [&] (std::initializer_list<sstring> names, sstable_version_types version) {
+            serialization_header header;
+            (is_static ? header.static_columns : header.regular_columns).elements = make_column_descs(names);
+            auto translation = column_translation().get_for_schema(s, header, features, version);
+            return (is_static ? translation.static_columns() : translation.regular_columns()).size();
+        };
+        // Check versions which write columns in schema order and which don't.
+        for (auto version : {sstable_version_types::me, sstable_version_types::mu}) {
+            BOOST_REQUIRE_EQUAL(translate({column_name}, version), 1);
+            BOOST_REQUIRE_EXCEPTION(translate({column_name, column_name}, version),
+                    malformed_sstable_exception, exception_predicate::message_contains("appears more than once"));
+        }
+    };
+
+    auto regular_table = schema_builder(this_smp_shard_count(), "ks", "regular_table")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("ck", int32_type, column_kind::clustering_key)
+            .with_column("s", int32_type, column_kind::static_column)
+            .with_column("r", int32_type)
+            .build();
+    check_rejects_duplicate(*regular_table, false, "r");
+    check_rejects_duplicate(*regular_table, true, "s");
+
+    auto static_compact_table = schema_builder(this_smp_shard_count(), "ks", "static_compact_table")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("v", int32_type)
+            .build(schema_builder::compact_storage::yes);
+    BOOST_REQUIRE(static_compact_table->is_static_compact_table());
+    check_rejects_duplicate(*static_compact_table, true, "v");
 }
