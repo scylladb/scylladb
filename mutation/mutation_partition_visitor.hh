@@ -66,6 +66,9 @@ public:
     virtual void accept_row_cell(column_id id, atomic_cell_view) = 0;
 
     virtual void accept_row_cell(column_id id, collection_mutation_view) = 0;
+
+    // Called by accept() after everything else was fed.
+    virtual void accept_end_of_partition() {}
 };
 
 class async_mutation_partition_visitor {

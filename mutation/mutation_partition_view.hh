@@ -34,6 +34,7 @@ concept MutationViewVisitor = requires (T& visitor, tombstone t, atomic_cell ac,
             is_dummy::no, is_continuous::yes);
     visitor.accept_row_cell(column_id(), std::move(ac));
     visitor.accept_row_cell(column_id(), std::move(cm));
+    visitor.accept_end_of_partition();
 };
 
 template<typename T>
@@ -61,6 +62,7 @@ public:
     virtual stop_iteration accept_row(position_in_partition_view pipv, row_tombstone rt, row_marker rm, is_dummy, is_continuous) = 0;
     virtual void accept_row_cell(column_id, atomic_cell ac) = 0;
     virtual void accept_row_cell(column_id, collection_mutation cm) = 0;
+    virtual void accept_end_of_partition() {}
 };
 
 // View on serialized mutation partition. See mutation_partition_serializer.

@@ -940,6 +940,7 @@ void mutation_partition_v2::accept(const schema& s, mutation_partition_visitor& 
         });
         prev_pos = e.position();
     }
+    v.accept_end_of_partition();
 }
 
 void

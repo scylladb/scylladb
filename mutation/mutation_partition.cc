@@ -1244,6 +1244,68 @@ row::append_cell(const schema& s, column_kind kind, column_id id, atomic_cell_or
     put_cell(cells_height(s, kind), id, managed_bytes_view(value.data()), &value.data(), cell_hash_opt());
 }
 
+unsigned
+row::cell_appender::prepare_append(column_id id) {
+    auto block_index = block_index_of(id);
+    if (block_index != _block_index) {
+        flush();
+        _block_index = block_index;
+    }
+    auto slot = slot_of(id);
+    if (_builder.slots() & bitmask::bit<block_type::mask_type>(slot)) {
+        on_internal_error(mplog, format("row::cell_appender: column {} appended twice", id));
+    }
+    return slot;
+}
+
+void
+row::cell_appender::flush() {
+    if (_builder.empty()) {
+        return;
+    }
+    // While the row is empty, blocks go to the loader, which builds the row's tree
+    // in finish().
+    const bool load = _use_loader && _row._cells.empty();
+    if (auto* existing = load ? _loader.find_block(_block_index) : _row._cells.find_block(_block_index)) {
+        existing->for_each_cell([&] (const block_type::cell_entry& e) {
+            if (_builder.slots() & bitmask::bit<block_type::mask_type>(e.slot)) {
+                on_internal_error(mplog, format("row::cell_appender: column {} is already set", column_of(_block_index, e.slot)));
+            }
+            _builder.add_borrowed(e.slot, e.cell, e.hash, e.external_storage);
+        });
+    }
+    auto new_block = _builder.build();
+    try {
+        if (load) {
+            _loader.set_block(_block_index, std::move(new_block));
+        } else {
+            _row._cells.set_block(_height, _block_index, std::move(new_block));
+        }
+    } catch (...) {
+        _builder.roll_back(std::move(new_block));
+        throw;
+    }
+    _builder.clear();
+}
+
+void
+row::cell_appender::set_with_append_hint(column_id id, atomic_cell_or_collection&& cell) {
+    auto slot = prepare_append(id);
+    _builder.add_owned(slot, std::move(cell.data()), {});
+}
+
+void
+row::cell_appender::set_with_append_hint(column_id id, const atomic_cell_or_collection_view& cell) {
+    auto slot = prepare_append(id);
+    _builder.add_copy(slot, cell.data(), {});
+}
+
+void
+row::cell_appender::finish() {
+    flush();
+    _loader.load_into(_row._cells);
+}
+
 bool
 row::merge_block(const schema& s, column_kind kind, block_index_type block_index, const block_type* this_block,
         const block_type& other_block, bool steal,
@@ -2122,6 +2184,7 @@ void mutation_partition::accept(const schema& s, mutation_partition_visitor& v) 
             }
         });
     }
+    v.accept_end_of_partition();
 }
 
 void
