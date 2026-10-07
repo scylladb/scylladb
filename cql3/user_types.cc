@@ -11,6 +11,7 @@
 #include "utils/assert.hh"
 #include "cql3/user_types.hh"
 
+#include "cql3/constants.hh"
 #include "cql3/expr/evaluate.hh"
 #include "cql3/expr/expr-utils.hh"
 
@@ -18,12 +19,12 @@
 #include "types/user.hh"
 
 namespace cql3 {
-void user_types::setter::execute(mutation& m, const clustering_key_prefix& row_key, const update_parameters& params) {
+void user_types::setter::execute(mutation_cell_collector& m, const clustering_key_prefix& row_key, const update_parameters& params) {
     const cql3::raw_value value = expr::evaluate(*_e, params._options);
     execute(m, row_key, params, column, value);
 }
 
-void user_types::setter::execute(mutation& m, const clustering_key_prefix& row_key, const update_parameters& params, const column_definition& column, const cql3::raw_value& ut_value) {
+void user_types::setter::execute(mutation_cell_collector& m, const clustering_key_prefix& row_key, const update_parameters& params, const column_definition& column, const cql3::raw_value& ut_value) {
     auto& type = static_cast<const user_type_impl&>(*column.type);
     if (type.is_multi_cell()) {
         // Non-frozen user defined type.
@@ -60,15 +61,11 @@ void user_types::setter::execute(mutation& m, const clustering_key_prefix& row_k
 
         m.set_cell(row_key, column, std::move(mut).finish());
     } else {
-        if (!ut_value.is_null()) {
-            m.set_cell(row_key, column, params.make_cell(type, ut_value.view()));
-        } else {
-            m.set_cell(row_key, column, params.make_dead_cell());
-        }
+        constants::setter::execute(m, row_key, params, column, ut_value.view());
     }
 }
 
-void user_types::setter_by_field::execute(mutation& m, const clustering_key_prefix& row_key, const update_parameters& params) {
+void user_types::setter_by_field::execute(mutation_cell_collector& m, const clustering_key_prefix& row_key, const update_parameters& params) {
     throwing_assert(column.type->is_user_type() && column.type->is_multi_cell());
 
     auto value = expr::evaluate(*_e, params._options);
@@ -83,7 +80,7 @@ void user_types::setter_by_field::execute(mutation& m, const clustering_key_pref
     m.set_cell(row_key, column, std::move(mut).finish());
 }
 
-void user_types::deleter_by_field::execute(mutation& m, const clustering_key_prefix& row_key, const update_parameters& params) {
+void user_types::deleter_by_field::execute(mutation_cell_collector& m, const clustering_key_prefix& row_key, const update_parameters& params) {
     throwing_assert(column.type->is_user_type() && column.type->is_multi_cell());
 
     collection_mutation_writer mut(tombstone{});
