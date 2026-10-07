@@ -68,6 +68,10 @@ void resolve_condition_expression(parsed::condition_expression& ce,
 void validate_filter_expression(const parsed::condition_expression& ce);
 
 void validate_value(const rjson::value& v, const char* caller);
+// Like validate_value(v, caller), but if "nested" is true, also validates the
+// content of a number or binary value, as is needed for a value which is
+// stored nested in a list or map.
+void validate_value(const rjson::value& v, const char* caller, bool nested);
 
 bool condition_expression_on(const parsed::condition_expression& ce, std::string_view attribute);
 

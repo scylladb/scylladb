@@ -212,7 +212,9 @@ static void resolve_constant(parsed::constant& c,
                 throw api_error::validation(
                         fmt::format("ExpressionAttributeValues null value for entry '{}' required by expression", valref));
             }
-            validate_value(*value, "ExpressionAttributeValues");
+            // Validate the value fully, as if it were nested: an expression
+            // like "SET a.b = :v" stores it nested in a map or list.
+            validate_value(*value, "ExpressionAttributeValues", true);
             used_attribute_values.emplace(valref);
             c.set(*value);
         },
