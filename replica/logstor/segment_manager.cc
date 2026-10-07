@@ -310,6 +310,8 @@ class segment_manager_impl {
         uint64_t live_record_count{0};
         uint64_t separator_task_failures{0};
         uint64_t kept_segments{0};
+        uint64_t separator_enqueue_waits{0};
+        std::chrono::steady_clock::duration separator_enqueue_wait_time{0};
     };
 
     segment_geometry _geometry;
@@ -664,6 +666,8 @@ private:
     segment_sequence allocate_segment_seq() noexcept {
         return _next_segment_seq++;
     }
+    // Puts the task in the separator task queue, and waits while the queue has no room.
+    future<> enqueue_separator_task(separator_task);
     future<> run_separator_fiber();
 
     future<> write_to_separator(std::vector<separator_record>&, segment_position chunk_position, segment_ref, segment_sequence);
@@ -1013,6 +1017,10 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config, table_
                        sm::description("Number of segments that are not freed until the node restarts, because the index can still point into them.")),
         sm::make_gauge("separator_task_queue_size", [this]() { return _separator_task_queue.size(); },
                        sm::description("Current number of pending tasks in the separator task queue.")),
+        sm::make_counter("separator_enqueue_waits", _stats.separator_enqueue_waits,
+                       sm::description("Counts the flushes of a write buffer that waited for room in the separator task queue.")),
+        sm::make_counter("separator_enqueue_wait_time_ms", [this] { return std::chrono::duration<double, std::milli>(_stats.separator_enqueue_wait_time).count(); },
+                       sm::description("Counts the milliseconds that flushes of a write buffer waited for room in the separator task queue.")),
     });
 }
 
@@ -1100,6 +1108,20 @@ future<> segment_manager_impl::stop() {
     logstor_logger.info("Segment manager stopped");
 }
 
+future<> segment_manager_impl::enqueue_separator_task(separator_task task) {
+    std::optional<std::chrono::steady_clock::time_point> wait_start;
+    if (_separator_task_queue.full() || _separator_enqueue_sem.available_units() <= 0) {
+        ++_stats.separator_enqueue_waits;
+        wait_start = std::chrono::steady_clock::now();
+    }
+    co_await with_semaphore(_separator_enqueue_sem, 1, [&] {
+        return _separator_task_queue.push_eventually(std::move(task));
+    });
+    if (wait_start) {
+        _stats.separator_enqueue_wait_time += std::chrono::steady_clock::now() - *wait_start;
+    }
+}
+
 future<> segment_manager_impl::run_separator_fiber() {
     while (true) {
         separator_task task;
@@ -1176,14 +1198,12 @@ future<> segment_manager_impl::write(mixed_write_buffer& wb) {
             keep_guard.cancel();
             break;
         }
-        co_await with_semaphore(_separator_enqueue_sem, 1, [&] {
-            return _separator_task_queue.push_eventually(separator_task{
-                .records = std::move(records),
-                .chunk_position = pos,
-                .keep_guard = std::move(keep_guard),
-                .seq_num = seq_num,
-                .write_op = std::move(write_op),
-            });
+        co_await enqueue_separator_task(separator_task{
+            .records = std::move(records),
+            .chunk_position = pos,
+            .keep_guard = std::move(keep_guard),
+            .seq_num = seq_num,
+            .write_op = std::move(write_op),
         });
         break;
     }
