@@ -2961,6 +2961,138 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_close_waits_for_a_flush_that_sta
     }
 }
 
+// Checks that the separator asks for its floor of shares while a task runs and the task queue is
+// empty, for more shares with each task in the queue, and for its maximum at a full queue. Also
+// checks that the flush that finds the queue full counts as one wait.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_wants_more_shares_as_its_queue_fills) {
+    constexpr float floor_shares = 300;
+    constexpr float max_shares = 1000;
+
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    auto& sm = ls.get_segment_manager();
+
+    // The first separator task of the group waits at the injection for its separator buffer, so
+    // the tasks of the later writes stay in the queue.
+    constexpr std::string_view allocated = "logstor_separator_buffer_allocated";
+    auto& injector = utils::get_local_injector();
+    injector.enable(allocated);
+    auto disable = seastar::defer([&injector, allocated] noexcept { injector.disable(allocated); });
+    // A check that fails must not leave the task at the injection, because the stop waits for it.
+    auto release = seastar::defer([&injector, allocated] noexcept { injector.receive_message(allocated); });
+
+    const auto queue_size = [] { return size_t(read_segment_manager_metric("separator_task_queue_size")); };
+    const auto waits = [] { return uint64_t(read_segment_manager_metric("separator_enqueue_waits")); };
+    size_t next_key = 0;
+    auto write = [&] {
+        auto m = make_kv_mutation(schema, fmt::format("pk{}", next_key++), "value");
+        ls.write(m, cg.target(), db::no_timeout).get();
+    };
+
+    BOOST_REQUIRE_EQUAL(sm.separator_wanted_shares(), 0.0f);
+
+    write();
+    BOOST_REQUIRE(eventually_true([&] { return injector.waiters(allocated) == 1; }));
+    BOOST_REQUIRE_EQUAL(queue_size(), 0u);
+    BOOST_REQUIRE_EQUAL(sm.separator_wanted_shares(), floor_shares);
+
+    // Each later write adds one task to the queue, until a flush finds the queue full and waits.
+    float shares = floor_shares;
+    size_t queued = 0;
+    while (true) {
+        write();
+        BOOST_REQUIRE(eventually_true([&] { return queue_size() == queued + 1 || waits() == 1; }));
+        if (waits() == 1) {
+            break;
+        }
+        ++queued;
+        BOOST_REQUIRE_GT(sm.separator_wanted_shares(), shares);
+        shares = sm.separator_wanted_shares();
+    }
+    BOOST_REQUIRE_EQUAL(queue_size(), queued);
+    BOOST_REQUIRE_EQUAL(shares, max_shares);
+
+    release.cancel();
+    injector.receive_message(allocated);
+    ls.flush_to_separator().get();
+    BOOST_REQUIRE_EQUAL(queue_size(), 0u);
+    BOOST_REQUIRE_EQUAL(waits(), 1u);
+    BOOST_REQUIRE_GT(read_segment_manager_metric("separator_enqueue_wait_time_ms"), 0.0);
+}
+
+// Checks that the separator asks only for its floor of shares while a separator flush waits for a
+// segment, although its task queue holds tasks, and that it asks for more when the wait ends.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_wants_floor_shares_during_a_segment_wait) {
+    constexpr float floor_shares = 300;
+
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    test_table_catalog no_tables;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker, no_tables);
+    ls.do_recovery().get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    auto& sm = ls.get_segment_manager();
+    auto& injector = utils::get_local_injector();
+
+    const auto queue_size = [] { return size_t(read_segment_manager_metric("separator_task_queue_size")); };
+    size_t next_key = 0;
+    auto write = [&] {
+        auto m = make_kv_mutation(schema, fmt::format("pk{}", next_key++), "value");
+        ls.write(m, cg.target(), db::no_timeout).get();
+    };
+
+    write();
+    ls.flush_to_separator().get();
+
+    constexpr std::string_view segment_wait = "logstor_segment_pool_wait";
+    injector.enable(segment_wait);
+    auto disable_segment_wait = seastar::defer([&injector, segment_wait] noexcept { injector.disable(segment_wait); });
+    auto flush = cg.flush_separator();
+    // A check that fails must not leave the flush at the injection, because the stop waits for it.
+    auto release_flush = seastar::defer([&] noexcept {
+        injector.receive_message(segment_wait);
+        flush.wait();
+        flush.ignore_ready_future();
+    });
+    BOOST_REQUIRE(eventually_true([&] { return injector.waiters(segment_wait) == 1; }));
+
+    // The task of the next write waits for the other separator buffer of the group, so the tasks of
+    // the later writes stay in the queue.
+    constexpr std::string_view allocated = "logstor_separator_buffer_allocated";
+    injector.enable(allocated);
+    auto disable_allocated = seastar::defer([&injector, allocated] noexcept { injector.disable(allocated); });
+    // The separator tasks use the group, so they must end before the group is destroyed.
+    auto drain_separator = seastar::defer([&] noexcept {
+        injector.receive_message(allocated);
+        ls.flush_to_separator().get();
+    });
+    write();
+    BOOST_REQUIRE(eventually_true([&] { return injector.waiters(allocated) == 1; }));
+    write();
+    BOOST_REQUIRE(eventually_true([&] { return queue_size() == 1; }));
+    BOOST_REQUIRE_EQUAL(sm.separator_wanted_shares(), floor_shares);
+
+    release_flush.cancel();
+    injector.receive_message(segment_wait);
+    flush.get();
+    BOOST_REQUIRE_EQUAL(queue_size(), 1u);
+    BOOST_REQUIRE_GT(sm.separator_wanted_shares(), floor_shares);
+}
+
 #endif // SCYLLA_ENABLE_ERROR_INJECTION
 
 // The live bytes of a segment set are maintained as segments are linked, freed from and unlinked,

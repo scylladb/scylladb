@@ -287,7 +287,9 @@ private:
 
     seg_ptr pop(write_source src) noexcept;
 
-    future<seg_ptr> wait_for_segment(write_source src, abort_source* as);
+    // If `injected` is true, the wait first waits for a message to the error injection, and the pool
+    // can hold a segment for this source.
+    future<seg_ptr> wait_for_segment(write_source src, abort_source* as, bool injected);
 
     // Fails each consumer that waits for a segment now. A consumer that starts to wait after this
     // call is not failed.
