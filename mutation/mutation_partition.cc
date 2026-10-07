@@ -2077,28 +2077,37 @@ deletable_row deletable_row::difference(const schema& s, column_kind kind, const
 row row::difference(const schema& s, column_kind kind, const row& other) const
 {
     row r;
-    for_each_cell([&] (column_id id, atomic_cell_or_collection_view c) {
-        auto& cdef = s.column_at(kind, id);
-        auto other_cell = other.find_cell(id);
-        if (!other_cell) {
-            r.append_cell(s, kind, id, c.copy(*cdef.type));
-        } else if (cdef.is_counter()) {
-            auto cell = counter_cell_view::difference(c.as_atomic_cell(cdef), other_cell->as_atomic_cell(cdef));
-            if (cell) {
-                r.append_cell(s, kind, id, std::move(*cell));
+    cell_appender cells(r, s, kind);
+    _cells.for_each_block_with_peer(other._cells, [&] (block_index_type block_index, const block_type& block, const block_type* other_block) {
+        const auto other_present = other_block ? other_block->present() : block_type::mask_type(0);
+        block.for_each_cell([&] (const block_type::cell_entry& e) {
+            const auto id = column_of(block_index, e.slot);
+            auto& cdef = s.column_at(kind, id);
+            const auto c = atomic_cell_or_collection_view(e.cell);
+            if (!(other_present & bitmask::bit<block_type::mask_type>(e.slot))) {
+                cells.set_with_append_hint(id, c);
+                return;
             }
-        } else if (cdef.is_atomic()) {
-            if (compare_atomic_cell_for_merge(c.as_atomic_cell(cdef), other_cell->as_atomic_cell(cdef)) > 0) {
-                r.append_cell(s, kind, id, c.copy(*cdef.type));
+            const auto other_cell = atomic_cell_or_collection_view(other_block->cell(e.slot));
+            if (cdef.is_counter()) {
+                auto cell = counter_cell_view::difference(c.as_atomic_cell(cdef), other_cell.as_atomic_cell(cdef));
+                if (cell) {
+                    cells.set_with_append_hint(id, std::move(*cell));
+                }
+            } else if (cdef.is_atomic()) {
+                if (compare_atomic_cell_for_merge(c.as_atomic_cell(cdef), other_cell.as_atomic_cell(cdef)) > 0) {
+                    cells.set_with_append_hint(id, c);
+                }
+            } else {
+                auto diff = ::difference(*cdef.type,
+                        c.as_collection_mutation(), other_cell.as_collection_mutation());
+                if (!static_cast<collection_mutation_view>(diff).empty()) {
+                    cells.set_with_append_hint(id, std::move(diff));
+                }
             }
-        } else {
-            auto diff = ::difference(*cdef.type,
-                    c.as_collection_mutation(), other_cell->as_collection_mutation());
-            if (!static_cast<collection_mutation_view>(diff).empty()) {
-                r.append_cell(s, kind, id, std::move(diff));
-            }
-        }
+        });
     });
+    cells.finish();
     return r;
 }
 
