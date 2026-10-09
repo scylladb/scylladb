@@ -10,9 +10,13 @@
 
 #include <algorithm>
 #include <optional>
+#include <stdexcept>
 
 #include <boost/variant/apply_visitor.hpp>
 #include <boost/variant/static_visitor.hpp>
+#include <fmt/format.h>
+#include <seastar/core/on_internal_error.hh>
+#include <seastar/util/log.hh>
 
 #include "mutation/converting_mutation_partition_applier.hh"
 #include "mutation/frozen_mutation.hh"
@@ -20,6 +24,7 @@
 #include "mutation/mutation_partition_serializer.hh"
 #include "mutation/mutation_partition_view.hh"
 #include "partition_builder.hh"
+#include "replica/logstor/column_mapping_registry.hh"
 #include "replica/logstor/single_row_partition.hh"
 #include "schema/schema.hh"
 #include "serializer_impl.hh"
@@ -28,58 +33,31 @@
 
 namespace replica::logstor {
 
+extern seastar::logger logstor_logger;
+
 namespace {
 
-// Writes the partition field of a record value. Both overloads write the same bytes: the first
-// encodes a partition from memory, the second copies one that is already encoded.
+// The record value is the partition that the record holds, encoded as a canonical_mutation
+// without the data that the record_header already carries (the table id, the partition key and the
+// schema version) and without the column mapping, which the schema table of the chunk holds. The
+// rest is the IDL-serialized mutation_partition, as mutation_partition_serializer writes it.
+//
+// Both overloads write the same bytes: the first encodes a partition from memory, the second
+// copies one that is already encoded.
 template <typename Output>
-void write_partition(Output& out, const schema& s, const mutation_partition& p) {
+void write_record_value(Output& out, const schema& s, const mutation_partition& p) {
     mutation_partition_serializer(s, p).write(ser::writer_of_mutation_partition<Output>(out));
 }
 
 template <typename Output>
-void write_partition(Output& out, const schema&, const ser::mutation_partition_view& p) {
+void write_record_value(Output& out, const ser::mutation_partition_view& p) {
     ser::serialize(out, p);
 }
 
-// The record value is the partition the record holds, encoded as a canonical_mutation stripped
-// of what the record_header already carries: the table id, the partition key and the schema
-// version. What is left is the column mapping of the schema the record was written under and
-// the IDL-serialized mutation_partition, each written by the serializer that canonical_mutation
-// uses for it.
-//
-//        column_mapping       ser::serializer<column_mapping>, from idl/mutation.idl.hh
-//        mutation_partition   ser::serializer<mutation_partition>, as mutation_partition_serializer
-//                             writes it
-template <typename Output, typename Partition>
-void write_record_value(Output& out, const schema& s, const Partition& p) {
-    ser::serialize(out, s.get_column_mapping());
-    write_partition(out, s, p);
-}
-
-// Reads a record value field by field, in the order above: the caller either reads or skips
-// the mapping, and then reads the partition.
 template <typename Input>
-class record_value_reader {
-    Input& _in;
-
-public:
-    explicit record_value_reader(Input& in)
-        : _in(in)
-    { }
-
-    column_mapping read_mapping() {
-        return ser::deserialize(_in, std::type_identity<column_mapping>{});
-    }
-
-    void skip_mapping() {
-        ser::skip(_in, std::type_identity<column_mapping>{});
-    }
-
-    ser::mutation_partition_view read_partition() {
-        return ser::deserialize(_in, std::type_identity<ser::mutation_partition_view>{});
-    }
-};
+ser::mutation_partition_view read_record_value(Input& in) {
+    return ser::deserialize(in, std::type_identity<ser::mutation_partition_view>{});
+}
 
 // Returns the serialized partition of a frozen mutation.
 ser::mutation_partition_view frozen_partition(const frozen_mutation& m) {
@@ -110,6 +88,18 @@ std::optional<api::timestamp_type> marker_timestamp(
         }
     };
     return boost::apply_visitor(visitor(), marker);
+}
+
+// Returns the column mapping that converts a record written under another schema version than `s`.
+// The registry has the mapping of the version of each live record, so a missing mapping is an
+// internal error.
+const column_mapping& mapping_for_conversion(const column_mapping_registry& mappings, const record_header& h, const schema& s) {
+    const auto* entry = mappings.find(h.table, h.schema_version);
+    if (!entry) [[unlikely]] {
+        on_internal_error(logstor_logger, fmt::format("Record of table {} ({}.{}) has schema version {}, which has no column mapping for the table",
+                h.table, s.ks_name(), s.cf_name(), h.schema_version));
+    }
+    return entry->mapping;
 }
 
 } // anonymous namespace
@@ -167,33 +157,30 @@ record_value encode_record_value(const mutation& m) {
     return record_value(std::move(out));
 }
 
-record_value encode_record_value(const frozen_mutation& m, const schema& s) {
+record_value encode_record_value(const frozen_mutation& m) {
     bytes_ostream out;
-    write_record_value(out, s, frozen_partition(m));
+    write_record_value(out, frozen_partition(m));
     return record_value(std::move(out));
 }
 
-single_row_partition decode_record_value(const record_value& v, const schema& s, const record_header& h) {
+single_row_partition decode_record_value(const record_value& v, const schema& s, const record_header& h, const column_mapping_registry& mappings) {
     if (s.id() != h.table) {
         throw std::runtime_error(format("logstor: record of table {} decoded with the schema of table {} ({}.{})",
                 h.table, s.id(), s.ks_name(), s.cf_name()));
     }
 
     auto in = ser::as_input_stream(v.representation());
-    record_value_reader reader(in);
+    auto partition_view = mutation_partition_view::from_view(read_record_value(in));
 
     // Decode into a mutation_partition, then move the row out of it.
     mutation_partition p(s);
     if (h.schema_version == s.version()) {
-        reader.skip_mapping();
-        auto partition_view = mutation_partition_view::from_view(reader.read_partition());
         partition_builder b(s, p);
         partition_view.accept(s, b);
     } else {
-        column_mapping cm = reader.read_mapping();
-        converting_mutation_partition_applier applier(cm, s, p);
-        auto partition_view = mutation_partition_view::from_view(reader.read_partition());
-        partition_view.accept(cm, applier);
+        const auto& mapping = mapping_for_conversion(mappings, h, s);
+        converting_mutation_partition_applier applier(mapping, s, p);
+        partition_view.accept(mapping, applier);
     }
     return to_single_row_partition(std::move(p), s, h.key.key());
 }
