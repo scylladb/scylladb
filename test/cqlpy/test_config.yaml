@@ -1,3 +1,14 @@
+dirties_cluster:
+  - test_native_transport
+  # Move the server's clocks forward and back: the timeuuids now()
+  # generates stay ahead of the clock for a while.
+  - test_batch
+  - test_compaction
+  - test_dtest
+  - test_materialized_view_old
+  - test_secondary_index
+  - test_ttl
+  - test_using_timestamp
 extra_scylla_cmdline_options:
   - '--rf-rack-valid-keyspaces=1'
   - '--enable-tablets=true'
