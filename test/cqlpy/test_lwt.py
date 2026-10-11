@@ -336,7 +336,6 @@ def test_lwt_insert_if_not_exists(cql, table1):
 
 # Similarly to the above test, INSERT JSON should also accept IF NOT EXISTS
 # and work as expected with it. Reproduces issue #8682.
-@pytest.mark.xfail(reason="issue #8682")
 def test_lwt_insert_json_if_not_exists(cql, table1):
     p = unique_key_int()
     # The row doesn't yet exist, IF NOT EXISTS will insert it.
@@ -354,6 +353,59 @@ def test_lwt_insert_json_if_not_exists(cql, table1):
     # The following assert failed in #8682 (the INSERT was done despite the
     # row existing).
     assert list(cql.execute(f'SELECT * FROM {table1} WHERE p={p}')) == [(p, 1, None, 1)]
+
+# INSERT JSON ... IF NOT EXISTS checks if the *row* exists, not the partition:
+# A new clustering row in an existing partition (which here even has a static
+# column set) is inserted. Reproduces issue #8682.
+def test_lwt_insert_json_if_not_exists_new_row(cql, table1):
+    p = unique_key_int()
+    cql.execute(f'INSERT INTO {table1}(p, c, r, s) values ({p}, 1, 1, 1)')
+    rs = list(cql.execute("""INSERT INTO %s JSON '{"p": %s, "c": 2, "r": 2}' IF NOT EXISTS""" % (table1, p)))
+    assert len(rs) == 1 and rs[0].applied
+    rs = list(cql.execute("""INSERT INTO %s JSON '{"p": %s, "c": 2, "r": 3}' IF NOT EXISTS""" % (table1, p)))
+    assert len(rs) == 1 and not rs[0].applied
+    # We don't check the static column s here, because INSERT JSON should set
+    # it to null (DEFAULT NULL), and Scylla doesn't (SCYLLADB-4465).
+    assert list(cql.execute(f'SELECT p, c, r FROM {table1} WHERE p={p}')) == [(p, 1, 1), (p, 2, 2)]
+
+# INSERT JSON ... IF NOT EXISTS in a table without clustering columns, and
+# with the JSON value given as a bind variable of a prepared statement.
+# Reproduces issue #8682.
+def test_lwt_insert_json_if_not_exists_prepared(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, r int') as table:
+        p = unique_key_int()
+        stmt = cql.prepare(f'INSERT INTO {table} JSON ? IF NOT EXISTS')
+        rs = list(cql.execute(stmt, [f'{{"p": {p}, "r": 1}}']))
+        assert len(rs) == 1 and rs[0].applied
+        rs = list(cql.execute(stmt, [f'{{"p": {p}, "r": 2}}']))
+        assert len(rs) == 1 and not rs[0].applied
+        assert list(cql.execute(f'SELECT p, r FROM {table} WHERE p={p}')) == [(p, 1)]
+
+# INSERT JSON ... IF NOT EXISTS in a COMPACT STORAGE table without regular
+# columns. Such a table has a hidden regular column, which a conditional write
+# must not return with the existing row: its type, "empty", can't be sent to
+# the client, and trying to send it crashed the node (#12815). INSERT JSON
+# reaches this code since it became a conditional write (#8682). It's
+# scylla_only because Cassandra no longer allows creating COMPACT STORAGE
+# tables.
+def test_lwt_insert_json_if_not_exists_compact_storage(cql, test_keyspace, compact_storage, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c int, PRIMARY KEY (p, c)', 'WITH COMPACT STORAGE') as table:
+        p = unique_key_int()
+        # Check that INSERT JSON ... IF NOT EXISTS inserts a new row.
+        rs = cql.execute(f"""INSERT INTO {table} JSON '{{"p": {p}, "c": 1}}' IF NOT EXISTS""")
+        assert rs.one().applied
+        # Check that the existing row is returned without the hidden column,
+        # also by a prepared statement and in a batch.
+        rs = cql.execute(f"""INSERT INTO {table} JSON '{{"p": {p}, "c": 1}}' IF NOT EXISTS""")
+        assert rs.column_names == ['[applied]', 'p', 'c']
+        assert tuple(rs.one()) == (False, p, 1)
+        stmt = cql.prepare(f'INSERT INTO {table} JSON ? IF NOT EXISTS')
+        assert tuple(cql.execute(stmt, [f'{{"p": {p}, "c": 1}}']).one()) == (False, p, 1)
+        rs = cql.execute(f"""BEGIN BATCH INSERT INTO {table} JSON '{{"p": {p}, "c": 1}}' IF NOT EXISTS; INSERT INTO {table} JSON '{{"p": {p}, "c": 2}}' IF NOT EXISTS; APPLY BATCH""")
+        assert rs.column_names == ['[applied]', 'p', 'c']
+        assert tuple(rs.one()) == (False, p, 1)
+        # Check that none of the failed writes wrote anything.
+        assert list(cql.execute(f'SELECT * FROM {table} WHERE p = {p}')) == [(p, 1)]
 
 # Test that the counter syntax SET i = i + 1 is not allowed on non-counter
 # columns. This prepares us to test the same thing for LWT updates, in the
