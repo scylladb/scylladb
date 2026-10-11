@@ -874,6 +874,28 @@ bool abstract_type::is_string() const {
     return visit(*this, visitor{});
 }
 
+template <typename T>
+constexpr bool is_emptyable = false;
+template <typename T>
+constexpr bool is_emptyable<emptyable<T>> = true;
+
+bool abstract_type::is_empty_value_meaningless() const {
+    return visit(*this, [] <typename T> (const T& t) {
+        if constexpr (std::is_same_v<T, reversed_type_impl>) {
+            return t.underlying_type()->is_empty_value_meaningless();
+        } else if constexpr (std::is_same_v<T, counter_type_impl>) {
+            // A counter has no native_type, but its values are bigints.
+            return true;
+        } else if constexpr (requires { typename T::native_type; }) {
+            // Scylla represents the empty value specially (emptyable<T>)
+            // exactly for the types where it isn't an ordinary value.
+            return is_emptyable<typename T::native_type>;
+        } else {
+            return false;
+        }
+    });
+}
+
 template<typename Predicate>
 requires CanHandleAllTypes<Predicate>
 static bool find(const abstract_type& t, const Predicate& f) {
