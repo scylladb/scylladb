@@ -333,7 +333,10 @@ query::clustering_row_ranges insert_prepared_json_statement::create_clustering_r
 
 void insert_prepared_json_statement::execute_operations_for_key(mutation& m, const clustering_key_prefix& prefix, const update_parameters& params, const json_cache_opt& json_cache) const {
     mutation_cell_collector cells(m, prefix);
-    for (const auto& def : s->regular_columns()) {
+    // Like a regular INSERT, INSERT JSON can write both static and regular
+    // columns. A column missing from the JSON value is set to null, unless
+    // DEFAULT UNSET was specified.
+    for (const auto& def : s->static_and_regular_columns()) {
         // A hidden column isn't set by the JSON value. In particular, setting
         // the hidden column of a COMPACT STORAGE table to null would delete
         // the row which open_row() created.
