@@ -110,8 +110,8 @@ an application keep writing tuples of the old type after ``ALTER TABLE`` adds co
 Apache Cassandra rejects such a list. ``SELECT JSON`` and ``toJson()`` always return all of a tuple's components, with
 ``null`` for a missing component.
 
-An empty string is not a valid value of a numeric type (such as ``int`` or ``float``), ``uuid``, ``timeuuid``,
-``boolean``, ``blob`` or ``duration``, and is rejected.
+An empty string is a valid value only of the string types ``ascii``, ``text`` and ``varchar``. For all other types, it
+is rejected.
 
 The fromJson() Function
 ^^^^^^^^^^^^^^^^^^^^^^^
