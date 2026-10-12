@@ -38,6 +38,7 @@ target_link_libraries(alternator
     cql3
     idl
     absl::headers
+    ICU::uc
     ZLIB::ZLIB)
 
 if (Scylla_USE_PRECOMPILED_HEADER_USE)
