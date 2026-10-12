@@ -7,6 +7,7 @@
 Test replacing node in different scenarios
 """
 import time
+from test import DEBUG_MODES
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import wait_for_token_ring_and_group0_consistency, wait_for_cql_and_get_hosts, wait_for
@@ -133,3 +134,19 @@ async def test_replace_reuse_ip_using_host_id(manager: ScyllaClusterManager) -> 
     replace_cfg = ReplaceConfig(replaced_id = servers[0].server_id, reuse_ip_addr = True, use_host_id = True)
     await manager.server_add(replace_cfg)
     await wait_for_token_ring_and_group0_consistency(manager, time.time() + 30)
+
+
+@pytest.mark.skip_mode(mode=["dev", "sanitize", *DEBUG_MODES], reason="scylla-dtest gates on it in release mode only")
+@pytest.mark.parametrize("rbo", [True, False], ids=["rbo_enabled", "rbo_disabled"])
+async def test_replace_after_full_cluster_restart(manager: ScyllaClusterManager, rbo) -> None:
+    """Stop the whole cluster, start all nodes but one, and replace that one."""
+    config = {"enable_repair_based_node_ops": rbo}
+    servers = await manager.servers_add(3, config=config, auto_rack_dc="dc1")
+    for s in servers:
+        await manager.server_stop_gracefully(s.server_id)
+    for s in servers[:2]:
+        await manager.server_start(s.server_id)
+    replace_cfg = ReplaceConfig(replaced_id=servers[2].server_id, reuse_ip_addr=False, use_host_id=True)
+    await manager.server_add(replace_cfg, config=config, property_file=servers[2].property_file())
+    await wait_for_token_ring_and_group0_consistency(manager, time.time() + 30)
+
