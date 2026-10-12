@@ -169,3 +169,4 @@ def test_empty_compression_disables_compression(cql, test_keyspace, table_lz4):
     with new_test_table(cql, test_keyspace, "p int primary key, v int", "with compression = {}") as table:
         # Check that a table created with compression = {} isn't compressed.
         assert not is_compressed(cql, table)
+
