@@ -755,6 +755,47 @@ def test_query_paging_deleted_items(dynamodb, test_table_sn, scylla_only):
                 # ended on a deleted item.
                 assert any(c not in live for c in start_keys)
 
+# Alternator never writes range tombstones (deletions of a range of sort
+# keys), but they can be written through CQL. A page may end on a range
+# tombstone's boundary, a position between items, which a LastEvaluatedKey -
+# which only has the key attributes - can't represent. Check that paging such
+# a query neither skips an item, nor gets stuck - returning the same
+# LastEvaluatedKey over and over - as it used to, but either returns the
+# right items or fails with a clear error. The test is scylla_only because
+# it uses CQL and lowers Scylla's query_tombstone_page_limit.
+def test_query_paging_cql_range_tombstones(dynamodb, cql, test_table_ss, scylla_only):
+    p = random_string()
+    # 'l' and 'y' are just after the end of a range tombstone, so a page may
+    # end just before them.
+    live = ['a', 'l', 'm', 'y', 'zz']
+    with test_table_ss.batch_writer() as batch:
+        for c in live:
+            batch.put_item({'p': p, 'c': c})
+    ks = 'alternator_' + test_table_ss.name
+    for low, high in [('b', 'l'), ('n', 'y')]:
+        cql.execute(f'DELETE FROM "{ks}"."{test_table_ss.name}" WHERE p = %s AND c > %s AND c < %s',
+            [p, low, high])
+    key_conditions = {'p': {'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}}
+    # Before range tombstones were refused, paging got stuck with a limit of
+    # 1, and skipped 'l' and 'y' with a limit of 2.
+    for tombstone_limit in ['1', '2']:
+        with scylla_config_temporary(dynamodb, 'query_tombstone_page_limit', tombstone_limit):
+            try:
+                response = test_table_ss.query(ConsistentRead=True, KeyConditions=key_conditions)
+                items = response['Items']
+                start_keys = []
+                while 'LastEvaluatedKey' in response:
+                    start_key = response['LastEvaluatedKey']
+                    # If a LastEvaluatedKey repeats, paging is stuck in a loop.
+                    assert start_key not in start_keys, f'paging is stuck at {start_key}'
+                    start_keys.append(start_key)
+                    response = test_table_ss.query(ConsistentRead=True, KeyConditions=key_conditions,
+                        ExclusiveStartKey=start_key)
+                    items.extend(response['Items'])
+                assert [x['c'] for x in items] == live
+            except ClientError as e:
+                assert 'ValidationException' in str(e) and 'range tombstone' in str(e)
+
 # Test paging, in both directions, of a query with a sort key condition, when
 # a page ends with the last item in the condition's range: Paging must return
 # all the items. Such a page has no LastEvaluatedKey, because no item can
