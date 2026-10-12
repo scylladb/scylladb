@@ -646,6 +646,32 @@ functions::try_get(data_dictionary::database db,
         };
     }
 
+    // A frozen collection or UDT can be passed to a parameter of the same
+    // non-frozen type, and vice versa, but a function may be overloaded with
+    // both. When several overloads are merely assignable (e.g., because
+    // another argument is a bind marker), prefer the ones which don't need
+    // to ignore the frozenness of an argument whose type is known.
+    if (exact_matches.empty() && compatibles.size() > 1) {
+        auto differs_only_in_frozenness = [] (const data_type& arg, const data_type& param) {
+            auto t = arg->underlying_type();
+            return t != param && t->freeze() == param->freeze();
+        };
+        auto needs_frozenness_ignored = [&] (const shared_ptr<function>& fun) {
+            for (size_t i = 0; i < provided_args.size(); ++i) {
+                auto type = provided_args[i] ? provided_args[i]->assignment_testable_type_opt() : std::nullopt;
+                if (type && differs_only_in_frozenness(*type, fun->arg_types()[i])) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        std::vector<shared_ptr<function>> preferred;
+        std::ranges::copy_if(compatibles, std::back_inserter(preferred), std::not_fn(needs_frozenness_ignored));
+        if (!preferred.empty()) {
+            compatibles = std::move(preferred);
+        }
+    }
+
     // We favor exact matches over merely-assignable ones, but several exact matches - for
     // example a native function and a user function of the same signature - are just as
     // ambiguous as several assignable ones.
