@@ -654,6 +654,10 @@ def test_gsi_composite_updatetable_backfill(dynamodb):
             item = {"p": random_string(), "a": "common", "b": "shared", "c": f"val{i}"}
             table.put_item(Item=item)
             items.append(item)
+        # An item with an empty value in one of the GSI's key attributes is
+        # not added to the GSI, like an item without this attribute (#9424).
+        table.put_item(Item={"p": random_string(), "a": "", "b": "shared", "c": "val5"})
+        table.put_item(Item={"p": random_string(), "a": "common", "b": "shared", "c": ""})
         # Now create the composite GSI
         dynamodb.meta.client.update_table(
             TableName=table.name,
