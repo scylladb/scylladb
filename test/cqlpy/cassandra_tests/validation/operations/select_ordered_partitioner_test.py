@@ -197,7 +197,6 @@ def testSingleColumnPartitionKeyWithTokenNonTokenRestrictionsMix(cql, test_keysp
 
 # Reproduces #2060 (restricting both token(a, b) and the partition key
 # columns a and b)
-@pytest.mark.xfail(reason="#2060")
 def testMultiColumnPartitionKeyWithTokenNonTokenRestrictionsMix(cql, test_keyspace):
     with create_table(cql, test_keyspace, "(a int, b int, c int, primary key((a, b)))") as table:
         execute(cql, table, "INSERT INTO %s (a, b, c) VALUES (0, 0, 0);")
