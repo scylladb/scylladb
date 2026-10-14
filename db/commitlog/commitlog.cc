@@ -594,6 +594,9 @@ private:
     future<> _background_sync;
     seastar::named_gate _gate;
     uint64_t _new_counter = 0;
+    // The number of segment allocations that wait at the disk limit for a
+    // recycled segment.
+    uint64_t _allocations_waiting_for_space = 0;
     uint32_t _frag_id_counter = 0;
     std::optional<size_t> _disk_write_alignment;
     future<> _pending_deletes = make_ready_future<>();
@@ -2355,8 +2358,20 @@ void db::commitlog::segment_manager::flush_segments(uint64_t size_to_remove) {
         }
 
         auto rp = replay_position(s->_desc.id, db::position_type(s->size_on_disk()));
-        if (rp <= _flush_position) {
-            // already requested.
+        const bool requested = rp <= _flush_position;
+        // The front segment holds back every newer one from deletion, so its
+        // flush is requested again even if it was requested before.
+        if (requested && s != _segments.front()) {
+            continue;
+        }
+
+        for (auto& id : s->_cf_dirty |  std::views::keys) {
+            auto& target_high = ids[id];
+            target_high = std::max(target_high, rp);
+        }
+
+        if (requested) {
+            // Its bytes were counted when its flush was first requested.
             continue;
         }
 
@@ -2364,11 +2379,6 @@ void db::commitlog::segment_manager::flush_segments(uint64_t size_to_remove) {
         auto waste = s->_waste;
 
         flushing += size - waste;
-
-        for (auto& id : s->_cf_dirty |  std::views::keys) {
-            auto& target_high = ids[id];
-            target_high = std::max(target_high, rp);
-        }
 
         if (size_to_remove != 0) {
             if (n <= size) {
@@ -2392,7 +2402,7 @@ void db::commitlog::segment_manager::flush_segments(uint64_t size_to_remove) {
         }
     }
 
-    _flush_position = high;
+    _flush_position = std::max(_flush_position, high);
     totals.bytes_flush_requested += flushing;
 }
 
@@ -2409,8 +2419,10 @@ void db::commitlog::segment_manager::check_no_data_older_than_allowed() {
 
     for (auto& s : _segments) {
         auto rp = replay_position(s->_desc.id, db::position_type(s->size_on_disk()));
-        if (rp <= _flush_position) {
-            // already requested.
+        const bool requested = rp <= _flush_position;
+        // The front segment holds back every newer one from deletion, so its
+        // flush is requested again even if it was requested before.
+        if (requested && s != _segments.front()) {
             continue;
         }
 
@@ -2446,7 +2458,9 @@ void db::commitlog::segment_manager::check_no_data_older_than_allowed() {
         }
 
         // segments are sequential. Can't start becoming older.
-        if (!any_found) {
+        // A requested front segment may hold no expired data because its tables
+        // have flushed already, so the newer segments are still checked.
+        if (!any_found && !requested) {
             break;
         }
     }
@@ -2463,7 +2477,7 @@ void db::commitlog::segment_manager::check_no_data_older_than_allowed() {
                 }
             }
         }
-        _flush_position = *high;
+        _flush_position = std::max(_flush_position, *high);
     }
 }
 
@@ -2612,6 +2626,7 @@ future<db::commitlog::segment_manager::sseg_ptr> db::commitlog::segment_manager:
                 _new_counter = 0; // zero this so timer task does not duplicate the below flush
                 flush_segments(0); // force memtable flush already
             }
+            scope_increment_counter waiting(_allocations_waiting_for_space);
             try {
                 co_await std::move(f);
             } catch (shutdown_marker&) {
@@ -3204,6 +3219,7 @@ void db::commitlog::segment_manager::on_timer() {
 
         clogger.debug("Rate: {} / s ({} s)", rate, seconds);
 
+        bool flush_requested = false;
         // IFF a new segment was put in use since last we checked, and we're
         // above threshold, request flush.
         if (_new_counter > 0) {
@@ -3229,7 +3245,17 @@ void db::commitlog::segment_manager::on_timer() {
                 );
                 _new_counter = 0;
                 flush_segments(cur + extra - max);
+                flush_requested = true;
             }
+        }
+
+        // An allocation that waits at the disk limit gets a recycled segment
+        // only once the front segment is clean, so the flush of the front
+        // segment is requested again on every tick while it waits, whatever
+        // the threshold.
+        if (!flush_requested && _allocations_waiting_for_space > 0) {
+            _new_counter = 0;
+            flush_segments(0);
         }
 
         check_no_data_older_than_allowed();
