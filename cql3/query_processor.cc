@@ -12,6 +12,8 @@
 
 #include <seastar/core/metrics.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/core/scheduling_specific.hh>
+#include <seastar/core/thread.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/try_future.hh>
@@ -34,6 +36,7 @@
 #include "utils/hashers.hh"
 #include "utils/error_injection.hh"
 #include "utils/growth_counter.hh"
+#include "utils/reusable_buffer.hh"
 #include "service/migration_manager.hh"
 #include "utils/labels.hh"
 
@@ -85,7 +88,8 @@ static service::query_state query_state_for_internal_call() {
     return {service::client_state::for_internal_calls(), empty_service_permit()};
 }
 
-query_processor::query_processor(service::storage_proxy& proxy, data_dictionary::database db, service::migration_notifier& mn, vector_search::vector_store_client& vsc, query_processor::memory_config mcfg, cql_config& cql_cfg, utils::loading_cache_config auth_prep_cache_cfg, lang::manager& langm)
+query_processor::query_processor(service::storage_proxy& proxy, data_dictionary::database db, service::migration_notifier& mn, vector_search::vector_store_client& vsc, query_processor::memory_config mcfg, cql_config& cql_cfg, utils::loading_cache_config auth_prep_cache_cfg, lang::manager& langm,
+        scheduling_group_key large_parse_key)
         : _migration_subscriber{std::make_unique<migration_subscriber>(this)}
         , _proxy(proxy)
         , _db(db)
@@ -95,6 +99,7 @@ query_processor::query_processor(service::storage_proxy& proxy, data_dictionary:
         , _cql_config(cql_cfg)
         , _prepared_cache(prep_cache_log, _mcfg.prepared_statment_cache_size)
         , _authorized_prepared_cache(std::move(auth_prep_cache_cfg), authorized_prepared_statements_cache_log)
+        , _large_parse_key(large_parse_key)
         , _auth_prepared_cache_cfg_cb([this] (uint32_t) { (void) _authorized_prepared_cache_config_action.trigger_later(); })
         , _authorized_prepared_cache_config_action([this] { update_authorized_prepared_cache_config(); return make_ready_future<>(); })
         , _authorized_prepared_cache_update_interval_in_ms_observer(_db.get_config().permissions_update_interval_in_ms.observe(_auth_prepared_cache_cfg_cb))
@@ -595,6 +600,7 @@ future<> query_processor::stop_remote() {
 
 future<> query_processor::stop() {
     co_await _mnotifier.unregister_listener(_migration_subscriber.get());
+    co_await _parse_gate.close();
     co_await _authorized_prepared_cache.stop();
     co_await _prepared_cache.stop();
 }
@@ -848,8 +854,15 @@ void query_processor::finish_prepare(prepared_statement& p, utils::chunked_strin
     p.statement->raw_cql_statement = std::move(query);
 }
 
+// A statement this large is parsed in a thread that yields between tokens.
+// A smaller one parses quickly, and a thread would only add its switches.
+static constexpr size_t parse_in_thread_min_size = 16 * 1024;
+
 future<std::unique_ptr<prepared_statement>>
 query_processor::get_statement(utils::chunked_string query, const service::client_state& client_state, dialect d, prepared_for_driver for_driver, std::optional<service::pager::query_plan> pinned_plan, std::optional<std::string_view> forced_keyspace) {
+    if (query.size() >= parse_in_thread_min_size) {
+        return parse_in_thread_and_prepare(std::move(query), client_state.snapshot(), d, for_driver, std::move(pinned_plan), forced_keyspace);
+    }
     try {
         // The parsing cost tracker counts the bytes that this statement
         // allocates. prepare() counts its own, since it may yield. The rest
@@ -863,6 +876,15 @@ query_processor::get_statement(utils::chunked_string query, const service::clien
     }
 }
 
+future<std::unique_ptr<prepared_statement>>
+query_processor::parse_in_thread_and_prepare(utils::chunked_string query, service::client_state client_state, dialect d, prepared_for_driver for_driver,
+        std::optional<service::pager::query_plan> pinned_plan, std::optional<std::string_view> forced_keyspace) {
+    auto [statement, allocated_in_parse] = co_await coroutine::try_future(parse_in_thread(query, d));
+    utils::total_bytes_allocated_counter allocated;
+    set_keyspace_and_plan(*statement, client_state, std::move(pinned_plan), forced_keyspace);
+    co_return co_await coroutine::try_future(prepare_parsed_statement(std::move(statement), allocated_in_parse + allocated.value(), std::move(query), for_driver));
+}
+
 // Fails for a statement that a BATCH message cannot contain.
 static void check_is_modification(const raw::parsed_statement& statement) {
     if (!dynamic_cast<const raw::modification_statement*>(&statement)) {
@@ -873,6 +895,12 @@ static void check_is_modification(const raw::parsed_statement& statement) {
 future<std::pair<std::unique_ptr<raw::parsed_statement>, uint64_t>>
 query_processor::parse_batch_message_statement(utils::chunked_string_view query, dialect d) {
     using parsed = std::pair<std::unique_ptr<raw::parsed_statement>, uint64_t>;
+    if (query.size() >= parse_in_thread_min_size) {
+        return parse_in_thread(query, d).then([] (parsed result) {
+            check_is_modification(*result.first);
+            return result;
+        });
+    }
     try {
         utils::total_bytes_allocated_counter allocated;
         auto statement = parse_statement(query, d);
@@ -911,8 +939,53 @@ query_processor::prepare_parsed_statement(std::unique_ptr<raw::parsed_statement>
     });
 }
 
+// Runs in a thread. Returns the statement and the bytes its parse allocated,
+// counted between the yields, so that no other task's bytes are counted.
+static std::pair<std::unique_ptr<raw::parsed_statement>, uint64_t>
+parse_with_yields(utils::chunked_string_view query, dialect d, util::parser_buffer& buffer) {
+    utils::total_bytes_allocated_counter allocated;
+    const bool token_delay_enabled = utils::get_local_injector().is_enabled("delay_thread_parse_token");
+    noncopyable_function<void()> on_token = [&] {
+        if (token_delay_enabled) {
+            allocated.pause();
+            util::inject_delay("delay_thread_parse_token").get();
+            allocated.resume();
+        }
+        if (seastar::thread::should_yield()) {
+            allocated.pause();
+            seastar::thread::yield();
+            allocated.resume();
+        }
+    };
+    auto statement = query_processor::parse_statement(query, d, &on_token, &buffer);
+    return std::pair(std::move(statement), allocated.value());
+}
+
+// One large statement at a time is parsed in a scheduling group. Parsing more
+// of them at once would not finish them sooner, and each would hold its memory
+// for longer. A parse holds the buffer for its text while it yields, so each
+// group has a buffer of its own, and one is enough.
+struct query_processor::large_parse_state {
+    semaphore turn{1};
+    util::parser_buffer buffer{std::chrono::seconds(600), utils::held_across_preemption::yes};
+};
+
+scheduling_group_key_config query_processor::large_parse_key_config() {
+    return make_scheduling_group_key_config<large_parse_state>();
+}
+
+future<std::pair<std::unique_ptr<raw::parsed_statement>, uint64_t>>
+query_processor::parse_in_thread(utils::chunked_string_view query, dialect d) {
+    // Throws gate_closed_exception once stop() runs.
+    auto holder = _parse_gate.hold();
+    auto& state = scheduling_group_get_specific<large_parse_state>(_large_parse_key);
+    auto units = co_await get_units(state.turn, 1);
+    co_return co_await coroutine::try_future(seastar::async(thread_attributes{.stack_size = util::parser_thread_stack_size}, parse_with_yields, query, d,
+            std::ref(state.buffer)));
+}
+
 std::unique_ptr<raw::parsed_statement>
-query_processor::parse_statement(utils::chunked_string_view query, dialect d, noncopyable_function<void()>* on_token) {
+query_processor::parse_statement(utils::chunked_string_view query, dialect d, noncopyable_function<void()>* on_token, util::parser_buffer* buffer) {
     try {
         {
             const char* error_injection_key = "query_processor-parse_statement-test_failure";
@@ -923,7 +996,7 @@ query_processor::parse_statement(utils::chunked_string_view query, dialect d, no
                 }
             });
         }
-        auto statement = util::do_with_parser(query, d, std::mem_fn(&cql3_parser::CqlParser::query), on_token);
+        auto statement = util::do_with_parser(query, d, std::mem_fn(&cql3_parser::CqlParser::query), on_token, buffer);
         if (!statement) {
             throw exceptions::syntax_exception("Parsing failed");
         }

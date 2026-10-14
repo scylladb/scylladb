@@ -34,21 +34,22 @@ void __sanitizer_finish_switch_fiber(void* fake_stack_save, const void** stack_b
 namespace cql3::util {
 
 static void do_with_parser_impl_impl(utils::chunked_string_view chunked_cql, dialect d, noncopyable_function<void (cql3_parser::CqlParser& parser)> f,
-        noncopyable_function<void()>* on_token) {
+        noncopyable_function<void()>* on_token, parser_buffer* own_buffer) {
     // ANTLR3 does pointer arithmetic on char* pointers, so we must linearize.
     // Use a thread-local reusable_buffer to avoid a heap allocation per call.
     using namespace std::chrono_literals;
     static thread_local utils::reusable_buffer<seastar::lowres_clock> linearization_buffer(600s);
+    auto& buffer = own_buffer ? *own_buffer : linearization_buffer;
 
     std::variant<sstring, utils::reusable_buffer_guard> buf_source;
     std::string_view  cql;
-    if (linearization_buffer.used()) {
+    if (buffer.used()) {
         // Nested call to with_parser(). Such calls usually (re) parse a sub-set
         // of the original query, so it is fine to linearize.
         buf_source.emplace<sstring>(chunked_cql.linearize());
         cql = std::get<sstring>(buf_source);
     } else {
-        buf_source.emplace<utils::reusable_buffer_guard>(linearization_buffer);
+        buf_source.emplace<utils::reusable_buffer_guard>(buffer);
         bytes_view cql_bytes = std::get<utils::reusable_buffer_guard>(buf_source).get_linearized_view(chunked_cql.data());
         cql = std::string_view(reinterpret_cast<const char*>(cql_bytes.data()), cql_bytes.size());
     }
@@ -79,8 +80,8 @@ static void do_with_parser_impl_impl(utils::chunked_string_view chunked_cql, dia
 #ifndef DEBUG
 
 void do_with_parser_impl(utils::chunked_string_view cql, dialect d, noncopyable_function<void (cql3_parser::CqlParser& parser)> f,
-        noncopyable_function<void()>* on_token) {
-    return do_with_parser_impl_impl(cql, d, std::move(f), on_token);
+        noncopyable_function<void()>* on_token, parser_buffer* buffer) {
+    return do_with_parser_impl_impl(cql, d, std::move(f), on_token, buffer);
 }
 
 #else
@@ -159,7 +160,7 @@ static void thunk(int p1, int p2) {
     // Complete stack switch started in do_with_parser_impl()
     __sanitizer_finish_switch_fiber(nullptr, &san.stack_bottom, &san.stack_size);
     try {
-        do_with_parser_impl_impl(args->cql, args->d, std::move(args->func), nullptr);
+        do_with_parser_impl_impl(args->cql, args->d, std::move(args->func), nullptr, nullptr);
     } catch (...) {
         args->ex = std::current_exception();
     }
@@ -169,11 +170,11 @@ static void thunk(int p1, int p2) {
 };
 
 void do_with_parser_impl(utils::chunked_string_view cql, dialect d, noncopyable_function<void (cql3_parser::CqlParser& parser)> f,
-        noncopyable_function<void()>* on_token) {
+        noncopyable_function<void()>* on_token, parser_buffer* buffer) {
     // A parse with a hook may yield, so it cannot share this stack. It runs on
     // its caller's stack, which must be large enough.
     if (on_token) {
-        return do_with_parser_impl_impl(cql, d, std::move(f), on_token);
+        return do_with_parser_impl_impl(cql, d, std::move(f), on_token, buffer);
     }
     static thread_local parser_stack stack;
     thunk_args args{
@@ -187,7 +188,7 @@ void do_with_parser_impl(utils::chunked_string_view cql, dialect d, noncopyable_
     if (stack.bottom() <= (char*)&uc && (char*)&uc < stack.bottom() + stack.size()) {
         // We are already running on the large stack, so just call the
         // parser directly.
-        return do_with_parser_impl_impl(cql, d, std::move(f), nullptr);
+        return do_with_parser_impl_impl(cql, d, std::move(f), nullptr, nullptr);
     }
     uc.uc_stack.ss_sp = stack.bottom();
     uc.uc_stack.ss_size = stack.size();
