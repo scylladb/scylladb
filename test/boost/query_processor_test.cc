@@ -21,7 +21,9 @@
 
 #include <seastar/core/future-util.hh>
 #include <seastar/core/metrics_api.hh>
+#include <seastar/core/sleep.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/core/with_timeout.hh>
 #include <seastar/util/defer.hh>
 #include "transport/messages/result_message.hh"
 #include "cql3/query_processor.hh"
@@ -634,6 +636,213 @@ SEASTAR_TEST_CASE(test_remove_prepared_keeps_newer_statement) {
         qp.remove_prepared(user, id, *stale);
         BOOST_REQUIRE(!qp.get_prepared(user, id));
         BOOST_REQUIRE(qp.get_prepared(id).get() == newer.get());
+    });
+}
+
+// A frozen list literal of 20000 elements is a statement of about 60 KiB and
+// 40000 tokens. Its parse takes several task quotas, so it yields. A long
+// string or comment would be one token, and would parse too fast to yield.
+static sstring long_list() {
+    return fmt::format("[{}]", fmt::join(std::vector<int>(20000, 0), ", "));
+}
+
+// A statement of 16 KiB or more is parsed in a thread that yields when the
+// reactor needs the CPU (SCYLLADB-219). The injection only counts the yields.
+SEASTAR_TEST_CASE(test_large_statement_parse_does_not_stall) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+        fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+        return;
+#endif
+        e.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY, v frozen<list<int>>)").get();
+        auto& injector = utils::get_local_injector();
+
+        // Run a long INSERT, and count the yields.
+        auto disable = defer([&] () noexcept { injector.disable("delay_thread_parse_token"); });
+        injector.enable("delay_thread_parse_token");
+        auto insert = e.execute_cql(fmt::format("INSERT INTO ks.t (pk, v) VALUES (1, {})", long_list()));
+        auto yields = count_yields(insert, "delay_thread_parse_token");
+        insert.get();
+
+        // The parse yielded several times, and the row is there.
+        BOOST_REQUIRE_GT(yields, 1);
+        BOOST_REQUIRE_GE(yields, injector.enter_count("delay_thread_parse_token") / 2);
+        assert_that(e.execute_cql("SELECT pk FROM ks.t").get()).is_rows().with_rows({{int32_type->decompose(1)}});
+    });
+}
+
+// A USE on the connection can run while a large statement is parsed in a
+// thread. The statement must resolve against the keyspace from before, as a
+// QUERY and as a PREPARE.
+SEASTAR_TEST_CASE(test_use_during_large_statement_parse) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+        fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+        return;
+#endif
+        e.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY, v frozen<list<int>>)").get();
+        e.execute_cql("CREATE KEYSPACE ks2 WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        e.execute_cql("CREATE TABLE ks2.t (pk int PRIMARY KEY, v frozen<list<int>>)").get();
+        auto& injector = utils::get_local_injector();
+        auto disable = defer([&] () noexcept { injector.disable("delay_thread_parse_token"); });
+
+        // Starts a statement, and runs USE ks2 while its parse is paused.
+        auto use_during = [&] (auto start) {
+            injector.enable("delay_thread_parse_token", true, {{"pause", "1"}});
+            auto f = start();
+            wait_for_injection_enter("delay_thread_parse_token").get();
+            e.execute_cql("USE ks2").get();
+            injector.receive_message("delay_thread_parse_token");
+            return f.get();
+        };
+
+        // As a QUERY.
+        use_during([&] { return e.execute_cql(fmt::format("INSERT INTO t (pk, v) VALUES (1, {})", long_list())); });
+
+        // As a PREPARE. The USE ks2 above stays in effect, so go back to ks first.
+        e.execute_cql("USE ks").get();
+        auto id = use_during([&] { return e.prepare(fmt::format("INSERT INTO t (pk, v) VALUES (2, {})", long_list())); });
+        e.execute_prepared(id, {}).get();
+
+        // Both rows went to ks.
+        assert_that(e.execute_cql("SELECT pk FROM ks.t").get()).is_rows().with_rows_ignore_order({{int32_type->decompose(1)}, {int32_type->decompose(2)}});
+        assert_that(e.execute_cql("SELECT pk FROM ks2.t").get()).is_rows().is_empty();
+    });
+}
+
+// The CPU time the scheduling group has used on this shard, in ms.
+static uint64_t scheduler_runtime_ms(const sstring& group) {
+    auto all_metrics = seastar::metrics::impl::get_values();
+    const auto& all_metadata = *all_metrics->metadata;
+    for (size_t i = 0; i < all_metadata.size(); ++i) {
+        if (all_metadata[i].mf.name != "scheduler_runtime_ms") {
+            continue;
+        }
+        for (size_t j = 0; j < all_metadata[i].metrics.size(); ++j) {
+            const auto& labels = all_metadata[i].metrics[j].labels();
+            auto found = labels.find("group");
+            if (found != labels.end() && found->second.value() == group) {
+                return all_metrics->values[i][j].ui();
+            }
+        }
+    }
+    BOOST_FAIL(fmt::format("no scheduler_runtime_ms for group {}", group));
+    return 0;
+}
+
+// The thread that parses a large statement must run in the scheduling group
+// of the request that sent the statement.
+SEASTAR_TEST_CASE(test_large_statement_parse_runs_in_callers_scheduling_group) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+        fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+        return;
+#endif
+        e.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY, v frozen<list<int>>)").get();
+
+        // A scheduling group of its own, and a 50 ms spin where the parse
+        // first yields.
+        auto sg = create_scheduling_group("large_parse", 100).get();
+        auto destroy = defer([&] () noexcept { destroy_scheduling_group(sg).get(); });
+        auto& injector = utils::get_local_injector();
+        auto disable = defer([&] () noexcept { injector.disable("delay_thread_parse_token"); });
+        injector.enable("delay_thread_parse_token", true, {{"spin_us", "50000"}});
+
+        // Prepare a long INSERT in that group. A PREPARE writes nothing, so no
+        // work is left in the group when it is destroyed.
+        auto runtime_before = scheduler_runtime_ms("large_parse");
+        with_scheduling_group(sg, [&] {
+            return e.prepare(fmt::format("INSERT INTO ks.t (pk, v) VALUES (1, {})", long_list())).discard_result();
+        }).get();
+
+        // The group used at least half of the CPU the injection spun for.
+        BOOST_REQUIRE_GE(scheduler_runtime_ms("large_parse") - runtime_before, 25);
+    });
+}
+
+// Large statements are parsed one at a time in a scheduling group, so the
+// second one of a group starts when the first is parsed. A large statement of
+// another group does not wait for them.
+SEASTAR_TEST_CASE(test_large_statements_are_parsed_one_at_a_time_in_a_scheduling_group) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+        fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+        return;
+#endif
+        e.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY, v frozen<list<int>>)").get();
+        const sstring padding(16 * 1024, 'x');
+        // Each PREPARE has a text of its own, so that it is not found cached.
+        // The slow statement's parse yields, so the injection can pause it.
+        // The quick one has few tokens, and its parse does not yield.
+        auto slow = [&] (int i) {
+            return fmt::format("INSERT INTO ks.t (pk, v) VALUES ({}, {})", i, long_list());
+        };
+        auto quick = [&] (int i) {
+            return fmt::format("SELECT * FROM ks.t /* {} {} */", i, padding);
+        };
+
+        // Two scheduling groups, and a way to prepare a statement in one.
+        auto sg1 = create_scheduling_group("large_parse_1", 100).get();
+        auto destroy1 = defer([&] () noexcept { destroy_scheduling_group(sg1).get(); });
+        auto sg2 = create_scheduling_group("large_parse_2", 100).get();
+        auto destroy2 = defer([&] () noexcept { destroy_scheduling_group(sg2).get(); });
+        auto& injector = utils::get_local_injector();
+        auto disable = defer([&] () noexcept { injector.disable("delay_thread_parse_token"); });
+        auto prepare_in = [&] (scheduling_group sg, sstring text) {
+            return with_scheduling_group(sg, [&e, text = std::move(text)] {
+                return e.prepare(text).discard_result();
+            });
+        };
+
+        // In one group, the quick statement waits while the slow one's parse
+        // is paused. If it did not wait, it would end within the 100 ms.
+        injector.enable("delay_thread_parse_token", true, {{"pause", "1"}});
+        auto slow_statement = prepare_in(sg1, slow(1));
+        wait_for_injection_enter("delay_thread_parse_token").get();
+        auto quick_statement = prepare_in(sg1, quick(1));
+        seastar::sleep(std::chrono::milliseconds(100)).get();
+        BOOST_REQUIRE(!quick_statement.available());
+        injector.receive_message("delay_thread_parse_token");
+        slow_statement.get();
+        quick_statement.get();
+
+        // In another group, the quick statement is parsed while the slow one's
+        // parse is paused.
+        injector.enable("delay_thread_parse_token", true, {{"pause", "1"}});
+        slow_statement = prepare_in(sg1, slow(2));
+        wait_for_injection_enter("delay_thread_parse_token").get();
+        with_timeout(lowres_clock::now() + std::chrono::seconds(30), prepare_in(sg2, quick(2))).get();
+        injector.receive_message("delay_thread_parse_token");
+        slow_statement.get();
+    });
+}
+
+// A change to the schema of any table makes the prepared statements cache
+// drop every load in progress. So a PREPARE whose statement is parsed in a
+// thread across such a change is answered but not cached. The first EXECUTE
+// finds the id unprepared, and the driver prepares again.
+SEASTAR_TEST_CASE(test_schema_change_during_large_statement_parse_is_not_cached) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+        fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+        return;
+#endif
+        e.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY, v frozen<list<int>>)").get();
+        e.execute_cql("CREATE TABLE ks.other (pk int PRIMARY KEY, v int)").get();
+        auto& qp = e.local_qp();
+        auto& injector = utils::get_local_injector();
+
+        // The parse of a PREPARE pauses, and another table changes meanwhile.
+        auto disable = defer([&] () noexcept { injector.disable("delay_thread_parse_token"); });
+        injector.enable("delay_thread_parse_token", true, {{"pause", "1"}});
+        auto prepare = e.prepare(fmt::format("INSERT INTO ks.t (pk, v) VALUES (1, {})", long_list()));
+        wait_for_injection_enter("delay_thread_parse_token").get();
+        e.execute_cql("ALTER TABLE ks.other ADD c int").get();
+        injector.receive_message("delay_thread_parse_token");
+        auto id = prepare.get();
+
+        // The PREPARE got its answer, but the statement is not cached.
+        BOOST_REQUIRE(!qp.get_prepared(id));
     });
 }
 
