@@ -2799,7 +2799,9 @@ void db::commitlog::segment_manager::discard_unused_segments() noexcept {
     // #25709 ensure we don't free any segment until after prune.
     {
         auto tmp = _segments; 
-        std::erase_if(_segments, [=](sseg_ptr s) {
+        // The oldest dirty segment holds back the files of all newer ones.
+        bool oldest_dirty = true;
+        std::erase_if(_segments, [this, &oldest_dirty](sseg_ptr s) {
             if (s->can_delete()) {
                 clogger.debug("Segment {} is unused", *s);
                 return true;
@@ -2808,6 +2810,12 @@ void db::commitlog::segment_manager::discard_unused_segments() noexcept {
                 clogger.debug("Not safe to delete segment {}; still allocating.", *s);
             } else if (!s->is_clean()) {
                 clogger.debug("Not safe to delete segment {}; dirty is {}", *s, segment::cf_mark {*s});
+                auto held = totals.active_size_on_disk + totals.wasted_size_on_disk;
+                if (std::exchange(oldest_dirty, false) && disk_usage_threshold != 0 && held >= disk_usage_threshold) {
+                    static thread_local logger::rate_limit rate_limit(std::chrono::seconds(60));
+                    clogger.log(log_level::warn, rate_limit, "Dirty segment {} blocks deletion of all newer segments ({} MB in use); dirty is {}",
+                            *s, held / (1024 * 1024), segment::cf_mark {*s});
+                }
             } else {
                 clogger.debug("Not safe to delete segment {}; disk ops pending", *s);
             }
