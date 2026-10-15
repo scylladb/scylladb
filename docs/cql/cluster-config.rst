@@ -384,6 +384,17 @@ Available options
      - The most the rate-matching compaction controller can change the shares of regular
        compaction by in one update, as a factor, either way. Range: greater than 1.
        Default: ``2``.
+   * - ``tablet_streaming_min_batch_size_in_bytes``
+     - integer
+     - ``CLUSTER``
+     - Amount of tablet data (in bytes) which may be streaming to or from a shard regardless of the
+       per-shard tablet count concurrency limits (``tablet_streaming_read_concurrency_per_shard``
+       and ``tablet_streaming_write_concurrency_per_shard`` in ``scylla.yaml``): a tablet
+       transition (a migration, rebuild or repair) which fits in it together with what the shard
+       already streams is not subject to them, so that many small tablets migrate at once. Only a
+       transition whose size is measured, on a shard where every streamed size is measured, goes
+       past the limits. Accepts ``0`` or more; ``0`` always enforces the limits.
+       Default: ``1073741824`` (1 GiB).
 
 .. _cql-cluster-config-yaml-options:
 
