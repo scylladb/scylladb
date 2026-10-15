@@ -249,6 +249,13 @@ constexpr std::array registry_options = {
         .default_value = int64_t(1) << 30,
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
     },
+    option{
+        .name = option_name::tablet_streaming_max_token_space_percentage,
+        .description = "Percentage of a table's token space, between 0 and 100, which may be in transition (migrating or rebuilding) at the same time, whether batched or not, node operations included. A migration may start while the table is within it, so it may be exceeded by one migration, or by a pair of sibling tablets which move together. 0 allows one migration, or one such pair, per table at a time",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = 5.0,
+        .valid_range = floating_point_range::make({0}, {100}),
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
