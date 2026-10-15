@@ -126,6 +126,12 @@ constexpr std::array registry_options = {
         // 0 would reject every collection, tuple, vector and user type.
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<unsigned>::max()},
     },
+    option{
+        .name = option_name::tablet_streaming_min_batch_size_in_bytes,
+        .description = "Amount of tablet data (in bytes) which may be streaming to or from a shard regardless of the per-shard tablet count concurrency limits: a tablet transition of measured size which fits in it together with what the shard already streams is not subject to them. 0 always enforces the limits",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(1) << 30,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
