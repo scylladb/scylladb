@@ -394,6 +394,17 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``tablet_streaming_min_batch_size_in_bytes``
+     - integer
+     - ``CLUSTER``
+     - Amount of tablet data (in bytes) which may be streaming to or from a shard regardless of the
+       per-shard tablet count concurrency limits (``tablet_streaming_read_concurrency_per_shard``
+       and ``tablet_streaming_write_concurrency_per_shard`` in ``scylla.yaml``): a tablet
+       transition (a migration, rebuild or repair) which fits in it together with what the shard
+       already streams is not subject to them, so that many small tablets migrate at once. Only a
+       transition whose size is measured, on a shard where every streamed size is measured, goes
+       past the limits. Accepts ``0`` or more; ``0`` always enforces the limits.
+       Default: ``1073741824`` (1 GiB).
 
 .. _cql-cluster-config-yaml-options:
 
