@@ -246,6 +246,16 @@ Available options
        transition whose size is measured, on a shard where every streamed size is measured, goes
        past the limits. ``0`` always enforces the limits.
        Default: ``1073741824`` (1 GiB).
+   * - ``tablet_streaming_max_token_space_percentage``
+     - floating point
+     - ``CLUSTER``
+     - Percentage of a table's token space, between 0 and 100, which may be in transition
+       (migrating or rebuilding) at the same time, to limit how many requests pay the
+       double-quorum overhead. It holds for every migration and rebuild, batched or not; repairs
+       neither count nor are limited by it. A migration may start while the table is within it,
+       so it may be exceeded by one migration, or by a pair of sibling tablets which move
+       together. Values outside the range are clamped to it, and ``0`` allows one migration, or one
+       such pair, per table at a time. Default: ``5.0``.
 
 .. _cql-cluster-config-yaml-options:
 
