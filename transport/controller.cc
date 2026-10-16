@@ -337,6 +337,9 @@ future<> controller::do_stop_server() {
 
     try {
         co_await unsubscribe_server(server);
+        // A request bounced to another shard runs with the abort source of that shard's
+        // server, while its connection is drained by the shard it came from. So requests
+        // are aborted only by stop() below, after all shards are done with their connections.
         co_await server.invoke_on_all([] (auto& s) { return s.shutdown(); });
     } catch (...) {
         if (!ex) {
