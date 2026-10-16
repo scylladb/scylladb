@@ -260,6 +260,7 @@ server::server(const sstring& server_name, logging::logger& logger, config cfg)
 
 future<> server::stop() {
     co_await shutdown();
+    _abort_source.request_abort();
     co_await std::exchange(_all_connections_stopped, make_ready_future<>());
 }
 
@@ -307,7 +308,6 @@ future<> server::shutdown() {
         c.get().shutdown();
         _logger.debug("shutdown connection {} out of {} done", ++nr_conn, nr_conn_total);
     });
-    _abort_source.request_abort();
 
     _logger.debug("generic_server::shutdown completed");
 }
