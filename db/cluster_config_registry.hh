@@ -70,6 +70,7 @@ inline constexpr std::string_view repair_hints_batchlog_flush_timeout_in_seconds
 inline constexpr std::string_view max_type_nesting = "max_type_nesting";
 inline constexpr std::string_view tablet_streaming_min_batch_size_in_bytes = "tablet_streaming_min_batch_size_in_bytes";
 inline constexpr std::string_view tablet_streaming_max_token_space_percentage = "tablet_streaming_max_token_space_percentage";
+inline constexpr std::string_view tablet_streaming_max_transitions_per_shard = "tablet_streaming_max_transitions_per_shard";
 
 }
 
