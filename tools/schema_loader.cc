@@ -419,7 +419,12 @@ std::vector<schema_ptr> do_load_schemas(const db::config& cfg, std::string_view 
             // statements: a dropped column is described as ALTER TABLE ... DROP ... USING TIMESTAMP
             // (followed by ALTER TABLE ... ADD when the column was re-added). Apply them here so the
             // reconstructed schema matches the sstables, keeping data of dropped columns readable.
-            auto [new_schema, _] = p->prepare_schema_update(db, cql3::query_options::DEFAULT);
+            // A schema file may re-add a dropped column with an incompatible type, which an
+            // older version allowed, and which is refused by default because a client may still
+            // use a statement prepared before the column was dropped. The schema loader serves
+            // no clients, so there is no reason to refuse it.
+            auto [new_schema, _] = p->prepare_schema_update(db, cql3::query_options::DEFAULT,
+                    /* allow_readd_column_with_incompatible_type */ true);
             auto it = std::find_if(real_db.tables.begin(), real_db.tables.end(), [&] (const table& t) {
                 return t.schema->ks_name() == new_schema->ks_name() && t.schema->cf_name() == new_schema->cf_name();
             });

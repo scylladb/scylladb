@@ -20,6 +20,8 @@
 #include "cql3/statements/alter_table_statement.hh"
 #include "cql3/statements/cf_prop_defs.hh"
 #include "cql3/statements/alter_type_statement.hh"
+#include "cql3/statements/cluster_config_read.hh"
+#include "db/cluster_config_registry.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "exceptions/exceptions.hh"
 #include "index/secondary_index_manager.hh"
@@ -172,7 +174,8 @@ static void validate_column_rename(data_dictionary::database db, const schema& s
     }
 }
 
-void alter_table_statement::add_column(const query_options&, const schema& schema, data_dictionary::table cf, schema_builder& cfm, std::vector<view_ptr>& view_updates, const column_identifier& column_name, const cql3_type validator, const column_definition* def, bool is_static) const {
+void alter_table_statement::add_column(const query_options&, const schema& schema, data_dictionary::table cf, schema_builder& cfm, std::vector<view_ptr>& view_updates, const column_identifier& column_name, const cql3_type validator, const column_definition* def, bool is_static,
+        bool allow_readd_column_with_incompatible_type) const {
     if (is_static) {
         if (!schema.is_compound()) {
             throw exceptions::invalid_request_exception("Static columns are not allowed in COMPACT STORAGE tables");
@@ -224,6 +227,23 @@ void alter_table_statement::add_column(const query_options&, const schema& schem
                 throw exceptions::invalid_request_exception(format("Non-frozen UDTs with nested non-frozen collections are not supported for column {}", column_name));
             }
         }
+    }
+    // A client may still hold a statement prepared before the column was
+    // dropped, and send values serialized for the dropped column's type. So,
+    // as when altering a column's type, the new type must be able to
+    // interpret the old type's values. The dropped column's type is stored
+    // with its user types replaced by tuples, so do the same to the new type.
+    // This check comes after the checks above, which the cluster config option
+    // allow_readd_column_with_incompatible_type can't override, so the error
+    // below suggests this option only when it can help.
+    if (auto i = schema.dropped_columns().find(column_name.text()); i != schema.dropped_columns().end()
+            && !db::schema_tables::expand_user_type(type)->is_value_compatible_with(*db::schema_tables::expand_user_type(i->second.type))
+            && !allow_readd_column_with_incompatible_type) {
+        throw exceptions::invalid_request_exception(fmt::format("Cannot add a column '{}' of type {}, incompatible with previously dropped column '{}' of type {}. "
+                "A statement prepared before the column was dropped could write values that the new type would misinterpret. "
+                "If no client can use such statements, e.g., when restoring a backup, you can allow this with "
+                "ALTER CLUSTER WITH allow_readd_column_with_incompatible_type = true.",
+                column_name, validator, column_name, i->second.type->as_cql3_type()));
     }
     if (type->is_counter() && !schema.is_counter()) {
         throw exceptions::configuration_exception(format("Cannot add a counter column ({}) in a non counter column family", column_name));
@@ -335,7 +355,8 @@ schema_ptr alter_table_statement::validate_altered_table(data_dictionary::databa
     return s;
 }
 
-std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_schema_update(data_dictionary::database db, const query_options& options) const {
+std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_schema_update(data_dictionary::database db, const query_options& options,
+        bool allow_readd_column_with_incompatible_type) const {
     auto s = validate_altered_table(db);
 
     // Ask through data_dictionary rather than cdc::is_log_for_some_table(), which needs the live
@@ -410,7 +431,9 @@ std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_sche
         if (s->is_dense()) {
             throw exceptions::invalid_request_exception("Cannot add new column to a COMPACT STORAGE table");
         }
-        invoke_column_change_fn(std::mem_fn(&alter_table_statement::add_column));
+        invoke_column_change_fn([allow_readd_column_with_incompatible_type] (const alter_table_statement* self, auto&&... args) {
+            self->add_column(std::forward<decltype(args)>(args)..., allow_readd_column_with_incompatible_type);
+        });
         break;
 
     case alter_table_statement::type::alter:
@@ -608,6 +631,21 @@ std::pair<schema_ptr, std::vector<view_ptr>> alter_table_statement::prepare_sche
     return make_pair(cfm.build(), std::move(view_updates));
 }
 
+// The value of the cluster config option allow_readd_column_with_incompatible_type.
+// It has only the CLUSTER scope.
+static future<bool> allow_readd_column_with_incompatible_type(query_processor& qp) {
+    const auto& opt = *db::cluster_config_registry::find(db::cluster_config_registry::option_name::allow_readd_column_with_incompatible_type);
+    if (!db::cluster_config_registry::is_supported(opt, qp.proxy().features())) {
+        // Then it can't be set.
+        co_return db::cluster_config_registry::to_boolean(opt, std::nullopt);
+    }
+    auto configs = co_await read_configs_column(qp,
+            fmt::format("SELECT configs FROM system_schema.{} WHERE cluster_name = ?", db::schema_tables::SCYLLA_CLUSTERS),
+            {sstring(db::schema_tables::CLUSTER_CONFIG_SINGLETON_KEY)});
+    auto it = configs.find(sstring(opt.name));
+    co_return db::cluster_config_registry::to_boolean(opt, it == configs.end() ? std::nullopt : std::make_optional(it->second));
+}
+
 future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chunked_vector<mutation>, cql3::cql_warnings_vec>>
 alter_table_statement::prepare_schema_mutations(query_processor& qp, const query_options& options, api::timestamp_type ts) const {
     data_dictionary::database db = qp.db();
@@ -666,7 +704,12 @@ alter_table_statement::prepare_schema_mutations(query_processor& qp, const query
         }
     }
 
-    auto [s, view_updates] = prepare_schema_update(db, options);
+    // Reading the option needs a query, so read it only when it matters.
+    bool allow_readd = false;
+    if (_type == type::add) {
+        allow_readd = co_await allow_readd_column_with_incompatible_type(qp);
+    }
+    auto [s, view_updates] = prepare_schema_update(db, options, allow_readd);
     auto m = co_await service::prepare_column_family_update_announcement(qp.proxy(), std::move(s), std::move(view_updates), ts);
     if (config_mutation) {
         m.push_back(std::move(*config_mutation));

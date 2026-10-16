@@ -250,6 +250,19 @@ constexpr std::array registry_options = {
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
+    option{
+        .name = option_name::allow_readd_column_with_incompatible_type,
+        .description = "Allow re-adding a dropped column with a type that cannot correctly interpret values of the dropped column's type. "
+                       "This is normally refused, because a client may still use a statement prepared before the column was dropped, "
+                       "and write values serialized for the old type, which the new type would misinterpret. "
+                       "Only set this if no client can use such statements - e.g., when restoring a backup of a table "
+                       "in which an older version allowed re-adding such a column",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = false,
+        // The table statements of a schema dump may re-add a dropped column with a type
+        // that only this option allows.
+        .schema_prerequisite = true,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
