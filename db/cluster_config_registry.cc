@@ -256,6 +256,13 @@ constexpr std::array registry_options = {
         .default_value = 5.0,
         .valid_range = floating_point_range::make({0}, {100}),
     },
+    option{
+        .name = option_name::tablet_streaming_max_transitions_per_shard,
+        .description = "Maximum number of tablet transitions, repairs included, which may stream to or from a shard at the same time, counted like the per-shard tablet count concurrency limits. Unlike them, it also holds when tablet_streaming_min_batch_size_in_bytes relaxes them",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(32),
+        .valid_range = integer_range{.min = 1, .max = std::numeric_limits<int64_t>::max()},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

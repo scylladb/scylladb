@@ -407,6 +407,14 @@ Available options
        so it may be exceeded by one migration, or by a pair of sibling tablets which move
        together. Accepts a number from ``0`` to ``100``; ``0`` allows one migration, or one such
        pair, per table at a time. Default: ``5.0``.
+   * - ``tablet_streaming_max_transitions_per_shard``
+     - integer
+     - ``CLUSTER``
+     - Maximum number of tablet transitions, repairs included, which may stream to or from a
+       shard at the same time, counted like the per-shard tablet count concurrency limits. Unlike
+       them, it also holds when ``tablet_streaming_min_batch_size_in_bytes`` relaxes them, so that
+       many tables or many small tablets cannot overload a shard. A value below the count limits
+       lowers them. Accepts ``1`` or more. Default: ``32``.
 
 .. _cql-cluster-config-yaml-options:
 
