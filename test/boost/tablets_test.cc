@@ -24,6 +24,7 @@
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include "test/lib/cql_test_env.hh"
+#include "db/cluster_config_manager.hh"
 #include "test/lib/log.hh"
 #include "test/lib/simple_schema.hh"
 #include "test/lib/key_utils.hh"
@@ -2595,6 +2596,14 @@ void execute_transitions(shared_token_metadata& stm) {
     }).get();
 }
 
+// Lets a table have all of its token space in transition, for tests which expect more migrations of
+// a table with few tablets at once than the token space budget allows.
+static
+void disable_token_space_budget(cql_test_env& e) {
+    e.execute_cql("ALTER CLUSTER WITH tablet_streaming_max_token_space_percentage = 100").get();
+    e.cluster_config_manager().local().refresh().get();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_empty_node) {
   do_with_cql_env_thread([] (auto& e) {
     // Tests the scenario of bootstrapping a single node
@@ -3109,6 +3118,8 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_map_layout) {
 
 SEASTAR_THREAD_TEST_CASE(test_rack_list_conversion_shard_distribution) {
     do_with_cql_env_thread([] (auto& e) {
+        // Both tablets of the table have to move in one plan.
+        disable_token_space_budget(e);
         topology_builder topo(e);
 
         unsigned shard_count = 2;
@@ -3221,6 +3232,8 @@ static migration_plan balance_during_rf_change(cql_test_env& e, topology_builder
 
 SEASTAR_THREAD_TEST_CASE(test_rf_change_respects_source_streaming_concurrency) {
     do_with_cql_env_thread([] (auto& e) {
+        // The source shard's streaming cap must be what limits the rebuilds.
+        disable_token_space_budget(e);
         topology_builder topo(e);
 
         auto dc = topo.dc();
@@ -3274,6 +3287,8 @@ SEASTAR_THREAD_TEST_CASE(test_rf_change_respects_source_streaming_concurrency) {
 // Rebuilds of two racks extended at once compete for the streaming caps of the same sources.
 SEASTAR_THREAD_TEST_CASE(test_concurrent_rack_rebuilds_share_streaming_caps) {
     do_with_cql_env_thread([] (auto& e) {
+        // Both rebuilds of the table have to be planned in one round.
+        disable_token_space_budget(e);
         topology_builder topo(e);
 
         auto dc = topo.dc();
@@ -3327,6 +3342,8 @@ SEASTAR_THREAD_TEST_CASE(test_concurrent_rack_rebuilds_share_streaming_caps) {
 // Rebuilds of two DCs added at once compete for the streaming caps of the same sources.
 SEASTAR_THREAD_TEST_CASE(test_concurrent_dc_rebuilds_share_streaming_caps) {
     do_with_cql_env_thread([] (auto& e) {
+        // Both rebuilds of the table have to be planned in one round.
+        disable_token_space_budget(e);
         topology_builder topo(e);
 
         auto dc_s = topo.dc();
@@ -3381,6 +3398,8 @@ SEASTAR_THREAD_TEST_CASE(test_concurrent_dc_rebuilds_share_streaming_caps) {
 // Rebuilds of two racks, each losing a node to removenode, compete for the streaming caps of the same source node.
 SEASTAR_THREAD_TEST_CASE(test_concurrent_removenodes_share_streaming_caps) {
     do_with_cql_env_thread([] (auto& e) {
+        // Both rebuilds of the table have to be planned in one round.
+        disable_token_space_budget(e);
         topology_builder topo(e);
 
         auto dc = topo.dc();
@@ -3449,6 +3468,8 @@ SEASTAR_THREAD_TEST_CASE(test_concurrent_removenodes_share_streaming_caps) {
 // A tablet with replicas in two racks is a candidate of both rack scopes, but is scheduled once.
 SEASTAR_THREAD_TEST_CASE(test_tablet_drained_in_two_racks_is_scheduled_once) {
     do_with_cql_env_thread([] (auto& e) {
+        // Both migrations of the table have to be planned in one round.
+        disable_token_space_budget(e);
         topology_builder topo(e);
 
         auto dc = topo.dc();
@@ -4849,6 +4870,8 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_works_with_in_progress_transitions)
     // The test verifies that the load balancer creates a plan
     // which when executed will achieve perfect balance,
     // which is a proof that it doesn't stop due to active migrations.
+    // The token space budget would stop it, since one of the 4 tablets is in transition.
+    disable_token_space_budget(e);
 
     topology_builder topo(e);
     auto host1 = topo.add_node(node_state::normal, 2);
