@@ -262,6 +262,8 @@ public:
             db::cluster_config_manager& ccm);
     ~cql_server();
     future<> stop();
+private:
+    void register_forwarding_and_error_metrics();
 
 public:
     using response = cql_transport::response;
