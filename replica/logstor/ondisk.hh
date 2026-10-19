@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <concepts>
 #include <limits>
 #include <optional>
 #include <span>
@@ -29,8 +30,8 @@
 namespace replica::logstor::ondisk {
 
 // This file defines the logstor on-disk format: the fixed-size headers, the encodings of their
-// fields, and the record frame, whose size varies with the partition key and the record value.
-// docs/dev/logstor.md gives the purpose of each part.
+// fields, the record frame, whose size varies with the partition key and the record value, and the
+// schema table of a chunk. docs/dev/logstor.md gives the purpose of each part.
 //
 // A fixed-size type derives from fixed_layout, and fixed_serializer writes its fields one after
 // another in declaration order, so the order of the members is the on-disk layout.
@@ -228,6 +229,15 @@ struct record_header_fixed : fixed_layout {
     table_schema_version schema_version;
 };
 
+// The start of an entry of the schema table. The column mapping follows it, `mapping_size` bytes.
+struct schema_table_entry_fixed : fixed_layout {
+    table_id table;
+    table_schema_version schema_version;
+    uint32_t mapping_size;
+
+    bool operator==(const schema_table_entry_fixed& other) const noexcept = default;
+};
+
 // These constants are the on-disk sizes, which fixed_size calculates from the fields of each type.
 static constexpr size_t chunk_header_common_size = fixed_size<chunk_header_common>;
 static constexpr size_t chunk_header_full_part_size = fixed_size<chunk_header_full_part>;
@@ -236,6 +246,7 @@ static constexpr size_t record_header_fixed_size = fixed_size<record_header_fixe
 // min_record_frame_size is the size of the smallest record frame, which holds a
 // record_frame_header and a record header with an empty key.
 static constexpr size_t min_record_frame_size = record_frame_header_size + record_header_fixed_size;
+static constexpr size_t schema_table_entry_fixed_size = fixed_size<schema_table_entry_fixed>;
 
 // Reports an internal error for a `kind` that segment_kind does not define. This function is out
 // of line, so that the formatting is not in the inlined code.
@@ -526,6 +537,86 @@ inline std::optional<parsed_record_frame> try_read_record_frame(seastar::simple_
             .bytes = bytes,
         };
     });
+}
+
+// The schema table of a chunk lists the column mapping of every schema version that the records of
+// the chunk were written under, once per version. The table follows the records of the chunk,
+// because the schema versions of a chunk are known only when its buffer is finished, and
+// chunk_header carries its size.
+//
+// The schema table, little-endian:
+//
+//   0         4                  4 + entry size
+//   +---------+------------------+------------------+.....+
+//   |  count  |     entry 0      |     entry 1      | ... :
+//   +---------+------------------+------------------+.....+
+//
+// A schema table entry, which has no alignment, so that the next entry follows it directly:
+//
+//   0            16                 32               36                 36 + mapping_size
+//   +------------+------------------+----------------+------------------+
+//   |  table id  |  schema version  |  mapping_size  |  column mapping  |
+//   +------------+------------------+----------------+------------------+
+//   |<------ schema_table_entry_fixed, 36 bytes ---->|
+//
+// The column mapping is a column_mapping in the IDL serialization of idl/mutation.idl.hh. The
+// table holds `count` entries and no bytes after them.
+//
+// Each record of a chunk has a schema version that the schema table lists, with the table id of the
+// record, and a scan checks that.
+struct schema_table_entry {
+    table_id table;
+    table_schema_version schema_version;
+    bytes_view mapping; // The column mapping, in the IDL serialization.
+
+    bool operator==(const schema_table_entry& other) const noexcept = default;
+};
+
+static constexpr size_t schema_table_header_size = sizeof(uint32_t);
+
+constexpr size_t schema_table_entry_size(size_t mapping_size) noexcept {
+    return schema_table_entry_fixed_size + mapping_size;
+}
+
+template <typename Output>
+void write_schema_table_entry(Output& out, const schema_table_entry& e) {
+    ser::serializer<schema_table_entry_fixed>::write(out, schema_table_entry_fixed {
+        .table = e.table,
+        .schema_version = e.schema_version,
+        .mapping_size = static_cast<uint32_t>(e.mapping.size()),
+    });
+    out.write(reinterpret_cast<const char*>(e.mapping.data()), e.mapping.size());
+}
+
+// Calls `f(const schema_table_entry&)` for each entry of the schema table in `table`, whose
+// mapping views point into `table`. Throws std::runtime_error if the table is malformed, and
+// whatever `f` throws.
+template <std::invocable<const schema_table_entry&> F>
+void for_each_schema_table_entry(bytes_view table, F&& f) {
+    auto in = seastar::simple_memory_input_stream(reinterpret_cast<const char*>(table.data()), table.size());
+    if (in.size() < schema_table_header_size) {
+        throw std::runtime_error(fmt::format("Schema table of {} bytes is shorter than its header", table.size()));
+    }
+    const auto count = ser::serializer<uint32_t>::read(in);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (in.size() < schema_table_entry_fixed_size) {
+            throw std::runtime_error(fmt::format("Schema table entry {} of {} is truncated", i, count));
+        }
+        const auto fixed = ser::serializer<schema_table_entry_fixed>::read(in);
+        if (in.size() < fixed.mapping_size) {
+            throw std::runtime_error(fmt::format("Schema table entry {} of {} gives a mapping size of {} bytes, but only {} bytes are left", i, count, fixed.mapping_size, in.size()));
+        }
+        auto mapping = bytes_view(reinterpret_cast<const int8_t*>(in.begin()), fixed.mapping_size);
+        in.skip(fixed.mapping_size);
+        f(schema_table_entry{
+            .table = fixed.table,
+            .schema_version = fixed.schema_version,
+            .mapping = mapping,
+        });
+    }
+    if (in.size() != 0) {
+        throw std::runtime_error(fmt::format("Schema table has {} bytes past its {} entries", in.size(), count));
+    }
 }
 
 } // namespace replica::logstor::ondisk
