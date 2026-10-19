@@ -8,7 +8,13 @@
 
 #include "replica/logstor/segment_io.hh"
 
+#include <algorithm>
 #include <exception>
+#include <optional>
+#include <span>
+#include <stdexcept>
+
+#include <fmt/format.h>
 
 #include <seastar/core/align.hh>
 #include <seastar/core/on_internal_error.hh>
@@ -16,6 +22,7 @@
 #include <seastar/util/log.hh>
 
 #include "serializer_impl.hh"
+#include "utils/small_vector.hh"
 
 namespace replica::logstor {
 
@@ -72,10 +79,16 @@ future<std::optional<ondisk::chunk_header>> read_chunk_header(segment_reader& re
     co_return ch;
 }
 
-// The body of a chunk, and whether it matches the body CRC of the chunk header.
+// The body of a chunk, which holds its records and then its schema table, and whether the body
+// matches the body CRC of the chunk header.
 struct chunk_body {
     temporary_buffer<char> buf;
+    size_t records_size;
     bool valid;
+
+    bytes_view schema_table() const {
+        return {reinterpret_cast<const int8_t*>(buf.get()) + records_size, buf.size() - records_size};
+    }
 };
 
 // Returns the size of the body of the chunk, which holds the records and then the schema table.
@@ -92,7 +105,23 @@ future<std::optional<chunk_body>> read_chunk_body(segment_reader& reader, const 
         co_return std::nullopt;
     }
     const bool valid = ondisk::validate_chunk_body(ch, std::span(body.get(), body.size()));
-    co_return chunk_body{std::move(body), valid};
+    co_return chunk_body{std::move(body), ch.records_size, valid};
+}
+
+// Parses the schema table of a chunk whose body passed its CRC check. The mapping views of the
+// entries point into `table`.
+// Throws std::runtime_error, with the error of the parser nested, if the table does not parse.
+schema_table_entries parse_schema_table(bytes_view table, size_t records_position, log_segment_id segment_id) {
+    schema_table_entries entries;
+    try {
+        ondisk::for_each_schema_table_entry(table, [&] (const ondisk::schema_table_entry& e) {
+            entries.push_back(e);
+        });
+    } catch (const std::runtime_error&) {
+        std::throw_with_nested(std::runtime_error(fmt::format("The schema table of the chunk in {} with records at {} is not valid",
+                segment_id, records_position)));
+    }
+    return entries;
 }
 
 } // anonymous namespace
@@ -122,6 +151,17 @@ void chunk_records::iterator::read_next() {
         logstor_logger.warn("Skipped the rest of a chunk of {}: the record frame at offset {} does not fit in the chunk body, which matches its CRC. "
                 "The segment is corrupt; the records from this offset to the end of the chunk are lost.", segment_id, record_offset);
         return;
+    }
+
+    // Compaction and the separator take the mapping of the record's version from the registry, which
+    // has the versions that the schema table lists.
+    const auto& header = record->header;
+    const bool listed = std::ranges::any_of(_chunk->_schema_table, [&] (const ondisk::schema_table_entry& e) {
+        return e.schema_version == header.schema_version && e.table == header.table;
+    });
+    if (!listed) [[unlikely]] {
+        throw std::runtime_error(fmt::format("The record at {} in {} of table {} has schema version {}, which the schema table of its chunk does not list",
+                record_offset, segment_id, header.table, header.schema_version));
     }
 
     logstor_logger.trace("Found record of size {} bytes in {}",
@@ -202,18 +242,22 @@ future<std::optional<scanned_chunk>> segment_scanner::read_chunk() {
                 "The segment is corrupt; the records of the chunk are lost.", _segment_id, chunk_body_size(ch), body_position);
         _state = scan_state::last;
         _last_chunk_failed = false;
-        co_return scanned_chunk(_segment_id, std::move(seg_info), {}, 0, body_position, false);
+        co_return scanned_chunk::without_body(_segment_id, std::move(seg_info), body_position);
     }
     auto body = co_await read_chunk_body(_reader, ch);
     if (!body) {
         _state = scan_state::last;
         _last_chunk_failed = true;
         ++_failed_chunks;
-        co_return scanned_chunk(_segment_id, std::move(seg_info), {}, 0, body_position, false);
+        co_return scanned_chunk::without_body(_segment_id, std::move(seg_info), body_position);
     }
 
+    schema_table_entries schema_table;
     if (body->valid) {
         _last_chunk_failed = false;
+        // The schema table follows the records. It is parsed before the chunk is returned, so that a
+        // table that does not parse fails the scan before any record of the chunk is given.
+        schema_table = parse_schema_table(body->schema_table(), body_position, _segment_id);
     } else {
         // The valid header gives the size of the chunk, so the scan continues at the next chunk.
         // After a torn chunk, what follows is not a valid chunk or is a chunk of an earlier use of
@@ -221,7 +265,8 @@ future<std::optional<scanned_chunk>> segment_scanner::read_chunk() {
         _last_chunk_failed = true;
         ++_failed_chunks;
     }
-    co_return scanned_chunk(_segment_id, std::move(seg_info), std::move(body->buf), ch.records_size, body_position, body->valid);
+    co_return scanned_chunk(_segment_id, std::move(seg_info), std::move(body->buf), body->records_size, body_position, body->valid,
+            std::move(schema_table));
 }
 
 void segment_scanner::report_failed_chunks() const {

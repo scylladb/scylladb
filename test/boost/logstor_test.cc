@@ -20,6 +20,7 @@
 #include <vector>
 #include <fmt/format.h>
 #include <seastar/core/byteorder.hh>
+#include <seastar/core/align.hh>
 #include <seastar/core/memory.hh>
 #include <seastar/core/metrics_api.hh>
 #include <seastar/core/reactor.hh>
@@ -131,6 +132,29 @@ void reseal_chunk_crcs(temporary_buffer<char>& buf) {
         common.body_crc = ondisk::calculate_body_crc(std::span(buf.get() + ondisk::chunk_header_size(common.kind),
                 size_t(common.records_size) + common.schema_table_size));
     });
+}
+
+// Overwrites on disk each column mapping that the schema table of a full segment lists with as many
+// 0xff bytes, and reseals the chunk's CRCs. The framing of the table is left alone, so only the
+// deserializer sees that the mappings do not parse.
+void make_schema_table_unparsable_on_disk(logstor& ls, log_segment_id segment_id) {
+    const logstor_params params;
+    const uint64_t offset = segment_id.value % (params.file_size / params.segment_size) * params.segment_size;
+    auto f = open_file_dma(ls.get_segment_manager().get_segment_file_path(segment_id), open_flags::rw).get();
+    auto close_file = defer([&f] noexcept { f.close().get(); });
+
+    auto buf = temporary_buffer<char>::aligned(f.memory_dma_alignment(), params.segment_size);
+    BOOST_REQUIRE_EQUAL(f.dma_read(offset, buf.get_write(), buf.size()).get(), buf.size());
+    const auto ch = read_chunk_header(buf).value();
+    BOOST_REQUIRE(ch.kind() == segment_kind::full);
+    auto pos = ondisk::chunk_header_size(ch.kind()) + ch.records_size + ondisk::schema_table_header_size;
+    for (const auto& e : read_schema_table(bytes_view(reinterpret_cast<const int8_t*>(buf.get()), buf.size()), ch)) {
+        pos += ondisk::schema_table_entry_fixed_size;
+        std::fill_n(buf.get_write() + pos, e.mapping.size(), char(0xff));
+        pos += e.mapping.size();
+    }
+    reseal_chunk_crcs(buf);
+    BOOST_REQUIRE_EQUAL(f.dma_write(offset, buf.get(), buf.size()).get(), buf.size());
 }
 
 struct rewritten_stream_result {
@@ -826,7 +850,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_largest_accepted_record_can_be_separated) 
     test_logstor_group cg(schema, ls);
 
     const auto segment_size = ls.get_segment_manager().get_segment_size();
-    const auto max_size = chunk_layout::max_record_size_any_kind(segment_size);
+    const auto max_size = chunk_layout::max_record_size_any_kind(segment_size, test_registry().add(*schema));
 
     auto expected = make_kv_mutation_of_record_size(schema, "pk0", max_size);
     auto key = expected.decorated_key();
@@ -934,7 +958,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_record_that_does_not_fit_a_segment
     test_logstor_group cg(schema, ls);
 
     const auto segment_size = ls.get_segment_manager().get_segment_size();
-    const auto max_size = chunk_layout::max_record_size_any_kind(segment_size);
+    const auto max_size = chunk_layout::max_record_size_any_kind(segment_size, test_registry().add(*schema));
 
     auto too_big = make_kv_mutation_of_record_size(schema, "pk0", max_size + 1);
     BOOST_REQUIRE_THROW(ls.write(too_big, write_target(&cg, {}), db::no_timeout).get(), std::runtime_error);
@@ -1204,6 +1228,173 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_a_record_with_an_unk
         return false;
     };
     BOOST_REQUIRE_EXCEPTION(scan_buffer_records(serialized, log_segment_id{5}), std::runtime_error, names_the_record_and_the_flags);
+}
+
+// Checks that the segment scan fails at a record whose schema version the schema table of its chunk
+// does not list for the record's table.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_record_of_unlisted_schema_version) {
+    auto schema = make_kv_schema();
+
+    chunk_builder wb(64 * 1024, segment_kind::mixed);
+    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(41))));
+    wb.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(42))));
+    const auto sealed = wb.seal(segment_sequence{39});
+    // The second record starts at `second_record`. Its table id follows its token and timestamp,
+    // and its schema version follows the table id.
+    const auto first_frame_size = ondisk::record_frame_header_size + make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(41))).record_size();
+    const auto second_record = ondisk::chunk_header_size(segment_kind::mixed) + align_up(first_frame_size, ondisk::record_alignment);
+    const auto table_offset = second_record + ondisk::record_frame_header_size + 2 * sizeof(int64_t);
+    const auto version_offset = table_offset + 2 * sizeof(int64_t);
+
+    auto scan_with_flipped_byte = [&] (size_t offset) {
+        auto serialized = copy_chunk(sealed);
+        flip_byte(serialized, offset);
+        reseal_chunk_crcs(serialized);
+        const auto segment_size = serialized.size();
+        auto in = seastar::util::as_input_stream(std::move(serialized));
+
+        std::vector<api::timestamp_type> seen;
+        segment_scanner scanner(in, log_segment_id{6}, segment_size);
+        auto* chunk = scanner.next_chunk().get();
+        BOOST_REQUIRE(chunk);
+        BOOST_REQUIRE_THROW(([&] {
+            for (const auto& record : chunk->records()) {
+                seen.push_back(record.header.timestamp);
+            }
+        }()), std::runtime_error);
+        in.close().get();
+        return seen;
+    };
+
+    // The scan gives the first record, and fails at the second.
+    const auto expected = std::vector<api::timestamp_type>{41};
+    // The second record names a version that the table does not list.
+    BOOST_REQUIRE(scan_with_flipped_byte(version_offset) == expected);
+    // The second record names a version that the table lists, but for another table.
+    BOOST_REQUIRE(scan_with_flipped_byte(table_offset) == expected);
+}
+
+// Checks that the scan fails, before it gives the chunk, if the schema table does not parse.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_fails_on_corrupt_schema_table) {
+    auto schema = make_kv_schema();
+    auto altered = schema_builder(schema).with_column("w", int32_type).build();
+
+    chunk_builder wb(64 * 1024, segment_kind::mixed);
+    wb.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(61))));
+    wb.append(make_writer(make_log_record(altered, "pk1", "value1", api::timestamp_type(62))));
+    wb.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(63))));
+    const auto sealed = wb.seal(segment_sequence{59});
+
+    // The second entry, of the altered version, claims a mapping longer than what is left of the
+    // table, so the table stops to parse after the first entry.
+    auto truncated = copy_chunk(sealed);
+    const auto ch = read_chunk_header(truncated).value();
+    const auto second_entry = wb.chunk_header_size() + ch.records_size + ondisk::schema_table_header_size
+            + ondisk::schema_table_entry_size(test_registry().find(schema->version())->serialized.size());
+    const auto mapping_size_offset = second_entry + 4 * sizeof(int64_t);
+    BOOST_REQUIRE_LT(mapping_size_offset + sizeof(uint32_t), truncated.size());
+    std::fill_n(truncated.get_write() + mapping_size_offset, sizeof(uint32_t), char(0xff));
+    reseal_chunk_crcs(truncated);
+
+    auto segment = concat_chunks({&truncated});
+    const auto segment_size = segment.size();
+    auto in = seastar::util::as_input_stream(std::move(segment));
+    segment_scanner scanner(in, log_segment_id{8}, segment_size);
+    BOOST_REQUIRE_THROW(scanner.next_chunk().get(), std::runtime_error);
+    in.close().get();
+}
+
+// Checks that the registry rejects an entry that a scan gives from the schema table of a chunk: a
+// column mapping that does not parse, or a version that the registry has under another table.
+SEASTAR_THREAD_TEST_CASE(test_logstor_registry_rejects_scanned_schema_table_entry) {
+    auto schema = make_kv_schema();
+
+    chunk_builder wb0(64 * 1024, segment_kind::mixed);
+    chunk_builder wb1(64 * 1024, segment_kind::mixed);
+    wb0.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(51))));
+    wb0.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(52))));
+    wb1.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(53))));
+
+    auto serialized0 = copy_chunk(wb0.seal(segment_sequence{49}));
+    auto serialized1 = copy_chunk(wb1.seal(segment_sequence{49}));
+
+    // mapping_offset is the offset of the size at the head of the mapping of the chunk's one schema
+    // table entry. The framing of the table is left alone, so only the deserializer sees that the
+    // mapping is cut short.
+    const auto ch0 = read_chunk_header(serialized0).value();
+    const auto mapping_offset = wb0.chunk_header_size() + ch0.records_size
+            + ondisk::schema_table_header_size + ondisk::schema_table_entry_fixed_size;
+    BOOST_REQUIRE_LT(mapping_offset + sizeof(uint32_t), serialized0.size());
+    std::fill_n(serialized0.get_write() + mapping_offset, sizeof(uint32_t), char(0xff));
+    // The body CRC covers the table, and would reject the chunk before the table is parsed.
+    reseal_chunk_crcs(serialized0);
+
+    auto scan = [&] (std::initializer_list<const temporary_buffer<char>*> chunks, column_mapping_registry& registry, std::string_view error) {
+        auto segment = concat_chunks(chunks);
+        const auto segment_size = segment.size();
+        auto in = seastar::util::as_input_stream(std::move(segment));
+        segment_scanner scanner(in, log_segment_id{7}, segment_size);
+        auto* chunk = scanner.next_chunk().get();
+        BOOST_REQUIRE(chunk);
+        BOOST_REQUIRE_EQUAL(chunk->schema_table().size(), 1u);
+        // A segment scan in the segment manager adds the entries to the registry in the same way.
+        const auto& e = chunk->schema_table().front();
+        BOOST_REQUIRE_EXCEPTION(registry.add(e.table, e.schema_version, e.mapping), std::runtime_error, [error] (const std::runtime_error& ex) {
+            return std::string_view(ex.what()).contains(error);
+        });
+        in.close().get();
+    };
+
+    column_mapping_registry recovered;
+    scan({&serialized0, &serialized1}, recovered, "does not parse");
+    BOOST_REQUIRE_EQUAL(recovered.size(), 0u);
+
+    column_mapping_registry other_table;
+    other_table.add(table_id::create_random_id(), schema->version(), test_registry().find(schema->version())->serialized);
+    scan({&serialized1}, other_table, "is registered for table");
+}
+
+// Checks that the body CRC covers the schema table: a chunk whose table is corrupt gives its segment
+// info, no table entries and no records, and the scan continues at the next chunk.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_rejects_chunk_with_corrupt_schema_table) {
+    auto schema = make_kv_schema();
+
+    chunk_builder wb0(64 * 1024, segment_kind::mixed);
+    chunk_builder wb1(64 * 1024, segment_kind::mixed);
+    wb0.append(make_writer(make_log_record(schema, "pk0", "value0", api::timestamp_type(61))));
+    wb0.append(make_writer(make_log_record(schema, "pk1", "value1", api::timestamp_type(62))));
+    wb1.append(make_writer(make_log_record(schema, "pk2", "value2", api::timestamp_type(63))));
+
+    auto serialized0 = copy_chunk(wb0.seal(segment_sequence{59}));
+    auto serialized1 = copy_chunk(wb1.seal(segment_sequence{59}));
+
+    // The flipped byte is a byte of the schema version of the table's one entry. The table still
+    // parses, and lists a version that no record of the chunk has.
+    const auto ch0 = read_chunk_header(serialized0).value();
+    BOOST_REQUIRE_GT(ch0.schema_table_size, 0u);
+    flip_byte(serialized0, wb0.chunk_header_size() + ch0.records_size + ondisk::schema_table_header_size + 2 * sizeof(int64_t));
+
+    auto segment = concat_chunks({&serialized0, &serialized1});
+    const auto segment_size = segment.size();
+    auto in = seastar::util::as_input_stream(std::move(segment));
+
+    size_t segment_infos = 0;
+    std::vector<api::timestamp_type> seen;
+    size_t schema_mappings = 0;
+    segment_scanner scanner(in, log_segment_id{8}, segment_size);
+    while (auto* chunk = scanner.next_chunk().get()) {
+        ++segment_infos;
+        schema_mappings += chunk->schema_table().size();
+        for (const auto& record : chunk->records()) {
+            seen.push_back(record.header.timestamp);
+        }
+    }
+    in.close().get();
+
+    // Only the second chunk gives its table entry and its record.
+    BOOST_REQUIRE_EQUAL(segment_infos, 2u);
+    BOOST_REQUIRE(seen == std::vector<api::timestamp_type>{api::timestamp_type(63)});
+    BOOST_REQUIRE_EQUAL(schema_mappings, 1u);
 }
 
 // Checks that the segment scan reads all records from the chunk of a full segment with varying serialized sizes.
@@ -2632,6 +2823,138 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_needing_more_outputs_than_the_r
         auto actual = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
         BOOST_REQUIRE(actual);
         assert_that(*actual).is_equal_to(m);
+    }
+}
+
+// Checks that compaction rewrites the records of two schema versions into one segment, whose schema
+// table lists both versions with the column mappings it takes from the registry, and that the
+// records stay readable under a later schema version.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_rewrites_records_of_two_schema_versions) {
+    auto schema = make_kv_schema();
+    auto altered = schema_builder(schema).with_column("w", int32_type).build();
+    auto latest = schema_builder(altered).with_column("z", long_type).build();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    auto setup_guard = std::make_optional(ls.get_compaction_manager().disable_compaction(cg).get());
+
+    // Each write goes to a segment of its own. pk0 is written under both versions, and only the
+    // write under the altered schema is live.
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "v1", api::timestamp_type(2)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(altered, "pk2", "v2", api::timestamp_type(3)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(altered, "pk0", "v0-new", api::timestamp_type(4)));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 4u);
+
+    setup_guard.reset();
+    ls.get_compaction_manager().submit(cg);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    auto snapshot = ls.get_segment_manager().make_snapshot(cg).get();
+    BOOST_REQUIRE_EQUAL(snapshot.size(), 1u);
+
+    std::vector<table_schema_version> listed;
+    std::vector<api::timestamp_type> seen;
+    const auto segment_size = ls.get_segment_manager().get_segment_size();
+    auto in = snapshot.front().source(seastar::file_input_stream_options{
+        .buffer_size = std::min<size_t>(segment_size, 128 * 1024),
+        .read_ahead = 1,
+    }).get();
+    segment_scanner scanner(in, snapshot.front().segment_id, segment_size);
+    while (auto* chunk = scanner.next_chunk().get()) {
+        for (const auto& e : chunk->schema_table()) {
+            listed.push_back(e.schema_version);
+        }
+        for (const auto& record : chunk->records()) {
+            seen.push_back(record.header.timestamp);
+        }
+    }
+    in.close().get();
+
+    std::ranges::sort(seen);
+    BOOST_REQUIRE(seen == (std::vector<api::timestamp_type>{2, 3, 4}));
+    BOOST_REQUIRE_EQUAL(listed.size(), 2u);
+    BOOST_REQUIRE(std::ranges::contains(listed, schema->version()));
+    BOOST_REQUIRE(std::ranges::contains(listed, altered->version()));
+
+    // A read under a version that no record was written under converts the records of both.
+    auto expect = [&] (sstring pk, sstring value, api::timestamp_type ts) {
+        auto expected = make_kv_mutation(latest, pk, value, ts);
+        auto actual = read_mutation(ls, latest, cg.logstor_index(), expected.decorated_key(), latest->full_slice()).get();
+        BOOST_REQUIRE(actual);
+        assert_that(*actual).is_equal_to(expected);
+    };
+    expect("pk0", "v0-new", api::timestamp_type(4));
+    expect("pk1", "v1", api::timestamp_type(2));
+    expect("pk2", "v2", api::timestamp_type(3));
+}
+
+// Checks that compaction fails, and does not move a record, when the schema table of a segment lists
+// a column mapping that does not parse.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_fails_on_mapping_that_does_not_parse) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    auto setup_guard = std::make_optional(ls.get_compaction_manager().disable_compaction(cg).get());
+
+    // The same writes as in test_logstor_compaction_rewrites_records_of_two_schema_versions, which
+    // compaction rewrites into one segment.
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "v1", api::timestamp_type(2)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk2", "v2", api::timestamp_type(3)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0-new", api::timestamp_type(4)));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 4u);
+
+    // Make the mapping that the segments list unparsable on disk, and erase the version from the
+    // registry, as after a restart, so that the compaction scan parses the copy on disk. The writes
+    // are flushed, so no reference to the erased entry is left.
+    auto& mappings = ls.get_segment_manager().column_mappings();
+    for (const auto& snap : ls.get_segment_manager().make_snapshot(cg).get()) {
+        make_schema_table_unparsable_on_disk(ls, snap.segment_id);
+    }
+    BOOST_REQUIRE_EQUAL(mappings.erase_if([&] (const schema_mapping& m) { return m.schema_version == schema->version(); }), 1u);
+
+    const auto live = std::vector{
+        make_kv_mutation(schema, "pk0", "v0-new", api::timestamp_type(4)),
+        make_kv_mutation(schema, "pk1", "v1", api::timestamp_type(2)),
+        make_kv_mutation(schema, "pk2", "v2", api::timestamp_type(3)),
+    };
+    auto locations = [&] {
+        std::vector<record_location> result;
+        for (const auto& m : live) {
+            auto entry = lookup_location(cg.logstor_index(), make_index_key(*schema, m.decorated_key()), *schema);
+            BOOST_REQUIRE(entry);
+            result.push_back(*entry);
+        }
+        return result;
+    };
+    const auto locations_before = locations();
+
+    setup_guard.reset();
+    ls.get_compaction_manager().submit(cg);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    BOOST_REQUIRE(locations() == locations_before);
+    BOOST_REQUIRE(!mappings.find(schema->version()));
+    for (const auto& expected : live) {
+        auto actual = read_mutation(ls, schema, cg.logstor_index(), expected.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(actual);
+        assert_that(*actual).is_equal_to(expected);
     }
 }
 
