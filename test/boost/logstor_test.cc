@@ -1493,6 +1493,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_rejects_corrupt_full_chunk_he
 // takes the highest segment_seq on disk from it.
 SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_rejects_torn_chunk) {
     auto schema = make_kv_schema();
+    test_registry().add(*schema);
     constexpr size_t record_size = 1024;
     constexpr size_t record_count = 4;
 
@@ -2419,7 +2420,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
             .key = key,
             .prev_location = *entry,
         };
-        return cg.write_to_separator(log_record_writer(std::move(record)), snapshot.front().seg_ref,
+        const auto& mapping = ls.get_segment_manager().column_mappings().add(*schema);
+        return cg.write_to_separator(log_record_writer(std::move(record), mapping), snapshot.front().seg_ref,
                 std::nullopt, std::move(update));
     };
 

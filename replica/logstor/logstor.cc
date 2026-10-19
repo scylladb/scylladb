@@ -287,7 +287,7 @@ future<> logstor::do_write(const schema& s, dht::decorated_key dk, api::timestam
             .schema_version = s.version(),
         },
         .value = std::move(value),
-    });
+    }, _segment_manager.column_mappings().add(s));
 
     auto pending = _space_check.admit(cg.logstor_index(), key, ts, ondisk::padded_frame_size(record_frame_size(writer)));
     if (!pending) [[unlikely]] {
