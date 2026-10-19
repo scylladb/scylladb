@@ -45,6 +45,13 @@ public:
         return it == _mappings.end() ? nullptr : &it->second;
     }
 
+    // Returns the entry of `schema_version`, or nullptr if the registry has no entry of the version
+    // or has the version under another table than `table`.
+    const schema_mapping* find(table_id table, table_schema_version schema_version) const noexcept {
+        const auto* entry = find(schema_version);
+        return entry && entry->table == table ? entry : nullptr;
+    }
+
     size_t size() const noexcept { return _mappings.size(); }
 
     // Erases the entries that match, and returns how many it erased. The caller must make sure that
