@@ -84,6 +84,9 @@ struct recovery_summary {
     // The segments that recovery puts on the free list: the found segments below the configured
     // count that hold no record of an index.
     uint64_t free_segments{0};
+    // The found segments at or above the configured count that hold no record of an index. Recovery
+    // does not use them again.
+    uint64_t retired_segments{0};
     // The records of a tablet that is not on this shard, which recovery drops.
     uint64_t dropped_records{0};
     // The full segments that fit no single compaction group of this shard. start() separates their
