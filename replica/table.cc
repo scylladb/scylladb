@@ -5068,6 +5068,13 @@ void compaction_group::on_memtable_flushed(const std::vector<sstables::shared_ss
     }
 }
 
+compaction::rate_stats compaction_group::rates() const {
+    auto now = seastar::lowres_clock::now();
+    return {
+        .flushed_bytes = _flushed_bytes.rate(now),
+    };
+}
+
 size_t compaction_group::memtable_count() const noexcept {
     return _memtables->size();
 }

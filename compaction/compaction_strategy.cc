@@ -277,6 +277,11 @@ public:
     virtual lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override {
         return _sstables;
     }
+
+    // The subset only computes a backlog, which doesn't depend on the group's rates.
+    virtual rate_stats rates() const override {
+        return {};
+    }
 };
 
 // The backlog for TWCS is just the sum of the individual backlogs in each time window. Each window
