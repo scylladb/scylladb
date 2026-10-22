@@ -664,8 +664,8 @@ async def test_alternator_auto_grant_with_allow_all_authorizer(manager: ScyllaCl
     """Alternator authorization can be enforced while the authorizer is
        still AllowAllAuthorizer, which doesn't need permissions and refuses
        to GRANT them. Requests which give the role permissions on what they
-       create ("auto-grant") must still succeed: CreateTable with a GSI, and
-       UpdateTable adding a GSI.
+       create ("auto-grant") must still succeed: CreateTable with a GSI and
+       a stream, and UpdateTable adding a GSI or enabling a stream.
     """
     config = alternator_config | {
         'alternator_enforce_authorization': True,
@@ -683,12 +683,20 @@ async def test_alternator_auto_grant_with_allow_all_authorizer(manager: ScyllaCl
                               {'AttributeName': 'x', 'AttributeType': 'S'}],
         GlobalSecondaryIndexes=[{'IndexName': 'gsi1',
                                  'KeySchema': [{'AttributeName': 'x', 'KeyType': 'HASH'}],
-                                 'Projection': {'ProjectionType': 'ALL'}}])
+                                 'Projection': {'ProjectionType': 'ALL'}}],
+        StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
     alternator.meta.client.update_table(TableName=table.name,
         AttributeDefinitions=[{'AttributeName': 'y', 'AttributeType': 'S'}],
         GlobalSecondaryIndexUpdates=[{'Create': {'IndexName': 'gsi2',
                                                  'KeySchema': [{'AttributeName': 'y', 'KeyType': 'HASH'}],
                                                  'Projection': {'ProjectionType': 'ALL'}}}])
+    table.delete()
+    table = alternator.create_table(TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+    alternator.meta.client.update_table(TableName=table.name,
+        StreamSpecification={'StreamEnabled': True, 'StreamViewType': 'KEYS_ONLY'})
     table.delete()
 
 async def test_index_in_rf_rack_valid_keyspace_does_not_require_rf_rack_flag(manager: ScyllaClusterManager):
