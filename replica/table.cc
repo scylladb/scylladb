@@ -1965,7 +1965,7 @@ future<std::unique_ptr<logstor::record_stream_sink>> table::make_logstor_record_
 }
 
 future<utils::chunked_vector<sstables::entry_descriptor>>
-table::clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed) {
+table::clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed, std::vector<sstables::shared_sstable>* sources) {
     utils::chunked_vector<sstables::entry_descriptor> ret;
     auto holder = async_gate().hold();
 
@@ -1987,6 +1987,9 @@ table::clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed) {
     const bool may_use_reference_sharing = _sstables_manager.get_features().sstable_reference_sharing;
     co_await sg.make_sstable_set()->for_each_sstable_gently([&] (const sstables::shared_sstable& sst) -> future<> {
         ret.push_back(co_await sst->clone(calculate_generation_for_new_table(), leave_unsealed, may_use_reference_sharing));
+        if (sources) {
+            sources->push_back(sst);
+        }
     });
     co_return ret;
 }
