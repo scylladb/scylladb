@@ -888,16 +888,22 @@ future<executor::request_return_type> executor::describe_table(client_state& cli
 }
 
 // "Auto-grant": give the role which sent the request all applicable
-// permissions on a table or index which the request created. CQL does the
-// same for a table created with CREATE TABLE. AllowAllAuthorizer, which
-// doesn't need permissions, refuses to grant them, so like CQL we ignore its
-// refusal - otherwise, with this authorizer, a request of a role which
-// creates a table or index would fail.
+// permissions on a table, index or stream which the request created. CQL
+// does the same for a table created with CREATE TABLE. AllowAllAuthorizer,
+// which doesn't need permissions, refuses to grant them, so like CQL we
+// ignore its refusal - otherwise, with this authorizer, such a request would
+// fail.
 static future<> auto_grant(const service::client_state& cs, const auth::resource& resource, service::group0_batch& mc) {
     try {
         co_await auth::grant_applicable_permissions(*cs.get_auth_service(), *cs.user(), resource, mc);
     } catch (const auth::unsupported_authorization_operation&) {
     }
+}
+
+// The auth resource of the stream of the given table, i.e., of its CDC log
+// table.
+static auth::resource cdc_log_resource(const schema& s) {
+    return auth::make_data_resource(s.ks_name(), cdc::log_name(s.cf_name()));
 }
 
 future<executor::request_return_type> executor::delete_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
@@ -959,6 +965,11 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
                 resource = auth::make_data_resource(v->ks_name(), v->cf_name());
                 co_await auth::revoke_all(*cs.get().get_auth_service(), resource, mc);
             }
+            // Also remove all permissions on the table's stream (its CDC log
+            // table). Do this even if the CDC log table doesn't exist: on a
+            // tablets table, UpdateTable grants these permissions when it
+            // requests the stream, before the CDC log table is created.
+            co_await auth::revoke_all(*cs.get().get_auth_service(), cdc_log_resource(*schema), mc);
             std::tie(m, group0_guard) = co_await std::move(mc).extract();
 
             try {
@@ -2541,6 +2552,7 @@ create_table_params validate_create_table_request(const rjson::value& request, c
         std::move(table_name),
         std::move(tags_map),
         vector_indexes && vector_indexes->Size() > 0,
+        stream_enabled,
     };
 }
 
@@ -2699,6 +2711,11 @@ future<executor::request_return_type> executor::commit_table_creation(
             for (const schema_builder& view_builder : view_builders) {
                 co_await auto_grant(client_state, auth::make_data_resource(view_builder.ks_name(), view_builder.cf_name()), mc);
             }
+            // The role also needs permissions to read the stream - the CDC
+            // log table - with GetRecords.
+            if (validated.stream_enabled) {
+                co_await auto_grant(client_state, cdc_log_resource(*schema), mc);
+            }
         }
         std::tie(schema_mutations, group0_guard) = co_await std::move(mc).extract();
         try {
@@ -2843,6 +2860,26 @@ static std::unordered_map<bytes, search_schema_attribute_info> search_schema_att
     }
 }
 
+// Give the role which added an index to an existing table the permissions on
+// the index that it has on the table itself. We must not give it more: adding
+// an index needs only the ALTER permission on the table, but the index holds a
+// copy of the table's data, so a role without the SELECT permission could use
+// a new index to read data that it isn't allowed to read. And a role without
+// the AUTHORIZE permission could let other roles read this data.
+static future<> grant_permissions_of_table(const service::client_state& client_state, const schema& table, const auth::resource& index, service::group0_batch& mc) {
+    if (!client_state.user() || auth::is_anonymous(*client_state.user())) {
+        co_return;
+    }
+    const auto table_resource = auth::make_data_resource(table.ks_name(), table.cf_name());
+    auth::permission_set permissions;
+    for (auth::permission p : index.applicable_permissions()) {
+        if (co_await client_state.check_has_permission(auth::command_desc(p, table_resource))) {
+            permissions.set(p);
+        }
+    }
+    co_await auth::grant_permissions(*client_state.get_auth_service(), *client_state.user()->name, permissions, index, mc);
+}
+
 future<executor::request_return_type> executor::update_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.update_table++;
     elogger.trace("Updating table {}", request);
@@ -2943,9 +2980,11 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                     co_return api_error::validation("You cannot create or delete index while changing stream status");
                 }
             }
+            bool enabling_stream = false;
             if (stream_specification && stream_specification->IsObject()) {
                 empty_request = false;
                 if (add_stream_options(*stream_specification, builder, tab->cdc_options())) {
+                    enabling_stream = true;
                     validate_cdc_log_name_length(builder.cf_name());
                     // If the table already has a vector index, ensure CDC uses
                     // delta_mode=full so the vector store can read full column
@@ -3428,14 +3467,31 @@ future<executor::request_return_type> executor::update_table(client_state& clien
             }
             // If a role is allowed to create a GSI, we should give it permissions
             // to read the GSI it just created. This is known as "auto-grant".
+            // Similarly, a role enabling a stream should be able to read it. But
+            // enabling a stream needs only the ALTER permission on the table, so
+            // we only give the role the permissions that it has on the table
+            // itself. Otherwise, a role without SELECT could read the table's
+            // data from the stream, and a role without MODIFY could use CQL to
+            // write to the stream's CDC log.
+            // When a stream is enabled again, the new CDC log table has the
+            // old one's name (or is the old one, if the table has a vector
+            // index), so the permissions on it stay - as they stay on a
+            // disabled stream - since it is the stream of the same table.
             // Also, when we delete a GSI we should revoke any permissions set on
             // it - so if it's ever created again the old permissions wouldn't be
             // remembered for the new GSI. This is known as "auto-revoke"
-            if (local_client_state.user() && (!new_views.empty() || !dropped_views.empty())) {
+            if (local_client_state.user() && (!new_views.empty() || !dropped_views.empty() || enabling_stream)) {
                 service::group0_batch mc(std::move(group0_guard));
                 mc.add_mutations(std::move(m));
                 for (view_ptr view : new_views) {
                     co_await auto_grant(local_client_state, auth::make_data_resource(view->ks_name(), view->cf_name()), mc);
+                }
+                if (enabling_stream) {
+                    try {
+                        co_await grant_permissions_of_table(local_client_state, *schema, cdc_log_resource(*schema), mc);
+                    } catch (const auth::unsupported_authorization_operation&) {
+                        // Ignore the refusal of AllowAllAuthorizer - see auto_grant().
+                    }
                 }
                 for (const auto& view_name : dropped_views) {
                     auto resource = auth::make_data_resource(schema->ks_name(), view_name);
