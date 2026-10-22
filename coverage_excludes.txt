@@ -9,4 +9,6 @@
 # Note if the string should start with '#' simply put (#) instead.
 
 (.*/)?seastar/.*
+(.*/)?abseil/.*
+(.*/)?fmt/.*
 (.*/)?test/.*
