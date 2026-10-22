@@ -1618,7 +1618,11 @@ public:
     // Clones storage of a given tablet. Memtable is flushed first to guarantee that the
     // snapshot (list of sstables) will include all the data written up to the time it was taken.
     // If leave_unsealead is set, all the destination sstables will be left unsealed.
-    future<utils::chunked_vector<sstables::entry_descriptor>> clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed);
+    // If sources isn't null, the cloned sstables are added to it, taken together with
+    // the list of sstables to clone - so that holding them keeps all of them from
+    // being deleted.
+    future<utils::chunked_vector<sstables::entry_descriptor>> clone_tablet_storage(locator::tablet_id tid, bool leave_unsealed,
+            std::vector<sstables::shared_sstable>* sources = nullptr);
 
     tombstone_gc_state get_tombstone_gc_state() const;
 

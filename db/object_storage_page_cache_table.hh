@@ -91,6 +91,7 @@ public:
             uint64_t from, uint64_t to, size_t max_pages);
     virtual future<> evict_sstable(sstables::sstable_id sst) override;
     virtual future<> evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) override;
+    virtual future<> copy_sstable_from_shard(sstables::sstable_id sst, shard_id from) override;
 private:
     const pages_table_info& pages_table();
     // The permit with which a lookup reads the table: that of the read which
