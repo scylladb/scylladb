@@ -23,6 +23,8 @@
 #include "replica/logstor/segment_types.hh"
 #include "sstables/sstable_set.hh"
 #include "utils/chunked_vector.hh"
+#include "utils/moving_average_rate.hh"
+#include <seastar/core/lowres_clock.hh>
 #include "db/commitlog/replay_position.hh"
 #include <absl/container/flat_hash_map.h>
 
@@ -106,6 +108,13 @@ class compaction_group : public compaction::compaction_backlog_source {
     // only once the flushed sstables are on disk and in the sstable set, so a
     // mutation of this group at or below it is in an sstable at any moment.
     db::replay_position _highest_flushed_rp;
+    // All rates of this group share the window and the start time, so rates read at
+    // the same time cover the same period and can be compared.
+    // FIXME: make the window configurable.
+    static constexpr seastar::lowres_clock::duration rate_window = std::chrono::minutes(30);
+    seastar::lowres_clock::time_point _rates_start = seastar::lowres_clock::now();
+    // Bytes flushed from memtables into this group.
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _flushed_bytes{rate_window, _rates_start};
     friend class table;
 private:
     std::unique_ptr<compaction_group_view> make_compacting_view();
@@ -225,6 +234,8 @@ public:
     void set_compaction_strategy_state(compaction::compaction_strategy_state compaction_strategy_state) noexcept;
 
     lw_shared_ptr<memtable_list>& memtables() noexcept;
+    // Counts the bytes of the sstables a memtable flush added to this group.
+    void on_memtable_flushed(const std::vector<sstables::shared_sstable>& ssts) noexcept;
     size_t memtable_count() const noexcept;
     bool memtable_empty() const noexcept;
     // Returns minimum timestamp from memtable list
