@@ -20,6 +20,7 @@
 #include "sstables/consumer.hh"
 #include "sstables/framed_chunk.hh"
 #include "sstables/sstable_position.hh"
+#include "sstables/types_fwd.hh"
 #include "sstables/shared_sstable.hh"
 #include "tracing/trace_state.hh"
 
@@ -169,11 +170,14 @@ make_decompressing_cursor(decompressing_cursor_source_opener open_source,
         const framed_chunk_codec& codec, uint64_t compressed_file_length,
         reader_permit permit, std::optional<uint32_t> digest = std::nullopt);
 
-// Reads `range` of `sst`'s Data.db forward, with the given options.
+// Reads `range` of `sst`'s Data.db forward, with the given options - through
+// the object storage page cache, if the sstable uses it, which the read
+// populates only if `populate` (see populate_disk_cache).
 std::unique_ptr<decompressing_cursor>
 make_decompressing_cursor(shared_sstable sst, disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state,
-        file_input_stream_options options, std::optional<uint32_t> digest = std::nullopt);
+        file_input_stream_options options, std::optional<uint32_t> digest = std::nullopt,
+        populate_disk_cache populate = populate_disk_cache::no);
 
 // Reads `range` of `sst`'s Data.db in both directions, through a file_cursor.
 std::unique_ptr<decompressing_cursor>
