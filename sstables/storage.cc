@@ -1527,10 +1527,13 @@ future<> object_storage_base::destroy(const sstable& sst) {
 
     // The cached pages of a deleted sstable will never be read again. Drop
     // them before deleting the sstable's objects, so that a crash in between
-    // leaves no pages of an sstable whose objects are gone. If other
-    // references to the objects remain, such as a snapshot's, only a clone of
-    // this sstable on this shard could have used these pages: it loses them,
-    // which costs only performance.
+    // leaves no pages of an sstable whose objects are gone. A clone of this
+    // sstable on another shard, by a tablet's migration between shards, has
+    // these pages copied to its shard before this sstable may be deleted (see
+    // storage_service::clone_locally_tablet_storage()). If other references
+    // to the objects remain, such as a snapshot's, only a clone of this
+    // sstable on this shard could have used these pages: it loses them, which
+    // costs only performance.
     co_await evict_from_page_cache(sst);
 
     auto node_owner = sst.manager().get_local_host_id();
