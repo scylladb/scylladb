@@ -321,6 +321,12 @@ public:
 
     size_t blocked_requests() const noexcept;
 
+    // Whether run_when_memory_available() would wait for memory now, rather
+    // than run its function at once.
+    bool would_block() const noexcept {
+        return !_blocked_requests.empty() || under_unspooled_pressure() || _under_real_pressure;
+    }
+
     uint64_t blocked_requests_counter() const noexcept;
 private:
     // Returns true if and only if constraints of this group are not violated.
