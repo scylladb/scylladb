@@ -34,6 +34,7 @@ class page_cached_source_impl : public data_source_impl {
     const framed_chunk_codec* _codec;
     std::optional<framed_chunk_stream_reader> _chunk_reader;
     object_storage_range_reader _read_range;
+    populate_disk_cache _populate;
     // The next byte to return, and the end of the requested range.
     uint64_t _pos;
     uint64_t _end;
@@ -51,13 +52,14 @@ class page_cached_source_impl : public data_source_impl {
 public:
     page_cached_source_impl(object_storage_page_cache& cache, sstable_id sst, component_type component,
             shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
-            object_storage_range_reader read_range)
+            object_storage_range_reader read_range, populate_disk_cache populate)
         : _cache(cache)
         , _sst(sst)
         , _component(component)
         , _geometry(std::move(geometry))
         , _codec(_geometry->framed_chunks())
         , _read_range(std::move(read_range))
+        , _populate(populate)
         , _pos(offset)
         , _end(offset + length)
         , _pages_end(length && !_codec ? _geometry->pages_covering(offset, offset + length).end : _end)
@@ -92,7 +94,8 @@ public:
         }
         if (_object) {
             // Read the pages up to the one which holds _pos - including those
-            // that a short skip() passed over, to cache them too.
+            // that a short skip() passed over, to cache them too (the request
+            // to the object store returns them anyway).
             do {
                 start = _object_pos;
                 data = co_await read_page_from_object();
@@ -170,7 +173,7 @@ private:
     }
 
     // Reads the page which starts at _object_pos from the object store, and
-    // caches it.
+    // caches it, unless this source must not populate the cache.
     future<temporary_buffer<char>> read_page_from_object() {
         uint64_t start = _object_pos;
         temporary_buffer<char> data;
@@ -192,7 +195,7 @@ private:
             }
         }
         _object_pos = start + data.size();
-        if (whole) {
+        if (_populate && whole) {
             co_await _cache.put_page(_sst, _component, start, data.share());
         }
         co_return data;
@@ -327,9 +330,9 @@ private:
 
 data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id sst, component_type component,
         shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
-        object_storage_range_reader read_range) {
+        object_storage_range_reader read_range, populate_disk_cache populate) {
     return data_source(std::make_unique<page_cached_source_impl>(cache, sst, component, std::move(geometry),
-            offset, length, std::move(read_range)));
+            offset, length, std::move(read_range), populate));
 }
 
 std::unique_ptr<framed_chunk_source> make_page_cached_chunk_source(object_storage_page_cache& cache, sstable_id sst,

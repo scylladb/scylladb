@@ -545,7 +545,8 @@ make_decompressing_cursor(decompressing_cursor_source_opener open_source,
 std::unique_ptr<decompressing_cursor>
 make_decompressing_cursor(shared_sstable sst, disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state,
-        file_input_stream_options options, std::optional<uint32_t> digest) {
+        file_input_stream_options options, std::optional<uint32_t> digest,
+        populate_disk_cache populate) {
     SCYLLA_ASSERT(range.start.is_physical());
     const uint64_t file_size = sst->ondisk_data_size();
     const uint64_t source_start = align_down<uint64_t>(range.start.as_physical().chunk_position, disk_block_size);
@@ -555,13 +556,14 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
     const uint64_t source_len = std::max(source_end(range.end, file_size), source_start) - source_start;
     sstlog.trace("make_decompressing_cursor(sstable): start={} end={} source_start={} source_len={}",
             range.start, range.end, source_start, source_len);
-    auto opener = [sst, permit, trace_state, source_start, source_len, options = std::move(options)] () mutable -> future<data_source> {
+    auto opener = [sst, permit, trace_state, source_start, source_len, options = std::move(options), populate] () mutable -> future<data_source> {
         file f = make_tracked_file(sst->get_data_file(), permit);
         if (trace_state) {
             f = tracing::make_traced_file(std::move(f), trace_state, seastar::format("{}:", sst->get_filename()));
         }
         return sst->get_storage().make_data_or_index_source(
-                *sst, component_type::Data, std::move(f), source_start, source_len, std::move(options));
+                *sst, component_type::Data, std::move(f), source_start, source_len, std::move(options),
+                populate);
     };
     return make_decompressing_cursor(decompressing_cursor_source_opener(std::move(opener)), range,
             sst->get_compression().get_compressor(), sst->get_chunk_codec(), file_size,
