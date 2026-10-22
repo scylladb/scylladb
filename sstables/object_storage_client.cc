@@ -14,6 +14,9 @@
 #include <seastar/core/gate.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/iostream.hh>
+#include <seastar/core/coroutine.hh>
+#include <seastar/core/file.hh>
+#include <seastar/util/memory-data-source.hh>
 #include <fmt/core.h>
 
 #include "utils/log.hh"
@@ -149,6 +152,15 @@ static shared_ptr<s3::client> make_s3_client(const db::object_storage_endpoint_p
     return s3::client::make(epc.endpoint, epc.region, epc.iam_role_arn, std::move(factory), std::move(connections));
 }
 
+namespace {
+
+// A data_source with no data.
+data_source make_empty_source() {
+    return data_source(std::make_unique<util::memory_data_source>(std::vector<temporary_buffer<char>>()));
+}
+
+} // anonymous namespace
+
 class s3_client_wrapper : public sstables::object_storage_client {
     shared_ptr<s3::client> _client;
     shard_client_factory _cf;
@@ -189,6 +201,12 @@ public:
     }
     data_source make_download_source(object_name name, abort_source* as) override {
         return _client->make_chunked_download_source(name.str(), s3::full_range, as);
+    }
+    data_source make_ranged_download_source(object_name name, uint64_t offset, uint64_t length, abort_source* as) override {
+        if (length == 0) {
+            return make_empty_source();
+        }
+        return _client->make_download_source(name.str(), s3::range{offset, length}, as);
     }
     future<bool> object_exists(object_name name, abort_source* as) override {
         return _client->object_exists(name.str(), as);
@@ -325,6 +343,11 @@ public:
     }
     data_source make_download_source(object_name name, abort_source* as) override {
         return _client->create_download_source(name.bucket(), name.object(), as);
+    }
+    data_source make_ranged_download_source(object_name name, uint64_t offset, uint64_t length, abort_source* as) override {
+        // Sstable objects never change, so the range needs no request for
+        // the object's metadata.
+        return _client->create_ranged_download_source(name.bucket(), name.object(), offset, length, as);
     }
     future<bool> object_exists(object_name name, abort_source* as) override {
         return _client->object_exists(name.bucket(), name.object(), as);
