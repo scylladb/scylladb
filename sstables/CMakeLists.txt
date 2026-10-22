@@ -3,6 +3,7 @@ target_sources(sstables
   PRIVATE
     compress.cc
     decompressing_cursor.cc
+    object_storage_page_cache_geometry.cc
     compressor.cc
     checksummed_data_source.cc
     dictionary_service.cc
