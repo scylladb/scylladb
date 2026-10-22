@@ -39,7 +39,7 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // pages go to it directly. The query processor executes the cache's
     // internal queries.
     replica::database& _db;
-    [[maybe_unused]] cql3::query_processor& _qp;
+    cql3::query_processor& _qp;
 public:
     // A node-local keyspace for caches. Unlike the system keyspace, writes
     // to it skip the commitlog, and it may grow very large.
@@ -70,6 +70,7 @@ public:
     future<std::vector<page>> get_pages(sstables::sstable_id sst, sstables::component_type component,
             uint64_t from, uint64_t to, size_t max_pages);
     virtual future<> evict_sstable(sstables::sstable_id sst) override;
+    virtual future<> evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) override;
 private:
     future<> apply(mutation m);
     // Applies the mutation to its table's memtable if there is memory for it
