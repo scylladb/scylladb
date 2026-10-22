@@ -3430,6 +3430,7 @@ sstable::make_reader(
         mutation_reader::forwarding fwd_mr,
         read_monitor& mon,
         integrity_check integrity,
+        populate_disk_cache populate,
         const utils::hashed_key* single_partition_read_murmur_hash
 ) {
     const auto reversed = slice.is_reversed();
@@ -3449,6 +3450,7 @@ sstable::make_reader(
             fwd_mr,
             mon,
             integrity,
+            populate,
             std::move(index_reader),
             single_partition_read_murmur_hash);
     }
@@ -3462,7 +3464,7 @@ sstable::make_reader(
         // The only mx case falling through here is reversed multi-partition reader
         auto rd = make_reversing_reader(mx::make_reader(shared_from_this(), query_schema->make_reversed(), std::move(permit),
                 range, reverse_slice(*query_schema, slice), std::move(trace_state), streamed_mutation::forwarding::no, fwd_mr, mon,
-                integrity, std::move(index_reader), single_partition_read_murmur_hash),
+                integrity, populate, std::move(index_reader), single_partition_read_murmur_hash),
             max_result_size);
         if (fwd) {
             rd = make_forwardable(std::move(rd));
@@ -3668,18 +3670,19 @@ disk_read_range sstable::full_range() {
 
 future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> sstable::data_stream(disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
-        integrity_check integrity, integrity_error_handler error_handler) {
+        integrity_check integrity, populate_disk_cache populate, integrity_error_handler error_handler) {
     file_input_stream_options options;
     options.buffer_size = sstable_buffer_size;
     options.read_ahead = 4;
     options.dynamic_adjustments = std::move(history);
-    return data_stream(range, permit, std::move(trace_state), history, std::move(options), integrity, std::move(error_handler));
+    return data_stream(range, permit, std::move(trace_state), history, std::move(options), integrity, populate, std::move(error_handler));
 }
 
 future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> sstable::data_stream(disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
         file_input_stream_options options,
         integrity_check integrity,
+        populate_disk_cache populate,
         integrity_error_handler error_handler) {
     std::optional<uint32_t> digest;
     if (integrity == integrity_check::yes) {
@@ -3697,15 +3700,16 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
         // checksums, and - when reading the whole file in order from the start -
         // folds each chunk's checksum into a running whole-file digest (verified
         // at end of file) when `digest` is set.
-        co_return make_decompressing_cursor(shared_from_this(), range, permit, std::move(trace_state), std::move(options), digest);
+        co_return make_decompressing_cursor(shared_from_this(), range, permit, std::move(trace_state), std::move(options), digest,
+                populate);
     }
 
     file f = make_tracked_file(_data_file, permit);
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), format("{}:", get_filename()));
     }
-    auto stream_creator = [this, f](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
-        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
+    auto stream_creator = [this, f, populate](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
+        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options), populate));
     };
 
     if (_components->compression) {
@@ -3757,7 +3761,8 @@ future<input_stream<char>> sstable::data_stream_raw(
     }
     uint64_t pos = 0;
     size_t len = ondisk_data_size();
-    co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
+    co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options),
+            populate_disk_cache::no));
 }
 
 future<input_stream<char>> sstable::data_stream_compressed_chunks(
@@ -3775,7 +3780,8 @@ future<input_stream<char>> sstable::data_stream_compressed_chunks(
         digest = get_digest();
     }
     auto stream_creator = [this, f](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
-        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
+        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options),
+                populate_disk_cache::no));
     };
     if (_components->compression && _version >= sstable_version_types::mc) {
         co_return make_compressed_raw_file_input_stream(stream_creator, &_components->compression, _version, std::move(options), permit, digest);
@@ -3893,7 +3899,7 @@ future<std::vector<uint64_t>> sstable::read_sampled_offsets(std::vector<uint64_t
     co_return result;
 }
 
-future<temporary_buffer<char>> sstable::data_read(uint64_t pos, size_t len, reader_permit permit) {
+future<temporary_buffer<char>> sstable::data_read(uint64_t pos, size_t len, reader_permit permit, populate_disk_cache populate) {
     // Clamp the range to the (uncompressed) data size so a read that runs off the
     // end of the file returns a short buffer rather than over-reading. Callers
     // (e.g. the data-file sampler, which may read a partial last chunk) rely on
@@ -3905,17 +3911,18 @@ future<temporary_buffer<char>> sstable::data_read(uint64_t pos, size_t len, read
     }
     auto end = pos + std::min<uint64_t>(len, data_size() - pos);
     auto disk_range = disk_read_range_from_logical_range(pos, end);
-    co_return co_await data_read(disk_range, end - pos, std::move(permit));
+    co_return co_await data_read(disk_range, end - pos, std::move(permit), populate);
 }
 
-future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t len, reader_permit permit) {
+future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t len, reader_permit permit, populate_disk_cache populate) {
     file_input_stream_options options;
     options.buffer_size = sstable_buffer_size;
     options.read_ahead = 4;
-    return data_read(range, len, std::move(permit), std::move(options));
+    return data_read(range, len, std::move(permit), std::move(options), populate);
 }
 
-future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t len, reader_permit permit, file_input_stream_options options) {
+future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t len, reader_permit permit, file_input_stream_options options,
+        populate_disk_cache populate) {
     if (len == 0) {
         co_return temporary_buffer<char>();
     }
@@ -3928,7 +3935,8 @@ future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t 
     // throw between opening the stream and the try block below.
     temporary_buffer<char> result(want);
     size_t filled = 0;
-    auto stream = co_await data_stream(range, std::move(permit), tracing::trace_state_ptr(), nullptr, std::move(options));
+    auto stream = co_await data_stream(range, std::move(permit), tracing::trace_state_ptr(), nullptr, std::move(options),
+            integrity_check::no, populate);
     // Close the stream even if the read fails, for example on a checksum
     // mismatch. Destroying a stream with read-aheads in flight aborts.
     std::exception_ptr ex;

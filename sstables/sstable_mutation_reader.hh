@@ -122,14 +122,14 @@ position_in_partition_view get_slice_lower_bound(const schema& s, const query::p
 // heuristics which learn from the usefulness of previous read aheads.
 template <typename DataConsumeRowsContext>
 inline future<std::unique_ptr<DataConsumeRowsContext>> data_consume_rows(const schema& s, shared_sstable sst, typename DataConsumeRowsContext::consumer& consumer,
-        sstable::disk_read_range toread, sstable_position last_end, integrity_check integrity) {
+        sstable::disk_read_range toread, sstable_position last_end, integrity_check integrity, populate_disk_cache populate) {
     // Although we were only asked to read until toread.end, we'll not limit
     // the underlying file input stream to this end, but rather to last_end.
     // This potentially enables read-ahead beyond end, until last_end, which
     // can be beneficial if the user wants to fast_forward_to() on the
     // returned context, and may make small skips.
     auto input = co_await sst->data_stream(sstable::disk_read_range(toread.start, last_end),
-            consumer.permit(), consumer.trace_state(), sst->_partition_range_history, integrity);
+            consumer.permit(), consumer.trace_state(), sst->_partition_range_history, integrity, populate);
     co_return std::make_unique<DataConsumeRowsContext>(s, std::move(sst), consumer, std::move(input), toread.start, toread.end);
 }
 
@@ -148,10 +148,10 @@ struct reversed_context {
 template <typename DataConsumeRowsContext>
 inline reversed_context<DataConsumeRowsContext> data_consume_reversed_partition(
         const schema& s, shared_sstable sst, abstract_index_reader& ir,
-        typename DataConsumeRowsContext::consumer& consumer, sstable::disk_read_range toread) {
+        typename DataConsumeRowsContext::consumer& consumer, sstable::disk_read_range toread, populate_disk_cache populate) {
     auto reversing_data_source = sstables::mx::make_partition_reversing_data_source(
             s, sst, ir, toread.start, toread.end,
-            consumer.permit(), consumer.trace_state());
+            consumer.permit(), consumer.trace_state(), populate);
     return reversed_context<DataConsumeRowsContext> {
         .the_context = std::make_unique<DataConsumeRowsContext>(
                 s, std::move(sst), consumer,
@@ -168,9 +168,9 @@ inline reversed_context<DataConsumeRowsContext> data_consume_reversed_partition(
 
 template <typename DataConsumeRowsContext>
 inline future<std::unique_ptr<DataConsumeRowsContext>> data_consume_single_partition(const schema& s, shared_sstable sst, typename DataConsumeRowsContext::consumer& consumer,
-        sstable::disk_read_range toread, integrity_check integrity) {
+        sstable::disk_read_range toread, integrity_check integrity, populate_disk_cache populate) {
     auto input = co_await sst->data_stream(toread,
-            consumer.permit(), consumer.trace_state(), sst->_single_partition_history, integrity);
+            consumer.permit(), consumer.trace_state(), sst->_single_partition_history, integrity, populate);
     co_return std::make_unique<DataConsumeRowsContext>(s, std::move(sst), consumer, std::move(input), toread.start, toread.end);
 }
 
@@ -180,7 +180,7 @@ inline future<std::unique_ptr<DataConsumeRowsContext>> data_consume_rows(const s
         integrity_check integrity) {
     auto start_position = sst->start_position();
     auto end_position = sst->end_position();
-    return data_consume_rows<DataConsumeRowsContext>(s, std::move(sst), consumer, {start_position, end_position}, end_position, integrity);
+    return data_consume_rows<DataConsumeRowsContext>(s, std::move(sst), consumer, {start_position, end_position}, end_position, integrity, populate_disk_cache::no);
 }
 
 template<typename T>

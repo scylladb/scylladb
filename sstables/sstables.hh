@@ -302,6 +302,7 @@ public:
             mutation_reader::forwarding fwd_mr = mutation_reader::forwarding::yes,
             read_monitor& monitor = default_read_monitor(),
             integrity_check integrity = integrity_check::no,
+            populate_disk_cache populate = populate_disk_cache::no,
             const utils::hashed_key* single_partition_read_murmur_hash = nullptr
         );
 
@@ -908,6 +909,11 @@ public:
     // When created with `integrity_check::yes`, the integrity mechanisms
     // of the underlying data streams will be enabled.
     //
+    // If the sstable is on object storage in a keyspace with the 'disk_cache'
+    // option, the data is read through the object storage page cache, which the
+    // read populates only with `populate_disk_cache::yes` (see the comment on
+    // populate_disk_cache).
+    //
     // The `error_handler` parameter allows to customize the error handling
     // logic when a checksum or digest mismatch is detected on an
     // integrity-checked stream with no compression. The parameter is ignored
@@ -915,12 +921,14 @@ public:
     future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> data_stream(disk_read_range range,
             reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
             integrity_check integrity = integrity_check::no,
+            populate_disk_cache populate = populate_disk_cache::no,
             integrity_error_handler error_handler = throwing_integrity_error_handler);
 
     future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> data_stream(disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
         file_input_stream_options options,
         integrity_check integrity = integrity_check::no,
+        populate_disk_cache populate = populate_disk_cache::no,
         integrity_error_handler error_handler = throwing_integrity_error_handler);
 
     // Returns the sstable data file streamed as-is, without decompressing
@@ -952,13 +960,16 @@ public:
     // data_size(), so a read past the end returns a short buffer. Must not be
     // called for an sstable that uses physical positions; use the overload
     // below.
-    future<temporary_buffer<char>> data_read(uint64_t pos, size_t len, reader_permit permit);
+    future<temporary_buffer<char>> data_read(uint64_t pos, size_t len, reader_permit permit,
+            populate_disk_cache populate = populate_disk_cache::no);
     // Like the above, but the range is given in the position type of this
     // sstable (see uses_physical_positions()). Reads at most `len` bytes from
     // `range.start`. Returns fewer if the range ends first.
-    future<temporary_buffer<char>> data_read(disk_read_range range, size_t len, reader_permit permit);
+    future<temporary_buffer<char>> data_read(disk_read_range range, size_t len, reader_permit permit,
+            populate_disk_cache populate = populate_disk_cache::no);
     // Like the above, but reads the data file with the given stream options.
-    future<temporary_buffer<char>> data_read(disk_read_range range, size_t len, reader_permit permit, file_input_stream_options options);
+    future<temporary_buffer<char>> data_read(disk_read_range range, size_t len, reader_permit permit, file_input_stream_options options,
+            populate_disk_cache populate = populate_disk_cache::no);
 
 private:
     // Translates the logical range [begin, end) of the data component to a
@@ -1338,10 +1349,10 @@ public:
     friend class sstables_manager;
     template <typename DataConsumeRowsContext>
     friend future<std::unique_ptr<DataConsumeRowsContext>>
-    data_consume_rows(const schema&, shared_sstable, typename DataConsumeRowsContext::consumer&, disk_read_range, sstable_position, integrity_check);
+    data_consume_rows(const schema&, shared_sstable, typename DataConsumeRowsContext::consumer&, disk_read_range, sstable_position, integrity_check, populate_disk_cache);
     template <typename DataConsumeRowsContext>
     friend future<std::unique_ptr<DataConsumeRowsContext>>
-    data_consume_single_partition(const schema&, shared_sstable, typename DataConsumeRowsContext::consumer&, disk_read_range, integrity_check);
+    data_consume_single_partition(const schema&, shared_sstable, typename DataConsumeRowsContext::consumer&, disk_read_range, integrity_check, populate_disk_cache);
     template <typename DataConsumeRowsContext>
     friend future<std::unique_ptr<DataConsumeRowsContext>>
     data_consume_rows(const schema&, shared_sstable, typename DataConsumeRowsContext::consumer&, integrity_check);
