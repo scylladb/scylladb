@@ -410,6 +410,7 @@ class logical_reversing_cursor final : public reversing_source_cursor {
     shared_sstable _sst;
     reader_permit _permit;
     tracing::trace_state_ptr _trace_state;
+    populate_disk_cache _populate;
     // Backward reads never go below this offset (the partition start).
     uint64_t _lower_bound;
 
@@ -424,21 +425,22 @@ class logical_reversing_cursor final : public reversing_source_cursor {
 
 public:
     logical_reversing_cursor(shared_sstable sst, reader_permit permit, tracing::trace_state_ptr trace_state,
-            sstable_position partition_start)
+            sstable_position partition_start, populate_disk_cache populate)
         : _sst(std::move(sst))
         , _permit(std::move(permit))
         , _trace_state(std::move(trace_state))
+        , _populate(populate)
         , _lower_bound(partition_start.to_logical())
     {}
 
     future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>>
     make_forward_input_stream(sstable_position start, sstable_position end) override {
-        co_return co_await _sst->data_stream(disk_read_range(start, end), _permit, _trace_state, {});
+        co_return co_await _sst->data_stream(disk_read_range(start, end), _permit, _trace_state, {}, integrity_check::no, _populate);
     }
 
     future<temporary_buffer<char>>
     read_forwards(sstable_position start, sstable_position end) override {
-        co_return co_await _sst->data_read(start.to_logical(), end.to_logical() - start.to_logical(), _permit);
+        co_return co_await _sst->data_read(start.to_logical(), end.to_logical() - start.to_logical(), _permit, _populate);
     }
 
     future<backward_read>
@@ -463,7 +465,7 @@ public:
             } else {
                 begin = _lower_bound;
             }
-            _back_cache = co_await _sst->data_read(begin, e - begin, _permit);
+            _back_cache = co_await _sst->data_read(begin, e - begin, _permit, _populate);
             _back_cache_end = e;
             _read_size = std::min<uint64_t>(max_read_size, _read_size * 2);
         }
@@ -707,15 +709,19 @@ private:
 
     // Builds the cursor backing all IO into the data file: a physical_reversing_cursor
     // for the physical-position compressed format, or a logical_reversing_cursor
-    // (data_stream/data_read) otherwise.
+    // (data_stream/data_read) otherwise. The logical one reads through the
+    // object storage page cache, if the sstable uses it, which it populates as
+    // `populate` says. (The physical one reads through it too - see
+    // make_bidirectional_decompressing_cursor().)
     static std::unique_ptr<reversing_source_cursor> make_cursor(const shared_sstable& sst, reader_permit permit,
-            tracing::trace_state_ptr trace_state, sstable_position partition_start, sstable_position partition_end) {
+            tracing::trace_state_ptr trace_state, sstable_position partition_start, sstable_position partition_end,
+            populate_disk_cache populate) {
         if (sst->uses_physical_positions()) {
             return std::make_unique<physical_reversing_cursor>(make_bidirectional_decompressing_cursor(
                     sst, disk_read_range(partition_start, partition_end), permit, std::move(trace_state)));
         }
         return std::make_unique<logical_reversing_cursor>(sst, std::move(permit), std::move(trace_state),
-                partition_start);
+                partition_start, populate);
     }
 
 public:
@@ -725,13 +731,14 @@ public:
             sstable_position partition_start,
             sstable_position partition_end,
             reader_permit permit,
-            tracing::trace_state_ptr trace_state)
+            tracing::trace_state_ptr trace_state,
+            populate_disk_cache populate)
         : _schema(s)
         , _sst(std::move(sst))
         , _ir(ir)
         , _permit(std::move(permit))
         , _trace_state(std::move(trace_state))
-        , _cursor(make_cursor(_sst, _permit, _trace_state, partition_start, partition_end))
+        , _cursor(make_cursor(_sst, _permit, _trace_state, partition_start, partition_end, populate))
         , _partition_start(partition_start)
         , _partition_end(partition_end)
         , _row_start(_partition_end)
@@ -890,9 +897,9 @@ public:
 };
 
 partition_reversing_data_source make_partition_reversing_data_source(const schema& s, shared_sstable sst, abstract_index_reader& ir, sstable_position start, sstable_position end,
-                                                          reader_permit permit, tracing::trace_state_ptr trace_state) {
+                                                          reader_permit permit, tracing::trace_state_ptr trace_state, populate_disk_cache populate) {
     auto source_impl = std::make_unique<partition_reversing_data_source_impl>(
-            s, std::move(sst), ir, start, end, std::move(permit), trace_state);
+            s, std::move(sst), ir, start, end, std::move(permit), trace_state, populate);
     auto& curr_pos = source_impl->current_position_in_sstable();
     return partition_reversing_data_source {
         .the_source = seastar::data_source{std::move(source_impl)},
