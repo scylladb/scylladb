@@ -4,6 +4,7 @@ target_sources(sstables
     compress.cc
     decompressing_cursor.cc
     object_storage_page_cache_geometry.cc
+    object_storage_page_cache_source.cc
     compressor.cc
     checksummed_data_source.cc
     dictionary_service.cc
