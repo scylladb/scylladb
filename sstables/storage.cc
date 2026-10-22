@@ -28,6 +28,8 @@
 #include "db/extensions.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/object_storage_client.hh"
+#include "sstables/object_storage_page_cache_geometry.hh"
+#include "sstables/object_storage_page_cache_source.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstable_version.hh"
@@ -104,7 +106,8 @@ public:
     virtual future<> wipe(sstable& sst, const atomic_deletion* deletion = nullptr) noexcept override;
     virtual future<file> open_component(const sstable& sst, component_type type, open_flags flags, file_open_options options, bool check_integrity) override;
     virtual future<data_sink> make_data_or_index_sink(sstable& sst, component_type type) override;
-    future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const override;
+    future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt,
+            reader_permit permit) const override;
     future<data_source> make_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const override;
     virtual future<data_sink> make_component_sink(sstable& sst, component_type type, open_flags oflags, file_output_stream_options options) override;
     virtual future<> destroy(const sstable& sst) override;
@@ -153,7 +156,8 @@ future<data_sink> filesystem_storage::make_data_or_index_sink(sstable& sst, comp
     }
 }
 
-future<data_source> filesystem_storage::make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const {
+future<data_source> filesystem_storage::make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt,
+        reader_permit) const {
     SCYLLA_ASSERT(type == component_type::Data || type == component_type::Index);
     co_return co_await make_source(sst, type, std::move(f), offset, len, std::move(opt));
 }
@@ -831,6 +835,7 @@ protected:
     const data_dictionary::storage_options::object_storage_layout _layout;
     sstring _prefix;
     seastar::abort_source* _as;
+    const data_dictionary::storage_options::disk_cache_mode _disk_cache;
 
     static constexpr auto status_creating = "creating";
     static constexpr auto status_sealed = "sealed";
@@ -860,8 +865,15 @@ protected:
     seastar::abort_source* abort_source() const {
         return _as;
     }
+    // A source of the given range of the sstable's component, which reads it
+    // through the object storage page cache - or nothing, if it should not be
+    // read through the cache.
+    std::optional<data_source> maybe_make_page_cached_source(const sstable& sst, component_type type, uint64_t offset, uint64_t len,
+            reader_permit permit) const;
+    object_storage_page_cache* chunk_page_cache(const sstable& sst) const override;
 public:
-    object_storage_base(sstring type, schema_ptr schema, shared_ptr<sstables::object_storage_client> client, sstring bucket, std::optional<sstring> loc, data_dictionary::storage_options::object_storage_layout layout, seastar::abort_source* as)
+    object_storage_base(sstring type, schema_ptr schema, shared_ptr<sstables::object_storage_client> client, sstring bucket, std::optional<sstring> loc, data_dictionary::storage_options::object_storage_layout layout, seastar::abort_source* as,
+            data_dictionary::storage_options::disk_cache_mode disk_cache)
         : _type(type) 
         , _schema(std::move(schema))
         , _client(std::move(client))
@@ -869,6 +881,7 @@ public:
         , _layout(layout)
         , _prefix(object_storage_prefix(loc))
         , _as(as)
+        , _disk_cache(disk_cache)
     {
         sstlog.debug("Object storage type={} keyspace={} table={} table_id={} bucket={} prefix={} layout={}", _type, _schema->ks_name(), _schema->cf_name(), _schema->id(), _bucket, _prefix, uses_foreign_layout() ? "foreign" : "unified");
     }
@@ -884,7 +897,8 @@ public:
     future<> wipe(sstable& sst, const atomic_deletion* deletion = nullptr) noexcept override;
     future<file> open_component(const sstable& sst, component_type type, open_flags flags, file_open_options options, bool check_integrity) override;
     future<data_sink> make_data_or_index_sink(sstable& sst, component_type type) override;
-    future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const override;
+    future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt,
+            reader_permit permit) const override;
     future<data_source> make_source(sstable& sst, component_type type, file, uint64_t offset, uint64_t len, file_input_stream_options) const override;
 
     future<data_sink> make_component_sink(sstable& sst, component_type type, open_flags oflags, file_output_stream_options options) override;
@@ -968,8 +982,9 @@ static object_storage_attributes make_sstable_object_attributes(component_type t
 
 class s3_storage : public object_storage_base {
 public:
-    s3_storage(schema_ptr schema, shared_ptr<sstables::object_storage_client> client, sstring bucket, std::optional<sstring> loc, data_dictionary::storage_options::object_storage_layout layout, seastar::abort_source* as)
-        : object_storage_base("S3", std::move(schema), std::move(client), std::move(bucket), std::move(loc), layout, as)
+    s3_storage(schema_ptr schema, shared_ptr<sstables::object_storage_client> client, sstring bucket, std::optional<sstring> loc, data_dictionary::storage_options::object_storage_layout layout, seastar::abort_source* as,
+            data_dictionary::storage_options::disk_cache_mode disk_cache)
+        : object_storage_base("S3", std::move(schema), std::move(client), std::move(bucket), std::move(loc), layout, as, disk_cache)
     {}
 };
 
@@ -1167,6 +1182,15 @@ void object_storage_base::open(sstable& sst) {
     sstlog.debug("Created reference {}: sstable_id={}", sst.get_filename(), sid);
 }
 
+// Whether a file I/O extension (namely, encryption) transformed the sstable,
+// which it reports with get_attributes(): then the cache holds the
+// transformed bytes, as they are stored in the object store.
+static bool transformed(const sstable& sst) {
+    return std::ranges::any_of(sst.manager().file_io_extensions(), [&] (file_io_extension* ext) {
+        return !ext->get_attributes(sst).empty();
+    });
+}
+
 future<file> object_storage_base::open_component(const sstable& sst, component_type type, open_flags flags, file_open_options options, bool check_integrity) {
     // Object-storage SSTables never have a TemporaryTOC object — the
     // sealed/unsealed distinction is tracked via the SSTable registry
@@ -1223,8 +1247,62 @@ future<data_sink> object_storage_base::make_data_or_index_sink(sstable& sst, com
     return maybe_wrap_sink(sst, type, make_data_upload_sink(make_object_name(sst, type), object_storage_attributes{}, std::nullopt));
 }
 
+std::optional<data_source>
+object_storage_base::maybe_make_page_cached_source(const sstable& sst, component_type type, uint64_t offset, uint64_t len,
+        reader_permit permit) const {
+    if (_disk_cache != data_dictionary::storage_options::disk_cache_mode::pages || type != component_type::Data) {
+        return std::nullopt;
+    }
+    // The cache is plugged only while the database runs: not before its
+    // system keyspace is plugged (as in the sstable tools), nor after
+    // its shutdown starts.
+    auto* cache = sst.manager().get_object_storage_page_cache();
+    if (!cache) {
+        return std::nullopt;
+    }
+    // The cache holds the component's bytes as they are stored in the object
+    // store, and returns them as they are. If a file I/O extension (such as
+    // encryption) transformed the sstable, those bytes need to be transformed
+    // back, which is not supported yet for a read from the middle of the
+    // component, so such an sstable is read without the cache.
+    for (auto* ext : sst.manager().file_io_extensions()) {
+        if (!ext->get_attributes(sst).empty()) {
+            return std::nullopt;
+        }
+    }
+    shared_ptr<const page_geometry> geometry;
+    if (sst.uses_physical_positions()) {
+        // A compressed Data component of the `mu` format, whose CompressionInfo
+        // keeps only a sample of the offsets of its chunks, so its chunks are
+        // found in its bytes. Its readers read it by its stored offsets, which
+        // its index holds - those of its chunks.
+        geometry = make_shared<framed_chunk_page_geometry>(sst.ondisk_data_size(), sst.get_chunk_codec());
+    } else if (sst.get_compression()) {
+        geometry = make_shared<compressed_page_geometry>(sst.get_compression());
+    } else {
+        geometry = make_shared<fixed_size_page_geometry>(sst.ondisk_data_size());
+    }
+    auto src = make_page_cached_source(*cache, get_sstable_identifier(sst), type, std::move(geometry), offset, len,
+            [client = _client, name = make_object_name(sst, type), as = abort_source()] (uint64_t offset, uint64_t length) {
+        return make_ready_future<data_source>(client->make_ranged_download_source(name, offset, length, as));
+    }, permit);
+    return make_permit_tracked_source(std::move(src), std::move(permit));
+}
+
+object_storage_page_cache* object_storage_base::chunk_page_cache(const sstable& sst) const {
+    if (_disk_cache != data_dictionary::storage_options::disk_cache_mode::pages
+            || !sst.uses_physical_positions() || transformed(sst)) {
+        return nullptr;
+    }
+    return sst.manager().get_object_storage_page_cache();
+}
+
 future<data_source>
-object_storage_base::make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options options) const {
+object_storage_base::make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options options,
+        reader_permit permit) const {
+    if (auto src = maybe_make_page_cached_source(sst, type, offset, len, std::move(permit))) {
+        co_return std::move(*src);
+    }
     co_return co_await make_source(sst, type, f, offset, len, options);
 }
 
@@ -1594,10 +1672,10 @@ std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schem
         },
         [&] (const data_dictionary::storage_options::object_storage& os) mutable -> std::unique_ptr<sstables::storage> {
             if (s_opts.is_s3_type()) {
-                return std::make_unique<sstables::s3_storage>(schema, manager.get_endpoint_client(os.endpoint), os.bucket, os.location, os.layout, os.abort_source);
+                return std::make_unique<sstables::s3_storage>(schema, manager.get_endpoint_client(os.endpoint), os.bucket, os.location, os.layout, os.abort_source, os.disk_cache);
             }
             if (s_opts.is_gs_type()) {
-                return std::make_unique<sstables::object_storage_base>("GS", schema, manager.get_endpoint_client(os.endpoint), os.bucket, os.location, os.layout, os.abort_source);
+                return std::make_unique<sstables::object_storage_base>("GS", schema, manager.get_endpoint_client(os.endpoint), os.bucket, os.location, os.layout, os.abort_source, os.disk_cache);
             }
             throw std::runtime_error(fmt::format("Not implemented: '{}'", os.type));
         }
@@ -1632,7 +1710,8 @@ static lw_shared_ptr<const data_dictionary::storage_options> make_table_storage_
     nopts.value = data_dictionary::storage_options::object_storage {
         .bucket = so.bucket,
         .endpoint = so.endpoint,
-        .type = so.type
+        .type = so.type,
+        .disk_cache = so.disk_cache,
     };
     return make_lw_shared<const data_dictionary::storage_options>(std::move(nopts));
 }

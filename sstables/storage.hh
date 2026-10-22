@@ -37,11 +37,14 @@ class storage_options;
 
 namespace db { class config; }
 
+class reader_permit;
+
 namespace sstables {
 
 enum class sstable_state;
 class delayed_commit_changes;
 class object_storage_client;
+class object_storage_page_cache;
 class object_name;
 class sstable;
 class sstables_manager;
@@ -189,7 +192,13 @@ public:
     virtual future<> wipe(sstable& sst, const atomic_deletion* deletion = nullptr) noexcept = 0;
     virtual future<file> open_component(const sstable& sst, component_type type, open_flags flags, file_open_options options, bool check_integrity) = 0;
     virtual future<data_sink> make_data_or_index_sink(sstable& sst, component_type type) = 0;
-    virtual future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const = 0;
+    // Reads the byte range [offset, offset + len) of the component - through
+    // the object storage page cache, for a keyspace with the 'disk_cache'
+    // storage option. f is the component's file, tracked by the read's
+    // permit, which also tracks the buffers of a source which doesn't read
+    // through f.
+    virtual future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt,
+            reader_permit permit) const = 0;
     virtual future<data_source> make_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const = 0;
     virtual future<data_sink> make_component_sink(sstable& sst, component_type type, open_flags oflags, file_output_stream_options options) = 0;
     // Called when the last reference to the sstable is dropped. Deletes the
@@ -212,6 +221,15 @@ public:
     // Returns true if this storage backend uses object storage (S3/GCS).
     // Used to decide per-SSTable whether to clone or byte-stream during tablet migration.
     virtual bool is_object_storage() const = 0;
+
+    // The object storage page cache through which the reads of the sstable's
+    // Data component which read its chunks one by one - its reversed reads -
+    // read them, if its cached pages are its chunks, but its readers don't
+    // know where they start (a compressed sstable of the `mu` format, see
+    // framed_chunk_page_geometry); or nullptr.
+    virtual object_storage_page_cache* chunk_page_cache(const sstable&) const {
+        return nullptr;
+    }
 };
 
 std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);

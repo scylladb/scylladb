@@ -1536,6 +1536,32 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_extent_hint) {
     source->close().get();
 }
 
+// make_permit_tracked_source() tracks the memory of the buffers it returns in
+// the given permit, as long as the buffers live, without waiting for memory.
+SEASTAR_THREAD_TEST_CASE(test_permit_tracked_source) {
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    std::vector<temporary_buffer<char>> bufs;
+    bufs.emplace_back(1000);
+    bufs.emplace_back(3000);
+    auto src = sstables::make_permit_tracked_source(data_source(std::make_unique<util::memory_data_source>(std::move(bufs))), permit);
+    auto memory = [&] { return permit.consumed_resources().memory; };
+    BOOST_REQUIRE_EQUAL(memory(), 0);
+    auto buf1 = src.get().get();
+    BOOST_REQUIRE_EQUAL(buf1.size(), 1000);
+    // Check that the permit tracks the returned buffer.
+    BOOST_REQUIRE_EQUAL(memory(), 1000);
+    auto buf2 = src.get().get();
+    BOOST_REQUIRE_EQUAL(memory(), 4000);
+    // Check that freeing a buffer releases its memory.
+    buf1 = {};
+    BOOST_REQUIRE_EQUAL(memory(), 3000);
+    buf2 = {};
+    BOOST_REQUIRE_EQUAL(memory(), 0);
+    BOOST_REQUIRE(src.get().get().empty());
+    src.close().get();
+}
+
 // A file on a fake object store, whose dma_read_bulk() is one request to read
 // the object, like that of a file on S3. Only reading is supported.
 class fake_object_file : public file_impl {

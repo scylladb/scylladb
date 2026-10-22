@@ -83,9 +83,10 @@ constexpr uint64_t max_read_through_skip = 1024 * 1024;
 // isn't cached.
 //
 // The buffers which the source returns are not tracked by any permit: their
-// holder tracks them. If the permit of the read which the source serves is
-// given, the source's cursors read the cache with it, so the memory which
-// they use counts as the read's (see object_storage_page_cache::read_pages()).
+// holder tracks them, for example with make_permit_tracked_source(). If the
+// permit of the read which the source serves is given, the source's cursors
+// read the cache with it, so the memory which they use counts as the read's
+// (see object_storage_page_cache::read_pages()).
 //
 // The cache must outlive the returned source.
 data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id sst, component_type component,
@@ -115,5 +116,15 @@ data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id
 // The cache must outlive the returned source.
 std::unique_ptr<framed_chunk_source> make_page_cached_chunk_source(object_storage_page_cache& cache, sstable_id sst,
         framed_chunk_codec codec, uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, reader_permit permit);
+
+// Returns a data_source which returns the buffers of the given source, with
+// their memory tracked by a read's permit - as reading through the read's
+// tracked file would (see make_tracked_file()). The memory is consumed
+// without waiting (reader_permit::consume_memory()): unlike a tracked file,
+// which requests memory before it reads, the source tracks a buffer which
+// was already read, so waiting wouldn't save memory - but the semaphore
+// counts the memory, when it decides whether to admit other reads, or to
+// make them wait for memory.
+data_source make_permit_tracked_source(data_source source, reader_permit permit);
 
 } // namespace sstables
