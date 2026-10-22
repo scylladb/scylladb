@@ -13,6 +13,7 @@
 #include "sstables/shared_sstable.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
+#include "utils/rate.hh"
 
 class compaction_controller;
 
@@ -23,6 +24,16 @@ class sstable_set;
 namespace compaction {
 
 class compaction_backlog_manager;
+
+// Rates measured by a compaction group, for the compaction controller. They all
+// cover the same period: the last few minutes, or the time since the group was
+// created if it is younger.
+struct rate_stats {
+    utils::rate<utils::units::bytes> flushed_bytes;
+    // Average size of the flushed sstables, weighted by size: sum(size^2) / sum(size),
+    // or 0 if nothing was flushed. A burst of small flushes barely moves it.
+    double mean_flush_size = 0;
+};
 
 // What a backlog tracker needs to know about the data it accounts for: the sstables
 // of a compaction group -- all of them, across every repair state -- and the schema
@@ -36,6 +47,8 @@ public:
     virtual ~compaction_backlog_source() = default;
     virtual const schema_ptr& schema() const noexcept = 0;
     virtual lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const = 0;
+    // The rates measured by the group.
+    virtual rate_stats rates() const = 0;
 };
 
 // Fixed cost, in bytes, that each sstable adds to the backlog on top of its own size.
