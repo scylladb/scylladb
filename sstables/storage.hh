@@ -42,6 +42,7 @@ namespace sstables {
 enum class sstable_state;
 class delayed_commit_changes;
 class object_storage_client;
+class object_storage_page_cache;
 class object_name;
 class sstable;
 class sstables_manager;
@@ -213,6 +214,15 @@ public:
     // Returns true if this storage backend uses object storage (S3/GCS).
     // Used to decide per-SSTable whether to clone or byte-stream during tablet migration.
     virtual bool is_object_storage() const = 0;
+
+    // The object storage page cache through which the reads of the sstable's
+    // Data component which read its chunks one by one - its reversed reads -
+    // read them, if its cached pages are its chunks, but its readers don't
+    // know where they start (a compressed sstable of the `mu` format, see
+    // framed_chunk_page_geometry); or nullptr.
+    virtual object_storage_page_cache* chunk_page_cache(const sstable&) const {
+        return nullptr;
+    }
 };
 
 std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);
