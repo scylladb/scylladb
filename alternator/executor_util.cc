@@ -14,6 +14,7 @@
 #include "cdc/log.hh"
 #include "cql3/statements/index_target.hh"
 #include "data_dictionary/data_dictionary.hh"
+#include "db/object_storage_page_cache_table.hh"
 #include "db/tags/utils.hh"
 #include "replica/database.hh"
 #include "schema/schema.hh"
@@ -460,9 +461,11 @@ schema_ptr try_get_internal_table(const data_dictionary::database& db, std::stri
     }
     std::string_view ks_name = table_name.substr(0, delim);
     table_name.remove_prefix(ks_name.size() + 1);
-    // Only internal keyspaces can be accessed to avoid leakage
+    // Only internal keyspaces can be accessed to avoid leakage. The object
+    // storage page cache is internal too, but holds the data of users'
+    // tables, so reading it would leak just that.
     auto ks = db.try_find_keyspace(ks_name);
-    if (!ks || !ks->is_internal()) {
+    if (!ks || !ks->is_internal() || ks_name == db::object_storage_page_cache_table::SYSTEM_CACHE) {
         return schema_ptr{};
     }
     try {

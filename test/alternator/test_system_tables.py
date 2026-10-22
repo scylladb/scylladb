@@ -162,6 +162,20 @@ def test_system_clients(scylla_only, dynamodb):
             assert 'scheduling_group' in client
     assert success
 
+# The object storage page cache's table is an internal table, but it holds
+# data of users' tables - also of CQL tables. So Alternator, which doesn't
+# check who sends its requests unless configured to, must not let a request
+# read it.
+def test_page_cache_not_readable(scylla_only, dynamodb, cql):
+    # Check that the table exists.
+    list(cql.execute('SELECT * FROM system_cache.pagecache LIMIT 1'))
+    # Check that neither Scan nor Query can read it.
+    table = dynamodb.Table(internal_prefix + 'system_cache.pagecache')
+    with pytest.raises(ClientError, match='ResourceNotFoundException'):
+        table.scan()
+    with pytest.raises(ClientError, match='ResourceNotFoundException'):
+        table.query(KeyConditionExpression=Key('shard').eq(0))
+
 # Test writing to a system table, such as the configuration.
 # Since writing to a system table is only optionally allowed in Scylla,
 # we mark this test skipped if we discover that it's not enabled (our
