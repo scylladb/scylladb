@@ -875,6 +875,12 @@ protected:
     // The object storage page cache through which open_component() reads the
     // given component, or nullptr if it reads it without the cache.
     object_storage_page_cache* file_page_cache(const sstable& sst, component_type type) const;
+    // The object storage page cache of the sstable's pages, or nullptr if its
+    // keyspace doesn't have the 'disk_cache' option, or the cache isn't
+    // plugged.
+    object_storage_page_cache* page_cache(const sstable& sst) const;
+    // Drops the pages of a deleted sstable from the object storage page cache.
+    future<> evict_from_page_cache(const sstable& sst) const noexcept;
     // A source of the given range of the sstable's component, which reads it
     // through the object storage page cache - or nothing, if it should not be
     // read through the cache.
@@ -1241,15 +1247,37 @@ object_storage_page_cache* object_storage_base::file_page_cache(const sstable& s
     // untransformed one is cached in its chunks, which its reversed reads read
     // through the cache themselves (see chunk_page_cache()). The Data
     // component of other sstables is only read through data_sources.
-    if (_disk_cache != data_dictionary::storage_options::disk_cache_mode::pages
-            || (type != component_type::Index && type != component_type::Partitions && type != component_type::Rows
-                && !(type == component_type::Data && sst.uses_physical_positions() && transformed(sst)))) {
+    if (type != component_type::Index && type != component_type::Partitions && type != component_type::Rows
+            && !(type == component_type::Data && sst.uses_physical_positions() && transformed(sst))) {
+        return nullptr;
+    }
+    return page_cache(sst);
+}
+
+object_storage_page_cache* object_storage_base::page_cache(const sstable& sst) const {
+    if (_disk_cache != data_dictionary::storage_options::disk_cache_mode::pages) {
         return nullptr;
     }
     // The cache is plugged only while the database runs: not before its
     // system keyspace is plugged (as in the sstable tools), nor after
     // its shutdown starts.
     return sst.manager().get_object_storage_page_cache();
+}
+
+future<> object_storage_base::evict_from_page_cache(const sstable& sst) const noexcept {
+    auto* cache = page_cache(sst);
+    if (!cache) {
+        // TODO: if the cache was unplugged on shutdown before the sstable was
+        // destroyed, its pages stay in the cache - remove them on startup.
+        co_return;
+    }
+    try {
+        // Each shard caches the pages which it reads, so the pages of this
+        // sstable are on the shard which owns it - this one.
+        co_await cache->evict_sstable(get_sstable_identifier(sst));
+    } catch (...) {
+        sstlog.warn("Failed to evict {} from the object storage page cache: {}", sst.toc_filename(), std::current_exception());
+    }
 }
 
 future<std::optional<file>> object_storage_base::open_non_populating_component(const sstable& sst, component_type type) {
@@ -1394,11 +1422,10 @@ object_storage_base::maybe_make_page_cached_source(const sstable& sst, component
 }
 
 object_storage_page_cache* object_storage_base::chunk_page_cache(const sstable& sst) const {
-    if (_disk_cache != data_dictionary::storage_options::disk_cache_mode::pages
-            || !sst.uses_physical_positions() || transformed(sst)) {
+    if (!sst.uses_physical_positions() || transformed(sst)) {
         return nullptr;
     }
-    return sst.manager().get_object_storage_page_cache();
+    return page_cache(sst);
 }
 
 future<data_source>
@@ -1490,6 +1517,14 @@ future<> object_storage_base::destroy(const sstable& sst) {
     // The last reference can be dropped in any scheduling group, and the S3
     // requests would then use that group's connection pool.
     co_await coroutine::switch_to(sst.manager().maintenance_sg());
+
+    // The cached pages of a deleted sstable will never be read again. Drop
+    // them before deleting the sstable's objects, so that a crash in between
+    // leaves no pages of an sstable whose objects are gone. If other
+    // references to the objects remain, such as a snapshot's, only a clone of
+    // this sstable on this shard could have used these pages: it loses them,
+    // which costs only performance.
+    co_await evict_from_page_cache(sst);
 
     auto node_owner = sst.manager().get_local_host_id();
     auto sid = get_sstable_identifier(sst);
