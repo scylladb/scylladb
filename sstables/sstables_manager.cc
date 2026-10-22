@@ -20,6 +20,7 @@
 #include "utils/log.hh"
 #include "utils/error_injection.hh"
 #include "sstables/sstables_manager.hh"
+#include "sstables/object_storage_page_cache.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_registry.hh"
 #include "sstables/partition_index_cache.hh"
@@ -890,6 +891,14 @@ void sstables_manager::unplug_sstables_registry() noexcept {
     _sstables_registry.reset();
 }
 
+void sstables_manager::plug_object_storage_page_cache(sstables::object_storage_page_cache& cache) noexcept {
+    _object_storage_page_cache = &cache;
+}
+
+void sstables_manager::unplug_object_storage_page_cache() noexcept {
+    _object_storage_page_cache = nullptr;
+}
+
 lw_shared_ptr<const data_dictionary::storage_options> sstables_manager::make_table_storage_options(const schema& s, const data_dictionary::storage_options& keyspace_so) const {
     return sstables::make_table_storage_options(*this, s, keyspace_so);
 }
@@ -905,6 +914,8 @@ table_storage_handle::table_storage_handle(table_id id, lw_shared_ptr<const data
     , _directories(std::move(directories))
     , _parent(std::move(parent))
 {
+    auto* os = std::get_if<data_dictionary::storage_options::object_storage>(&_options->value);
+    _caches_pages = os && os->disk_cache == data_dictionary::storage_options::disk_cache_mode::pages;
 }
 
 table_storage_handle::~table_storage_handle() = default;

@@ -52,6 +52,7 @@ namespace gms { class feature_service; }
 namespace sstables {
 
 class object_storage_client;
+class object_storage_page_cache;
 class directory_semaphore;
 class storage;
 using schema_ptr = lw_shared_ptr<const schema>;
@@ -295,6 +296,11 @@ private:
     reader_concurrency_semaphore _sstable_metadata_concurrency_sem;
     directory_semaphore& _dir_semaphore;
     std::unique_ptr<sstables::sstables_registry> _sstables_registry;
+    // The database owns the cache, and stops it only after this manager was
+    // closed - after all sstables, and so all their readers, were released.
+    // So a reader which got the cache before it was unplugged (on shutdown)
+    // may keep using it.
+    sstables::object_storage_page_cache* _object_storage_page_cache = nullptr;
     // This function is bound to token_metadata.get_my_id() in the database constructor,
     // it can return unset value (bool(host_id) == false) until host_id is loaded
     // after system_keyspace initialization.
@@ -413,6 +419,15 @@ public:
     // can use this to avoid touching the registry after it has been unplugged.
     bool has_sstables_registry() const noexcept {
         return bool(_sstables_registry);
+    }
+
+    // The database plugs the object storage page cache when it plugs its
+    // system keyspace, and unplugs it when it shuts down.
+    void plug_object_storage_page_cache(sstables::object_storage_page_cache&) noexcept;
+    void unplug_object_storage_page_cache() noexcept;
+    // The object storage page cache, or a null pointer if it is not plugged.
+    sstables::object_storage_page_cache* get_object_storage_page_cache() const noexcept {
+        return _object_storage_page_cache;
     }
 
     // Only for sstable::storage usage

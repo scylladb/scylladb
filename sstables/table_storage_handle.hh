@@ -73,6 +73,8 @@ class table_storage_handle : public seastar::enable_lw_shared_from_this<table_st
     // The handle that this one was derived from with with_options(). It is
     // held so that the storage stays in place.
     table_storage_handle_ptr _parent;
+    // See caches_pages().
+    bool _caches_pages;
 public:
     table_storage_handle(table_id id, seastar::lw_shared_ptr<const data_dictionary::storage_options> options,
             table_directories_ref_ptr directories, table_storage_handle_ptr parent = nullptr);
@@ -85,6 +87,10 @@ public:
     // The storage options of the table. For local storage, they name the
     // directory of the table.
     const seastar::lw_shared_ptr<const data_dictionary::storage_options>& options() const noexcept { return _options; }
+    // Whether the sstables of the table read through the object storage page
+    // cache: whether its keyspace has the 'disk_cache': 'pages' storage option.
+    // A handle made with with_options() answers for the one it was made from.
+    bool caches_pages() const noexcept { return _parent ? _parent->_caches_pages : _caches_pages; }
     // Returns a handle to the same storage, with other storage options. It
     // keeps this handle alive. It is for sstables of the table that
     // live elsewhere than options() say: in the directory of the table in
