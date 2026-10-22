@@ -27,7 +27,9 @@
 #include "sstables/checksum_utils.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/file_cursor.hh"
+#include "sstables/object_storage_page_cache_source.hh"
 #include "sstables/sstables.hh"
+#include "sstables/storage.hh"
 #include "tracing/traced_file.hh"
 
 namespace sstables {
@@ -580,8 +582,19 @@ make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range rang
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), seastar::format("{}:", sst->get_filename()));
     }
-    return make_bidirectional_decompressing_cursor(std::move(f), file_size, range,
-            sst->get_compression().get_compressor(), sst->get_chunk_codec(), std::move(permit));
+    const auto codec = sst->get_chunk_codec();
+    file_cursor cursor(std::move(f), file_size, permit);
+    cursor.set_bounds(range_start, source_end(range.end, file_size));
+    std::unique_ptr<framed_chunk_source> source = std::make_unique<file_cursor_chunk_source>(std::move(cursor), codec);
+    // If the sstable's cached pages are its chunks (see chunk_page_cache()),
+    // the chunks are read through the cache, and those which aren't cached
+    // from the file.
+    if (auto* cache = sst->get_storage().chunk_page_cache(*sst)) {
+        source = make_page_cached_chunk_source(*cache, *sst->sstable_identifier(), codec, range_start,
+                source_end(range.end, file_size), std::move(source));
+    }
+    return std::make_unique<decompressing_cursor>(std::move(source), codec, sst->get_compression().get_compressor(),
+            std::move(permit), file_size, range, std::nullopt);
 }
 
 std::unique_ptr<decompressing_cursor>
