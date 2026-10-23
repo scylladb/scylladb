@@ -54,6 +54,15 @@ public:
         temporary_buffer<char> data;
     };
 
+    // A cached page's offset and size, and when it was last hit (nothing if
+    // it was never hit since it was cached). A size of 0 means that the page
+    // isn't cached after all: its hit was recorded after it was evicted.
+    struct page_hits {
+        uint64_t offset;
+        uint64_t size;
+        std::optional<db_clock::time_point> last_hit;
+    };
+
     virtual ~object_storage_page_cache() = default;
 
     // Caches a page of the sstable's component, which starts at the given
@@ -61,6 +70,14 @@ public:
     // a page doesn't count as a hit of it (see read_pages()).
     virtual future<> put_page(sstable_id sst, component_type component,
             uint64_t offset, temporary_buffer<char> data) = 0;
+
+    // Returns which pages of the sstable's component are cached, and when
+    // they were last hit: those whose start offset is at least "from", in
+    // offset order - but at most max_pages of them, so fewer than max_pages
+    // means that there are no more. Unlike read_pages(), it doesn't read the
+    // pages themselves, and never records hits.
+    virtual future<std::vector<page_hits>> get_page_hits(sstable_id sst, component_type component,
+            uint64_t from, size_t max_pages) = 0;
 
     // A read of the cached pages of a range of an sstable component, which
     // returns the pages one by one, at increasing offsets (see read_pages()).

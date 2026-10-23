@@ -49,6 +49,13 @@ class page_cached_source_impl : public data_source_impl {
     // of the next byte it will return, which is always at a page boundary.
     std::optional<input_stream<char>> _object;
     uint64_t _object_pos = 0;
+    // The pages which were cached at or after a position of the request, in
+    // offset order, from the next one which it will return (see
+    // already_cached()) - and whether there may be more cached pages after
+    // them.
+    std::vector<object_storage_page_cache::page_hits> _cached_ahead;
+    size_t _cached_ahead_next = 0;
+    bool _more_cached_ahead = false;
 public:
     page_cached_source_impl(object_storage_page_cache& cache, sstable_id sst, component_type component,
             shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
@@ -90,6 +97,9 @@ public:
                 co_await close_cursor();
                 _object = input_stream<char>(co_await _read_range(start, _pages_end - start));
                 _object_pos = start;
+                _cached_ahead.clear();
+                _cached_ahead_next = 0;
+                _more_cached_ahead = bool(_populate);
             }
         }
         if (_object) {
@@ -195,10 +205,44 @@ private:
             }
         }
         _object_pos = start + data.size();
-        if (_populate && whole) {
+        if (_populate && whole && !co_await already_cached(start, data.size())) {
             co_await _cache.put_page(_sst, _component, start, data.share());
         }
         co_return data;
+    }
+
+    // Whether the page of the given size which starts at the given offset,
+    // which the request to the object store returned, is already cached - as
+    // a page of that size: a cached page of another size can't be this page,
+    // so the page replaces it. The request returns all the pages of the rest
+    // of the range, also those which are cached - say, when point reads
+    // cached some of a scan's pages - and caching such a page again would
+    // write it again, and count its bytes twice, until the hand's next pass
+    // recounts the cache. So the source reads which pages are cached ahead
+    // of the request, a batch of their rows in pagecache_hits at a time,
+    // which costs much less than writing the pages.
+    //
+    // A page cached after its batch was read is cached again, and a page
+    // evicted after it was read isn't cached by this read: both are rare and
+    // harmless.
+    future<bool> already_cached(uint64_t start, uint64_t size) {
+        while (true) {
+            while (_cached_ahead_next < _cached_ahead.size() && _cached_ahead[_cached_ahead_next].offset < start) {
+                _cached_ahead_next++;
+            }
+            if (_cached_ahead_next < _cached_ahead.size()) {
+                const auto& page = _cached_ahead[_cached_ahead_next];
+                // A row without a size (0 here) is that of a hit of a page
+                // which isn't cached, so it doesn't match.
+                co_return page.offset == start && page.size == size;
+            }
+            if (!_more_cached_ahead) {
+                co_return false;
+            }
+            _cached_ahead = co_await _cache.get_page_hits(_sst, _component, start, cached_ahead_batch);
+            _cached_ahead_next = 0;
+            _more_cached_ahead = _cached_ahead.size() == cached_ahead_batch;
+        }
     }
 };
 
