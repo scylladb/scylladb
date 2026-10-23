@@ -80,6 +80,29 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // recounted when the node starts (see recount_cache()) - because caching
     // a page which was already cached counts it again.
     uint64_t _bytes = 0;
+    // The number of bytes ever added to this shard's cache, for finding out
+    // whether the cache changes (see maybe_compact_pages()).
+    uint64_t _bytes_added = 0;
+    // Whether _bytes was counted since the cache started (see
+    // recount_cache()): before that, it is zero, and doesn't tell the disk
+    // space which the pages need (see maybe_compact_pages()).
+    bool _bytes_counted = false;
+    // The disk space which this shard's pagecache sstables took per byte of
+    // their pages, after the cache last compacted them all: the overhead of
+    // the pages' rows, which depends on the sizes of the pages (see
+    // maybe_compact_pages()). 1 until the first such compaction.
+    double _disk_overhead = 1;
+    // The most disk space which this shard's pagecache sstables may take per
+    // byte which their pages need, before the cache compacts them (see
+    // maybe_compact_pages()).
+    double _space_amplification_limit;
+    // Whether the cache is compacting all of this shard's pagecache sstables
+    // (see compact_pages()).
+    bool _compacting_pages = false;
+    // Since when, and from which _bytes_added, the cache changed little (see
+    // maybe_compact_pages()).
+    lowres_clock::time_point _quiet_since = lowres_clock::now();
+    uint64_t _quiet_since_bytes_added = 0;
     // Held by recount_cache(), exclusively, and by evict_sstable(), which
     // subtracts the pages it evicts from _bytes, shared: a page which the
     // count found, and which was evicted before the count ended, would stay
@@ -149,6 +172,9 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // set it, as most don't, isn't logged.
     std::optional<cluster_config_manager::config_callback_registration> _populate_on_flush_logger;
     std::set<std::pair<sstring, sstring>> _tables_caching_flushes;
+    // Follows the cluster config option which is _space_amplification_limit,
+    // on shard 0, which sets it on every shard (see plug_cluster_config()).
+    std::optional<cluster_config_manager::config_callback_registration> _space_amplification_limit_registration;
     bool _stopping = false;
     // Whether the background fiber should recount the cache (see
     // recount_cache()), because evict_other_sstables() deleted pages without
@@ -286,6 +312,11 @@ public:
     uint64_t cached_bytes() const noexcept {
         return _bytes;
     }
+    // Whether this shard's bytes were counted since the cache started (see
+    // recount_cache()). For tests.
+    bool bytes_counted() const noexcept {
+        return _bytes_counted;
+    }
     // Recounts the bytes in this shard's cache, by scanning all of the
     // shard's rows of pagecache_hits - which may take minutes in a large
     // cache. The background fiber does it when the node starts, and when
@@ -301,6 +332,13 @@ public:
     // page which is already in pagecache's sstables to pagecache_hits' (see
     // flush_if_needed()).
     void note_page_written();
+    // Starts a compaction of all of this shard's pagecache sstables, in the
+    // background, if they take much more disk space than their pages need,
+    // or if the cache changed little for a while and its pages are spread
+    // over several sstable runs (see the comment in the .cc file). Returns
+    // whether the cache is then compacting them. Called by the background
+    // fiber, and by tests.
+    bool maybe_compact_pages();
 private:
     const pages_table_info& pages_table();
     // The permit with which a lookup reads the table: that of the read which
@@ -316,6 +354,10 @@ private:
     void count_pages_being_copied();
     // Stops counting an sstable's pages, and returns how many there were.
     page_count forget_sstable(utils::UUID sstable);
+    future<> compact_pages();
+    // Sets the space amplification limit of every shard's cache, from shard
+    // 0 (see plug_cluster_config()).
+    future<> set_space_amplification_limit(double space_amplification_limit);
     void register_metrics();
     // Returns whether this shard's previous shutdown was recorded as clean,
     // and deletes the record. drain() records a clean shutdown.

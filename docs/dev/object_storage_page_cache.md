@@ -62,9 +62,10 @@ is cleared, and a backup would upload them.
 
 Each shard's cache has a background fiber (`run_in_background()`). When the
 node starts, it waits until the cache's tables are loaded, and counts the
-cache's bytes (`recount_cache()`). Then it wakes up once a minute, or when the
-cache must be counted again, and does the periodic work described below: it
-recounts the cache when needed, and flushes `pagecache_hits`.
+cache's bytes (`recount_cache()`). Then it wakes up every 10 seconds, or when
+the cache must be counted again, and does the periodic work described below:
+it recounts the cache when needed, flushes `pagecache_hits`, and starts the
+compactions of `pagecache`, one at a time.
 
 The count of the cache's bytes finds pages only through their rows in
 `pagecache_hits`, so a page left without one would stay uncounted until its
@@ -146,6 +147,42 @@ increases on each shard even if the clock returns the same microsecond twice,
 or goes back; and when the node starts, `skip_timestamps_past_tables()` moves
 it past the newest timestamp in the tables' sstables.
 
+Both tables use incremental compaction, without a space amplification goal.
+Its estimate of the space amplification - the sizes of the smaller tiers,
+relative to the largest - doesn't fit `pagecache`, whose pages are never
+overwritten: a page is deleted by a tombstone, which is tiny, and may stay in
+a small tier while the pages it deletes are compacted into the largest one.
+(The pages which compactions and flushes copy are written to sstables of
+their own, so their tombstones, applied to the memtable, meet them only in
+compaction.) So each shard's cache compacts all of its `pagecache` sstables
+itself, in a major compaction (`maybe_compact_pages()`), when no other
+compaction of the table runs, and either:
+
+* the sstables take more than `object_storage_page_cache_space_amplification_limit`
+  (by default 1.2) times the disk space which the counted
+  pages need - their bytes, times the disk space per byte which the output of
+  the last such compaction took, over the bytes counted when it started (the
+  overhead of the rows, which depends on the pages' sizes) - and at least 1
+  MiB more; or
+* less than 1% of the cache's bytes were added in 10 minutes, and at least
+  10% of the sstables' disk space is outside their largest run - so the
+  lookups of a cache which was filled and is now read read one sstable.
+
+Unlike a user's major compaction, these compactions don't postpone the
+regular compactions of the shard's other tables which merge fewer sstables
+(`compaction::postpone_smaller_compactions`): they may run often - back to
+back while the cache fills - and the user's tables shouldn't wait for them.
+
+The [administration guide](../operating-scylla/admin.rst) explains these
+choices, and the disk space which the cache takes.
+
+`pagecache_hits` is compacted as little as possible: it is small, and it is
+read mostly by scans of all of a shard's rows, so compacting it more would
+cost at least as much as it saves. Below `min_threshold`, incremental
+compaction would still compact each pair of its flushed sstables, so
+`keyspace::make_column_family_config()` makes it enforce `min_threshold` for
+this table.
+
 The cache is reached through `sstables::object_storage_page_cache` (an
 interface, so the sstables code doesn't depend on the code which reads and
 writes tables), implemented by `db::object_storage_page_cache_table`. It
@@ -172,10 +209,11 @@ database's, so if they waited for it too, such reads could wait for each
 other forever.
 
 On shutdown, `drain()` runs before the query processor stops: it stops the
-background fiber, and waits for the writes in progress. After it, the cache
-only serves reads of the pages which it holds: it caches no pages, records no
-hits, and evicts no sstables - the pages of an sstable which is deleted later
-are evicted when the node next starts, as orphans (see "Eviction").
+background fiber and the cache's compaction of `pagecache`, and waits for the
+writes in progress. After it, the cache only serves reads of the pages which
+it holds: it caches no pages, records no hits, and evicts no sstables - the
+pages of an sstable which is deleted later are evicted when the node next
+starts, as orphans (see "Eviction").
 
 ## Pages
 
