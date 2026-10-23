@@ -5745,6 +5745,154 @@ BOOST_AUTO_TEST_CASE(compaction_backlog_manager_sums_rates) {
     BOOST_REQUIRE_EQUAL(manager.rates().achieved.per_second(), 250);
 }
 
+namespace {
+// A compaction group made of the given sstables, measuring the given stats.
+struct fixed_backlog_source : public compaction::compaction_backlog_source {
+    schema_ptr s;
+    lw_shared_ptr<sstables::sstable_set> set;
+    compaction::compaction_group_stats group_stats;
+    bool enforce_min_threshold = true;
+    const schema_ptr& schema() const noexcept override { return s; }
+    lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override { return set; }
+    compaction::compaction_group_stats stats() const override { return group_stats; }
+    unsigned effective_compaction_min_threshold() const noexcept override {
+        return compaction::effective_min_threshold(s->min_compaction_threshold(), enforce_min_threshold);
+    }
+};
+}
+
+// The ICS target: runs * run_size / (min_threshold * run_size / inflow + 1s), summed over the
+// tiers with at least min_threshold runs, i.e. about inflow * runs / min_threshold per tier.
+// The inflow is the flushed rate, times the survival ratio of compaction once per tier above the
+// flush tier.
+SEASTAR_TEST_CASE(incremental_backlog_tracker_rates_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        using rate = utils::rate<utils::units::bytes>;
+        using namespace std::chrono_literals;
+        constexpr double KB = 1 << 10;
+        constexpr double MB = 1 << 20;
+        auto s = schema_builder(this_smp_shard_count(), "tests", "incremental_backlog_tracker_rates")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type)
+                .set_min_compaction_threshold(4)
+                .set_max_compaction_threshold(6)
+                .build();
+        auto cs = compaction::make_compaction_strategy(compaction::compaction_strategy_type::incremental, {});
+        auto keys = tests::generate_partition_keys(2, s, local_shard_only::yes);
+
+        auto make_source = [&] (std::vector<double> runs, compaction::compaction_group_stats stats) {
+            fixed_backlog_source src;
+            src.s = s;
+            src.set = make_lw_shared<sstables::sstable_set>(env.make_sstable_set(cs, s));
+            src.group_stats = stats;
+            for (auto run_size : runs) {
+                auto sst = sstable_for_overlapping_test(env, s, keys[0].key(), keys[1].key());
+                sstables::test(sst).set_data_file_size(run_size);
+                sstables::test(sst).set_run_identifier(sstables::run_id::create_random_id());
+                src.set->insert(sst);
+            }
+            return src;
+        };
+        auto rates_of = [] (const fixed_backlog_source& src) {
+            return compaction::incremental_backlog_tracker({}).rates(src);
+        };
+        // What a tier of the given runs needs from the given inflow: the threshold's worth of
+        // runs plus half the excess, over its refill period plus the 1s tax.
+        auto needed = [] (double runs, double run_size, double inflow) {
+            auto due_runs = 4 + (runs - 4) / 2;
+            return due_runs * run_size / (4 * run_size / inflow + 1);
+        };
+        auto flushing = [&] (double flushed_per_second, double mean_flush_size = 100 * MB) {
+            return compaction::compaction_group_stats{.rates = {
+                .flushed_bytes = rate(flushed_per_second * 600, 600s),
+                .mean_flush_size = mean_flush_size,
+                .compacted_bytes = rate(5 * MB * 600, 600s),
+            }};
+        };
+        auto tier = [] (size_t runs, double size) {
+            return std::vector<double>(runs, size);
+        };
+        auto tiers = [] (std::vector<std::vector<double>> ts) {
+            std::vector<double> all;
+            for (auto& t : ts) {
+                all.insert(all.end(), t.begin(), t.end());
+            }
+            return all;
+        };
+
+        // Three tiers of one run each: nothing to compact, so the target is 0, whatever is flushed.
+        auto in_shape = rates_of(make_source(tiers({tier(1, 1600 * MB), tier(1, 400 * MB), tier(1, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_EQUAL(in_shape.target.per_second(), 0);
+        BOOST_REQUIRE_EQUAL(in_shape.achieved.per_second(), 5 * MB);
+
+        // A tier with min_threshold runs asks for about the ingestion rate: its compaction then
+        // ends as the next one is due. The target is never below the ingestion rate while a
+        // tier is pending, and covers the flush window.
+        auto ready = rates_of(make_source(tiers({tier(1, 1600 * MB), tier(4, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(ready.target.per_second(), 10 * MB, 1e-6);
+        BOOST_REQUIRE(ready.target.interval() == 600s);
+
+        // Two such tiers ask for twice that. A tier with more runs than the threshold also asks
+        // for half the excess, counting at most the runs one compaction takes.
+        auto two_ready = rates_of(make_source(tiers({tier(4, 400 * MB), tier(4, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(two_ready.target.per_second(), needed(4, 400 * MB, 10 * MB) + needed(4, 100 * MB, 10 * MB), 1e-6);
+        auto overdue = rates_of(make_source(tiers({tier(5, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(overdue.target.per_second(), needed(5, 100 * MB, 10 * MB), 1e-6);
+        auto beyond_max_threshold = rates_of(make_source(tiers({tier(8, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(beyond_max_threshold.target.per_second(), needed(6, 100 * MB, 10 * MB), 1e-6);
+
+        // A tier of runs smaller than the flushed sstables, e.g. of tiny flushes, is charged the
+        // whole flush rate, but its refill tax keeps it to about its size per second.
+        auto tiny = rates_of(make_source(tiers({tier(5, 100 * MB), tier(8, 50 * KB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(tiny.target.per_second(), needed(5, 100 * MB, 10 * MB) + needed(6, 50 * KB, 10 * MB), 1e-6);
+        // A tier of runs larger than the flushed sstables receives what survived the compactions
+        // of the tiers below: with compactions writing back half of what they read, the tier one
+        // above the flush tier is charged half the flush rate, the one two above a quarter, and
+        // the flush tier all of it. Before any compaction ends, all the data is assumed to survive.
+        auto compacting = [&] (double survival_ratio) {
+            auto stats = flushing(10 * MB);
+            stats.rates.completed_input_bytes = rate(1000 * MB, 600s);
+            stats.rates.completed_output_bytes = rate(survival_ratio * 1000 * MB, 600s);
+            return stats;
+        };
+        auto three_ready = tiers({tier(4, 1600 * MB), tier(4, 400 * MB), tier(4, 100 * MB)});
+        auto deduplicated = rates_of(make_source(three_ready, compacting(0.5)));
+        BOOST_REQUIRE_CLOSE(deduplicated.target.per_second(),
+                needed(4, 1600 * MB, 2.5 * MB) + needed(4, 400 * MB, 5 * MB) + needed(4, 100 * MB, 10 * MB), 1e-6);
+        auto unique = rates_of(make_source(three_ready, compacting(1)));
+        BOOST_REQUIRE_CLOSE(unique.target.per_second(),
+                needed(4, 1600 * MB, 10 * MB) + needed(4, 400 * MB, 10 * MB) + needed(4, 100 * MB, 10 * MB), 1e-6);
+        auto none_ended = rates_of(make_source(three_ready, flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(none_ended.target.per_second(), unique.target.per_second(), 1e-6);
+        // A tier in between, empty for the moment, isn't counted: the tier above it is charged
+        // as if it were one tier above the flush tier.
+        auto gap = rates_of(make_source(tiers({tier(4, 1600 * MB), tier(4, 100 * MB)}), compacting(0.5)));
+        BOOST_REQUIRE_CLOSE(gap.target.per_second(), needed(4, 1600 * MB, 5 * MB) + needed(4, 100 * MB, 10 * MB), 1e-6);
+        // A tier of runs the size of the flushes gets the whole flush rate, but its refill is
+        // taxed with a second: 6 runs of 4 MB refilled every 16 s ask for 5 x 4 MB over 17 s, not 16.
+        auto taxed = rates_of(make_source(tier(6, 4 * MB), flushing(1 * MB, 4 * MB)));
+        BOOST_REQUIRE_CLOSE(taxed.target.per_second(), 5 * 4 * MB / 17, 1e-6);
+
+        // When nothing was flushed within the window, no tier has inflow, and the target is 0,
+        // whether the window is missing or saw nothing.
+        auto ready_tier = tier(4, 100 * MB);
+        BOOST_REQUIRE_EQUAL(rates_of(make_source(ready_tier, {})).target.per_second(), 0);
+        auto empty_window = rates_of(make_source(ready_tier, {.rates = {.flushed_bytes = rate(0, 600s)}}));
+        BOOST_REQUIRE_EQUAL(empty_window.target.per_second(), 0);
+
+        // The effective threshold can change while the sstables don't, and the tiers are found
+        // eligible again by the new one: a pair is compacted only when min_threshold isn't
+        // enforced, and then asks for at least the ingestion rate.
+        compaction::incremental_backlog_tracker tracker({});
+        auto pair = make_source(tier(2, 100 * MB), flushing(10 * MB));
+        BOOST_REQUIRE_EQUAL(tracker.rates(pair).target.per_second(), 0);
+        pair.enforce_min_threshold = false;
+        BOOST_REQUIRE_CLOSE(tracker.rates(pair).target.per_second(), 10 * MB, 1e-6);
+        pair.enforce_min_threshold = true;
+        BOOST_REQUIRE_EQUAL(tracker.rates(pair).target.per_second(), 0);
+    });
+}
+
 void test_major_does_not_miss_data_in_memtable_fn(test_env& env) {
     auto builder = schema_builder(this_smp_shard_count(), "tests", "test_major_does_not_miss_data_in_memtable")
             .with_column("id", utf8_type, column_kind::partition_key)

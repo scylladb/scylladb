@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <algorithm>
+
 #include "incremental_backlog_tracker.hh"
 #include "compaction.hh"
 #include "sstables/sstables.hh"
@@ -30,7 +32,8 @@ incremental_backlog_tracker::inflight_component incremental_backlog_tracker::com
 
 incremental_backlog_tracker::backlog_calculation_result
 incremental_backlog_tracker::calculate_sstables_backlog_contribution(const compaction_backlog_source& src, const incremental_compaction_strategy_options& options) {
-    auto threshold = src.effective_compaction_min_threshold();
+    size_t threshold = src.effective_compaction_min_threshold();
+    size_t max_threshold = src.schema()->max_compaction_threshold();
     int64_t total_bytes = 0;
     int64_t total_backlog_bytes = 0;
     float sstables_backlog_contribution = 0.0f;
@@ -46,11 +49,35 @@ incremental_backlog_tracker::calculate_sstables_backlog_contribution(const compa
         }
     }
 
+    size_t eligible_tiers = 0;
+    std::vector<pending_tier> pending_tiers;
+    const double mean_flush_size = src.stats().rates.mean_flush_size;
     if (!all.empty()) {
-      for (auto& [bucket, _] : incremental_compaction_strategy::get_buckets(all, options)) {
+      auto buckets = incremental_compaction_strategy::get_buckets(all, options);
+      // The average run size of each bucket, in ascending order, as buckets are sorted by size.
+      std::vector<double> run_sizes;
+      for (const auto& [bucket, bucket_size] : buckets) {
+          run_sizes.push_back(double(bucket_size) / bucket.size());
+      }
+      // The flush tier: the first tier whose runs are at least the size of the flushed
+      // sstables. Every flushed byte passes through it. Each tier above it is one more
+      // compaction the data went through.
+      size_t flush_tier = std::ranges::lower_bound(run_sizes, flush_tier_size(mean_flush_size, options)) - run_sizes.begin();
+      for (size_t i = 0; i < buckets.size(); i++) {
+        auto& bucket = buckets[i].first;
         if (!incremental_compaction_strategy::is_bucket_interesting(bucket, threshold)) {
             continue;
         }
+        eligible_tiers++;
+        // The runs the tier's next compaction reads, at most what one compaction takes.
+        // Runs being compacted are still in the set and count: the tier has work until
+        // the compaction ends.
+        auto runs = std::min(bucket.size(), max_threshold);
+        pending_tiers.push_back(pending_tier{
+            .runs = runs,
+            .run_size = run_sizes[i],
+            .tiers_below = i > flush_tier ? i - flush_tier : 0,
+        });
         for (const sstables::frozen_sstable_run& run_ptr : bucket) {
             auto& run = *run_ptr;
             auto data_size = run.data_size();
@@ -70,7 +97,10 @@ incremental_backlog_tracker::calculate_sstables_backlog_contribution(const compa
         .total_backlog_bytes = total_backlog_bytes,
         .sstables_backlog_contribution = sstables_backlog_contribution,
         .sstable_runs_contributing_backlog = std::move(sstable_runs_contributing_backlog),
-        .threshold = threshold,
+        .threshold = unsigned(threshold),
+        .eligible_tiers = eligible_tiers,
+        .pending_tiers = std::move(pending_tiers),
+        .mean_flush_size = mean_flush_size,
     };
 }
 
@@ -80,6 +110,65 @@ void incremental_backlog_tracker::refresh(const compaction_backlog_source& src) 
     }
     _last_result = calculate_sstables_backlog_contribution(src, _options);
     _backlog_dirty = false;
+}
+
+compaction_rates incremental_backlog_tracker::rates(const compaction_backlog_source& src) const {
+    refresh(src);
+    auto stats = src.stats();
+    // The threshold the tiers were found eligible by.
+    double threshold = _last_result.threshold;
+
+    // A tier with r runs of size S holds r * S bytes to compact. It is due again once
+    // threshold more runs arrive, threshold * S / inflow seconds later. To finish by then,
+    // compaction has to read
+    //
+    //     r * S / (threshold * S / inflow + refill_tax)
+    //
+    // S cancels, apart from the tax: a bigger tier takes longer to compact, but also longer
+    // to refill. A tier at the threshold needs its inflow. A tier below the threshold has
+    // nothing to compact and needs nothing. A tier with more than threshold runs also asks
+    // for a repayment_refills'th of the excess, so it shrinks every refill:
+    //
+    //     (threshold + (r - threshold) / repayment_refills) * S / (threshold * S / inflow + refill_tax)
+    //
+    // The flush tier, whose runs are the size of the flushed sstables, receives every
+    // flushed byte, so its inflow is the flush rate. A tier above it receives what survived
+    // the compactions below: the flush rate times the survival ratio of regular compaction
+    // over the last two hours, once per tier below. This uses one ratio for all tiers, though
+    // higher tiers usually have a lower one. A tier of runs smaller than the flushed sstables,
+    // e.g. of tiny flushes, is charged the whole flush rate, at most what it receives.
+    // When nothing was flushed within the window, no tier has inflow, and the target is 0.
+    //
+    // While data is flushed and a tier is pending, the target never drops below the flush
+    // rate, which the refill tax could otherwise take it under.
+    const auto& flushed = stats.rates.flushed_bytes;
+    const bool flushing = flushed.amount() > 0;
+    // The part of what a compaction reads that it writes back out; all of it until a regular
+    // compaction ended.
+    const auto& compacted_input = stats.rates.completed_input_bytes;
+    const double survival_ratio = compacted_input.amount() > 0 ? std::clamp(stats.rates.completed_output_bytes.amount() / compacted_input.amount(), 0.0, 1.0) : 1.0;
+    utils::rate<utils::units::bytes> needed;
+    for (const auto& tier : _last_result.pending_tiers) {
+        // tiers_below is 0 for the flush tier and the tiers of smaller runs.
+        auto inflow = flushed * std::pow(survival_ratio, tier.tiers_below);
+        double per_second = 0;
+        if (inflow.per_second() > 0) {
+            auto refill = threshold * tier.run_size / inflow.per_second() + std::chrono::duration<double>(refill_tax).count();
+            auto runs_for_next_refill = threshold + (tier.runs - threshold) / repayment_refills;
+            per_second = runs_for_next_refill * tier.run_size / refill;
+            needed = needed + utils::rate<utils::units::bytes>(per_second * inflow.interval().count(), inflow.interval());
+        }
+    }
+    auto target = needed;
+    if (flushing) {
+        target = _last_result.eligible_tiers == 0 ? flushed * 0.0 : (needed.per_second() > flushed.per_second() ? needed : flushed);
+    }
+
+    return compaction_rates{
+        .target = target,
+        .achieved = stats.rates.compacted_bytes,
+        .achieved_long = stats.rates.compacted_bytes_long,
+    };
 }
 
 incremental_backlog_tracker::incremental_backlog_tracker(incremental_compaction_strategy_options options) : _options(std::move(options)) {}
