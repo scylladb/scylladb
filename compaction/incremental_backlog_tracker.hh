@@ -70,8 +70,26 @@ class incremental_backlog_tracker final : public compaction_backlog_tracker::imp
     incremental_compaction_strategy_options _options;
 
     // Whether the sstables changed since _last_result was calculated. Marked mutable, as
-    // the cache is updated on the first backlog() call after a change.
+    // the cache is updated on the first backlog() or rates() call after a change.
     mutable bool _backlog_dirty = true;
+    // A tier with enough runs to compact: the runs its next compaction reads, and their
+    // average size.
+    struct pending_tier {
+        size_t runs;
+        double run_size;
+    };
+
+    // A tier with more runs than the threshold is behind. Each time it fills up again,
+    // it asks to compact the runs it is behind by, divided by repayment_refills, on top
+    // of the usual ones, so it catches up a little at a time. Catching up all at once
+    // asks for too much: a tier of 16 runs at threshold 4 would ask for 4 times the rate
+    // its data arrives at. A larger value asks for less each time, but catches up slower.
+    static constexpr double repayment_refills = 2;
+
+    // Added to the refill period of every tier, so that a tier refilled within a fraction
+    // of a second, e.g. one of tiny runs while tiny sstables are being flushed, asks for no
+    // more than the bytes it holds per refill_tax.
+    static constexpr std::chrono::seconds refill_tax{1};
 
     struct inflight_component {
         int64_t total_bytes = 0;
@@ -89,9 +107,12 @@ class incremental_backlog_tracker final : public compaction_backlog_tracker::imp
         // sstables don't, e.g. with compaction_enforce_min_threshold or once bootstrap ends,
         // so the result is recalculated then too.
         unsigned threshold = 0;
+        // The tiers with enough runs to compact: what the target is made of.
+        size_t eligible_tiers = 0;
+        std::vector<pending_tier> pending_tiers;
     };
-    // The last calculated backlog contribution of the sstables, recalculated when
-    // _backlog_dirty is set.
+    // The last calculated backlog contribution of the sstables and the tiers they fall
+    // into, recalculated when _backlog_dirty is set.
     mutable backlog_calculation_result _last_result;
 
     // Recalculates _last_result if the sstables, or the effective threshold, changed since the last time.
@@ -108,10 +129,10 @@ public:
     incremental_backlog_tracker(incremental_compaction_strategy_options options);
 
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override;
-    // FIXME: compute the target from the strategy's model.
-    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
-        return achieved_compaction_rates(src);
-    }
+    // The target is the sum, over the tiers with at least min_threshold runs, of what each
+    // needs so its compaction ends by the time the tier has min_threshold new runs. See the
+    // comment in rates() for how it is computed.
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override;
 
     // The replaced sstables are already reflected in the group's sstable set, so this
     // only invalidates the cached backlog contribution.
