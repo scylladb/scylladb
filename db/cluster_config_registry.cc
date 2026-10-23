@@ -62,6 +62,7 @@ constexpr bool is_single_domain(scope_set scopes) {
 // Defined below, with the other parsers and validators.
 // Declared here so that the options below may take their address.
 config_value parse_auto_scrub_period_seconds(std::string_view value);
+config_value parse_compaction_controller(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -118,6 +119,16 @@ constexpr std::array registry_options = {
         .default_value = int64_t(100),
         .kind = option_kind::db_config,
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<uint32_t>::max()},
+    },
+    // Selects the controller of the shares of regular compaction, for the whole cluster.
+    option{
+        .name = option_name::compaction_controller,
+        .description = "Which controller sets the shares of regular compaction: 'backlog_proportional' sets them from the compaction backlog, "
+                "'rate_matching' so that compaction keeps up with the work ingestion creates",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view("backlog_proportional"),
+        .custom_parser = parse_compaction_controller,
+        .custom_expected_description = "'backlog_proportional' or 'rate_matching'",
     },
     option{
         .name = option_name::repair_hints_batchlog_flush_timeout_in_seconds,
@@ -275,6 +286,13 @@ config_value parse_auto_scrub_period_seconds(std::string_view value) {
         throw marshal_exception("expected 0 or an integer between 3600 and 4294967295");
     }
     return parsed;
+}
+
+config_value parse_compaction_controller(std::string_view value) {
+    if (value != "backlog_proportional" && value != "rate_matching") {
+        throw marshal_exception("expected 'backlog_proportional' or 'rate_matching'");
+    }
+    return value;
 }
 
 static std::optional<seastar::sstring> validate_with_custom_parser(const option& opt, std::string_view value) {

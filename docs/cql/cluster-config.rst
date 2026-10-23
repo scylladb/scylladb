@@ -317,6 +317,13 @@ Available options
        maintain, so that allocations do not have to reclaim memory synchronously. Must be ``0`` or
        greater; a value above the shard's memory is capped at it. ``0`` disables background
        reclaiming. Default: ``60``.
+   * - ``compaction_controller``
+     - text
+     - ``CLUSTER``
+     - Which controller sets the shares of regular compaction: ``backlog_proportional`` sets
+       them from the compaction backlog, ``rate_matching`` so that compaction keeps up with
+       the work ingestion creates. Every node switches as soon as the value changes.
+       Default: ``backlog_proportional``.
 
 .. _cql-cluster-config-yaml-options:
 

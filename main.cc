@@ -60,6 +60,7 @@
 #include "service/qos/service_level_controller.hh"
 #include "streaming/stream_session.hh"
 #include "db/cluster_config_db_config_bridge.hh"
+#include "compaction/cluster_config_listener.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/initial_cluster_config.hh"
 #include "db/cluster_config_registry.hh"
@@ -2061,6 +2062,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             cluster_config_db_config_bridge.start(std::ref(cluster_config_manager), std::ref(*cfg)).get();
             auto stop_cluster_config_db_config_bridge = defer_verbose_shutdown("cluster config db::config bridge", [] {
                 cluster_config_db_config_bridge.stop().get();
+            });
+
+            // Stopped before the manager, which unregisters its callbacks.
+            static sharded<compaction::cluster_config_listener> compaction_cluster_config_listener;
+            compaction_cluster_config_listener.start(std::ref(cluster_config_manager), std::ref(cm)).get();
+            auto stop_compaction_cluster_config_listener = defer_verbose_shutdown("compaction cluster config listener", [] {
+                compaction_cluster_config_listener.stop().get();
             });
 
             static sharded<std::optional<db::cluster_config_manager::config_callback_registration>> scrub_period_registrations;

@@ -27,6 +27,8 @@
 #include "db/config.hh"
 #include "cql3/query_processor.hh"
 #include "exceptions/exceptions.hh"
+#include "backlog_controller.hh"
+#include "compaction/compaction_manager.hh"
 #include "replica/database.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
@@ -1335,6 +1337,31 @@ SEASTAR_TEST_CASE(test_registration_stop_waits_for_in_flight_callback) {
         e.execute_cql("ALTER TABLE ks_stop.t1 WITH auto_repair_enabled = false").get();
         mgr.local().refresh().get();
         BOOST_REQUIRE_EQUAL(cb.calls, 1u);
+    });
+}
+
+// compaction_controller is a cluster config option at the CLUSTER scope, the backlog-based
+// controller by default: a node switches controllers as soon as the option is set, and back
+// once it is removed.
+SEASTAR_TEST_CASE(test_compaction_controller_switches_by_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager();
+        auto uses = [&] <typename Controller> () {
+            return e.db().map_reduce0([] (replica::database& db) {
+                return bool(dynamic_cast<const Controller*>(&db.get_compaction_manager().get_compaction_controller()));
+            }, true, std::logical_and<bool>()).get();
+        };
+        BOOST_REQUIRE(uses.template operator()<backlog_proportional_compaction_controller>());
+
+        e.execute_cql("ALTER CLUSTER WITH compaction_controller = 'rate_matching'").get();
+        mgr.local().refresh().get();
+        BOOST_REQUIRE(uses.template operator()<rate_matching_compaction_controller>());
+
+        BOOST_REQUIRE_THROW(e.execute_cql("ALTER CLUSTER WITH compaction_controller = 'v2'").get(), exceptions::invalid_request_exception);
+
+        e.execute_cql("ALTER CLUSTER WITH compaction_controller = NULL").get();
+        mgr.local().refresh().get();
+        BOOST_REQUIRE(uses.template operator()<backlog_proportional_compaction_controller>());
     });
 }
 
