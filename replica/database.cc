@@ -1911,7 +1911,15 @@ keyspace::make_column_family_config(const schema& s, const database& db) const {
     cfg.enable_disk_writes = _config.enable_disk_writes;
     cfg.enable_commitlog = _config.enable_commitlog;
     cfg.enable_cache = _config.enable_cache;
-    cfg.compaction_enforce_min_threshold = _config.compaction_enforce_min_threshold;
+    if (s.ks_name() == db::object_storage_page_cache_table::SYSTEM_CACHE && s.cf_name() == db::object_storage_page_cache_table::PAGECACHE_HITS) {
+        // system_cache.pagecache_hits should be compacted as little as
+        // possible (see object_storage_page_cache_table::hits_schema()), so
+        // incremental compaction must not compact a pair of its sstables of
+        // the same tier, as it does for other tables, below min_threshold.
+        cfg.compaction_enforce_min_threshold = utils::updateable_value<bool>(true);
+    } else {
+        cfg.compaction_enforce_min_threshold = _config.compaction_enforce_min_threshold;
+    }
     cfg.dirty_memory_manager = _config.dirty_memory_manager;
     cfg.streaming_read_concurrency_semaphore = _config.streaming_read_concurrency_semaphore;
     cfg.compaction_concurrency_semaphore = _config.compaction_concurrency_semaphore;

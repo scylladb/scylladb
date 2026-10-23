@@ -204,9 +204,11 @@ constexpr std::array registry_options = {
     // object_storage_page_cache_table::plug_cluster_config()).
     option{
         .name = option_name::object_storage_page_cache_size_in_mb,
-        .description = "The size, in MiB, of each node's object storage page cache, of keyspaces with the 'disk_cache': 'pages' "
-                "storage option. Each shard's cache is limited to its share of this size; when it grows beyond it, the pages which "
-                "were used least recently are evicted. 0 means no limit",
+        .description = "The size, in MiB, of each node's object storage page cache - the cache, on the node's local disk, of the "
+                "pages of sstables on object storage, of keyspaces with the 'disk_cache': 'pages' storage option. Each shard's cache "
+                "is limited to its share of this size; when it grows beyond it, the pages which were used least recently are "
+                "evicted. The size counts the cached pages, but the cache takes more disk space than that - about 1.5 times as "
+                "much, and more for short periods - so choose a size well below the free disk space. 0 means no limit",
         .scopes = scope_set::of<scope::cluster>(),
         .default_value = int64_t(10240),
         // At most 2^40 MiB (an exbibyte), so that the size in bytes fits in 64 bits.
