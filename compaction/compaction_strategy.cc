@@ -278,8 +278,8 @@ public:
         return _sstables;
     }
 
-    // The subset only computes a backlog, which doesn't depend on the group's rates.
-    virtual rate_stats rates() const override {
+    // The subset only computes a backlog, which doesn't depend on the group's stats.
+    virtual compaction_group_stats stats() const override {
         return {};
     }
 };

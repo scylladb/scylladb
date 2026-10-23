@@ -5031,7 +5031,7 @@ void compaction_group::maybe_store_rates_from(const sstables::sstable& sst) {
     _stored_rates = *rates;
 }
 
-compaction::rate_stats compaction_group::rates() const {
+compaction::compaction_group_stats compaction_group::stats() const {
     // Read at the same time, the rates cover the same interval.
     auto now = seastar::lowres_clock::now();
     auto flushed_bytes = _flushed_bytes.rate(now);
@@ -5049,12 +5049,14 @@ compaction::rate_stats compaction_group::rates() const {
                 std::pair(stored_rate<utils::units::bytes>(*_stored_rates, CompletedInputBytes), stored_rate<utils::units::bytes>(*_stored_rates, CompletedOutputBytes)));
     }
     return {
-        .flushed_bytes = flushed_bytes,
-        .mean_flush_size = flushed_bytes.amount() > 0 ? flushed_squared_bytes.per(flushed_bytes) : 0,
-        .compacted_bytes = _compacted_bytes.rate(now),
-        .compacted_bytes_long = _compacted_bytes_long.rate(now),
-        .completed_input_bytes = completed_input_bytes,
-        .completed_output_bytes = completed_output_bytes,
+        .rates = {
+            .flushed_bytes = flushed_bytes,
+            .mean_flush_size = flushed_bytes.amount() > 0 ? flushed_squared_bytes.per(flushed_bytes) : 0,
+            .compacted_bytes = _compacted_bytes.rate(now),
+            .compacted_bytes_long = _compacted_bytes_long.rate(now),
+            .completed_input_bytes = completed_input_bytes,
+            .completed_output_bytes = completed_output_bytes,
+        },
     };
 }
 

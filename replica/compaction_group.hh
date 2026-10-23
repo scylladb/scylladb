@@ -304,8 +304,8 @@ public:
     const lw_shared_ptr<sstables::sstable_set>& main_sstables() const noexcept;
     // compaction_backlog_source: the sstables the group's backlog is computed on
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override;
-    // compaction_backlog_source: the rates of the group
-    compaction::rate_stats rates() const override;
+    // compaction_backlog_source: what the group measures
+    compaction::compaction_group_stats stats() const override;
     // A pair of rates measured together, e.g. the bytes flushed and the sum of their squares,
     // so the ratio of the pair holds.
     template <typename Unit, typename OtherUnit>

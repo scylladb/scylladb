@@ -329,7 +329,7 @@ SEASTAR_THREAD_TEST_CASE(compaction_group_credits_regular_compaction_input_once_
         auto close_table = deferred_stop(t);
         t->start();
         t->disable_auto_compaction().get();
-        auto rates = [&] { return t.as_compaction_backlog_source().rates(); };
+        auto rates = [&] { return t.as_compaction_backlog_source().stats().rates; };
 
         // The same partition every time, so compaction rewrites the sstables rather than
         // splicing them, as their key ranges would be disjoint otherwise.
@@ -376,7 +376,7 @@ SEASTAR_TEST_CASE(compaction_group_rates_test) {
         t->start();
         // Nothing gets compacted until the test says so.
         t->disable_auto_compaction().get();
-        auto rates = [&] { return t.as_compaction_backlog_source().rates(); };
+        auto rates = [&] { return t.as_compaction_backlog_source().stats().rates; };
 
         auto initial = rates();
         BOOST_REQUIRE_EQUAL(initial.flushed_bytes.amount(), 0);
@@ -439,7 +439,7 @@ SEASTAR_THREAD_TEST_CASE(compaction_group_rates_ignore_non_regular_compaction_te
         t->start();
         // Keeps regular compaction from compacting the flushed sstables before major does.
         t->disable_auto_compaction().get();
-        auto rates = [&] { return t.as_compaction_backlog_source().rates(); };
+        auto rates = [&] { return t.as_compaction_backlog_source().stats().rates; };
 
         auto keys = tests::generate_partition_keys(2, s);
         for (const auto& key : keys) {
@@ -565,7 +565,7 @@ SEASTAR_TEST_CASE(compaction_group_uses_stored_rates_test) {
         auto close_table = deferred_stop(t);
         t->start();
         t->disable_auto_compaction().get();
-        auto rates = [&] { return t.as_compaction_backlog_source().rates(); };
+        auto rates = [&] { return t.as_compaction_backlog_source().stats().rates; };
 
         // The group's own rates don't cover their window in this test.
         auto keys = tests::generate_partition_keys(5, s);
