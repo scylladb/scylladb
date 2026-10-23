@@ -22,6 +22,9 @@
 #include <seastar/util/defer.hh>
 #include <seastar/util/memory-data-source.hh>
 
+#include "compaction/compaction_descriptor.hh"
+#include "compaction/compaction_strategy.hh"
+#include "compaction/strategy_control.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db/config.hh"
@@ -183,6 +186,76 @@ static uint64_t remembered_hits(uint64_t n = 100000) {
 static sstables::sstable_id new_sstable_id() {
     static thread_local int64_t count = 0;
     return sstables::sstable_id(utils::UUID(0x5a2e7c40c94b11f1, int64_t(0x8000000000000000ull) + ++count));
+}
+
+// Lets a compaction strategy choose among all of a table's sstables, as if no
+// compaction were running.
+class all_sstables_strategy_control : public compaction::strategy_control {
+public:
+    bool has_ongoing_compaction(compaction::compaction_group_view&) const noexcept override {
+        return false;
+    }
+    future<std::vector<sstables::shared_sstable>> candidates(compaction::compaction_group_view& t) const override {
+        auto set = co_await t.main_sstable_set();
+        co_return *set->all() | std::ranges::to<std::vector>();
+    }
+    future<std::vector<sstables::frozen_sstable_run>> candidates_as_runs(compaction::compaction_group_view& t) const override {
+        auto set = co_await t.main_sstable_set();
+        co_return set->all_sstable_runs();
+    }
+};
+
+// system_cache.pagecache_hits is compacted as little as possible: unlike
+// other tables, such as system_cache.pagecache, incremental compaction
+// doesn't compact a pair of its flushed sstables, but waits for
+// min_threshold sstables of a tier.
+SEASTAR_TEST_CASE(test_pagecache_hits_compacts_only_min_threshold_sstables) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        using cache_table = db::object_storage_page_cache_table;
+        auto& qp = env.local_qp();
+        auto& pages_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE);
+        auto& hits_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE_HITS);
+        // The test asks the compaction strategy which sstables it would
+        // compact, so compactions must not merge them first.
+        pages_table.disable_auto_compaction().get();
+        hits_table.disable_auto_compaction().get();
+        auto sst = new_sstable_id();
+        // Writes a row to each table, and flushes both, adding an sstable of
+        // the same tiny size to each.
+        int64_t offset = 0;
+        auto flush_row = [&] {
+            qp.execute_internal("INSERT INTO system_cache.pagecache (shard, sstable, component, offset, page) VALUES (?, ?, ?, ?, ?)",
+                    {int16_t(this_shard_id()), sst.uuid(), sstring("Data"), offset, data_value(bytes(1, int8_t(1)))},
+                    cql3::query_processor::cache_internal::no).get();
+            qp.execute_internal("INSERT INTO system_cache.pagecache_hits (shard, sstable, component, offset, size) VALUES (?, ?, ?, ?, ?)",
+                    {int16_t(this_shard_id()), sst.uuid(), sstring("Data"), offset, int32_t(1)},
+                    cql3::query_processor::cache_internal::no).get();
+            offset += 4096;
+            pages_table.flush().get();
+            hits_table.flush().get();
+        };
+        all_sstables_strategy_control control;
+        auto chosen = [&] (replica::table& t) {
+            return t.get_compaction_strategy().get_sstables_for_compaction(t.try_get_compaction_group_view_with_static_sharding(), control).get().sstables.size();
+        };
+        BOOST_REQUIRE_EQUAL(pages_table.sstables_count(), 0);
+        BOOST_REQUIRE_EQUAL(hits_table.sstables_count(), 0);
+        flush_row();
+        flush_row();
+        BOOST_REQUIRE_EQUAL(pages_table.sstables_count(), 2);
+        BOOST_REQUIRE_EQUAL(hits_table.sstables_count(), 2);
+        // Check that the pair of pagecache's sstables would be compacted...
+        BOOST_REQUIRE_EQUAL(chosen(pages_table), 2);
+        // ...but not the pair of pagecache_hits' sstables.
+        BOOST_REQUIRE_EQUAL(chosen(hits_table), 0);
+        // Check that pagecache_hits' sstables are compacted once there are
+        // min_threshold of them.
+        BOOST_REQUIRE_EQUAL(hits_table.schema()->min_compaction_threshold(), 4);
+        flush_row();
+        BOOST_REQUIRE_EQUAL(chosen(hits_table), 0);
+        flush_row();
+        BOOST_REQUIRE_EQUAL(chosen(hits_table), 4);
+    });
 }
 
 // get_pages() returns the cached pages which start in the given range, in
