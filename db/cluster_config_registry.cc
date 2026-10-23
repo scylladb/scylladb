@@ -126,6 +126,18 @@ constexpr std::array registry_options = {
         // 0 would reject every collection, tuple, vector and user type.
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<unsigned>::max()},
     },
+    // Read by the object storage page cache of each shard of every node (see
+    // object_storage_page_cache_table::plug_cluster_config()).
+    option{
+        .name = option_name::object_storage_page_cache_size_in_mb,
+        .description = "The size, in MiB, of each node's object storage page cache, of keyspaces with the 'disk_cache': 'pages' "
+                "storage option. Each shard's cache is limited to its share of this size; when it grows beyond it, the pages which "
+                "were used least recently are evicted. 0 means no limit. Requires the experimental feature "
+                "'object-storage-page-cache'",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(10240),
+        .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
