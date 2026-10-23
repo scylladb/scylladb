@@ -176,6 +176,13 @@ CREATE KEYSPACE ks
   };
 ```
 
+## Object storage page cache
+
+A keyspace created with the `'disk_cache': 'pages'` storage option caches,
+on the node's local disk, the byte ranges of its sstables which it reads
+from the object store. See
+[object_storage_page_cache.md](object_storage_page_cache.md).
+
 # Copying sstables on S3/GS (backup)
 
 It's possible to upload sstables from data/ directory on S3 via API. This is good
