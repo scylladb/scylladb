@@ -9,13 +9,16 @@
 #pragma once
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/timer.hh>
+#include <seastar/core/lowres_clock.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/file.hh>
 #include <chrono>
+#include <optional>
 #include <cmath>
 
 #include "seastarx.hh"
 #include "backlog_controller_fwd.hh"
+#include "compaction/compaction_backlog_manager.hh"
 
 // Simple proportional controller to adjust shares for processes for which a backlog can be clearly
 // defined.
@@ -169,4 +172,59 @@ public:
     }
     // Updates the maximum output value for control points.
     void set_max_shares(float max_shares) override;
+};
+
+// Sets the shares so that compaction keeps up with the work ingestion creates, by
+// comparing how fast compaction must run, the target, with how fast it runs, both
+// summed over all compaction groups:
+//
+//   shares = shares * (target / achieved)^gain
+//
+// gain and the step limit make each update move only part of the way, since the
+// rates are averaged over minutes and react to the shares slowly.
+//
+// What compaction achieves is measured over two windows: a short one, what it does
+// now, and the long one the target is computed over. The shares go up only while
+// compaction is behind over both, and down only while it is ahead over both. When the
+// two disagree, the shares stay: a pause in compaction after keeping up over the long
+// window isn't falling behind, and catching up for a few minutes doesn't make up for
+// falling behind over the long window.
+class rate_matching_compaction_controller final : public compaction_controller {
+public:
+    using scheduling_group = seastar::scheduling_group;
+
+    static constexpr float min_shares = 50;
+    static constexpr double gain = 0.3;
+    // An update changes the shares by up to this factor, either way.
+    static constexpr double max_step = 2;
+private:
+    scheduling_group _scheduling_group;
+    std::function<compaction::compaction_rates()> _current_rates;
+    float _static_shares;
+    // FIXME: the maximum is the backlog controller's by default, but this one doesn't
+    // have to stop there. Lift the default once tested; compaction_max_shares can raise
+    // it meanwhile.
+    float _max_shares = default_compaction_maximum_shares;
+    // Start at the minimum and rise as compaction falls behind, rather than from the
+    // scheduling group's shares: until a controller sets them, they are the group's
+    // default, the maximum, e.g. when the controller is created early at startup.
+    float _shares = min_shares;
+    timer<> _update_timer;
+
+    void adjust();
+public:
+    rate_matching_compaction_controller(scheduling_group sg, float static_shares, std::optional<float> max_shares, std::chrono::milliseconds interval,
+            std::function<compaction::compaction_rates()> current_rates);
+
+    future<> shutdown() override;
+    future<> update_static_shares(float static_shares) override;
+    void set_max_shares(float max_shares) override;
+
+    // The shares after an update from `shares`, given the rates. A target above what
+    // compaction achieves over both windows raises them, by the step towards the nearer
+    // of the two. A target below both lowers them, the same way. With no target, i.e.
+    // nothing pending, they go down whatever compaction achieved lately. With nothing
+    // compacted in the short window, i.e. nothing running, they stay. The shares only
+    // matter for compaction that competes for CPU.
+    static float next_shares(float shares, const compaction::compaction_rates& rates, float max_shares);
 };
