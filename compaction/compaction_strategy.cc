@@ -311,6 +311,10 @@ public:
         , _ics_options(std::move(ics_options))
     {}
 
+    // FIXME: compute the target from the strategy's model.
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return achieved_compaction_rates(src);
+    }
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         if (!_windows) {
             std::unordered_map<api::timestamp_type, sstable_subset_backlog> windows;
@@ -356,6 +360,10 @@ public:
         , _max_sstable_size(max_sstable_size_in_mb * 1024 * 1024)
     {}
 
+    // FIXME: compute the target from the strategy's model.
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return achieved_compaction_rates(src);
+    }
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         std::vector<uint64_t> effective_size_per_level = _size_per_level;
         compaction_backlog_tracker::ongoing_compactions l0_compacted;
@@ -468,6 +476,9 @@ public:
 };
 
 struct unimplemented_backlog_tracker final : public compaction_backlog_tracker::impl {
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return achieved_compaction_rates(src);
+    }
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         return compaction_controller::disable_backlog;
     }
@@ -475,6 +486,9 @@ struct unimplemented_backlog_tracker final : public compaction_backlog_tracker::
 };
 
 struct null_backlog_tracker final : public compaction_backlog_tracker::impl {
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return achieved_compaction_rates(src);
+    }
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         return 0;
     }

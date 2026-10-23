@@ -327,6 +327,9 @@ private:
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         return _added_backlog * _available_memory;
     }
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return achieved_compaction_rates(src);
+    }
     virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) override {}
 };
 
@@ -3399,6 +3402,20 @@ double compaction_backlog_tracker::backlog(const compaction_backlog_source& src)
         cmlog.error("Disabling backlog tracker due to exception during backlog computation: {}", std::current_exception());
         disable();
         return compaction_controller::disable_backlog;
+    }
+}
+
+compaction_rates compaction_backlog_tracker::rates(const compaction_backlog_source& src) {
+    if (disabled()) {
+        return unknown_compaction_rates();
+    }
+    try {
+        return _impl->rates(src);
+    } catch (...) {
+        // The tracker is left as it was, so the next poll tries again. Disabling it would
+        // also lose its backlog, which the backlog controller may be using.
+        cmlog.error("Failed to compute compaction rates: {}", std::current_exception());
+        return unknown_compaction_rates();
     }
 }
 
