@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <boost/lexical_cast.hpp>
 #include <functional>
+#include <ranges>
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/sleep.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/core/with_scheduling_group.hh>
@@ -22,6 +24,8 @@
 #include "db/object_storage_page_cache_table.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/system_keyspace.hh"
+#include "compaction/compaction_group_view.hh"
+#include "compaction/compaction_manager.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db_clock.hh"
@@ -41,6 +45,7 @@
 #include "sstables/compressor.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
+#include "tasks/types.hh"
 #include "tombstone_gc_options.hh"
 #include "types/types.hh"
 #include "utils/chunked_vector.hh"
@@ -99,6 +104,18 @@ schema_ptr object_storage_page_cache_table::schema() {
             // would cost CPU on every write, read and compaction, and save
             // almost nothing.
             .set_compressor_params(compression_parameters::no_compression())
+            // Incremental compaction, without a space amplification goal:
+            // its estimate of the space amplification - the size of the
+            // smaller tiers, relative to the largest one - doesn't fit this
+            // table, whose pages are never overwritten. A page is deleted by
+            // a tombstone - a partition tombstone deletes all the pages of a
+            // component - which is tiny, so it doesn't make a tier grow, and
+            // may stay in a small tier while the pages which it deletes are
+            // compacted into the largest one. So the cache itself compacts
+            // all of the table's sstables, when they take much more disk
+            // space than the pages which it counts, or when the cache
+            // changed little for a while (see maybe_compact_pages()).
+            .set_compaction_strategy(compaction::compaction_strategy_type::incremental)
             // The table is local, so it has no other replicas which a
             // tombstone needs to reach before it may be dropped.
             .with_tombstone_gc_options(tombstone_gc_options(tombstone_gc_mode::immediate))
@@ -169,6 +186,25 @@ schema_ptr object_storage_page_cache_table::hits_schema() {
             // The table is written much more than it is read, so caching it
             // in memory would be a waste.
             .set_caching_options(caching_options::get_disabled_caching_options())
+            // The table is small, so its space amplification costs little
+            // disk space, and it is read only by reads of the rows of an
+            // sstable, and by a scan of a shard's whole table when the node
+            // starts - so its space amplification costs only the reading of
+            // the garbage in these reads. Reducing it would cost compaction,
+            // which reads the garbage too, and writes the live rows again -
+            // and the table changes all the time, since each hit of a page
+            // rewrites its row, so compacting more, to read less, would cost
+            // at least as much as it saves. So the table uses the
+            // default incremental compaction, without a space amplification
+            // goal, which compacts the least; leveled compaction, which
+            // compacts the most, would be the worst choice. But when no tier
+            // has min_threshold sstables, incremental compaction compacts a
+            // pair of sstables of the same tier - so it would compact each
+            // pair of this table's flushed sstables, and then each pair of
+            // their outputs, rewriting its rows many more times. So
+            // keyspace::make_column_family_config() makes it enforce
+            // min_threshold for this table.
+            .set_compaction_strategy(compaction::compaction_strategy_type::incremental)
             // The table is local, so it has no other replicas which a
             // tombstone needs to reach before it may be dropped.
             .with_tombstone_gc_options(tombstone_gc_options(tombstone_gc_mode::immediate))
@@ -305,6 +341,8 @@ static mutation component_deletion(int16_t shard, utils::UUID sstable, int8_t co
 object_storage_page_cache_table::object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp)
     : _db(db)
     , _qp(qp)
+    , _space_amplification_limit(cluster_config_registry::to_floating_point(*cluster_config_registry::find(
+            cluster_config_registry::option_name::object_storage_page_cache_space_amplification_limit), std::nullopt))
     // A query of get_page_hits() returns at most a few hundred small rows, so
     // this is enough for hundreds of concurrent queries.
     , _page_hits_result_memory(std::make_unique<query::result_memory_limiter>(16 * 1024 * 1024))
@@ -332,11 +370,26 @@ bool object_storage_page_cache_table::caches_flushes(const ::schema& s) const no
 
 void object_storage_page_cache_table::plug_cluster_config(cluster_config_manager& ccm) {
     _cluster_config = &ccm;
-    // The manager delivers each table's value of the option when it starts,
-    // and then whenever it changes - after it installed the new value, which
-    // caches_flushes() then reads. Logged on one shard, but each shard gets
-    // its own delivery.
+    // Registers the callback of an option which is one of the cache's
+    // settings, which parses the option's value, sets it, and logs it.
+    auto register_setting = [&ccm, this] (std::string_view name, auto parse, auto set) {
+        return ccm.register_config_callback(sstring(cluster_config_registry::find(name)->name),
+                [this, parse, set] (const cluster_config_registry::option& opt, const cluster_config_manager::lookup_context&,
+                        std::optional<sstring> value) -> future<> {
+            auto parsed = parse(opt, value);
+            co_await (this->*set)(parsed);
+            pclogger.info("The object storage page cache's {} is {}", opt.name, parsed);
+        });
+    };
+    // The cache's settings are the same on every shard, so shard 0 follows
+    // them, and sets them on every shard.
     if (this_shard_id() == 0) {
+        _space_amplification_limit_registration = register_setting(cluster_config_registry::option_name::object_storage_page_cache_space_amplification_limit,
+                cluster_config_registry::to_floating_point, &object_storage_page_cache_table::set_space_amplification_limit);
+        // The manager delivers each table's value of the option when it
+        // starts, and then whenever it changes - after it installed the new
+        // value, which caches_flushes() then reads. Logged on one shard, but
+        // each shard gets its own delivery.
         const auto* opt = cluster_config_registry::find(cluster_config_registry::option_name::object_storage_page_cache_populate_on_flush);
         _populate_on_flush_logger = ccm.register_config_callback(sstring(opt->name),
                 [this] (const cluster_config_registry::option& opt, const cluster_config_manager::lookup_context& ctx, std::optional<sstring> value) {
@@ -352,12 +405,25 @@ void object_storage_page_cache_table::plug_cluster_config(cluster_config_manager
 }
 
 future<> object_storage_page_cache_table::unplug_cluster_config() noexcept {
+    // The settings keep their last values.
+    if (_space_amplification_limit_registration) {
+        co_await _space_amplification_limit_registration->stop();
+        _space_amplification_limit_registration.reset();
+    }
     if (_populate_on_flush_logger) {
         co_await _populate_on_flush_logger->stop();
         _populate_on_flush_logger.reset();
         _tables_caching_flushes.clear();
     }
     _cluster_config = nullptr;
+}
+
+future<> object_storage_page_cache_table::set_space_amplification_limit(double space_amplification_limit) {
+    co_await _db.container().invoke_on_all([space_amplification_limit] (replica::database& db) {
+        if (auto* cache = db.get_object_storage_page_cache()) {
+            cache->_space_amplification_limit = space_amplification_limit;
+        }
+    });
 }
 
 // The cache writes its tables by applying mutations to them directly,
@@ -1342,6 +1408,7 @@ future<> object_storage_page_cache_table::recount_cache() {
     // a little too high, until the next count, while not counting it at all
     // would leave it out until then.
     _bytes = bytes + (_bytes_added - added_before);
+    _bytes_counted = true;
     // A count scans all of the shard's pagecache_hits, which may take long in
     // a large cache - so say when it ended, and how long it took.
     pclogger.info("Counted {} bytes in {} pages of the object storage page cache, in {:.3f} seconds",
@@ -1424,6 +1491,17 @@ future<> object_storage_page_cache_table::drain() noexcept {
     if (_background_fiber) {
         co_await std::exchange(_background_fiber, std::nullopt).value();
     }
+    // Stop the cache's compaction of pagecache (see maybe_compact_pages())
+    // rather than wait for it - again, if it hadn't started yet when it was
+    // asked to stop.
+    while (_compacting_pages) {
+        auto id = schema()->id();
+        co_await _db.get_compaction_manager().stop_ongoing_compactions("object storage page cache drain", std::nullopt,
+                [id] (const compaction::compaction_group_view* v) { return v->schema()->id() == id; });
+        if (_compacting_pages) {
+            co_await sleep(std::chrono::milliseconds(10));
+        }
+    }
     co_await _operations.close();
     co_await record_clean_shutdown();
 }
@@ -1433,6 +1511,10 @@ future<> object_storage_page_cache_table::stop() noexcept {
     // the cache after it are gone, and they wrote nothing.
     co_await drain();
 }
+
+// How often the background fiber checks whether to compact pagecache (see
+// maybe_compact_pages()).
+static std::chrono::milliseconds compaction_check_period();
 
 future<> object_storage_page_cache_table::run_in_background() {
     // The cache is plugged before the system keyspaces are loaded, so
@@ -1490,10 +1572,11 @@ future<> object_storage_page_cache_table::run_in_background() {
     bool failed = false;
     while (!_stopping) {
         try {
-            // Wake up at least once per flush period, to flush
-            // pagecache_hits if needed.
+            // Wake up at least once per compaction check period - shorter
+            // than the flush period - to check whether to compact pagecache,
+            // and to flush pagecache_hits if needed.
             try {
-                co_await _background_wakeup.wait(flush_period, [this] {
+                co_await _background_wakeup.wait(compaction_check_period(), [this] {
                     return _stopping || _recount_needed;
                 });
             } catch (const condition_variable_timed_out&) {
@@ -1508,6 +1591,7 @@ future<> object_storage_page_cache_table::run_in_background() {
             }
             if (!_stopping) {
                 co_await flush_if_needed();
+                maybe_compact_pages();
             }
         } catch (const broken_condition_variable&) {
             break;
@@ -1849,6 +1933,167 @@ void object_storage_page_cache_table::note_page_written() {
     // is counted after the page.
     if (!std::exchange(_pages_written, true)) {
         _pages_memtable_switches = _db.find_column_family(SYSTEM_CACHE, PAGECACHE).get_stats().memtable_switch_count;
+    }
+}
+
+// Compacting all of pagecache: the pages of a deleted sstable are deleted by
+// tombstones (see evict_sstable()), but the pages' disk space is freed only
+// when a compaction merges the tombstone with the page. Incremental compaction
+// doesn't find such pages: it chooses what to compact by the sizes of the
+// sstables, and a tombstone is tiny - one partition tombstone deletes all the
+// cached pages of a component, which may take gigabytes - so it may stay in a
+// small sstable, while the pages which it deletes are compacted into the
+// largest one. The pages which a compaction or a memtable flush copies to the
+// cache are written to sstables of their own (see make_copied_pages_writer()),
+// so their tombstones, which are applied to the memtable, meet them only in
+// compaction - while a page in the memtable is deleted by a tombstone applied
+// there at once. (Neither would a space amplification goal find the deleted
+// pages: see schema().)
+//
+// So when this shard's pagecache sstables take more than
+// _space_amplification_limit times the disk space which its pages need, the
+// cache compacts them all. The disk space which the pages need is the bytes
+// which the cache counts, times the disk space per byte of pages which the
+// sstables took after the last such compaction (_disk_overhead) - the
+// overhead of the pages' rows, which is larger for smaller pages. That
+// overhead is the size of the sstable run which the compaction wrote, over
+// the bytes counted when it started: the pages cached during the compaction
+// are in neither, and the pages evicted during it are in both. The cache
+// doesn't compact for less than min_garbage (per shard) of garbage, which in
+// a small cache could be just the fixed sizes of its sstables' components -
+// nor does a compaction which started with fewer bytes of pages than that
+// change the overhead, which those fixed sizes would inflate.
+//
+// The limit is the object_storage_page_cache_space_amplification_limit
+// option. In a cache whose sstables are deleted as fast as new pages are
+// cached, each such compaction rewrites all of the pages after (limit - 1)
+// times their bytes were added, so the limit trades disk space for writes,
+// and which is better depends on the workload. One limit applies to the
+// pages of all the tables cached on the node, which are in the same
+// sstables.
+//
+// After such a compaction, the pages are also in one sstable run, so a lookup
+// reads one sstable of pagecache, instead of one in each tier which holds
+// pages of the component. So the cache compacts all of its sstables also when
+// it changed little - less than quiet_fraction of its bytes were added in
+// quiet_period() - and at least spread_fraction of its sstables' disk space
+// is outside their largest run: for example, after the cache was filled, and
+// is read without misses.
+//
+// Either compaction starts only when no other compaction of pagecache runs
+// on this shard: while one does, its input and output both take disk space,
+// and the cache's compactions would run back to back with those of a cache
+// which changes a lot. It is a major compaction, which runs in the
+// maintenance scheduling group, and drain() stops it.
+static constexpr uint64_t min_garbage = 1024 * 1024;
+static constexpr double quiet_fraction = 0.01;
+static constexpr double spread_fraction = 0.1;
+
+// The period after which a cache which changed little compacts its pages,
+// and how often the background fiber checks whether to compact them - which
+// tests shorten.
+static std::chrono::milliseconds quiet_period() {
+    if (auto ms = utils::get_local_injector().inject_parameter<int64_t>("object_storage_page_cache_compaction_timing", "quiet_ms")) {
+        return std::chrono::milliseconds(*ms);
+    }
+    return std::chrono::minutes(10);
+}
+
+static std::chrono::milliseconds compaction_check_period() {
+    if (auto ms = utils::get_local_injector().inject_parameter<int64_t>("object_storage_page_cache_compaction_timing", "check_ms")) {
+        return std::chrono::milliseconds(*ms);
+    }
+    return std::chrono::seconds(10);
+}
+
+// The disk space of the table's sstables, and of each of their runs.
+static std::pair<uint64_t, std::unordered_map<sstables::run_id, uint64_t>> disk_space_by_run(replica::table& table) {
+    uint64_t disk = 0;
+    std::unordered_map<sstables::run_id, uint64_t> runs;
+    for (const auto& sst : *table.get_sstables()) {
+        auto size = sst->bytes_on_disk();
+        disk += size;
+        runs[sst->run_identifier()] += size;
+    }
+    return {disk, std::move(runs)};
+}
+
+bool object_storage_page_cache_table::maybe_compact_pages() {
+    auto now = lowres_clock::now();
+    if (_bytes_added - _quiet_since_bytes_added > _bytes * quiet_fraction) {
+        _quiet_since = now;
+        _quiet_since_bytes_added = _bytes_added;
+    }
+    if (_stopping || _compacting_pages || !_bytes_counted) {
+        return _compacting_pages;
+    }
+    auto& table = _db.find_column_family(SYSTEM_CACHE, PAGECACHE);
+    auto [disk, runs] = disk_space_by_run(table);
+    if (runs.empty()) {
+        return false;
+    }
+    auto largest_run = std::ranges::max(runs | std::views::values);
+    auto needed = _bytes * _disk_overhead;
+    bool too_large = disk > needed * _space_amplification_limit && disk - needed >= min_garbage;
+    bool spread = now - _quiet_since >= quiet_period() && disk - largest_run >= disk * spread_fraction;
+    if (!too_large && !spread) {
+        return false;
+    }
+    auto id = table.schema()->id();
+    auto compacting = table.get_compaction_manager().get_compactions([id] (const compaction::compaction_group_view* v) {
+        return v->schema()->id() == id;
+    });
+    if (!compacting.empty()) {
+        return false;
+    }
+    auto operation = _operations.try_hold();
+    if (!operation) {
+        return false;
+    }
+    if (too_large) {
+        pclogger.info("The object storage page cache's sstables take {} bytes on disk, for {} bytes of pages: compacting them",
+                disk, _bytes);
+    } else {
+        pclogger.info("The object storage page cache changed little, and {} of the {} bytes of its sstables are outside their "
+                "largest run: compacting them", disk - largest_run, disk);
+    }
+    _compacting_pages = true;
+    (void)[] (object_storage_page_cache_table& cache, gate::holder) -> future<> {
+        try {
+            co_await cache.compact_pages();
+        } catch (...) {
+            if (cache._stopping) {
+                pclogger.debug("Compacting the object storage page cache's sstables stopped: {}", std::current_exception());
+            } else {
+                cache._stats.eviction_errors++;
+                pclogger.warn("Failed to compact the object storage page cache's sstables: {}", std::current_exception());
+            }
+        }
+        cache._compacting_pages = false;
+    }(*this, std::move(*operation));
+    return true;
+}
+
+future<> object_storage_page_cache_table::compact_pages() {
+    auto& table = _db.find_column_family(SYSTEM_CACHE, PAGECACHE);
+    // Flush pagecache: the compaction must compact the deletions in its
+    // memtable with the pages which they delete, and its output must hold
+    // the pages in it, which the cache counts.
+    co_await table.flush();
+    if (_stopping) {
+        co_return;
+    }
+    auto counted = _bytes;
+    // These compactions may run often, and merge many sstables: unlike a
+    // user's major compaction, they shouldn't postpone the regular
+    // compactions of the user's tables which merge fewer sstables.
+    co_await table.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no, false, {
+        .postpone = compaction::postpone_smaller_compactions::no,
+    });
+    auto [disk, runs] = disk_space_by_run(table);
+    if (counted >= min_garbage && !runs.empty()) {
+        // The pages take at least their own size.
+        _disk_overhead = std::max(1.0, double(std::ranges::max(runs | std::views::values)) / counted);
     }
 }
 

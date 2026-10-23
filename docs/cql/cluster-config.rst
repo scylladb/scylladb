@@ -394,6 +394,14 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``object_storage_page_cache_space_amplification_limit``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The most disk space which the object storage page cache's SSTables take, as a multiple of
+       the space which its pages need, before the cache compacts them. A higher limit takes more
+       disk space but fewer writes. It applies to the pages of all the tables cached on a node
+       together. Range: greater than 1. Default: ``1.2``. See
+       :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`.
    * - ``object_storage_page_cache_populate_on_flush``
      - boolean
      - ``CLUSTER``, ``KEYSPACE``, ``TABLE``

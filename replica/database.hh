@@ -2466,6 +2466,11 @@ public:
     // query class, which is deduced from the current scheduling group.
     query::max_result_size get_query_max_result_size() const;
 
+    // This shard's object storage page cache, or nullptr before the system
+    // keyspace is plugged (see plug_system_keyspace()).
+    db::object_storage_page_cache_table* get_object_storage_page_cache() noexcept {
+        return _object_storage_page_cache.get();
+    }
     // Get the reader concurrency semaphore, appropriate for the query class,
     // which is deduced from the current scheduling group.
     reader_concurrency_semaphore& get_reader_concurrency_semaphore();

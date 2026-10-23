@@ -619,20 +619,18 @@ enabled.
 
 The cache has no size limit: a page stays in it until its SSTable is deleted -
 for example, when compaction replaces it - so the cache may grow as large as
-the parts of the SSTables which were read. Evicting the pages of a deleted
-SSTable writes tombstones to the cache's tables, so the disk space is only
-freed after they are compacted. The cache shares the node's data directory,
-so leave room for it there.
+the parts of the SSTables which were read. The cache takes more disk space than
+the pages which it holds: see
+:ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`.
 
-A crash of the node may also leave behind pages which the cache doesn't count:
-the pages which flushes of ``pagecache`` wrote in about the last minute before
-the crash, whose rows in ``pagecache_hits`` were lost while the pages were not.
-(To limit this, the cache flushes ``pagecache_hits`` within a minute after each
-flush of ``pagecache``.) So when a node starts after a crash - when no clean
-shutdown of the cache was recorded - each shard reads in the background the
-pages cached since ``pagecache_hits`` was last flushed, and counts again those
-it finds without their rows. The node logs when it does so, and how many such
-pages it found.
+The ``object_storage_page_cache_space_amplification_limit``
+:ref:`cluster config <cluster-config>` option (default 1.2) is the most disk
+space which the cache's SSTables take, as a multiple of the space which its
+pages need, before the cache compacts them: see
+:ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`. It takes effect
+without a restart, and can be set for the whole cluster, a datacenter, a rack
+or a node, for example ``ALTER NODE <host id> WITH
+object_storage_page_cache_space_amplification_limit = 1.5``.
 
 Whether memtable flushes cache the pages of the SSTables which they write is
 set per table, with the ``object_storage_page_cache_populate_on_flush``
@@ -694,6 +692,77 @@ each compressed chunk is found before the chunk's checksum is checked, so it
 fails the read, as a corrupt SSTable on the local disk does, rather than being
 read again. An I/O error of the local disk, including a full disk, isolates the
 node, as it does with any table on the local disk.
+
+.. _admin-object-storage-disk-cache-disk-usage:
+
+Disk usage
+----------
+
+The cache is stored in two tables of the ``system_cache`` keyspace:
+``pagecache``, which holds the pages, and ``pagecache_hits``, a small table
+which records when each page was last read. The disk space of an evicted page
+is only freed when its table is compacted, so the cache takes more disk space
+than the pages which it holds. The cache shares the node's data directory, so
+leave room for it there.
+
+As compaction replaces the SSTables of the user's tables, the cache evicts the
+pages of the deleted SSTables, and caches pages of the new ones, so its tables
+are rewritten all the time, while their live data may stay about the same size.
+The ``pagecache`` table uses incremental compaction (ICS), and the cache also
+compacts all of its SSTables, on each shard, when they take more than
+``object_storage_page_cache_space_amplification_limit`` (by default 1.2) times
+the disk space which its pages need, or when the cache changed little for 10
+minutes and its pages are spread over several SSTables. This keeps the cache's
+disk usage near that limit times the size of the pages which it holds - but
+much more while many pages are cached and evicted quickly, as during a bulk
+load with caching on flush, because the cache's compaction waits until the
+other compactions of the table are done. The ``pagecache_hits`` table is small,
+so its space amplification costs little disk space, and it is read only a few
+rows at a time, and by a full scan when the node starts; reducing its space
+amplification would cost more compaction than it would save reading. So it uses
+ICS without a space amplification goal, which compacts the least.
+
+The limit trades disk space for writes to the local disk. When the cache's
+pages are replaced as fast as it caches new ones, each compaction of all of its
+SSTables rewrites all of its pages, and it compacts them each time the pages
+which it cached since the last one take the limit minus 1 times the size of its
+pages - so these compactions write about
+1 / (limit - 1) bytes for each byte of pages which the cache caches: 5 for the
+default of 1.2, 2 for 1.5, and 1 for 2. Between these compactions, the pages are spread
+over more SSTables, so a higher limit also makes lookups read more of them.
+Raise the limit when the local disk's write bandwidth is the bottleneck - for
+example, with caching on flush of a write-heavy workload - and the disk has
+room for it. The limit applies to the pages of all the tables cached on the
+node together, which are stored in the same SSTables: a node which caches a
+write-heavy table and a read-heavy one can't use a different limit for each.
+
+For the ``pagecache`` table, leveled compaction (LCS) would keep the disk usage
+lower, near 1.1 times the size of its pages, but it would rewrite each cached
+page about three times as often as ICS does - and the cache writes a page
+whenever a read misses it. So ICS is the better choice for most workloads,
+which miss the cache often: it saves CPU, disk bandwidth, and wear of the disk.
+LCS would be the better choice for a cache which is read with a very high hit
+ratio, so it writes little, on a node whose disk space is tight.
+
+The compaction strategy of the cache's tables is not configurable yet: the
+tables of the ``system_cache`` keyspace cannot be altered.
+
+A crash of the node may also leave behind pages which the cache doesn't count:
+the pages which flushes of ``pagecache`` wrote in about the last minute before
+the crash, whose rows in ``pagecache_hits`` were lost while the pages were not.
+(To limit this, the cache flushes ``pagecache_hits`` within a minute after each
+flush of ``pagecache``.) So when a node starts after a crash - when no clean
+shutdown of the cache was recorded - each shard reads in the background the
+pages cached since ``pagecache_hits`` was last flushed, and counts again those
+it finds without their rows. The node logs when it does so, and how many such
+pages it found.
+
+So leave room in the data directory for about
+``object_storage_page_cache_space_amplification_limit`` (by default 1.2) times
+the parts of the SSTables which are read, and more for short periods, as during
+a bulk load with caching on flush. The cache doesn't adapt to the free disk
+space yet: it doesn't evict pages, or compact its tables sooner, when the disk
+is nearly full.
 
 Metrics
 -------

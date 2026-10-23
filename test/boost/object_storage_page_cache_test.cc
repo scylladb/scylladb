@@ -26,6 +26,11 @@
 #include <seastar/util/memory-data-sink.hh>
 #include <seastar/util/memory-data-source.hh>
 
+#include "compaction/compaction_descriptor.hh"
+#include "compaction/compaction_group_view.hh"
+#include "compaction/compaction_manager.hh"
+#include "compaction/compaction_strategy.hh"
+#include "compaction/strategy_control.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db/config.hh"
@@ -200,6 +205,76 @@ static const auto no_hits = sstables::populate_disk_cache::no;
 
 static sstables::sstable_id new_sstable_id() {
     return sstables::sstable_id(utils::UUID_gen::get_time_UUID());
+}
+
+// Lets a compaction strategy choose among all of a table's sstables, as if no
+// compaction were running.
+class all_sstables_strategy_control : public compaction::strategy_control {
+public:
+    bool has_ongoing_compaction(compaction::compaction_group_view&) const noexcept override {
+        return false;
+    }
+    future<std::vector<sstables::shared_sstable>> candidates(compaction::compaction_group_view& t) const override {
+        auto set = co_await t.main_sstable_set();
+        co_return *set->all() | std::ranges::to<std::vector>();
+    }
+    future<std::vector<sstables::frozen_sstable_run>> candidates_as_runs(compaction::compaction_group_view& t) const override {
+        auto set = co_await t.main_sstable_set();
+        co_return set->all_sstable_runs();
+    }
+};
+
+// system_cache.pagecache_hits is compacted as little as possible: unlike
+// other tables, such as system_cache.pagecache, incremental compaction
+// doesn't compact a pair of its flushed sstables, but waits for
+// min_threshold sstables of a tier.
+SEASTAR_TEST_CASE(test_pagecache_hits_compacts_only_min_threshold_sstables) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        using cache_table = db::object_storage_page_cache_table;
+        auto& qp = env.local_qp();
+        auto& pages_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE);
+        auto& hits_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE_HITS);
+        // The test asks the compaction strategy which sstables it would
+        // compact, so compactions must not merge them first.
+        pages_table.disable_auto_compaction().get();
+        hits_table.disable_auto_compaction().get();
+        auto sst = new_sstable_id();
+        // Writes a row to each table, and flushes both, adding an sstable of
+        // the same tiny size to each.
+        int64_t offset = 0;
+        auto flush_row = [&] {
+            qp.execute_internal("INSERT INTO system_cache.pagecache (shard, sstable, component, offset, page) VALUES (?, ?, ?, ?, ?)",
+                    {int16_t(this_shard_id()), sst.uuid(), data_code, offset, data_value(bytes(1, int8_t(1)))},
+                    cql3::query_processor::cache_internal::no).get();
+            qp.execute_internal("INSERT INTO system_cache.pagecache_hits (shard, sstable, component, offset, size) VALUES (?, ?, ?, ?, ?)",
+                    {int16_t(this_shard_id()), sst.uuid(), data_code, offset, int32_t(1)},
+                    cql3::query_processor::cache_internal::no).get();
+            offset += 4096;
+            pages_table.flush().get();
+            hits_table.flush().get();
+        };
+        all_sstables_strategy_control control;
+        auto chosen = [&] (replica::table& t) {
+            return t.get_compaction_strategy().get_sstables_for_compaction(t.try_get_compaction_group_view_with_static_sharding(), control).get().sstables.size();
+        };
+        BOOST_REQUIRE_EQUAL(pages_table.sstables_count(), 0);
+        BOOST_REQUIRE_EQUAL(hits_table.sstables_count(), 0);
+        flush_row();
+        flush_row();
+        BOOST_REQUIRE_EQUAL(pages_table.sstables_count(), 2);
+        BOOST_REQUIRE_EQUAL(hits_table.sstables_count(), 2);
+        // Check that the pair of pagecache's sstables would be compacted...
+        BOOST_REQUIRE_EQUAL(chosen(pages_table), 2);
+        // ...but not the pair of pagecache_hits' sstables.
+        BOOST_REQUIRE_EQUAL(chosen(hits_table), 0);
+        // Check that pagecache_hits' sstables are compacted once there are
+        // min_threshold of them.
+        BOOST_REQUIRE_EQUAL(hits_table.schema()->min_compaction_threshold(), 4);
+        flush_row();
+        BOOST_REQUIRE_EQUAL(chosen(hits_table), 0);
+        flush_row();
+        BOOST_REQUIRE_EQUAL(chosen(hits_table), 4);
+    });
 }
 
 // get_pages() returns the cached pages which start in the given range, in
@@ -1337,6 +1412,123 @@ SEASTAR_TEST_CASE(test_page_cache_evictions_wait_for_recount) {
     });
 }
 #endif
+
+// The cache compacts all of its pagecache sstables when they take more than
+// object_storage_page_cache_space_amplification_limit times the disk space
+// which its pages need, and follows that option when it changes.
+SEASTAR_TEST_CASE(test_page_cache_space_amplification_limit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // The database's cache, which follows the cluster config options
+        // while the cluster config manager is plugged in.
+        auto* cache = &database_cache(env);
+        env.db().invoke_on_all([&env] (replica::database& db) {
+            db.plug_cluster_config(env.cluster_config_manager().local());
+        }).get();
+        auto unplug = defer([&env] () noexcept {
+            env.db().invoke_on_all(&replica::database::unplug_cluster_config).get();
+        });
+        auto set_option = [&] (std::string_view name, auto value) {
+            env.execute_cql(fmt::format("ALTER CLUSTER WITH {} = {}", name, value)).get();
+            env.cluster_config_manager().local().refresh().get();
+        };
+        // A limit which the test's garbage doesn't reach.
+        set_option("object_storage_page_cache_space_amplification_limit", 1000);
+        BOOST_REQUIRE(eventually_true([&] { return cache->bytes_counted(); }));
+        auto& table = env.local_db().find_column_family(db::object_storage_page_cache_table::SYSTEM_CACHE,
+                db::object_storage_page_cache_table::PAGECACHE);
+        auto disk = [&] {
+            uint64_t bytes = 0;
+            for (const auto& sst : *table.get_sstables()) {
+                bytes += sst->bytes_on_disk();
+            }
+            return bytes;
+        };
+        // Whether no compaction of pagecache runs - as the flushes, for
+        // example, start some.
+        auto not_compacting = [&] {
+            auto id = table.schema()->id();
+            return table.get_compaction_manager().get_compactions([id] (const compaction::compaction_group_view* v) {
+                return v->schema()->id() == id;
+            }).empty();
+        };
+
+        // 384 pages in one sstable of the cache, which are then evicted - so
+        // their tombstone is in another sstable, with 256 pages which stay -
+        // more than the 1 MiB of garbage below which the cache doesn't
+        // compact, and enough that the fixed sizes of the sstables'
+        // components are small next to the pages.
+        auto evicted = new_sstable_id();
+        auto kept = new_sstable_id();
+        for (size_t i = 0; i < 384; i++) {
+            cache->put_page(evicted, Data, i * 4096, make_page('a')).get();
+        }
+        table.flush().get();
+        cache->evict_sstable(evicted).get();
+        for (size_t i = 0; i < 256; i++) {
+            cache->put_page(kept, Data, i * 4096, make_page('b')).get();
+        }
+        table.flush().get();
+
+        // Check that while the sstables may take 1000 times the space of the
+        // pages, the cache doesn't compact them, though they take more than
+        // 1.2 times that space - with the space of the evicted pages - and no
+        // other compaction of pagecache runs, which the cache would wait for.
+        BOOST_REQUIRE(eventually_true(not_compacting));
+        BOOST_REQUIRE_GT(disk(), 1.2 * cache->cached_bytes());
+        BOOST_REQUIRE(!cache->maybe_compact_pages());
+
+        // Check that once they may take only 1.2 times that space, the cache
+        // compacts them - when no other compaction of pagecache runs, unless
+        // its background fiber already did - and that then they take less
+        // than that, and still hold the pages which stay.
+        set_option("object_storage_page_cache_space_amplification_limit", 1.2);
+        BOOST_REQUIRE(eventually_true([&] {
+            return cache->maybe_compact_pages() || disk() < 1.2 * cache->cached_bytes();
+        }));
+        BOOST_REQUIRE(eventually_true([&] { return disk() < 1.2 * cache->cached_bytes(); }));
+        BOOST_REQUIRE_EQUAL(cache->get_pages(kept, Data, 0, 256 * 4096, 300, no_hits).get().size(), 256);
+    });
+}
+
+// When all the cached pages are evicted - for example, when the last keyspace
+// whose pages the cache held is dropped - the cache must still compact its
+// sstables, to free the disk space of the evicted pages.
+SEASTAR_TEST_CASE(test_page_cache_compacts_when_all_pages_evicted) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        auto* cache = &database_cache(env);
+        BOOST_REQUIRE(eventually_true([&] { return cache->bytes_counted(); }));
+        auto& table = env.local_db().find_column_family(db::object_storage_page_cache_table::SYSTEM_CACHE,
+                db::object_storage_page_cache_table::PAGECACHE);
+        auto disk = [&] {
+            uint64_t bytes = 0;
+            for (const auto& sst : *table.get_sstables()) {
+                bytes += sst->bytes_on_disk();
+            }
+            return bytes;
+        };
+
+        // 384 pages in one sstable of the cache, which are then evicted - so
+        // their tombstone is in another sstable - more than the 1 MiB of
+        // garbage below which the cache doesn't compact.
+        auto evicted = new_sstable_id();
+        for (size_t i = 0; i < 384; i++) {
+            cache->put_page(evicted, Data, i * 4096, make_page('a')).get();
+        }
+        table.flush().get();
+        cache->evict_sstable(evicted).get();
+        table.flush().get();
+        BOOST_REQUIRE_EQUAL(cache->cached_bytes(), 0);
+        BOOST_REQUIRE_GT(disk(), 384 * 4096);
+
+        // Check that the cache then compacts its sstables - unless its
+        // background fiber already did - and that they then take little
+        // space.
+        BOOST_REQUIRE(eventually_true([&] {
+            return cache->maybe_compact_pages() || disk() < 384 * 4096 / 4;
+        }));
+        BOOST_REQUIRE(eventually_true([&] { return disk() < 384 * 4096 / 4; }));
+    });
+}
 
 // A snapshot of all keyspaces doesn't include the cache's tables: it would
 // keep the pages which the cache evicts on the local disk until it is

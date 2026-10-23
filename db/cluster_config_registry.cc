@@ -250,6 +250,23 @@ constexpr std::array registry_options = {
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
+    // Read by the object storage page cache of each shard of every node (see
+    // object_storage_page_cache_table::plug_cluster_config()).
+    option{
+        .name = option_name::object_storage_page_cache_space_amplification_limit,
+        .description = "The most disk space which the object storage page cache's sstables take, as a multiple of the space which "
+                "its pages need, before the cache compacts them to free the space of the pages of deleted sstables. A lower "
+                "limit saves disk space and makes lookups read fewer sstables, but costs more writes to the local disk: in a "
+                "cache whose sstables are deleted as fast as new pages are cached, the cache rewrites all of its pages each time "
+                "it compacts them, which adds about 1 / (limit - 1) writes for each byte of pages that it caches - 5 for the "
+                "default of 1.2, 2 for 1.5, 1 for 2. "
+                "Raise it when the local disk's write bandwidth is the bottleneck, for example with caching on flush of a "
+                "write-heavy workload, and the disk has room. The limit applies to the pages of all the tables cached on a "
+                "node together: it can't be set for one table",
+        .scopes = node_oriented_scopes,
+        .default_value = 1.2,
+        .valid_range = floating_point_range::make({1, false}, {std::numeric_limits<double>::max()}),
+    },
     // Read by the object storage page cache on each memtable flush of a table
     // whose keyspace caches pages ('disk_cache': 'pages').
     option{
