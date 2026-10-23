@@ -394,6 +394,20 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``object_storage_page_cache_size_in_mb``
+     - integer
+     - ``CLUSTER``
+     - The size, in MiB, of each node's object storage page cache. Each shard's cache
+       is limited to its share of this size. ``0`` means no limit. Default: ``10240`` (10 GiB). See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_max_remembered_hits``
+     - integer
+     - ``CLUSTER``
+     - For how many pages, at most, each shard of the object storage page cache
+       remembers that it recorded their reads, in about 1.2 bytes of memory per page, so that it
+       records each page's read only once in a round of eviction. ``0`` records every read.
+       Default: ``10000000``. See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
 
 .. _cql-cluster-config-yaml-options:
 
