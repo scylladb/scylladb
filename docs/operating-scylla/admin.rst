@@ -596,6 +596,105 @@ and ``storage_options`` then holds the bucket and endpoint. There is no
 ``storage_type``, is not stored on object storage. This table is not a list of
 all keyspaces.
 
+.. _admin-object-storage-disk-cache:
+
+Object storage page cache
+=========================
+
+An object-storage keyspace created with the ``'disk_cache': 'pages'`` storage
+option caches, on the node's local disk, the byte ranges ("pages") of its
+SSTables which it reads from the object store - both their data and their
+indexes - so that reading them again doesn't need another request to the object
+store. See :ref:`Object storage page cache <cql-keyspace-disk-cache>` for the
+CQL syntax and for which reads populate the cache. The option is accepted only
+for keyspaces which use tablets, and only once all the nodes of the cluster
+support it.
+
+The cache is stored in the node-local ``system_cache`` keyspace, whose writes
+skip the commitlog: it holds only copies of data which the object store holds,
+so a crash may lose recently cached pages, but never data.
+
+The cache has no size limit: a page stays in it until its SSTable is deleted -
+for example, when compaction replaces it - so the cache may grow as large as
+the parts of the SSTables which were read. Evicting the pages of a deleted
+SSTable writes tombstones to the cache's tables, so the disk space is only
+freed after they are compacted. The cache shares the node's data directory,
+so leave room for it there.
+
+When a read misses the cache, it reads the rest of the range it needs from the
+object store with a single request - for a scan, often a whole SSTable -
+rather than a request for each page which isn't cached, even if some of the
+range is cached. This minimizes the number of requests, and therefore the cost
+of reads, under the assumption that a request costs the same regardless of its
+size. That holds for Amazon S3 and Google Cloud Storage when the bucket is in
+the same region as the nodes, and in the standard storage class. Data transfer
+between regions, and the infrequent-access and archival storage classes, are
+charged per byte read, and then reading more than needed costs more.
+
+A failure to read or write the cache doesn't fail a read - unless the read
+exceeds its memory limit, as it could without the cache: the read reads from
+the object store instead. But an I/O error of the local disk, including a full
+disk, isolates the node, as it does with any table on the local disk.
+
+Metrics
+-------
+
+The object storage page cache reports these metrics, per shard:
+
+.. list-table::
+   :widths: 40 60
+   :header-rows: 1
+
+   * - Metric
+     - Description
+   * - ``scylla_object_storage_page_cache_hits``
+     - Pages read from the cache. The label ``reads`` separates the reads which
+       may populate the cache (``populating``) from reads with ``BYPASS CACHE``
+       and background reads (``non_populating``).
+   * - ``scylla_object_storage_page_cache_misses``
+     - Pages read from the object store - because they weren't cached, or
+       because they followed a page which wasn't cached, in the same request.
+       Same ``reads`` label.
+   * - ``scylla_object_storage_page_cache_bytes``
+     - Bytes in the cache.
+   * - ``scylla_object_storage_page_cache_object_reads``,
+       ``scylla_object_storage_page_cache_object_read_bytes``
+     - The requests which reads through the cache sent to the object store, and
+       the bytes they requested. Their ratio is the average size of a request.
+   * - ``scylla_object_storage_page_cache_evictions``
+     - Pages evicted, by ``reason``: because their SSTable was deleted
+       (``sstable_deleted``).
+   * - ``scylla_object_storage_page_cache_errors``
+     - Failures of the cache, which didn't fail any read, by ``operation``:
+       ``read``, ``write``, ``record_hits`` and ``evict``.
+   * - ``scylla_object_storage_page_cache_bypasses``
+     - Reads of SSTables of keyspaces with the object storage page cache which
+       didn't use it, by ``reason``: of a duplicate of an SSTable's index for
+       resharding (``dup``), and of an SSTable transformed by a file I/O
+       extension in a way which prevents it (``transform``). They are expected
+       to be rare.
+
+The cache's counters are reported only once they aren't zero: a node which
+has no keyspace with ``disk_cache`` reports only its gauges, such as
+``scylla_object_storage_page_cache_bytes``.
+
+When per-table metrics are enabled (``enable_keyspace_column_family_metrics``),
+each table also reports its own ``scylla_column_family_page_cache_hits``,
+``scylla_column_family_page_cache_misses``,
+``scylla_column_family_page_cache_object_reads`` and
+``scylla_column_family_page_cache_object_read_bytes``.
+
+The object storage client's own metrics, such as
+``scylla_object_storage_total_read_requests``, count all of the requests which
+the node sends to the object store, including those which don't go through the
+cache.
+
+The cache's own writes - of the pages which reads miss, and of their hits -
+count in the node's write metrics, such as ``scylla_database_total_writes``,
+as the writes of system tables do. A read which caches pages waits for memory
+until its timeout, as a user's write does, so while writes are throttled,
+``scylla_database_total_writes_timedout`` may also count writes of the cache.
+
 .. _object-storage-limitations:
 
 Object storage keyspaces: status and limitations
@@ -609,8 +708,10 @@ without an error, and their behavior there is undefined and untested.
 
 Object-storage keyspaces target archival workloads: data that is queried
 infrequently and benefits from object-storage pricing. Read latency is
-substantially higher than on local disks, and there is no local disk cache, so
-the cost of a read scales with the number of SSTables it touches.
+substantially higher than on local disks, and unless the
+:ref:`object storage page cache <admin-object-storage-disk-cache>` is enabled,
+there is no local disk cache, so the cost of a read scales with the number of
+SSTables it touches.
 
 Supported
 =========
