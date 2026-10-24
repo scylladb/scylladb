@@ -22,7 +22,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError
 from test.pylib.tablets import get_tablet_replica
 from test.pylib.util import wait_for_cql_and_get_hosts
-from test.cluster.util import new_test_keyspace, reconnect_driver, FeatureConfig, set_cluster_config
+from test.cluster.util import new_test_keyspace, new_test_table, reconnect_driver, FeatureConfig, set_cluster_config
 
 
 logger = logging.getLogger(__name__)
@@ -1456,3 +1456,35 @@ async def test_shutdown_during_repair_write(manager: ScyllaClusterManager, stora
             rows = await cql.run_async(SimpleStatement(f"SELECT pk, v FROM {ks}.test",
                                                        consistency_level=ConsistencyLevel.ONE), host=host)
             assert sorted((r.pk, r.v) for r in rows) == [(0, 0), (1, 1)]
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_tablet_repair_start_returns_estimated_partitions(manager: ScyllaClusterManager):
+    cmdline = ["--smp", "1", "--hinted-handoff-enabled", "0", "--logger-log-level", "repair=debug"]
+    servers = await manager.servers_add(3, cmdline=cmdline, auto_rack_dc="dc1")
+    cql = manager.get_cql()
+    await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+
+    async with (new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1}") as ks,
+                new_test_table(manager, ks, "pk int PRIMARY KEY, v int") as table):
+        table_name = table.split(".")[1]
+        await manager.api.enable_injection(servers[2].ip_addr, "database_apply", False, parameters={"ks_name": ks, "cf_name": table_name, "what": "throw"})
+        insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+        insert.consistency_level = ConsistencyLevel.QUORUM
+        await asyncio.gather(*[cql.run_async(insert, (pk, pk)) for pk in range(100)])
+        await manager.api.disable_injection(servers[2].ip_addr, "database_apply")
+        for s in servers:
+            await manager.api.keyspace_flush(s.ip_addr, ks)
+
+        # The estimate arrives with repair_row_level_start, and goes back with get_sync_boundary.
+        for s in servers:
+            await manager.api.enable_injection(s.ip_addr, "repair_estimated_partitions_rpc_fail", one_shot=False)
+        log = await manager.server_open_log(servers[2].server_id)
+        mark = await log.mark()
+        await manager.api.tablet_repair(servers[0].ip_addr, ks, table_name, "all", incremental_mode="incremental")
+
+        writers = await log.grep(rf"repair_writer: keyspace={ks}, table={table_name}, estimated_partitions=(\d+)", from_mark=mark)
+        assert writers and all(int(m.group(1)) > 0 for _, m in writers)
+        rows = await cql.run_async(SimpleStatement(f"SELECT pk FROM {table}", consistency_level=ConsistencyLevel.ONE),
+                                   host=(await wait_for_cql_and_get_hosts(cql, [servers[2]], time.time() + 60))[0])
+        assert len(rows) == 100
