@@ -217,6 +217,15 @@ def page_hits_with_shard(cql):
                   cql.execute('SELECT shard, sstable, component, offset, last_hit FROM system_cache.pagecache_hits'))
 
 
+async def wait_for_hits_recorded(manager: ScyllaClusterManager, server):
+    '''Waits until the server recorded the hits of the reads which completed:
+    the cache records the hits of a read's pages in the background, but starts
+    recording them before the read completes.'''
+    async def recorded():
+        return True if await page_cache_metric(manager, server, 'hit_writes_in_progress') == 0 else None
+    await wait_for(recorded, time.time() + 60)
+
+
 def cached_pages_with_shard(cql):
     '''The (shard, sstable, component, offset) of each cached page.'''
     return sorted((row.shard, row.sstable, row.component, row.offset) for row in
@@ -1015,8 +1024,9 @@ async def test_intranode_migration_copies_pages(manager: ScyllaClusterManager, s
         # Scan again, to record the hits of the cached pages.
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
+        await wait_for_hits_recorded(manager, server)
         hits = page_hits_with_shard(cql)
-        assert hits
+        assert any(last_hit for *_, last_hit in hits)
 
         dst_shard = 1 - src_shard
         await manager.api.move_tablet(server.ip_addr, ks, 'test', host, src_shard, host, dst_shard, 0)
@@ -1113,8 +1123,10 @@ async def test_hits(manager: ScyllaClusterManager, s3_storage):
         # Check that reading them again records a hit of each of them.
         await manager.api.drop_sstable_caches(server.ip_addr)
         point_read()
+        await wait_for_hits_recorded(manager, server)
         first_hits = page_hits(cql)
         assert sorted(first_hits) == pages
+        assert all(first_hits.values())
 
         # Check that the next read doesn't record their hits again: the cache
         # is far from full, so the hand which evicts pages didn't start a new
@@ -1123,6 +1135,7 @@ async def test_hits(manager: ScyllaClusterManager, s3_storage):
         await asyncio.sleep(0.002)
         await manager.api.drop_sstable_caches(server.ip_addr)
         point_read()
+        await wait_for_hits_recorded(manager, server)
         assert page_hits(cql) == first_hits
 
         # Check that a read with BYPASS CACHE records no hits - also when every
@@ -1132,6 +1145,7 @@ async def test_hits(manager: ScyllaClusterManager, s3_storage):
         await asyncio.sleep(0.002)
         await manager.api.drop_sstable_caches(server.ip_addr)
         point_read('BYPASS CACHE')
+        await wait_for_hits_recorded(manager, server)
         assert page_hits(cql) == first_hits
 
 

@@ -1433,6 +1433,54 @@ SEASTAR_TEST_CASE(test_page_cache_flushes_tables_when_needed) {
 }
 
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// Hits recorded in the background are limited: if recording the hits of the
+// pages which get_pages() returns would exceed the limit of writes in
+// progress, they aren't recorded - nor remembered as recorded, so their next
+// hits are, once the writes in progress are done.
+SEASTAR_TEST_CASE(test_page_cache_background_hits_limited) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
+        cache.record_hits_in_background();
+        auto sst = new_sstable_id();
+        // One more than the limit of hits being written, 1000.
+        constexpr size_t pages = 1001;
+        for (size_t i = 0; i < pages; i++) {
+            cache.put_page(sst, Data, i * 100, make_page('a', 100)).get();
+        }
+        const auto write_hits = "object_storage_page_cache_write_hits";
+        auto& injector = utils::get_local_injector();
+        injector.enable(write_hits, false);
+        auto cleanup = defer([&] () noexcept {
+            injector.disable(write_hits);
+            cache.stop().get();
+        });
+        auto read = [&] (size_t from, size_t to) {
+            BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, from * 100, to * 100, pages, sstables::populate_disk_cache::yes).get().size(), to - from);
+        };
+        // Check that while the writes of the hits of 600 pages are paused,
+        // the hits of 401 more pages aren't recorded, but those of 400 are.
+        read(0, 600);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().unrecorded_hits, 0);
+        read(600, pages);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().unrecorded_hits, pages - 600);
+        read(600, 1000);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().unrecorded_hits, pages - 600);
+        // Check that when the writes are done, the next hit of the last page,
+        // which wasn't recorded, is recorded.
+        injector.disable(write_hits);
+        auto deadline = lowres_clock::now() + std::chrono::seconds(60);
+        while (!hits(env, sst).at({"Data", 1000 * 100})) {
+            BOOST_REQUIRE(lowres_clock::now() < deadline);
+            read(1000, pages);
+            sleep(std::chrono::milliseconds(1)).get();
+        }
+        // Check that the pages whose hits were recorded have them.
+        auto recorded = hits(env, sst);
+        BOOST_REQUIRE(recorded.at({"Data", 0}));
+        BOOST_REQUIRE(recorded.at({"Data", 999 * 100}));
+    });
+}
+
 // Waits until the given injection point has a waiter.
 static void wait_for_injection(const sstring& name) {
     auto deadline = lowres_clock::now() + std::chrono::seconds(60);
@@ -1928,6 +1976,40 @@ SEASTAR_TEST_CASE(test_page_cache_put_page_with_full_memory) {
     });
 }
 
+// With record_hits_in_background(), get_pages() returns its pages without
+// waiting for the writes of their hits - which wait when memtables take too
+// much memory - and stop() waits for these writes.
+SEASTAR_TEST_CASE(test_page_cache_records_hits_in_background) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
+        cache.record_hits_in_background();
+        auto sst = new_sstable_id();
+        cache.put_page(sst, Data, 0, make_page('a')).get();
+
+        const auto write_hits = "object_storage_page_cache_write_hits";
+        auto& injector = utils::get_local_injector();
+        injector.enable(write_hits, false);
+        auto cleanup = defer([&] () noexcept {
+            injector.disable(write_hits);
+            cache.stop().get();
+        });
+        // Check that the read returns its page while the write of its hit is
+        // paused.
+        auto pages = with_timeout(lowres_clock::now() + std::chrono::seconds(60),
+                cache.get_pages(sst, Data, 0, 4096, 1, sstables::populate_disk_cache::yes)).get();
+        check_pages(pages, {{0, 'a'}});
+        wait_for_injection(write_hits);
+        BOOST_REQUIRE(!hits(env, sst).at({"Data", 0}));
+        // Check that the hit is recorded when the write continues.
+        injector.disable(write_hits);
+        auto deadline = lowres_clock::now() + std::chrono::seconds(60);
+        while (!hits(env, sst).at({"Data", 0})) {
+            BOOST_REQUIRE(lowres_clock::now() < deadline);
+            sleep(std::chrono::milliseconds(1)).get();
+        }
+    });
+}
+
 // The hand doesn't evict the pages of an sstable which
 // copy_sstable_from_shard() is copying - which copies all their rows in
 // pagecache_hits, and then all the pages - so no page is left without its row
@@ -2403,33 +2485,44 @@ SEASTAR_TEST_CASE(test_page_cache_hit_filter_resized) {
         for (size_t i = 0; i < n; i++) {
             cache->put_page(sst, Data, i * 4096, make_page('a')).get();
         }
-        auto hit_all = [&] {
+        // Hits all the pages, and returns their hits once at least "recorded"
+        // of them were recorded - in the background, so this waits for them.
+        auto hit_all = [&] (size_t recorded) {
+            auto before = hits(env, sst);
             // The clock has millisecond resolution, so wait for it to advance.
             sleep(std::chrono::milliseconds(2)).get();
             BOOST_REQUIRE_EQUAL(cache->get_pages(sst, Data, 0, n * 4096, n, sstables::populate_disk_cache::yes).get().size(), n);
-            return hits(env, sst);
-        };
-        // How many of the pages' hits in "after" were recorded since "before".
-        auto recorded = [] (auto before, const auto& after) {
-            return std::ranges::count_if(after, [&] (const auto& h) { return h.second != before[h.first]; });
+            auto deadline = lowres_clock::now() + std::chrono::seconds(60);
+            while (true) {
+                auto after = hits(env, sst);
+                if (std::ranges::count_if(after, [&] (const auto& h) { return h.second != before[h.first]; }) >= ssize_t(recorded)) {
+                    return after;
+                }
+                BOOST_REQUIRE(lowres_clock::now() < deadline);
+                sleep(std::chrono::milliseconds(1)).get();
+            }
         };
 
         // Check that lowering the option makes the filter remember only 10
         // pages: when the pages are hit again, the hits of the others - but
         // for few which seem to be in the filter - are recorded again.
         set_max_remembered_hits(10);
-        auto first = hit_all();
-        BOOST_REQUIRE_GE(recorded(decltype(first){}, first), n - n / 50);
-        auto second = hit_all();
-        BOOST_REQUIRE_GE(recorded(first, second), n - 10 - n / 50);
+        hit_all(n - n / 50);
+        hit_all(n - 10 - n / 50);
 
         // Check that raising the option makes the filter remember all the
         // pages: the hits of all of them are recorded once - the filter is
         // emptied when it is sized again - and then never again.
         set_max_remembered_hits(1000);
-        auto third = hit_all();
-        BOOST_REQUIRE_GE(recorded(second, third), n - n / 50);
-        BOOST_REQUIRE(hit_all() == third);
+        hit_all(n - n / 50);
+        sleep(std::chrono::milliseconds(2)).get();
+        auto again = db_clock::now();
+        BOOST_REQUIRE_EQUAL(cache->get_pages(sst, Data, 0, n * 4096, n, sstables::populate_disk_cache::yes).get().size(), n);
+        // Waits for the hits being recorded.
+        cache->drain().get();
+        for (const auto& [key, last_hit] : hits(env, sst)) {
+            BOOST_REQUIRE(!last_hit || *last_hit < again);
+        }
     });
 }
 
