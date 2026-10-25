@@ -3352,6 +3352,9 @@ SEASTAR_TEST_CASE(test_rename_segment_calls_rename_hooks_of_given_extensions_onl
 
 SEASTAR_TEST_CASE(test_commitlog_add_entries_retain_schemas) {
     commitlog::config cfg;
+    // add_entries() below writes a batch of 10 random mutations, which is
+    // typically around 2MB in total, and must fit in one entry - at most
+    // half a segment. So use 32MB segments.
     cfg.commitlog_segment_size_in_mb = 32;
 
     co_await cl_test(cfg, [](commitlog& log) -> future<> {
