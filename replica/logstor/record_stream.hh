@@ -47,6 +47,17 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// Counts the records of the record streams of a shard.
+struct record_stream_stats {
+    // Counts the records that the sources of the shard sent.
+    uint64_t records_sent{0};
+    // Counts the records that the sinks of the shard wrote to segments.
+    uint64_t records_received{0};
+    // Counts the received records that were older than the record of their key in the index, so
+    // they were dead when they were written.
+    uint64_t records_superseded{0};
+};
+
 // The sender of a record stream. It sends the live records of a compaction group from a list of
 // segments that the segment manager makes, in chunks of at most `max_chunk_size` bytes, and then
 // gives an empty buffer.
@@ -77,7 +88,7 @@ public:
     // The stream protocol limits `max_chunk_size` to max_stream_chunk_size. A smaller limit lets a
     // test split a segment that the index can hold.
     record_stream_source(table_id table, const primary_index& index, const column_mapping_registry& mappings,
-            utils::chunked_vector<listed_segment> segments, chunk_reader read_chunks, size_t max_chunk_size);
+            utils::chunked_vector<listed_segment> segments, chunk_reader read_chunks, size_t max_chunk_size, record_stream_stats& stats);
 
     future<temporary_buffer<char>> get() override;
 
@@ -93,6 +104,7 @@ private:
     utils::chunked_vector<segment_ref> _segment_refs;
     size_t _next_segment = 0;
     chunk_reader _read_chunks;
+    record_stream_stats& _stats;
     // Holds the chunk that takes the next record.
     chunk_builder _buffer;
     // Holds the sealed chunks that get() did not give yet. The records of one segment can fill
@@ -163,7 +175,7 @@ public:
     // The sink has no buffers until set_buffers().
     record_stream_sink(table_id table, table_catalog& catalog, column_mapping_registry& mappings,
             segment_writer write_segment, seastar::gate::holder segment_manager_holder,
-            utils::phased_barrier::operation table_stream);
+            utils::phased_barrier::operation table_stream, record_stream_stats& stats);
     record_stream_sink(const record_stream_sink&) = delete;
     record_stream_sink& operator=(const record_stream_sink&) = delete;
     ~record_stream_sink();
@@ -208,6 +220,7 @@ private:
     seastar::gate::holder _segment_manager_holder;
     // Keeps the stream in progress for the table.
     utils::phased_barrier::operation _table_stream;
+    record_stream_stats& _stats;
     // Each buffer goes back to the pool of the segment manager at its destruction, so the
     // declaration of the buffers comes after the gate holder.
     std::array<group_buffer, record_stream_sink_buffers> _buffers;
