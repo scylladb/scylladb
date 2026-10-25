@@ -28,11 +28,12 @@
 namespace replica::logstor {
 
 record_stream_source::record_stream_source(table_id table, const primary_index& index, const column_mapping_registry& mappings,
-        utils::chunked_vector<listed_segment> segments, chunk_reader read_chunks, size_t max_chunk_size)
+        utils::chunked_vector<listed_segment> segments, chunk_reader read_chunks, size_t max_chunk_size, record_stream_stats& stats)
     : _table(table)
     , _index(index)
     , _mappings(mappings)
     , _read_chunks(std::move(read_chunks))
+    , _stats(stats)
     , _buffer(max_chunk_size, segment_kind::full)
 {
     std::ranges::sort(segments, {}, [] (const listed_segment& segment) { return segment.use.id(); });
@@ -142,6 +143,7 @@ void record_stream_source::add_record(log_segment_id segment_id, const chunk_rec
 void record_stream_source::seal_chunk() {
     // The receiver does not read the segment sequence.
     const auto sealed = _buffer.seal(segment_sequence{0}, _table);
+    _stats.records_sent += _buffer.record_count();
     // The receiver takes the size of a chunk from its header, so the chunk goes without the padding
     // after its records.
     const auto chunk = sealed.substr(0, _buffer.unpadded_size());
@@ -228,13 +230,14 @@ temporary_buffer<char> stream_chunk_assembler::take_front(size_t n) {
 
 record_stream_sink::record_stream_sink(table_id table, table_catalog& catalog, column_mapping_registry& mappings,
         segment_writer write_segment, seastar::gate::holder segment_manager_holder,
-        utils::phased_barrier::operation table_stream)
+        utils::phased_barrier::operation table_stream, record_stream_stats& stats)
     : _table(table)
     , _catalog(catalog)
     , _mappings(mappings)
     , _write_segment(std::move(write_segment))
     , _segment_manager_holder(std::move(segment_manager_holder))
     , _table_stream(std::move(table_stream))
+    , _stats(stats)
 {
 }
 
@@ -371,8 +374,11 @@ future<> record_stream_sink::write_record(const chunk_record& record) {
 
     auto* index = &gb->target.cg->logstor_index();
     gb->index_updates.push_back(gb->buffer->write(writer).then_unpack(
-            [index, key = std::move(key), timestamp = header.timestamp] (record_location location, seastar::gate::holder) {
-        index->insert(key, index_entry{.location = location, .timestamp = timestamp});
+            [stats = &_stats, index, key = std::move(key), timestamp = header.timestamp] (record_location location, seastar::gate::holder) {
+        ++stats->records_received;
+        if (!index->insert(key, index_entry{.location = location, .timestamp = timestamp}).inserted()) {
+            ++stats->records_superseded;
+        }
     }));
 }
 
