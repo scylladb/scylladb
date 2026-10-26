@@ -792,6 +792,25 @@ static do_find_idx_result do_find_idx(
         std::span<const index_search_group> search_groups,
         allow_local_index allow_local);
 
+// A restriction on a column whose index has no view is never served by that index,
+// so the error names the index instead of only asking for filtering.
+static void throw_if_restricted_column_has_index_without_view(
+        const secondary_index::secondary_index_manager& sim, const expression& restrictions) {
+    for_each_expression<column_value>(restrictions, [&] (const column_value& cv) {
+        const auto& column = cv.col->name_as_text();
+        for (const auto& idx : sim.list_indexes()) {
+            if (idx.target_column() != column) {
+                continue;
+            }
+            auto custom_class = secondary_index::secondary_index_manager::get_custom_class(idx.metadata());
+            if (custom_class && !(*custom_class)->view_should_exist()) {
+                throw exceptions::invalid_request_exception(seastar::format(
+                        "The {} index {} on column {} cannot serve this restriction. Use ALLOW FILTERING to filter on {}.",
+                        (*custom_class)->index_type_name(), idx.metadata().name(), column, column));
+            }
+        }
+    });
+}
 
 bool is_empty_restriction(const expression& e) {
     bool contains_non_conjunction = recurse_until(e, [&](const expression& e) -> bool {
@@ -1188,6 +1207,10 @@ statement_restrictions::statement_restrictions(private_tag,
         if (_has_queriable_regular_index && _partition_range_is_simple) {
             _uses_secondary_indexing = true;
         } else if (!allow_filtering && !type.is_delete() && !type.is_update()) {
+            if (_check_indexes) {
+                throw_if_restricted_column_has_index_without_view(
+                        db.find_column_family(_schema).get_index_manager(), _nonprimary_key_restrictions);
+            }
             throw exceptions::invalid_request_exception("Cannot execute this query as it might involve data filtering and "
                 "thus may have unpredictable performance. If you want to execute "
                 "this query despite the performance unpredictability, use ALLOW FILTERING");
