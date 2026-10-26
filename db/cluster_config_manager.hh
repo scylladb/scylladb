@@ -96,7 +96,7 @@ public:
     // the value changed since the one last delivered. A table-oriented option has one target
     // per table, so a keyspace-scope value reaches the callback only once a table exists in
     // that keyspace; a node-oriented option has the local node as its single target. The
-    // callback receives the resolved text, or std::nullopt when no scope stores an override
+    // callback receives the resolved text, or std::nullopt when no scope stores a valid override
     // and the consumer should use the registered default (the registry's to_* converters do
     // that).
     //
