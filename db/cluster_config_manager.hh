@@ -97,7 +97,7 @@ public:
     // per table, so a keyspace-scope value reaches the callback only once a table exists in
     // that keyspace; a node-oriented option has the local node as its single target. The
     // callback receives the option's registry entry and the resolved text, or std::nullopt
-    // when no scope stores an override and the consumer should use the registered default
+    // when no scope stores a valid override and the consumer should use the registered default
     // (the registry's to_* converters, given the entry, do that). Registering for an option
     // the registry does not know is an internal error.
     //
