@@ -394,6 +394,17 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``aggregated_metrics``
+     - boolean
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Report a table's per-table metrics, aggregated across shards into one series per node;
+       ``false`` drops them for the table. Materialized views and secondary indexes follow their
+       base table, and so does a table's Paxos state table; a CDC log table has its own setting.
+       When no scope sets it, the node's ``enable_node_aggregated_table_metrics`` applies. Has no
+       effect while ``enable_keyspace_column_family_metrics`` is set. A change applies to each
+       shard separately, so while it spreads a summed counter can briefly drop, which
+       Prometheus reads as a counter reset. Default: the node's
+       ``enable_node_aggregated_table_metrics``, itself ``true`` by default.
 
 .. _cql-cluster-config-yaml-options:
 
