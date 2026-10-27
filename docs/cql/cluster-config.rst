@@ -235,6 +235,17 @@ Available options
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
        those types. A type nested much deeper can crash a node.
+   * - ``min_compression_saving_percent``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Store a compressed sstable block uncompressed unless compressing it saves at least this
+       percentage (0-99) of its size, e.g. ``10`` stores blocks that compress by less than 10% as-is.
+       For tables holding encrypted or already-compressed data, this saves CPU when flushing,
+       compacting and reading. Takes effect only for sstables written in the ``mu`` format, and only
+       for those written afterwards; ``nodetool upgradesstables -a``
+       rewrites existing ones. sstables written with it can't be read by versions that don't know
+       the option. Materialized views, secondary indexes and CDC log tables use their base table's
+       value. Default: ``0`` (off).
 
 .. _cql-cluster-config-yaml-options:
 
