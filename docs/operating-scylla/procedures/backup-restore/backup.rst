@@ -176,6 +176,27 @@ The REST API equivalents, ``POST /storage_service/tablets/snapshots`` and ``POST
 same selection as a ``tables`` list in the JSON request body, with one ``{"keyspace": ..., "table": ...}`` entry per table
 (``table`` omitted to select a whole keyspace).
 
+**Listing cluster backups**
+
+To find the backups stored at one or more locations, send ``POST /storage_service/tablets/backup/list`` to any node.
+The request body is the array of locations, each with ``endpoint``, ``bucket`` and optionally ``prefix`` (a ``datacenter``
+member, as in a backup request, is ignored), or an object that holds this array as ``locations`` and, optionally, a
+``tables`` list as for the backup. The ``snapshot``, ``keyspace`` and ``table`` query parameters narrow the listing;
+without them, every backup at the locations is listed:
+
+.. code-block:: shell
+
+   curl -X POST "http://localhost:10000/storage_service/tablets/backup/list?snapshot=mysnapshot&keyspace=mykeyspace" \
+     -H "Content-Type: application/json" \
+     -d '[{"endpoint": "s3.us-east-2.amazonaws.com", "bucket": "bucket-foo", "prefix": "backups/mysnapshot"}]'
+
+The response has one entry per location. Each entry lists the manifests found there, one per table and snapshot, with
+the snapshot name, the table, its size in bytes, the number of SSTables and nodes, and the datacenters the data came from.
+The size counts the Data and Index components of the SSTables, as the manifest records them. A manifest written by a
+version that did not record these sizes lists a size of 0.
+The node that handles the request reads every location itself, so its endpoint configuration must give it access to all
+of them. A backup that is still running shows only the tables uploaded so far.
+
 To restore, see :ref:`Restore a cluster backup <restore-cluster-backup>`.
 
 Per-node backup

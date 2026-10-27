@@ -50,6 +50,8 @@ public:
     task_manager_module(tasks::task_manager& tm) noexcept : tasks::task_manager::module(tm, "snapshot") {}
 };
 
+struct backup_location_info;
+
 } // snapshot namespace
 
 // Reading the snapshot creation and expiration times requires parsing the
@@ -154,6 +156,9 @@ public:
     // the bucket references of its object-storage tables and its catalog
     // rows. A backup of the tag stays.
     future<tasks::task_id> clear_cluster_snapshot(sstring tag);
+
+    future<std::vector<db::snapshot::backup_location_info>>
+    list_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring>, sstring tag);
 
     future<> disable_all_operations();
 
