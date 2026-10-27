@@ -1941,6 +1941,65 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
         }
     });
 
+    ss::list_global_backup.set(r, [&snap_ctl] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
+        auto snapshot_name = req->get_query_param("snapshot");
+        auto [ks_tables, dclocs] = co_await parse_cluster_snapshot_tables_and_locations(*req);
+        auto& ctl = snap_ctl.local();
+        auto infos = co_await ctl.list_global_backups(std::move(dclocs), std::move(ks_tables), std::move(snapshot_name));
+
+        using namespace seastar::httpd::storage_service_json;
+
+        json::json_chunked_list<backup_list_result> result;
+
+        for (auto& info : infos) {
+            backup_list_result br;
+            object_store_location loc;
+
+            loc.endpoint = info.location.endpoint;
+            loc.bucket = info.location.bucket;
+            loc.prefix = info.location.prefix;
+
+            br.location = std::move(loc);
+
+            for (auto& manifest : info.manifests) {
+                manifest_info minfo;
+                cluster_snapshot_table tinfo;
+
+                tinfo.table = manifest.table_info.table_name;
+                tinfo.keyspace = manifest.table_info.keyspace_name;
+
+                minfo.table = std::move(tinfo);
+                minfo.name = manifest.table_info.snapshot_name;
+                minfo.size = manifest.size;
+                minfo.num_sstables = manifest.num_sstables;
+                minfo.num_nodes = manifest.num_nodes;
+
+                for (auto& dc : manifest.datacenters) {
+                    minfo.datacenters.push(dc);
+                }
+
+                br.manifests.push(std::move(minfo));
+            }
+            result.push(std::move(br));
+        }
+
+        json::json_return_type::body_writer_type writer = [result = std::move(result)](output_stream<char>&& out_in) -> future<> {
+            auto out = std::move(out_in);
+            std::exception_ptr e;
+            try {
+                co_await result.write(out);
+            } catch (...) {
+                e = std::current_exception();
+            }
+            co_await out.flush();
+            co_await out.close();
+            if (e) {
+                std::rethrow_exception(e);
+            }
+        };
+        co_return json::json_return_type(std::move(writer));
+    });
+
     cf::get_true_snapshots_size.set(r, [&snap_ctl] (std::unique_ptr<http::request> req) {
         auto [ks, cf] = parse_fully_qualified_cf_name(req->get_path_param("name"));
         return snap_ctl.local().true_snapshots_size(std::move(ks), std::move(cf)).then([] (int64_t res) {
@@ -1965,6 +2024,8 @@ void unset_snapshot(http_context& ctx, routes& r) {
     cf::get_true_snapshots_size.unset(r);
     cf::get_all_true_snapshots_size.unset(r);
     ss::decommission.unset(r);
+    ss::start_global_backup.unset(r);
+    ss::list_global_backup.unset(r);
 }
 
 }
