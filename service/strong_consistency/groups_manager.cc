@@ -626,11 +626,11 @@ std::optional<raft_server> groups_manager::try_acquire_server(raft_group_state& 
     return raft_server(state, std::move(*h));
 }
 
-static table_metrics::reporting table_metrics_reporting(const db::config& cfg) {
-    if (cfg.enable_keyspace_column_family_metrics()) {
+static table_metrics::reporting table_metrics_reporting(const replica::database& db, const schema& s) {
+    if (db.get_config().enable_keyspace_column_family_metrics()) {
         return table_metrics::reporting::per_shard;
     }
-    if (cfg.enable_node_aggregated_table_metrics()) {
+    if (db.aggregated_metrics(s)) {
         return table_metrics::reporting::per_node;
     }
     return table_metrics::reporting::none;
@@ -638,7 +638,21 @@ static table_metrics::reporting table_metrics_reporting(const db::config& cfg) {
 
 table_metrics& groups_manager::get_table_metrics(const schema& s) {
     return _table_metrics.try_emplace(std::make_pair(s.ks_name(), s.cf_name()), s.ks_name(), s.cf_name(),
-        table_metrics_reporting(_db.get_config())).first->second;
+        table_metrics_reporting(_db, s)).first->second;
+}
+
+void groups_manager::update_table_metrics_reporting(const sstring& ks_name, const sstring& cf_name) noexcept {
+    // Not rethrown: in a config callback it would fail the whole pass, holding back every
+    // other option on this shard.
+    try {
+        auto it = _table_metrics.find(std::make_pair(ks_name, cf_name));
+        if (it == _table_metrics.end() || !_db.has_schema(ks_name, cf_name)) {
+            return;
+        }
+        it->second.set_reporting(ks_name, cf_name, table_metrics_reporting(_db, *_db.find_schema(ks_name, cf_name)));
+    } catch (...) {
+        logger.warn("Failed to apply aggregated_metrics to {}.{}: {}", ks_name, cf_name, std::current_exception());
+    }
 }
 
 void groups_manager::drop_dropped_tables_metrics() {

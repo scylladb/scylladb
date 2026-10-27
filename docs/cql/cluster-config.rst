@@ -317,6 +317,17 @@ Available options
        maintain, so that allocations do not have to reclaim memory synchronously. Must be ``0`` or
        greater; a value above the shard's memory is capped at it. ``0`` disables background
        reclaiming. Default: ``60``.
+   * - ``aggregated_metrics``
+     - boolean
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Report a table's per-table metrics, aggregated across shards into one series per node;
+       ``false`` drops them for the table. Materialized views and secondary indexes follow their
+       base table, and so does a table's Paxos state table; a CDC log table has its own setting.
+       When no scope sets it, the node's ``enable_node_aggregated_table_metrics`` applies. Has no
+       effect while ``enable_keyspace_column_family_metrics`` is set. A change applies to each
+       shard separately, so while it spreads a summed counter can briefly drop, which
+       Prometheus reads as a counter reset. Default: the node's
+       ``enable_node_aggregated_table_metrics``, itself ``true`` by default.
 
 .. _cql-cluster-config-yaml-options:
 

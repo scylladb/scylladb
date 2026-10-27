@@ -48,9 +48,29 @@ table_metrics::sample table_metrics::sweep() const {
 }
 
 table_metrics::table_metrics(const sstring& ks_name, const sstring& cf_name, reporting mode) {
-    if (mode == reporting::none) {
+    set_reporting(ks_name, cf_name, mode);
+}
+
+void table_metrics::set_reporting(const sstring& ks_name, const sstring& cf_name, reporting mode) {
+    if (_mode == mode) {
         return;
     }
+    _mode.reset();
+    _metrics.clear();
+    if (mode != reporting::none) {
+        try {
+            register_all(ks_name, cf_name, mode);
+        } catch (...) {
+            // Drop the partial set rather than export it; _mode stays unset, so the next
+            // switch re-registers.
+            _metrics.clear();
+            throw;
+        }
+    }
+    _mode = mode;
+}
+
+void table_metrics::register_all(const sstring& ks_name, const sstring& cf_name, reporting mode) {
     raft_metrics_options options {
         .group_name = "strong_consistency_raft",
         .labels = {ks_label(ks_name), cf_label(cf_name)},

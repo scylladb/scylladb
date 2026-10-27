@@ -143,6 +143,12 @@ constexpr std::array registry_options = {
         .default_value = int64_t(logalloc::default_background_reclaim_goal >> 20),
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
     },
+    option{
+        .name = option_name::aggregated_metrics,
+        .description = "Report a table's per-table metrics, aggregated across shards into one series per node; false drops them for the table. Materialized views, secondary indexes and a table's Paxos state table follow their base table; a CDC log table has its own setting. When no scope sets it, the node's enable_node_aggregated_table_metrics applies. Has no effect while enable_keyspace_column_family_metrics is set",
+        .scopes = table_oriented_scopes,
+        .default_value = aggregated_metrics_default,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
