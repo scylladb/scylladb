@@ -9,6 +9,8 @@
 #include "alternator/import.hh"
 
 #include <chrono>
+#include <cmath>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <seastar/core/coroutine.hh>
@@ -251,6 +253,136 @@ future<executor::request_return_type> executor::import_table(service::client_sta
     // ListImports and a ClientToken replay cannot find this import.
     rjson::value response = rjson::empty_object();
     rjson::add(response, "ImportTableDescription", make_import_table_description(parsed));
+    co_return rjson::print(std::move(response));
+}
+
+// The maximum length which DynamoDB documents for ImportArn and TableArn.
+static constexpr size_t max_arn_length = 1024;
+
+// Returns the string parameter `name`, or nullopt if it is missing or null. As on DynamoDB, a parameter of
+// another JSON type is a SerializationException.
+static std::optional<std::string_view> find_string_parameter(const rjson::value& request, std::string_view name) {
+    const rjson::value* v = rjson::find(request, name);
+    if (!v || v->IsNull()) {
+        return std::nullopt;
+    }
+    if (!v->IsString()) {
+        throw api_error::serialization(fmt::format("{} must be a string", name));
+    }
+    return rjson::to_string_view(*v);
+}
+
+// Parses an ImportArn or a TableArn. As on DynamoDB, a malformed ARN is a ValidationException, also one with
+// a table name which no table can have.
+static arn_parts parse_and_validate_arn(std::string_view arn, std::string_view arn_field_name, std::string_view type_name, std::string_view expected_postfix) {
+    if (arn.size() > max_arn_length) {
+        throw api_error::validation(fmt::format("{} must be at most {} characters long", arn_field_name, max_arn_length));
+    }
+    auto parts = parse_arn_reporting_validation(arn, arn_field_name, type_name, expected_postfix);
+    if (parts.keyspace_name.empty()) {
+        throw api_error::validation(fmt::format("{}: Invalid {} ARN `{}` - empty keyspace name", arn_field_name, type_name, arn));
+    }
+    validate_table_name(parts.table_name, fmt::format("{}: Invalid {} ARN - table name", arn_field_name, type_name).c_str());
+    return parts;
+}
+
+// An import ARN is a table ARN followed by `/import/<id>`. DynamoDB requires the id to have the shape
+// of the ids which ImportTable returns: 14 digits, a dash and 8 hex digits of either case.
+static arn_parts parse_import_arn(std::string_view import_arn) {
+    static constexpr std::string_view import_infix = "/import/";
+    // DynamoDB also documents a minimum of 37 characters. The checks below reject every ARN that short.
+    auto parts = parse_and_validate_arn(import_arn, "ImportArn", "Import", import_infix);
+    auto import_id = parts.postfix.substr(import_infix.size());
+    if (import_id.size() != 23 || import_id[14] != '-'
+            || import_id.substr(0, 14).find_first_not_of("0123456789") != std::string_view::npos
+            || import_id.substr(15).find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos) {
+        throw api_error::validation(fmt::format("ImportArn: Invalid Import ARN `{}` - the import id is not 14 digits, a dash and 8 hex digits",
+                import_arn));
+    }
+    return parts;
+}
+
+future<executor::request_return_type> executor::describe_import(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
+    _stats.api_operations.describe_import++;
+
+    auto import_arn = find_string_parameter(request, "ImportArn");
+    if (!import_arn) {
+        co_return api_error::validation("Missing attribute ImportArn");
+    }
+    auto parts = parse_import_arn(*import_arn);
+
+    maybe_audit(audit_info, audit::statement_category::QUERY, parts.keyspace_name, parts.table_name, "DescribeImport", request);
+    tracing::add_alternator_table_name(trace_state, parts.table_name);
+
+    // Only an existing Alternator table has per-table metrics. DynamoDB also describes the imports of
+    // a dropped table.
+    if (is_alternator_keyspace(parts.keyspace_name)) {
+        if (auto table = _proxy.data_dictionary().try_find_table(parts.keyspace_name, parts.table_name)) {
+            get_stats_from_schema(_proxy, *table->schema())->api_operations.describe_import++;
+        }
+    }
+
+    // As DescribeExport, needs no permission on the table, because a user can drop the table after its import.
+    co_await verify_object_storage_permission(_enforce_authorization, _warn_authorization, client_state, auth::permission::SELECT, _stats);
+
+    // FIXME: describe the import from its row in system.alternator_imports (SCYLLADB-7944).
+    co_return api_error::import_not_found(fmt::format("ImportArn: Import `{}` not found", *import_arn));
+}
+
+future<executor::request_return_type> executor::list_imports(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
+    _stats.api_operations.list_imports++;
+
+    // DynamoDB returns at most 25 summaries per page.
+    static constexpr int max_page_size = 25;
+
+    // As DynamoDB, ignore a null parameter, and check the JSON type of each parameter before any value.
+    const rjson::value* page_size_v = rjson::find(request, "PageSize");
+    if (page_size_v && !page_size_v->IsNull() && !page_size_v->IsNumber()) {
+        co_return api_error::serialization("PageSize must be an integer");
+    }
+    auto table_arn = find_string_parameter(request, "TableArn");
+    auto next_token = find_string_parameter(request, "NextToken");
+
+    if (page_size_v && page_size_v->IsNumber()) {
+        // DynamoDB truncates a fractional PageSize.
+        auto page_size = std::trunc(page_size_v->GetDouble());
+        if (page_size < 1 || page_size > max_page_size) {
+            co_return api_error::validation(fmt::format("PageSize must be between 1 and {} inclusive", max_page_size));
+        }
+    }
+
+    std::optional<arn_parts> table_parts;
+    if (table_arn) {
+        table_parts = parse_and_validate_arn(*table_arn, "TableArn", "Table", "");
+    }
+
+    if (next_token) {
+        // DynamoDB requires a NextToken of 112 to 1024 characters matching ([0-9a-f]{16})+.
+        if (next_token->size() < 112 || next_token->size() > 1024) {
+            co_return api_error::validation("NextToken must be between 112 and 1024 characters long");
+        }
+        if (next_token->size() % 16 != 0 || next_token->find_first_not_of("0123456789abcdef") != std::string_view::npos) {
+            co_return api_error::validation("NextToken must match the pattern ([0-9a-f]{16})+");
+        }
+        // FIXME: start the page after the last import of the previous page (SCYLLADB-7944). ListImports
+        // returns no NextToken yet, and DynamoDB rejects a NextToken which it did not return.
+        co_return api_error::validation(fmt::format("NextToken: Provided nextToken is invalid: `{}`", *next_token));
+    }
+
+    maybe_audit(audit_info, audit::statement_category::QUERY,
+                table_parts ? table_parts->keyspace_name : "", table_parts ? table_parts->table_name : "",
+                "ListImports", request);
+    if (table_parts) {
+        tracing::add_alternator_table_name(trace_state, table_parts->table_name);
+    }
+
+    // As ListExports, needs no permission on the tables, because a user can drop a table after its import.
+    co_await verify_object_storage_permission(_enforce_authorization, _warn_authorization, client_state, auth::permission::SELECT, _stats);
+
+    // FIXME: list the imports from system.alternator_imports, newest first, PageSize (by default 10) per page,
+    // only those of TableArn if given, also of a dropped table (SCYLLADB-7944). Until then there are none.
+    rjson::value response = rjson::empty_object();
+    rjson::add(response, "ImportSummaryList", rjson::empty_array());
     co_return rjson::print(std::move(response));
 }
 
