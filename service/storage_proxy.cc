@@ -6582,6 +6582,9 @@ future<bool> storage_proxy::cas(schema_ptr schema, shared_ptr<cas_request> reque
 
             auto proposal = make_lw_shared<paxos::proposal>(ballot, freeze(*mutation));
 
+            // Lets a test hold a round between its prepare and its accept.
+            co_await utils::get_local_injector().inject("paxos_coordinator_before_accept", utils::wait_for_message(std::chrono::minutes(2)));
+
             bool is_accepted = co_await handler->accept_proposal(proposal);
             if (is_accepted) {
                 // The majority (aka a QUORUM) has promised the coordinator to
