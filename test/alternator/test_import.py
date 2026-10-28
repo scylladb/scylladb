@@ -28,6 +28,7 @@ from test.alternator.util import (ManualRequestError, client_no_transform,
                                   full_scan, get_table_arn, is_aws,
                                   manual_request, multiset, random_string,
                                   unique_table_name)
+from test.alternator.test_export import arn_with_part
 
 
 COMPRESSORS = {
@@ -552,20 +553,82 @@ def test_client_token_invalid(dynamodb):
             dynamodb.meta.client.import_table(**kwargs)
 
 # A well-formed ARN of an import which does not exist.
-def unknown_import_arn(table):
-    return f'{get_table_arn(table)}/import/{int(time.time() * 1000):014}-0badf00d'
+def unknown_import_arn(table_arn):
+    return f'{table_arn}/import/{int(time.time() * 1000):014}-0badf00d'
 
-# An unknown import is ImportNotFoundException, not ValidationException.
+# An unknown import is ImportNotFoundException, not ValidationException, also
+# when its table does not exist.
 def test_describe_import_not_found(dynamodb, test_table_s):
-    arn = unknown_import_arn(test_table_s)
-    with pytest.raises(ClientError, match='ImportNotFoundException'):
+    arn = unknown_import_arn(get_table_arn(test_table_s))
+    for import_arn in [arn, arn.replace(test_table_s.name, unique_table_name())]:
+        with pytest.raises(ClientError, match='ImportNotFoundException'):
+            dynamodb.meta.client.describe_import(ImportArn=import_arn)
+
+# The ARN `table_arn` with an empty keyspace. In an Alternator ARN, the region
+# is the keyspace. In other ARNs, Alternator reads the text before an `@` as
+# the keyspace, and DynamoDB refuses the `@`.
+def arn_with_empty_keyspace(table_arn):
+    if table_arn.startswith('arn:scylla:'):
+        return arn_with_part(table_arn, 3, '')
+    return table_arn.replace(':table/', ':table/@')
+
+# A missing, null or empty ImportArn is a ValidationException, and one of the
+# wrong JSON type is a SerializationException. botocore cannot send an
+# ImportArn that is not a string.
+@pytest.mark.parametrize('body, error', [
+    pytest.param({}, 'ValidationException', id='missing'),
+    pytest.param({'ImportArn': None}, 'ValidationException', id='null'),
+    pytest.param({'ImportArn': ''}, 'ValidationException', id='empty'),
+    pytest.param({'ImportArn': 5}, 'SerializationException', id='number'),
+])
+def test_describe_import_missing_or_wrong_type(dynamodb, body, error):
+    with pytest.raises(ManualRequestError, match=error):
+        manual_request(dynamodb, 'DescribeImport', json.dumps(body))
+
+# An import ARN must be a table ARN followed by `/import/<id>`, of a table
+# name that a table can have.
+@pytest.mark.parametrize('make_arn', [
+    pytest.param(lambda table_arn: unknown_import_arn(table_arn.rpartition('/')[0] + '/x'), id='name_too_short'),
+    pytest.param(lambda table_arn: table_arn, id='table_arn'),
+    pytest.param(lambda table_arn: f'{table_arn}/export/01658528578619-c4d4e311', id='export_arn'),
+    pytest.param(lambda table_arn: unknown_import_arn(arn_with_part(table_arn, 0, 'qwerty')), id='no_arn_prefix'),
+    pytest.param(lambda table_arn: unknown_import_arn(arn_with_part(table_arn, 4, None)), id='no_account'),
+    pytest.param(lambda table_arn: unknown_import_arn(arn_with_empty_keyspace(table_arn)), id='empty_keyspace'),
+])
+def test_describe_import_malformed_arn(dynamodb, test_table_s, make_arn):
+    arn = make_arn(get_table_arn(test_table_s))
+    with pytest.raises(ClientError, match='ValidationException.*Invalid Import ARN'):
         dynamodb.meta.client.describe_import(ImportArn=arn)
 
-# An import ARN whose table name is below the 3-character minimum.
-def test_describe_import_malformed_arn(dynamodb, test_table_s):
-    arn_up_to_table, _, _ = get_table_arn(test_table_s).rpartition('/')
-    arn = f'{arn_up_to_table}/x/import/01658528578619-c4d4e311'
-    with pytest.raises(ClientError, match='ValidationException.*Invalid Import ARN'):
+# DynamoDB answers ValidationException for another service in an ARN, and
+# AccessDeniedException for another account.
+@pytest.mark.xfail(reason="Alternator does not check the service and the account ID of an ARN")
+@pytest.mark.parametrize('part, value, error', [
+    pytest.param(2, 'qwerty', 'ValidationException', id='service'),
+    pytest.param(4, '123456789012', 'AccessDeniedException', id='account'),
+])
+def test_import_arn_and_table_arn_incorrect_parts(dynamodb, test_table_s, part, value, error):
+    table_arn = arn_with_part(get_table_arn(test_table_s), part, value)
+    with pytest.raises(ClientError, match=error):
+        dynamodb.meta.client.describe_import(ImportArn=unknown_import_arn(table_arn))
+    with pytest.raises(ClientError, match=error):
+        dynamodb.meta.client.list_imports(TableArn=table_arn)
+
+# The import id must have the shape of the ids DynamoDB hands out: 14 digits,
+# a dash and 8 hex digits, which may be upper case.
+@pytest.mark.parametrize('import_id, error', [
+    pytest.param('01658528578619-C4D4E311', 'ImportNotFoundException', id='upper_case'),
+    pytest.param('', 'ValidationException', id='empty'),
+    pytest.param('1658528578619-c4d4e311', 'ValidationException', id='13_digits'),
+    pytest.param('01658528578619-c4d4e3110', 'ValidationException', id='9_hex_digits'),
+    pytest.param('01658528578619_c4d4e311', 'ValidationException', id='no_dash'),
+    pytest.param('01658528578619-c4d4e311/x', 'ValidationException', id='suffix'),
+    pytest.param('0165852857861x-c4d4e311', 'ValidationException', id='non_digit'),
+    pytest.param('01658528578619-c4d4e31g', 'ValidationException', id='non_hex_digit'),
+])
+def test_describe_import_import_id(dynamodb, test_table_s, import_id, error):
+    arn = f'{get_table_arn(test_table_s)}/import/{import_id}'
+    with pytest.raises(ClientError, match=error):
         dynamodb.meta.client.describe_import(ImportArn=arn)
 
 # ImportSummary members, except CloudWatchLogGroupArn.
@@ -885,10 +948,10 @@ def test_list_imports_paging(dynamodb):
         # ListImports lists the whole account's imports, so others may appear.
         assert ours <= set(paged)
 
-# PageSize must be 1 to 25. botocore checks only the minimum, so -1 and 0
-# reach the server only because the "dynamodb" fixture sets
+# PageSize must be 1 to 25. botocore checks only the type and the minimum, so
+# -1, 0 and 0.5 reach the server only because the "dynamodb" fixture sets
 # parameter_validation=False; 26 and 1000 reach it regardless.
-@pytest.mark.parametrize('page_size', [-1, 0, 26, 1000])
+@pytest.mark.parametrize('page_size', [-1, 0, 0.5, 26, 1000])
 def test_list_imports_page_size_out_of_range(dynamodb, page_size):
     with pytest.raises(ClientError, match='ValidationException.*[Pp]age[Ss]ize'):
         dynamodb.meta.client.list_imports(PageSize=page_size)
@@ -896,14 +959,66 @@ def test_list_imports_page_size_out_of_range(dynamodb, page_size):
 # NextToken must be 112 to 1024 characters matching ([0-9a-f]{16})+. The
 # 111-character token reaches the server only because the "dynamodb" fixture
 # sets parameter_validation=False: botocore checks the minimum length.
-@pytest.mark.parametrize('token', [
-    pytest.param('0' * 111, id='one_short_of_the_minimum'),
-    pytest.param('0' * 112, id='minimum_length_but_not_a_token'),
-    pytest.param('0' * 1025, id='one_past_the_maximum'),
+@pytest.mark.parametrize('token, error', [
+    pytest.param('0' * 111, '', id='one_short_of_the_minimum'),
+    pytest.param('0' * 112, ' is invalid', id='minimum_length_but_not_a_token'),
+    pytest.param('0' * 1024, ' is invalid', id='maximum_length_but_not_a_token'),
+    pytest.param('0' * 1025, '', id='one_past_the_maximum'),
+    pytest.param('0' * 113, '.*pattern', id='113_characters'),
+    pytest.param('A' * 112, '.*pattern', id='upper_case'),
+    pytest.param('g' * 112, '.*pattern', id='not_hex'),
 ])
-def test_list_imports_bad_next_token(dynamodb, token):
-    with pytest.raises(ClientError, match='ValidationException.*[Nn]ext[Tt]oken'):
+def test_list_imports_bad_next_token(dynamodb, token, error):
+    with pytest.raises(ClientError, match='ValidationException.*[Nn]ext[Tt]oken' + error):
         dynamodb.meta.client.list_imports(NextToken=token)
+
+# A table without imports has an empty ImportSummaryList, also when the table
+# does not exist.
+def test_list_imports_table_without_imports(dynamodb, test_table_s):
+    table_arn = get_table_arn(test_table_s)
+    for arn in [table_arn, table_arn.replace(test_table_s.name, unique_table_name())]:
+        response = dynamodb.meta.client.list_imports(TableArn=arn)
+        assert response['ImportSummaryList'] == []
+        assert 'NextToken' not in response
+
+# TableArn must be a table ARN, of a table name that a table can have.
+@pytest.mark.parametrize('make_arn', [
+    pytest.param(lambda table_arn, name: '', id='empty'),
+    pytest.param(lambda table_arn, name: arn_with_part(table_arn, 0, 'qwerty'), id='no_arn_prefix'),
+    pytest.param(lambda table_arn, name: f'{table_arn}/import/01658528578619-c4d4e311', id='import_arn'),
+    pytest.param(lambda table_arn, name: table_arn.replace(name, 'ab'), id='name_too_short'),
+    pytest.param(lambda table_arn, name: table_arn.replace(name, 'a b'), id='name_with_space'),
+    pytest.param(lambda table_arn, name: arn_with_empty_keyspace(table_arn), id='empty_keyspace'),
+])
+def test_list_imports_invalid_table_arn(dynamodb, test_table_s, make_arn):
+    arn = make_arn(get_table_arn(test_table_s), test_table_s.name)
+    with pytest.raises(ClientError, match='ValidationException.*[Tt]able ?[Aa][Rr][Nn]'):
+        dynamodb.meta.client.list_imports(TableArn=arn)
+
+# An ImportArn or a TableArn has at most 1024 characters. Alternator does not
+# check the service in an ARN, so there only the length makes these ARNs invalid.
+def test_import_arn_and_table_arn_too_long(dynamodb, test_table_s):
+    table_arn = arn_with_part(get_table_arn(test_table_s), 2, 'x' * 1024)
+    with pytest.raises(ClientError, match='ValidationException.*Arn'):
+        dynamodb.meta.client.describe_import(ImportArn=unknown_import_arn(table_arn))
+    with pytest.raises(ClientError, match='ValidationException.*Arn'):
+        dynamodb.meta.client.list_imports(TableArn=table_arn)
+
+# A parameter of the wrong JSON type is a SerializationException, also when
+# another parameter has an invalid value.
+def test_list_imports_wrong_type(dynamodb):
+    for body in [{'PageSize': '3'}, {'PageSize': True}, {'NextToken': 5}, {'TableArn': 5},
+                 {'PageSize': 0, 'NextToken': 5}]:
+        with pytest.raises(ManualRequestError, match='SerializationException'):
+            manual_request(dynamodb, 'ListImports', json.dumps(body))
+
+# A null parameter is ignored. A fractional PageSize is truncated, so 25.9 is
+# accepted as 25, and 1.5 lists at most one import.
+def test_list_imports_fraction_and_null(dynamodb):
+    client = dynamodb.meta.client
+    client.list_imports(PageSize=None, TableArn=None, NextToken=None)
+    assert len(client.list_imports(PageSize=25.9)['ImportSummaryList']) <= 25
+    assert len(client.list_imports(PageSize=1.5)['ImportSummaryList']) <= 1
 
 DUPLICATE_ITEMS = [
     {'p': 'dup', 'c': Decimal(1), 'which': 'first'},
