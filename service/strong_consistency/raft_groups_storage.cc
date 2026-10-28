@@ -10,8 +10,10 @@
 #include "cql3/untyped_result_set.hh"
 #include "cql3/untyped_result_set_idl_utils.hh"
 #include "db/system_keyspace.hh"
+#include "types/map.hh"
 #include "raft/raft.hh"
 #include "replica/database.hh"
+#include "mutation/mutation.hh"
 #include "utils/UUID.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/log.hh"
@@ -24,6 +26,8 @@
 #include "cql3/query_processor.hh"
 
 #include <seastar/core/coroutine.hh>
+
+#include <ranges>
 
 namespace service::strong_consistency {
 
@@ -58,6 +62,51 @@ partition_key make_row_key(raft::group_id gid, shard_id shard) {
 }
 
 } // namespace
+
+namespace {
+
+std::vector<raft_seal> read_seals(const cql3::untyped_result_set_row& row) {
+    if (!row.has("seals")) {
+        return {};
+    }
+    // The map is ordered by the index, so the seals come oldest first.
+    std::vector<std::pair<int64_t, int64_t>> seals;
+    row.get_map_data<int64_t, int64_t>("seals", std::back_inserter(seals));
+    return seals | std::views::transform([] (const auto& seal) {
+        return raft_seal{.idx = raft::index_t(seal.first), .ts = api::timestamp_type(seal.second)};
+    }) | std::ranges::to<std::vector>();
+}
+
+} // namespace
+
+mutation make_seals_mutation(raft::group_id gid, shard_id shard, std::span<const raft_seal> seals) {
+    auto s = db::system_keyspace::raft_groups();
+    auto pk = partition_key::from_exploded(*s, {
+        short_type->decompose(int16_t(shard)),
+        timeuuid_type->decompose(gid.id),
+    });
+    mutation m(s, std::move(pk));
+    const auto& def = *s->get_column_definition("seals");
+    map_type_impl::native_type values;
+    values.reserve(seals.size());
+    for (const auto& seal : seals) {
+        values.emplace_back(data_value(int64_t(seal.idx.value())), data_value(int64_t(seal.ts)));
+    }
+    m.set_clustered_cell(clustering_key::make_empty(), def,
+            atomic_cell::make_live(*def.type, next_raft_groups_row_timestamp(),
+                    def.type->decompose(make_map_value(def.type, std::move(values)))));
+    return m;
+}
+
+void seal_ledger::seed_seals(const cql3::untyped_result_set_row& row) {
+    _seals = read_seals(row);
+}
+
+void seal_ledger::add_seal(raft_seal seal) {
+    if (_seals.empty() || seal.idx > _seals.back().idx) {
+        _seals.push_back(seal);
+    }
+}
 
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
@@ -190,6 +239,7 @@ future<raft::snapshot_descriptor> raft_groups_storage::load_snapshot_descriptor(
     // to decide whether to bootstrap, raft::server reads it again as it starts.
     // The seeding below must stay idempotent.
     _snapshot_config = snap.config;
+    _ledger = std::move(row->ledger);
     _commit_index = std::max(_commit_index, snap.idx);
     _apply_index = std::max(_apply_index, snap.idx);
     rgslog.debug("loaded descriptor for group_id={}: idx={}, term={}", _group_id, snap.idx, snap.term);
@@ -273,7 +323,7 @@ void raft_groups_storage::write_snapshot_descriptor(segment_record& record) noex
 future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_storage::load_descriptor(
         cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     static const auto load_cql = format(
-            "SELECT snapshot_idx, snapshot_term, snapshot_config, "
+            "SELECT snapshot_idx, snapshot_term, snapshot_config, seals, "
             "truncated_at, last_truncate_request_id, truncate_index FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
@@ -293,6 +343,7 @@ future<std::optional<raft_groups_storage::persisted_descriptor>> raft_groups_sto
     ret.truncate.truncated_at = row.get_or<int64_t>("truncated_at", ret.truncate.truncated_at);
     ret.truncate.last_truncate_request_id = row.get_or<utils::UUID>("last_truncate_request_id", ret.truncate.last_truncate_request_id);
     ret.truncate.truncate_index = raft::index_t(row.get_or<int64_t>("truncate_index", ret.truncate.truncate_index.value()));
+    ret.ledger.seed_seals(row);
     co_return ret;
 }
 

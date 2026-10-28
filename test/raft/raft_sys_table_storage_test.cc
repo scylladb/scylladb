@@ -1941,6 +1941,49 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
     });
 }
 
+// The seals written into the group's row are loaded with the snapshot descriptor,
+// and a later write replaces them all. In memory, only a seal newer than the last
+// one is added.
+SEASTAR_TEST_CASE(test_groups_seals_are_loaded_with_the_descriptor) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        {
+            raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                    cl, dummy_table, {});
+            raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+            co_await storage.bootstrap(raft::configuration({srv}), false);
+        }
+
+        for (const std::vector<raft_seal>& seals : {std::vector<raft_seal>{{.idx = raft::index_t(1), .ts = 10}},
+                                                     std::vector<raft_seal>{{.idx = raft::index_t(2), .ts = 20},
+                                                                            {.idx = raft::index_t(3), .ts = 30}}}) {
+            auto m = make_seals_mutation(gid, test_shard, seals);
+            co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        }
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        co_await storage.load_snapshot_descriptor();
+        BOOST_CHECK(storage.seals() == (std::vector<raft_seal>{
+            {.idx = raft::index_t(2), .ts = 20},
+            {.idx = raft::index_t(3), .ts = 30},
+        }));
+
+        storage.add_seal({.idx = raft::index_t(3), .ts = 30});
+        storage.add_seal({.idx = raft::index_t(1), .ts = 10});
+        storage.add_seal({.idx = raft::index_t(4), .ts = 40});
+        BOOST_CHECK(storage.seals() == (std::vector<raft_seal>{
+            {.idx = raft::index_t(2), .ts = 20},
+            {.idx = raft::index_t(3), .ts = 30},
+            {.idx = raft::index_t(4), .ts = 40},
+        }));
+    });
+}
+
 // A TRUNCATE entry is told from a retry of its request by its log index. The same
 // request at the same index is the same entry applied a second time, which happens
 // after a restart. It truncates again: the writes ahead of it in the log were applied

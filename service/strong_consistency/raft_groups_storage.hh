@@ -14,6 +14,7 @@
 #include "utils/chunked_vector.hh"
 
 #include <optional>
+#include <span>
 #include <vector>
 #include <deque>
 #include <functional>
@@ -26,6 +27,7 @@
 namespace cql3 {
 
 class query_processor;
+class untyped_result_set_row;
 
 namespace statements {
 
@@ -75,6 +77,38 @@ api::timestamp_type next_raft_groups_row_timestamp();
 // writes a row.
 void seed_raft_groups_row_timestamp(const replica::database& db);
 
+// A point in the raft log of a strongly consistent tablet at which its data is cut.
+struct raft_seal {
+    raft::index_t idx;
+    api::timestamp_type ts;
+
+    bool operator==(const raft_seal&) const = default;
+};
+
+// Builds the mutation which makes `seals`, oldest first, the seals in the
+// system.raft_groups row of the group `gid` hosted on `shard`. They are one cell,
+// so a row read back never holds a seal without the older ones written with it,
+// whatever order its memtables reached the disk in. A seal's own timestamp is only
+// a value: the cell is written at next_raft_groups_row_timestamp().
+mutation make_seals_mutation(raft::group_id gid, shard_id shard, std::span<const raft_seal> seals);
+
+// The seals of a group as its system.raft_groups row holds them.
+class seal_ledger {
+    // Oldest first.
+    std::vector<raft_seal> _seals;
+
+public:
+    // Replaces the seals with the row's.
+    void seed_seals(const cql3::untyped_result_set_row& row);
+
+    // Adds the seal if it is newer than the last one, so that adding the same seal
+    // twice keeps one copy. Only in memory: make_seals_mutation() writes the row.
+    void add_seal(raft_seal seal);
+    const std::vector<raft_seal>& seals() const noexcept {
+        return _seals;
+    }
+};
+
 // Raft persistence for strongly consistent tablet groups: the raft log is stored
 // in the commitlog, one commitlog entry per batch, and system.raft_groups keeps
 // the snapshot details. raft_commitlog owns everything about segments.
@@ -101,6 +135,7 @@ class raft_groups_storage : public raft::persistence {
     // The configuration the last release persisted, so that a record carrying
     // no configuration of its own re-persists it.
     raft::configuration _snapshot_config;
+    seal_ledger _ledger;
 
 public:
     explicit raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
@@ -163,6 +198,14 @@ public:
     // process.
     void maybe_release() noexcept;
 
+    // The seals; see seal_ledger.
+    void add_seal(raft_seal seal) {
+        _ledger.add_seal(seal);
+    }
+    const std::vector<raft_seal>& seals() const noexcept {
+        return _ledger.seals();
+    }
+
     // What the row of a bootstrapped group holds, apart from the vote and the resize
     // markers.
     struct persisted_descriptor {
@@ -170,13 +213,14 @@ public:
         raft::term_t term{0};
         raft::configuration config;
         truncate_record truncate;
+        seal_ledger ledger;
     };
 
     // The statics below read and write a group's row without a raft_groups_storage,
     // which commitlog replay needs: it runs before any group exists.
 
     // Deletes the group's row, which is everything this shard persists about it: term and
-    // vote, the snapshot descriptor, the resize markers and the truncate record.
+    // vote, the snapshot descriptor, the resize markers, the truncate record and the seals.
     //
     // Called when a replica leaves the group, so that a tablet migrated back to this shard
     // later rejoins with no history of its previous membership. Without it the replica
