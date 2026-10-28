@@ -79,7 +79,6 @@ void fulltext_index::check_target(const schema& schema, const std::vector<::shar
             }
             check_filtering_column(schema, *key);
         }
-        throw exceptions::invalid_request_exception("Local fulltext index is not supported yet");
     }
 }
 
