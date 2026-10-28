@@ -1076,7 +1076,7 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , logstor_critical_disk_utilization_level(this, "logstor_critical_disk_utilization_level", liveness::LiveUpdate, value_status::Used, replica::logstor::default_critical_disk_utilization_level,
         "Fraction of the usable logstor store of a shard that live data may take. Above it, the shard rejects the writes to logstor tables that add live data with a critical disk utilization error. "
         "A delete or an overwrite of an existing key passes when its record is not larger than the old one, so that the shard can go back under the level. "
-        "The usable store is the logstor disk of the shard less the segments that logstor keeps for compaction. "
+        "The usable store is the logstor disk of the shard less the segments that logstor keeps for compaction and for the separator. "
         "A value of 1 disables the check. The shard ignores a value outside (0, 1] with a warning and keeps the level in effect, which at start is the default.")
     , file_cache_size_in_mb(this, "file_cache_size_in_mb", value_status::Unused, 512,
         "Total memory to use for SSTable-reading buffers.")
