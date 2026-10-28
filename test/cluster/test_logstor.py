@@ -883,14 +883,15 @@ async def test_automatic_compaction_follows_the_utilization_threshold(manager: S
     # The fewest candidates that a group must have for a job above the anchor,
     # min_segments_per_compaction.
     min_batch = 8
-    # A segment holds 31 or 32 records, so each set of keys fills about 10 segments of the 64 of the
-    # disk, and the free level stays above the anchor.
+    # A segment holds 31 or 32 records, so each set of keys fills about 10 segments of the 80 of the
+    # disk. The writes leave the compaction reserve and the separator reserve free, and the free level
+    # that the writes can use stays above the anchor.
     keys_per_set = 320
     value_size = 3800
 
     cmdline = ['--logger-log-level', 'logstor=debug', '--smp=1']
     cfg = {
-        'logstor_disk_size_in_mb': 8,
+        'logstor_disk_size_in_mb': 10,
         'logstor_file_size_in_mb': 1,
         'logstor_compaction_utilization_threshold': threshold,
         # A minimum at the threshold keeps the threshold constant above the anchor. The default
@@ -1645,7 +1646,7 @@ async def test_full_shard_rejects_writes(manager: ScyllaClusterManager):
         value = 'x' * 2000
         await asyncio.gather(*[cql.run_async(insert, [pk, value]) for pk in range(100)])
 
-        # The usable store is the 64 segments of the disk less the compaction reserve, about
+        # The usable store is the 64 segments of the disk less the compaction and separator reserves, about
         # 6 MiB, so 1% of it is less than the 200 KB of the live records.
         await set_level(0.01)
         assert await full_node_metric("logstor_sm_space_utilization") > 0.01

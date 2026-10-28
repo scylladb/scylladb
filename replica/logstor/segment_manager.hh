@@ -188,9 +188,9 @@ public:
     uint64_t live_padded_record_bytes() const noexcept;
 
     // Returns the bytes that the live records of this shard can take: the configured segments less
-    // the segments that the segment pool keeps for compaction. The writes cannot take the kept
-    // segments, so the records that fill the store fill this capacity.
-    // Returns 0 when the disk holds no more segments than the compaction reserve.
+    // the segments that the segment pool keeps for compaction and for the separator. The writes
+    // cannot take the kept segments, so the records that fill the store fill this capacity.
+    // Returns 0 when the disk holds no more segments than the two reserves.
     uint64_t usable_capacity() const noexcept;
 
     // Returns live_padded_record_bytes() as a fraction of usable_capacity(), or 0 when the usable capacity

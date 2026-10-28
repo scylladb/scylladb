@@ -186,9 +186,10 @@ A shard rejects the writes to logstor tables that add live records before its st
 because compaction needs free segments to reclaim the space of the dead records.
 
 The limit is `logstor_critical_disk_utilization_level` (0.9 by default) of the usable capacity of
-the shard: its logstor disk less the segments that the segment pool keeps for compaction. The live
-records count with the padding of their frames, because the padding fills the store too, and the
-check also counts the writes in flight, so that many writes near the limit cannot all pass.
+the shard: its logstor disk less the segments that the segment pool keeps for compaction and for
+the separator. The live records count with the padding of their frames, because the padding fills
+the store too, and the check also counts the writes in flight, so that many writes near the limit
+cannot all pass.
 
 A write over the limit fails with the error of node critical disk utilization mode, so the shard
 affects the cluster as such a node does: the coordinator keeps a hint for the shard, or fails the

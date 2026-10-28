@@ -150,8 +150,11 @@ private:
 // the segment allocator, and keeps itself full.
 // The last segments in the pool are the compaction reserve, and only compaction takes them, because
 // compaction must always get a segment to free segments.
+// The segments above the compaction reserve are the separator reserve, which normal writes and
+// streaming do not take (see separator_segment_reserve).
 // A consumer that cannot take a segment waits in the queue of its tier. Each segment that the
-// refill puts in the pool goes to the first consumer that can take it, compaction first.
+// refill puts in the pool goes to the first consumer that can take it, compaction first and then
+// the separator.
 // A consumer that waits fails when an attempt to refill the pool fails, so that a write does not
 // wait for a segment that possibly does not come.
 class segment_pool {
@@ -159,6 +162,7 @@ public:
     struct config {
         size_t capacity;
         size_t compaction_reserve = 0;
+        size_t separator_reserve = 0;
         // The scheduling group that the refill runs in.
         scheduling_group refill_sg = default_scheduling_group();
     };
@@ -190,6 +194,11 @@ public:
     // `as` is aborted, the wait ends and take() fails with abort_requested_exception.
     future<seg_ptr> take(write_source src, abort_source* as = nullptr) noexcept;
 
+    // Returns the count of segments that a consumer of this source must leave in the pool.
+    size_t reserve_for(write_source src) const noexcept {
+        return reserve_of(tier_of(src));
+    }
+
     // Returns the count of available segments: the segments in the pool, the free segments and the
     // segments that were never allocated.
     uint64_t available_segment_count() const noexcept {
@@ -199,7 +208,7 @@ public:
     // Returns the count of available segments that a consumer of this source can use, which does
     // not include the reserve of the source.
     uint64_t available_segment_count(write_source src) const noexcept {
-        const size_t reserve = reserve_of(tier_of(src));
+        const size_t reserve = reserve_for(src);
         const size_t above_reserve = std::saturating_sub(_segments.size(), reserve);
         return _allocator.free_count() + _allocator.new_count() + above_reserve;
     }
@@ -207,10 +216,6 @@ public:
     // Returns the count of segments in the pool, including the reserves.
     size_t size() const noexcept {
         return _segments.size();
-    }
-
-    size_t reserved_for_compaction() const noexcept {
-        return _cfg.compaction_reserve;
     }
 
     const stats& get_stats() const noexcept {
@@ -221,9 +226,10 @@ private:
     // After a failed refill, the next attempt comes after this delay.
     static constexpr auto refill_retry_delay = std::chrono::seconds(1);
 
-    // A tier groups the consumers that take segments under the same reserve.
-    enum class tier : size_t { compaction, other };
-    static constexpr size_t tier_count = 2;
+    // A tier groups the consumers that take segments under the same reserve. The pool serves the
+    // tiers in the order of this enum.
+    enum class tier : size_t { compaction, separator, other };
+    static constexpr size_t tier_count = 3;
 
     // A waiter is a consumer that waits for a segment. It lives in the frame of wait_for_segment(),
     // and it is in the queue of its tier until its promise is set. The hook is in safe_link mode,
@@ -255,8 +261,9 @@ private:
         switch (src) {
         case write_source::compaction:
             return tier::compaction;
-        case write_source::normal:
         case write_source::separator:
+            return tier::separator;
+        case write_source::normal:
         case write_source::streaming:
             return tier::other;
         }
@@ -265,7 +272,12 @@ private:
 
     // Returns the count of segments that a consumer of this tier must leave in the pool.
     size_t reserve_of(tier t) const noexcept {
-        return t == tier::compaction ? 0 : _cfg.compaction_reserve;
+        switch (t) {
+        case tier::compaction: return 0;
+        case tier::separator: return _cfg.compaction_reserve;
+        case tier::other: return _cfg.compaction_reserve + _cfg.separator_reserve;
+        }
+        return _cfg.compaction_reserve + _cfg.separator_reserve;
     }
 
     bool can_take(tier t) const noexcept {
@@ -280,7 +292,7 @@ private:
 
     void put(seg_ptr seg);
 
-    // Gives the segments to the waiting consumers that can take them, compaction first.
+    // Gives the segments to the waiting consumers that can take them, in tier order.
     void serve_waiters() noexcept;
 
     seg_ptr pop(write_source src) noexcept;

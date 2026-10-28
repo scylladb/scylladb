@@ -27,6 +27,16 @@ class segment_set;
 // which is what enforces it, and compaction_segment_reserve.
 constexpr size_t max_compaction_parallelism = 8;
 
+// The segment pool keeps this count of segments for the separator, above the compaction reserve.
+// Only a separator flush frees the mixed segments, so a flush must get a segment while normal
+// writes already wait.
+// A flush frees a mixed segment only when all the records of the segment are flushed and the
+// segment is not active anymore, so the separator frees fewer segments than compaction, and the
+// separator must not take the compaction reserve.
+// Two segments let the flushes continue, but not at a high rate, because all the running flushes
+// share the two segments.
+constexpr size_t separator_segment_reserve = 2;
+
 // The buffers a split compaction takes, and therefore the slots automatic compaction leaves free so
 // that a tablet split is never queued behind it.
 constexpr size_t split_compaction_buffers = 2;
@@ -43,10 +53,11 @@ constexpr size_t max_auto_compaction_parallelism = std::min<size_t>(4, max_compa
 // of its buffers, so that it can hold more.
 constexpr size_t compaction_segment_reserve = 2 * max_compaction_parallelism;
 
-// The fewest segments a disk may hold. The writes and the separator do not take the compaction
-// reserve, and the first write takes a segment, and the separator another one to copy the write to
-// its group.
-constexpr size_t min_disk_segment_count = compaction_segment_reserve + 2;
+// A disk must hold at least this count of segments.
+// The writes do not take the compaction reserve and the separator reserve, and the separator does
+// not take the compaction reserve. So the first write takes the one segment above the two reserves,
+// and the separator takes a segment of its reserve to copy the write to its group.
+constexpr size_t min_disk_segment_count = compaction_segment_reserve + separator_segment_reserve + 1;
 
 // The smallest batch worth compacting. A batch reclaims only when its mean utilization is below
 // `1 - 1/n_in`, so a smaller batch could not reclaim anything from a disk that is even moderately

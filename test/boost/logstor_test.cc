@@ -2027,11 +2027,11 @@ static bool is_space_rejection(std::exception_ptr ep) {
     return ex && std::string_view(ex->what()).find("logstor store at") != std::string_view::npos;
 }
 
-SEASTAR_THREAD_TEST_CASE(test_logstor_usable_capacity_leaves_out_the_compaction_reserve) {
+SEASTAR_THREAD_TEST_CASE(test_logstor_usable_capacity_leaves_out_the_pool_reserves) {
     space_level_test_store store(1.0);
     const logstor_params params;
     const uint64_t segment_count = params.disk_size / params.segment_size;
-    BOOST_REQUIRE_EQUAL(store.sm().usable_capacity(), (segment_count - compaction_segment_reserve) * params.segment_size);
+    BOOST_REQUIRE_EQUAL(store.sm().usable_capacity(), (segment_count - compaction_segment_reserve - separator_segment_reserve) * params.segment_size);
     BOOST_REQUIRE_EQUAL(store.sm().space_utilization(), 0.0);
 
     store.write_new_key().get();
