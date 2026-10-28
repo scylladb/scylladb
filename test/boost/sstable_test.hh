@@ -65,6 +65,13 @@ public:
     static future<> truncate_tablet_locally(replica::column_family& cf, replica::database& db, locator::tablet_id tid) {
         return cf.truncate_locally(db, tid);
     }
+
+    // Like table::rotate_memtables(), for a tablet of any table.
+    static void rotate_memtables(replica::column_family& cf, locator::tablet_id tid) {
+        utils::chunked_vector<replica::storage_group_ptr> sgs;
+        sgs.push_back(cf.storage_groups().at(tid.value()));
+        cf.rotate_memtables(sgs);
+    }
 };
 
 namespace sstables {

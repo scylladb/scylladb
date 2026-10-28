@@ -353,6 +353,21 @@ public:
         _memtables.emplace_back(new_memtable());
     }
 
+    // Builds a memtable for add_memtable(shared_memtable) and makes room for it in the list,
+    // so that adding it allocates nothing and cannot fail.
+    shared_memtable prepare_memtable() {
+        _memtables.reserve(_memtables.size() + 1);
+        return new_memtable();
+    }
+
+    void add_memtable(shared_memtable mt) noexcept {
+        _memtables.push_back(std::move(mt));
+    }
+
+    bool contains(const shared_memtable& mt) const noexcept {
+        return std::ranges::find(_memtables, mt) != _memtables.end();
+    }
+
     dirty_memory_manager_logalloc::region_group& region_group() noexcept {
         return _dirty_memory_manager->region_group();
     }
@@ -582,6 +597,9 @@ private:
     bool _compaction_disabled_by_user = false;
     std::optional<std::chrono::seconds> _scrub_period;
     bool _tombstone_gc_enabled = true;
+    // Every memtable switch joins it at once, so the phases are ordered like the switches
+    // and a flush which waits for the earlier phases covers all older data. No flush waits
+    // in it holding a flush permit: a rotated memtable's flush joins before it has one.
     utils::phased_barrier _flush_barrier;
     std::vector<view_ptr> _views;
 
@@ -1182,6 +1200,11 @@ public:
     // is written: commitlog replay applies the group's entries in Raft log order, the truncate
     // among them, so the truncate drops again what replay applied ahead of it
     future<> truncate_tablet_locally(database& db, raft::group_id gid);
+    // Switches every compaction group of the storage groups holding the data of the given
+    // raft group to a new memtable without yielding, and flushes the old ones in the
+    // background. A flush of the table started after the call waits for them. Does nothing
+    // if this shard holds no data of the group.
+    void rotate_memtables(raft::group_id gid);
     future<const_mutation_partition_ptr> find_partition(schema_ptr, reader_permit permit, const dht::decorated_key& key) const;
     future<const_row_ptr> find_row(schema_ptr, reader_permit permit, const dht::decorated_key& partition_key, clustering_key clustering_key) const;
     shard_id shard_for_reads(dht::token t) const;
@@ -1573,6 +1596,13 @@ private:
     size_t account_memtable_switch(memtable& old) noexcept;
     void add_pending_flush(size_t memtable_size) noexcept;
     void remove_pending_flush(size_t memtable_size) noexcept;
+    // The storage groups holding the data of the given tablet raft group of a strongly
+    // consistent table; none if this shard holds no data of the group. They hold more than
+    // the group's data if the group is a child of a split which is not finalized.
+    utils::chunked_vector<storage_group_ptr> storage_groups_for_raft_group(raft::group_id gid) const;
+    void rotate_memtables(const utils::chunked_vector<storage_group_ptr>& sgs);
+    future<> flush_rotated_memtable(compaction_group& cg, gate::holder flush_gate_holder, lw_shared_ptr<memtable> old,
+            future<> previous_flush, utils::phased_barrier::operation op) noexcept;
 
     void check_valid_rp(const db::replay_position&) const;
 
