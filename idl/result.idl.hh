@@ -12,6 +12,10 @@ class result_digest final {
     std::array<uint8_t, 16> get();
 };
 
+struct read_frontier {
+    std::optional<full_position> stop;
+};
+
 class result {
     bytes buf();
     std::optional<query::result_digest> digest();

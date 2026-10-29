@@ -74,7 +74,6 @@ def test_page_break_over_range_tombstone_asan(scylla_only, dynamodb, rest_api, c
 # none, and the next page must return it. LastEvaluatedKey must carry that
 # promise to the next page, or the item is lost.
 # system.repair_history has static columns: keyspace_name and table_name.
-@pytest.mark.xfail(reason="the node supports READ_FRONTIERS only from 'paxos: decide the values of a PREPARE phase by the frontiers of the replies'")
 @pytest.mark.parametrize("op", ["scan", "query"])
 def test_static_only_item_after_page_break_over_dead_rows(scylla_only, dynamodb, cql, op):
     client = dynamodb.meta.client

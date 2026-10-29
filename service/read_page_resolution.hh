@@ -297,6 +297,19 @@ void lower_to_min_position(const schema& s, query::result& result, const foregro
 
 } // namespace detail
 
+// The part of decide_digest_page() for replies which all have a frontier and
+// whose digests match. `min_stop` is the earliest frontier stop of the
+// replies, or nullopt if each of them reached the end of its range.
+inline digest_page_decision decide_digest_page_by_frontiers(const schema& s, const query::read_command& cmd,
+        foreign_ptr<lw_shared_ptr<query::result>> result, const std::optional<full_position>& min_stop) {
+    if (min_stop) {
+        return detail::decide_digest_page_at_stop(s, cmd, std::move(result), *min_stop);
+    }
+    // The page reached the end of its range, so it needs no cursor.
+    result->set_last_position(std::nullopt);
+    return accepted_digest_page{std::move(result)};
+}
+
 inline digest_page_decision decide_digest_page(const schema& s, const query::read_command& cmd, digest_read_result cl_result,
         const foreground_reply_collector& replies, bool empty_replica_pages, bool read_frontiers) {
     if (!cl_result.digests_match) {
@@ -304,18 +317,46 @@ inline digest_page_decision decide_digest_page(const schema& s, const query::rea
     }
     auto& result = cl_result.result;
     if (read_frontiers && cl_result.all_have_frontiers) {
-        if (cl_result.min_stop) {
-            return detail::decide_digest_page_at_stop(s, cmd, std::move(result), *cl_result.min_stop);
-        }
-        // The page reached the end of its range, so it needs no cursor.
-        result->set_last_position(std::nullopt);
-        return accepted_digest_page{std::move(result)};
+        return decide_digest_page_by_frontiers(s, cmd, std::move(result), cl_result.min_stop);
     }
     if (empty_replica_pages && replies.response_count() > 1) {
         detail::lower_to_min_position(s, *result, replies);
     }
     return accepted_digest_page{std::move(result)};
 }
+
+// Collects the replies which the participants of the PREPARE phase of a
+// paxos round return with their promises, and decides whether the round may
+// use the data of a reply as the current values. See
+// paxos::promise::data_or_digest and paxos_response_handler::prepare_ballot().
+// One participant returns data, and the others digests. A participant whose
+// read failed returns neither.
+//
+// The round may use the data only if every participant returned data or a
+// digest, and the digests match. If the command asks for frontiers, see
+// prepare_serial_read(), every reply must also have one, and the page ends
+// at the earliest frontier stop, as in decide_digest_page(). The decision
+// sees all the replies, so the earliest stop covers them all.
+class prepare_reply_collector {
+public:
+    using data_or_digest = std::variant<foreign_ptr<lw_shared_ptr<query::result>>, query::result_digest>;
+private:
+    bool _digests_match = true;
+    std::optional<query::result_digest> _digest;
+    foreign_ptr<lw_shared_ptr<query::result>> _data;
+    bool _all_have_frontiers = true;
+    std::optional<full_position> _min_stop;
+public:
+    // Adds the reply of a participant: its data or digest, or nullopt if its
+    // read failed, and its frontier, if it has one. Positions are in the
+    // order of `s`, the schema of the read.
+    void add(const schema& s, std::optional<data_or_digest> reply, std::optional<query::read_frontier> frontier);
+
+    // The values which the participants agree on, or null if the round must
+    // read them. Call once, after the last reply. `s` and `cmd` are the
+    // schema and the command of the read.
+    foreign_ptr<lw_shared_ptr<query::result>> take_values(const schema& s, const query::read_command& cmd);
+};
 
 using mutations_per_partition_key_map =
         std::unordered_map<partition_key, std::unordered_map<locator::host_id, std::optional<mutation>>, partition_key::hashing, partition_key::equality>;

@@ -2478,10 +2478,8 @@ future<paxos::prepare_summary> paxos_response_handler::prepare_ballot(utils::UUI
         size_t errors = 0;
         sstring errors_message;
         exceptions::replica_failure_map failed_replicas;
-        // Whether the value of the requested key received from participating replicas match.
-        bool digests_match = true;
-        // Digest corresponding to the value of the requested key received from participating replicas.
-        std::optional<query::result_digest> digest;
+        // The values of the requested key which the participating replicas returned.
+        prepare_reply_collector values;
         // the promise can be set before all replies are received at which point
         // the optional will be disengaged so further replies are ignored
         std::optional<promise<paxos::prepare_summary>> p = promise<paxos::prepare_summary>();
@@ -2507,7 +2505,10 @@ future<paxos::prepare_summary> paxos_response_handler::prepare_ballot(utils::UUI
                 // To generate less network traffic, only the closest replica (first one in the list of participants)
                 // sends query result content while other replicas send digests needed to check consistency.
                 bool only_digest = peer != _live_endpoints[0];
-                auto da = digest_algorithm(*_proxy);
+                // A command which asks for frontiers comes with the new digest,
+                // see prepare_serial_read().
+                auto da = _cmd->slice.options.contains<query::partition_slice::option::send_read_frontier>()
+                        ? digest_algorithm(true) : digest_algorithm(*_proxy);
                 const auto& topo = get_effective_replication_map()->get_topology();
                 if (topo.is_me(peer)) {
                     tracing::trace(tr_state, "prepare_ballot: prepare {} locally", ballot);
@@ -2591,35 +2592,19 @@ future<paxos::prepare_summary> paxos_response_handler::prepare_ballot(utils::UUI
                     }
 
                     // Check if the query result attached to the promise matches query results received from other participants.
-                    if (request_tracker.digests_match) {
-                        if (response.data_or_digest) {
-                            foreign_ptr<lw_shared_ptr<query::result>> data;
-                            if (std::holds_alternative<foreign_ptr<lw_shared_ptr<query::result>>>(*response.data_or_digest)) {
-                                data = std::move(std::get<foreign_ptr<lw_shared_ptr<query::result>>>(*response.data_or_digest));
-                            }
-                            auto& digest = data ? data->digest() : std::get<query::result_digest>(*response.data_or_digest);
-                            if (request_tracker.digest) {
-                                if (*request_tracker.digest != digest) {
-                                    request_tracker.digests_match = false;
-                                }
-                            } else {
-                                request_tracker.digest = digest;
-                            }
-                            if (request_tracker.digests_match && !summary.data && data) {
-                                summary.data = std::move(data);
-                            }
-                        } else {
-                            request_tracker.digests_match = false;
-                        }
-                        if (!request_tracker.digests_match) {
-                            request_tracker.digest.reset();
-                            summary.data.reset();
-                        }
-                    }
+                    request_tracker.values.add(*_schema, std::move(response.data_or_digest), std::move(response.frontier));
 
                     if (summary.committed_ballots_by_replica.size() == _required_participants) { // got all replies
                         tracing::trace(tr_state, "prepare_ballot: got enough replies to proceed");
                         paxos::paxos_state::logger.trace("CAS[{}] prepare_ballot: got enough replies to proceed", _id);
+                        // take_values() can throw, for example when it trims
+                        // the data. The promise must still be set.
+                        try {
+                            summary.data = request_tracker.values.take_values(*_schema, *_cmd);
+                        } catch (...) {
+                            request_tracker.set_exception(std::current_exception());
+                            return;
+                        }
                         request_tracker.set_value(std::move(summary));
                     }
                 } else {
@@ -6579,6 +6564,11 @@ storage_proxy::do_query_with_paxos(schema_ptr s,
     db::timeout_clock::time_point cas_timeout = db::timeout_clock::now() +
             std::chrono::milliseconds(_timeout_config.cas_timeout_in_ms());
 
+    // A logstor table reads without frontiers, see do_query(). A round which
+    // cannot use the PREPARE values reads them at QUORUM with a copy of this
+    // command, and that read repairs by frontiers if the command asks for them.
+    prepare_serial_read(*cmd, features().read_frontiers && !s->logstor_enabled());
+
     auto request = std::make_unique<serial_read_request>();
     auto* request_ptr = request.get();
 
@@ -6602,6 +6592,12 @@ void prepare_non_serial_read(query::read_command& cmd, bool read_frontiers) {
     }
 }
 
+void prepare_serial_read(query::read_command& cmd, bool read_frontiers) {
+    if (read_frontiers && has_positive_limits(cmd)) {
+        cmd.slice.options.set<query::partition_slice::option::send_read_frontier>();
+    }
+}
+
 storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<lw_shared_ptr<query::result>> result, const query::read_command& cmd,
         suggested_reconciliation_limit_exponents reconciliation_exponents, replicas_per_token_range last_replicas) {
     storage_proxy_coordinator_query_result qr(std::move(result), std::move(last_replicas));
@@ -6613,15 +6609,17 @@ storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<l
 }
 
 future<foreign_ptr<lw_shared_ptr<query::result>>> read_cas_values(foreign_ptr<lw_shared_ptr<query::result>> prefetched,
-        lw_shared_ptr<query::read_command> cmd,
+        const query::read_command& cmd,
         noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read,
         storage_proxy_cas_result& cas) {
     if (prefetched) {
-        cas.rows_decided_before_cursor = false;
+        // PREPARE decides the values by frontiers if the command asks for
+        // them, see prepare_reply_collector.
+        cas.rows_decided_before_cursor = cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>();
         cas.reconciliation_exponents = {};
         co_return prefetched;
     }
-    auto cqr = co_await read(cmd);
+    auto cqr = co_await read(make_lw_shared<query::read_command>(cmd));
     cas.rows_decided_before_cursor = cqr.rows_decided_before_cursor;
     cas.reconciliation_exponents = cqr.reconciliation_exponents;
     co_return std::move(cqr.query_result);
@@ -6830,7 +6828,7 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
                 tracing::trace(handler->tr_state, "Reading existing values for CAS precondition");
                 ++get_stats().cas_failed_read_round_optimization;
             }
-            qr = co_await read_cas_values(std::move(qr), cmd, [&] (lw_shared_ptr<query::read_command> read_cmd) {
+            qr = co_await read_cas_values(std::move(qr), *cmd, [&] (lw_shared_ptr<query::read_command> read_cmd) {
                 auto pr = partition_ranges; // cannot move original because it can be reused during retry
                 return query(schema, std::move(read_cmd), std::move(pr), cl, query_options);
             }, result);

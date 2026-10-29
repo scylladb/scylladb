@@ -38,6 +38,7 @@
 #include "test/lib/read_page.hh"
 #include "service/query_state.hh"
 #include "service/read_page_resolution.hh"
+#include "service/paxos/prepare_response.hh"
 #include "service/storage_proxy.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
@@ -46,15 +47,21 @@
 #include "idl/frozen_mutation.dist.hh"
 #include "idl/full_position.dist.hh"
 #include "idl/keys.dist.hh"
+#include "idl/paxos.dist.hh"
 #include "idl/position_in_partition.dist.hh"
+#include "idl/query.dist.hh"
 #include "idl/reconcilable_result.dist.hh"
 #include "idl/result.dist.hh"
+#include "idl/uuid.dist.hh"
 #include "idl/frozen_mutation.dist.impl.hh"
 #include "idl/full_position.dist.impl.hh"
 #include "idl/keys.dist.impl.hh"
+#include "idl/paxos.dist.impl.hh"
 #include "idl/position_in_partition.dist.impl.hh"
+#include "idl/query.dist.impl.hh"
 #include "idl/reconcilable_result.dist.impl.hh"
 #include "idl/result.dist.impl.hh"
+#include "idl/uuid.dist.impl.hh"
 
 namespace tests::paged_read {
 
@@ -1171,52 +1178,50 @@ class coordinator {
 
     // The PREPARE phase of a paxos round of a serial read of `range`, like
     // paxos_response_handler::prepare_ballot() and
-    // paxos::paxos_state::prepare(). Returns the data which the participants
-    // agree on, or null if they do not.
+    // paxos::paxos_state::prepare(), which replies with
+    // paxos::make_prepare_read_reply(). A reply from a replica other than
+    // the coordinator's own goes through the IDL. Returns the data which
+    // the participants agree on, or null if they do not.
     foreign_ptr<lw_shared_ptr<query::result>> prepare(schema_ptr query_schema, const query::read_command& cmd, const dht::partition_range& range) {
         const size_t participants = _replicas.size() - _opts.extra_replicas;
         // The closest participant returns data, and the others digests.
         const size_t data_replica = _local_replica && *_local_replica < participants ? *_local_replica : choose(participants, 0);
         std::vector<size_t> order = std::views::iota(size_t(0), participants) | std::ranges::to<std::vector>();
         shuffle(order);
-        foreign_ptr<lw_shared_ptr<query::result>> data;
-        std::optional<query::result_digest> digest;
-        bool digests_match = true;
+        service::prepare_reply_collector replies;
         for (auto i : order) {
             // paxos_state::prepare() ignores a failed read, and its reply then
             // has neither data nor a digest.
             if (choose(2, 1) == 0) {
                 trace("  PREPARE: replica {} fails its read", i);
-                digests_match = false;
+                replies.add(*query_schema, std::nullopt, std::nullopt);
                 continue;
             }
-            lw_shared_ptr<query::result> reply;
-            if (i == data_replica) {
-                reply = read_data(i, query_schema, cmd, query::result_options{query::result_request::result_and_digest, digest_algorithm()}, range);
-                trace("  PREPARE: replica {} data: {} rows, {}, {}", i, reply->row_count().value_or(0), describe(reply->is_short_read()),
-                        describe_position(*query_schema, *reply));
-                if (_local_replica != i) {
-                    // The wire does not tell a frontier from a last position,
-                    // and the receiver of a PREPARE reply keeps the position.
-                    reply->set_last_position(std::optional<full_position>(reply->wire_position()));
-                }
+            const bool only_digest = i != data_replica;
+            auto result = read_data(i, query_schema, cmd,
+                    query::result_options{only_digest ? query::result_request::only_digest : query::result_request::result_and_digest, digest_algorithm()},
+                    range);
+            const auto is_short = result->is_short_read();
+            auto reply = service::paxos::make_prepare_read_reply(std::move(result), only_digest);
+            service::paxos::promise promise(std::nullopt, std::nullopt, std::move(reply.data_or_digest), std::move(reply.frontier));
+            if (_local_replica != i) {
+                promise = ser::deserialize_from_buffer(ser::serialize_to_buffer<bytes>(promise), std::type_identity<service::paxos::promise>());
+            }
+            if (auto* r = std::get_if<foreign_ptr<lw_shared_ptr<query::result>>>(&*promise.data_or_digest)) {
+                trace("  PREPARE: replica {} data: {} rows, {}, {}", i, (*r)->row_count().value_or(0), describe((*r)->is_short_read()),
+                        describe_position(*query_schema, **r));
             } else {
-                reply = read_data(i, query_schema, cmd, query::result_options::only_digest(digest_algorithm()), range);
-                trace("  PREPARE: replica {} digest", i);
+                trace("  PREPARE: replica {} digest: {}, {}", i, describe(is_short), describe(*query_schema, promise.frontier));
             }
-            if (digest && *digest != *reply->digest()) {
-                digests_match = false;
-            }
-            digest = *reply->digest();
-            if (i == data_replica) {
-                data = make_foreign(std::move(reply));
-            }
+            replies.add(*query_schema, std::move(promise.data_or_digest), std::move(promise.frontier));
         }
-        if (!digests_match || !data) {
+        auto data = replies.take_values(*query_schema, cmd);
+        if (!data) {
             trace("  PREPARE: no agreed data");
             return {};
         }
-        trace("  PREPARE: the participants agree on the data");
+        trace("  PREPARE: the participants agree on the data: {} rows, {}, cursor {}", data->row_count().value_or(0), describe(data->is_short_read()),
+                describe(*query_schema, data->last_position()));
         return data;
     }
 
@@ -1230,13 +1235,14 @@ class coordinator {
             throw std::runtime_error("A serial read must read one partition");
         }
         const auto& range = ranges.front();
+        service::prepare_serial_read(*cmd, _opts.read_frontiers);
         service::serial_read_request request;
         service::storage_proxy_cas_result cas_result;
         cdc::per_request_options cdc_opts;
         for (size_t round = 1;; ++round) {
             trace("paxos round {}: command: row limit {}, slice {}", round, cmd->get_row_limit(), cmd->slice);
             auto prefetched = prepare(query_schema, *cmd, range);
-            auto values = service::read_cas_values(std::move(prefetched), cmd, [&] (lw_shared_ptr<query::read_command> read_cmd) {
+            auto values = service::read_cas_values(std::move(prefetched), *cmd, [&] (lw_shared_ptr<query::read_command> read_cmd) {
                 return seastar::async([&, read_cmd = std::move(read_cmd)] () mutable {
                     trace("paxos round {}: reading the current values", round);
                     return query_non_serial(query_schema, std::move(read_cmd), {range});

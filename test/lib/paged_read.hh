@@ -201,8 +201,10 @@ struct read_options {
     // In the PREPARE phase, one of them returns data, the coordinator's own
     // replica if it takes part, and the others return digests, all with the
     // command of the whole read. If all of them reply and their digests
-    // match, the round uses the data. Otherwise it reads with a non-serial
-    // read. The schedule chooses which replicas fail their PREPARE read, and
+    // match, the round uses the data. With read_frontiers, the replies also
+    // carry frontiers, and the data ends at the earliest one, see
+    // service::prepare_reply_collector. If the round cannot use the data, it
+    // reads with a non-serial read. The schedule chooses which replicas fail their PREPARE read, and
     // whether a round loses to a contending round and starts over.
     bool serial = false;
     // Whether each replica keeps its queriers between pages in a querier

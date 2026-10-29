@@ -817,6 +817,56 @@ void lower_to_min_position(const schema& s, query::result& result, const foregro
 
 } // namespace detail
 
+void prepare_reply_collector::add(const schema& s, std::optional<data_or_digest> reply, std::optional<query::read_frontier> frontier) {
+    if (!_digests_match) {
+        return;
+    }
+    if (!reply) {
+        _digests_match = false;
+        _data = {};
+        return;
+    }
+    foreign_ptr<lw_shared_ptr<query::result>> data;
+    std::optional<query::result_digest> digest;
+    if (auto* d = std::get_if<foreign_ptr<lw_shared_ptr<query::result>>>(&*reply)) {
+        data = std::move(*d);
+        digest = data->digest();
+    } else {
+        digest = std::get<query::result_digest>(*reply);
+    }
+    if (!digest || (_digest && *_digest != *digest)) {
+        _digests_match = false;
+        _data = {};
+        return;
+    }
+    _digest = digest;
+    if (data && !_data) {
+        _data = std::move(data);
+    }
+    if (!frontier) {
+        _all_have_frontiers = false;
+    } else if (frontier->stop && (!_min_stop || full_position::cmp(s, *frontier->stop, *_min_stop) < 0)) {
+        _min_stop = std::move(frontier->stop);
+    }
+}
+
+foreign_ptr<lw_shared_ptr<query::result>> prepare_reply_collector::take_values(const schema& s, const query::read_command& cmd) {
+    if (!_digests_match || !_data) {
+        return {};
+    }
+    if (!cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
+        return std::move(_data);
+    }
+    if (!_all_have_frontiers) {
+        return {};
+    }
+    auto decision = decide_digest_page_by_frontiers(s, cmd, std::move(_data), _min_stop);
+    if (auto* accepted = std::get_if<accepted_digest_page>(&decision)) {
+        return std::move(accepted->result);
+    }
+    return {};
+}
+
 frontier_reconciliation::frontier_reconciliation(schema_ptr schema, lw_shared_ptr<const query::read_command> cmd, dht::partition_range range,
         reconciliation_limit_exponents exponents, uint64_t row_limit_cap)
     : _schema(std::move(schema))

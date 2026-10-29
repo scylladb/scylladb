@@ -218,7 +218,6 @@ async def test_resuming_a_pre_plan_paging_state_is_not_refused(manager: ScyllaCl
 # both cases: the index code turns the base page into the index view's
 # paging state, which points past the partition, so the query returns
 # neither of the two live rows after the cursor.
-@pytest.mark.xfail(reason="the node supports READ_FRONTIERS only from 'paxos: decide the values of a PREPARE phase by the frontiers of the replies'")
 @pytest.mark.parametrize("restriction", ["AND c1 = 1", ""])
 async def test_index_limit_after_rows_deleted_on_one_replica(manager: ScyllaClusterManager, restriction) -> None:
     servers = await manager.servers_add(2, auto_rack_dc="dc1", config={'hinted_handoff_enabled': False})

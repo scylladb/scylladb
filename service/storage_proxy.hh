@@ -198,6 +198,15 @@ struct storage_proxy_coordinator_query_result {
 // A command with a zero limit does not ask. Changes `cmd` in place.
 void prepare_non_serial_read(query::read_command& cmd, bool read_frontiers);
 
+// Prepares `cmd` for a SERIAL read. See storage_proxy::do_query_with_paxos().
+// With the READ_FRONTIERS cluster feature, the command asks the replicas to
+// report how far they read. The PREPARE phase of each paxos round reads
+// with it, and decides the values by that, see prepare_reply_collector.
+// A command with a zero limit does not ask. Changes `cmd` in place. A
+// conditional write does not call it, because its command does not allow
+// short reads.
+void prepare_serial_read(query::read_command& cmd, bool read_frontiers);
+
 // The result of a read which is not SERIAL, with the page `result` which the
 // read of `cmd` returns. See storage_proxy::query_singular() and
 // storage_proxy::query_partition_key_range(). `reconciliation_exponents`
@@ -210,14 +219,18 @@ struct storage_proxy_cas_result;
 // The current values which a round of storage_proxy::cas() checks the
 // request against: `prefetched`, the values which the replicas returned in
 // the round's PREPARE phase, if they agree; or else the result of `read`, a
-// read with `cmd` at QUORUM or LOCAL_QUORUM. Sets the fields of `cas` which
-// describe that read.
+// read at QUORUM or LOCAL_QUORUM. Sets the fields of `cas` which describe
+// that read.
 //
-// `cmd` is the command of the whole CAS. The PREPARE phases of later rounds
-// read with it too. PREPARE does not ask for frontiers, so the prefetched
-// values decide no rows before their cursor.
+// `cmd` is the command of the whole CAS. The PREPARE phases of all rounds
+// read with it. `read` gets a copy, which it may prepare for a non-serial
+// read, see prepare_non_serial_read(). So `cmd` does not change, and the
+// PREPARE phase of a conditional write never asks for frontiers. If `cmd`
+// asks for frontiers, see prepare_serial_read(), the PREPARE phase decided
+// the prefetched values by frontiers, so they decide the rows before their
+// cursor. Otherwise they decide no rows before their cursor.
 future<foreign_ptr<lw_shared_ptr<query::result>>> read_cas_values(foreign_ptr<lw_shared_ptr<query::result>> prefetched,
-        lw_shared_ptr<query::read_command> cmd,
+        const query::read_command& cmd,
         noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read,
         storage_proxy_cas_result& cas);
 

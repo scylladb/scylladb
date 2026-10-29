@@ -118,6 +118,16 @@ future<token_guard> paxos_state::get_cas_lock(const dht::token& key, clock_type:
     co_return std::move(m);
 }
 
+prepare_read_reply make_prepare_read_reply(lw_shared_ptr<query::result> result, bool only_digest) {
+    prepare_read_reply reply{.frontier = result->frontier()};
+    if (only_digest) {
+        reply.data_or_digest = *result->digest();
+    } else {
+        reply.data_or_digest = make_foreign(std::move(result));
+    }
+    return reply;
+}
+
 future<prepare_response> paxos_state::prepare(storage_proxy& sp, paxos_store& paxos_store, tracing::trace_state_ptr tr_state, schema_ptr schema,
         const query::read_command& cmd, const partition_key& key, utils::UUID ballot,
         bool only_digest, query::digest_algorithm da, clock_type::time_point timeout) {
@@ -154,23 +164,19 @@ future<prepare_response> paxos_state::prepare(storage_proxy& sp, paxos_store& pa
 
         // The all() below throws only if save_paxos_promise fails.
         // If querying the result fails we continue without read round optimization
-        auto [data_or_digest] = co_await coroutine::all(
+        auto [read_reply] = co_await coroutine::all(
             [&] {
                 return paxos_store.save_paxos_promise(*schema, std::ref(key), ballot, timeout);
             },
-            [&] () -> future<std::optional<std::variant<foreign_ptr<lw_shared_ptr<query::result>>, query::result_digest>>> {
+            [&] () -> future<prepare_read_reply> {
                 try {
                     auto&& [result, hit_rate] = co_await sp.get_db().local().query(schema, cmd,
                             {only_digest ? query::result_request::only_digest : query::result_request::result_and_digest, da},
                             dht::partition_range_vector({dht::partition_range::make_singular({token, key})}), tr_state, timeout);
-                    if (only_digest) {
-                        co_return *result->digest();
-                    } else {
-                        co_return make_foreign(std::move(result));
-                    }
+                    co_return make_prepare_read_reply(std::move(result), only_digest);
                 } catch(...) {
                     logger.debug("Failed to get data or digest: {:t}. Ignored.", std::current_exception());
-                    co_return std::nullopt;
+                    co_return prepare_read_reply{};
                 }
             }
         );
@@ -198,7 +204,7 @@ future<prepare_response> paxos_state::prepare(storage_proxy& sp, paxos_store& pa
 
         auto [u1, u2] = co_await coroutine::all(std::bind(upgrade_if_needed, std::move(state._accepted_proposal)), std::bind(upgrade_if_needed, std::move(state._most_recent_commit)));
 
-        co_return prepare_response(promise(std::move(u1), std::move(u2), std::move(data_or_digest)));
+        co_return prepare_response(promise(std::move(u1), std::move(u2), std::move(read_reply.data_or_digest), std::move(read_reply.frontier)));
     } else {
         logger.debug("Promise rejected; {} is not sufficiently newer than {}", ballot, state._promised_ballot);
         tracing::trace(tr_state, "Promise rejected; {} is not sufficiently newer than {}", ballot, state._promised_ballot);

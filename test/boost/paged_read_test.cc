@@ -882,11 +882,77 @@ SEASTAR_THREAD_TEST_CASE(test_witnesses_of_serial_read) {
             select_query{.partitions = std::vector<int32_t>{2}, .select_v2 = false},
             read_options{.replica_count = 2, .page_size = 2, .page_size_in_bytes = 52, .serial = true},
         },
+        // Both replicas hold rows 1 and 2 of partition 1. Replica 1 also holds
+        // the deleted rows 3 and 4 and a live row 5. In PREPARE, replica 1
+        // stops short on the tombstone limit, after row 3. Its digest covers
+        // rows 1 and 2 and matches replica 0's data, which is complete. If the
+        // round uses that data, row 5 is lost.
+        read_case{
+            placed_history{
+                {row_marker_write{1, 1, 1, lifetime::permanent}, 0b11},
+                {row_marker_write{1, 2, 2, lifetime::permanent}, 0b11},
+                {row_deletion{1, 3, 3}, 0b10},
+                {row_deletion{1, 4, 4}, 0b10},
+                {row_marker_write{1, 5, 5, lifetime::permanent}, 0b10},
+            },
+            select_query{.partitions = std::vector<int32_t>{1}},
+            read_options{.replica_count = 2, .page_size = 100, .tombstone_limit = 1, .serial = true},
+        },
+        // Both replicas hold the deleted row 1 of partition 1. Replica 1 also
+        // holds the deleted row 2 and a live row 3. In PREPARE, replica 1
+        // stops short on the tombstone limit, after row 2 and before any
+        // live row. Neither replica returns a row, so both digests cover only
+        // the partition's key, and they match. Replica 0's data is complete
+        // and empty. If the round uses that data, row 3 is lost.
+        read_case{
+            placed_history{
+                {row_deletion{1, 1, 1}, 0b11},
+                {row_deletion{1, 2, 2}, 0b10},
+                {row_marker_write{1, 3, 3, lifetime::permanent}, 0b10},
+            },
+            select_query{.partitions = std::vector<int32_t>{1}},
+            read_options{.replica_count = 2, .page_size = 100, .tombstone_limit = 2, .serial = true},
+        },
+        // A single replica holds a live static cell, a deleted row 1 and a live
+        // row 2 of partition 1. In PREPARE, it stops short on the tombstone
+        // limit after row 1. Its data then ends with a static-only row of the
+        // partition, though row 2 cancels it. If the round uses that data, the
+        // next page returns row 2 too.
+        read_case{
+            on_replicas({
+                static_cell_write{1, 5, 1},
+                row_deletion{1, 1, 2},
+                row_marker_write{1, 2, 3},
+            }, 0b1),
+            select_query{.partitions = std::vector<int32_t>{1}},
+            read_options{.replica_count = 1, .tombstone_limit = 1, .serial = true},
+        },
     };
     with_harness([&] (harness& hs) {
         for (const auto& c : witnesses) {
             run_and_check(hs, c);
         }
+    });
+}
+
+// A paged SERIAL read whose pages fill by bytes before rows. In the PREPARE
+// phase of each round, both replicas stop short on the byte limit, after the
+// same row. With read_frontiers, their replies tell where they stopped, so
+// each round uses the values of its PREPARE phase, and reads none at QUORUM.
+SEASTAR_THREAD_TEST_CASE(test_serial_read_uses_short_prepare_values) {
+    const read_case c{
+        on_replicas({
+            row_marker_write{1, 1, 1},
+            row_marker_write{1, 2, 2},
+            row_marker_write{1, 3, 3},
+        }, 0b11),
+        select_query{.partitions = std::vector<int32_t>{1}},
+        read_options{.replica_count = 2, .page_size_in_bytes = 1, .serial = true},
+    };
+    with_harness([&] (harness& hs) {
+        const auto o = run_and_check(hs, c);
+        BOOST_REQUIRE_GE(o.pages.size(), 3);
+        BOOST_REQUIRE_EQUAL(count_trace_lines(o, "reading the current values"), 0);
     });
 }
 
@@ -1081,6 +1147,23 @@ placed_history random_placement(const history& h, const read_options& replicas) 
     return placed;
 }
 
+// A random query, which may read at SERIAL. Only a query of one partition can
+// read at SERIAL. Few random queries read one partition, so a quarter of the
+// others read one of the keys instead, at SERIAL.
+std::pair<select_query, bool> random_query_and_serial() {
+    auto q = random_query();
+    if (q.partitions && q.partitions->size() == 1) {
+        return {std::move(q), tests::random::get_bool()};
+    }
+    if (tests::random::get_int(0, 3) != 0) {
+        return {std::move(q), false};
+    }
+    // A query of given partitions does not restrict the partition key.
+    std::erase_if(q.filter, [] (const predicate& p) { return p.col == column::pk; });
+    q.partitions = std::vector<int32_t>{tests::random::get_int<int32_t>(1, 5)};
+    return {std::move(q), true};
+}
+
 // `opts` with its replica counts kept, and everything else random: the page
 // size, the byte and tombstone limits, the cluster features, an old
 // coordinator, the querier cache, repairs and the schedule.
@@ -1120,10 +1203,10 @@ read_options random_options(read_options opts) {
 
 // The general test. It draws random histories on random replicas. It reads
 // each history with ten random queries and random options: page sizes, byte
-// and tombstone limits, cluster features, an old coordinator, a querier
-// cache, repairs, a forged paging state and a schedule of the coordinator.
-// It uses every feature of the harness. It checks each run under the
-// contract of its options, see contract_of():
+// and tombstone limits, cluster features, an old coordinator, serial reads
+// of one partition, a querier cache, repairs, a forged paging state and a
+// schedule of the coordinator. It uses every feature of the harness. It
+// checks each run under the contract of its options, see contract_of():
 // without read_frontiers, the coordinator runs the pre-READ_FRONTIERS code,
 // whose defects stay.
 //
@@ -1152,7 +1235,9 @@ SEASTAR_THREAD_TEST_CASE(test_general) {
             // tombstones.
             const auto h = random_placement(random_history(std::array{6, 12, 24}[tests::random::get_int(0, 2)]), replicas);
             for (int j = 0; j < 10 && !stopped(); ++j) {
-                const read_case c{h, random_query(), random_options(replicas)};
+                auto [q, serial] = random_query_and_serial();
+                read_case c{h, std::move(q), random_options(replicas)};
+                c.options.serial = serial;
                 testlog.debug("Running {}", describe(c));
                 ++runs;
                 const auto violations = hs.violations(c);
