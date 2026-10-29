@@ -190,6 +190,20 @@ struct storage_proxy_coordinator_query_result {
     }
 };
 
+// Prepares `cmd` for a read at a consistency level which is not SERIAL. See
+// storage_proxy::do_query(). With the READ_FRONTIERS cluster feature, the
+// command asks the replicas to report how far they read, and the executors
+// decide by that. See frontier_reconciliation and decide_digest_page().
+// A command with a zero limit does not ask. Changes `cmd` in place.
+void prepare_non_serial_read(query::read_command& cmd, bool read_frontiers);
+
+// The result of a read which is not SERIAL, with the page `result` which the
+// read of `cmd` returns. See storage_proxy::query_singular() and
+// storage_proxy::query_partition_key_range(). `reconciliation_exponents`
+// are the largest exponents which the read's reconciliations suggest.
+storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<lw_shared_ptr<query::result>> result, const query::read_command& cmd,
+        suggested_reconciliation_limit_exponents reconciliation_exponents, replicas_per_token_range last_replicas = {});
+
 struct storage_proxy_coordinator_mutate_options {
     cdc::per_request_options cdc_options;
     node_local_only node_local_only = node_local_only::no;

@@ -1105,14 +1105,11 @@ class coordinator {
         return result;
     }
 
-    query_result finish(const schema& s, foreign_ptr<lw_shared_ptr<query::result>> result) {
+    query_result finish(const schema& s, const query::read_command& cmd, foreign_ptr<lw_shared_ptr<query::result>> result) {
         result->ensure_counts();
         trace("result: {} partitions, {} rows, {}, cursor {}", *result->partition_count(), *result->row_count(), describe(result->is_short_read()),
                 describe(s, result->last_position()));
-        service::storage_proxy_coordinator_query_result qr(std::move(result));
-        qr.rows_decided_before_cursor = _opts.read_frontiers;
-        qr.reconciliation_exponents = _suggested_limit_exponents;
-        return qr;
+        return service::make_non_serial_read_result(std::move(result), cmd, _suggested_limit_exponents);
     }
 
     // Like storage_proxy::do_query(), query_singular() and
@@ -1146,11 +1143,7 @@ class coordinator {
             const auto configured = cmd->max_result_size.value();
             cmd->max_result_size = query::max_result_size(configured.soft_limit, configured.hard_limit, *_opts.page_size_in_bytes);
         }
-        // Like storage_proxy::do_query(), which asks the replicas for
-        // frontiers when read_frontiers is enabled.
-        if (_opts.read_frontiers) {
-            cmd->slice.options.set<query::partition_slice::option::send_read_frontier>();
-        }
+        service::prepare_non_serial_read(*cmd, _opts.read_frontiers);
         // Like storage_proxy::get_tombstone_limit(), which gives the statement
         // the configured limit only when empty_replica_pages is enabled.
         if (!_opts.empty_replica_pages) {
@@ -1169,7 +1162,7 @@ class coordinator {
             for (const auto& range : ranges) {
                 merger(read_range(query_schema, cmd, range));
             }
-            return finish(*query_schema, merger.get());
+            return finish(*query_schema, *cmd, merger.get());
         }
 
         // query_partition_key_range() splits the ranges at vnode boundaries.
@@ -1220,7 +1213,7 @@ class coordinator {
         for (auto& r : results) {
             merger(std::move(r));
         }
-        return finish(*query_schema, merger.get());
+        return finish(*query_schema, *cmd, merger.get());
     }
 
 public:

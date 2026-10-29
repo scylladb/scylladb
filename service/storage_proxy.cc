@@ -6085,12 +6085,7 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         co_return std::move(result).as_failure();
     }
 
-    coordinator_query_result qr(std::move(result).value(), std::move(used_replicas));
-    // The executors decide by frontiers if the command asks for them. See
-    // do_query().
-    qr.rows_decided_before_cursor = cmd->slice.options.contains<query::partition_slice::option::send_read_frontier>();
-    qr.reconciliation_exponents = reconciliation_exponents;
-    co_return qr;
+    co_return make_non_serial_read_result(std::move(result).value(), *cmd, reconciliation_exponents, std::move(used_replicas));
 }
 
 bool storage_proxy::is_worth_merging_for_range_query(
@@ -6408,11 +6403,7 @@ storage_proxy::query_partition_key_range(lw_shared_ptr<query::read_command> cmd,
         merger(std::move(r));
     }
 
-    coordinator_query_result qr(merger.get(), std::move(used_replicas));
-    // See query_singular().
-    qr.rows_decided_before_cursor = cmd->slice.options.contains<query::partition_slice::option::send_read_frontier>();
-    qr.reconciliation_exponents = query_result.reconciliation_exponents;
-    co_return qr;
+    co_return make_non_serial_read_result(merger.get(), *cmd, query_result.reconciliation_exponents, std::move(used_replicas));
 }
 
 future<storage_proxy::coordinator_query_result>
@@ -6506,14 +6497,6 @@ storage_proxy::query_result(schema_ptr query_schema,
     return do_query(query_schema, cmd, std::move(partition_ranges), cl, std::move(query_options), std::move(shard));
 }
 
-// Whether every limit of `cmd` is positive. A replica fails a read which asks
-// for a frontier and has a zero limit. A coordinator sends a zero limit only
-// for a crafted paging state, and a read without frontiers returns an empty
-// page for it.
-static bool has_positive_limits(const query::read_command& cmd) {
-    return cmd.get_row_limit() > 0 && cmd.partition_limit > 0 && cmd.slice.partition_row_limit() > 0;
-}
-
 future<result<storage_proxy::coordinator_query_result>>
 storage_proxy::do_query(schema_ptr s,
     lw_shared_ptr<query::read_command> cmd,
@@ -6543,23 +6526,16 @@ storage_proxy::do_query(schema_ptr s,
         lc.start();
         auto p = shared_from_this();
 
-        // The replicas then report how far they read, and the executors
-        // decide by that. See frontier_reconciliation and
-        // decide_digest_page(). The read checks the feature only here, so
-        // that all its executors decide alike, also if the feature becomes
-        // enabled during the read. The feature is never disabled, so a
-        // command which already asks for frontiers keeps asking.
+        // The read checks the feature only here, so that all its executors
+        // decide alike, also if the feature becomes enabled during the read.
+        // The feature is never disabled, so a command which already asks for
+        // frontiers keeps asking.
         //
         // A logstor table reads without frontiers. The repair of a logstor
         // table must write whole partitions, see
         // abstract_read_executor::make_reconcile_command(), and
         // frontier_reconciliation writes differences of cells.
-        //
-        // A command with a zero limit reads without frontiers, see
-        // has_positive_limits().
-        if (features().read_frontiers && !s->logstor_enabled() && has_positive_limits(*cmd)) {
-            cmd->slice.options.set<query::partition_slice::option::send_read_frontier>();
-        }
+        prepare_non_serial_read(*cmd, features().read_frontiers && !s->logstor_enabled());
 
         if (query::is_single_partition(partition_ranges[0])) { // do not support mixed partitions (yet?)
             try {
@@ -6619,6 +6595,30 @@ storage_proxy::do_query_with_paxos(schema_ptr s,
             cl, db::consistency_level::ANY, timeout, cas_timeout, false).then([request = std::move(request)] (cas_result) mutable {
         return make_ready_future<coordinator_query_result>(std::move(request->res));
     });
+}
+
+// Whether every limit of `cmd` is positive. A replica fails a read which asks
+// for a frontier and has a zero limit. A coordinator sends a zero limit only
+// for a crafted paging state, and a read without frontiers returns an empty
+// page for it.
+static bool has_positive_limits(const query::read_command& cmd) {
+    return cmd.get_row_limit() > 0 && cmd.partition_limit > 0 && cmd.slice.partition_row_limit() > 0;
+}
+
+void prepare_non_serial_read(query::read_command& cmd, bool read_frontiers) {
+    if (read_frontiers && has_positive_limits(cmd)) {
+        cmd.slice.options.set<query::partition_slice::option::send_read_frontier>();
+    }
+}
+
+storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<lw_shared_ptr<query::result>> result, const query::read_command& cmd,
+        suggested_reconciliation_limit_exponents reconciliation_exponents, replicas_per_token_range last_replicas) {
+    storage_proxy_coordinator_query_result qr(std::move(result), std::move(last_replicas));
+    // The executors decide by frontiers if the command asks for them. See
+    // prepare_non_serial_read().
+    qr.rows_decided_before_cursor = cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>();
+    qr.reconciliation_exponents = reconciliation_exponents;
+    return qr;
 }
 
 static lw_shared_ptr<query::read_command> read_nothing_read_command(schema_ptr schema) {
