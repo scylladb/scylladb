@@ -230,7 +230,11 @@ future<::shared_ptr<cql_transport::messages::result_message>> external_index_sel
             break;
         case search_family::bm25:
             requests.push_back(vector_search::bm25_request{
-                    .keyspace = _schema->ks_name(), .index = index_name, .term = std::get<sstring>(query_values[i]), .limit = wanted});
+                    .keyspace = _schema->ks_name(),
+                    .index = index_name,
+                    .term = std::get<sstring>(query_values[i]),
+                    .limit = wanted,
+                    .filter = rjson::empty_object()});
             break;
         case search_family::pattern:
             requests.push_back(vector_search::like_request{
