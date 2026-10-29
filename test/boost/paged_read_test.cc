@@ -491,22 +491,27 @@ SEASTAR_THREAD_TEST_CASE(test_witnesses_of_digest_of_unneeded_data) {
     });
 }
 
-// A case which catches a defect of a DISTINCT query with filtering. The
-// filtering pager sets the per-partition limit of each read command to the
-// page size. If the per-partition limit of a DISTINCT read overrides its
+// Cases which catch defects of a DISTINCT query with filtering. The
+// filtering pager of a coordinator older than read_frontiers sets the
+// per-partition limit of each read command to the page size, DISTINCT
+// included. If the per-partition limit of such a DISTINCT read overrides its
 // limit of one row, the replica returns two rows of the partition, and the
-// query returns the partition twice.
-SEASTAR_THREAD_TEST_CASE(test_witness_of_distinct_with_filtering) {
-    const read_case witness{
-        placed_history{
-            {row_marker_write{1, 1, 1, lifetime::permanent}, 0b1},
-            {row_marker_write{1, 2, 2, lifetime::permanent}, 0b1},
-        },
-        select_query{.distinct = true, .select_v1 = false, .select_v2 = false, .filter = {{column::pk, comparison::gt, 0}}},
-        read_options{.replica_count = 1, .page_size = 100},
+// query returns the partition twice. The first case runs the current
+// coordinator, and the second an old one.
+SEASTAR_THREAD_TEST_CASE(test_witnesses_of_distinct_with_filtering) {
+    const placed_history h{
+        {row_marker_write{1, 1, 1, lifetime::permanent}, 0b1},
+        {row_marker_write{1, 2, 2, lifetime::permanent}, 0b1},
+    };
+    const select_query q{.distinct = true, .select_v1 = false, .select_v2 = false, .filter = {{column::pk, comparison::gt, 0}}};
+    const std::vector<read_case> witnesses{
+        read_case{h, q, read_options{.replica_count = 1, .page_size = 100}},
+        read_case{h, q, read_options{.replica_count = 1, .page_size = 100, .read_frontiers = false, .old_coordinator = true}},
     };
     with_harness([&] (harness& hs) {
-        run_and_check(hs, witness);
+        for (const auto& c : witnesses) {
+            run_and_check(hs, c);
+        }
     });
 }
 
@@ -1049,8 +1054,8 @@ placed_history random_placement(const history& h, const read_options& replicas) 
 }
 
 // `opts` with its replica counts kept, and everything else random: the page
-// size, the byte and tombstone limits, the cluster features, the querier
-// cache, repairs and the schedule.
+// size, the byte and tombstone limits, the cluster features, an old
+// coordinator, the querier cache, repairs and the schedule.
 read_options random_options(read_options opts) {
     // A page size of 0 makes the query unpaged.
     opts.page_size = std::array{0, 1, 2, 3, 5, 100}[tests::random::get_int(0, 5)];
@@ -1069,6 +1074,7 @@ read_options random_options(read_options opts) {
     opts.empty_replica_mutation_pages = opts.empty_replica_pages && tests::random::get_int(0, 3) != 0;
     opts.native_reverse_queries = opts.empty_replica_mutation_pages && tests::random::get_int(0, 3) != 0;
     opts.read_frontiers = opts.native_reverse_queries && tests::random::get_int(0, 3) != 0;
+    opts.old_coordinator = !opts.read_frontiers && tests::random::get_int(0, 3) != 0;
     opts.querier_cache = tests::random::get_bool();
     opts.apply_repairs = !opts.querier_cache && tests::random::get_bool();
     // 0 resets an exponent which the first page grew, like an older
@@ -1086,10 +1092,10 @@ read_options random_options(read_options opts) {
 
 // The general test. It draws random histories on random replicas. It reads
 // each history with ten random queries and random options: page sizes, byte
-// and tombstone limits, cluster features, a querier cache, repairs, a forged
-// paging state and a schedule of the coordinator. It uses every feature of
-// the harness. It checks each run under the contract of its options, see
-// contract_of():
+// and tombstone limits, cluster features, an old coordinator, a querier
+// cache, repairs, a forged paging state and a schedule of the coordinator.
+// It uses every feature of the harness. It checks each run under the
+// contract of its options, see contract_of():
 // without read_frontiers, the coordinator runs the pre-READ_FRONTIERS code,
 // whose defects stay.
 //

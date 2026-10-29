@@ -200,6 +200,36 @@ query::read_command without_limits(const query::read_command& cmd) {
     return unlimited;
 }
 
+// The most live rows which a reply to `cmd` may have in a partition. A
+// DISTINCT command takes one row of each partition. Only a command which asks
+// for a frontier can raise that with a per-partition limit: the replicas
+// which preceded read_frontiers ignored the per-partition limit of a DISTINCT
+// command, and the coordinators of their version sent one.
+uint64_t partition_row_limit_of(const query::read_command& cmd) {
+    const auto& options = cmd.slice.options;
+    if (options.contains<query::partition_slice::option::distinct>()
+            && (!options.contains<query::partition_slice::option::send_read_frontier>() || cmd.slice.partition_row_limit() == query::partition_max_rows)) {
+        return 1;
+    }
+    return cmd.slice.partition_row_limit();
+}
+
+// Finds the most rows which a data result has in a partition. A partition
+// with only a static row has one.
+struct partition_rows_visitor {
+    uint64_t max_rows = 0;
+
+    void accept_new_partition(const partition_key&, uint64_t row_count) {
+        accept_new_partition(row_count);
+    }
+    void accept_new_partition(uint64_t row_count) {
+        max_rows = std::max(max_rows, std::max(row_count, uint64_t(1)));
+    }
+    void accept_new_row(const clustering_key&, const query::result_row_view&, const query::result_row_view&) { }
+    void accept_new_row(const query::result_row_view&, const query::result_row_view&) { }
+    void accept_partition_end(const query::result_row_view&) { }
+};
+
 int32_t pk_of(const read_model::operation& op) {
     return std::visit([] (const auto& o) { return o.pk; }, op);
 }
@@ -406,6 +436,9 @@ class coordinator {
     // cached queriers hold permits of `_semaphore`, so the caches must be
     // destroyed before it.
     std::vector<std::unique_ptr<replica::querier_cache>> _caches;
+    // Whether the query filters. The statement then reads with a filtering
+    // pager.
+    bool _filtering;
     // The exponents of the limits of the reconciliations of the current
     // query, the largest row limit of their rounds, and the largest
     // exponents which they suggest, like storage_proxy::query_singular().
@@ -458,6 +491,16 @@ class coordinator {
         }
         if (*result.partition_count() > cmd.partition_limit) {
             violation("A result has more partitions than the partition limit of its command");
+        }
+    }
+
+    // Checks that a reply of `replica` to `cmd`, whose partition with the
+    // most live rows has `max_rows` of them, stays within
+    // partition_row_limit_of().
+    void check_partition_row_limit(size_t replica, const query::read_command& cmd, uint64_t max_rows) {
+        if (max_rows > partition_row_limit_of(cmd)) {
+            trace("  replica {} returns {} rows of a partition, for a per-partition limit of {}", replica, max_rows, partition_row_limit_of(cmd));
+            violation("A reply has more rows of a partition than its command allows");
         }
     }
 
@@ -777,6 +820,11 @@ class coordinator {
             }
         }
         check_data_frontier(replica, query_schema, cmd, opts, range, *result);
+        if (opts.request != query::result_request::only_digest) {
+            partition_rows_visitor visitor;
+            query::result_view::consume(*result, cmd.slice, visitor);
+            check_partition_row_limit(replica, cmd, visitor.max_rows);
+        }
         return result;
     }
 
@@ -828,6 +876,11 @@ class coordinator {
             }
         }
         check_mutation_frontier(replica, query_schema, cmd, range, reply);
+        uint64_t max_rows = 0;
+        for (const auto& p : reply.partitions()) {
+            max_rows = std::max<uint64_t>(max_rows, p.row_count());
+        }
+        check_partition_row_limit(replica, cmd, max_rows);
         if (legacy_format(replica, coordinator_cmd)) {
             // Like handle_read(), the replica returns the mutations in the
             // legacy format, and the coordinator converts them back, like
@@ -1218,7 +1271,7 @@ class coordinator {
 
 public:
     coordinator(schema_ptr s, std::vector<lw_shared_ptr<utils::chunked_vector<mutation>>> contents, utils::chunked_vector<mutation> merged,
-            gc_clock::time_point query_time, const read_options& opts, history_bounds bounds)
+            gc_clock::time_point query_time, const read_options& opts, history_bounds bounds, bool filtering)
         : _schema(std::move(s))
         , _contents(std::move(contents))
         , _replicas(_contents
@@ -1228,6 +1281,7 @@ public:
         , _query_time(query_time)
         , _opts(opts)
         , _bounds(bounds)
+        , _filtering(filtering)
     {
         if (_opts.schedule_seed) {
             _schedule.emplace(*_opts.schedule_seed);
@@ -1289,6 +1343,12 @@ public:
             _limit_exponents = limit_exponents;
             _row_limit_cap = row_limit_cap;
             _suggested_limit_exponents = {};
+            // The filtering pager of an old coordinator sets the
+            // per-partition limit to the page size, which is the row limit of
+            // its commands, also for DISTINCT.
+            if (_opts.old_coordinator && _filtering && cmd->slice.options.contains<query::partition_slice::option::distinct>()) {
+                cmd->slice.set_partition_row_limit(cmd->get_row_limit());
+            }
             // The pager allows short reads, and an unpaged read does not.
             const bool paged = _opts.page_size > 0 && cmd->slice.options.contains<query::partition_slice::option::allow_short_read>();
             _page_rows_left = paged ? std::optional<uint64_t>(_opts.page_size) : std::nullopt;
@@ -1416,6 +1476,9 @@ outcome harness::run(const read_case& c) {
     if (opts.read_frontiers && !opts.native_reverse_queries) {
         throw std::invalid_argument("A cluster which enables read_frontiers also enables native_reverse_queries");
     }
+    if (opts.old_coordinator && opts.read_frontiers) {
+        throw std::invalid_argument("A coordinator older than read_frontiers runs in a cluster which does not enable read_frontiers");
+    }
     if (opts.apply_repairs && opts.querier_cache) {
         throw std::invalid_argument("A case which applies repairs cannot keep queriers, because a cached querier reads the contents from before a repair");
     }
@@ -1463,7 +1526,7 @@ outcome harness::run(const read_case& c) {
     const size_t max_pages = 2 * (2 * h.size() + 3 * pks.size()) + 10;
 
     coordinator coord(s, std::move(contents), read_model::to_mutations(s, complete_history(h), query_time), query_time, opts,
-            bounds_of(h));
+            bounds_of(h), !q.filter.empty());
     // Runs only if the run fails. A failure to stop then ends the process,
     // because a deferred action cannot throw. A run which succeeds stops the
     // coordinator itself, so that the failure reaches the test.
@@ -1659,6 +1722,11 @@ read_case harness::shrink(read_case c) {
             candidate.options.page_size_in_bytes.reset();
             try_candidate(std::move(candidate));
         }
+        if (c.options.old_coordinator) {
+            auto candidate = c;
+            candidate.options.old_coordinator = false;
+            try_candidate(std::move(candidate));
+        }
         // Enabled features are the default, which the printed case omits.
         if (!c.options.empty_replica_pages) {
             auto candidate = c;
@@ -1678,6 +1746,7 @@ read_case harness::shrink(read_case c) {
         if (!c.options.read_frontiers) {
             auto candidate = c;
             candidate.options.read_frontiers = true;
+            candidate.options.old_coordinator = false;
             candidate.options.native_reverse_queries = true;
             candidate.options.empty_replica_mutation_pages = true;
             candidate.options.empty_replica_pages = true;
@@ -1752,6 +1821,9 @@ auto fmt::formatter<tests::paged_read::read_options>::format(const tests::paged_
     }
     if (!o.read_frontiers) {
         fields.push_back(".read_frontiers = false");
+    }
+    if (o.old_coordinator) {
+        fields.push_back(".old_coordinator = true");
     }
     if (o.querier_cache) {
         fields.push_back(".querier_cache = true");

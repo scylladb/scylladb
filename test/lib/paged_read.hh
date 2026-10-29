@@ -94,6 +94,11 @@ class cql_test_env;
 //   reply has none, so its read keeps the per-partition limit. The frontier
 //   of a short reply must be a stop, and the stop must be
 //   after the start of the page;
+// - checks that no data or mutation reply has more live rows in a partition
+//   than the per-partition limit of its command. A DISTINCT command which
+//   does not ask for a frontier takes one row of each partition, whatever
+//   its per-partition limit, like on the replicas which preceded
+//   read_frontiers;
 // - fails a reconciliation when a round repeats an earlier round: the
 //   limits, with each limit clamped to the history's bounds, and for
 //   frontier_reconciliation also the range and the slice. storage_proxy
@@ -174,6 +179,14 @@ struct read_options {
     // service::frontier_reconciliation. Without it, replicas which disagree
     // about a row can have matching digests.
     bool read_frontiers = true;
+    // Whether the coordinator runs a version older than read_frontiers, not
+    // only a version which has the feature disabled. Such a coordinator's
+    // filtering pager also sets the per-partition limit of a DISTINCT
+    // command, to the page size. The replicas of its version ignored that
+    // limit, and took one row of each partition. The coordinator sends such
+    // commands, and the harness checks that each replica still takes one row
+    // of each partition. Requires read_frontiers to be disabled.
+    bool old_coordinator = false;
     // Whether each replica keeps its queriers between pages in a querier
     // cache, like replica::database. Otherwise the replicas read every page
     // with new queriers.
@@ -257,7 +270,8 @@ struct outcome {
     size_t repair_mutations = 0;
     // The properties which the coordinator's reads violated: a repair
     // mutation adds data which no replica has, the result of a range
-    // exceeds the limits of its command, a page which a replica read with a
+    // exceeds the limits of its command, a reply has more rows of a partition
+    // than its command allows, a page which a replica read with a
     // cached querier differs from the page which a fresh querier would read,
     // a reply's frontier is wrong, or a reconciliation round asks for more
     // rows than the page may return. Each property appears once.
