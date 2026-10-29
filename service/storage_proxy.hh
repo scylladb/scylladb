@@ -205,16 +205,21 @@ void prepare_non_serial_read(query::read_command& cmd, bool read_frontiers);
 storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<lw_shared_ptr<query::result>> result, const query::read_command& cmd,
         suggested_reconciliation_limit_exponents reconciliation_exponents, replicas_per_token_range last_replicas = {});
 
+struct storage_proxy_cas_result;
+
 // The current values which a round of storage_proxy::cas() checks the
 // request against: `prefetched`, the values which the replicas returned in
 // the round's PREPARE phase, if they agree; or else the result of `read`, a
-// read with `cmd` at QUORUM or LOCAL_QUORUM.
+// read with `cmd` at QUORUM or LOCAL_QUORUM. Sets the fields of `cas` which
+// describe that read.
 //
 // `cmd` is the command of the whole CAS. The PREPARE phases of later rounds
-// read with it too.
+// read with it too. PREPARE does not ask for frontiers, so the prefetched
+// values decide no rows before their cursor.
 future<foreign_ptr<lw_shared_ptr<query::result>>> read_cas_values(foreign_ptr<lw_shared_ptr<query::result>> prefetched,
         lw_shared_ptr<query::read_command> cmd,
-        noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read);
+        noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read,
+        storage_proxy_cas_result& cas);
 
 // The request of a SERIAL read. See storage_proxy::do_query_with_paxos().
 // cas() applies it to the current values of each round. It keeps the values
@@ -226,8 +231,9 @@ public:
             cdc::per_request_options& cdc_opts) override;
 
     // The result of the read: the values of the last round which applied
-    // the request.
-    storage_proxy_coordinator_query_result take_result();
+    // the request, with the fields of `cas`, the result of cas(), which
+    // describe their read.
+    storage_proxy_coordinator_query_result take_result(const storage_proxy_cas_result& cas);
 };
 
 struct storage_proxy_coordinator_mutate_options {
@@ -244,6 +250,11 @@ struct storage_proxy_coordinator_mutate_options {
 struct storage_proxy_cas_result {
     bool is_applied = false;
     db::large_data_violation_type large_data_violations = {};
+    // The pager's view of the read of the values of the last round, which a
+    // SERIAL read returns. See read_cas_values() and
+    // storage_proxy_coordinator_query_result.
+    bool rows_decided_before_cursor = false;
+    suggested_reconciliation_limit_exponents reconciliation_exponents;
 };
 
 class storage_proxy : public seastar::async_sharded_service<storage_proxy>, public peering_sharded_service<storage_proxy>, public service::endpoint_lifecycle_subscriber  {

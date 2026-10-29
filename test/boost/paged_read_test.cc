@@ -862,6 +862,34 @@ SEASTAR_THREAD_TEST_CASE(test_witnesses_of_undecided_partition_row) {
     });
 }
 
+// Cases which catch defects of a SERIAL read, whose paxos rounds read the
+// current values in their PREPARE phase, or else with a read at QUORUM. With
+// each defect, its case returns a wrong answer or fails. Each comment
+// describes the defect.
+SEASTAR_THREAD_TEST_CASE(test_witnesses_of_serial_read) {
+    const std::vector<read_case> witnesses{
+        // Only replica 0 holds partition 2: a static cell and a deleted row 1.
+        // The PREPARE digests differ, so the round reads at QUORUM. That read
+        // stops inside the partition, after row 1, and withholds the
+        // partition's static-only row, which a later row may cancel. If the
+        // SERIAL read does not tell the pager so, the next page does not ask
+        // for the static row, and the row is lost.
+        read_case{
+            placed_history{
+                {static_cell_write{2, 6, 5, lifetime::expiring}, 0b1},
+                {row_deletion{2, 1, 1}, 0b1},
+            },
+            select_query{.partitions = std::vector<int32_t>{2}, .select_v2 = false},
+            read_options{.replica_count = 2, .page_size = 2, .page_size_in_bytes = 52, .serial = true},
+        },
+    };
+    with_harness([&] (harness& hs) {
+        for (const auto& c : witnesses) {
+            run_and_check(hs, c);
+        }
+    });
+}
+
 // Cases which catch defects of PER PARTITION LIMIT in the pager, which
 // counts the rows of the cursor's partition in the paging state. With each
 // defect, its case returns a wrong answer. Each comment describes the defect.

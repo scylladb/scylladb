@@ -1231,6 +1231,7 @@ class coordinator {
         }
         const auto& range = ranges.front();
         service::serial_read_request request;
+        service::storage_proxy_cas_result cas_result;
         cdc::per_request_options cdc_opts;
         for (size_t round = 1;; ++round) {
             trace("paxos round {}: command: row limit {}, slice {}", round, cmd->get_row_limit(), cmd->slice);
@@ -1240,13 +1241,13 @@ class coordinator {
                     trace("paxos round {}: reading the current values", round);
                     return query_non_serial(query_schema, std::move(read_cmd), {range});
                 });
-            }).get();
+            }, cas_result).get();
             request.apply(std::move(values), cmd->slice, api::new_timestamp(), cdc_opts);
             if (round < 3 && choose(2, 0) == 1) {
                 trace("paxos round {}: the proposal loses to a contending round", round);
                 continue;
             }
-            return request.take_result();
+            return request.take_result(cas_result);
         }
     }
 

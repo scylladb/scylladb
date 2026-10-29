@@ -6583,8 +6583,8 @@ storage_proxy::do_query_with_paxos(schema_ptr s,
     auto* request_ptr = request.get();
 
     return cas(std::move(s), std::move(cas_shard), *request_ptr, cmd, std::move(partition_ranges), std::move(query_options),
-            cl, db::consistency_level::ANY, timeout, cas_timeout, false).then([request = std::move(request)] (cas_result) mutable {
-        return make_ready_future<coordinator_query_result>(request->take_result());
+            cl, db::consistency_level::ANY, timeout, cas_timeout, false).then([request = std::move(request)] (cas_result r) mutable {
+        return make_ready_future<coordinator_query_result>(request->take_result(r));
     });
 }
 
@@ -6614,11 +6614,16 @@ storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<l
 
 future<foreign_ptr<lw_shared_ptr<query::result>>> read_cas_values(foreign_ptr<lw_shared_ptr<query::result>> prefetched,
         lw_shared_ptr<query::read_command> cmd,
-        noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read) {
+        noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read,
+        storage_proxy_cas_result& cas) {
     if (prefetched) {
+        cas.rows_decided_before_cursor = false;
+        cas.reconciliation_exponents = {};
         co_return prefetched;
     }
     auto cqr = co_await read(cmd);
+    cas.rows_decided_before_cursor = cqr.rows_decided_before_cursor;
+    cas.reconciliation_exponents = cqr.reconciliation_exponents;
     co_return std::move(cqr.query_result);
 }
 
@@ -6628,8 +6633,11 @@ std::optional<mutation> serial_read_request::apply(foreign_ptr<lw_shared_ptr<que
     return std::nullopt;
 }
 
-storage_proxy_coordinator_query_result serial_read_request::take_result() {
-    return storage_proxy_coordinator_query_result(std::move(_result));
+storage_proxy_coordinator_query_result serial_read_request::take_result(const storage_proxy_cas_result& cas) {
+    storage_proxy_coordinator_query_result qr(std::move(_result));
+    qr.rows_decided_before_cursor = cas.rows_decided_before_cursor;
+    qr.reconciliation_exponents = cas.reconciliation_exponents;
+    return qr;
 }
 
 static lw_shared_ptr<query::read_command> read_nothing_read_command(schema_ptr schema) {
@@ -6787,11 +6795,7 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
     utils::latency_counter lc;
     lc.start();
 
-    bool condition_met;
-    // Accumulates coordinator-side large data guardrail soft limit violations
-    // detected while proposing the client-requested mutation, returned to the
-    // CQL layer so it can surface them to the client as a response warning.
-    db::large_data_violation_type large_data_violations = db::large_data_violation_type::none;
+    cas_result result;
 
     try {
         auto update_stats = seastar::defer ([&] noexcept {
@@ -6829,16 +6833,16 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
             qr = co_await read_cas_values(std::move(qr), cmd, [&] (lw_shared_ptr<query::read_command> read_cmd) {
                 auto pr = partition_ranges; // cannot move original because it can be reused during retry
                 return query(schema, std::move(read_cmd), std::move(pr), cl, query_options);
-            });
+            }, result);
 
             auto mutation = request.apply(std::move(qr), cmd->slice, utils::UUID_gen::micros_timestamp(ballot), cdc_opts);
-            condition_met = true;
+            result.is_applied = true;
             if (!mutation) {
                 if (write) {
                     paxos::paxos_state::logger.debug("CAS[{}] precondition does not match current values", handler->id());
                     tracing::trace(handler->tr_state, "CAS precondition does not match current values");
                     ++get_stats().cas_write_condition_not_met;
-                    condition_met = false;
+                    result.is_applied = false;
                 }
                 // If a condition is not met we still need to complete paxos round to achieve
                 // linearizability otherwise next write attempt may read different value as described
@@ -6849,7 +6853,7 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
                 handler->set_cl_for_learn(db::consistency_level::ANY);
             } else {
                 ld_guardrail->check_coordinator(
-                        *schema, mutation->partition(), mutation->key(), &large_data_violations);
+                        *schema, mutation->partition(), mutation->key(), &result.large_data_violations);
                 paxos::paxos_state::logger.debug("CAS[{}] precondition is met; proposing client-requested updates for {}",
                         handler->id(), ballot);
                 tracing::trace(handler->tr_state, "CAS precondition is met; proposing client-requested updates for {}", ballot);
@@ -6932,7 +6936,7 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
         }
     }
 
-    co_return cas_result{condition_met, large_data_violations};
+    co_return result;
 }
 
 host_id_vector_replica_set storage_proxy::get_live_endpoints(const locator::effective_replication_map& erm, const dht::token& token) const {
