@@ -6579,21 +6579,12 @@ storage_proxy::do_query_with_paxos(schema_ptr s,
     db::timeout_clock::time_point cas_timeout = db::timeout_clock::now() +
             std::chrono::milliseconds(_timeout_config.cas_timeout_in_ms());
 
-    struct read_cas_request : public cas_request {
-        foreign_ptr<lw_shared_ptr<query::result>> res;
-        std::optional<mutation> apply(foreign_ptr<lw_shared_ptr<query::result>> qr,
-            const query::partition_slice& slice, api::timestamp_type ts, cdc::per_request_options&) {
-            res = std::move(qr);
-            return std::nullopt;
-        }
-    };
-
-    auto request = std::make_unique<read_cas_request>();
+    auto request = std::make_unique<serial_read_request>();
     auto* request_ptr = request.get();
 
     return cas(std::move(s), std::move(cas_shard), *request_ptr, cmd, std::move(partition_ranges), std::move(query_options),
             cl, db::consistency_level::ANY, timeout, cas_timeout, false).then([request = std::move(request)] (cas_result) mutable {
-        return make_ready_future<coordinator_query_result>(std::move(request->res));
+        return make_ready_future<coordinator_query_result>(request->take_result());
     });
 }
 
@@ -6619,6 +6610,26 @@ storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<l
     qr.rows_decided_before_cursor = cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>();
     qr.reconciliation_exponents = reconciliation_exponents;
     return qr;
+}
+
+future<foreign_ptr<lw_shared_ptr<query::result>>> read_cas_values(foreign_ptr<lw_shared_ptr<query::result>> prefetched,
+        lw_shared_ptr<query::read_command> cmd,
+        noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read) {
+    if (prefetched) {
+        co_return prefetched;
+    }
+    auto cqr = co_await read(cmd);
+    co_return std::move(cqr.query_result);
+}
+
+std::optional<mutation> serial_read_request::apply(foreign_ptr<lw_shared_ptr<query::result>> qr, const query::partition_slice& slice,
+        api::timestamp_type ts, cdc::per_request_options& cdc_opts) {
+    _result = std::move(qr);
+    return std::nullopt;
+}
+
+storage_proxy_coordinator_query_result serial_read_request::take_result() {
+    return storage_proxy_coordinator_query_result(std::move(_result));
 }
 
 static lw_shared_ptr<query::read_command> read_nothing_read_command(schema_ptr schema) {
@@ -6814,11 +6825,11 @@ future<storage_proxy::cas_result> storage_proxy::cas(schema_ptr schema, cas_shar
                         handler->id());
                 tracing::trace(handler->tr_state, "Reading existing values for CAS precondition");
                 ++get_stats().cas_failed_read_round_optimization;
-
-                auto pr = partition_ranges; // cannot move original because it can be reused during retry
-                auto cqr = co_await query(schema, cmd, std::move(pr), cl, query_options);
-                qr = std::move(cqr.query_result);
             }
+            qr = co_await read_cas_values(std::move(qr), cmd, [&] (lw_shared_ptr<query::read_command> read_cmd) {
+                auto pr = partition_ranges; // cannot move original because it can be reused during retry
+                return query(schema, std::move(read_cmd), std::move(pr), cl, query_options);
+            });
 
             auto mutation = request.apply(std::move(qr), cmd->slice, utils::UUID_gen::micros_timestamp(ballot), cdc_opts);
             condition_met = true;

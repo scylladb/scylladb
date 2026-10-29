@@ -41,6 +41,7 @@
 #include "timeout_config.hh"
 #include "service/storage_proxy_fwd.hh"
 #include "service/fencing_token.hh"
+#include "service/paxos/cas_request.hh"
 #include "service/read_page_resolution.hh"
 
 class reconcilable_result;
@@ -204,6 +205,31 @@ void prepare_non_serial_read(query::read_command& cmd, bool read_frontiers);
 storage_proxy_coordinator_query_result make_non_serial_read_result(foreign_ptr<lw_shared_ptr<query::result>> result, const query::read_command& cmd,
         suggested_reconciliation_limit_exponents reconciliation_exponents, replicas_per_token_range last_replicas = {});
 
+// The current values which a round of storage_proxy::cas() checks the
+// request against: `prefetched`, the values which the replicas returned in
+// the round's PREPARE phase, if they agree; or else the result of `read`, a
+// read with `cmd` at QUORUM or LOCAL_QUORUM.
+//
+// `cmd` is the command of the whole CAS. The PREPARE phases of later rounds
+// read with it too.
+future<foreign_ptr<lw_shared_ptr<query::result>>> read_cas_values(foreign_ptr<lw_shared_ptr<query::result>> prefetched,
+        lw_shared_ptr<query::read_command> cmd,
+        noncopyable_function<future<storage_proxy_coordinator_query_result>(lw_shared_ptr<query::read_command>)> read);
+
+// The request of a SERIAL read. See storage_proxy::do_query_with_paxos().
+// cas() applies it to the current values of each round. It keeps the values
+// and changes nothing.
+class serial_read_request : public cas_request {
+    foreign_ptr<lw_shared_ptr<query::result>> _result;
+public:
+    std::optional<mutation> apply(foreign_ptr<lw_shared_ptr<query::result>> qr, const query::partition_slice& slice, api::timestamp_type ts,
+            cdc::per_request_options& cdc_opts) override;
+
+    // The result of the read: the values of the last round which applied
+    // the request.
+    storage_proxy_coordinator_query_result take_result();
+};
+
 struct storage_proxy_coordinator_mutate_options {
     cdc::per_request_options cdc_options;
     node_local_only node_local_only = node_local_only::no;
@@ -219,8 +245,6 @@ struct storage_proxy_cas_result {
     bool is_applied = false;
     db::large_data_violation_type large_data_violations = {};
 };
-
-class cas_request;
 
 class storage_proxy : public seastar::async_sharded_service<storage_proxy>, public peering_sharded_service<storage_proxy>, public service::endpoint_lifecycle_subscriber  {
 public:
