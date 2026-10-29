@@ -439,8 +439,12 @@ class coordinator {
     // Whether the query filters. The statement then reads with a filtering
     // pager.
     bool _filtering;
+    // The exponents of the limits of the reconciliations, and the largest
+    // row limit of their rounds, from the options of the statement's read.
+    service::reconciliation_limit_exponents _query_limit_exponents;
+    uint64_t _query_row_limit_cap = query::max_rows;
     // The exponents of the limits of the reconciliations of the current
-    // query, the largest row limit of their rounds, and the largest
+    // non-serial read, the largest row limit of their rounds, and the largest
     // exponents which they suggest, like storage_proxy::query_singular().
     service::reconciliation_limit_exponents _limit_exponents;
     uint64_t _row_limit_cap = query::max_rows;
@@ -1158,52 +1162,104 @@ class coordinator {
         return result;
     }
 
-    query_result finish(const schema& s, const query::read_command& cmd, foreign_ptr<lw_shared_ptr<query::result>> result) {
+    service::storage_proxy_coordinator_query_result finish(const schema& s, const query::read_command& cmd, foreign_ptr<lw_shared_ptr<query::result>> result) {
         result->ensure_counts();
         trace("result: {} partitions, {} rows, {}, cursor {}", *result->partition_count(), *result->row_count(), describe(result->is_short_read()),
                 describe(s, result->last_position()));
         return service::make_non_serial_read_result(std::move(result), cmd, _suggested_limit_exponents);
     }
 
-    // Like storage_proxy::do_query(), query_singular() and
-    // query_partition_key_range(). A scan splits only at the vnode
-    // boundaries of the schedule.
-    query_result do_query(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, dht::partition_range_vector ranges) {
-        // A replica may evict one or all of its cached queriers between
-        // pages, as when it needs their memory.
-        for (size_t i = 0; i < _caches.size(); ++i) {
-            size_t evicted = 0;
-            switch (choose(3, 0)) {
-            case 1:
-                evicted += _caches[i]->evict_one().get();
-                break;
-            case 2:
-                while (_caches[i]->evict_one().get()) {
-                    ++evicted;
+    // The PREPARE phase of a paxos round of a serial read of `range`, like
+    // paxos_response_handler::prepare_ballot() and
+    // paxos::paxos_state::prepare(). Returns the data which the participants
+    // agree on, or null if they do not.
+    foreign_ptr<lw_shared_ptr<query::result>> prepare(schema_ptr query_schema, const query::read_command& cmd, const dht::partition_range& range) {
+        const size_t participants = _replicas.size() - _opts.extra_replicas;
+        // The closest participant returns data, and the others digests.
+        const size_t data_replica = _local_replica && *_local_replica < participants ? *_local_replica : choose(participants, 0);
+        std::vector<size_t> order = std::views::iota(size_t(0), participants) | std::ranges::to<std::vector>();
+        shuffle(order);
+        foreign_ptr<lw_shared_ptr<query::result>> data;
+        std::optional<query::result_digest> digest;
+        bool digests_match = true;
+        for (auto i : order) {
+            // paxos_state::prepare() ignores a failed read, and its reply then
+            // has neither data nor a digest.
+            if (choose(2, 1) == 0) {
+                trace("  PREPARE: replica {} fails its read", i);
+                digests_match = false;
+                continue;
+            }
+            lw_shared_ptr<query::result> reply;
+            if (i == data_replica) {
+                reply = read_data(i, query_schema, cmd, query::result_options{query::result_request::result_and_digest, digest_algorithm()}, range);
+                trace("  PREPARE: replica {} data: {} rows, {}, {}", i, reply->row_count().value_or(0), describe(reply->is_short_read()),
+                        describe_position(*query_schema, *reply));
+                if (_local_replica != i) {
+                    // The wire does not tell a frontier from a last position,
+                    // and the receiver of a PREPARE reply keeps the position.
+                    reply->set_last_position(std::optional<full_position>(reply->wire_position()));
                 }
-                break;
+            } else {
+                reply = read_data(i, query_schema, cmd, query::result_options::only_digest(digest_algorithm()), range);
+                trace("  PREPARE: replica {} digest", i);
             }
-            if (evicted) {
-                trace("replica {} evicted {} cached queriers", i, evicted);
+            if (digest && *digest != *reply->digest()) {
+                digests_match = false;
+            }
+            digest = *reply->digest();
+            if (i == data_replica) {
+                data = make_foreign(std::move(reply));
             }
         }
-        const auto& slice = cmd->slice;
-        if (ranges.empty() || (slice.default_row_ranges().empty() && !slice.get_specific_ranges())) {
-            trace("nothing to read");
-            return service::storage_proxy_coordinator_query_result(make_foreign(make_lw_shared<query::result>()));
+        if (!digests_match || !data) {
+            trace("  PREPARE: no agreed data");
+            return {};
         }
-        if (_opts.page_size_in_bytes) {
-            const auto configured = cmd->max_result_size.value();
-            cmd->max_result_size = query::max_result_size(configured.soft_limit, configured.hard_limit, *_opts.page_size_in_bytes);
+        trace("  PREPARE: the participants agree on the data");
+        return data;
+    }
+
+    // A serial read, like storage_proxy::do_query_with_paxos() and
+    // storage_proxy::cas(). Each paxos round reads the current values, and
+    // proposes no change. A round whose proposal loses to a contending
+    // round starts over, up to three rounds.
+    service::storage_proxy_coordinator_query_result query_with_paxos(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd,
+            dht::partition_range_vector ranges) {
+        if (ranges.size() != 1 || !query::is_single_partition(ranges.front())) {
+            throw std::runtime_error("A serial read must read one partition");
         }
+        const auto& range = ranges.front();
+        service::serial_read_request request;
+        cdc::per_request_options cdc_opts;
+        for (size_t round = 1;; ++round) {
+            trace("paxos round {}: command: row limit {}, slice {}", round, cmd->get_row_limit(), cmd->slice);
+            auto prefetched = prepare(query_schema, *cmd, range);
+            auto values = service::read_cas_values(std::move(prefetched), cmd, [&] (lw_shared_ptr<query::read_command> read_cmd) {
+                return seastar::async([&, read_cmd = std::move(read_cmd)] () mutable {
+                    trace("paxos round {}: reading the current values", round);
+                    return query_non_serial(query_schema, std::move(read_cmd), {range});
+                });
+            }).get();
+            request.apply(std::move(values), cmd->slice, api::new_timestamp(), cdc_opts);
+            if (round < 3 && choose(2, 0) == 1) {
+                trace("paxos round {}: the proposal loses to a contending round", round);
+                continue;
+            }
+            return request.take_result();
+        }
+    }
+
+    // Like storage_proxy::do_query(), query_singular() and
+    // query_partition_key_range(), for a read which is not serial. A scan
+    // splits only at the vnode boundaries of the schedule.
+    service::storage_proxy_coordinator_query_result query_non_serial(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd,
+            dht::partition_range_vector ranges) {
+        _limit_exponents = _query_limit_exponents;
+        _row_limit_cap = _query_row_limit_cap;
+        _suggested_limit_exponents = {};
         service::prepare_non_serial_read(*cmd, _opts.read_frontiers);
-        // Like storage_proxy::get_tombstone_limit(), which gives the statement
-        // the configured limit only when empty_replica_pages is enabled.
-        if (!_opts.empty_replica_pages) {
-            cmd->tombstone_limit = static_cast<uint64_t>(query::tombstone_limit::max);
-        } else if (_opts.tombstone_limit) {
-            cmd->tombstone_limit = *_opts.tombstone_limit;
-        }
+        const auto& slice = cmd->slice;
         trace("command: row limit {}, partition limit {}, {}, slice {}", cmd->get_row_limit(), cmd->partition_limit,
                 slice.options.contains<query::partition_slice::option::allow_short_read>() ? "short reads allowed" : "no short reads", slice);
 
@@ -1267,6 +1323,48 @@ class coordinator {
             merger(std::move(r));
         }
         return finish(*query_schema, *cmd, merger.get());
+    }
+
+    // Like storage_proxy::do_query().
+    query_result do_query(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, dht::partition_range_vector ranges) {
+        // A replica may evict one or all of its cached queriers between
+        // pages, as when it needs their memory.
+        for (size_t i = 0; i < _caches.size(); ++i) {
+            size_t evicted = 0;
+            switch (choose(3, 0)) {
+            case 1:
+                evicted += _caches[i]->evict_one().get();
+                break;
+            case 2:
+                while (_caches[i]->evict_one().get()) {
+                    ++evicted;
+                }
+                break;
+            }
+            if (evicted) {
+                trace("replica {} evicted {} cached queriers", i, evicted);
+            }
+        }
+        const auto& slice = cmd->slice;
+        if (ranges.empty() || (slice.default_row_ranges().empty() && !slice.get_specific_ranges())) {
+            trace("nothing to read");
+            return service::storage_proxy_coordinator_query_result(make_foreign(make_lw_shared<query::result>()));
+        }
+        if (_opts.page_size_in_bytes) {
+            const auto configured = cmd->max_result_size.value();
+            cmd->max_result_size = query::max_result_size(configured.soft_limit, configured.hard_limit, *_opts.page_size_in_bytes);
+        }
+        // Like storage_proxy::get_tombstone_limit(), which gives the statement
+        // the configured limit only when empty_replica_pages is enabled.
+        if (!_opts.empty_replica_pages) {
+            cmd->tombstone_limit = static_cast<uint64_t>(query::tombstone_limit::max);
+        } else if (_opts.tombstone_limit) {
+            cmd->tombstone_limit = *_opts.tombstone_limit;
+        }
+        if (_opts.serial) {
+            return query_with_paxos(std::move(query_schema), std::move(cmd), std::move(ranges));
+        }
+        return query_non_serial(std::move(query_schema), std::move(cmd), std::move(ranges));
     }
 
 public:
@@ -1340,9 +1438,8 @@ public:
             service::reconciliation_limit_exponents limit_exponents, uint64_t row_limit_cap) {
         return seastar::async([this, query_schema = std::move(query_schema), cmd = std::move(cmd), ranges = std::move(ranges), limit_exponents,
                 row_limit_cap] () mutable {
-            _limit_exponents = limit_exponents;
-            _row_limit_cap = row_limit_cap;
-            _suggested_limit_exponents = {};
+            _query_limit_exponents = limit_exponents;
+            _query_row_limit_cap = row_limit_cap;
             // The filtering pager of an old coordinator sets the
             // per-partition limit to the page size, which is the row limit of
             // its commands, also for DISTINCT.
@@ -1478,6 +1575,9 @@ outcome harness::run(const read_case& c) {
     }
     if (opts.old_coordinator && opts.read_frontiers) {
         throw std::invalid_argument("A coordinator older than read_frontiers runs in a cluster which does not enable read_frontiers");
+    }
+    if (opts.serial && !(q.partitions && q.partitions->size() == 1)) {
+        throw std::invalid_argument("A serial read must read one partition");
     }
     if (opts.apply_repairs && opts.querier_cache) {
         throw std::invalid_argument("A case which applies repairs cannot keep queriers, because a cached querier reads the contents from before a repair");
@@ -1727,6 +1827,11 @@ read_case harness::shrink(read_case c) {
             candidate.options.old_coordinator = false;
             try_candidate(std::move(candidate));
         }
+        if (c.options.serial) {
+            auto candidate = c;
+            candidate.options.serial = false;
+            try_candidate(std::move(candidate));
+        }
         // Enabled features are the default, which the printed case omits.
         if (!c.options.empty_replica_pages) {
             auto candidate = c;
@@ -1824,6 +1929,9 @@ auto fmt::formatter<tests::paged_read::read_options>::format(const tests::paged_
     }
     if (o.old_coordinator) {
         fields.push_back(".old_coordinator = true");
+    }
+    if (o.serial) {
+        fields.push_back(".serial = true");
     }
     if (o.querier_cache) {
         fields.push_back(".querier_cache = true");

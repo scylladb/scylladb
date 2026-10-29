@@ -69,7 +69,9 @@ class cql_test_env;
 // storage_proxy::query_partition_key_range(). The glue of storage_proxy
 // around these decisions is production code too: prepare_non_serial_read()
 // prepares the command, and make_non_serial_read_result() makes the result
-// for the pager.
+// for the pager. A serial read runs paxos rounds with read_cas_values() and
+// serial_read_request, like storage_proxy::cas() and
+// storage_proxy::do_query_with_paxos().
 //
 // Each replica holds the mutations of its part of the history. It reads its
 // pages with the production page driver, replica::read_data_page() and
@@ -187,6 +189,22 @@ struct read_options {
     // commands, and the harness checks that each replica still takes one row
     // of each partition. Requires read_frontiers to be disabled.
     bool old_coordinator = false;
+    // Whether the query reads at the SERIAL consistency level, like
+    // storage_proxy::do_query_with_paxos(). Requires a query of one partition.
+    // The statement still runs at ALL, because select_statement would
+    // bounce a SERIAL read to the shard which owns the partition, and the
+    // harness runs on one shard. Only select_statement's choice of the
+    // shard differs.
+    //
+    // Each paxos round reads the current values. The replicas which count
+    // toward the consistency level take part in it, like with LOCAL_SERIAL.
+    // In the PREPARE phase, one of them returns data, the coordinator's own
+    // replica if it takes part, and the others return digests, all with the
+    // command of the whole read. If all of them reply and their digests
+    // match, the round uses the data. Otherwise it reads with a non-serial
+    // read. The schedule chooses which replicas fail their PREPARE read, and
+    // whether a round loses to a contending round and starts over.
+    bool serial = false;
     // Whether each replica keeps its queriers between pages in a querier
     // cache, like replica::database. Otherwise the replicas read every page
     // with new queriers.
@@ -222,10 +240,15 @@ struct read_options {
     //   replicas which replied before the decision, or from the replicas
     //   which count toward the consistency level;
     // - the order of the mutation replies in each reconciliation round.
+    // In each paxos round of a serial read, the seed chooses the replica
+    // which returns data in the PREPARE phase if the coordinator's own
+    // replica does not take part, which replicas fail their PREPARE read,
+    // and whether the round loses to a contending round.
     // nullopt makes the canonical choices: scans do not split, the
     // coordinator runs on replica 0, no replica evicts queriers, replica 0
     // gets the only data request, all replies arrive in replica order before
-    // the decision, and the reconciliation reads from all replicas.
+    // the decision, the reconciliation reads from all replicas, and the
+    // first paxos round succeeds without failed PREPARE reads.
     std::optional<uint32_t> schedule_seed;
 };
 
