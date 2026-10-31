@@ -149,6 +149,10 @@ struct option {
     // emits the option ahead of the schema and not with the config rows, which a restore may
     // apply late or skip.
     bool schema_prerequisite = false;
+    // For a text option whose value is a JSON document: ALTER also takes the value as a CQL
+    // literal, which reaches the option's parser rendered as JSON. Any other option rejects
+    // a literal.
+    bool accepts_cql_literal = false;
 
     constexpr value_type type() const {
         return static_cast<value_type>(default_value.index());

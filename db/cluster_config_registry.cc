@@ -311,6 +311,19 @@ constexpr bool all_registry_options_have_consistent_ranges() {
 static_assert(all_registry_options_have_consistent_ranges(),
         "A cluster config option's valid_range must match the option's type and contain its default");
 
+// A literal is rendered as text, so only a text option can take one.
+constexpr bool only_text_registry_options_accept_a_cql_literal() {
+    for (const auto& opt : registry_options) {
+        if (opt.accepts_cql_literal && opt.type() != value_type::text) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(only_text_registry_options_accept_a_cql_literal(),
+        "Only a text cluster config option can accept a CQL literal");
+
 // Empty in production. When a test injects options via add_test_only_option(), this holds
 // registry_options followed by the injected ones, and options()/find() consult it instead of
 // registry_options. Per-shard state, mirroring how the registry is otherwise stateless.
