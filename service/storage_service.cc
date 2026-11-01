@@ -6439,6 +6439,21 @@ future<locator::load_stats> storage_service::load_stats_for_tablet_based_tables(
         co_return std::move(ids);
     });
 
+    // The tables whose unrepaired sizes are worth measuring: those where the size-based auto
+    // repair trigger, their only reader, can fire. This is resolved the way the load balancer
+    // resolves it, so the two agree unless this node's yaml defaults differ from the topology
+    // coordinator's. A table left out is repaired on the repair interval alone, the same as
+    // one whose replica does not report yet, so an option change takes effect on the refresh
+    // that follows it.
+    table_ids_t unrepaired_size_table_ids;
+    for (const auto& id : table_ids) {
+        if (resolve_auto_repair_settings(_db.local(), _cluster_config.local(), id).size_fraction > 0) {
+            unrepaired_size_table_ids.insert(id);
+        }
+        co_await coroutine::maybe_yield();
+    }
+    slogger.debug("Reporting unrepaired tablet sizes for {} of {} tables", unrepaired_size_table_ids.size(), table_ids.size());
+
     // Helps with intra-node migration by serializing with changes to token metadata, so shards
     // participating in the migration will see migration in same stage, therefore preventing
     // double accounting (anomaly) in the reported size.
@@ -6455,7 +6470,7 @@ future<locator::load_stats> storage_service::load_stats_for_tablet_based_tables(
 
     // Each node combines a per-table load map from all of its shards and returns it to the coordinator.
     // So if there are 1k nodes, there will be 1k RPCs in total.
-    auto load_stats = co_await _db.map_reduce0([&table_ids, &this_host, &load_per_shard] (replica::database& db) -> future<locator::load_stats> {
+    auto load_stats = co_await _db.map_reduce0([&table_ids, &unrepaired_size_table_ids, &this_host, &load_per_shard] (replica::database& db) -> future<locator::load_stats> {
         locator::load_stats load_stats{};
         auto& tables_metadata = db.get_tables_metadata();
 
@@ -6465,7 +6480,7 @@ future<locator::load_stats> storage_service::load_stats_for_tablet_based_tables(
                 continue;
             }
 
-            locator::combined_load_stats combined_ls { table->table_load_stats() };
+            locator::combined_load_stats combined_ls { table->table_load_stats(unrepaired_size_table_ids.contains(id)) };
             load_stats.tables.emplace(id, std::move(combined_ls.table_ls));
             const uint64_t tablet_sizes = load_stats.tablet_stats[this_host].add_tablet_sizes(combined_ls.tablet_ls);
             if (!table->uses_logstor()) {

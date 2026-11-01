@@ -583,7 +583,9 @@ public:
     virtual utils::chunked_vector<storage_group_ptr> storage_groups_for_token_ranges(
             noncopyable_function<std::optional<dht::token_range>()> next_token_range) const = 0;
 
-    virtual locator::combined_load_stats table_load_stats() const = 0;
+    // `report_unrepaired_sizes` is whether the caller has a reader for the unrepaired size of
+    // each tablet; measuring it walks every sstable of the table, so it is skipped otherwise.
+    virtual locator::combined_load_stats table_load_stats(bool report_unrepaired_sizes) const = 0;
     virtual bool all_storage_groups_split() = 0;
     virtual future<> split_all_storage_groups(tasks::task_info tablet_split_task_info) = 0;
     virtual future<> maybe_split_compaction_group_of(size_t idx) = 0;

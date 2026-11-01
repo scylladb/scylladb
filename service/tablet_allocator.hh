@@ -37,7 +37,31 @@ struct auto_repair_stats {
     size_t enabled_nr = 0;
     // Number of tabelts with auto repair enabled that currently needs repair.
     size_t needs_repair_nr = 0;
+    // Of those, the ones each trigger selected. A tablet selected by more than one trigger
+    // is counted by each, so these do not sum to needs_repair_nr.
+    size_t needs_repair_by_time_nr = 0;
+    size_t needs_repair_by_size_nr = 0;
 };
+
+struct auto_repair_settings {
+    bool enabled;
+    std::chrono::seconds threshold;
+    // The size-based trigger: the fraction of a tablet that has to be unrepaired before
+    // it is repaired ahead of its interval, and the floor in bytes below which that
+    // fraction is not consulted at all. A fraction of 0 - the default - leaves the
+    // trigger off, so only the interval applies.
+    double size_fraction = 0;
+    int64_t min_size_in_bytes = 0;
+};
+
+// The effective auto repair settings for a table: the auto_repair_enabled and
+// auto_repair_threshold_in_seconds cluster config options resolved through the table -> keyspace
+// -> cluster chain, or, for an option no scope sets, the node's yaml defaults
+// (auto_repair_enabled_default, auto_repair_threshold_default_in_seconds).
+//
+// Also what a replica consults to tell whether anything reads the unrepaired sizes of a table.
+auto_repair_settings resolve_auto_repair_settings(const replica::database& db, const db::cluster_config_manager& cluster_config_manager,
+        table_id table);
 
 struct load_balancer_dc_stats {
     uint64_t calls = 0;
@@ -103,6 +127,8 @@ struct load_balancer_cluster_stats {
     uint64_t resizes_revoked = 0;
     uint64_t resizes_finalized = 0;
     uint64_t auto_repair_needs_repair_nr = 0;
+    uint64_t auto_repair_needs_repair_by_time_nr = 0;
+    uint64_t auto_repair_needs_repair_by_size_nr = 0;
     uint64_t auto_repair_enabled_nr = 0;
 
     uint64_t repairs_produced = 0;
