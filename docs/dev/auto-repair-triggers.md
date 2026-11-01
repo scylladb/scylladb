@@ -1,0 +1,51 @@
+# Auto repair triggers
+
+The tablet repair scheduler, part of the tablet load balancer (`service/tablet_allocator.cc`),
+selects tablets for automatic repair on two independent triggers. This document describes how
+the size-based one gets its input and how the two are combined. The options and their
+operational meaning are in the user documentation, `docs/features/automatic-repair.rst`; how
+the options are registered and resolved is in [cluster_config.md](cluster_config.md).
+
+## Triggers
+
+`needs_auto_repair()` evaluates every trigger for a tablet and selects it if any fires:
+
+- **Time**: the time since the tablet's last repair has reached
+  `auto_repair_threshold_in_seconds`. `0` disables this trigger only.
+- **Size**: the average unrepaired SSTable size of the tablet's replicas has reached
+  `auto_repair_threshold_size_fraction` of their average SSTable size, and at least
+  `auto_repair_threshold_min_size_in_bytes`. A fraction of `0` disables this trigger only.
+
+Each trigger is counted on its own (`auto_repair_needs_repair_by_time_nr`,
+`auto_repair_needs_repair_by_size_nr`), so a tablet both selected is counted by each.
+
+## How the unrepaired size reaches the coordinator
+
+Whether an SSTable is repaired follows from its `repaired_at` against the tablet's
+`sstables_repaired_at`, which only the replica can evaluate. The load stats RPC is the channel
+that carries per-tablet numbers to the topology coordinator, so the replica measures the
+unrepaired size there (`tablet_storage_group_manager::table_load_stats()`) and reports, per
+tablet, a `locator::tablet_unrepaired_size`:
+
+- `unrepaired_size`: the bytes of the SSTables repair has not covered.
+- `sstables_size`: the bytes of all SSTables. The fraction is taken of this, not of the tablet
+  size the balancer uses, which also counts logstor data that repair does not classify.
+- `sstables_repaired_at`: the tablet's repair state the measurement was taken against.
+
+The map travels beside `tablet_load_stats` in `load_stats`, not inside it: that struct is
+`final` in the IDL, so it cannot grow a field without breaking the wire format. Reporting it is
+gated by the `TABLET_UNREPAIRED_LOAD_STATS` cluster feature.
+
+Measuring walks every SSTable of a table, so a node does it only for tables where the trigger
+can fire: auto repair enabled, incremental repair available and a fraction above `0`.
+`storage_service::load_stats_for_tablet_based_tables()` decides that with
+`resolve_auto_repair_settings()`, the function the load balancer uses, so the two agree unless
+a node's `auto_repair_enabled_default` differs from the coordinator's.
+
+The coordinator uses a tablet's measurement only when every replica reported one taken against
+the tablet's current `sstables_repaired_at`. Load stats are refreshed periodically, so right
+after a repair the coordinator still holds pre-repair sizes; without that check it would select
+the tablet again on every round until the next refresh. In every other case - a replica that
+does not report, a table the replica leaves out, stale stats - the tablet is left to the time
+trigger. An option change that turns the size trigger on therefore takes effect on the load
+stats refresh that follows it.
