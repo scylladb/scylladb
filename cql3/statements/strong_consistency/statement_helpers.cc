@@ -65,7 +65,9 @@ std::optional<locator::tablet_version_block> tablet_version_block_for(const serv
 
 void reject_auto_repair_options_for_strong_consistency(const property_definitions& props) {
     for (const auto name : {db::cluster_config_registry::option_name::auto_repair_enabled,
-            db::cluster_config_registry::option_name::auto_repair_threshold_in_seconds}) {
+            db::cluster_config_registry::option_name::auto_repair_threshold_in_seconds,
+            db::cluster_config_registry::option_name::auto_repair_threshold_size_fraction,
+            db::cluster_config_registry::option_name::auto_repair_threshold_min_size_in_bytes}) {
         const sstring property(name);
         if (props.has_property(property) && !props.is_null_keyword(property)) {
             throw exceptions::configuration_exception(seastar::format(

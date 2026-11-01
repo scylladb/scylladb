@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -142,6 +143,29 @@ constexpr std::array registry_options = {
         .description = "Amount of free memory per shard, in MiB, which the background reclaimer tries to maintain. 0 disables background reclaiming",
         .scopes = node_oriented_scopes,
         .default_value = int64_t(logalloc::default_background_reclaim_goal >> 20),
+        .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
+    },
+    option{
+        .name = option_name::auto_repair_threshold_size_fraction,
+        .description = "Trigger automatic repair for a tablet once the average unrepaired size of its "
+                       "replicas reaches this fraction of their average SSTable size. 0 disables the "
+                       "size-based trigger, leaving only the time-based one",
+        .scopes = table_oriented_scopes,
+        .default_value = 0.0,
+        // The trigger compares this against the ratio of a tablet's unrepaired data to its
+        // total, which cannot exceed 1. A larger threshold would be stored and then never
+        // fire, and a table that also sets auto_repair_threshold_in_seconds to 0 would be left
+        // never repaired at all, with nothing to say why.
+        .valid_range = floating_point_range::make({0}, {1}),
+    },
+    option{
+        .name = option_name::auto_repair_threshold_min_size_in_bytes,
+        .description = "Floor for the size-based automatic repair trigger: a tablet is not repaired on "
+                       "the size threshold until the average unrepaired size of its replicas reaches "
+                       "this many bytes, even if its unrepaired fraction has reached "
+                       "auto_repair_threshold_size_fraction",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(10 * 1024 * 1024),
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
     },
 };
