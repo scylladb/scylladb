@@ -858,7 +858,7 @@ public:
         return *_single_sg;
     }
 
-    locator::combined_load_stats table_load_stats() const override {
+    locator::combined_load_stats table_load_stats(bool) const override {
         return locator::combined_load_stats{
             .table_ls = locator::table_load_stats{
                             .size_in_bytes = _single_sg->live_disk_space_used(),
@@ -1053,7 +1053,7 @@ public:
         return storage_group_for_id(storage_group_of(token));
     }
 
-    locator::combined_load_stats table_load_stats() const override;
+    locator::combined_load_stats table_load_stats(bool report_unrepaired_sizes) const override;
     bool all_storage_groups_split() override;
     future<> split_all_storage_groups(tasks::task_info tablet_split_task_info) override;
     future<> maybe_split_compaction_group_of(size_t idx) override;
@@ -4031,13 +4031,13 @@ bool has_size_on_pending (locator::tablet_transition_stage stage) {
     }
 }
 
-locator::combined_load_stats tablet_storage_group_manager::table_load_stats() const {
+locator::combined_load_stats tablet_storage_group_manager::table_load_stats(bool report_unrepaired_sizes) const {
     locator::table_load_stats table_stats;
     table_stats.split_ready_seq_number = _split_ready_seq_number;
 
     locator::tablet_load_stats tablet_stats;
     locator::tablet_unrepaired_load_stats tablet_unrepaired_stats;
-    const bool report_unrepaired_sizes = _t.get_sstables_manager().get_features().tablet_unrepaired_load_stats;
+    report_unrepaired_sizes = report_unrepaired_sizes && _t.get_sstables_manager().get_features().tablet_unrepaired_load_stats;
 
     for_each_storage_group([&] (size_t id, storage_group& sg) {
         auto tid = locator::tablet_id(id);
@@ -4119,8 +4119,8 @@ locator::combined_load_stats tablet_storage_group_manager::table_load_stats() co
     };
 }
 
-locator::combined_load_stats table::table_load_stats() const {
-    return _sg_manager->table_load_stats();
+locator::combined_load_stats table::table_load_stats(bool report_unrepaired_sizes) const {
+    return _sg_manager->table_load_stats(report_unrepaired_sizes);
 }
 
 void tablet_storage_group_manager::handle_tablet_split_completion(const locator::tablet_map& old_tmap, const locator::tablet_map& new_tmap) {
