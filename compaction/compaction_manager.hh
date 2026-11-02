@@ -149,8 +149,13 @@ private:
     std::unordered_map<compaction::compaction_group_view*, compaction_state> _compaction_state;
 
     // Purpose is to serialize all maintenance (non regular) compaction activity to reduce aggressiveness and space requirement.
+    // Cleanup is the exception, it is serialized by _cleanup_sem instead.
     // If the operation must be serialized with regular, then the per-table write lock must be taken.
     seastar::named_semaphore _maintenance_ops_sem = {1, named_semaphore_exception_factory{"maintenance operation"}};
+
+    // Serializes cleanups among themselves. They don't take _maintenance_ops_sem, so that a cleanup
+    // driven by a topology change is not queued behind user maintenance operations.
+    seastar::named_semaphore _cleanup_sem = {1, named_semaphore_exception_factory{"cleanup"}};
 
     // This semaphore ensures that off-strategy compaction will be serialized for
     // all tables, to limit space requirement and protect against candidates
