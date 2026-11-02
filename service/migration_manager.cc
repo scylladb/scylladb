@@ -43,7 +43,7 @@
 #include "replica/query.hh"
 #include "sstables/sstables.hh"
 #include "db/extensions.hh"
-#include "db/schema_applier.hh"
+#include "db/schema_and_topology_applier.hh"
 #include "db/schema_tables.hh"
 #include "types/user.hh"
 #include "db/system_keyspace.hh"
