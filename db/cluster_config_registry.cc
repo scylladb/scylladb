@@ -151,7 +151,7 @@ constexpr std::array registry_options = {
                        "replicas reaches this fraction of their average SSTable size. 0 disables the "
                        "size-based trigger, leaving only the time-based one",
         .scopes = table_oriented_scopes,
-        .default_value = 0.0,
+        .default_value = 0.1,
         // The trigger compares this against the ratio of a tablet's unrepaired data to its
         // total, which cannot exceed 1. A larger threshold would be stored and then never
         // fire, and a table that also sets auto_repair_threshold_in_seconds to 0 would be left
