@@ -49,3 +49,22 @@ the tablet again on every round until the next refresh. In every other case - a 
 does not report, a table the replica leaves out, stale stats - the tablet is left to the time
 trigger. An option change that turns the size trigger on therefore takes effect on the load
 stats refresh that follows it.
+
+## Plan order
+
+Only the head of a repair plan is scheduled; the rest is dropped and the plan is rebuilt on the
+next round. The plan is ordered by:
+
+1. User requests.
+2. Forced repairs (the `tablet_keep_repairing` error injection).
+3. `auto_repair_urgency()`, descending: the larger of the time since the last repair over the
+   repair interval and the unrepaired fraction over the size threshold. Either term reaching 1
+   is what selects the tablet.
+4. Unrepaired fraction, descending.
+5. Time since the last repair, descending.
+
+The size term of the urgency is capped at `max_auto_repair_size_urgency` (10), its bound at the
+default fraction of `0.1`, while the time term grows every round. A tablet selected by the
+interval is therefore never behind the ones selected on size alone for more than ten intervals,
+however small the fraction is set. The unrepaired fraction as the next key keeps size-selected tablets
+that sit at the cap ordered among themselves.
