@@ -16,6 +16,7 @@ import pytest
 from cassandra import InvalidRequest
 from contextlib import contextmanager
 from botocore import UNSIGNED
+from botocore.client import BaseClient
 from botocore.hooks import HierarchicalEmitter
 import boto3
 
@@ -235,6 +236,20 @@ def client_no_transform(client):
         yield client
     finally:
         client.meta.events = old_events
+
+# Temporarily attach custom headers before each SDK call is signed.
+@contextmanager
+def request_custom_headers(client_or_resource, headers):
+    client = client_or_resource if isinstance(client_or_resource, BaseClient) else client_or_resource.meta.client
+    def add_headers(params, **kwargs):
+        params['headers'].update(headers)
+
+    event = f'before-call.{client.meta.service_model.service_id.hyphenize()}'
+    client.meta.events.register(event, add_headers)
+    try:
+        yield
+    finally:
+        client.meta.events.unregister(event, add_headers)
 
 def is_aws(dynamodb):
     try:
