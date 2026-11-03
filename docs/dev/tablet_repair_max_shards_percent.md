@@ -78,8 +78,9 @@ No new transition stage, system.tablets column or RPC is needed.
 
 ### Reservation
 
-Candidates are sorted with user requests first, then by the time since their last repair,
-then by tablet id. A tablet needs all its replica hosts below their limit in the same plan.
+Candidates are sorted with user requests first, then by how far past its auto repair
+threshold each tablet is (see [auto repair triggers](auto-repair-triggers.md)), then by
+tablet id. A tablet needs all its replica hosts below their limit in the same plan.
 Without further rules, tablets later in the order that share only some of those hosts could
 take them one by one as they become free, and the earlier tablet would wait for as long as
 such tablets exist.
@@ -91,7 +92,7 @@ tablet that is at its limit starts no new repair, and a host below its limit kee
 free, so the tablet is scheduled once a repair in progress finishes on each host that is at
 its limit. Later candidates can still use the other free slots of those hosts. The tablet id
 in the sort order keeps the reservation on the same tablet from one plan to the next when
-repair times are equal.
+the other keys are equal.
 
 There is one reservation per plan, so at most one slot per host is held back at a time. A
 candidate rejected only by the per-shard streaming limit reserves nothing, as before.

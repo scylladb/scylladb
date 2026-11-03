@@ -14,6 +14,8 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "tablet_allocator_fwd.hh"
 #include "locator/token_metadata_fwd.hh"
+#include <chrono>
+#include <optional>
 #include <seastar/core/metrics.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/util/bool_class.hh>
@@ -62,6 +64,26 @@ struct auto_repair_settings {
 // Also what a replica consults to tell whether anything reads the unrepaired sizes of a table.
 auto_repair_settings resolve_auto_repair_settings(const replica::database& db, const db::cluster_config_manager& cluster_config_manager,
         table_id table);
+
+// How far past its own threshold a tablet is, which is what orders the repair plan: the larger
+// of the time since the last repair over the repair interval and the unrepaired fraction over
+// the size threshold. A term whose trigger is disabled, or whose measurement is missing, is 0.
+//
+// Reaching 1 on either term is what selects a tablet; ordering the selected ones by the larger
+// term is what keeps either trigger from holding the other back indefinitely. The size term is
+// bounded by 1/size_fraction and capped at max_auto_repair_size_urgency, while the time term
+// grows every round, so a time-selected tablet overtakes each size-selected one once more
+// intervals than that tablet's ratio have passed since its own last repair.
+//
+// The cap is what makes that bound hold for any fraction: without it, a fraction of 0.01 would
+// keep a wholly unrepaired tablet ahead of every tablet less than 100 intervals past its last
+// repair. It equals the bound at the default fraction of 0.1, which it therefore leaves as it
+// is. With a smaller fraction several size-selected tablets can sit at the cap; the plan
+// orders tablets of equal urgency by their unrepaired fraction, so those are still repaired
+// most unrepaired first.
+inline constexpr double max_auto_repair_size_urgency = 10;
+double auto_repair_urgency(std::chrono::seconds time_since_repair, std::chrono::seconds interval,
+        std::optional<double> unrepaired_fraction, double size_fraction);
 
 struct load_balancer_dc_stats {
     uint64_t calls = 0;
@@ -181,6 +203,31 @@ struct table_resize_plan {
 
         finalize_resize.merge(std::move(other.finalize_resize));
     }
+};
+
+// Which auto repair trigger selected a tablet. A tablet that both triggers selected counts
+// as selected by size, the trigger with the more specific thing to say about why; the plan
+// order itself comes from auto_repair_decision::urgency, which takes both into account.
+enum class auto_repair_trigger : uint8_t {
+    none,
+    // The tablet_keep_repairing error injection, which selects a tablet whatever the
+    // triggers say. It has a kind of its own so that a plan dump does not attribute an
+    // injected repair to a trigger that did not fire.
+    forced,
+    time,
+    size,
+};
+
+// The outcome of evaluating the auto repair triggers for one tablet.
+struct auto_repair_decision {
+    auto_repair_trigger trigger = auto_repair_trigger::none;
+    // How much of the tablet is unrepaired, set only when the size trigger selected it.
+    double unrepaired_fraction = 0;
+    // auto_repair_urgency() of the tablet, which orders the repair plan. 0 for a forced
+    // repair, which is ordered ahead of the rest regardless.
+    double urgency = 0;
+
+    explicit operator bool() const { return trigger != auto_repair_trigger::none; }
 };
 
 struct tablet_repair_plan {
