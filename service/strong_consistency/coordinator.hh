@@ -17,6 +17,16 @@
 #include <seastar/core/scheduling_specific.hh>
 #include <seastar/util/noncopyable_function.hh>
 
+namespace db {
+
+class cluster_config_manager;
+
+namespace cluster_config_registry {
+struct option;
+}
+
+}
+
 namespace gms {
 
 class gossiper;
@@ -90,6 +100,8 @@ private:
     groups_manager& _groups_manager;
     replica::database& _db;
     gms::gossiper& _gossiper;
+    const db::cluster_config_manager& _cluster_config_manager;
+    const db::cluster_config_registry::option& _no_leader_timeout_option;
     scheduling_group_key _stats_key;
 
     class replica_selector;
@@ -107,9 +119,15 @@ private:
         abort_source& as,
         bool needs_leader,
         const tracing::trace_state_ptr& trace_state);
+    // The Unavailable error for a request that needs the group's leader, when the group has
+    // had no leader for longer than strongly_consistent_tables_no_leader_timeout_in_seconds
+    // and fewer than a quorum of its voters are alive; null otherwise. Such a group is
+    // unlikely to get a leader before the request times out.
+    std::exception_ptr lost_quorum_error(const schema& schema, const raft_server& server,
+        const replica_selector& replicas, db::consistency_level cl) const;
 public:
     coordinator(groups_manager& groups_manager, replica::database& db, gms::gossiper& gossiper,
-        scheduling_group_key stats_key);
+        const db::cluster_config_manager& cluster_config_manager, scheduling_group_key stats_key);
 
     stats& get_stats() { return scheduling_group_get_specific<stats>(_stats_key); }
 
