@@ -483,6 +483,9 @@ public:
     struct ok {};
     using begin_read_result = std::variant<ok, raft::not_a_leader, need_wait_for_leader>;
     begin_read_result begin_read(abort_source&);
+
+    // How long this replica has known no leader of the group, zero while it knows one.
+    lowres_clock::duration no_leader_for() const;
 };
 
 } // namespace service::strong_consistency

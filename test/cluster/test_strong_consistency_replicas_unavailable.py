@@ -249,9 +249,10 @@ async def test_no_quorum_times_out_and_relaxed_read_answers(manager: ScyllaClust
     driver-facing Scylla bug that a forwarded timeout triggers is kept out of the way
     here (driver retries off) and pinned by its own test.
 
-    Today "replicas alive but no quorum" surfaces as a timeout after the full wait rather
-    than as an immediate Unavailable; failing fast once the quorum is lost is tracked as
-    SCYLLADB-2574. Should the product go that way, the timeout assertions below flip.
+    The requests wait for a leader: strongly_consistent_tables_no_leader_timeout_in_seconds
+    is an hour, and only after that would they fail at once (see
+    test_no_quorum_fails_fast_after_no_leader_timeout). One case sets it to 0, which
+    disables failing at once.
     """
     async with sc_table(manager, no_leader_timeout_in_seconds=no_leader_timeout_in_seconds) as (cql, host_of, table, (group_id, leader, followers, non_replica)):
         alive = leader if survivor == "leader" else followers[0]
@@ -340,7 +341,6 @@ async def test_no_quorum_counts_leader_waits(manager: ScyllaClusterManager, scal
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(reason="SCYLLADB-2574: with no leader, a request waits for one until its timeout")
 async def test_no_quorum_fails_fast_after_no_leader_timeout(manager: ScyllaClusterManager):
     """
     Verify that once the only live replica of three, a follower, has had no raft leader
@@ -415,7 +415,6 @@ async def test_no_quorum_fails_fast_after_no_leader_timeout(manager: ScyllaClust
 
 @pytest.mark.asyncio
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
-@pytest.mark.xfail(reason="SCYLLADB-2574: with no leader, a request waits for one until its timeout")
 async def test_no_quorum_of_old_voters_mid_migration_fails_fast(manager: ScyllaClusterManager):
     """
     Verify that a QUORUM read fails at once with Unavailable while the tablet's raft group
