@@ -185,6 +185,10 @@ public:
         return _persisted_schema_changes.back().change;
     }
 
+    // The group0 schema version of the last applied announcement of `version`, from the
+    // entries not yet in the row and the row's list, or nullopt if neither has it.
+    std::optional<table_schema_version> listed_group0_schema_version(table_schema_version version) const;
+
     // Give up every segment reference this group holds, for a group being destroyed
     // deliberately; see raft_commitlog::release_all().
     void release_all();
