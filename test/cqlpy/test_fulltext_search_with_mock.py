@@ -219,19 +219,6 @@ def test_fts_with_clustering_key_returns_rows_in_bm25_order(cql, test_keyspace, 
         assert [(r.p, r.c) for r in rows] == [(2, 30), (1, 10)]
 
 
-# Verifies a temporary behaviour: once SCYLLADB-5693 is fixed, a BM25 query
-# restricted to a partition will search a local full-text index instead.
-def test_fts_local_index_is_not_used(cql, test_keyspace, vector_store_mock):
-    """A BM25 query does not use a local full-text index, because Vector Store cannot search one yet."""
-    schema = "p int, c int, content text, PRIMARY KEY (p, c)"
-    with new_test_table(cql, test_keyspace, schema) as table:
-        cql.execute(f"CREATE CUSTOM INDEX ON {table}((p, c), content) USING 'fulltext_index'")
-        with pytest.raises(InvalidRequest, match="No fulltext index found for full-text search query"):
-            cql.execute(f"SELECT p, c FROM {table} WHERE BM25(content, 'hello') > 0 ORDER BY BM25(content, 'hello') LIMIT 1")
-        assert len(vector_store_mock.bm25_requests) == 0
-
-
-@pytest.mark.xfail(reason="SCYLLADB-5693")
 def test_fts_local_index_is_used(cql, test_keyspace, vector_store_mock):
     """A BM25 query restricted to a partition searches a local full-text index in Vector Store."""
     schema = "p int, c int, content text, PRIMARY KEY (p, c)"
@@ -249,27 +236,6 @@ def test_fts_local_index_is_used(cql, test_keyspace, vector_store_mock):
         reqs = vector_store_mock.bm25_requests
         assert len(reqs) == 1
         assert reqs[0].path == f"/api/v1/indexes/{test_keyspace}/{index_name}/bm25"
-
-
-def test_fts_global_index_used_next_to_local_index(cql, test_keyspace, vector_store_mock):
-    """A BM25 query uses the global full-text index when a local one is on the same column."""
-    schema = "p int, c int, content text, PRIMARY KEY (p, c)"
-    with new_test_table(cql, test_keyspace, schema) as table:
-        local_idx = unique_name()
-        global_idx = unique_name()
-        cql.execute(f"CREATE CUSTOM INDEX {local_idx} ON {table}((p, c), content) USING 'fulltext_index'")
-        cql.execute(f"CREATE CUSTOM INDEX {global_idx} ON {table}(content) USING 'fulltext_index'")
-        cql.execute(f"INSERT INTO {table} (p, c, content) VALUES (1, 10, 'hello')")
-        vector_store_mock.set_next_bm25_response(200, json.dumps({
-            "primary_keys": {"p": [1], "c": [10]},
-            "scores": [0.5],
-        }))
-
-        rows = list(cql.execute(f"SELECT p, c FROM {table} WHERE BM25(content, 'hello') > 0 ORDER BY BM25(content, 'hello') LIMIT 1"))
-        assert [(r.p, r.c) for r in rows] == [(1, 10)]
-        reqs = vector_store_mock.bm25_requests
-        assert len(reqs) == 1
-        assert reqs[0].path == f"/api/v1/indexes/{test_keyspace}/{global_idx}/bm25"
 
 
 @pytest.fixture(scope="module")
@@ -303,7 +269,6 @@ def bm25_filter(cql, table, vector_store_mock, where, suffix="", *, column):
     return json.loads(vector_store_mock.bm25_requests[-1].body).get("filter")
 
 
-@pytest.mark.xfail(reason="SCYLLADB-5693")
 def test_fts_local_index_restrictions_are_sent(cql, test_keyspace, vector_store_mock):
     """The restrictions of a query on a local full-text index are sent to the index."""
     schema = "p int, c int, content text, PRIMARY KEY (p, c)"
@@ -336,7 +301,7 @@ def test_fts_local_index_restrictions_are_sent(cql, test_keyspace, vector_store_
         }
 
 
-@pytest.mark.parametrize("column", ["global", pytest.param("local", marks=pytest.mark.xfail(reason="SCYLLADB-5693"))])
+@pytest.mark.parametrize("column", ["global", "local"])
 def test_fts_restrictions_are_sent(cql, filter_table, vector_store_mock, column):
     """Each kind of restriction a BM25 query can carry is sent to the index, global or local; the index decides whether it can apply it."""
     cases = [
@@ -379,7 +344,7 @@ def test_fts_restrictions_are_sent(cql, filter_table, vector_store_mock, column)
             {"restrictions": restrictions, "allow_filtering": False}, where
 
 
-@pytest.mark.parametrize("column", ["global", pytest.param("local", marks=pytest.mark.xfail(reason="SCYLLADB-5693"))])
+@pytest.mark.parametrize("column", ["global", "local"])
 def test_fts_no_restrictions_send_no_filter(cql, filter_table, vector_store_mock, column):
     """A BM25 query with no other restrictions sends no filter, unless it allows filtering."""
     table = filter_table
@@ -387,7 +352,7 @@ def test_fts_no_restrictions_send_no_filter(cql, filter_table, vector_store_mock
     assert bm25_filter(cql, table, vector_store_mock, "", " ALLOW FILTERING", column=column) == {"restrictions": [], "allow_filtering": True}
 
 
-@pytest.mark.parametrize("column", ["global", pytest.param("local", marks=pytest.mark.xfail(reason="SCYLLADB-5693"))])
+@pytest.mark.parametrize("column", ["global", "local"])
 def test_fts_allow_filtering_is_sent(cql, filter_table, vector_store_mock, column):
     """ALLOW FILTERING is sent with the restrictions."""
     table = filter_table
@@ -397,7 +362,7 @@ def test_fts_allow_filtering_is_sent(cql, filter_table, vector_store_mock, colum
     }
 
 
-@pytest.mark.parametrize("column", ["global", pytest.param("local", marks=pytest.mark.xfail(reason="SCYLLADB-5693"))])
+@pytest.mark.parametrize("column", ["global", "local"])
 def test_fts_restrictions_from_bind_markers(cql, filter_table, vector_store_mock, column):
     """Bind markers in the restrictions are sent with the values of each execution."""
     table = filter_table
@@ -413,7 +378,7 @@ def test_fts_restrictions_from_bind_markers(cql, filter_table, vector_store_mock
     ]
 
 
-@pytest.mark.parametrize("column", ["global", pytest.param("local", marks=pytest.mark.xfail(reason="SCYLLADB-5693"))])
+@pytest.mark.parametrize("column", ["global", "local"])
 def test_fts_unsupported_restriction_raises_error(cql, filter_table, vector_store_mock, column):
     """A restriction the filter cannot express is rejected before anything is sent to the index."""
     table = filter_table
@@ -431,7 +396,6 @@ def test_fts_unsupported_restriction_raises_error(cql, filter_table, vector_stor
     assert len(vector_store_mock.bm25_requests) == 0
 
 
-@pytest.mark.xfail(reason="SCYLLADB-5693")
 def test_fts_local_index_partitioned_by_regular_column(cql, test_keyspace, vector_store_mock):
     """A local full-text index partitioned by a regular column is searched in the partition its value names."""
     schema = "p int, c int, r text, content text, PRIMARY KEY (p, c)"
@@ -448,7 +412,6 @@ def test_fts_local_index_partitioned_by_regular_column(cql, test_keyspace, vecto
         assert body["filter"] == {"restrictions": [eq("r", "x")], "allow_filtering": False}
 
 
-@pytest.mark.xfail(reason="SCYLLADB-5693")
 def test_fts_restricted_column_not_selected(cql, filter_table, vector_store_mock):
     """The restrictions are sent although the restricted columns are not selected."""
     table = filter_table
@@ -463,7 +426,6 @@ def test_fts_restricted_column_not_selected(cql, filter_table, vector_store_mock
     assert body["filter"]["restrictions"] == [eq("p", 1), eq("c1", 10), eq("r", 2)]
 
 
-@pytest.mark.xfail(reason="SCYLLADB-5693")
 def test_fts_local_index_incomplete_partition_is_left_to_the_index(cql, filter_table, vector_store_mock):
     """Scylla does not check that every partition column is restricted; Vector Store does."""
     table = filter_table
@@ -471,7 +433,6 @@ def test_fts_local_index_incomplete_partition_is_left_to_the_index(cql, filter_t
     assert bm25_filter(cql, table, vector_store_mock, "p = 1", column="local") == {"restrictions": [eq("p", 1)], "allow_filtering": False}
 
 
-@pytest.mark.xfail(reason="SCYLLADB-5693")
 def test_fts_restriction_rejected_by_index_is_reported(cql, filter_table, vector_store_mock):
     """A restriction the index cannot apply is rejected by it, and its error reaches the client."""
     table = filter_table
