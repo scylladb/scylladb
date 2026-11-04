@@ -64,6 +64,14 @@
 
 static logging::logger clogger("commitlog");
 
+// The shard that deletes the file of segment `id` after replay, on a node
+// with `shards` shards. It is the shard that wrote the segment, so that one
+// shard orders the delete with the deletes of its newer segments. The
+// segments of a shard that no longer exists go to one of the remaining ones.
+static unsigned shard_deleting_segment(db::segment_id_type id, unsigned shards) {
+    return db::replay_position(id).shard_id() % shards;
+}
+
 using namespace std::chrono_literals;
 
 class crc32_nbo {
@@ -4283,6 +4291,20 @@ future<std::vector<sstring>> db::commitlog::get_segments_to_replay() const {
 
 future<> db::commitlog::delete_segments(std::vector<sstring> files) const {
     return _segment_manager->delete_segments(std::move(files));
+}
+
+std::vector<std::vector<sstring>> db::commitlog::split_segments_for_delete(std::vector<sstring> paths, unsigned shards) {
+    std::vector<std::vector<sstring>> groups(shards);
+    for (auto& path : paths) {
+        unsigned shard = 0;
+        try {
+            shard = shard_deleting_segment(descriptor(path).id, shards);
+        } catch (...) {
+            // not a segment name: group 0
+        }
+        groups[shard].push_back(std::move(path));
+    }
+    return groups;
 }
 
 future<> db::commitlog::rename_segment(sstring from, sstring to, const db::extensions* exts) {
