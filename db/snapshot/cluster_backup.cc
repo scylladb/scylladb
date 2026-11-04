@@ -26,6 +26,7 @@
 #include "db/config.hh"
 #include "db/snapshot-ctl.hh"
 #include "db/system_distributed_keyspace.hh"
+#include "gms/feature_service.hh"
 #include "locator/token_metadata.hh"
 #include "mutation/timestamp.hh"
 #include "repair/incremental.hh"
@@ -41,6 +42,7 @@
 #include "utils/error_injection.hh"
 #include "utils/upload_progress.hh"
 #include "utils/memory_data_sink.hh"
+#include "utils/io-wrappers.hh"
 #include "idl/snapshot_backup.dist.hh"
 #include "utils/assert.hh"
 
@@ -489,11 +491,56 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
                 }
             }
 
-            auto client = manager.get_endpoint_client(dst.endpoint);
             auto prefix = db::snapshot::snapshot_meta_location(dst.prefix, t, snapshot_name);
-            output_stream<char> out(client->make_upload_sink(sstables::object_name(dst.bucket, prefix, "manifest.json"), sstables::object_storage_attributes{}, &as));
-            auto streamer = json::stream_object(std::move(manifest));
-            co_await streamer(std::move(out));
+            if (manager.is_known_endpoint(dst.endpoint)) {
+                auto client = manager.get_endpoint_client(dst.endpoint);
+                output_stream<char> out(client->make_upload_sink(sstables::object_name(dst.bucket, prefix, "manifest.json"), sstables::object_storage_attributes{}, &as));
+                auto streamer = json::stream_object(std::move(manifest));
+                co_await streamer(std::move(out));
+            } else {
+                snap_log.info("Endpoint {}:{} not defined on this node. Will attempt call via remote node", dst.endpoint, dst.bucket);
+
+                if (!snap_ctl.sp().local().features().store_backup_snapshot_manifest) {
+                    throw std::invalid_argument("Cannot send manifest to other node(s). Feature 'store_backup_snapshot_manifest' is not available in cluster");
+                }
+
+                bool done = false;
+                for (auto& n : nodes_for_location) {
+                    if (!info.datacenters.contains(n.datacenter)) {
+                        continue;
+                    }
+
+                    bytes_ostream data;
+                    output_stream<char> out(create_memory_sink(data));
+
+                    std::exception_ptr e;
+                    try {
+                        co_await manifest.write(out);
+                    } catch (...) {
+                        e = std::current_exception();
+                    }
+
+                    co_await out.close();
+
+                    if (e) {
+                        std::rethrow_exception(e);
+                    }
+
+                    as.check();
+
+                    try {
+                        co_await ser::snapshot_backup_rpc_verbs::send_store_backup_snapshot_manifest(&snap_ctl.ms(), n.node, snapshot_name, dst.endpoint, dst.bucket, prefix, std::move(data));
+                        done = true;
+                        break;
+                    } catch (...) {
+                        snap_log.warn("Error uploading manifest via node {}: {}", n.node, std::current_exception());
+                    }
+                }
+                if (!done) {
+                    throw std::runtime_error(fmt::format("Could not upload manifest via any node for datacenters {}", info.datacenters));
+                }
+            }
+
             total_progress.completed += 1;
         });
 
@@ -954,4 +1001,23 @@ db::snapshot::backup_sstables(db::snapshot_ctl& snap, table_id table_id, std::st
             co_await coroutine::return_exception_ptr(std::move(p));
         }
     });
+}
+
+future<>
+db::snapshot::write_backup_manifest(sstables::storage_manager& manager, sstring tag,  snapshot_dc_location location, bytes_ostream manifest, abort_source* as) {
+    snap_log.debug("Writing manifest for snapshot {} -> {}", tag, location);
+    auto client = manager.get_endpoint_client(location.endpoint);
+    output_stream<char> out(client->make_upload_sink(sstables::object_name(location.bucket, location.prefix, "manifest.json"), sstables::object_storage_attributes{}, as));
+    std::exception_ptr e;
+    try {
+        for (auto&& view : manifest) {
+            co_await out.write(reinterpret_cast<const char*>(view.data()), view.size());
+        }
+    } catch (...) {
+        e = std::current_exception();
+    }
+    co_await out.close();
+    if (e) {
+        std::rethrow_exception(e);
+    }
 }

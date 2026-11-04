@@ -72,11 +72,25 @@ snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::stor
         }
         return clear_snapshot(std::move(tag), {}, "");
     });
+    ser::snapshot_backup_rpc_verbs::register_store_backup_snapshot_manifest(&_ms, [this](sstring tag, sstring endpoint, sstring bucket, sstring prefix, bytes_ostream manifest) {
+        // run under gate, just for symmetry with other ops. At least ensures we don't fail this due to
+        // shutdown.
+        return with_gate(_ops, [&] {
+            auto location = snapshot_dc_location{
+                .endpoint = std::move(endpoint),
+                .bucket = std::move(bucket),
+                .prefix = std::move(prefix),
+            };
+            return snapshot::write_backup_manifest(_storage_manager.container().local(), std::move(tag), std::move(location), std::move(manifest));
+        });
+    });
+
 }
 
 future<> snapshot_ctl::stop() {
     co_await ser::snapshot_backup_rpc_verbs::unregister_backup_snapshot_sstables(&_ms);
     co_await ser::snapshot_backup_rpc_verbs::unregister_clear_snapshot_directory(&_ms);
+    co_await ser::snapshot_backup_rpc_verbs::unregister_store_backup_snapshot_manifest(&_ms);
     co_await disable_all_operations();
     co_await _task_manager_module->stop();
 }

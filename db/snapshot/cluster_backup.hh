@@ -19,6 +19,10 @@
 #include "schema/schema_fwd.hh"
 #include "utils/chunked_vector.hh"
 
+namespace seastar {
+class abort_source;
+}
+
 namespace db {
 class snapshot_ctl;
 class snapshot_table_helper;
@@ -32,6 +36,12 @@ namespace replica {
     class database;
     class table;
 }
+
+namespace sstables {
+    class storage_manager;
+}
+
+class bytes_ostream;
 
 namespace db::snapshot {
 
@@ -66,5 +76,8 @@ backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_
 // the tag is unknown, or when a snapshot or a backup of it is in progress.
 future<tasks::task_id>
 start_cluster_clear_snapshot(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name);
+
+future<>
+write_backup_manifest(sstables::storage_manager&, sstring tag, snapshot_dc_location location, bytes_ostream manifest, abort_source* = nullptr);
 
 }
