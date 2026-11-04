@@ -92,20 +92,34 @@ struct raft_seal {
 // a value: the cell is written at next_raft_groups_row_timestamp().
 mutation make_seals_mutation(raft::group_id gid, shard_id shard, std::span<const raft_seal> seals);
 
+// Builds the mutation which makes `seal` the promoted seal of the group `gid` hosted
+// on `shard`, and leaves of `seals` only the ones newer than it.
+mutation make_promote_seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal,
+        std::span<const raft_seal> seals);
+
 // The seals of a group as its system.raft_groups row holds them.
 class seal_ledger {
     // Oldest first.
     std::vector<raft_seal> _seals;
+    std::optional<raft_seal> _promoted_seal;
 
 public:
-    // Replaces the seals with the row's.
+    // Replaces the seals and the promoted seal with the row's.
     void seed_seals(const cql3::untyped_result_set_row& row);
 
-    // Adds the seal if it is newer than the last one, so that adding the same seal
-    // twice keeps one copy. Only in memory: make_seals_mutation() writes the row.
+    // Adds the seal if it is newer than the last one and than the promoted one, so that
+    // adding the same seal twice keeps one copy and a promoted seal stays out. Only in
+    // memory: make_seals_mutation() writes the row.
     void add_seal(raft_seal seal);
     const std::vector<raft_seal>& seals() const noexcept {
         return _seals;
+    }
+    // Makes the pending seal at `idx` the promoted one and removes it and every older
+    // seal; nothing if no seal is pending there. Only in memory:
+    // make_promote_seal_mutation() writes the row.
+    void promote_seal(raft::index_t idx);
+    const std::optional<raft_seal>& promoted_seal() const noexcept {
+        return _promoted_seal;
     }
 };
 
@@ -205,6 +219,12 @@ public:
     const std::vector<raft_seal>& seals() const noexcept {
         return _ledger.seals();
     }
+    void promote_seal(raft::index_t idx) {
+        _ledger.promote_seal(idx);
+    }
+    const std::optional<raft_seal>& promoted_seal() const noexcept {
+        return _ledger.promoted_seal();
+    }
 
     // What the row of a bootstrapped group holds, apart from the vote and the resize
     // markers.
@@ -220,7 +240,8 @@ public:
     // which commitlog replay needs: it runs before any group exists.
 
     // Deletes the group's row, which is everything this shard persists about it: term and
-    // vote, the snapshot descriptor, the resize markers, the truncate record and the seals.
+    // vote, the snapshot descriptor, the resize markers, the truncate record, the seals and
+    // the promoted seal.
     //
     // Called when a replica leaves the group, so that a tablet migrated back to this shard
     // later rejoins with no history of its previous membership. Without it the replica

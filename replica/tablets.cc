@@ -184,6 +184,8 @@ schema_ptr make_group0_raft_schema(sstring name) {
 //                   apply(), not by a release
 //   seals           index -> timestamp of each seal: the points of the log at which
 //                   the tablet's data is cut. Frozen, so every write sets them all
+//   promoted_seal   (index, timestamp) of the newest seal every replica has reached.
+//                   Promoting a seal takes it and every older one out of seals
 schema_ptr make_tablet_raft_groups_schema(sstring name) {
     if (!strongly_consistent_tables_enabled) {
         on_internal_error(tablet_logger, "Can't create raft table for strongly consistent tablets when the feature is disabled");
@@ -210,6 +212,7 @@ schema_ptr make_tablet_raft_groups_schema(sstring name) {
         .with_column("last_truncate_request_id", uuid_type)
         .with_column("truncate_index", long_type)
         .with_column("seals", map_type_impl::get_instance(long_type, long_type, false))
+        .with_column("promoted_seal", tuple_type_impl::get_instance({long_type, long_type}))
         .with_hash_version()
         .set_caching_options(caching_options::get_disabled_caching_options())
         .set_comment("Persisted RAFT votes and snapshot info for strongly consistent tablets")
