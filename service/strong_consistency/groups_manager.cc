@@ -892,6 +892,12 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
             // There's no reason to abort this operation in any other case.
             co_await state.server->read_barrier(nullptr);
 
+            // We load the truncate record before we scan the stored data, so that nothing suspends
+            // between the scan and the seeding of the clock below. A scan which runs before a resize is
+            // finalized may miss writes of the parent. The finalization raises the clock of the leader
+            // of a child only if the clock is already seeded, so the clock seeded from such a scan has
+            // to be in place by then.
+            const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
             const auto last_timestamp = schema->table().get_max_timestamp_for_token_range(range);
             if (!last_timestamp) {
                 // storage_service::cleanup_tablet() removes the storage of a tablet only after
@@ -899,7 +905,6 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
                 on_internal_error(logger, ::format("leader_info_updater({}, group_id={}): the range is not stored by this shard",
                         tablet, gid));
             }
-            const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
             // The leadership may have changed during the barrier. The next pass re-checks
             // it without yielding, so a stale value is never handed out.
             state.leader_info = leader_info {
@@ -1410,9 +1415,20 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             // The group serves a tablet of its own, so if a resize created it, that resize was
             // finalized. We check this on its own rather than with the case below, because a single
             // token metadata change can carry both the finalization of one resize and the start of
-            // another in which this group is the parent. It goes before the group gets its own
-            // priority members below: from then on, the parent's leader_info_updater() finds no
-            // children to give its leader to.
+            // another in which this group is the parent.
+            //
+            // From now on the child takes writes directly, and they have to sort after every write of
+            // its parent, so they have to use timestamps higher than end_resize_ts. A clock which is
+            // seeded from now on finds every write of the parent in the stored data, because this
+            // replica has applied end_resize, so we raise only a clock which is already seeded.
+            if (const auto end_resize_ts = _resize_tracker.parent_end_resize_timestamp(id)) {
+                if (const auto it = _raft_groups.find(id); it != _raft_groups.end() && it->second.leader_info) {
+                    auto& clock = it->second.leader_info->last_timestamp;
+                    clock = std::max(clock, *end_resize_ts);
+                }
+            }
+            // This goes before the group gets its own priority members below: from then on, the
+            // parent's leader_info_updater() finds no children to give its leader to.
             _resize_tracker.finalize_resize(id);
 
             // A resize this replica has observed only ever ends by the tablet map being replaced,
