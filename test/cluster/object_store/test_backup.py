@@ -2386,18 +2386,22 @@ async def do_test_snapshot_on_all_nodes(manager: ScyllaClusterManager,
                 #todo: clear snapshot
                 pass
 
-async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
+async def do_run_cluster_backup(object_storages: dict, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
     """
     Helper to run a cluster backup
     """
+
     cql = manager.get_cql()
     s = servers[0]
 
-    # one location per datacenter, the manifest checked below is the one of s.datacenter
-    prefixes = {dc: prefix if dc == s.datacenter else f"{prefix}_{dc}" for dc in sorted({ss.datacenter for ss in servers})}
-    locations = [{"datacenter": dc, "endpoint": object_storage.address, "bucket": object_storage.bucket_name, "prefix": dc_prefix}
-                 for dc, dc_prefix in prefixes.items()]
-    backup_tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, locations, tables = [cf])
+    backup_tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, [
+        {
+            "datacenter": dc,
+            "endpoint": o.address,
+            "bucket": o.bucket_name,
+            "prefix": prefix
+        } for dc, (o, prefix) in object_storages.items()
+    ], tables = [cf])
 
     backup_status = await manager.api.wait_task(s.ip_addr, backup_tid)
     assert backup_status is not None and backup_status.get('state') == 'done', "Cluster backup failed"
@@ -2410,46 +2414,57 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     snap = read(f"SELECT * FROM system_distributed.snapshots WHERE name = '{snapshot_name}'")
     assert len(snap) == 1
 
-    table_id = await manager.get_table_or_view_id(ks, cf)
+    manifests = []
+    for object_storage, prefix in set(object_storages.values()):
+        dcs = { dc for dc, (o, _) in object_storages.items() if o == object_storage }
+        objects = set(os.path.basename(o.key) for o in
+                      object_storage.get_resource().Bucket(object_storage.bucket_name).
+                      objects.filter(Prefix=f"{prefix}/sstables"))
 
-    objects = set(os.path.basename(o.key) for o in
-                  object_storage.get_resource().Bucket(object_storage.bucket_name).
-                  objects.filter(Prefix=f"{prefix}/sstables"))
+        manifest_obj = object_storage.get_resource().Bucket(object_storage.bucket_name).Object(f"{prefix}/snapshots/{ks}/{cf}/{snapshot_name}/manifest.json").get()
+        manifest = json.load(manifest_obj['Body'])
 
-    manifest_obj = object_storage.get_resource().Bucket(object_storage.bucket_name).Object(f"{prefix}/snapshots/{ks}/{cf}/{snapshot_name}/manifest.json").get()
-    manifest = json.load(manifest_obj['Body'])
+        # the manifest of a table with no sstables has no 'sstables' key
+        manifest_sstables = [sst['toc_name'] for sst in manifest.get('sstables', [])]
 
-    # the manifest of a table with no sstables has no 'sstables' key
-    manifest_sstables = [sst['toc_name'] for sst in manifest.get('sstables', [])]
+        # every sstable the manifest names must have made it into the bucket
+        missing = [sst for sst in manifest.get('sstables', []) if sst['toc_name'] not in objects]
+        assert not missing, f"manifest references sstables that were not uploaded: {[(sst['node'], sst['toc_name']) for sst in missing]}"
 
-    # every sstable the manifest names must have made it into the bucket
-    missing = [sst for sst in manifest.get('sstables', []) if sst['toc_name'] not in objects]
-    assert not missing, f"manifest references sstables that were not uploaded: {[(sst['node'], sst['toc_name']) for sst in missing]}"
+        for dc in dcs:
+            locations = read(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{snapshot_rows_name(cql, snapshot_name)}' AND datacenter = '{dc}'")
+            assert len(locations) == 1
+            assert locations[0].state >= 3
+            assert locations[0].endpoint == object_storage.address
+            assert locations[0].bucket == object_storage.bucket_name
+            assert locations[0].prefix == prefix
 
-    for ss in servers:
-        locations = read(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{snapshot_rows_name(cql, snapshot_name)}' AND datacenter = '{ss.datacenter}'")
-        assert len(locations) == 1
-        assert locations[0].state >= 3
-        assert locations[0].endpoint == object_storage.address
-        assert locations[0].bucket == object_storage.bucket_name
-        assert locations[0].prefix == prefixes[ss.datacenter]
+        for ss in servers:
+            if not ss.datacenter in dcs:
+                continue
 
-        sstables = read(f"""
-                    SELECT * FROM system_distributed.snapshot_sstables WHERE 
-                    snapshot_name = '{snapshot_rows_name(cql, snapshot_name)}' AND \"keyspace\" = '{ks}' AND
-                    \"table\" = '{cf}' AND datacenter = '{ss.datacenter}' AND
-                    rack = '{ss.rack}'
-                    """)
+            sstables = snapshot_catalog_sstable_rows(cql, snapshot_rows_name(cql, snapshot_name), ks, cf, [ss], ConsistencyLevel.QUORUM)
 
-        for sstable in sstables:
-            assert (not sstable.toc_name in manifest_sstables) or sstable.state >= 3, \
-                    f"{sstable.toc_name} of node {sstable.node} is in the manifest, but was not backed up (state {sstable.state})"
+            for sstable in sstables:
+                assert (not sstable.toc_name in manifest_sstables) or sstable.state >= 3, \
+                        f"{sstable.toc_name} of node {sstable.node} is in the manifest, but was not backed up (state {sstable.state})"
 
-        for sstable in sstables:
-            assert sstable.state < 3 or sstable.toc_name in objects
-            assert sstable.state < 3 or sstable.toc_name in manifest_sstables
+            for sstable in sstables:
+                assert sstable.state < 3 or sstable.toc_name in objects
+                assert sstable.state < 3 or sstable.toc_name in manifest_sstables
 
-    return manifest
+        manifests.append(manifest)
+
+    return manifests
+
+async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
+    """
+    Helper to run a cluster backup
+    """
+    s = servers[0]
+    manifests = await do_run_cluster_backup({ s.datacenter: (object_storage, prefix) for s in servers }, manager, snapshot_name, ks, cf, servers)
+    assert len(manifests) == 1
+    return manifests[0]
 
 @pytest.mark.asyncio
 async def test_cluster_snapshot_backup(manager: ScyllaClusterManager, object_storage):
@@ -3302,31 +3317,30 @@ def snapshot_ref_attempts(keys, tag):
             attempts.add(m.group('attempt'))
     return attempts
 
-def snapshot_attempt_rows(cql, tag):
-    return list(cql.execute(SimpleStatement(f"SELECT attempt, committed FROM system_distributed.snapshot_attempts WHERE tag = '{tag}'",
-                                            consistency_level=ConsistencyLevel.QUORUM)))
+def snapshot_attempt_rows(cql, tag, cl = ConsistencyLevel.QUORUM):
+    return list(cql.execute(SimpleStatement(f"SELECT attempt, committed FROM system_distributed.snapshot_attempts WHERE tag = '{tag}'", consistency_level=cl)))
 
-def snapshot_rows_name(cql, tag):
+def snapshot_rows_name(cql, tag, cl = ConsistencyLevel.QUORUM):
     """The name the tag's catalog rows are written under: the committed
     attempt's "{tag}/{attempt}". Falls back to the tag for a tag that was
     never snapshotted, so callers can assert that nothing was written."""
-    committed = [r.attempt for r in snapshot_attempt_rows(cql, tag) if r.committed]
+    committed = [r.attempt for r in snapshot_attempt_rows(cql, tag, cl) if r.committed]
     assert len(committed) <= 1, f'tag {tag} has several committed attempts: {committed}'
     return f'{tag}/{committed[0]}' if committed else tag
 
-def snapshot_catalog_sstable_rows(cql, tag, ks, cf, servers):
-    name = snapshot_rows_name(cql, tag)
+def snapshot_catalog_sstable_rows(cql, tag, ks, cf, servers, cl = ConsistencyLevel.QUORUM):
+    name = snapshot_rows_name(cql, tag, cl)
     rows = []
     for dc, rack in {(s.datacenter, s.rack) for s in servers}:
-        rows.extend(cql.execute(f"""
+        rows.extend(cql.execute(SimpleStatement(f"""
                     SELECT * FROM system_distributed.snapshot_sstables WHERE
                     snapshot_name = '{name}' AND \"keyspace\" = '{ks}' AND
                     \"table\" = '{cf}' AND datacenter = '{dc}' AND rack = '{rack}'
-                    """))
+                    """, consistency_level=cl)))
     return rows
 
-def snapshot_commit_rows(cql, tag):
-    return list(cql.execute(f"SELECT * FROM system_distributed.snapshots WHERE name = '{tag}'"))
+def snapshot_commit_rows(cql, tag, cl = ConsistencyLevel.QUORUM):
+    return list(cql.execute(SimpleStatement(f"SELECT * FROM system_distributed.snapshots WHERE name = '{tag}'", consistency_level=cl)))
 
 async def wait_node_refs_gone(object_storage, sids):
     """destroy() of compacted-away sstables runs asynchronously: wait until
