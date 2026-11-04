@@ -195,6 +195,10 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         // coordinator retries a failed attempt on every replica, and the retry supersedes
         // the calls of the previous attempt that are still running.
         lw_shared_ptr<abort_source> migration_rpc_as;
+
+        // Set on a parent which a finalized resize took out of the tablet map, while its deletion
+        // waits for the requests which may still resolve it.
+        bool retiring = false;
     };
 
     netw::messaging_service& _ms;
@@ -237,6 +241,9 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     condition_variable _colocation_cond;
     future<> _leader_colocator = make_ready_future<>();
 
+    // The fibers which run in the background, joined when the shard stops.
+    gate _background_fibers;
+
     // Should be called on the shard that hosts the Raft group
     future<> start_raft_group(locator::global_tablet_id tablet,
         raft::group_id group_id,
@@ -274,6 +281,12 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         log_disposition disposition, bool clean_up = false);
 
     void schedule_raft_groups_deletion(bool all, log_disposition disposition);
+
+    // Deletes `id`, a parent which a finalized resize took out of the tablet map, once no request
+    // can still resolve it. A request pins the token metadata it resolved its group from, so the
+    // deletion waits until every version older than the current one is released. Runs in the
+    // background.
+    future<> retire_resized_group(raft::group_id id);
 
     // Queues a start or deletion of the group's raft::server behind the
     // previous one; at most one control operation runs per group. `op` is

@@ -583,7 +583,8 @@ struct handoff_state {
 // reported. The caller does not suspend between the refusal and this call, so the child cannot have
 // changed since the refusal, but the parent may no longer be led here, and then the wait returns
 // right away. If the resize is finalized meanwhile, the deletion of the parent aborts its server,
-// which ends the wait too.
+// which ends the wait too. The wait holds the servers but not the tablet map which the request
+// resolved them from, so that the deletion of the parent does not wait for the request.
 //
 // Fails only if `as` is aborted.
 static future<> wait_for_leadership_change(raft_server parent, raft_server child, abort_source& as) {

@@ -639,6 +639,14 @@ barrier, before it appends `start_resize`. The barrier waits until no request ho
 version of the token metadata, so a request which finds `start_resize` applied holds a tablet map
 which names the children.
 
+**A request which resolved the parent is never left without it.** A request pins the token
+metadata it resolved its group from, and may reach the parent after the finalization has taken the
+parent out of the tablet map. The parent's deletion therefore waits until every token metadata
+version older than the one which took it away is released
+(`groups_manager::retire_resized_group()`), and until then the parent hands such a request off
+like any other. The wait is local, because a request which another node forwards to the node of
+the parent is resolved there against the current map of that node, which names the child.
+
 # Leader placement
 
 Reads and writes for a strongly consistent tablet go through the leader of its Raft group,

@@ -537,6 +537,23 @@ std::optional<raft_server> groups_manager::try_acquire_server(raft_group_state& 
     return raft_server(state, std::move(*h));
 }
 
+future<> groups_manager::retire_resized_group(raft::group_id id) {
+    logger.info("retire_resized_group(): group id {}: waiting until no request can resolve it", id);
+    const shared_future<> stale_versions(_db.get_shared_token_metadata().stale_versions_in_use());
+    auto f = co_await coroutine::as_future(stale_versions.get_future(_as));
+    if (f.failed()) {
+        // The manager is stopping, and the shard deletes every group itself when it stops.
+        f.ignore_ready_future();
+        co_return;
+    }
+    // The parent is gone for good, because its resize replaced it or its table was dropped, so we
+    // erase what it persisted. Its state is still here and has no tablet, because no tablet map
+    // names the parent again, and only a shutdown deletes it otherwise, which aborts the wait above
+    // first.
+    logger.debug("Deleting raft group {} because a resize replaced it or its table was dropped.", id);
+    schedule_raft_group_deletion(id, _raft_groups.at(id), log_disposition::release, true);
+}
+
 static table_metrics::reporting table_metrics_reporting(const db::config& cfg) {
     if (cfg.enable_keyspace_column_family_metrics()) {
         return table_metrics::reporting::per_shard;
@@ -563,14 +580,22 @@ void groups_manager::schedule_raft_groups_deletion(bool all, log_disposition dis
         const auto next = std::next(it);
         auto& [group_id, group_state] = *it;
         if (all || !group_state.has_tablet) {
-            if (!group_state.gate->is_closed()) {
-                logger.debug("Deleting raft group {} because {}.", group_id,
-                        all ? "the node is shutting down" : "its tablet left this shard, a resize replaced it, or its table was dropped");
+            if (!all && _resize_tracker.is_resizing(group_id)) {
+                if (!group_state.retiring && !_background_fibers.is_closed()) {
+                    logger.debug("Deferring the deletion of raft group {}, which a resize replaced or whose table "
+                            "was dropped, until no request can resolve it.", group_id);
+                    group_state.retiring = true;
+                    (void)try_with_gate(_background_fibers, [this, group_id] {
+                        return retire_resized_group(group_id);
+                    });
+                }
+            } else {
+                if (!group_state.gate->is_closed()) {
+                    logger.debug("Deleting raft group {} because {}.", group_id,
+                            all ? "the node is shutting down" : "its tablet left this shard or its table was dropped");
+                }
+                schedule_raft_group_deletion(group_id, group_state, disposition);
             }
-            // A resizing parent which the tablet map dropped is gone for good: its resize replaced
-            // it, or its table was dropped. A shutdown keeps what it persisted, which a restart in
-            // the middle of the resize needs.
-            schedule_raft_group_deletion(group_id, group_state, disposition, !all && _resize_tracker.is_resizing(group_id));
         }
         it = next;
     }
@@ -1680,6 +1705,8 @@ future<> groups_manager::stop_shard() {
         co_await _raft_groups.begin()->second.server_control_op.get_future();
     }
     _started = false;
+
+    co_await _background_fibers.close();
 
     logger.info("stop_shard() completed");
 }
