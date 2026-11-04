@@ -188,6 +188,7 @@ cluster_config_db_config_bridge::cluster_config_db_config_bridge(sharded<cluster
     };
 
     bind_entry(cfg.tablets_per_shard_goal);
+    bind_entry(cfg.alternator_tablet_routing_wait_timeout_in_ms);
     bind_entry(cfg.object_storage_endpoints);
 
     // Every db_config option needs a binding above, or an accepted ALTER would do nothing.
