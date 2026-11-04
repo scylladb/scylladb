@@ -1,0 +1,214 @@
+/*
+ * Copyright (C) 2026-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+
+#include "replica/logstor/segment_pool.hh"
+
+#include <stdexcept>
+
+#include <seastar/core/coroutine.hh>
+#include <seastar/core/on_internal_error.hh>
+#include <seastar/core/with_scheduling_group.hh>
+#include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/try_future.hh>
+#include <seastar/util/log.hh>
+#include <seastar/util/optimized_optional.hh>
+
+#include "utils/exceptions.hh"
+
+namespace replica::logstor {
+
+extern seastar::logger logstor_logger;
+
+// The allocator goes to the next new segment only after the current new segment is allocated, so
+// after a failure the next attempt tries the same new segment again. The allocator does not skip a
+// new segment, because a skipped segment can be the first segment of a file, and then the
+// allocation of the next file fails.
+// The file of the new segment can be unavailable for a while, because its format failed or is not
+// done. Then the allocator uses a free segment if there is one, so that the store continues with
+// the files that it has.
+// The allocator waits for the format only when there is no free segment.
+future<segment_allocator::allocate_result> segment_allocator::allocate() {
+    while (true) {
+        if (const auto new_seg_id = next_new_segment_id(); new_seg_id && (_free_segments.empty() || _opener.is_ready(*new_seg_id))) {
+            auto seg_f = co_await coroutine::as_future(_opener.open(*new_seg_id));
+            if (!seg_f.failed()) {
+                ++_next_new_segment_id;
+                co_return seg_f.get();
+            }
+            auto ex = seg_f.get_exception();
+            if (_free_segments.empty()) {
+                co_await coroutine::return_exception_ptr(std::move(ex));
+            }
+            static thread_local logger::rate_limit new_segment_failure_rate_limit(std::chrono::seconds(10));
+            logstor_logger.log(log_level::warn, new_segment_failure_rate_limit, "Cannot allocate the new {}: {:t}. Using a free segment", *new_seg_id, ex);
+        }
+
+        if (!_free_segments.empty()) {
+            // If the allocation fails, the segment goes back to the free list.
+            auto seg_id = _free_segments.front();
+            _free_segments.pop_front();
+            auto seg_f = co_await coroutine::as_future(_opener.open(seg_id));
+            if (seg_f.failed()) {
+                _free_segments.push_back(seg_id);
+                co_await coroutine::return_exception_ptr(seg_f.get_exception());
+            }
+            co_return seg_f.get();
+        }
+
+        if (co_await wait_for_free_segment()) {
+            co_return stopped{};
+        }
+    }
+}
+
+// Waits for a freed segment. The usual result is the timeout, so the wait returns the timeout as a
+// value and does not throw.
+future<bool> segment_allocator::wait_for_free_segment() {
+    auto f = co_await coroutine::as_future(_segment_freed.wait(free_segment_wait_timeout, [this] {
+        return _stop_waiting || !_free_segments.empty();
+    }));
+    if (f.failed()) {
+        auto ep = f.get_exception();
+        if (!try_catch<seastar::condition_variable_timed_out>(ep)) {
+            co_await coroutine::return_exception_ptr(std::move(ep));
+        }
+    }
+    co_return _stop_waiting;
+}
+
+static std::exception_ptr segment_pool_stopped_error() {
+    return std::make_exception_ptr(std::runtime_error("The segment pool is stopped"));
+}
+
+void segment_pool::start() {
+    _refill = with_scheduling_group(_cfg.refill_sg, [this] {
+        return refill();
+    });
+}
+
+future<> segment_pool::stop() {
+    _stopping = true;
+    _refill_needed.signal();
+    _allocator.stop_waiting();
+    co_await std::move(_refill);
+    fail_waiters(segment_pool_stopped_error());
+    _segments.clear();
+}
+
+future<seg_ptr> segment_pool::take(write_source src, abort_source* as) noexcept {
+    try {
+        if (_stopping) [[unlikely]] {
+            return make_exception_future<seg_ptr>(segment_pool_stopped_error());
+        }
+        const auto t = tier_of(src);
+        if (_waiters[static_cast<size_t>(t)].empty() && can_take(t)) {
+            return make_ready_future<seg_ptr>(pop(src));
+        }
+        _stats.segments_wait[static_cast<size_t>(src)]++;
+        return wait_for_segment(src, as);
+    } catch (...) {
+        return current_exception_as_future<seg_ptr>();
+    }
+}
+
+// Each wait of the refill also ends when the pool stops. Thus the refill stops after the allocation
+// that it does at that time, and does not start a new one.
+future<> segment_pool::refill() {
+    while (true) {
+        co_await _refill_needed.wait([this] { return _stopping || !full(); });
+        if (_stopping) {
+            break;
+        }
+
+        auto seg_f = co_await coroutine::as_future(_allocator.allocate());
+        if (seg_f.failed()) {
+            auto ex = seg_f.get_exception();
+            ++_stats.refill_failures;
+            static thread_local logger::rate_limit refill_failure_rate_limit(std::chrono::seconds(10));
+            logstor_logger.log(log_level::warn, refill_failure_rate_limit, "Cannot refill the segment pool: {:t}. Trying again", ex);
+            fail_waiters(std::move(ex));
+            // The usual result of the wait is the timeout, and the loop continues after any result,
+            // so ignore it.
+            auto wait_f = co_await coroutine::as_future(_refill_needed.wait(refill_retry_delay, [this] {
+                return _stopping;
+            }));
+            wait_f.ignore_ready_future();
+            continue;
+        }
+
+        auto result = seg_f.get();
+        auto* seg = std::get_if<seg_ptr>(&result);
+        if (!seg) {
+            break;
+        }
+        put(std::move(*seg));
+    }
+
+    logstor_logger.debug("Segment pool refill stopped");
+}
+
+void segment_pool::put(seg_ptr seg) {
+    if (full()) [[unlikely]] {
+        on_internal_error(logstor_logger, "Attempted to put a segment into a full segment pool");
+    }
+    _segments.push_back(std::move(seg));
+    _stats.segments_put++;
+    serve_waiters();
+}
+
+void segment_pool::serve_waiters() noexcept {
+    for (size_t i = 0; i < tier_count; ++i) {
+        auto& waiters = _waiters[i];
+        while (!waiters.empty() && can_take(tier(i))) {
+            auto& w = waiters.front();
+            waiters.pop_front();
+            w.pr.set_value(pop(w.src));
+        }
+    }
+}
+
+seg_ptr segment_pool::pop(write_source src) noexcept {
+    _stats.segments_taken[static_cast<size_t>(src)]++;
+    auto seg = std::move(_segments.front());
+    _segments.pop_front();
+    _refill_needed.signal();
+    return seg;
+}
+
+future<seg_ptr> segment_pool::wait_for_segment(write_source src, abort_source* as) {
+    auto& waiters = _waiters[static_cast<size_t>(tier_of(src))];
+    waiter w(src);
+    auto f = w.pr.get_future();
+    seastar::optimized_optional<abort_source::subscription> abort_subscription;
+    if (as) {
+        abort_subscription = as->subscribe([&waiters, &w] () noexcept {
+            if (w.is_linked()) {
+                waiters.erase(waiters.iterator_to(w));
+                w.pr.set_exception(abort_requested_exception());
+            }
+        });
+        if (!abort_subscription) {
+            co_await coroutine::return_exception(abort_requested_exception());
+        }
+    }
+    waiters.push_back(w);
+    co_return co_await coroutine::try_future(std::move(f));
+}
+
+void segment_pool::fail_waiters(std::exception_ptr ex) noexcept {
+    for (auto& waiters : _waiters) {
+        while (!waiters.empty()) {
+            auto& w = waiters.front();
+            waiters.pop_front();
+            w.pr.set_exception(ex);
+        }
+    }
+}
+
+} // namespace replica::logstor
