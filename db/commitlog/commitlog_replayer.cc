@@ -292,7 +292,7 @@ future<> db::commitlog_replayer::impl::process(
                             rp, batch.group_id, hosted->tablet);
                     co_return;
                 }
-                co_await raft_buffer.add_batch(_db.local(), _qp->local(), _sys_ks.local(),
+                co_await raft_buffer.add_batch(_db.local(), _qp->local(),
                         batch.group_id, *hosted, rp.id, batch.commit_idx, batch.entries);
             } catch (...) {
                 std::throw_with_nested(raft_replay_error(fmt::format(
