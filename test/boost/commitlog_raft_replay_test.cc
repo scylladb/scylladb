@@ -1666,6 +1666,23 @@ void replay_batch(cql_test_env& env, db::raft_commitlog_replay_buffer& buffer, r
             gid, *hosted, segment, commit_idx, entries).get();
 }
 
+// The oldest group0 schema version, reached by any node that has one.
+const table_schema_version reached_group0_version{utils::UUID_gen::min_time_UUID()};
+
+// The schema_changed the leader appends ahead of the first write of `schema`'s version.
+service::strong_consistency::schema_changed make_schema_changed(const schema_ptr& schema,
+        table_schema_version group0_version = reached_group0_version) {
+    return {.version = schema->version(), .mapping = schema->get_column_mapping(), .group0_schema_version = group0_version};
+}
+
+raft::log_entry_ptr make_schema_changed_entry(const schema_ptr& schema, raft::term_t term, raft::index_t idx,
+        table_schema_version group0_version = reached_group0_version) {
+    raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{.change = make_schema_changed(schema, group0_version)});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{
+            .term = term, .idx = idx, .data = std::move(cmd)});
+}
+
 } // anonymous namespace
 
 // Replay persists a floor of commit_idx, so every index at or below it has to have been
@@ -2381,10 +2398,11 @@ SEASTAR_TEST_CASE(test_second_replay_drops_the_copies_the_first_one_superseded) 
 
         // The row bootstrap() writes before the group's first batch. Replay discards a
         // group this shard persists nothing about, so without it there is nothing to
-        // recover here.
+        // recover here. It lists the schema_changed the entries were written under, as a
+        // release would have.
         service::strong_consistency::raft_groups_storage::store_descriptor(
                 env.local_qp(), gid, this_shard_id(), raft::index_t(0), raft::term_t(0),
-                raft::configuration{}, {}).get();
+                raft::configuration{}, {}, {{make_schema_changed(schema), seg_term1}}).get();
 
         // First pass. Correct either way; it is here for the record it leaves behind.
         const auto first = replay(old_segments());
@@ -2573,10 +2591,10 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
 
         auto entry = make_lw_shared<raft::log_entry>(raft::log_entry{
             .term = raft::term_t(1),
-            .idx = raft::index_t(1),
+            .idx = raft::index_t(2),
             .data = std::move(cmd)
         });
-        raft::log_entry_ptr_list entries{entry};
+        raft::log_entry_ptr_list entries{make_schema_changed_entry(schema, raft::term_t(1), raft::index_t(1)), entry};
 
         // do_with_cql_env's own commitlog already registered the "commitlog" metrics.
         commitlog::config cl_cfg;
@@ -2739,8 +2757,8 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
         co_await env.db().invoke_on(replicas.front().shard, [&env, table] (replica::database& db) {
             return seastar::async([&env, &db, table] {
                 const auto schema = db.find_schema(table);
-                // 3 raft log entries, each writing its own partition.
-                raft::log_entry_ptr_list entries;
+                // 3 raft log entries, each writing its own partition, under one schema_changed.
+                raft::log_entry_ptr_list entries{make_schema_changed_entry(schema, raft::term_t(1), raft::index_t(1))};
                 for (int pk = 1; pk <= 3; ++pk) {
                     mutation m(schema, partition_key::from_singular(*schema, pk));
                     m.set_cell(clustering_key::make_empty(), "c", data_value(pk), api::new_timestamp());
@@ -2749,7 +2767,7 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                             .change = service::strong_consistency::write_mutation{.mutation = freeze(m)}});
                     entries.push_back(make_lw_shared<raft::log_entry>(raft::log_entry{
                         .term = raft::term_t(1),
-                        .idx = raft::index_t(pk),
+                        .idx = raft::index_t(pk + 1),
                         .data = std::move(cmd)
                     }));
                 }
