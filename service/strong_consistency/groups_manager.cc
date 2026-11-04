@@ -203,7 +203,8 @@ auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
         // so callers wait on leader_info_cond until their own deadline fires.
         return need_wait_for_leader{wait_with_abort_source(_state.leader_info_cond, as)};
     }
-    const auto new_ts = std::max(leader_clock_now(), _state.leader_info->last_timestamp + 1);
+    const auto new_ts = std::max({leader_clock_now(), _state.leader_info->last_timestamp + 1,
+            _state.min_leader_timestamp + 1});
     _state.leader_info->last_timestamp = new_ts;
     return timestamp_with_term{new_ts, term};
 }
@@ -220,6 +221,13 @@ auto raft_server::begin_read(abort_source& as) -> begin_read_result {
         return raft::not_a_leader{leader};
     }
     return ok{};
+}
+
+void raft_server::advance_leader_timestamp(api::timestamp_type ts) {
+    _state.min_leader_timestamp = std::max(_state.min_leader_timestamp, ts);
+    if (_state.leader_info) {
+        _state.leader_info->last_timestamp = std::max(_state.leader_info->last_timestamp, ts);
+    }
 }
 
 groups_manager::groups_manager(netw::messaging_service& ms, 
@@ -824,9 +832,14 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
             const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
             // The leadership may have changed during the barrier. The next pass re-checks
             // it without yielding, so a stale value is never handed out.
+            //
+            // The minimum timestamp covers what the stored data cannot. For a child of a resize, these
+            // are the writes of its parent which this replica has not applied yet, and every write of
+            // the child has to sort after them.
             state.leader_info = leader_info {
                 .term = current_term,
-                .last_timestamp = std::max(*last_timestamp, truncate.truncated_at)
+                .last_timestamp = std::max({*last_timestamp, truncate.truncated_at,
+                        state.min_leader_timestamp})
             };
             logger.debug("leader_info_updater({}, group_id={}): read_barrier() completed, "
                 "new leader term {}, last_timestamp {}",
@@ -1330,6 +1343,12 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             // another in which this group is the parent.
             if (_resize_tracker.get_parent_group(id)) {
                 logger.debug("update(): group {} is no longer a child, dropping its mapping", id);
+                // From now on the child takes writes directly, and they have to sort after every write of
+                // its parent, so they have to use timestamps higher than end_resize_ts.
+                if (const auto end_resize_ts = _resize_tracker.parent_end_resize_timestamp(id)) {
+                    auto& child_state = _raft_groups[id];
+                    child_state.min_leader_timestamp = std::max(child_state.min_leader_timestamp, *end_resize_ts);
+                }
                 _resize_tracker.erase_group(id);
             }
 
