@@ -343,7 +343,7 @@ cql_server::cql_server(sharded<cql3::query_processor>& qp, auth::service& auth_s
     , _stats_key(stats_key)
     , _used_by_maintenance_socket(used_by_maintenance_socket)
     , _max_type_nesting(cql3::cql3_type::max_nesting(ccm))
-    , _max_type_nesting_callback(ccm.register_config_callback(sstring(db::cluster_config_registry::option_name::max_type_nesting), [this, &ccm] (const auto&, std::optional<sstring>) {
+    , _max_type_nesting_callback(ccm.register_config_callback(sstring(db::cluster_config_registry::option_name::max_type_nesting), [this, &ccm] (const auto&, const auto&, std::optional<sstring>) {
         _max_type_nesting = cql3::cql3_type::max_nesting(ccm);
         return make_ready_future<>();
     }))
