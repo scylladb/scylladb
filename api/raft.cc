@@ -12,6 +12,7 @@
 #include "api/utils.hh"
 
 #include "service/raft/raft_group_registry.hh"
+#include "service/strong_consistency/groups_manager.hh"
 #include "utils/log.hh"
 
 using namespace seastar::httpd;
@@ -53,7 +54,8 @@ void check_group0_alive(const service::raft_group_registry& raft_gr) {
 }  // namespace
 
 
-void set_raft(http_context&, httpd::routes& r, sharded<service::raft_group_registry>& raft_gr) {
+void set_raft(http_context&, httpd::routes& r, sharded<service::raft_group_registry>& raft_gr,
+        sharded<service::strong_consistency::groups_manager>& groups_manager) {
     r::trigger_snapshot.set(r, [&raft_gr] (std::unique_ptr<http::request> req) -> future<json_return_type> {
         const auto gid = require_path_param<raft::group_id>(*req, "group_id");
         auto timeout = get_request_timeout(*req);
@@ -212,6 +214,29 @@ void set_raft(http_context&, httpd::routes& r, sharded<service::raft_group_regis
 
         co_return json_void{};
     });
+    r::append_resize_marker.set(r, [&groups_manager] (std::unique_ptr<http::request> req) -> future<json_return_type> {
+        using service::strong_consistency::resize_marker_kind;
+        const auto gid = require_query_param<raft::group_id>(*req, "group_id");
+        const auto marker = require_query_param<sstring>(*req, "marker");
+        resize_marker_kind kind;
+        if (marker == "start_resize") {
+            kind = resize_marker_kind::start_resize;
+        } else if (marker == "end_resize") {
+            kind = resize_marker_kind::end_resize;
+        } else {
+            throw bad_param_exception{fmt::format("marker: expected start_resize or end_resize, got '{}'", marker)};
+        }
+
+        const bool found = co_await groups_manager.map_reduce0([gid, kind] (service::strong_consistency::groups_manager& gm) {
+            return gm.append_resize_marker(gid, kind);
+        }, false, std::logical_or<>());
+
+        if (!found) {
+            throw bad_param_exception{fmt::format("Server for group ID {} not found", gid)};
+        }
+
+        co_return json_void{};
+    });
 }
 
 void unset_raft(http_context&, httpd::routes& r) {
@@ -220,6 +245,7 @@ void unset_raft(http_context&, httpd::routes& r) {
     r::read_barrier.unset(r);
     r::wait_for_apply_committed.unset(r);
     r::trigger_stepdown.unset(r);
+    r::append_resize_marker.unset(r);
 }
 
 }

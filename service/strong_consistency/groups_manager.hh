@@ -440,6 +440,11 @@ public:
     // For the local node, waits directly without an RPC.
     future<> wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout);
 
+    // For tests: appends the resize marker `kind` to the log of the group `gid` and waits until this
+    // replica applies it. Returns false if this shard does not host the group. Fails if this replica
+    // does not lead the group or has not learned of its resize.
+    future<bool> append_resize_marker(raft::group_id gid, resize_marker_kind kind);
+
     tablet_group_leader_cache& leader_cache() { return _leader_cache; }
 };
 

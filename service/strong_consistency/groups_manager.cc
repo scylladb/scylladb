@@ -1276,6 +1276,39 @@ future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::gr
     }
 }
 
+future<bool> groups_manager::append_resize_marker(raft::group_id gid, resize_marker_kind kind) {
+    const auto it = _raft_groups.find(gid);
+    if (it == _raft_groups.end()) {
+        co_return false;
+    }
+    // The tracker has children of the group only once this replica has learned of its resize.
+    if (_resize_tracker.get_replacement_groups(gid).empty()) {
+        throw std::runtime_error(format("raft group {} is not the parent of a resize on this replica", gid));
+    }
+    auto srv = it->second.gate ? try_acquire_server(it->second) : std::nullopt;
+    if (!srv) {
+        throw std::runtime_error(format("the raft server of group {} is not available on this replica", gid));
+    }
+    while (true) {
+        auto disposition = srv->begin_mutate(_as);
+        if (std::holds_alternative<raft::not_a_leader>(disposition)) {
+            throw std::runtime_error(format("raft group {} is not led by this replica", gid));
+        }
+        if (auto* wait_for_leader = std::get_if<raft_server::need_wait_for_leader>(&disposition)) {
+            co_await std::move(wait_for_leader->future);
+            continue;
+        }
+        // Only the parent's leader gives the marker its timestamp, from the clock its writes take
+        // theirs from.
+        const auto& ts_with_term = std::get<raft_server::timestamp_with_term>(disposition);
+        raft::command raft_cmd;
+        ser::serialize(raft_cmd, raft_command{.change = resize_marker{.kind = kind, .timestamp = ts_with_term.timestamp}});
+        logger.info("append_resize_marker: appending {} to raft group {}", kind, gid);
+        co_await srv->server().add_entry(std::move(raft_cmd), raft::wait_type::applied, &_as);
+        co_return true;
+    }
+}
+
 void groups_manager::update(token_metadata_ptr new_tm) {
     if (!_features.strongly_consistent_tables) {
         return;
