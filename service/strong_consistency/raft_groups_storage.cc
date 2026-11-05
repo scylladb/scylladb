@@ -223,6 +223,13 @@ api::timestamp_type seal_ledger::next_row_timestamp() {
     return _last_row_timestamp;
 }
 
+std::optional<mutation> seal_ledger::seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal) {
+    if (_promoted_seal && seal.idx <= _promoted_seal->idx) {
+        return std::nullopt;
+    }
+    return make_seal_mutation(gid, shard, seal, next_row_timestamp());
+}
+
 void seal_ledger::add_seal(raft_seal seal) {
     if (_promoted_seal && seal.idx <= _promoted_seal->idx) {
         return;
@@ -263,6 +270,10 @@ raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::dat
         on_internal_error(rgslog, fmt::format("Shard value {} exceeds maximum allowed {}", shard, std::numeric_limits<int16_t>::max()));
     }
     _shard = static_cast<uint16_t>(shard);
+}
+
+std::optional<mutation> raft_groups_storage::seal_mutation(const raft_seal& seal) {
+    return _ledger.seal_mutation(_group_id, _shard, seal);
 }
 
 future<> raft_groups_storage::store_term_and_vote(raft::term_t term, raft::server_id vote) {

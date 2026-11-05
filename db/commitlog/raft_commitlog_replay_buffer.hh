@@ -113,6 +113,9 @@ private:
         // The last truncate the group applied, as the row recorded it; replay drops the
         // entries at or below its index and applies the truncate_commands above it.
         service::strong_consistency::truncate_record truncate;
+        // The group's seals and the timestamp of its row's writes: the row's, changed by
+        // the entries replay reads, so that replay writes the row the way apply did.
+        service::strong_consistency::seal_ledger ledger;
 
         uint64_t applied = 0;
         uint64_t dropped_truncated = 0;
@@ -139,8 +142,8 @@ private:
         const hosted_group& hosted, group_state& group);
 
     // Apply one committed command entry: a write to its table's memtable, a resize marker
-    // to the group's row in system.raft_groups, a truncate to the tablet. A write the
-    // recorded truncate dropped is skipped.
+    // or a seal to the group's row in system.raft_groups, a truncate to the tablet. A write
+    // the recorded truncate dropped is skipped.
     future<> apply_committed(replica::database& db, db::system_keyspace& sys_ks,
         raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 
