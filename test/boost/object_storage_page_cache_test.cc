@@ -46,6 +46,8 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
+#include "test/lib/sstable_test_env.hh"
+#include "test/lib/sstable_utils.hh"
 #include "tombstone_gc_options.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/error_injection.hh"
@@ -4684,6 +4686,81 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_output_registry) {
     BOOST_REQUIRE(!sstables::page_cache_compaction_output::find(new_sstable_id()));
     output = nullptr;
     BOOST_REQUIRE(!sstables::page_cache_compaction_output::find(sst));
+}
+
+// A write monitor which gives the writer an output of the object storage
+// page cache.
+class page_cache_output_monitor final : public sstables::write_monitor {
+    shared_ptr<sstables::page_cache_compaction_output> _output;
+public:
+    explicit page_cache_output_monitor(shared_ptr<sstables::page_cache_compaction_output> output) : _output(std::move(output)) {}
+    virtual void on_write_started(const sstables::writer_offset_tracker&) override {}
+    virtual void on_data_write_completed() override {}
+    virtual sstables::page_cache_compaction_output* page_cache_output() noexcept override {
+        return _output.get();
+    }
+};
+
+// An output of the object storage page cache - which the writer tells where
+// it writes each fragment, and which decides the marks of the index entries of
+// a BTI sstable, possibly after their partitions end - doesn't change what the
+// writer writes: the sstable's Data and index are the same as without an
+// output, in the "me" format, with an Index component, and in the BTI formats,
+// with Partitions and Rows, with logical positions ("mt") and with physical
+// ones (a compressed sstable of the "mu" format), whose index entries the
+// writer writes only after their chunks are written.
+SEASTAR_TEST_CASE(test_page_cache_output_keeps_sstable_contents) {
+    return sstables::test_env::do_with_async([] (sstables::test_env& env) {
+        using sstables::sstable_version_types;
+        for (auto version : {sstable_version_types::me, sstable_version_types::mt, sstable_version_types::mu}) {
+            for (auto compression : {compression_parameters::no_compression(),
+                                     compression_parameters(compression_parameters::algorithm::lz4)}) {
+                auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                        .with_column("pk", int32_type, column_kind::partition_key)
+                        .with_column("ck", int32_type, column_kind::clustering_key)
+                        .with_column("v", utf8_type)
+                        .set_compressor_params(compression)
+                        .build();
+                // Partitions of a few rows, and wide partitions, with many
+                // blocks in their row index.
+                utils::chunked_vector<mutation> muts;
+                for (int pk = 0; pk < 20; pk++) {
+                    mutation m(s, partition_key::from_singular(*s, pk));
+                    int rows = pk % 4 == 0 ? 300 : 3;
+                    for (int ck = 0; ck < rows; ck++) {
+                        m.set_clustered_cell(clustering_key::from_singular(*s, ck), "v",
+                                data_value(fmt::format("{:0>200}", pk * 1000 + ck)), api::timestamp_type(1));
+                    }
+                    muts.push_back(std::move(m));
+                }
+                std::ranges::sort(muts, mutation_decorated_key_less_comparator());
+                auto write = [&] (sstables::write_monitor* monitor) {
+                    auto cfg = env.manager().configure_writer();
+                    cfg.promoted_index_block_size = 1024;
+                    if (monitor) {
+                        cfg.monitor = monitor;
+                    }
+                    return make_sstable_easy(env, make_memtable(s, muts).get(), cfg, version, muts.size());
+                };
+                auto without_output = write(nullptr);
+                auto components = version == sstable_version_types::me
+                        ? std::vector{Data, sstables::component_type::Index}
+                        : std::vector{Data, sstables::component_type::Partitions, sstables::component_type::Rows};
+                // A compaction's output, of which nothing is hot.
+                fake_page_cache cache;
+                auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
+                page_cache_output_monitor monitor(compaction->make_output(new_sstable_id()));
+                auto with_output = write(&monitor);
+                // Check that the components are the same.
+                BOOST_REQUIRE_EQUAL(with_output->uses_physical_positions(),
+                        version == sstable_version_types::mu && compression.get_algorithm() != compression_parameters::algorithm::none);
+                for (auto type : components) {
+                    BOOST_REQUIRE_EQUAL(with_output->get_components_digests().map.at(type),
+                            without_output->get_components_digests().map.at(type));
+                }
+            }
+        }
+    });
 }
 
 // The sink copies a page only when the writer decided whether its data is

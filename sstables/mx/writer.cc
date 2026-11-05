@@ -609,8 +609,26 @@ private:
         sstables::key partition_key;
         dht::decorated_key dk;
         utils::hashed_key murmur_hash;
+        // The number of the next block of the partition's row index.
+        uint64_t next_block = 0;
     };
     std::optional<indexed_partition> _indexed_partition;
+    // With an object storage page cache output (see _page_cache_output): the
+    // marks of the index entries, which encode the hotness of the partitions
+    // and of their blocks of rows, which the output decided, and which
+    // weren't passed to the index writers yet - the blocks', in order, as soon
+    // as each is decided, and each partition's, with the number of its
+    // blocks, after its blocks' (see
+    // page_cache_compaction_output::on_partition_end()). An index write is
+    // passed to the index writers only after its mark is decided. A partition
+    // with one block has no row index, so the marks of its blocks which the
+    // row index didn't use are dropped at its end.
+    struct decided_partition {
+        uint32_t mark;
+        uint64_t blocks;
+    };
+    std::deque<uint32_t> _decided_block_marks;
+    std::deque<decided_partition> _decided_partitions;
 
     // Position of the Data writer at the moment of the last
     // `consume_new_partition` call.
@@ -1027,6 +1045,12 @@ public:
             _page_cache_output = output->shared_from_this();
         }
         init_file_writers();
+        if (_page_cache_output && _bti_partition_index_writer) {
+            _page_cache_output->set_block_mark_receiver([this] (uint32_t mark) {
+                _decided_block_marks.push_back(mark);
+                flush_ready_index_writes();
+            });
+        }
         _sst._shards = { shard };
 
         _cfg.monitor->on_write_started(_data_writer->offset_tracker());
@@ -1201,6 +1225,14 @@ void writer::init_file_writers() {
         out = _sst._storage->make_data_or_index_sink(_sst, component_type::Partitions).get();
         _partitions_writer = std::make_unique<crc32_digest_file_writer>(std::move(out), _sst.sstable_buffer_size, component_name(_sst, component_type::Partitions));
         _bti_partition_index_writer = trie::bti_partition_index_writer(_sst.get_version(), canonical, *_partitions_writer, position_encoding);
+        if (_page_cache_output) {
+            _bti_row_index_writer->set_mark_observer([output = _page_cache_output] (uint64_t pos, uint32_t mark) {
+                output->on_trie_node(component_type::Rows, pos, mark);
+            });
+            _bti_partition_index_writer->set_mark_observer([output = _page_cache_output] (uint64_t pos, uint32_t mark) {
+                output->on_trie_node(component_type::Partitions, pos, mark);
+            });
+        }
     }
     if (_delayed_filter) {
         file_output_stream_options options;
@@ -1248,6 +1280,18 @@ void writer::flush_ready_index_writes() {
     SCYLLA_ASSERT(_bti_partition_index_writer);
     while (!_buffered_index_writes.empty()) {
         auto& w = _buffered_index_writes.front();
+        if (_page_cache_output) {
+            // A row index block's entry waits for its mark - unless the
+            // partition's mark is decided, after all of its blocks' (a
+            // partition's end, for its mark, can't be before its start) - and
+            // a partition's entry for the partition's mark.
+            if (std::holds_alternative<index_row_block>(w) && _decided_block_marks.empty() && _decided_partitions.empty()) {
+                break;
+            }
+            if (std::holds_alternative<index_partition_end>(w) && _decided_partitions.empty()) {
+                break;
+            }
+        }
         auto pos = _index_position_resolver.resolve(index_write_position(w));
         if (!pos) {
             break;
@@ -1264,17 +1308,43 @@ void writer::flush_ready_index_writes() {
             },
             [&] (index_row_block& block) {
                 SCYLLA_ASSERT(_indexed_partition);
+                auto n = _indexed_partition->next_block++;
+                uint32_t mark = 0;
+                // If the partition's mark is decided, the marks of all of its
+                // blocks were decided before it, so a block without a mark
+                // has none.
+                bool partition_decided = !_decided_partitions.empty();
+                if (_page_cache_output && !_decided_block_marks.empty()
+                        && (!partition_decided || n < _decided_partitions.front().blocks)) {
+                    mark = _decided_block_marks.front();
+                    _decided_block_marks.pop_front();
+                }
                 _bti_row_index_writer->add(
                     _schema,
                     block.first,
                     block.last,
                     _indexed_partition->start,
                     *pos,
-                    block.preceding_range_tombstone
+                    block.preceding_range_tombstone,
+                    mark
                 );
             },
             [&] (index_partition_end& end) {
                 SCYLLA_ASSERT(_indexed_partition);
+                uint32_t mark = 0;
+                if (_page_cache_output) {
+                    auto p = _decided_partitions.front();
+                    _decided_partitions.pop_front();
+                    mark = p.mark;
+                    // Drop the marks of the partition's blocks which the row
+                    // index didn't use.
+                    for (auto n = _indexed_partition->next_block; n < p.blocks && !_decided_block_marks.empty(); n++) {
+                        _decided_block_marks.pop_front();
+                    }
+                }
+                if (_page_cache_output) {
+                    _page_cache_output->on_rows_entry_start(_bti_row_index_writer->pos());
+                }
                 auto partitions_db_payload = _bti_row_index_writer->finish(
                     _schema,
                     _indexed_partition->start,
@@ -1282,11 +1352,19 @@ void writer::flush_ready_index_writes() {
                     _indexed_partition->partition_key,
                     end.partition_tombstone
                 );
+                if (_page_cache_output) {
+                    // The header of the partition's entry in Rows, if it has
+                    // one, which a read of the partition reads first.
+                    auto rows_db = partitions_db_payload.rows_db();
+                    _page_cache_output->on_rows_entry_end(rows_db ? std::optional<uint64_t>(rows_db->value) : std::nullopt,
+                            _bti_row_index_writer->pos(), mark);
+                }
                 _bti_partition_index_writer->add(
                     _schema,
                     std::move(_indexed_partition->dk),
                     _indexed_partition->murmur_hash,
-                    partitions_db_payload
+                    partitions_db_payload,
+                    mark
                 );
                 _indexed_partition.reset();
             },
@@ -2053,7 +2131,16 @@ stop_iteration writer::consume_end_of_partition() {
     }
     write_promoted_index();
 
-    if (_page_cache_output) {
+    if (_bti_partition_index_writer && _page_cache_output) {
+        // The partition's index writes are passed to the index writers once
+        // the output decides their marks - whether the partition and its blocks
+        // are hot - which may be after the partition ends (see
+        // flush_ready_index_writes()).
+        _page_cache_output->on_partition_end(_data_writer->offset(), [this] (uint32_t mark, uint64_t blocks) {
+            _decided_partitions.push_back(decided_partition{mark, blocks});
+            flush_ready_index_writes();
+        });
+    } else if (_page_cache_output) {
         _page_cache_output->on_partition_end(_data_writer->offset());
     }
 
