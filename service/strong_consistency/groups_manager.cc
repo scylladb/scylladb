@@ -1307,6 +1307,61 @@ future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::gr
     }
 }
 
+// Test-only: appends `kind` to the log of the group served by `parent` if this node leads it, and
+// waits until it is applied here.
+static future<> append_resize_marker(raft_server& parent, raft::group_id parent_gid, resize_marker_kind kind,
+        abort_source& as) {
+    // Only the parent's leader gives the marker its timestamp, from the clock its writes take
+    // theirs from.
+    auto disposition = parent.begin_mutate(as);
+    const auto* ts = get_if<raft_server::timestamp_with_term>(&disposition);
+    if (!ts) {
+        co_return;
+    }
+    raft::command raft_cmd;
+    ser::serialize(raft_cmd, raft_command{.change = resize_marker{.kind = kind, .timestamp = ts->timestamp}});
+    logger.info("append_resize_marker: appending {} to raft group {}", kind, parent_gid);
+    co_await parent.server().add_entry(std::move(raft_cmd), raft::wait_type::committed, &as);
+    // We wait until the marker is applied, so that a write which found start_resize not yet
+    // applied is appended before end_resize.
+    co_await parent.server().read_barrier(&as);
+}
+
+// Test-only: while the sc_inject_resize_markers injection is enabled, appends start_resize to the
+// log of `parent_gid` on the first message to the injection and end_resize on the second, so that a
+// test can hold a resize between the two.
+static future<> inject_resize_markers(raft::group_id parent_gid, abort_source& as,
+        noncopyable_function<std::optional<raft_server>()> acquire_parent) {
+    static constexpr std::string_view injection = "sc_inject_resize_markers";
+    co_await utils::get_local_injector().inject(injection, [&] (auto& handler) -> future<> {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+        for (const auto kind : {resize_marker_kind::start_resize, resize_marker_kind::end_resize}) {
+            co_await handler.wait_for_message(deadline, &as);
+            // Disabling the injection releases the wait without a message.
+            if (!utils::get_local_injector().is_enabled(injection)) {
+                co_return;
+            }
+            if (auto parent = acquire_parent()) {
+                co_await append_resize_marker(*parent, parent_gid, kind, as);
+            }
+        }
+    });
+}
+
+// Test-only: runs inject_resize_markers() for `parent_gid` in the background under `fibers`, if
+// the injection is enabled.
+static void maybe_inject_resize_markers(raft::group_id parent_gid, gate& fibers, abort_source& as,
+        noncopyable_function<std::optional<raft_server>()> acquire_parent) {
+    if (!utils::get_local_injector().is_enabled("sc_inject_resize_markers")) {
+        return;
+    }
+    (void)try_with_gate(fibers, [parent_gid, &as, acquire_parent = std::move(acquire_parent)] () mutable {
+        return inject_resize_markers(parent_gid, as, std::move(acquire_parent));
+    }).handle_exception([parent_gid] (std::exception_ptr ex) {
+        logger.info("inject_resize_markers: group {}: {}", parent_gid, ex);
+    });
+}
+
 void groups_manager::update(token_metadata_ptr new_tm) {
     if (!_features.strongly_consistent_tables) {
         return;
@@ -1386,6 +1441,17 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             // A resize this replica has observed only ever ends by the tablet map being replaced,
             // which takes the parent's tablet away and has its teardown drop the state.
             if (tablet_map.has_raft_resize_info(tid)) {
+                // Test-only. The tracker has no children of the parent until this replica learns of
+                // the resize.
+                if (_resize_tracker.get_replacement_groups(id).empty()) {
+                    maybe_inject_resize_markers(id, _background_fibers, _as, [this, id] () -> std::optional<raft_server> {
+                        const auto it = _raft_groups.find(id);
+                        if (it == _raft_groups.end() || !it->second.gate) {
+                            return std::nullopt;
+                        }
+                        return try_acquire_server(it->second);
+                    });
+                }
                 _resize_tracker.set_replacement_groups(id, tablet_map.get_raft_resize_info(tid).new_gids);
                 for (const auto new_gid : tablet_map.get_raft_resize_info(tid).new_gids) {
                     tablet_groups.push_back(tablet_group_info{tid, new_gid, id});
