@@ -84,7 +84,8 @@ mutation make_promote_seal_mutation(raft::group_id gid, shard_id shard, const ra
         std::span<const raft_seal> seals, api::timestamp_type ts);
 
 // The seals of a group as its system.raft_groups row holds them, and the timestamp of
-// the row's writes.
+// the row's writes. Kept by the storage of a running group and by commitlog replay,
+// so that both read and write the row the same way.
 class seal_ledger {
     // Timestamp of the last write to the group's row, kept strictly increasing so two
     // releases in one reactor task cannot tie. Starts from the row's newest write, so
@@ -103,6 +104,15 @@ public:
     // The timestamp of the next write to the group's row; see _last_row_timestamp.
     api::timestamp_type next_row_timestamp();
 
+    // The mutation which records `seal` in the row, or nullopt for a seal at or below the
+    // promoted one: a seal applied again after a restart. The row is written at this
+    // node's clock, so the seal must be skipped, not written over its promotion.
+    std::optional<mutation> seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal);
+
+    // Makes room for one more seal, so that the next add_seal() does not allocate.
+    void reserve_seal() {
+        _seals.reserve(_seals.size() + 1);
+    }
     // Adds the seal if it is newer than the last one and than the promoted one, so that
     // adding the same seal twice keeps one copy and a promoted seal stays out. Only in
     // memory: make_seal_mutation() writes the row.
@@ -209,8 +219,12 @@ public:
     api::timestamp_type next_row_timestamp() {
         return _ledger.next_row_timestamp();
     }
+    std::optional<mutation> seal_mutation(const raft_seal& seal);
     void add_seal(raft_seal seal) {
         _ledger.add_seal(seal);
+    }
+    void reserve_seal() {
+        _ledger.reserve_seal();
     }
     void remove_seals(const raft_seal& seal) {
         _ledger.remove_seals(seal);
