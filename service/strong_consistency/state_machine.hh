@@ -77,10 +77,19 @@ struct truncate_command {
     utils::UUID request_id;
 };
 
+// Cuts the data of the tablet at the entry's index: every replica switches the tablet to new
+// memtables when it applies the entry, and records the seal in its system.raft_groups row.
+struct seal_command {
+    // Taken by the leader which appended the seal: the writes before the seal have
+    // timestamps below it. Stored as a value in the row's seals cell, like the timestamp of
+    // a resize_marker. It is not the write time of any cell.
+    api::timestamp_type timestamp;
+};
+
 struct raft_command {
     // Note: needs to be default-constructible to use with ser::deserialize, which is why the
     // marker, and not the write, comes first.
-    std::variant<resize_marker, write_mutation, truncate_command> change;
+    std::variant<resize_marker, write_mutation, truncate_command, seal_command> change;
 };
 
 // Builds the mutation which records `marker` in the system.raft_groups row of the group `gid`

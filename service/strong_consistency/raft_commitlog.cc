@@ -322,6 +322,9 @@ struct raft_replay_consumer::group_state {
     // The last truncate the group applied: the row's record, advanced by the
     // truncates applied in this pass.
     truncate_record truncate;
+    // The group's seals: the row's, changed by the entries replay reads, so that
+    // replay writes the row the way apply did.
+    seal_ledger ledger;
 
     uint64_t applied = 0;
     uint64_t replaced = 0;
@@ -335,6 +338,7 @@ raft_replay_consumer::group_state::group_state(const hosted_group& hosted,
     , config(row.config)
     , config_idx(row.idx)
     , truncate(row.truncate)
+    , ledger(row.ledger)
 {}
 
 raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_processor& qp,
@@ -387,6 +391,13 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
         auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
         co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
                 db::noop_large_data_guardrail::instance());
+    } else if (auto* s = std::get_if<seal_command>(&cmd.change)) {
+        const raft_seal seal{.idx = entry->idx, .ts = s->timestamp};
+        if (auto m = group.ledger.seal_mutation(group_id, this_shard_id(), seal)) {
+            replay_logger.debug("group {}: replaying the seal at {}", group_id, entry->idx);
+            co_await _db.apply_in_memory(*m, m->schema()->table(), db::rp_handle(), db::no_timeout);
+            group.ledger.add_seal(seal);
+        }
     } else {
         // The same code the state machine runs, against this pass's copy of the
         // truncate record. It drops the writes applied above, like the truncate did

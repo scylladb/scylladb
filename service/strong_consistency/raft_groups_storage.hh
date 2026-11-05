@@ -97,7 +97,9 @@ mutation make_seals_mutation(raft::group_id gid, shard_id shard, std::span<const
 mutation make_promote_seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal,
         std::span<const raft_seal> seals);
 
-// The seals of a group as its system.raft_groups row holds them.
+// The seals of a group as its system.raft_groups row holds them. Kept by the storage
+// of a running group and by commitlog replay, so that both read and write the row the
+// same way.
 class seal_ledger {
     // Oldest first.
     std::vector<raft_seal> _seals;
@@ -107,6 +109,14 @@ public:
     // Replaces the seals and the promoted seal with the row's.
     void seed_seals(const cql3::untyped_result_set_row& row);
 
+    // The mutation which adds `seal` to the seals of the row, or nullopt for a seal which
+    // add_seal() would not take: one applied again after a restart.
+    std::optional<mutation> seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal);
+
+    // Makes room for one more seal, so that the next add_seal() does not allocate.
+    void reserve_seal() {
+        _seals.reserve(_seals.size() + 1);
+    }
     // Adds the seal if it is newer than the last one and than the promoted one, so that
     // adding the same seal twice keeps one copy and a promoted seal stays out. Only in
     // memory: make_seals_mutation() writes the row.
@@ -212,9 +222,12 @@ public:
     // process.
     void maybe_release() noexcept;
 
-    // The seals; see seal_ledger.
+    std::optional<mutation> seal_mutation(const raft_seal& seal);
     void add_seal(raft_seal seal) {
         _ledger.add_seal(seal);
+    }
+    void reserve_seal() {
+        _ledger.reserve_seal();
     }
     const std::vector<raft_seal>& seals() const noexcept {
         return _ledger.seals();

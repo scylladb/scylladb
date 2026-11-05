@@ -119,6 +119,22 @@ private:
         }
     }
 
+    future<> apply_seal(raft_seal s) {
+        // Also for a seal skipped below: the writes applied again after a restart
+        // must not mix both sides of it in one memtable.
+        _db.find_column_family(_table).rotate_memtables(_group_id);
+        auto m = _persistence.seal_mutation(s);
+        if (!m) {
+            co_return;
+        }
+        // Once the row is written, add_seal() must not fail, or the row would
+        // hold a seal that memory misses.
+        _persistence.reserve_seal();
+        co_await _db.apply_in_memory(*m, m->schema()->table(),
+                _persistence.pin_raft_groups_for_apply(s.idx), db::no_timeout);
+        _persistence.add_seal(s);
+    }
+
 public:
     future<> apply(raft::log_entry_ptr_list command) override {
         static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
@@ -161,6 +177,13 @@ public:
                     // system.raft_groups memtable with this reference.
                     co_await apply_truncate_command(_db, _table, _group_id, command[i]->idx, *tc, record,
                             _persistence.pin_raft_groups_for_apply(command[i]->idx));
+                    _persistence.note_applied(command[i]->idx);
+                    continue;
+                }
+                if (const auto* s = std::get_if<seal_command>(&cmd.change)) {
+                    logger.log(log_level::trace, rate_limit, "apply(): applying the seal of group {} at {}",
+                        _group_id, command[i]->idx);
+                    co_await apply_seal(raft_seal{.idx = command[i]->idx, .ts = s->timestamp});
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
