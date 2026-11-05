@@ -186,6 +186,7 @@ future<> raft_commitlog_replay_buffer::resolve_group(cql3::query_processor& qp, 
     // entry's apply returns, so if it is here, the drop it is the receipt for happened,
     // and if it is not, no entry after the truncate was applied.
     group.truncate = persisted.truncate;
+    group.ledger = std::move(persisted.ledger);
     for (const auto& truncation : group.truncations) {
         group.cursors[truncation.segment].push_back(raft_buffer_detail::truncation_cursor{
                 .from = truncation.from, .to = truncation.to, .next = truncation.from});
@@ -222,6 +223,18 @@ future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db
         logger.debug("group {}: replaying the {} marker", group_id, marker->kind);
         auto m = sc::make_resize_marker_mutation(group_id, this_shard_id(), *marker);
         co_await db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        co_return;
+    }
+    if (auto* s = std::get_if<sc::seal_command>(&cmd.change)) {
+        // Also the group's row: a seal below the truncate was recorded before it ran.
+        const sc::raft_seal seal{.idx = entry->idx, .ts = s->timestamp};
+        auto m = group.ledger.seal_mutation(group_id, this_shard_id(), seal);
+        if (!m) {
+            co_return;
+        }
+        logger.debug("group {}: replaying the seal at {}", group_id, entry->idx);
+        co_await db.apply_in_memory(*m, m->schema()->table(), db::rp_handle(), db::no_timeout);
+        group.ledger.add_seal(seal);
         co_return;
     }
     if (entry->idx <= group.truncate.truncate_index) {
