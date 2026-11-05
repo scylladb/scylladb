@@ -11,6 +11,7 @@
 #include <absl/container/flat_hash_map.h>
 #include "writer_node.hh"
 #include "bti_node_type.hh"
+#include <functional>
 #include "sstables/file_writer.hh"
 
 namespace sstables::trie {
@@ -50,6 +51,7 @@ class bti_node_sink {
     absl::flat_hash_map<uint64_t, uint16_t> _slots;
     // Set by abandon().
     bool _abandoned = false;
+    std::function<void(uint64_t pos, uint32_t mark)> _mark_observer;
     constexpr static size_t max_page_size = 64 * 1024;
 public:
     bti_node_sink(sstables::file_writer& w, size_t page_size, bool page_footers = false);
@@ -183,6 +185,18 @@ public:
     // Discards the current page, if it's not ended yet. Call it instead of
     // end_last_page() if the file won't be finished, e.g. because the write failed.
     void abandon() noexcept;
+
+    // Called by the trie writer before it writes a node at the given
+    // position, whose subtree has a key with the given (nonzero) mark (see
+    // trie_writer::add()). Tells the observer, if there is one.
+    void note_mark(sink_pos pos, uint32_t mark) {
+        if (_mark_observer) {
+            _mark_observer(pos.value, mark);
+        }
+    }
+    void set_mark_observer(std::function<void(uint64_t pos, uint32_t mark)> observer) {
+        _mark_observer = std::move(observer);
+    }
 };
 static_assert(trie_writer_sink<bti_node_sink>);
 
