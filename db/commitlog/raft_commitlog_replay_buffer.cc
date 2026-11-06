@@ -250,6 +250,16 @@ future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db
         group.ledger.add_seal(seal);
         co_return;
     }
+    if (auto* p = std::get_if<sc::promote_command>(&cmd.change)) {
+        auto m = group.ledger.promote_mutation(group_id, this_shard_id(), p->seal_idx);
+        if (!m) {
+            co_return;
+        }
+        logger.debug("group {}: replaying the promotion of the seal at {}", group_id, p->seal_idx);
+        co_await db.apply_in_memory(*m, m->schema()->table(), db::rp_handle(), db::no_timeout);
+        group.ledger.promote_seal(p->seal_idx);
+        co_return;
+    }
     if (entry->idx <= group.truncate.truncate_index) {
         // Dropped by the recorded truncate. Applying it would bring the data back.
         ++group.dropped_by_truncate;
