@@ -223,6 +223,14 @@ std::optional<mutation> seal_ledger::seal_mutation(raft::group_id gid, shard_id 
     return make_seal_mutation(gid, shard, seal, next_row_timestamp());
 }
 
+std::optional<mutation> seal_ledger::promote_mutation(raft::group_id gid, shard_id shard, raft::index_t idx) {
+    const auto it = std::ranges::find(_seals, idx, &raft_seal::idx);
+    if (it == _seals.end()) {
+        return std::nullopt;
+    }
+    return make_promote_seal_mutation(gid, shard, *it, _seals, next_row_timestamp());
+}
+
 void seal_ledger::add_seal(raft_seal seal) {
     if (_promoted_seal && seal.idx <= _promoted_seal->idx) {
         return;
@@ -278,6 +286,10 @@ raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::dat
 
 std::optional<mutation> raft_groups_storage::seal_mutation(const raft_seal& seal) {
     return _ledger.seal_mutation(_group_id, _shard, seal);
+}
+
+std::optional<mutation> raft_groups_storage::promote_mutation(raft::index_t idx) {
+    return _ledger.promote_mutation(_group_id, _shard, idx);
 }
 
 future<> raft_groups_storage::store_term_and_vote(raft::term_t term, raft::server_id vote) {
