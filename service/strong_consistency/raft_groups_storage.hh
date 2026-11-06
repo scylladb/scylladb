@@ -109,6 +109,10 @@ public:
     // promoted one: a seal applied again after a restart. The row is written at this
     // node's clock, so the seal must be skipped, not written over its promotion.
     std::optional<mutation> seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal);
+    // The mutation which promotes the pending seal at `idx`, removing it and every older
+    // seal, or nullopt when no seal is pending there: the row already holds this
+    // promotion or a newer one.
+    std::optional<mutation> promote_mutation(raft::group_id gid, shard_id shard, raft::index_t idx);
 
     // Makes room for one more seal, so that the next add_seal() does not allocate.
     void reserve_seal() {
@@ -223,6 +227,7 @@ public:
         return _ledger.next_row_timestamp();
     }
     std::optional<mutation> seal_mutation(const raft_seal& seal);
+    std::optional<mutation> promote_mutation(raft::index_t idx);
     void add_seal(raft_seal seal) {
         _ledger.add_seal(seal);
     }
