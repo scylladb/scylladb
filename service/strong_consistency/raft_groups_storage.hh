@@ -62,7 +62,7 @@ struct truncate_record {
 //
 // A group's row is written by the one shard that hosts the group: by CQL (bootstrap,
 // votes, the erase), and by mutations applied straight to the memtable (releases,
-// resize markers, the truncate record). Timestamps only order these writes among
+// resize markers, the truncate record, the seals). Timestamps only order these writes among
 // themselves, so all of them take this shard-local counter. It follows the wall
 // clock, but never repeats or goes back when the clock does. A value that every
 // replica must agree on, like a leader's timestamp, is stored as a cell value
@@ -112,6 +112,10 @@ public:
     // The mutation which adds `seal` to the seals of the row, or nullopt for a seal which
     // add_seal() would not take: one applied again after a restart.
     std::optional<mutation> seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal);
+    // The mutation which promotes the pending seal at `idx`, removing it and every older
+    // seal, or nullopt when no seal is pending there: the row already holds this
+    // promotion or a newer one.
+    std::optional<mutation> promote_mutation(raft::group_id gid, shard_id shard, raft::index_t idx);
 
     // Makes room for one more seal, so that the next add_seal() does not allocate.
     void reserve_seal() {
@@ -194,7 +198,7 @@ public:
     // Take a reference for the command at `idx`, for the mutation apply() puts
     // in the target table's memtable: the segment lives until that flush.
     db::rp_handle pin_target_table_for_apply(raft::index_t idx);
-    // The same for a resize marker or a truncate, whose cells apply() puts in the
+    // The same for a resize marker, a truncate, a seal or a promote, whose cells apply() puts in the
     // system.raft_groups memtable. The entry then stays on disk until its cells are
     // in an sstable, so after a crash either the cells are durable or the entry is
     // replayed and writes them again.
@@ -225,6 +229,7 @@ public:
     void maybe_release() noexcept;
 
     std::optional<mutation> seal_mutation(const raft_seal& seal);
+    std::optional<mutation> promote_mutation(raft::index_t idx);
     void add_seal(raft_seal seal) {
         _ledger.add_seal(seal);
     }

@@ -412,6 +412,12 @@ future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_st
             co_await _db.apply_in_memory(*m, m->schema()->table(), db::rp_handle(), db::no_timeout);
             group.ledger.add_seal(seal);
         }
+    } else if (auto* p = std::get_if<promote_command>(&cmd.change)) {
+        if (auto m = group.ledger.promote_mutation(group_id, this_shard_id(), p->seal_idx)) {
+            replay_logger.debug("group {}: replaying the promotion of the seal at {}", group_id, p->seal_idx);
+            co_await _db.apply_in_memory(*m, m->schema()->table(), db::rp_handle(), db::no_timeout);
+            group.ledger.promote_seal(p->seal_idx);
+        }
     } else {
         // The same code the state machine runs, against this pass's copy of the
         // truncate record. It drops the writes applied above, like the truncate did
@@ -445,7 +451,7 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
         // before it reads the next entry. Nothing read here can be later in the
         // commitlog than a batch that needs it: the row is created before the group's
         // first batch is written, and afterwards releases write the descriptor and
-        // applies write the truncate record straight to the memtable, so the commitlog
+        // applies write the truncate record and the seals straight to the memtable, so the commitlog
         // holds no copy of those. The one descriptor that does go through the
         // commitlog is finalize()'s own. A replay that meets it only later in the
         // log computes the same index from the same batches.
