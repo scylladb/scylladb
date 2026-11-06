@@ -348,7 +348,8 @@ class ScyllaServer:
                  config_options: Dict[str, Any],
                  property_file: Dict[str, Any],
                  append_env: Dict[str,Any],
-                 server_encryption: str) -> None:
+                 server_encryption: str,
+                 launcher: Optional[List[str]] = None) -> None:
         # pylint: disable=too-many-arguments
         self.server_id = ServerNum(ScyllaServer.newid())
         xdist_worker_id = get_xdist_worker_id()
@@ -363,6 +364,12 @@ class ScyllaServer:
         self.notify_socket: Optional[socket.socket] = None
         self._received_serving = False
         self.exe = pathlib.Path(version.path).resolve()
+        # A command the executable is started through, e.g. to run it in another
+        # namespace. It must exec the executable (not fork it), so the process the
+        # server tracks and signals is Scylla itself, and it is responsible for the
+        # working directory if it changes it (as entering a mount namespace does).
+        # Kept across server_switch_executable(), as it is independent of the version.
+        self.launcher: List[str] = list(launcher or [])
         self.vardir = pathlib.Path(vardir)
         self.logger = logger
         self.log_file = None
@@ -879,6 +886,7 @@ class ScyllaServer:
             self.log_file = self.log_filename.open("ab")  # append mode to preserve previous logs
 
         self.cmd = await asyncio.create_subprocess_exec(
+            *self.launcher,
             self.exe,
             *(self.cmdline_options if cmdline_options_override is None else cmdline_options_override),
             cwd=self.workdir,
@@ -1138,6 +1146,7 @@ class ScyllaCluster:
         cmdline_from_test: List[str]
         version: Optional[ScyllaVersionDescription]
         server_encryption: str
+        launcher: Optional[List[str]] = None
 
     def __init__(self,
                  logger: Union[logging.Logger, logging.LoggerAdapter],
@@ -1247,7 +1256,8 @@ class ScyllaCluster:
                          seeds: Optional[List[IPAddress]] = None,
                          server_encryption: str = "none",
                          expected_error: Optional[str] = None,
-                         expected_server_up_state: ServerUpState = ServerUpState.SERVING) -> ServerInfo:
+                         expected_server_up_state: ServerUpState = ServerUpState.SERVING,
+                         launcher: Optional[List[str]] = None) -> ServerInfo:
         """Add a new server to the cluster"""
         self.is_dirty = True
 
@@ -1300,6 +1310,7 @@ class ScyllaCluster:
             server_encryption = server_encryption,
             cmdline_from_test = cmdline or [],
             version = version,
+            launcher = launcher,
         )
 
         server = None
@@ -2011,6 +2022,7 @@ class ScyllaClusterManager:
             server_encryption=data.get("server_encryption", "none"),
             expected_error=data.get("expected_error"),
             expected_server_up_state=getattr(ServerUpState, data.get("expected_server_up_state", "SERVING")),
+            launcher=data.get("launcher"),
         )
         return s_info.as_dict()
 

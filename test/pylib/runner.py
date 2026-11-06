@@ -874,7 +874,8 @@ def create_suite_pool(suite_config: TestSuiteConfig,
             config_options=config_options,
             property_file=create_cfg.property_file,
             append_env=base_env,
-            server_encryption=create_cfg.server_encryption)
+            server_encryption=create_cfg.server_encryption,
+            launcher=create_cfg.launcher)
 
         return server
 
