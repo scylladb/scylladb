@@ -405,7 +405,9 @@ public:
 
 private:
     future<mutable_token_metadata_ptr> get_mutable_token_metadata_ptr() noexcept {
-        return _shared_token_metadata.get()->clone_async().then([this] (token_metadata tm) {
+        // Keep the source alive: clone_async() reads the source across yields.
+        auto src = _shared_token_metadata.get();
+        return src->clone_async().then([this, src] (token_metadata tm) {
             // bump the token_metadata ring_version
             // to invalidate cached token/replication mappings
             // when the modified token_metadata is committed.
