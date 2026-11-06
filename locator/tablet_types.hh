@@ -22,6 +22,7 @@
 #include "utils/tagged_integer.hh"
 #include <seastar/core/shard_id.hh>
 #include <seastar/core/sstring.hh>
+#include <seastar/util/bool_class.hh>
 #include "seastarx.hh"
 #include "dht/token.hh"
 #include <fmt/core.h>
@@ -110,6 +111,10 @@ class tablet_map;
 class tablet_metadata;
 struct combined_load_stats;
 struct rf_rack_topology_operation;
+
+// Tablet maps were updated incrementally (from a tablet hint); other token_metadata state may also
+// have changed. Tables whose tablet map and rack are unchanged may skip storage-group work.
+using tablet_metadata_only = bool_class<struct tablet_metadata_only_tag>;
 
 enum class tablet_task_type {
     none,

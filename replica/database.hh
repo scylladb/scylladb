@@ -1109,7 +1109,8 @@ public:
     const locator::effective_replication_map_ptr& get_effective_replication_map() const { return _erm; }
     const keyspace* get_keyspace() const { return _keyspace; }
     void detach_from_keyspace() noexcept { _keyspace = nullptr; }
-    void update_effective_replication_map(locator::effective_replication_map_ptr);
+    void update_effective_replication_map(locator::effective_replication_map_ptr,
+            locator::tablet_metadata_only tablets_only = locator::tablet_metadata_only::no);
     [[gnu::always_inline]] bool uses_tablets() const;
     // True for a table of a keyspace whose consistency option is not eventual:
     // each of its tablets is a raft group.
