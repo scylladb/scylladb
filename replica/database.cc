@@ -3992,6 +3992,14 @@ future<rwlock::holder> database::tables_metadata::hold_write_lock() {
     co_return co_await _cf_lock.hold_write_lock();
 }
 
+bool database::tables_metadata::write_lock_waiting() {
+    if (!_cf_lock.try_read_lock()) {
+        return true;
+    }
+    _cf_lock.read_unlock();
+    return false;
+}
+
 void database::tables_metadata::add_table(database& db, keyspace& ks, table& cf, schema_ptr s) {
     SCYLLA_ASSERT(!_cf_lock.try_write_lock()); // lock should be acquired before the call
     add_table_helper(db, ks, cf, s);

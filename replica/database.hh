@@ -1794,6 +1794,9 @@ public:
 
         // write lock is needed during adding or removing table
         future<rwlock::holder> hold_write_lock();
+        // Returns true if a reader cannot take the lock without waiting, which
+        // happens while a writer holds the lock or waits for it. Used by tests.
+        bool write_lock_waiting();
         void add_table(database& db, keyspace& ks, table& cf, schema_ptr s);
         void remove_table(database& db, table& cf) noexcept;
 
