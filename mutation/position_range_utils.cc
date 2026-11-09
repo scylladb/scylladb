@@ -35,6 +35,12 @@ std::optional<query::clustering_range> position_range_to_clustering_range(const 
     SCYLLA_ASSERT(r.start().get_type() == partition_region::clustered);
     SCYLLA_ASSERT(r.end().get_type() == partition_region::clustered);
 
+    if (r.is_all_clustered_rows(s)) {
+        // Both bounds carry the empty prefix, the check below would turn it into a singular range,
+        // which readers don't recognize as the full range.
+        return query::clustering_range::make_open_ended_both_sides();
+    }
+
     if (r.start().has_key() && r.end().has_key()
             && clustering_key_prefix::equality(s)(r.start().key(), r.end().key())) {
         SCYLLA_ASSERT(r.start().get_bound_weight() != r.end().get_bound_weight());
