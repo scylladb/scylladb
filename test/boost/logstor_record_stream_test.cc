@@ -15,6 +15,7 @@
 #include <chrono>
 #include <functional>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -26,7 +27,9 @@
 #include <seastar/core/gate.hh>
 #include <seastar/core/simple-stream.hh>
 #include <seastar/core/temporary_buffer.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/util/later.hh>
+#include <seastar/util/memory-data-source.hh>
 #include <seastar/testing/on_internal_error.hh>
 #include <seastar/testing/thread_test_case.hh>
 
@@ -304,6 +307,143 @@ struct failing_sink {
         pool.stop().get();
     }
 };
+
+// Writes the records through the write path and flushes them into one segment of the group.
+void write_segment(logstor& ls, test_logstor_group& group, schema_ptr schema, std::span<const test_record> records) {
+    for (const auto& r : records) {
+        ls.write(make_mutation(schema, r), write_target(&group, {}), db::no_timeout).get();
+    }
+    ls.flush_to_separator().get();
+    group.flush_separator().get();
+}
+
+// Reads the source to its end. Only the last buffer is empty.
+std::vector<temporary_buffer<char>> read_all(record_stream_source& source) {
+    std::vector<temporary_buffer<char>> chunks;
+    while (true) {
+        auto buf = source.get().get();
+        if (buf.empty()) {
+            break;
+        }
+        chunks.push_back(std::move(buf));
+    }
+    BOOST_REQUIRE(source.get().get().empty());
+    return chunks;
+}
+
+// The timestamps of the records in the chunks. Every record of a test has a timestamp of its own.
+std::multiset<api::timestamp_type> timestamps_in(const std::vector<temporary_buffer<char>>& chunks) {
+    std::multiset<api::timestamp_type> timestamps;
+    for (const auto& bytes : chunks) {
+        auto chunk = parse_chunk(copy_of(bytes)).get();
+        BOOST_REQUIRE(chunk);
+        for (const auto& record : chunk->records()) {
+            timestamps.insert(record.header.timestamp);
+        }
+    }
+    return timestamps;
+}
+
+std::multiset<api::timestamp_type> timestamps_of(std::initializer_list<std::span<const test_record>> record_sets) {
+    std::multiset<api::timestamp_type> timestamps;
+    for (const auto& records : record_sets) {
+        for (const auto& r : records) {
+            timestamps.insert(r.timestamp);
+        }
+    }
+    return timestamps;
+}
+
+// The records with new values and timestamps for the same keys.
+std::vector<test_record> overwrite(std::span<const test_record> records, api::timestamp_type first_timestamp) {
+    std::vector<test_record> result;
+    for (const auto& r : records) {
+        result.push_back(test_record{.pk = r.pk, .value = r.value + "-new", .timestamp = first_timestamp++});
+    }
+    return result;
+}
+
+// Gives the chunks of a segment that is in memory, as the segment manager gives the chunks of a
+// segment on disk, and adds the column mappings of each chunk to test_registry() first.
+record_stream_source::chunk_reader memory_chunk_reader(temporary_buffer<char> segment) {
+    return [segment = std::move(segment)] (log_segment_id segment_id, noncopyable_function<future<>(const scanned_chunk&)> fn) -> future<> {
+        auto in = seastar::util::as_input_stream(copy_of(segment));
+        segment_scanner scanner(in, segment_id, segment.size());
+        auto f = co_await coroutine::as_future([&] -> future<> {
+            while (auto* chunk = co_await scanner.next_chunk()) {
+                for (const auto& e : chunk->schema_table()) {
+                    test_registry().add(e.table, e.schema_version, e.mapping);
+                }
+                co_await fn(*chunk);
+            }
+        }());
+        co_await in.close();
+        co_return co_await std::move(f);
+    };
+}
+
+// A segment of `size` bytes that holds one chunk of the records, of `kind` and of the table of
+// `schema`.
+temporary_buffer<char> make_segment(schema_ptr schema, std::span<const test_record> records, size_t size, segment_kind kind) {
+    chunk_builder buf(size, kind);
+    for (const auto& r : records) {
+        buf.append(make_writer(make_log_record(schema, r)));
+    }
+    const auto chunk = kind == segment_kind::full ? buf.seal(segment_sequence{1}, schema->id()) : buf.seal(segment_sequence{1});
+    return temporary_buffer<char>(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+}
+
+// The id and the segment_seq of the segment that a memory source reads. No segment manager holds
+// the segment, so its use stays current.
+const log_segment_id memory_segment_id{1};
+const segment_sequence memory_segment_seq{1};
+
+// A source of the table that reads one segment in memory, under memory_segment_id, and gives
+// chunks of at most `max_chunk_size` bytes.
+record_stream_source make_memory_source(schema_ptr schema, const primary_index& index, temporary_buffer<char> segment,
+        size_t max_chunk_size = max_stream_chunk_size) {
+    utils::chunked_vector<listed_segment> segments;
+    segments.push_back(listed_segment{segment_ref(), segment_use(memory_segment_seq, memory_segment_id, memory_segment_seq)});
+    return record_stream_source(schema->id(), index, test_registry(), std::move(segments), memory_chunk_reader(std::move(segment)), max_chunk_size);
+}
+
+// A source of the table that reads segments in memory, in the order of `segments`, each under the
+// id that it has in `segments` and with the segment_seq memory_segment_seq.
+record_stream_source make_memory_source(schema_ptr schema, const primary_index& index,
+        std::vector<std::pair<log_segment_id, temporary_buffer<char>>> segments) {
+    utils::chunked_vector<listed_segment> listed;
+    std::vector<std::pair<log_segment_id, record_stream_source::chunk_reader>> readers;
+    for (auto& [segment_id, segment] : segments) {
+        listed.push_back(listed_segment{segment_ref(), segment_use(memory_segment_seq, segment_id, memory_segment_seq)});
+        readers.emplace_back(segment_id, memory_chunk_reader(std::move(segment)));
+    }
+    // The readers stay in the lambda, because the coroutine of a reader uses the captures of the
+    // reader until the read ends.
+    auto read_chunks = [readers = std::move(readers)] (log_segment_id segment_id, noncopyable_function<future<>(const scanned_chunk&)> fn) {
+        const auto it = std::ranges::find(readers, segment_id, &std::pair<log_segment_id, record_stream_source::chunk_reader>::first);
+        BOOST_REQUIRE(it != readers.end());
+        return it->second(segment_id, std::move(fn));
+    };
+    return record_stream_source(schema->id(), index, test_registry(), std::move(listed), std::move(read_chunks), max_stream_chunk_size);
+}
+
+// A space accounting that ignores the records, for an index that is not in a group.
+struct no_space_accounting final : public space_accounting_subscriber {
+    void on_add_record(record_location) noexcept override {}
+    void on_free_record(record_location) noexcept override {}
+    void on_move_record(record_location, record_location) noexcept override {}
+};
+
+// Adds each record of the segment to the index, as a record of the segment `segment_id`, so that
+// the records are live.
+void index_records(primary_index& index, const temporary_buffer<char>& segment, log_segment_id segment_id) {
+    memory_chunk_reader(copy_of(segment))(segment_id, [&index] (const scanned_chunk& chunk) {
+        for (const auto& record : chunk.records()) {
+            index.insert(record.header.index_key(), index_entry{.location = record.location, .timestamp = record.header.timestamp});
+        }
+        return make_ready_future<>();
+    }).get();
+}
 
 } // anonymous namespace
 
@@ -1189,6 +1329,400 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_record_sink_limit_follows_a_config_change)
     auto second = second_f.get();
     first->close().get();
     second->close().get();
+}
+
+// The source sends only the live records of the group, and packs the live records of several
+// segments into one chunk.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_only_live_records) {
+    auto schema = make_schema();
+    logstor_env env;
+    test_logstor_group group(schema, env.ls);
+    // Compaction does not run in this test, so that the test knows the segments of the group.
+    auto compaction_guard = env.ls.get_compaction_manager().disable_compaction(group).get();
+
+    const auto first = make_records(20, 100);
+    const auto second = make_records(20, 100, 20);
+    const auto overwritten = overwrite(std::span(first).first(10), 2000);
+    write_segment(env.ls, group, schema, first);
+    write_segment(env.ls, group, schema, second);
+    write_segment(env.ls, group, schema, overwritten);
+
+    auto source = env.ls.get_segment_manager().make_record_stream_source(group).get();
+    BOOST_REQUIRE(source);
+    const auto chunks = read_all(*source);
+
+    BOOST_REQUIRE_EQUAL(chunks.size(), 1);
+    BOOST_REQUIRE(timestamps_in(chunks) == timestamps_of({std::span(first).subspan(10), second, overwritten}));
+}
+
+// The segment manager makes no source for a group that has no segment, or whose segments hold no
+// live record.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_is_not_made_for_a_group_without_live_records) {
+    auto schema = make_schema();
+    logstor_env env;
+    test_logstor_group group(schema, env.ls);
+    auto& sm = env.ls.get_segment_manager();
+
+    BOOST_REQUIRE(!sm.make_record_stream_source(group).get());
+
+    const auto records = make_records(10, 100);
+    write_segment(env.ls, group, schema, records);
+    for (const auto& r : records) {
+        BOOST_REQUIRE(group.logstor_index().erase(index_key_of(schema, r), *lookup_location(group.logstor_index(), index_key_of(schema, r), *schema)));
+    }
+    BOOST_REQUIRE_EQUAL(group.logstor_segments().segment_count(), 1);
+    BOOST_REQUIRE(!sm.make_record_stream_source(group).get());
+}
+
+// The source also sends the records that a write replaced after the source was made, and it does
+// not read a segment that the group gets after the source was made.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_records_overwritten_after_it_was_made) {
+    auto schema = make_schema();
+    logstor_env env;
+    test_logstor_group group(schema, env.ls);
+    auto compaction_guard = env.ls.get_compaction_manager().disable_compaction(group).get();
+
+    const auto first = make_records(10, 100);
+    const auto second = make_records(10, 100, 10);
+    write_segment(env.ls, group, schema, first);
+    write_segment(env.ls, group, schema, second);
+
+    auto source = env.ls.get_segment_manager().make_record_stream_source(group).get();
+    BOOST_REQUIRE(source);
+    // The old records are dead, and the new ones are in a segment that is not in the list of the
+    // source, so the stream carries only the old ones.
+    write_segment(env.ls, group, schema, overwrite(first, 2000));
+    BOOST_REQUIRE_EQUAL(group.logstor_segments().segment_count(), 3);
+
+    const auto chunks = read_all(*source);
+    BOOST_REQUIRE_EQUAL(chunks.size(), 1);
+    BOOST_REQUIRE(timestamps_in(chunks) == timestamps_of({first, second}));
+}
+
+// The source does not send a record whose key lost its index entry after the source was made.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_does_not_send_records_erased_after_it_was_made) {
+    auto schema = make_schema();
+    logstor_env env;
+    test_logstor_group group(schema, env.ls);
+    auto compaction_guard = env.ls.get_compaction_manager().disable_compaction(group).get();
+
+    const auto first = make_records(10, 100);
+    const auto second = make_records(10, 100, 10);
+    write_segment(env.ls, group, schema, first);
+    write_segment(env.ls, group, schema, second);
+
+    auto source = env.ls.get_segment_manager().make_record_stream_source(group).get();
+    BOOST_REQUIRE(source);
+    for (const auto& r : first) {
+        BOOST_REQUIRE(group.logstor_index().erase(index_key_of(schema, r), *lookup_location(group.logstor_index(), index_key_of(schema, r), *schema)));
+    }
+
+    const auto chunks = read_all(*source);
+    BOOST_REQUIRE_EQUAL(chunks.size(), 1);
+    BOOST_REQUIRE(timestamps_in(chunks) == timestamps_of({second}));
+}
+
+// Compaction of the group runs while a source of the group exists. The source still sends every
+// record that was live when it was made, because it owns a reference to each segment in its list,
+// and a segment that compaction took out of the group is freed only after the source has read it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_records_that_compaction_moved) {
+    auto schema = make_schema();
+    logstor_env env;
+    test_logstor_group group(schema, env.ls);
+    auto& cm = env.ls.get_compaction_manager();
+    auto& sm = env.ls.get_segment_manager();
+    auto setup_guard = std::make_optional(cm.disable_compaction(group).get());
+    auto segment_of = [&] (const test_record& r) {
+        return lookup_location(group.logstor_index(), index_key_of(schema, r), *schema)->segment;
+    };
+    // read_chunks() fails only at a free segment here, because the segments of the test are valid.
+    auto is_free = [&] (log_segment_id segment_id) {
+        try {
+            segment_manager_test_access(sm).read_chunks(segment_id, [] (const scanned_chunk&) { return make_ready_future<>(); }).get();
+            return false;
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+    };
+
+    const auto first = make_records(10, 100);
+    const auto overwritten = overwrite(first, 2000);
+    const auto second = make_records(10, 100, 10);
+    write_segment(env.ls, group, schema, first);
+    write_segment(env.ls, group, schema, overwritten);
+    write_segment(env.ls, group, schema, second);
+    const std::set<log_segment_id> listed{segment_of(overwritten[0]), segment_of(second[0])};
+    BOOST_REQUIRE_EQUAL(listed.size(), 2);
+    setup_guard.reset();
+
+    auto source = sm.make_record_stream_source(group).get();
+    BOOST_REQUIRE(source);
+    cm.submit(group);
+    // Waits for a compaction that runs.
+    cm.disable_compaction(group).get();
+    // Compaction moved the live records to segments that are not in the list of the source.
+    BOOST_REQUIRE(!listed.contains(segment_of(overwritten[0])));
+    BOOST_REQUIRE(!listed.contains(segment_of(second[0])));
+    BOOST_REQUIRE(std::ranges::none_of(listed, is_free));
+
+    const auto sent = timestamps_in(read_all(*source));
+    for (const auto timestamp : timestamps_of({overwritten, second})) {
+        BOOST_REQUIRE_EQUAL(sent.count(timestamp), 1);
+    }
+    BOOST_REQUIRE(std::ranges::all_of(listed, is_free));
+}
+
+// A tablet merge can move the segments of a group to another group while a source of the group
+// exists, and compaction of that group can then move their records. The source still sends every
+// record that was live when it was made.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_records_of_segments_that_a_merge_moved) {
+    auto schema = make_schema();
+    logstor_env env;
+    test_logstor_group group(schema, env.ls);
+    test_logstor_group merge_target(schema, env.ls, group.logstor_index());
+    auto& cm = env.ls.get_compaction_manager();
+    auto setup_guard = std::make_optional(cm.disable_compaction(group).get());
+
+    const auto first = make_records(10, 100);
+    const auto overwritten = overwrite(first, 2000);
+    const auto second = make_records(10, 100, 10);
+    write_segment(env.ls, group, schema, first);
+    write_segment(env.ls, group, schema, overwritten);
+    write_segment(env.ls, group, schema, second);
+    setup_guard.reset();
+
+    auto source = env.ls.get_segment_manager().make_record_stream_source(group).get();
+    BOOST_REQUIRE(source);
+    merge_target.logstor_segments().merge(group.logstor_segments()).get();
+    cm.submit(merge_target);
+    // Waits for a compaction that runs.
+    cm.disable_compaction(merge_target).get();
+    BOOST_REQUIRE_LT(merge_target.logstor_segments().segment_count(), 3);
+
+    const auto sent = timestamps_in(read_all(*source));
+    for (const auto timestamp : timestamps_of({overwritten, second})) {
+        BOOST_REQUIRE_EQUAL(sent.count(timestamp), 1);
+    }
+}
+
+// A segment that the source has read is freed and used again during the stream, and a write puts
+// a newer record of a key into it. The source still sends the older record of the key from a
+// segment that it reads later, because the newer record is not in its list, although the id of
+// its segment is.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_a_record_whose_newer_record_is_in_a_reused_segment) {
+    auto schema = make_schema();
+    // The store has one file, so that it takes a freed segment again after few writes. It takes
+    // the segments that were never in use first, and then the free segments in the order of their
+    // frees.
+    logstor_env env([] (segment_manager_config& cfg) {
+        cfg.disk_size = cfg.file_size;
+    });
+    test_logstor_group group(schema, env.ls);
+    auto& cm = env.ls.get_compaction_manager();
+    auto compaction_guard = std::make_optional(cm.disable_compaction(group).get());
+    auto segment_of = [&] (const test_record& r) {
+        return lookup_location(group.logstor_index(), index_key_of(schema, r), *schema)->segment;
+    };
+    // Frees the segments of the group that hold no live record.
+    auto compact = [&] {
+        compaction_guard.reset();
+        cm.submit(group);
+        // Waits for a compaction that runs.
+        compaction_guard = cm.disable_compaction(group).get();
+    };
+
+    // Three records of this size fill a segment and a stream chunk. The source reads segments
+    // until their records fill a chunk, so it reads two of the three segments for its first chunk.
+    const size_t value_size = 36 * 1024;
+    std::array record_sets{make_records(3, value_size), make_records(3, value_size, 3), make_records(3, value_size, 6)};
+    for (const auto& records : record_sets) {
+        write_segment(env.ls, group, schema, records);
+    }
+    BOOST_REQUIRE_EQUAL(group.logstor_segments().segment_count(), 3);
+    // The source reads its segments in the order of their ids.
+    std::ranges::sort(record_sets, {}, [&] (const std::vector<test_record>& records) { return segment_of(records[0]); });
+    const auto& read_first = record_sets[0];
+    const auto& read_later = record_sets[2];
+    const auto reused_segment = segment_of(read_first[0]);
+
+    auto source = env.ls.get_segment_manager().make_record_stream_source(group).get();
+    BOOST_REQUIRE(source);
+    std::vector<temporary_buffer<char>> chunks;
+    chunks.push_back(source->get().get());
+    BOOST_REQUIRE(timestamps_in(chunks) == timestamps_of({read_first}));
+
+    // The first segment that the source has read holds only dead records, so compaction frees it.
+    write_segment(env.ls, group, schema, overwrite(read_first, 2000));
+    compact();
+
+    // Writes newer records of the keys of `read_later` until the store puts them in the freed
+    // segment. The store can take the freed segment for a mixed segment first, and the segment
+    // is then free again after the next writes.
+    api::timestamp_type timestamp = 3000;
+    bool reused = false;
+    for (int i = 0; i < 2000 && !reused; ++i) {
+        std::vector<test_record> newer;
+        for (const auto& r : read_later) {
+            newer.push_back(test_record{.pk = r.pk, .value = r.value, .timestamp = timestamp++});
+        }
+        write_segment(env.ls, group, schema, newer);
+        reused = std::ranges::all_of(read_later, [&] (const test_record& r) { return segment_of(r) == reused_segment; });
+        if (!reused) {
+            compact();
+        }
+    }
+    BOOST_REQUIRE(reused);
+
+    for (auto& chunk : read_all(*source)) {
+        chunks.push_back(std::move(chunk));
+    }
+    const auto sent = timestamps_in(chunks);
+    for (const auto timestamp : timestamps_of({read_later})) {
+        BOOST_REQUIRE_EQUAL(sent.count(timestamp), 1);
+    }
+}
+
+// The source sends a record whose newer record is in a segment that is not in the list, also when
+// the id of that segment is lower than the id of a listed segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_sends_a_record_whose_newer_record_is_in_an_unlisted_segment) {
+    auto schema = make_schema();
+    const auto records = make_records(3, 100);
+    const log_segment_id unlisted{1};
+    const log_segment_id listed{2};
+    no_space_accounting accounting;
+    primary_index index(accounting, nullptr, false);
+    index_records(index, make_segment(schema, overwrite(records, 2000), segment_size, segment_kind::full), unlisted);
+
+    std::vector<std::pair<log_segment_id, temporary_buffer<char>>> segments;
+    segments.emplace_back(listed, make_segment(schema, records, segment_size, segment_kind::full));
+    auto source = make_memory_source(schema, index, std::move(segments));
+    BOOST_REQUIRE(timestamps_in(read_all(source)) == timestamps_of({records}));
+}
+
+// The source fails the stream on a segment that is not a full segment of the table: an empty
+// segment, a mixed segment, a segment of another table, a corrupt segment, and a segment whose CRCs
+// match but whose second record frame does not parse.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_fails_on_a_segment_that_is_not_of_the_group) {
+    auto schema = make_schema();
+    const auto records = make_records(3, 100);
+    no_space_accounting accounting;
+    primary_index index(accounting, nullptr, false);
+    index_records(index, make_segment(schema, records, segment_size, segment_kind::full), memory_segment_id);
+
+    auto make_source = [&] (temporary_buffer<char> segment) {
+        return make_memory_source(schema, index, std::move(segment));
+    };
+
+    temporary_buffer<char> empty(ondisk::block_alignment);
+    std::fill_n(empty.get_write(), empty.size(), 0);
+    BOOST_REQUIRE_THROW(make_source(std::move(empty)).get().get(), record_stream_error);
+
+    BOOST_REQUIRE_THROW(make_source(make_segment(schema, records, segment_size, segment_kind::mixed)).get().get(),
+            record_stream_error);
+
+    const auto other_schema = schema_builder(1, "ks", "other")
+            .with_column("pk", utf8_type, column_kind::partition_key)
+            .with_column("v", utf8_type)
+            .build();
+    BOOST_REQUIRE_THROW(make_source(make_segment(other_schema, records, segment_size, segment_kind::full)).get().get(),
+            record_stream_error);
+
+    auto corrupt = make_segment(schema, records, segment_size, segment_kind::full);
+    flip_byte(corrupt, ondisk::chunk_header_size(segment_kind::full) + 10);
+    BOOST_REQUIRE_THROW(make_source(std::move(corrupt)).get().get(), record_stream_error);
+
+    auto bad_frame = make_segment(schema, records, segment_size, segment_kind::full);
+    break_record_frame(bad_frame, second_frame_offset(schema, records[0]));
+    BOOST_REQUIRE_EXCEPTION(make_source(std::move(bad_frame)).get().get(), std::runtime_error,
+            exception_predicate::message_contains("does not fit in the record frames of the chunk"));
+}
+
+// A segment of the sender that is larger than a stream chunk gives more than one chunk, and no
+// chunk is larger than the chunk limit of the source.
+//
+// The index cannot hold a segment that is larger than max_stream_chunk_size, so the test gives the
+// source a smaller chunk limit than the segment size.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_splits_a_segment_that_is_larger_than_a_chunk) {
+    auto schema = make_schema();
+    const size_t chunk_limit = max_stream_chunk_size / 4;
+    const auto records = make_records(40, 2000);
+    const auto segment = make_segment(schema, records, max_stream_chunk_size, segment_kind::full);
+    no_space_accounting accounting;
+    primary_index index(accounting, nullptr, false);
+    index_records(index, segment, memory_segment_id);
+
+    auto source = make_memory_source(schema, index, copy_of(segment), chunk_limit);
+    const auto chunks = read_all(source);
+
+    BOOST_REQUIRE_GT(chunks.size(), 1);
+    for (const auto& chunk : chunks) {
+        BOOST_REQUIRE_LE(chunk.size(), chunk_limit);
+    }
+    BOOST_REQUIRE(timestamps_in(chunks) == timestamps_of({records}));
+}
+
+// A record of a segment that is larger than a stream chunk can be too large for the stream, and the
+// source fails the stream.
+//
+// The index cannot hold a segment that is larger than max_stream_chunk_size, so the test gives the
+// source a smaller chunk limit than the segment size.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_source_fails_on_a_record_that_does_not_fit_a_chunk) {
+    auto schema = make_schema();
+    const size_t chunk_limit = max_stream_chunk_size / 4;
+    const auto records = make_records(1, chunk_limit + 1000);
+    const auto segment = make_segment(schema, records, max_stream_chunk_size, segment_kind::full);
+    no_space_accounting accounting;
+    primary_index index(accounting, nullptr, false);
+    index_records(index, segment, memory_segment_id);
+
+    auto source = make_memory_source(schema, index, copy_of(segment), chunk_limit);
+    BOOST_REQUIRE_THROW(source.get().get(), record_stream_error);
+}
+
+// A source and a sink move the live records of a group whose segments are half dead into fewer
+// segments of the receiving group, with the same live record bytes.
+SEASTAR_THREAD_TEST_CASE(test_logstor_record_stream_round_trip) {
+    auto schema = make_schema();
+    logstor_env env;
+    test_logstor_group sender(schema, env.ls);
+    test_logstor_group receiver(schema, env.ls);
+    // Compaction of the sender does not run in this test, so that the test knows its segments.
+    auto sender_compaction_guard = env.ls.get_compaction_manager().disable_compaction(sender).get();
+    env.catalog.add(receiver);
+
+    // Every segment of the sender is half dead.
+    const auto records = make_records(150, 2000);
+    std::vector<test_record> live;
+    for (size_t i = 0; i < records.size(); i += 30) {
+        const auto batch = std::span(records).subspan(i, 30);
+        write_segment(env.ls, sender, schema, batch);
+        const auto newer = overwrite(batch.first(15), 3000 + i);
+        write_segment(env.ls, sender, schema, newer);
+        live.insert(live.end(), newer.begin(), newer.end());
+        live.insert(live.end(), batch.begin() + 15, batch.end());
+    }
+
+    auto source = env.ls.get_segment_manager().make_record_stream_source(sender).get();
+    BOOST_REQUIRE(source);
+    auto sink = env.ls.get_segment_manager().make_record_stream_sink(schema->id(), {}).get();
+    auto receiver_compaction_guard = env.ls.get_compaction_manager().disable_compaction(receiver).get();
+    while (true) {
+        auto buf = source->get().get();
+        if (buf.empty()) {
+            break;
+        }
+        sink->put(std::span(&buf, 1)).get();
+    }
+    sink->close().get();
+    sink.reset();
+    source.reset();
+    receiver.close_gates().get();
+
+    BOOST_REQUIRE_EQUAL(receiver.logstor_segments().live_record_bytes(), sender.logstor_segments().live_record_bytes());
+    BOOST_REQUIRE_LT(receiver.logstor_segments().segment_count(), sender.logstor_segments().segment_count());
+    for (const auto& r : live) {
+        require_reads_back(env.ls, schema, receiver.logstor_index(), r);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
