@@ -310,6 +310,104 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_leaves_out_a_table_that_is_gone) 
     require_value(ls, group_a.logstor_index(), a0);
 }
 
+// The records of both tables go through one mixed segment, which the separator frees with its
+// schema table still on disk. Recovery scans that segment and registers the versions of both tables,
+// and then keeps only the version of the table that the catalog has.
+SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_drops_the_column_mappings_of_a_table_that_is_gone) {
+    auto schema_a = make_kv_schema("a");
+    auto schema_b = make_kv_schema("b");
+    std::vector<mutation> a_records;
+    std::vector<mutation> b_records;
+    for (int i = 0; i < 10; ++i) {
+        a_records.push_back(make_kv_mutation(schema_a, seastar::format("pk{}", i), "v", 1));
+        b_records.push_back(make_kv_mutation(schema_b, seastar::format("pk{}", i), "v", 1));
+    }
+    tmpdir dir;
+
+    {
+        test_store store(dir);
+        auto& ls = store.ls();
+        test_recovery_catalog no_tables;
+        ls.do_recovery(no_tables).get();
+        ls.start().get();
+        auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+        test_logstor_group group_a(schema_a, ls);
+        test_logstor_group group_b(schema_b, ls);
+        for (size_t i = 0; i < a_records.size(); ++i) {
+            write(ls, group_a, a_records[i]);
+            write(ls, group_b, b_records[i]);
+        }
+        ls.flush_to_separator().get();
+        group_a.flush_separator().get();
+        group_b.flush_separator().get();
+    }
+
+    test_store store(dir);
+    auto& ls = store.ls();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+    test_logstor_group group_a(schema_a, ls);
+    test_recovery_catalog catalog;
+    catalog.add(group_a);
+
+    ls.do_recovery(catalog).get();
+    ls.start().get();
+
+    const auto& mappings = ls.get_segment_manager().column_mappings();
+    BOOST_REQUIRE_EQUAL(mappings.size(), 1u);
+    BOOST_REQUIRE(mappings.find(schema_a->id(), schema_a->version()));
+    BOOST_REQUIRE(!mappings.find(schema_b->version()));
+    for (const auto& m : a_records) {
+        require_value(ls, group_a.logstor_index(), m);
+    }
+}
+
+// Every record of the first schema version is overwritten under the second version, so the segments
+// of the first version hold no live record, and recovery finds them free. Their schema tables are
+// still on disk, so recovery registers the first version, and then drops it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_drops_the_column_mapping_of_an_unused_schema_version) {
+    auto schema_v1 = make_kv_schema("cf");
+    auto schema_v2 = schema_builder(schema_v1).with_column("v2", utf8_type).build();
+    BOOST_REQUIRE(schema_v1->version() != schema_v2->version());
+    std::vector<mutation> v1_records;
+    std::vector<mutation> v2_records;
+    for (int i = 0; i < 10; ++i) {
+        v1_records.push_back(make_kv_mutation(schema_v1, seastar::format("pk{}", i), "v1", 1));
+        v2_records.push_back(make_kv_mutation(schema_v2, seastar::format("pk{}", i), "v2", 2));
+    }
+    tmpdir dir;
+
+    {
+        test_store store(dir);
+        auto& ls = store.ls();
+        test_recovery_catalog no_tables;
+        ls.do_recovery(no_tables).get();
+        ls.start().get();
+        auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+        test_logstor_group group(schema_v1, ls);
+        auto compaction_guard = ls.get_compaction_manager().disable_compaction(group).get();
+        write_to_full_segment(ls, group, v1_records);
+        write_to_full_segment(ls, group, v2_records);
+    }
+
+    test_store store(dir);
+    auto& ls = store.ls();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+    test_logstor_group group(schema_v2, ls);
+    test_recovery_catalog catalog;
+    catalog.add(group);
+
+    ls.do_recovery(catalog).get();
+    ls.start().get();
+
+    const auto& mappings = ls.get_segment_manager().column_mappings();
+    BOOST_REQUIRE_EQUAL(mappings.size(), 1u);
+    BOOST_REQUIRE(mappings.find(schema_v2->id(), schema_v2->version()));
+    BOOST_REQUIRE(!mappings.find(schema_v1->version()));
+    for (const auto& m : v2_records) {
+        require_value(ls, group.logstor_index(), m);
+    }
+}
+
 // The records of a tablet that has no group on this shard are dropped and counted, and their
 // segments are free.
 SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_drops_the_records_of_a_tablet_that_is_not_here) {

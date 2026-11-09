@@ -356,10 +356,14 @@ async def test_recovery_after_schema_change(manager: ScyllaClusterManager):
 
         await check_rows(cql)
 
+        server_log = await manager.server_open_log(servers[0].server_id)
+        log_mark = await server_log.mark()
         await manager.server_stop_gracefully(servers[0].server_id)
         await manager.server_start(servers[0].server_id)
         cql, _ = await manager.get_ready_cql(servers)
 
+        # Records of both versions are live, so recovery keeps the mappings of both.
+        assert await server_log.grep("Recovery: kept 2 of 2 column mappings", from_mark=log_mark)
         await check_rows(cql)
 
         # A third version, which no record on disk was written under: the records of both
