@@ -30,6 +30,10 @@
 #include "utils/phased_barrier.hh"
 #include "utils/updateable_value.hh"
 
+namespace tests::logstor {
+class segment_manager_test_access;
+}
+
 namespace replica {
 
 namespace logstor {
@@ -241,6 +245,14 @@ public:
     // Allocates a new local segment and returns an output stream for writing to the segment.
     future<std::unique_ptr<segment_stream_sink>> create_segment_output_stream();
 
+    // Makes a source that sends the live records of `group` as a record stream. Returns nullptr
+    // if the group has no live record.
+    // Compaction of `group` is disabled only while this function lists the segments. The source
+    // owns a reference to each listed segment until it has read the segment.
+    // The caller must not discard the group while the source owns a reference, because
+    // discard_segments() fails with an internal error at a segment that has another reference.
+    future<std::unique_ptr<record_stream_source>> make_record_stream_source(logstor_group& group);
+
     // Makes a sink that receives a record stream of the table. The sink finds the compaction group
     // of each record in the table catalog.
     // `table_stream` keeps the stream in progress for the table. The sink holds `table_stream`
@@ -251,8 +263,24 @@ public:
     // Waits while max_record_stream_sinks sinks are open.
     future<std::unique_ptr<record_stream_sink>> make_record_stream_sink(table_id, utils::phased_barrier::operation table_stream);
 
-    friend class segment_manager_impl;
+private:
+    // The tests reach the functions below through segment_manager_test_access.
 
+    // Returns a reference to the segment. The segment is not freed until the last copy of the
+    // reference goes.
+    segment_ref make_segment_ref(log_segment_id);
+
+    // Calls `fn` with each chunk of the segment, in order, with all the records of the chunk, the
+    // dead records too. The chunk is valid until `fn` returns.
+    // Holds a reference to the segment during the read, so that the segment is not freed and used
+    // again under the read.
+    // Throws std::runtime_error if the segment is free.
+    // The caller must not discard the group of the segment during the read, because
+    // discard_segments() fails with an internal error at a segment that has another reference.
+    future<> read_chunks(log_segment_id, noncopyable_function<future<>(const scanned_chunk&)> fn);
+
+    friend class segment_manager_impl;
+    friend class ::tests::logstor::segment_manager_test_access;
 };
 
 }

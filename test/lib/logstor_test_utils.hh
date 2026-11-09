@@ -44,6 +44,23 @@
 // database nor a table, which is what owns those in a running node.
 namespace tests::logstor {
 
+// Gives the tests the functions of the segment manager that the store does not use outside the
+// segment manager.
+class segment_manager_test_access {
+    replica::logstor::segment_manager& _sm;
+public:
+    explicit segment_manager_test_access(replica::logstor::segment_manager& sm) noexcept : _sm(sm) {}
+
+    replica::logstor::segment_ref make_segment_ref(replica::logstor::log_segment_id segment_id) {
+        return _sm.make_segment_ref(segment_id);
+    }
+
+    future<> read_chunks(replica::logstor::log_segment_id segment_id,
+            noncopyable_function<future<>(const replica::logstor::scanned_chunk&)> fn) {
+        return _sm.read_chunks(segment_id, std::move(fn));
+    }
+};
+
 struct noop_space_accounting_subscriber final : replica::logstor::space_accounting_subscriber {
     void on_add_record(replica::logstor::record_location) noexcept override {}
     void on_free_record(replica::logstor::record_location) noexcept override {}

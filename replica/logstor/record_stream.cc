@@ -14,6 +14,7 @@
 #include <seastar/core/simple-stream.hh>
 #include <seastar/core/when_all.hh>
 #include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/util/defer.hh>
 
 #include <fmt/format.h>
@@ -24,6 +25,128 @@
 #include "serializer.hh"
 
 namespace replica::logstor {
+
+record_stream_source::record_stream_source(table_id table, const primary_index& index, const column_mapping_registry& mappings,
+        utils::chunked_vector<listed_segment> segments, chunk_reader read_chunks, size_t max_chunk_size)
+    : _table(table)
+    , _index(index)
+    , _mappings(mappings)
+    , _read_chunks(std::move(read_chunks))
+    , _buffer(max_chunk_size, segment_kind::full)
+{
+    std::ranges::sort(segments, {}, [] (const listed_segment& segment) { return segment.use.id(); });
+    _listed_uses.reserve(segments.size());
+    _segment_refs.reserve(segments.size());
+    for (auto& segment : segments) {
+        _listed_uses.push_back(segment.use);
+        _segment_refs.push_back(std::move(segment.ref));
+    }
+}
+
+future<temporary_buffer<char>> record_stream_source::get() {
+    while (_chunks.empty() && _next_segment < _listed_uses.size()) {
+        const auto i = _next_segment++;
+        co_await collect_records(_listed_uses[i].id());
+        // The records to send are in the buffer or in sealed chunks, so the segment can be freed
+        // and used again from now on. Its use stays in `_listed_uses`, so in_list() can see that
+        // the segment was used again.
+        _segment_refs[i] = {};
+    }
+    if (_chunks.empty() && _buffer.has_data()) {
+        seal_chunk();
+    }
+    // An empty buffer ends the stream, so the source gives only a chunk with records.
+    if (_chunks.empty()) {
+        co_return temporary_buffer<char>();
+    }
+    auto chunk = std::move(_chunks.front());
+    _chunks.pop_front();
+    co_return chunk;
+}
+
+future<> record_stream_source::collect_records(log_segment_id segment_id) {
+    bool found_chunk = false;
+    co_await _read_chunks(segment_id, [this, segment_id, &found_chunk] (const scanned_chunk& chunk) -> future<> {
+        found_chunk = true;
+        const auto& info = chunk.info();
+        // The reference of the source keeps a listed segment from another use until the read, so
+        // apart from a corruption on disk, a segment that fails this check is a bug.
+        if (!chunk.body_valid() || info.kind() != segment_kind::full || std::get<segment_info::full>(info.v).table != _table) {
+            throw record_stream_error(fmt::format("Record stream of table {} cannot send {}: it is not a valid full segment of the table",
+                    _table, segment_id));
+        }
+        for (const auto& record : chunk.records()) {
+            co_await coroutine::maybe_yield();
+            if (should_send(record)) {
+                add_record(segment_id, record);
+            }
+        }
+    });
+    if (!found_chunk) {
+        throw record_stream_error(fmt::format("Record stream of table {} cannot send {}: it has no valid chunk", _table, segment_id));
+    }
+}
+
+bool record_stream_source::should_send(const chunk_record& record) const {
+    // The index entry of the key tells which record of the key is live now:
+    // - At a key that has no index entry, an erase removed the key, so the source drops the record.
+    // - At an entry that points at the record, the record is live, so the source sends it.
+    // - At an entry that points at another record in the list, the stream carries that other
+    //   record, so the source drops this one. A listed segment gets no new records, so the entry
+    //   already pointed at that other record when the list was made.
+    // - At an entry that points at a record outside the list, a write or compaction made that
+    //   record after the list, and the stream does not carry it. The source sends this record,
+    //   because the write-both stage can fail to apply the new write on the new replica, which
+    //   must then have the older record.
+    // The source releases each listed segment after it reads the segment, so a listed id can name
+    // a segment that was freed and used again. A record in the new use of the segment is outside
+    // the list, so in_list() checks the use of the segment, not only its id.
+    const auto entry = _index.find(record.header.index_key());
+    if (!entry) {
+        return false;
+    }
+    if (entry->location == record.location) {
+        return true;
+    }
+    return !in_list(entry->location.segment);
+}
+
+bool record_stream_source::in_list(log_segment_id segment_id) const {
+    const auto it = std::ranges::lower_bound(_listed_uses, segment_id, {}, &segment_use::id);
+    return it != _listed_uses.end() && it->id() == segment_id && it->current();
+}
+
+void record_stream_source::add_record(log_segment_id segment_id, const chunk_record& record) {
+    // The scan of a chunk fails at a record whose schema version the schema table does not list, and
+    // the chunk reader registered the schema table.
+    const auto* mapping = _mappings.find(record.header.table, record.header.schema_version);
+    if (!mapping) [[unlikely]] {
+        on_internal_error(logstor_logger, fmt::format("Record stream of table {} has a record at {} of schema version {}, which has no column mapping",
+                _table, record.location, record.header.schema_version));
+    }
+    auto writer = log_record_bytes_writer(record.header, record.bytes, *mapping);
+    // A segment of the sender can be larger than a stream chunk, so a record of the segment can be
+    // too large for the stream.
+    const auto max_record_size = chunk_layout::max_record_size(_buffer.buffer_size(), segment_kind::full, *mapping);
+    if (writer.record_size() > max_record_size) {
+        throw record_stream_error(fmt::format("Record stream of table {} cannot send a record of {} bytes in {}, more than the limit of {} bytes",
+                _table, writer.record_size(), segment_id, max_record_size));
+    }
+    if (!_buffer.fits(writer)) {
+        seal_chunk();
+    }
+    _buffer.append(writer);
+}
+
+void record_stream_source::seal_chunk() {
+    // The receiver does not read the segment sequence.
+    const auto sealed = _buffer.seal(segment_sequence{0}, _table);
+    // The receiver takes the size of a chunk from its header, so the chunk goes without the padding
+    // after its records.
+    const auto chunk = sealed.substr(0, _buffer.unpadded_size());
+    _chunks.emplace_back(reinterpret_cast<const char*>(chunk.data()), chunk.size());
+    _buffer.reset();
+}
 
 void stream_chunk_assembler::push(temporary_buffer<char> buf) {
     if (buf.empty()) {
