@@ -222,6 +222,14 @@ Available options
        acknowledged at consistency level ``ANY`` that only hints hold is lost. Hints for
        materialized views are never discarded. Default: ``true``, in effect once every node knows
        the option.
+   * - ``tablet_repair_max_shards_percent``
+     - integer
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The maximum number of tablet repairs a node takes part in at the same time, as the repair
+       master or a follower, as a percentage of the node's shard count. The result is rounded down
+       and at least one tablet repair per node is allowed. Applies to user-requested and automatic
+       tablet repair. Accepts ``1`` to ``100``. Default: ``100``, no per-node limit: each shard can
+       take part in one tablet repair.
    * - ``auto_scrub_period_seconds``
      - integer
      - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
