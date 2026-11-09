@@ -988,6 +988,9 @@ class load_balancer {
     // that the streaming concurrency caps hold across all scopes. Seeded with the transitions
     // which are in progress, then charged by every plan maker as it schedules a migration.
     std::unordered_map<tablet_replica, streaming_shard_load> _streaming_load;
+    // Number of tablet repairs (kind repair) each host takes part in, as master or follower,
+    // in progress or planned in this round.
+    std::unordered_map<host_id, size_t> _repair_count;
     locator::load_stats_ptr _table_load_stats;
     load_balancer_stats_manager& _stats;
     std::unordered_set<host_id> _skiplist;
@@ -1388,9 +1391,53 @@ public:
                 if (is_streaming(&trinfo)) {
                     auto& tinfo = tmap.get_tablet_info(tid);
                     apply_load(get_migration_streaming_info(topo, tinfo, trinfo));
+                    if (trinfo.transition == tablet_transition_kind::repair) {
+                        apply_repair_count(tinfo.replicas);
+                    }
                 }
             }
         }
+    }
+
+    void apply_repair_count(const tablet_replica_set& replicas) {
+        for (auto&& r : replicas) {
+            ++_repair_count[r.host];
+        }
+    }
+
+    // The tablet_repair_max_per_node limit of a node, 0 meaning no limit.
+    size_t tablet_repair_max_per_node(const locator::node& node) const {
+        namespace ccr = db::cluster_config_registry;
+        const auto* opt = ccr::find(ccr::option_name::tablet_repair_max_per_node);
+        if (!opt || !_cluster_config_manager.is_ready()) {
+            return 0;
+        }
+        return _cluster_config_manager.resolve_integer_config(*opt, {
+            .dc_name = node.dc(),
+            .rack_name = node.rack(),
+            .node_uuid = node.host_id().uuid(),
+        });
+    }
+
+    // True if no replica host of the tablet would exceed its tablet_repair_max_per_node limit.
+    bool can_accept_repair(const tablet_replica_set& replicas, std::unordered_map<host_id, size_t>& limits) const {
+        const locator::topology& topo = _tm->get_topology();
+        for (auto&& r : replicas) {
+            auto [lit, inserted] = limits.try_emplace(r.host, 0);
+            if (inserted) {
+                if (auto* node = topo.find_node(r.host)) {
+                    lit->second = tablet_repair_max_per_node(*node);
+                }
+            }
+            auto it = _repair_count.find(r.host);
+            auto count = it != _repair_count.end() ? it->second : 0;
+            if (lit->second && count >= lit->second) {
+                lblogger.debug("Repair skipped because of the per-node repair limit on {} ({}/{})",
+                        r.host, count, lit->second);
+                return false;
+            }
+        }
+        return true;
     }
 
     future<tablet_repair_plan> make_repair_plan(const migration_plan& mplan) {
@@ -1406,6 +1453,8 @@ public:
         const locator::topology& topo = _tm->get_topology();
 
         service::auto_repair_stats auto_repair_stats;
+        // One sample for all tables, so tablets with equal repair times sort by gid.
+        const auto now = db_clock::now();
 
         utils::chunked_vector<repair_plan> plans;
         auto migration_tablet_ids = co_await mplan.get_migration_tablet_ids();
@@ -1420,7 +1469,6 @@ public:
             }
             co_await coroutine::maybe_yield();
             auto settings = resolve_auto_repair_settings(table);
-            auto now = db_clock::now();
             auto skip = utils::get_local_injector().inject_parameter<std::string_view>("tablet_repair_skip_sched");
             auto skip_tablets = skip ? split_string_to_tablet_id(*skip, ',') : std::unordered_set<locator::tablet_id>();
             co_await tmap.for_each_tablet([&] (locator::tablet_id id, const locator::tablet_info& info) -> future<> {
@@ -1488,7 +1536,11 @@ public:
             if (x.is_user_request != y.is_user_request) {
                 return x.is_user_request > y.is_user_request;
             }
-            return x.repair_time_diff > y.repair_time_diff;
+            if (x.repair_time_diff != y.repair_time_diff) {
+                return x.repair_time_diff > y.repair_time_diff;
+            }
+            // A fixed order among equals keeps the reservation below on the same tablet in every plan.
+            return x.gid < y.gid;
         });
 
 
@@ -1498,12 +1550,26 @@ public:
 
         auto trinfo = tablet_transition_info(locator::tablet_transition_stage::repair,
                 locator::tablet_transition_kind::repair, tablet_replica_set(), {}, service::session_id());
+        std::unordered_map<host_id, size_t> repair_limits;
+        // The first candidate rejected by the per-node limit reserves one repair slot on each of
+        // its replica hosts for the rest of the plan, counted like a repair in the plan. Otherwise
+        // lower-priority candidates could take the slots one by one as they become free and the
+        // candidate would never find a free slot on all its hosts.
+        bool reserved = false;
         for (auto& plan : plans) {
             co_await coroutine::maybe_yield();
+            if (!can_accept_repair(plan.tinfo.replicas, repair_limits)) {
+                if (!std::exchange(reserved, true)) {
+                    lblogger.debug("Tablet={} reserves a repair slot on its replica hosts", plan.gid);
+                    apply_repair_count(plan.tinfo.replicas);
+                }
+                continue;
+            }
             tablet_migration_streaming_info tmsi;
             tmsi = get_migration_streaming_info(topo, plan.tinfo, trinfo);
             if (can_accept_load(tmsi)) {
                 apply_load(tmsi);
+                apply_repair_count(plan.tinfo.replicas);
                 ret.add(plan.gid);
             }
         }
