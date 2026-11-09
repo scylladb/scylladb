@@ -149,6 +149,15 @@ SEASTAR_THREAD_TEST_CASE(test_merge) {
     check_equal(*s, merge_position_ranges(*s, vec({}), vec({})).get(), {});
 }
 
+// Both bounds of the full range carry the empty prefix. It must convert to the open-ended range, which readers
+// recognize as the full range, not to a singular range over the empty prefix.
+SEASTAR_THREAD_TEST_CASE(test_all_clustered_rows_to_clustering_range) {
+    auto s = make_schema();
+    auto cr = position_range_to_clustering_range(position_range::all_clustered_rows(), *s);
+    BOOST_REQUIRE(cr);
+    BOOST_REQUIRE(cr->is_full());
+}
+
 SEASTAR_THREAD_TEST_CASE(test_intersection) {
     auto s = make_schema();
     auto all = position_range::all_clustered_rows();
