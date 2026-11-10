@@ -1229,7 +1229,7 @@ std::optional<table_id> database::get_base_table_for_tablet_colocation(const sch
 }
 
 future<> database::create_local_system_table(
-        schema_ptr table, bool write_in_user_memory, locator::effective_replication_map_factory& erm_factory) {
+        schema_ptr table, bool write_in_user_memory, locator::effective_replication_map_factory& erm_factory, bool with_storage) {
     auto ks_name = table->ks_name();
     if (!has_keyspace(ks_name)) {
         bool durable = _cfg.data_file_directories().size() > 0;
@@ -1252,10 +1252,15 @@ future<> database::create_local_system_table(
         cfg.memtable_scheduling_group = default_scheduling_group();
         cfg.memtable_to_cache_scheduling_group = default_scheduling_group();
     }
+    // A table without storage keeps the storage options of its keyspace,
+    // which name no directory. So snapshots skip it.
+    auto storage_opts = with_storage
+            ? get_sstables_manager(*table).make_table_storage_options(*table, ks.metadata()->get_storage_options())
+            : ks.metadata()->get_storage_options_ptr();
     auto lock = co_await get_tables_metadata().hold_write_lock();
     std::exception_ptr ex;
     try {
-        add_column_family(ks, table, std::move(cfg), replica::database::is_new_cf::no);
+        add_column_family(ks, table, std::move(cfg), std::move(storage_opts), replica::database::is_new_cf::no);
     } catch (...) {
         ex = std::current_exception();
     }
@@ -1275,7 +1280,7 @@ db::commitlog* database::commitlog_for(const schema_ptr& schema) {
         : _commitlog.get();
 }
 
-void database::add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata, std::optional<service::storage_mode> storage_mode) {
+void database::add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, lw_shared_ptr<const storage_options> storage_opts, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata, std::optional<service::storage_mode> storage_mode) {
     schema = local_schema_registry().learn(schema);
     auto&& rs = ks.get_replication_strategy();
     locator::effective_replication_map_ptr erm;
@@ -1310,7 +1315,7 @@ void database::add_column_family(keyspace& ks, schema_ptr schema, column_family:
 
     // avoid self-reporting
     auto& sst_manager = get_sstables_manager(*schema);
-    auto cf = make_lw_shared<column_family>(schema, std::move(cfg), ks.metadata()->get_storage_options_ptr(), _compaction_manager,
+    auto cf = make_lw_shared<column_family>(schema, std::move(cfg), std::move(storage_opts), _compaction_manager,
             schema->logstor_enabled() ? _logstor.get() : nullptr, sst_manager, *_cl_stats, _row_cache_tracker, erm, &ks);
     cf->set_durable_writes(ks.metadata()->durable_writes());
 
@@ -1344,7 +1349,8 @@ future<> database::add_column_family_and_make_directory(schema_ptr schema, is_ne
     auto& ks = find_keyspace(schema->ks_name());
     std::exception_ptr ex;
     try {
-        add_column_family(ks, schema, ks.make_column_family_config(*schema, *this), is_new, nullptr, storage_mode);
+        auto storage_opts = get_sstables_manager(*schema).make_table_storage_options(*schema, ks.metadata()->get_storage_options());
+        add_column_family(ks, schema, ks.make_column_family_config(*schema, *this), std::move(storage_opts), is_new, nullptr, storage_mode);
     } catch (...) {
         ex = std::current_exception();
     }
@@ -1789,7 +1795,7 @@ keyspace::make_column_family_config(const schema& s, const database& db) const {
 }
 
 future<> table::init_storage() {
-    _storage_opts = co_await _sstables_manager.init_table_storage(*_schema, *_storage_opts);
+    return _sstables_manager.init_table_storage(*_storage_opts);
 }
 
 future<> table::destroy_storage() {

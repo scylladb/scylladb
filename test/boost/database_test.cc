@@ -8,6 +8,7 @@
 
 
 #include <boost/test/tools/old/interface.hpp>
+#include <boost/algorithm/string/erase.hpp>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/shard_id.hh>
 #include <seastar/core/smp.hh>
@@ -1047,6 +1048,30 @@ SEASTAR_TEST_CASE(snapshot_list_inexistent) {
     });
 }
 
+// A virtual table has no sstables, so it has no directory. A snapshot of its
+// keyspace must skip it, and must not create a directory for it.
+SEASTAR_TEST_CASE(snapshot_skips_virtual_tables) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& db = e.local_db();
+        auto& virtual_tables = *e.get_system_keyspace().local().get_virtual_tables_registry();
+        BOOST_REQUIRE(!virtual_tables.empty());
+
+        replica::database::snapshot_keyspace_on_all_shards(e.db(), db::system_keyspace::NAME, "test", {}).get();
+
+        for (const auto& [id, vt] : virtual_tables) {
+            auto& cf = db.find_column_family(id);
+            const auto& dir = std::get<data_dictionary::storage_options::local>(cf.get_storage_options().value).dir;
+            BOOST_REQUIRE_MESSAGE(dir.empty(), fmt::format("Virtual table {}.{} has directory {}", cf.schema()->ks_name(), cf.schema()->cf_name(), dir));
+            auto uuid = id.to_sstring();
+            boost::erase_all(uuid, "-");
+            for (const auto& data_dir : db.get_config().data_file_directories()) {
+                auto table_dir = fs::path(data_dir) / cf.schema()->ks_name() / fmt::format("{}-{}", cf.schema()->cf_name(), uuid);
+                BOOST_REQUIRE_MESSAGE(!file_exists(table_dir.native()).get(), fmt::format("The snapshot created {}", table_dir));
+            }
+        }
+        BOOST_REQUIRE(!db.find_column_family(virtual_tables.begin()->first).get_snapshot_details().get().contains("test"));
+    });
+}
 
 SEASTAR_TEST_CASE(clear_snapshot) {
     return do_with_some_data_in_thread({"cf"}, [] (cql_test_env& e) {
