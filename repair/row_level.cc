@@ -463,6 +463,76 @@ repair_row make_repair_row_from_disk(
     return repair_row(s, dk, hash, std::move(mf));
 }
 
+fragments_limiter::fragments_limiter(sstring keyspace, sstring table)
+    : ks(keyspace)
+    , cf(table) {
+    max_fragments_size = _max_fragments_size;
+    max_fragments_nr = _max_fragments_nr;
+    auto inject_max_fragments_size = utils::get_local_injector().inject_parameter<uint32_t>("row_level_repair_max_fragments_size");
+    if (inject_max_fragments_size) {
+        max_fragments_size = *inject_max_fragments_size;
+        rlogger.info("Set inject_max_fragments_size {} for table={}.{}", max_fragments_size, ks, cf);
+    }
+    auto inject_max_fragments_nr = utils::get_local_injector().inject_parameter<uint32_t>("row_level_repair_max_fragments_nr");
+    if (inject_max_fragments_nr) {
+        max_fragments_nr = *inject_max_fragments_nr;
+        rlogger.info("Set inject_max_fragments_nr {} for table={}.{}", max_fragments_nr, ks, cf);
+    }
+}
+
+rows_on_wire_builder::rows_on_wire_builder(const schema& s, bool msg_split)
+    : _s(s)
+    , _limiter(s.ks_name(), s.cf_name())
+    , _msg_split(msg_split) {
+}
+
+std::optional<repair_row_on_wire> rows_on_wire_builder::add(const lw_shared_ptr<const decorated_key_with_hash>& dk_with_hash, frozen_mutation_fragment mf) {
+    const auto size = mf.representation().size();
+    bool same_pk = _cur && _last_dk_with_hash && dk_with_hash->dk.tri_compare(_s, _last_dk_with_hash->dk) == 0;
+    if (same_pk && (!_msg_split || _limiter.no_split(size))) {
+        _limiter.add(size);
+        _cur->push_mutation_fragment(std::move(mf));
+        return std::nullopt;
+    }
+    _last_dk_with_hash = dk_with_hash;
+    _limiter.reset(size);
+    // initializer_list would deep-copy the fragment; push_back moves it.
+    utils::chunked_vector<frozen_mutation_fragment> mfs;
+    mfs.push_back(std::move(mf));
+    return std::exchange(_cur, same_pk && _msg_split ? repair_row_on_wire(std::move(mfs)) : repair_row_on_wire(dk_with_hash->dk.key(), std::move(mfs)));
+}
+
+std::optional<repair_row_on_wire> rows_on_wire_builder::finish() {
+    return std::exchange(_cur, std::nullopt);
+}
+
+row_diff_selector::row_diff_selector(const schema& s, const std::list<repair_row>& rows, const repair_hash_set& set_diff, bool needs_all_rows, bool uses_logstor)
+    : _s(s)
+    , _rows(rows)
+    , _set_diff(set_diff)
+    , _needs_all_rows(needs_all_rows)
+    , _whole_partitions(uses_logstor && !needs_all_rows) {
+}
+
+bool row_diff_selector::select(std::list<repair_row>::const_iterator it) {
+    bool selected = _needs_all_rows;
+    if (_whole_partitions) {
+        const auto& dk = it->get_dk_with_hash()->dk;
+        if (!_cur_dk || !_cur_dk->equal(_s, dk)) {
+            _cur_dk = &dk;
+            _cur_touched = false;
+            for (auto e = it; e != _rows.end() && e->get_dk_with_hash()->dk.equal(_s, dk) && !_cur_touched; ++e) {
+                _cur_touched = _set_diff.contains(e->hash());
+            }
+        }
+        selected = _cur_touched;
+    } else if (!_needs_all_rows) {
+        selected = _set_diff.contains(it->hash());
+    }
+    _nr_selected += selected;
+    return selected;
+}
+
 void repair_reader::set_current_dk(const dht::decorated_key& key) {
     _current_dk = make_lw_shared<const decorated_key_with_hash>(*_schema, key, _seed);
 }
@@ -1899,18 +1969,6 @@ private:
     }
 
     future<std::list<repair_row>>
-    copy_rows_from_working_row_buf() {
-        std::list<repair_row> rows;
-        for (repair_row& r : _working_row_buf) {
-            // Freeze once, not once per peer.
-            r.freeze_for_send(*_schema);
-            rows.push_back(r);
-            co_await coroutine::maybe_yield();
-        }
-        co_return rows;
-    }
-
-    future<std::list<repair_row>>
     copy_rows_from_working_row_buf_within_set_diff(repair_hash_set set_diff) {
         std::list<repair_row> rows;
         for (repair_row& r : _working_row_buf) {
@@ -1923,52 +1981,14 @@ private:
         co_return rows;
     }
 
-    // Copy every row of each partition that has at least one row in set_diff.
-    // Used when sending to logstor followers: logstor replaces whole partitions
-    // on write, so a follower must receive the complete converged partition
-    // rather than only the rows it is missing. Otherwise a partial partition
-    // could overwrite (or be overwritten relative to) the follower's version and
-    // lose data.
-    //
-    // The selection is by partition, not by hash, which also makes it immune to
-    // repair_hash collisions: a collision can only pull in an extra whole
-    // partition, which is harmless, and can never truncate a partition the way
-    // filtering rows by hash membership could. _working_row_buf is ordered by
-    // (partition, position), so rows of a partition are contiguous.
-    future<std::list<repair_row>>
-    copy_partitions_from_working_row_buf_within_set_diff(const repair_hash_set& set_diff) {
-        std::list<repair_row> rows;
-        auto it = _working_row_buf.begin();
-        while (it != _working_row_buf.end()) {
-            const dht::decorated_key& dk = it->get_dk_with_hash()->dk;
-            auto group_end = it;
-            bool touched = false;
-            while (group_end != _working_row_buf.end() && group_end->get_dk_with_hash()->dk.equal(*_schema, dk)) {
-                touched = touched || set_diff.contains(group_end->hash());
-                ++group_end;
-            }
-            if (touched) {
-                for (auto r = it; r != group_end; ++r) {
-                    rows.push_back(*r);
-                    co_await coroutine::maybe_yield();
-                }
-            }
-            it = group_end;
-            co_await coroutine::maybe_yield();
-        }
-        co_return rows;
-    }
-
     // Return rows in the _working_row_buf with hash within the given sef_diff
     // Give a set of row hashes, return the corresponding rows
     // If needs_all_rows is set, return all the rows in _working_row_buf, ignore the set_diff
     future<std::list<repair_row>>
     get_row_diff(repair_hash_set set_diff, needs_all_rows_t needs_all_rows = needs_all_rows_t::no) {
+        // Only followers call this with needs_all_rows, so the buffer can be moved.
         if (needs_all_rows) {
-            if (!_repair_master || _nr_peer_nodes == 1) {
-                return make_ready_future<std::list<repair_row>>(std::move(_working_row_buf));
-            }
-            return copy_rows_from_working_row_buf();
+            return make_ready_future<std::list<repair_row>>(std::move(_working_row_buf));
         } else {
             return copy_rows_from_working_row_buf_within_set_diff(std::move(set_diff));
         }
@@ -2315,81 +2335,31 @@ private:
         co_await do_apply_rows(std::move(row_diff), update_working_row_buf::no);
     }
 
-    struct fragments_limiter {
-        sstring ks;
-        sstring cf;
-        size_t max_fragments_size;
-        size_t max_fragments_nr;
-        size_t fragments_size = 0;
-        size_t fragments_nr = 0;
-        // Max fragments size and number are allowed in a single repair_row_on_wire
-        // which is sent as a rpc stream message
-        static constexpr size_t _max_fragments_size = 240 * 1024;
-        static constexpr size_t _max_fragments_nr = 32 * 1024;
-        fragments_limiter(sstring keyspace, sstring table)
-            : ks(keyspace)
-            , cf(table) {
-            max_fragments_size = _max_fragments_size;
-            max_fragments_nr = _max_fragments_nr;
-            auto inject_max_fragments_size = utils::get_local_injector().inject_parameter<uint32_t>("row_level_repair_max_fragments_size");
-            if (inject_max_fragments_size) {
-                max_fragments_size = *inject_max_fragments_size;
-                rlogger.info("Set inject_max_fragments_size {} for table={}.{}", max_fragments_size, ks, cf);
-            }
-            auto inject_max_fragments_nr = utils::get_local_injector().inject_parameter<uint32_t>("row_level_repair_max_fragments_nr");
-            if (inject_max_fragments_nr) {
-                max_fragments_nr = *inject_max_fragments_nr;
-                rlogger.info("Set inject_max_fragments_nr {} for table={}.{}", max_fragments_nr, ks, cf);
-            }
-        }
-        void reset(size_t size) {
-            fragments_size = size;
-            fragments_nr = 1;
-        };
-        void add(size_t size) {
-            fragments_size += size;
-            ++fragments_nr;
-        }
-        bool no_split(size_t size) {
-            return (fragments_size + size) < max_fragments_size && (fragments_nr + 1) < max_fragments_nr;
-        }
-    };
-
     struct rows_on_wire_result {
         repair_rows_on_wire rows;
         size_t row_bytes = 0;
     };
 
     future<rows_on_wire_result> to_repair_rows_on_wire(std::list<repair_row> row_list) {
-        lw_shared_ptr<const decorated_key_with_hash> last_dk_with_hash;
         repair_rows_on_wire rows;
         size_t row_bytes = 0;
-        fragments_limiter limiter(_schema->ks_name(), _schema->cf_name());
-        auto msg_split_feature = bool(_db.local().features().repair_msg_split);
+        rows_on_wire_builder builder(*_schema, bool(_db.local().features().repair_msg_split));
         while (!row_list.empty()) {
             repair_row r = std::move(row_list.front());
             row_list.pop_front();
-            const auto& dk_with_hash = r.get_dk_with_hash();
             // Needed: get_row_diff() may move _working_row_buf here without the copy_rows_* freeze.
             r.freeze_for_send(*_schema);
             const auto row_size = r.size();
             row_bytes += row_size;
             _metrics.tx_row_nr++;
             _metrics.tx_row_bytes += row_size;
-            auto mf = std::move(r.get_frozen_mutation());
-            const auto size = mf.representation().size();
-            bool same_pk = !rows.empty() && last_dk_with_hash && dk_with_hash->dk.tri_compare(*_schema, last_dk_with_hash->dk) == 0;
-
-            if (same_pk && (!msg_split_feature || limiter.no_split(size))) {
-                limiter.add(size);
-                rows.back().push_mutation_fragment(std::move(mf));
-            } else {
-                last_dk_with_hash = dk_with_hash;
-                limiter.reset(size);
-                auto r = same_pk && msg_split_feature ? repair_row_on_wire({std::move(mf)}) : repair_row_on_wire(dk_with_hash->dk.key(), {std::move(mf)});
-                rows.push_back(std::move(r));
+            if (auto done = builder.add(r.get_dk_with_hash(), std::move(r.get_frozen_mutation()))) {
+                rows.push_back(std::move(*done));
             }
             co_await coroutine::maybe_yield();
+        }
+        if (auto done = builder.finish()) {
+            rows.push_back(std::move(*done));
         }
         co_return rows_on_wire_result{std::move(rows), row_bytes};
     };
@@ -2773,6 +2743,13 @@ public:
         co_return std::move((co_await to_repair_rows_on_wire(std::move(row_diff))).rows);
     }
 
+    void warn_on_hash_conflict(const row_diff_selector& selector, const repair_hash_set& set_diff) {
+        if (selector.hash_conflict()) {
+            rlogger.warn("Hash conflict detected, keyspace={}, table={}, range={}, row_diff.size={}, set_diff.size={}. It is recommended to compact the table and rerun repair for the range.",
+                    _schema->ks_name(), _schema->cf_name(), _range, selector.nr_selected(), set_diff.size());
+        }
+    }
+
     // RPC API
     // Send rows in the _working_row_buf with hash within the given sef_diff
     future<> put_row_diff(repair_hash_set set_diff, needs_all_rows_t needs_all_rows, locator::host_id remote_node, shard_id dst_cpu_id) {
@@ -2781,18 +2758,18 @@ public:
                 co_return;
             }
             std::list<repair_row> row_diff;
-            if (_uses_logstor && !needs_all_rows) {
-                // Logstor replaces whole partitions, so send the complete converged
-                // partition for every partition that differs, not only the delta rows.
-                row_diff = co_await copy_partitions_from_working_row_buf_within_set_diff(set_diff);
-            } else {
-                size_t sz = set_diff.size();
-                row_diff = co_await get_row_diff(std::move(set_diff), needs_all_rows);
-                if (row_diff.size() != sz) {
-                    rlogger.warn("Hash conflict detected, keyspace={}, table={}, range={}, row_diff.size={}, set_diff.size={}. It is recommended to compact the table and rerun repair for the range.",
-                            _schema->ks_name(), _schema->cf_name(), _range, row_diff.size(), sz);
+            // One peer which gets all rows: nothing else reads them, so move them.
+            const bool move_rows = needs_all_rows && _nr_peer_nodes == 1;
+            row_diff_selector selector(*_schema, _working_row_buf, set_diff, bool(needs_all_rows), _uses_logstor);
+            for (auto it = _working_row_buf.begin(); it != _working_row_buf.end(); ++it) {
+                co_await coroutine::maybe_yield();
+                if (selector.select(it)) {
+                    // Freeze once, not once per peer.
+                    it->freeze_for_send(*_schema);
+                    row_diff.push_back(move_rows ? std::move(*it) : repair_row(*it));
                 }
             }
+            warn_on_hash_conflict(selector, set_diff);
             const auto row_nr = row_diff.size();
             stats().rpc_call_nr++;
             // Freezing may throw, so the row stats are added together, after it.
@@ -2824,15 +2801,67 @@ private:
         throw std::runtime_error("put_row_diff: Got unexpected end of stream");
     }
 
-    future<> put_row_diff_sink_op(
-            repair_rows_on_wire rows,
+    // Streams the diff straight from _working_row_buf: each peer holds one message
+    // of frozen copies at a time, not a copy of the whole diff.
+    future<> put_working_row_buf_sink_op(
+            const repair_hash_set& set_diff,
+            needs_all_rows_t needs_all_rows,
+            const std::optional<small_table_optimization_params>& small_table_optimization,
             rpc::sink<repair_row_on_wire_with_cmd>& sink,
             locator::host_id remote_node) {
         std::exception_ptr ep;
         try {
-            for (repair_row_on_wire& row : rows) {
+            stats().rpc_call_nr++;
+            const locator::token_metadata* tm = nullptr;
+            if (small_table_optimization) {
+                tm = &small_table_optimization->erm->get_token_metadata();
+                if (const auto* tmptr = co_await get_tm_for_small_table_optimization_check(tm)) {
+                    tm = tmptr;
+                }
+            }
+            rows_on_wire_builder builder(*_schema, bool(_db.local().features().repair_msg_split));
+            auto& peer_row_nr = stats().tx_row_nr_peer[remote_node];
+            // Rows are sorted by partition, so cache the last token's verdict.
+            std::optional<dht::token> last_token;
+            bool last_contains = false;
+            // One peer: nothing else reads the frozen row, so move it.
+            const bool sole_peer = _nr_peer_nodes == 1;
+            row_diff_selector selector(*_schema, _working_row_buf, set_diff, bool(needs_all_rows), _uses_logstor);
+            for (auto it = _working_row_buf.begin(); it != _working_row_buf.end(); ++it) {
+                repair_row& r = *it;
+                co_await coroutine::maybe_yield();
+                if (!selector.select(it)) {
+                    continue;
+                }
+                if (small_table_optimization) {
+                    const auto& dk = r.get_dk_with_hash()->dk;
+                    if (!last_token || *last_token != dk.token()) {
+                        auto eps = co_await small_table_optimization->erm->get_replication_strategy().calculate_natural_endpoints(dk.token(), *tm);
+                        last_contains = eps.contains(remote_node);
+                        last_token = dk.token();
+                    }
+                    if (!last_contains) {
+                        rlogger.trace("master: put : ignore row, token={}", dk.token());
+                        continue;
+                    }
+                }
+                r.freeze_for_send(*_schema);
+                // Counted before sending, like the other tx paths, so a failed stream still counts its rows.
+                const auto row_size = r.size();
+                _metrics.tx_row_nr++;
+                _metrics.tx_row_bytes += row_size;
+                stats().tx_row_nr++;
+                stats().tx_row_bytes += row_size;
+                peer_row_nr++;
+                if (auto m = builder.add(r.get_dk_with_hash(), sole_peer ? r.take_frozen_mutation() : frozen_mutation_fragment(r.get_frozen_mutation()))) {
+                    rlogger.trace("put_row_diff: send row");
+                    co_await sink(repair_row_on_wire_with_cmd{repair_stream_cmd::row_data, std::move(*m)});
+                }
+            }
+            warn_on_hash_conflict(selector, set_diff);
+            if (auto m = builder.finish()) {
                 rlogger.trace("put_row_diff: send row");
-                co_await sink(repair_row_on_wire_with_cmd{repair_stream_cmd::row_data, std::move(row)});
+                co_await sink(repair_row_on_wire_with_cmd{repair_stream_cmd::row_data, std::move(*m)});
             }
             rlogger.trace("put_row_diff: send empty row");
             co_await sink(repair_row_on_wire_with_cmd{repair_stream_cmd::end_of_current_rows, repair_row_on_wire()});
@@ -2860,55 +2889,12 @@ public:
         if (remote_node == myhostid()) {
             co_return;
         }
-        std::list<repair_row> row_diff;
-        if (_uses_logstor && !needs_all_rows) {
-            // Logstor replaces whole partitions, so send the complete converged
-            // partition for every partition that differs, not only the delta rows.
-            row_diff = co_await copy_partitions_from_working_row_buf_within_set_diff(set_diff);
-        } else {
-            size_t sz = set_diff.size();
-            row_diff = co_await get_row_diff(std::move(set_diff), needs_all_rows);
-            if (row_diff.size() != sz) {
-                rlogger.warn("Hash conflict detected, keyspace={}, table={}, range={}, row_diff.size={}, set_diff.size={}. It is recommended to compact the table and rerun repair for the range.",
-                        _schema->ks_name(), _schema->cf_name(), _range, row_diff.size(), sz);
-            }
-        }
-        if (small_table_optimization) {
-            auto& strat = small_table_optimization->erm->get_replication_strategy();
-            const auto* tm = &small_table_optimization->erm->get_token_metadata();
-            const auto* tmptr = co_await get_tm_for_small_table_optimization_check(tm);
-            if (tmptr) {
-                tm = tmptr;
-            }
-            std::list<repair_row> tmp;
-            for (auto& row : row_diff) {
-                repair_row r = std::move(row);
-                const auto& dk = r.get_dk_with_hash()->dk;
-                auto eps = co_await strat.calculate_natural_endpoints(dk.token(), *tm);
-                if (eps.contains(remote_node)) {
-                    tmp.push_back(std::move(r));
-                } else {
-                    rlogger.trace("master: put : ignore row, token={}", dk.token());
-                }
-            }
-            row_diff = std::move(tmp);
-        }
-
-        const auto row_nr = row_diff.size();
-        stats().rpc_call_nr++;
-
-        // Freezing may throw, so the row stats are added together, after it.
-        auto [rows, row_bytes] = co_await to_repair_rows_on_wire(std::move(row_diff));
-        stats().tx_row_nr += row_nr;
-        stats().tx_row_nr_peer[remote_node] += row_nr;
-        stats().tx_row_bytes += row_bytes;
-
         auto [sink, source] = co_await _sink_source_for_put_row_diff.get_sink_source(remote_node, node_idx, dst_cpu_id);
         auto source_op = [&] () mutable -> future<> {
             co_await put_row_diff_source_op(remote_node, node_idx, source);
         };
         auto sink_op = [&] () mutable -> future<> {
-            co_await put_row_diff_sink_op(std::move(rows), sink, remote_node);
+            co_await put_working_row_buf_sink_op(set_diff, needs_all_rows, small_table_optimization, sink, remote_node);
         };
         co_await coroutine::all(source_op, sink_op);
     }
