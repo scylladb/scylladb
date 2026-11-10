@@ -662,8 +662,8 @@ future<> filesystem_storage::wipe(sstable& sst, const atomic_deletion* deletion)
         return fmt::to_string(sst.toc_filename());
     }();
 
-    // The mark means that the TOC is renamed to a temporary TOC, and that all
-    // the other files are left for destroy() to remove.
+    // unlink() set the mark. It stays only if the TOC is renamed to a
+    // temporary TOC and all the other files are left for destroy() to remove.
     std::exception_ptr ex;
     try {
         auto new_toc_name = co_await make_toc_temporary(name, sync);
@@ -671,7 +671,6 @@ future<> filesystem_storage::wipe(sstable& sst, const atomic_deletion* deletion)
             // There is nothing to delete.
             sst.unmark_for_deletion();
         } else {
-            sst.mark_for_deletion();
             // An atomic deletion removes sstables from a table, but readers that
             // hold an sstable can still open its components by name. So their
             // files are removed only by destroy(), when the last reference is
@@ -727,7 +726,7 @@ future<> filesystem_storage::destroy(const sstable& sst) {
     // An sstable that is destroyed before it is sealed can't be sealed anymore.
     co_await remove_temp_dir_of_unsealed();
 
-    // The mark is set only if wipe() renamed the TOC to a temporary TOC and
+    // wipe() keeps the mark only if it renamed the TOC to a temporary TOC and
     // left all the other files to destroy(). Without the mark, the sstable must
     // survive, for example on shutdown.
     if (!sst.marked_for_deletion()) {

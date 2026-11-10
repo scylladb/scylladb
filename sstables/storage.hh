@@ -176,8 +176,10 @@ public:
     virtual future<> change_state(const sstable& sst, sstable_state to, generation_type generation, delayed_commit_changes* delay) = 0;
     // runs in async context
     virtual void open(sstable& sst) = 0;
-    // Records durably that the sstable is deleted. If it leaves all the files
-    // on storage, it marks the sstable for deletion, and destroy() deletes them.
+    // Records durably that the sstable is deleted. sstable::unlink() marks the
+    // sstable for deletion before it calls wipe(). If wipe() leaves all the
+    // files on storage, it keeps the mark, and destroy() deletes them.
+    // Otherwise, it clears the mark.
     // With `deletion` set, the files must survive until destroy(), because
     // readers may still hold the sstable.
     // Must never return an exceptional future when `deletion` is null:
