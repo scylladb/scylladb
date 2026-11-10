@@ -1530,11 +1530,12 @@ future<> database::cleanup_drop_table_on_all_shards(sharded<database>& sharded_d
     // dropped, so nothing removes them when their last user releases them.
     // A later clear_snapshot() can remove them.
     //
-    // Sstables of the table can be referenced outside of it, and the directory
-    // is removed only once they are destroyed. References can be held for an
-    // unbounded time. So the sstables manager removes the directories of the
-    // table only once they have no user on any shard: here if they have none,
-    // otherwise when the last user releases them.
+    // Truncate deletes the sstables of the table, but the files of each are
+    // removed only when the last reference to it is dropped. References can
+    // be held outside of the table, for an unbounded time. So the sstables
+    // manager removes the directories of the table only once they have no
+    // user on any shard: here if they have none, otherwise when the last user
+    // releases them.
     co_await sharded_db.local().get_sstables_manager(*table_shards->schema()).drop_table_directories(id, table_shards->get_storage_options());
 }
 
