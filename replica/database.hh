@@ -2084,13 +2084,20 @@ public:
     //
     // Note: 'system table' does not necessarily mean it sits in `system` keyspace, it could also be `system_schema`;
     // in general we mean local tables created by the system (not the user).
+    // With `with_storage` unset, the table gets no directory. Virtual tables,
+    // which have no sstables, use that.
     future<> create_local_system_table(
-            schema_ptr table, bool write_in_user_memory, locator::effective_replication_map_factory&);
+            schema_ptr table, bool write_in_user_memory, locator::effective_replication_map_factory&, bool with_storage = true);
 
     void init_schema_commitlog();
 
     using is_new_cf = bool_class<struct is_new_cf_tag>;
-    void add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata = nullptr, std::optional<service::storage_mode> storage_mode = std::nullopt);
+    // `storage_opts` are the storage options of the table, see
+    // sstables::sstables_manager::make_table_storage_options(). The table has
+    // the path of its directory from the start, so that it can flush as soon
+    // as it accepts writes. The caller creates the directory, see
+    // schema_applier::update() and make_column_family_directory().
+    void add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, lw_shared_ptr<const storage_options> storage_opts, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata = nullptr, std::optional<service::storage_mode> storage_mode = std::nullopt);
     future<> make_column_family_directory(schema_ptr schema);
     future<> add_column_family_and_make_directory(schema_ptr schema, is_new_cf is_new, std::optional<service::storage_mode> storage_mode = std::nullopt);
 
@@ -2475,7 +2482,7 @@ public:
 };
 
 // A helper function to parse the directory name back
-// into name and uuid of the table (see init_table_storage())
+// into name and uuid of the table (see make_table_storage_options())
 std::pair<sstring, table_id> parse_table_directory_name(const sstring&);
 
 } // namespace replica
