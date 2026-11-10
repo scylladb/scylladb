@@ -14,6 +14,7 @@
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/gate.hh>
+#include <seastar/core/condition-variable.hh>
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/shared_future.hh>
 #include <seastar/core/metrics.hh>
@@ -263,6 +264,9 @@ private:
     list_type _active;
     list_type _undergoing_close;
 
+    // Signalled when an sstable is destroyed.
+    seastar::condition_variable _sstable_destroyed;
+
     // Total reclaimable memory used by components of sstables in _active list
     size_t _total_reclaimable_memory{0};
     // Total memory reclaimed so far across all sstables
@@ -456,6 +460,9 @@ public:
     // shard, and the removal that the last reference started, if any, is
     // done. Returns at once for a table on object storage. For tests.
     future<> await_table_directories_unused(table_id id);
+    // Waits until every sstable that lost its last reference is destroyed.
+    // The files of a deleted sstable are removed by then. For tests.
+    future<> await_destroyed_sstables();
 
     std::vector<std::filesystem::path> get_local_directories(const data_dictionary::storage_options::local& so) const;
 
