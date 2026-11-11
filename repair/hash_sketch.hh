@@ -29,6 +29,13 @@
 // of a 16-bit check value of each hash; the check value, together with the
 // hash mapping to the cell at all, tells a cell with one hash from a
 // coincidence of several.
+//
+// Sketches nest: cell i of a sub-table of a sketch with s times as many cells
+// holds hashes that land in cell i / s of the smaller one, so the larger sketch
+// folds into the smaller by adding each run of s cells, and a receiver that
+// already has the smaller sketch can rebuild the larger from all but one cell
+// of each run (an extension).
+struct repair_hash_sketch_extension;
 struct repair_hash_sketch {
     static constexpr unsigned hash_count = 4;
     static constexpr size_t cell_bytes = sizeof(int16_t) + sizeof(uint64_t) + sizeof(uint16_t);
@@ -93,6 +100,18 @@ struct repair_hash_sketch {
         return std::max(0.0, centered / (hash_count * (1.0 - double(hash_count) / cells())));
     }
 
+    // Folds into a sketch of `cells` cells; cells() must be a multiple of it.
+    repair_hash_sketch fold(size_t cells) const;
+
+    // The cells of this sketch a receiver holding its fold to `base_cells` cells
+    // lacks: all but the last of each run of cells() / base_cells, which must be
+    // a whole number of at least 2.
+    repair_hash_sketch_extension strip(size_t base_cells) const;
+
+    // Rebuilds the sketch `ext` was stripped from, given its fold to base.
+    // nullopt if the shapes do not match.
+    static std::optional<repair_hash_sketch> extended(const repair_hash_sketch& base, const repair_hash_sketch_extension& ext);
+
     struct difference {
         utils::chunked_vector<uint64_t> added;   // hashed into this sketch only
         utils::chunked_vector<uint64_t> removed; // hashed into the subtracted sketch only
@@ -129,4 +148,9 @@ private:
                 && check_sums[i] == check(key_sums[i])
                 && index(key_sums[i], i / (cells() / hash_count)) == i;
     }
+};
+
+struct repair_hash_sketch_extension {
+    uint32_t stride;              // cells of the extended sketch over the base's
+    repair_hash_sketch partial;   // (stride - 1) / stride of its cells, in order
 };

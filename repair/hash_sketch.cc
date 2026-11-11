@@ -53,3 +53,73 @@ seastar::future<std::optional<repair_hash_sketch::difference>> repair_hash_sketc
     }
     co_return d;
 }
+
+repair_hash_sketch repair_hash_sketch::fold(size_t cells) const {
+    throwing_assert(cells && cells % hash_count == 0 && this->cells() % cells == 0);
+    auto folded = with_cells(cells);
+    const size_t sub = this->cells() / hash_count;
+    const size_t fsub = folded.cells() / hash_count;
+    const size_t stride = sub / fsub;
+    for (unsigned j = 0; j < hash_count; ++j) {
+        for (size_t i = 0; i < sub; ++i) {
+            auto from = j * sub + i;
+            auto to = j * fsub + i / stride;
+            folded.counts[to] += counts[from];
+            folded.key_sums[to] ^= key_sums[from];
+            folded.check_sums[to] ^= check_sums[from];
+        }
+    }
+    return folded;
+}
+
+repair_hash_sketch_extension repair_hash_sketch::strip(size_t base_cells) const {
+    throwing_assert(base_cells && base_cells % hash_count == 0 && cells() % base_cells == 0 && cells() > base_cells);
+    const size_t sub = cells() / hash_count;
+    const size_t bsub = base_cells / hash_count;
+    const size_t stride = sub / bsub;
+    auto ext = repair_hash_sketch_extension{uint32_t(stride), with_cells(cells() - base_cells)};
+    size_t o = 0;
+    for (unsigned j = 0; j < hash_count; ++j) {
+        for (size_t i = 0; i < sub; ++i) {
+            if (i % stride + 1 == stride) {
+                continue;
+            }
+            auto from = j * sub + i;
+            ext.partial.counts[o] = counts[from];
+            ext.partial.key_sums[o] = key_sums[from];
+            ext.partial.check_sums[o] = check_sums[from];
+            ++o;
+        }
+    }
+    return ext;
+}
+
+std::optional<repair_hash_sketch> repair_hash_sketch::extended(const repair_hash_sketch& base, const repair_hash_sketch_extension& ext) {
+    if (ext.stride < 2 || !base.well_formed() || !ext.partial.well_formed()
+            || ext.partial.cells() != base.cells() * (ext.stride - 1)) {
+        return std::nullopt;
+    }
+    const size_t stride = ext.stride;
+    const size_t bsub = base.cells() / hash_count;
+    const size_t sub = bsub * stride;
+    auto s = with_cells(base.cells() * stride);
+    size_t o = 0;
+    for (unsigned j = 0; j < hash_count; ++j) {
+        for (size_t g = 0; g < bsub; ++g) {
+            auto last = j * sub + g * stride + stride - 1;
+            s.counts[last] = base.counts[j * bsub + g];
+            s.key_sums[last] = base.key_sums[j * bsub + g];
+            s.check_sums[last] = base.check_sums[j * bsub + g];
+            for (size_t t = 0; t + 1 < stride; ++t, ++o) {
+                auto i = j * sub + g * stride + t;
+                s.counts[i] = ext.partial.counts[o];
+                s.key_sums[i] = ext.partial.key_sums[o];
+                s.check_sums[i] = ext.partial.check_sums[o];
+                s.counts[last] -= s.counts[i];
+                s.key_sums[last] ^= s.key_sums[i];
+                s.check_sums[last] ^= s.check_sums[i];
+            }
+        }
+    }
+    return s;
+}

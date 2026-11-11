@@ -453,6 +453,12 @@ struct tablet_token_range {
 // Function to count the number of ranges in ranges1 covered by the merged ranges of ranges2.
 future<size_t> count_finished_tablets(utils::chunked_vector<tablet_token_range> ranges1, utils::chunked_vector<tablet_token_range> ranges2);
 
+// Stride of the extension of a sketch that did not decode, as a multiple of
+// its cells: 1.7 cells per differing hash of its estimate, which covers the
+// estimate's 1% lower quantile of 0.8 at 256 cells for the 1.3 to 1.4 cells
+// per hash the decode needs; at least 2.
+uint32_t repair_sketch_extension_stride(size_t failed_cells, size_t estimated_diff);
+
 struct decoded_row_hashes {
     repair_hash_set hashes;
     size_t diff_size; // size of the symmetric difference with the reference set
