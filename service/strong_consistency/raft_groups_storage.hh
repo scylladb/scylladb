@@ -137,6 +137,10 @@ public:
     }
     // The newest seal below `idx`, pending or promoted; 0 when there is none.
     raft::index_t newest_seal_before(raft::index_t idx) const;
+    // The timestamp of the newest seal, pending or promoted; api::min_timestamp when there is none.
+    api::timestamp_type newest_seal_timestamp() const noexcept {
+        return !_seals.empty() ? _seals.back().ts : _promoted_seal ? _promoted_seal->ts : api::min_timestamp;
+    }
 };
 
 // Raft persistence for strongly consistent tablet groups: the raft log is stored
@@ -244,6 +248,9 @@ public:
     }
     const std::optional<raft_seal>& promoted_seal() const noexcept {
         return _ledger.promoted_seal();
+    }
+    api::timestamp_type newest_seal_timestamp() const noexcept {
+        return _ledger.newest_seal_timestamp();
     }
 
     // What the row of a bootstrapped group holds, apart from the vote and the resize
