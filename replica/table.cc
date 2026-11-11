@@ -3568,6 +3568,14 @@ void table::trigger_compaction() {
     });
 }
 
+void table::trigger_compaction(raft::group_id gid) {
+    for (const auto& sg : storage_groups_for_raft_group(gid)) {
+        for (auto& cg : sg->compaction_groups_immediate()) {
+            try_trigger_compaction(*cg);
+        }
+    }
+}
+
 void table::trigger_logstor_compaction() {
     for_each_compaction_group([] (compaction_group& cg) {
         cg.trigger_logstor_compaction();

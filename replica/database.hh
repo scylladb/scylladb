@@ -1353,6 +1353,9 @@ public:
 
     void start_compaction();
     void trigger_compaction();
+    // Of the compaction groups of the storage groups holding the data of the given raft
+    // group. Does nothing if this shard holds no data of the group.
+    void trigger_compaction(raft::group_id gid);
     void try_trigger_compaction(compaction_group& cg) noexcept;
     void trigger_logstor_compaction();
     // Triggers offstrategy compaction, if needed, in the background.

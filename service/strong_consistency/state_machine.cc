@@ -143,6 +143,8 @@ private:
         co_await _db.apply_in_memory(*m, m->schema()->table(),
                 _persistence.pin_raft_groups_for_apply(idx), db::no_timeout);
         _persistence.promote_seal(seal_idx);
+        // The sstables up to the seal may be merged now.
+        _db.find_column_family(_table).trigger_compaction(_group_id);
     }
 
 public:
