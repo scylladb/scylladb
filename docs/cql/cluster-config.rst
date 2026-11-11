@@ -317,6 +317,12 @@ Available options
        maintain, so that allocations do not have to reclaim memory synchronously. Must be ``0`` or
        greater; a value above the shard's memory is capped at it. ``0`` disables background
        reclaiming. Default: ``60``.
+   * - ``enable_repair_row_hash_sketch``
+     - boolean
+     - ``CLUSTER``
+     - Let row-level repair find the rows that differ between replicas by exchanging sketches
+       of row hashes, whose size follows the difference, instead of the hash of every row.
+       Set to ``false`` to go back to full row hash lists. Default: ``true``.
 
 .. _cql-cluster-config-yaml-options:
 
