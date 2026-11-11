@@ -1674,7 +1674,16 @@ compact_and_expire_result row::compact_and_expire(
                 res.live_cells++;
             }
         } else {
-            auto compact_res = ::compact_and_expire(c.as_collection_mutation(), id, *def.type, tomb, query_time, can_gc, gc_before, collector);
+            auto cm = std::move(c).release_collection_mutation();
+            auto compact_res = std::invoke([&] {
+                try {
+                    return ::compact_and_expire(std::move(cm), id, tomb, query_time, can_gc, gc_before, collector);
+                } catch (...) {
+                    // Rows are compacted in place in memtables and cache, so the cell must survive a failure.
+                    c = std::move(cm);
+                    throw;
+                }
+            });
             res += compact_res.result;
             if (collection_mutation_view(compact_res.collection).empty()) {
                  erase = true;
