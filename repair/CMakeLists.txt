@@ -3,6 +3,7 @@ target_sources(repair
   PRIVATE
     repair.cc
     row_level.cc
+    hash_sketch.cc
     incremental.cc)
 target_include_directories(repair
   PUBLIC
