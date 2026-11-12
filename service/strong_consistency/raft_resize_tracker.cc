@@ -116,6 +116,10 @@ void raft_resize_tracker::finalize_resize(raft::group_id child_gid) {
     _child_to_parent.erase(it);
 }
 
+bool raft_resize_tracker::is_resizing(raft::group_id parent_gid) const {
+    return _resize_states.contains(parent_gid);
+}
+
 std::optional<raft::group_id> raft_resize_tracker::get_parent_group(raft::group_id child_gid) const {
     auto it = _child_to_parent.find(child_gid);
     if (it != _child_to_parent.end()) {

@@ -83,6 +83,10 @@ public:
     // its teardown, which needs them. A no-op if `child_gid` is not a child here.
     void finalize_resize(raft::group_id child_gid);
 
+    // Returns true from the moment this replica learns that `parent_gid` is being resized until
+    // the parent's teardown, so also after the resize was finalized.
+    bool is_resizing(raft::group_id parent_gid) const;
+
     // Returns the parent of `child_gid`, or nullopt if it is not a child of a resize.
     std::optional<raft::group_id> get_parent_group(raft::group_id child_gid) const;
 
