@@ -76,6 +76,13 @@ static constexpr auto seal_interval = std::chrono::hours(1);
 static constexpr size_t max_pending_seals = 4;
 static constexpr auto seal_proposer_tick = std::chrono::minutes(1);
 
+// Tests shorten the intervals, or lengthen the seal one to hold seals back.
+static std::chrono::milliseconds injectable_interval(const char* name, std::chrono::milliseconds dflt) {
+    return utils::get_local_injector().inject_parameter<int64_t>(name)
+            .transform([] (int64_t ms) { return std::chrono::milliseconds(ms); })
+            .value_or(dflt);
+}
+
 static raft::server_id to_server_id(host_id host_id) {
     return raft::server_id{host_id.uuid()};
 };
@@ -1166,8 +1173,9 @@ future<> groups_manager::seal_proposer::stop() {
 }
 
 future<> groups_manager::seal_proposer::run() {
+    const auto tick = [] { return injectable_interval("sc_seal_proposer_tick_in_ms", seal_proposer_tick); };
     // Kept across the wake-ups for a due seal, so that they do not put the promotion off.
-    lowres_clock::time_point next_promotion = lowres_clock::now() + seal_proposer_tick;
+    lowres_clock::time_point next_promotion = lowres_clock::now() + tick();
     while (true) {
         try {
             co_await _seal_due.wait(next_promotion);
@@ -1178,7 +1186,7 @@ future<> groups_manager::seal_proposer::run() {
         try {
             std::unordered_map<raft::group_id, api::timestamp_type> applied_seals;
             if (lowres_clock::now() >= next_promotion) {
-                next_promotion = lowres_clock::now() + seal_proposer_tick;
+                next_promotion = lowres_clock::now() + tick();
                 applied_seals = co_await _gm.min_applied_seals();
             }
             for (auto& [gid, state] : _gm._raft_groups) {
@@ -1230,7 +1238,8 @@ future<> groups_manager::seal_proposer::maybe_seal(raft::group_id gid, raft_grou
     if (storage.seals().size() >= max_pending_seals || !unsealed.first_applied_at) {
         co_return;
     }
-    if (unsealed.bytes < seal_bytes && lowres_clock::now() - *unsealed.first_applied_at < seal_interval) {
+    if (unsealed.bytes < seal_bytes
+            && lowres_clock::now() - *unsealed.first_applied_at < injectable_interval("sc_seal_interval_in_ms", seal_interval)) {
         co_return;
     }
     co_await append(*srv, gid, [gid] (api::timestamp_type ts, raft::term_t term) {
