@@ -67,6 +67,9 @@ static constexpr size_t max_leadership_gains = 3;
 static constexpr auto leadership_gains_window = std::chrono::minutes(1);
 static constexpr auto priority_members_hold = std::chrono::minutes(5);
 
+// How long the leader waits for a replica to report its applied seals.
+static constexpr auto applied_seals_rpc_timeout = std::chrono::seconds(5);
+
 static raft::server_id to_server_id(host_id host_id) {
     return raft::server_id{host_id.uuid()};
 };
@@ -746,6 +749,82 @@ future<groups_manager::applied_seal_per_group> groups_manager::get_applied_seals
     co_return res;
 }
 
+future<std::unordered_map<raft::group_id, api::timestamp_type>> groups_manager::min_applied_seals() {
+    const auto tm = _db.get_token_metadata_ptr();
+    const auto my_host = tm->get_my_id();
+    const auto fence = service::fencing_token{tm->get_version()};
+
+    std::unordered_map<raft::group_id, std::vector<host_id>> replicas_of;
+    std::unordered_map<host_id, tablet_per_group> host_groups;
+    for (auto& [gid, state] : _raft_groups) {
+        const auto& tablet = state.tablet;
+        if (!state.has_tablet || !state.leader_info) {
+            continue;
+        }
+        // Only the groups the tablet map names: the children of a resize are promoted once the
+        // finalization makes them tablets, which table::seal_boundaries_for() relies on.
+        if (!tablet_map_of_group(tm->tablets(), tablet, gid)) {
+            continue;
+        }
+        const auto srv = try_acquire_server(state);
+        if (!srv) {
+            continue;
+        }
+        // The members of the group, from its raft configuration rather than from the tablet map,
+        // which may be stale here, and which keeps a leaving replica past the stage it leaves the
+        // group at.
+        auto& hosts = replicas_of[gid];
+        for (const auto& member : srv->server().get_configuration().current) {
+            const auto host = host_id{member.addr.id.uuid()};
+            hosts.push_back(host);
+            host_groups[host].emplace(gid, tablet);
+        }
+    }
+
+    std::unordered_map<host_id, applied_seal_per_group> host_seals;
+    co_await coroutine::parallel_for_each(host_groups, [&] (auto& entry) -> future<> {
+        auto& [host, groups] = entry;
+        try {
+            if (host == my_host) {
+                host_seals[host] = co_await get_applied_seals(groups);
+                co_return;
+            }
+            abort_on_expiry aoe(lowres_clock::now() + applied_seals_rpc_timeout);
+            const auto stop_sub = utils::chain_abort_source(aoe.abort_source(), _as);
+            host_seals[host] = co_await ser::groups_manager_rpc_verbs::send_get_local_applied_seals(&_ms, host,
+                    aoe.abort_source(), to_server_id(host), fence, groups);
+        } catch (...) {
+            logger.debug("min_applied_seals(): no answer from {}: {}", host, std::current_exception());
+        }
+    });
+
+    const auto applied = [&] (host_id host, raft::group_id gid) -> std::optional<api::timestamp_type> {
+        const auto answer = host_seals.find(host);
+        if (answer == host_seals.end()) {
+            return std::nullopt;
+        }
+        const auto ts = answer->second.find(gid);
+        return ts == answer->second.end() ? std::nullopt : std::optional(ts->second);
+    };
+    std::unordered_map<raft::group_id, api::timestamp_type> res;
+    for (const auto& [gid, hosts] : replicas_of) {
+        std::optional<api::timestamp_type> min_ts = api::max_timestamp;
+        for (const auto host : hosts) {
+            const auto ts = applied(host, gid);
+            if (!ts) {
+                min_ts.reset();
+                break;
+            }
+            min_ts = std::min(*min_ts, *ts);
+        }
+        if (min_ts) {
+            res[gid] = *min_ts;
+        }
+        co_await coroutine::maybe_yield();
+    }
+    co_return res;
+}
+
 void groups_manager::init_messaging_service() {
     ser::groups_manager_rpc_verbs::register_wait_for_raft_groups_to_start(&_ms,
         [this] (rpc::opt_time_point timeout, raft::server_id dst_id, table_id table) -> future<> {
@@ -1396,6 +1475,7 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
         std::vector<raft::server_id> priority_members, const token_metadata_ptr& tm, const schema& s) {
     auto& state = _raft_groups[id];
     state.has_tablet = true;
+    state.tablet = tablet;
     // A server which is not started yet gets the priority members on its start.
     set_priority_members(state, id, std::move(priority_members));
     if (state.gate && !state.gate->is_closed()) {
