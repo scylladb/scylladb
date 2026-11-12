@@ -175,13 +175,14 @@ void seal_ledger::promote_seal(raft::index_t idx) {
 
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
-        recovered_raft_log recovered)
+        recovered_raft_log recovered, std::function<void()> request_seal)
     : _group_id(std::move(gid))
     , _server_id(std::move(server_id))
     , _row_key(make_row_key(_group_id, shard))
     , _qp(qp)
     , _db(db)
     , _raft_groups_table_id(db::system_keyspace::raft_groups()->id())
+    , _request_seal(std::move(request_seal))
     , _raft_commitlog(_group_id, commit_log, target_table_id, _raft_groups_table_id, std::move(recovered))
 {
     rgslog.trace("Creating raft_groups_storage for group_id={}, server_id={}, shard={}", _group_id, _server_id, shard);
@@ -352,6 +353,17 @@ void raft_groups_storage::note_applied(raft::index_t idx) {
 
 void raft_groups_storage::release_all() {
     _raft_commitlog.release_all();
+}
+
+void raft_groups_storage::note_write(uint64_t bytes) {
+    const bool was_due = _unsealed.bytes >= seal_bytes;
+    _unsealed.bytes += bytes;
+    if (_request_seal && !was_due && _unsealed.bytes >= seal_bytes) {
+        _request_seal();
+    }
+    if (!_unsealed.first_applied_at) {
+        _unsealed.first_applied_at = lowres_clock::now();
+    }
 }
 
 void raft_groups_storage::mark_segment_closed(db::replay_position pos) noexcept {

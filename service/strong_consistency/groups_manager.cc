@@ -70,6 +70,12 @@ static constexpr auto priority_members_hold = std::chrono::minutes(5);
 // How long the leader waits for a replica to report its applied seals.
 static constexpr auto applied_seals_rpc_timeout = std::chrono::seconds(5);
 
+// A group's data is sealed once seal_bytes were written since its last seal, or the oldest
+// unsealed write is this old, and at most this many seals wait for promotion at a time.
+static constexpr auto seal_interval = std::chrono::hours(1);
+static constexpr size_t max_pending_seals = 4;
+static constexpr auto seal_proposer_tick = std::chrono::minutes(1);
+
 static raft::server_id to_server_id(host_id host_id) {
     return raft::server_id{host_id.uuid()};
 };
@@ -352,7 +358,8 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
     }
 
     auto storage = std::make_unique<raft_groups_storage>(_qp, _db, group_id, my_id, this_shard_id(),
-        *commitlog, tablet.table, std::move(recovered));
+        *commitlog, tablet.table, std::move(recovered),
+        [this] { _seal_proposer.request_seal(); });
 
     auto state_machine = make_state_machine(tablet.table, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
 
@@ -371,6 +378,16 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
         // The repair history is not persisted.
         if (const auto& promoted = storage->promoted_seal()) {
             record_promoted_seal(*table, group_id, promoted->ts);
+        }
+        // Replay skips the state machine, so count the writes it put back as unsealed when
+        // the table holds a change stamped the newest seal's timestamp or above. Their size
+        // is unknown.
+        // Only while this shard hosts the group: the table has its data then, see
+        // leader_info_updater(). Nothing suspends between the check and the call.
+        const auto it = _raft_groups.find(group_id);
+        if (it != _raft_groups.end() && it->second.has_tablet
+                && table->get_max_timestamp_for_tablet(group_id) >= storage->newest_seal_timestamp()) {
+            storage->note_write(0);
         }
     }
     if (!snapshot.id) {
@@ -495,6 +512,8 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         logger.debug("schedule_raft_group_deletion(): group id {}: starting", id);
 
         co_await _raft_gr.abort_server(id);
+        // Nobody else wakes the seal proposer if it waits for this replica to be ready to lead.
+        state.leader_info_cond.broadcast();
         logger.debug("schedule_raft_group_deletion(): group id {}: server aborted", id);
 
         co_await utils::get_local_injector().inject("sc_raft_group_deletion_pause",
@@ -1087,6 +1106,96 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
     } catch (...) {
         on_internal_error(logger, ::format("leader_info_updater({}, group_id={}): unexpected exception: {}",
             table, gid, std::current_exception()));
+    }
+}
+
+void groups_manager::seal_proposer::start() {
+    _fiber = run();
+}
+
+future<> groups_manager::seal_proposer::stop() {
+    _seal_due.broken();
+    co_await std::move(_fiber);
+    co_await _gate.close();
+}
+
+future<> groups_manager::seal_proposer::run() {
+    while (true) {
+        try {
+            co_await _seal_due.wait(lowres_clock::now() + seal_proposer_tick);
+        } catch (const condition_variable_timed_out&) {
+        } catch (const broken_condition_variable&) {
+            co_return;
+        }
+        try {
+            for (auto& [gid, state] : _gm._raft_groups) {
+                if (state.leader_info && !state.seal_command_in_flight) {
+                    // In the background, so that a stuck group does not hold the others back.
+                    (void)seal_group(gid, state);
+                }
+            }
+        } catch (...) {
+            if (_gm._as.abort_requested()) {
+                co_return;
+            }
+            logger.warn("seal_proposer: a round failed: {}", std::current_exception());
+        }
+    }
+}
+
+future<> groups_manager::seal_proposer::seal_group(raft::group_id gid, raft_group_state& state) {
+    const auto holder = _gate.hold();
+    // Keeps `state` alive.
+    const auto srv = try_acquire_server(state);
+    if (!srv) {
+        co_return;
+    }
+    state.seal_command_in_flight = true;
+    const auto clear = defer([&state] () noexcept { state.seal_command_in_flight = false; });
+    co_await maybe_seal(gid, state);
+}
+
+future<> groups_manager::seal_proposer::maybe_seal(raft::group_id gid, raft_group_state& state) {
+    auto srv = try_acquire_server(state);
+    if (!srv || !state.storage) {
+        co_return;
+    }
+    // The parent of a resize hands its writes off to its children once it applies start_resize.
+    // A seal appended after that would be stamped above the children's writes, and promoting it
+    // would vouch for data its log does not carry. The children's seals cover the parent's
+    // unsealed tail once the resize is finalized.
+    if (_gm._resize_tracker.is_resizing(gid)) {
+        co_return;
+    }
+    const auto& storage = *state.storage;
+    const auto& unsealed = storage.unsealed();
+    if (storage.seals().size() >= max_pending_seals || !unsealed.first_applied_at) {
+        co_return;
+    }
+    if (unsealed.bytes < seal_bytes && lowres_clock::now() - *unsealed.first_applied_at < seal_interval) {
+        co_return;
+    }
+    co_await append(*srv, gid, [gid] (api::timestamp_type ts, raft::term_t term) {
+        logger.debug("seal_proposer: group {}: adding a seal at {}, term {}", gid, ts, term);
+        return raft_command{.change = seal_command{.timestamp = ts}};
+    });
+}
+
+future<> groups_manager::seal_proposer::append(raft_server& srv, raft::group_id gid,
+        noncopyable_function<raft_command(api::timestamp_type, raft::term_t)> make_command) {
+    try {
+        auto disposition = srv.begin_mutate(_gm._as);
+        if (auto* wait_for_leader = std::get_if<raft_server::need_wait_for_leader>(&disposition)) {
+            // Not ready to lead yet: the pending seals were counted too early, so do not append.
+            co_await std::move(wait_for_leader->future);
+        } else if (const auto* ts_with_term = std::get_if<raft_server::timestamp_with_term>(&disposition)) {
+            // No suspension between begin_mutate() and add_entry(), see coordinator::mutate().
+            raft::command raft_cmd;
+            ser::serialize(raft_cmd, make_command(ts_with_term->timestamp, ts_with_term->term));
+            co_await srv.server().add_entry(std::move(raft_cmd), raft::wait_type::applied, &_gm._as);
+        }
+    } catch (...) {
+        logger.debug("seal_proposer: group {}: the command was not applied: {:t}", gid, std::current_exception());
     }
 }
 
@@ -1802,6 +1911,7 @@ future<> groups_manager::start(recovered_raft_logs recovered_logs) {
                     "their groups with", _recovered_logs.size()));
         }
         _started = true;
+        _seal_proposer.start();
         co_return;
     }
 
@@ -1843,6 +1953,7 @@ future<> groups_manager::start(recovered_raft_logs recovered_logs) {
         on_internal_error(logger, format("start(): {} recovered raft logs left, of groups neither started nor erased",
                 _recovered_logs.size()));
     }
+    _seal_proposer.start();
 }
 
 future<> groups_manager::stepdown_leaders() {
@@ -1905,6 +2016,8 @@ future<> groups_manager::stop_shard() {
         co_return;
     }
     logger.info("stop_shard() enter");
+
+    co_await _seal_proposer.stop();
 
     // The segments must survive so replay can recover the log.
     schedule_raft_groups_deletion(group_deletion_reason::node_shutdown);

@@ -20,6 +20,7 @@
 #include <functional>
 
 #include <seastar/core/future.hh>
+#include <seastar/core/lowres_clock.hh>
 
 #include "seastarx.hh"
 #include "raft_commitlog.hh"
@@ -83,6 +84,17 @@ struct raft_seal {
     api::timestamp_type ts;
 
     bool operator==(const raft_seal&) const = default;
+};
+
+// A group's data is sealed once this much was written since its last seal.
+static constexpr uint64_t seal_bytes = 32 << 20;
+
+// What the group has applied since its last seal. In memory only: after a restart, the
+// writes replay put back count as present, from the start of the group, with no size.
+struct unsealed_writes {
+    uint64_t bytes = 0;
+    // When the first of them was applied, nothing while there is none.
+    std::optional<lowres_clock::time_point> first_applied_at;
 };
 
 // Builds the mutation which makes `seals`, oldest first, the seals in the
@@ -157,6 +169,8 @@ class raft_groups_storage : public raft::persistence {
     // system.raft_groups: the table whose memtable carries the descriptor
     // mutations.
     const db::cf_id_type _raft_groups_table_id;
+    // Called when the unsealed writes reach seal_bytes. Must not throw.
+    std::function<void()> _request_seal;
 
     // The group's raft log in the commitlog; see raft_commitlog's class comment.
     raft_commitlog _raft_commitlog;
@@ -170,11 +184,12 @@ class raft_groups_storage : public raft::persistence {
     // no configuration of its own re-persists it.
     raft::configuration _snapshot_config;
     seal_ledger _ledger;
+    unsealed_writes _unsealed;
 
 public:
     explicit raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
-        recovered_raft_log recovered);
+        recovered_raft_log recovered, std::function<void()> request_seal = {});
 
     future<> store_term_and_vote(raft::term_t term, raft::server_id vote) override;
     future<std::pair<raft::term_t, raft::server_id>> load_term_and_vote() override;
@@ -235,7 +250,12 @@ public:
     std::optional<mutation> seal_mutation(const raft_seal& seal);
     std::optional<mutation> promote_mutation(raft::index_t idx);
     void add_seal(raft_seal seal) {
+        _unsealed = {};
         _ledger.add_seal(seal);
+    }
+    void note_write(uint64_t bytes);
+    const unsealed_writes& unsealed() const noexcept {
+        return _unsealed;
     }
     void reserve_seal() {
         _ledger.reserve_seal();
