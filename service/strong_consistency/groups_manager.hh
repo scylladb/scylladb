@@ -190,6 +190,10 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         condition_variable leader_info_cond = condition_variable();
         future<> leader_info_updater = make_ready_future<>();
 
+        // The seal proposer appends one command at a time, so that the unsealed writes and the
+        // pending seals it decides by are up to date.
+        bool seal_command_in_flight = false;
+
         // Aborts the migration RPC running on the group. The next one aborts it: the
         // coordinator retries a failed attempt on every replica, and the retry supersedes
         // the calls of the previous attempt that are still running.
@@ -218,6 +222,31 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     abort_source _as;
 
     tablet_group_leader_cache _leader_cache;
+
+    // Seals the data of the groups this shard leads: a seal is appended to a group's log once
+    // enough has been written since the last one, or the oldest unsealed write is old enough,
+    // while fewer than max_pending_seals wait for their promotion.
+    class seal_proposer {
+        groups_manager& _gm;
+        future<> _fiber = make_ready_future<>();
+        condition_variable _seal_due;
+        gate _gate;
+
+        future<> run();
+        future<> seal_group(raft::group_id gid, raft_group_state& state);
+        future<> maybe_seal(raft::group_id gid, raft_group_state& state);
+        // Appends the command and waits until this replica applied it. Logs a failure
+        // instead of throwing.
+        future<> append(raft_server& srv, raft::group_id gid,
+                noncopyable_function<raft_command(api::timestamp_type, raft::term_t)> make_command);
+    public:
+        explicit seal_proposer(groups_manager& gm) : _gm(gm) {}
+        void start();
+        void request_seal() noexcept { _seal_due.signal(); }
+        // The manager's abort source must be requested first.
+        future<> stop();
+    };
+    seal_proposer _seal_proposer{*this};
 
     // Keeps the flush handler registered. The handler forwards each round's
     // position to every group; see raft_commitlog::closed_up_to().

@@ -266,7 +266,7 @@ void seal_ledger::promote_seal(raft::index_t idx) {
 
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
-        replayed_data_per_group replayed_data, flush_request_fn request_flush)
+        replayed_data_per_group replayed_data, flush_request_fn request_flush, std::function<void()> request_seal)
     : _group_id(std::move(gid))
     , _server_id(std::move(server_id))
     , _qp(qp)
@@ -274,6 +274,7 @@ raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::dat
     , _raft_groups_table_id(db::system_keyspace::raft_groups()->id())
     , _target_table_id(target_table_id)
     , _request_flush(std::move(request_flush))
+    , _request_seal(std::move(request_seal))
     , _raft_commitlog(_group_id, commit_log, target_table_id, _raft_groups_table_id, std::move(replayed_data))
 {
     rgslog.trace("Creating raft_groups_storage for group_id={}, server_id={}, shard={}", _group_id, _server_id, shard);
@@ -500,6 +501,17 @@ void raft_groups_storage::release_all() {
     } catch (...) {
         rgslog.warn("group_id={}: flush request while giving up the segments failed, "
                 "they stay on disk: {}", _group_id, std::current_exception());
+    }
+}
+
+void raft_groups_storage::note_write(uint64_t bytes) {
+    const bool was_due = _unsealed.bytes >= seal_bytes;
+    _unsealed.bytes += bytes;
+    if (_request_seal && !was_due && _unsealed.bytes >= seal_bytes) {
+        _request_seal();
+    }
+    if (!_unsealed.first_applied_at) {
+        _unsealed.first_applied_at = lowres_clock::now();
     }
 }
 

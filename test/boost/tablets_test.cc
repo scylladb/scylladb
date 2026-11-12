@@ -9220,7 +9220,7 @@ SEASTAR_TEST_CASE(test_rotate_memtables_keeps_flushed_position_behind) {
 // The sstables of a strongly consistent tablet are classified by its seals: compaction
 // never merges sstables from both sides of a seal, and merges them once the seal is promoted.
 //
-// Nothing seals the group yet, so the test stands in a provider which pretends the seals
+// The seal proposer is held back, so the test stands in a provider which pretends the seals
 // are at the max timestamps of chosen sstables.
 SEASTAR_TEST_CASE(test_seal_sstable_classifier) {
     cql_test_config cfg = tablet_cql_test_config();
@@ -9230,6 +9230,19 @@ SEASTAR_TEST_CASE(test_seal_sstable_classifier) {
     );
 
     return do_with_cql_env_thread([] (cql_test_env& e) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+        fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+        return;
+#endif
+        // A seal would rotate the memtables an hour after the first write.
+        constexpr auto seal_interval = "sc_seal_interval_in_ms";
+        smp::invoke_on_all([&] {
+            utils::get_local_injector().enable(seal_interval, false, {{"value", "86400000"}});
+        }).get();
+        auto disable_injection = defer([&] noexcept {
+            smp::invoke_on_all([&] { utils::get_local_injector().disable(seal_interval); }).get();
+        });
+
         e.execute_cql("create keyspace sc_ks with replication = {'class': 'NetworkTopologyStrategy',"
                       " 'replication_factor': 1} and tablets = {'initial': 1} and consistency = 'global'").get();
         e.execute_cql("create table sc_ks.cf (pk int, ck int, v int, primary key (pk, ck))"
