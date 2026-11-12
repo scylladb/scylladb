@@ -1654,6 +1654,54 @@ async def test_tablet_migration_retries_a_failed_record_stream(manager: ScyllaCl
         assert await owned_live_record_bytes(manager, dst) == live_bytes
         await check_values(cql, ks, nkeys, f"1_{value}")
 
+# A cluster for the tests of a migration while the table prepares a split. The split cannot finalize
+# until a test removes the injection, so that the test sees the tablet before the split.
+split_test_config = {
+    'enable_keyspace_column_family_metrics': True,
+    'tablet_load_stats_refresh_interval_in_seconds': 1,
+    'error_injections_at_startup': ['tablet_resize_finalization_postpone'],
+}
+
+async def start_split_with_unsplit_source(manager: ScyllaClusterManager, servers, ks: str, nkeys: int, value: str):
+    """
+    Writes the keys into the one tablet of the table, starts a split of the tablet, and stops the
+    source before it splits its groups, so that a stream from it sends the records of both groups of
+    the split mixed. Returns the source and the destination servers, the replica of the source and
+    the host of the destination.
+    """
+    cql = manager.get_cql()
+    await write_with_churn(cql, ks, nkeys, value, versions=1)
+    for s in servers:
+        await manager.api.keyspace_flush(s.ip_addr, ks, "test")
+
+    src_host, src_shard = await get_tablet_replica(manager, servers[0], ks, 'test', 0)
+    hosts = [await manager.get_host_id(s.server_id) for s in servers]
+    src, dst = (servers[0], servers[1]) if hosts[0] == src_host else (servers[1], servers[0])
+    dst_host = hosts[servers.index(dst)]
+
+    await manager.api.enable_injection(src.ip_addr, 'split_storage_groups_wait', one_shot=False)
+    src_log = await manager.server_open_log(src.server_id)
+    mark = await src_log.mark()
+    await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
+    await src_log.wait_for(f"Detected new split decision for table {ks}.test", from_mark=mark, timeout=60)
+    await src_log.wait_for('split_storage_groups_wait: waiting for message', from_mark=mark, timeout=60)
+    # The injection keeps the load balancer from moving the tablet while the split stays pending.
+    # A disable of the balancing would revoke the split decision.
+    await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, "tablet_migration_bypass", one_shot=False) for s in servers])
+    return src, dst, (src_host, src_shard), dst_host
+
+async def finish_split(manager: ScyllaClusterManager, servers, src, dst, ks: str):
+    """Lets the source split and the split finalize, and waits for the destination to split the tablet."""
+    dst_log = await manager.server_open_log(dst.server_id)
+    mark = await dst_log.mark()
+    await manager.api.message_injection(src.ip_addr, 'split_storage_groups_wait')
+    await manager.api.disable_injection(src.ip_addr, 'split_storage_groups_wait')
+    for s in servers:
+        await manager.api.disable_injection(s.ip_addr, 'tablet_resize_finalization_postpone')
+        await manager.api.disable_injection(s.ip_addr, 'tablet_migration_bypass')
+    await dst_log.wait_for(f"Detected tablet split for table {ks}.test", from_mark=mark, timeout=60)
+    assert await get_tablet_count(manager, dst, ks, 'test') == 2
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_migration_into_a_tablet_in_split_mode(manager: ScyllaClusterManager):
     """
@@ -1669,44 +1717,18 @@ async def test_tablet_migration_into_a_tablet_in_split_mode(manager: ScyllaClust
     Reproduces SCYLLADB-6330.
     """
     cmdline = ['--logger-log-level', 'stream_blob=debug', '--smp=1']
-    cfg = {
-        'enable_keyspace_column_family_metrics': True,
-        'tablet_load_stats_refresh_interval_in_seconds': 1,
-        # The split must not finalize before the test checks the destination.
-        'error_injections_at_startup': ['tablet_resize_finalization_postpone'],
-    }
-    servers = await manager.servers_add(2, cmdline=cmdline, config=cfg, property_file={"dc": "dc1", "rack": "rack1"})
+    servers = await manager.servers_add(2, cmdline=cmdline, config=split_test_config, property_file={"dc": "dc1", "rack": "rack1"})
     cql = manager.get_cql()
 
-    value_size = 1024
     # Few enough records that the stream ends even when the destination writes a segment for each
     # change of group, so that such a destination fails the segment count check and does not hang.
     nkeys = 80
+    value = 'x' * 1024
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets={'initial': 1}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
-        value = 'x' * value_size
-        await write_with_churn(cql, ks, nkeys, value, versions=1)
-        for s in servers:
-            await manager.api.keyspace_flush(s.ip_addr, ks, "test")
-
-        src_host, src_shard = await get_tablet_replica(manager, servers[0], ks, 'test', 0)
-        hosts = [await manager.get_host_id(s.server_id) for s in servers]
-        src, dst = (servers[0], servers[1]) if hosts[0] == src_host else (servers[1], servers[0])
-        dst_host = hosts[servers.index(dst)]
+        src, dst, (src_host, src_shard), dst_host = await start_split_with_unsplit_source(manager, servers, ks, nkeys, value)
         live_bytes = await owned_live_record_bytes(manager, src)
 
-        # The source stops before it splits its groups, so it sends the records of both groups of
-        # the split mixed.
-        await manager.api.enable_injection(src.ip_addr, 'split_storage_groups_wait', one_shot=False)
-        src_log = await manager.server_open_log(src.server_id)
-        mark = await src_log.mark()
-        await cql.run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
-        await src_log.wait_for(f"Detected new split decision for table {ks}.test", from_mark=mark, timeout=60)
-        await src_log.wait_for('split_storage_groups_wait: wait', from_mark=mark, timeout=60)
-
-        # The injection keeps the load balancer from moving the tablet while the split stays pending.
-        # A disable of the balancing would revoke the split decision.
-        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, "tablet_migration_bypass", one_shot=False) for s in servers])
         await asyncio.wait_for(manager.api.move_tablet(servers[0].ip_addr, ks, "test", src_host, src_shard, dst_host, 0, 0), timeout=120)
 
         dst_live_bytes = await owned_live_record_bytes(manager, dst)
@@ -1721,16 +1743,57 @@ async def test_tablet_migration_into_a_tablet_in_split_mode(manager: ScyllaClust
         dst_metrics = await manager.metrics.query(dst.ip_addr)
         assert int(dst_metrics.get("scylla_logstor_sm_stream_records_received") or 0) == nkeys
 
-        dst_log = await manager.server_open_log(dst.server_id)
-        mark = await dst_log.mark()
-        await manager.api.message_injection(src.ip_addr, 'split_storage_groups_wait')
-        await manager.api.disable_injection(src.ip_addr, 'split_storage_groups_wait')
-        for s in servers:
-            await manager.api.disable_injection(s.ip_addr, 'tablet_resize_finalization_postpone')
-            await manager.api.disable_injection(s.ip_addr, 'tablet_migration_bypass')
-        await dst_log.wait_for(f"Detected tablet split for table {ks}.test", from_mark=mark, timeout=60)
-        assert await get_tablet_count(manager, dst, ks, 'test') == 2
+        await finish_split(manager, servers, src, dst, ks)
         await check_values(cql, ks, nkeys, f"0_{value}")
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_split_runs_on_the_source_during_a_record_stream(manager: ScyllaClusterManager):
+    """
+    Test that the source of a migration can split a tablet while the record stream of the tablet is
+    in progress, and that the stream still sends every record.
+
+    The record stream source owns a reference to each segment in its list, so split compaction of
+    the group runs during the stream. Split compaction moves the records to new segments, which
+    the source does not read, and the listed segment is not freed before the source has read it.
+    The source must send the records from the listed segment.
+    """
+    cmdline = ['--logger-log-level', 'logstor=debug', '--smp=1']
+    servers = await manager.servers_add(2, cmdline=cmdline, config=split_test_config, property_file={"dc": "dc1", "rack": "rack1"})
+    cql = manager.get_cql()
+
+    nkeys = 80
+    value = 'x' * 1024
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets={'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
+        src, dst, (src_host, src_shard), dst_host = await start_split_with_unsplit_source(manager, servers, ks, nkeys, value)
+        assert await table_segment_count(manager, src, ks) == 1
+
+        src_log = await manager.server_open_log(src.server_id)
+        mark = await src_log.mark()
+        await manager.api.enable_injection(src.ip_addr, 'logstor_record_source_wait', one_shot=True)
+        move = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, "test", src_host, src_shard, dst_host, 0, 0))
+        await src_log.wait_for('logstor_record_source_wait: waiting for message', from_mark=mark, timeout=60)
+
+        # The source splits its groups while the record stream source holds the listed segment.
+        # Split compaction writes the records of each group of the split to a segment of its own.
+        # The listed segment stays in the group until both output segments are written, so a count
+        # of two segments can come from the listed segment and one output segment. The test waits
+        # for the end of both writes, and then for the listed segment to leave the group.
+        await manager.api.message_injection(src.ip_addr, 'split_storage_groups_wait')
+        await src_log.wait_for('Split compaction: flushed', from_mark=mark, timeout=60)
+        async def source_split():
+            if await table_segment_count(manager, src, ks) == 2:
+                return True
+        await wait_for(source_split, time.time() + 60)
+
+        await manager.api.message_injection(src.ip_addr, 'logstor_record_source_wait')
+        await asyncio.wait_for(move, timeout=120)
+        dst_metrics = await manager.metrics.query(dst.ip_addr)
+        assert int(dst_metrics.get("scylla_logstor_sm_stream_records_received") or 0) == nkeys
+
+        await finish_split(manager, servers, src, dst, ks)
+        await check_values(cql, ks, nkeys, f"0_{value}")
+        assert not await src_log.grep('Failed to complete splitting', from_mark=mark)
 
 @pytest.mark.asyncio
 async def test_cache(manager: ScyllaClusterManager):
