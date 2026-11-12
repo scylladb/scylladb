@@ -18,6 +18,7 @@
 #include <functional>
 
 #include <seastar/core/future.hh>
+#include <seastar/core/lowres_clock.hh>
 
 #include "seastarx.hh"
 #include "raft_commitlog.hh"
@@ -66,6 +67,14 @@ struct raft_seal {
     api::timestamp_type ts;
 
     bool operator==(const raft_seal&) const = default;
+};
+
+// What the group has applied since its last seal. In memory only: after a restart, the
+// writes replay put back count as present, from the start of the group, with no size.
+struct unsealed_writes {
+    uint64_t bytes = 0;
+    // When the first of them was applied, nothing while there is none.
+    std::optional<lowres_clock::time_point> first_applied_at;
 };
 
 // Builds the mutation which records `seal` in the system.raft_groups row of the
@@ -176,6 +185,7 @@ class raft_groups_storage : public raft::persistence {
     // that cell alone when nothing changed.
     std::vector<truncation_record> _persisted_truncations;
     seal_ledger _ledger;
+    unsealed_writes _unsealed;
 
 public:
     explicit raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
@@ -228,7 +238,12 @@ public:
     std::optional<mutation> seal_mutation(const raft_seal& seal);
     std::optional<mutation> promote_mutation(raft::index_t idx);
     void add_seal(raft_seal seal) {
+        _unsealed = {};
         _ledger.add_seal(seal);
+    }
+    void note_write(uint64_t bytes);
+    const unsealed_writes& unsealed() const noexcept {
+        return _unsealed;
     }
     void reserve_seal() {
         _ledger.reserve_seal();
