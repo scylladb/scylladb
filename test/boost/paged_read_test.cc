@@ -188,6 +188,46 @@ SEASTAR_THREAD_TEST_CASE(test_identical_replicas_with_legacy_reversed_format) {
     });
 }
 
+namespace {
+
+// mixed_partitions(), with the writes spread over the three pairs of three
+// replicas. The replicas differ, and any two of them hold every write.
+placed_history mixed_partitions_on_pairs() {
+    placed_history h;
+    for (const auto& op : mixed_partitions()) {
+        h.push_back({op, replica_set(0b111 & ~(1u << (h.size() % 3)))});
+    }
+    return h;
+}
+
+} // anonymous namespace
+
+// Each read chooses the two replicas which count toward the consistency
+// level, and may leave out the third one. Any two replicas hold every write.
+// The test also requires that some reads choose other replicas than the first
+// two, and that some reads leave a replica out.
+SEASTAR_THREAD_TEST_CASE(test_rotating_replicas_and_partial_contact) {
+    with_harness([] (harness& hs) {
+        size_t reads = 0;
+        size_t first_two = 0;
+        size_t all_contacted = 0;
+        for (uint32_t seed = 1; seed <= 10; ++seed) {
+            for (const auto& q : paging_queries()) {
+                for (auto page_size : {1, 3, 100}) {
+                    const read_options opts{.replica_count = 3, .extra_replicas = 1, .page_size = page_size, .querier_cache = true,
+                            .schedule_seed = seed, .rotating_replicas = true, .partial_contact = true};
+                    const auto o = run_and_check(hs, read_case{mixed_partitions_on_pairs(), q, opts});
+                    reads += count_trace_lines(o, "count toward the consistency level");
+                    first_two += count_trace_lines(o, "replicas 0, 1 count toward the consistency level");
+                    all_contacted += count_trace_lines(o, "not contacted: none");
+                }
+            }
+        }
+        BOOST_REQUIRE_GT(reads, first_two);
+        BOOST_REQUIRE_GT(reads, all_contacted);
+    });
+}
+
 // The replica continues each page with the querier which it cached on the
 // previous page. Without a schedule, no replica evicts queriers.
 SEASTAR_THREAD_TEST_CASE(test_single_replica_with_querier_cache) {

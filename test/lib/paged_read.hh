@@ -78,11 +78,13 @@ class cql_test_env;
 // replica::read_mutation_page(), without tombstone GC.
 //
 // Compared with storage_proxy, the harness:
-// - reads every range from all replicas. The consistency level requires the
-//   replies of all replicas except the extra ones;
+// - reads every range from all replicas, or with partial_contact from some
+//   of them. The consistency level requires the replies of all replicas
+//   except the extra ones, or with rotating_replicas of as many replicas;
 // - has no topology. It splits scans at the vnode boundaries of the schedule,
 //   and all replicas own all ranges;
-// - delivers the replies of a read only after all replicas read their pages;
+// - delivers the replies of a read only after all contacted replicas read
+//   their pages;
 // - sends the data and mutation replies of the replicas other than the
 //   coordinator's own through the IDL, like the replies of the read verbs. A
 //   digest reply carries only what the digest verb carries;
@@ -252,6 +254,22 @@ struct read_options {
     // the decision, the reconciliation reads from all replicas, and the
     // first paxos round succeeds without failed PREPARE reads.
     std::optional<uint32_t> schedule_seed;
+    // The options below draw their choices from the schedule too, each from
+    // its own random sequence, so that they do not change the choices above.
+    // Without a schedule seed, they change nothing.
+    //
+    // Whether each read chooses anew the replicas which count toward the
+    // consistency level, like a coordinator which reads from any quorum.
+    // Every set of that many replicas must then hold every write: a write
+    // must be on more replicas than the extra ones. Otherwise the replicas
+    // which count toward the consistency level are the first ones in every
+    // read.
+    bool rotating_replicas = false;
+    // Whether a read can leave out replicas which do not count toward the
+    // consistency level, like a coordinator which contacts only some
+    // replicas. Such a replica does not read, and keeps the queriers of its
+    // earlier pages. Otherwise every read contacts all replicas.
+    bool partial_contact = false;
 };
 
 // A query over a history, with the options of its run.

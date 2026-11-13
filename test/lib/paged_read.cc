@@ -429,6 +429,10 @@ class coordinator {
     // The random choices of the reads. Without a schedule seed, every choice
     // is the canonical one.
     std::optional<std::mt19937> _schedule;
+    // The choices of the options which were added later come from their own
+    // generators, so that they do not change the other choices of a seed,
+    // which tests pin: the replicas of each read.
+    std::optional<std::mt19937> _replica_schedule;
     // The vnode boundaries at which a scan splits, sorted. The same for all
     // pages.
     std::vector<dht::token> _split_tokens;
@@ -466,12 +470,17 @@ class coordinator {
         _trace.push_back(fmt::format(format, std::forward<Args>(args)...));
     }
 
+    // A choice of 0 to `count` - 1 from `gen`.
+    static size_t pick(std::mt19937& gen, size_t count) {
+        return std::uniform_int_distribution<size_t>(0, count - 1)(gen);
+    }
+
     // A choice of 0 to `count` - 1, or `canonical` without a schedule.
     size_t choose(size_t count, size_t canonical) {
         if (!_schedule) {
             return canonical;
         }
-        return std::uniform_int_distribution<size_t>(0, count - 1)(*_schedule);
+        return pick(*_schedule, count);
     }
 
     // Shuffles `v`, or keeps its order without a schedule.
@@ -1035,26 +1044,68 @@ class coordinator {
         }
     }
 
-    // Reads `range` from all replicas, like abstract_read_executor::execute().
+    // The replicas of one read: the ones which count toward the consistency
+    // level, and the ones which the coordinator contacts. Both are sorted.
+    struct read_replicas {
+        std::vector<size_t> cl;
+        std::vector<size_t> contacted;
+
+        bool counts_for_cl(size_t replica) const {
+            return std::ranges::binary_search(cl, replica);
+        }
+    };
+
+    // Chooses the replicas of a read. See read_options::rotating_replicas
+    // and read_options::partial_contact. Without them, the first replicas
+    // count toward the consistency level, and the read contacts all replicas.
+    read_replicas choose_replicas() {
+        const size_t block_for = _replicas.size() - _opts.extra_replicas;
+        read_replicas r;
+        auto all = std::views::iota(size_t(0), _replicas.size()) | std::ranges::to<std::vector>();
+        r.cl.assign(all.begin(), all.begin() + block_for);
+        r.contacted = all;
+        if (!_replica_schedule) {
+            return r;
+        }
+        if (_opts.rotating_replicas) {
+            std::ranges::shuffle(all, *_replica_schedule);
+            r.cl.assign(all.begin(), all.begin() + block_for);
+            std::ranges::sort(r.cl);
+        }
+        if (_opts.partial_contact) {
+            std::erase_if(r.contacted, [&] (size_t replica) { return !r.counts_for_cl(replica) && pick(*_replica_schedule, 3) == 0; });
+        }
+        if (_opts.rotating_replicas || _opts.partial_contact) {
+            auto left_out = std::views::iota(size_t(0), _replicas.size())
+                    | std::views::filter([&] (size_t replica) { return !std::ranges::binary_search(r.contacted, replica); })
+                    | std::ranges::to<std::vector>();
+            trace("  replicas {} count toward the consistency level; not contacted: {}", fmt::join(r.cl, ", "),
+                    left_out.empty() ? std::string("none") : fmt::format("{}", fmt::join(left_out, ", ")));
+        }
+        return r;
+    }
+
+    // Reads `range` from the replicas, like abstract_read_executor::execute().
     //
-    // The replicas which count toward the consistency level are the first
-    // ones. The extra replicas are the last ones. All replicas read their
-    // pages first. Their replies then arrive in the order of the schedule.
-    // Some replies may arrive after the consistency level is reached but
-    // before the decision runs.
+    // Without rotating_replicas, the replicas which count toward the
+    // consistency level are the first ones, and the extra replicas are the
+    // last ones. All contacted replicas read their pages first. Their replies
+    // then arrive in the order of the schedule. Some replies may arrive after
+    // the consistency level is reached but before the decision runs.
     foreign_ptr<lw_shared_ptr<query::result>> read_range(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& range) {
         const auto& s = *query_schema;
         trace("range {}", describe(s, range));
-        const size_t targets = _replicas.size();
-        const size_t block_for = targets - _opts.extra_replicas;
+        const auto replicas = choose_replicas();
+        const size_t targets = replicas.contacted.size();
+        const size_t block_for = replicas.cl.size();
 
         // A replica which counts toward the consistency level gets a data
         // request. Another replica may get one too, like with
         // always_speculating_read_executor.
-        std::vector<bool> wants_data(targets);
-        wants_data[choose(block_for, 0)] = true;
+        std::vector<bool> wants_data(_replicas.size());
+        wants_data[replicas.cl[choose(block_for, 0)]] = true;
         if (targets > 1 && choose(2, 0)) {
-            auto others = std::views::iota(size_t(0), targets)
+            auto others = replicas.contacted
                     | std::views::filter([&] (size_t i) { return !wants_data[i]; })
                     | std::ranges::to<std::vector>();
             wants_data[others[choose(others.size(), 0)]] = true;
@@ -1071,7 +1122,7 @@ class coordinator {
             lw_shared_ptr<query::result> result;
         };
         std::vector<first_round_reply> first_round;
-        for (size_t i = 0; i < targets; ++i) {
+        for (auto i : replicas.contacted) {
             if (wants_data[i]) {
                 auto data = received(i, *cmd, read_data(i, query_schema, *cmd, data_opts, range));
                 trace("  replica {} data: {} rows, {}, {}", i, data->row_count().value_or(0), describe(data->is_short_read()),
@@ -1097,7 +1148,7 @@ class coordinator {
         bool has_data = false;
         while (cl_replies < block_for || !has_data) {
             const auto& r = first_round[at_cl++];
-            cl_replies += r.replica < block_for;
+            cl_replies += replicas.counts_for_cl(r.replica);
             has_data |= r.data;
         }
         service::foreground_reply_collector replies(query_schema, at_cl);
@@ -1145,7 +1196,7 @@ class coordinator {
         }
         trace("  digests differ, or the data reply is not enough");
         // The schedule chooses the targets of the reconciliation:
-        // 0. All replicas, like abstract_read_executor::reconcile().
+        // 0. All contacted replicas, like abstract_read_executor::reconcile().
         // 1. The replicas which replied before the decision, like a
         //    speculating executor, which reconciles its used_targets().
         // 2. The replicas which count toward the consistency level, like a
@@ -1154,7 +1205,7 @@ class coordinator {
         std::vector<size_t> reconciliation_targets;
         switch (choose(3, 0)) {
         case 0:
-            reconciliation_targets = std::views::iota(size_t(0), targets) | std::ranges::to<std::vector>();
+            reconciliation_targets = replicas.contacted;
             break;
         case 1:
             reconciliation_targets = first_round | std::views::take(delivered) | std::views::transform(&first_round_reply::replica)
@@ -1162,7 +1213,7 @@ class coordinator {
             std::ranges::sort(reconciliation_targets);
             break;
         default:
-            reconciliation_targets = std::views::iota(size_t(0), block_for) | std::ranges::to<std::vector>();
+            reconciliation_targets = replicas.cl;
         }
         auto result = reconcile(query_schema, cmd, range, reconciliation_targets);
         check_limits(*cmd, *result);
@@ -1183,10 +1234,12 @@ class coordinator {
     // the coordinator's own goes through the IDL. Returns the data which
     // the participants agree on, or null if they do not.
     foreign_ptr<lw_shared_ptr<query::result>> prepare(schema_ptr query_schema, const query::read_command& cmd, const dht::partition_range& range) {
-        const size_t participants = _replicas.size() - _opts.extra_replicas;
+        // The replicas which count toward the consistency level take part.
+        const auto participants = choose_replicas().cl;
         // The closest participant returns data, and the others digests.
-        const size_t data_replica = _local_replica && *_local_replica < participants ? *_local_replica : choose(participants, 0);
-        std::vector<size_t> order = std::views::iota(size_t(0), participants) | std::ranges::to<std::vector>();
+        const size_t data_replica = _local_replica && std::ranges::binary_search(participants, *_local_replica)
+                ? *_local_replica : participants[choose(participants.size(), 0)];
+        auto order = participants;
         shuffle(order);
         service::prepare_reply_collector replies;
         for (auto i : order) {
@@ -1390,6 +1443,7 @@ public:
     {
         if (_opts.schedule_seed) {
             _schedule.emplace(*_opts.schedule_seed);
+            _replica_schedule.emplace(*_opts.schedule_seed ^ 0x85ebca6b);
             // Up to 4 vnode boundaries. Each one is at the token of a
             // partition, right before it, or at a random token. A range ends
             // at its boundary, so a boundary at the token of a partition puts
@@ -1601,6 +1655,10 @@ outcome harness::run(const read_case& c) {
         if ((w.replicas & cl_replicas).none()) {
             throw std::invalid_argument(fmt::format("A write on an extra replica must also be on a replica which counts toward the consistency level: {}",
                     read_model::describe(w.op)));
+        }
+        if (opts.rotating_replicas && w.replicas.count() <= opts.extra_replicas) {
+            throw std::invalid_argument(fmt::format("With rotating_replicas, a write must be on more replicas than the {} extra ones: {}",
+                    opts.extra_replicas, read_model::describe(w.op)));
         }
     }
     read_model::validate(complete_history(h));
@@ -1839,6 +1897,13 @@ read_case harness::shrink(read_case c) {
             candidate.options.serial = false;
             try_candidate(std::move(candidate));
         }
+        for (auto option : {&read_options::rotating_replicas, &read_options::partial_contact}) {
+            if (c.options.*option) {
+                auto candidate = c;
+                candidate.options.*option = false;
+                try_candidate(std::move(candidate));
+            }
+        }
         // Enabled features are the default, which the printed case omits.
         if (!c.options.empty_replica_pages) {
             auto candidate = c;
@@ -1974,6 +2039,12 @@ auto fmt::formatter<tests::paged_read::read_options>::format(const tests::paged_
     }
     if (o.schedule_seed) {
         fields.push_back(fmt::format(".schedule_seed = {}", *o.schedule_seed));
+    }
+    if (o.rotating_replicas) {
+        fields.push_back(".rotating_replicas = true");
+    }
+    if (o.partial_contact) {
+        fields.push_back(".partial_contact = true");
     }
     return fmt::format_to(ctx.out(), "read_options{{{}}}", fmt::join(fields, ", "));
 }
