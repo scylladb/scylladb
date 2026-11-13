@@ -87,6 +87,14 @@ std::string describe(const std::optional<bound>& b) {
     return b ? fmt::format("bound{{{}, {}}}", b->ck, b->inclusive) : "std::nullopt";
 }
 
+// The model's schema, for the functions which need only the tokens of keys.
+// The token of a key does not depend on the names of the keyspace and the
+// table.
+const schema& token_schema() {
+    static thread_local const schema_ptr s = make_schema();
+    return *s;
+}
+
 std::string_view column_name(column c) {
     switch (c) {
     case column::s: return "s";
@@ -480,45 +488,108 @@ std::string describe(const history& h) {
     return fmt::format("history{{\n    {},\n}}", fmt::join(ops, ",\n    "));
 }
 
-// Note: keys should be kept in sync with random_query, to keep the tests useful.
-history random_history(size_t max_writes) {
-    std::vector<api::timestamp_type> timestamps(tests::random::get_int<size_t>(1, max_writes));
-    std::iota(timestamps.begin(), timestamps.end(), 1);
-    std::ranges::shuffle(timestamps, tests::random::gen());
+history_shape random_shape() {
+    history_shape shape;
+    if (tests::random::get_int(0, 3) == 0) {
+        shape.partitions = std::array{16, 48}[tests::random::get_int(0, 1)];
+        shape.clustering_keys = std::array{2, 5}[tests::random::get_int(0, 1)];
+        shape.max_run = std::array{1, 4}[tests::random::get_int(0, 1)];
+        shape.max_partition_run = std::array{4, 16}[tests::random::get_int(0, 1)];
+        return shape;
+    }
+    shape.partitions = tests::random::get_int(1, 4);
+    shape.clustering_keys = std::array{5, 12, 40}[tests::random::get_int(0, 2)];
+    shape.max_run = std::array{1, 1, 4, 16}[tests::random::get_int(0, 3)];
+    return shape;
+}
 
-    history h;
-    for (auto ts : timestamps) {
-        const int32_t pk = tests::random::get_int(1, 4);
-        const int32_t ck = tests::random::get_int(1, 5);
+std::vector<history> random_history_groups(size_t max_writes, const history_shape& shape) {
+    // The partition keys in ring order, for the partition runs.
+    const auto ring = shape.max_partition_run > 1
+            ? ring_order(token_schema(), std::views::iota(int32_t(1), shape.partitions + 1) | std::ranges::to<std::vector>())
+            : std::vector<int32_t>();
+    std::vector<history> groups(tests::random::get_int<size_t>(1, max_writes));
+    for (auto& group : groups) {
+        const int32_t pk = tests::random::get_int(1, shape.partitions);
+        const int32_t ck = tests::random::get_int(1, shape.clustering_keys);
+        // The partitions of the group. Half of the groups are partition
+        // runs, if the shape has them.
+        std::vector<int32_t> pks{pk};
+        if (!ring.empty() && tests::random::get_bool()) {
+            const size_t first = std::ranges::find(ring, pk) - ring.begin();
+            const size_t last = std::min<size_t>(first + tests::random::get_int(1, shape.max_partition_run - 1), ring.size() - 1);
+            pks.assign(ring.begin() + first, ring.begin() + last + 1);
+        }
+        // The last clustering key of the group, if the group writes rows. Half
+        // of these groups are runs, if the shape has runs. A partition run
+        // repeats over partitions only.
+        const int32_t last_ck = pks.size() == 1 && shape.max_run > 1 && tests::random::get_bool()
+                ? std::min(ck + tests::random::get_int(1, shape.max_run - 1), shape.clustering_keys) : ck;
         const auto value = random_value();
         const auto life = value ? random_lifetime() : lifetime::permanent;
+        // The timestamps come later.
+        const api::timestamp_type ts = api::missing_timestamp;
+        // Adds the writes of `make_write(pk, ck)` for the keys of the group.
+        const auto add_rows = [&] (auto make_write) {
+            for (auto p : pks) {
+                for (auto key = ck; key <= last_ck; ++key) {
+                    group.push_back(make_write(p, key));
+                }
+            }
+        };
+        // Adds the write of `make_write(pk)` for the partitions of the group.
+        const auto add_partitions = [&] (auto make_write) {
+            for (auto p : pks) {
+                group.push_back(make_write(p));
+            }
+        };
         switch (tests::random::get_int(0, 9)) {
         case 0:
         case 1:
-            h.push_back(static_cell_write{pk, value, ts, life});
+            add_partitions([&] (int32_t p) { return static_cell_write{p, value, ts, life}; });
             break;
         case 2:
         case 3:
-        case 4:
-            h.push_back(regular_cell_write{pk, ck, tests::random::get_bool() ? regular_column::v1 : regular_column::v2, value, ts, life});
+        case 4: {
+            const auto column = tests::random::get_bool() ? regular_column::v1 : regular_column::v2;
+            add_rows([&] (int32_t p, int32_t key) { return regular_cell_write{p, key, column, value, ts, life}; });
             break;
-        case 5:
-            h.push_back(row_marker_write{pk, ck, ts, random_lifetime()});
+        }
+        case 5: {
+            const auto marker_life = random_lifetime();
+            add_rows([&] (int32_t p, int32_t key) { return row_marker_write{p, key, ts, marker_life}; });
             break;
+        }
         case 6:
-            h.push_back(row_deletion{pk, ck, ts});
+            add_rows([&] (int32_t p, int32_t key) { return row_deletion{p, key, ts}; });
             break;
         case 7:
         case 8: {
-            auto [start, end] = random_range(0, 6);
-            h.push_back(range_deletion{pk, start, end, ts});
+            auto [start, end] = random_range(0, shape.clustering_keys + 1);
+            add_partitions([&] (int32_t p) { return range_deletion{p, start, end, ts}; });
             break;
         }
         default:
-            h.push_back(partition_deletion{pk, ts});
+            add_partitions([&] (int32_t p) { return partition_deletion{p, ts}; });
         }
     }
-    return h;
+
+    // The groups get their timestamps in a random order. The writes of a
+    // group get consecutive ones.
+    std::vector<size_t> order(groups.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::ranges::shuffle(order, tests::random::gen());
+    api::timestamp_type ts = 0;
+    for (auto i : order) {
+        for (auto& op : groups[i]) {
+            std::visit([&] (auto& o) { o.ts = ++ts; }, op);
+        }
+    }
+    return groups;
+}
+
+history random_history(size_t max_writes, const history_shape& shape) {
+    return random_history_groups(max_writes, shape) | std::views::join | std::ranges::to<history>();
 }
 
 void validate(const select_query& q) {
@@ -617,14 +688,14 @@ std::string to_cql(const select_query& q, std::string_view ks, std::string_view 
     return cql;
 }
 
-// Note: keys should be kept in sync with random_history, to keep the tests useful.
-select_query random_query() {
+select_query random_query(const history_shape& shape) {
     select_query q;
     q.distinct = tests::random::get_int(0, 6) == 0;
     if (tests::random::get_bool()) {
-        std::vector<int32_t> pks{1, 2, 3, 4, 5};
+        // The keys of the history, and one key which it does not use.
+        auto pks = std::views::iota(int32_t(1), shape.partitions + 2) | std::ranges::to<std::vector>();
         std::ranges::shuffle(pks, tests::random::gen());
-        pks.resize(tests::random::get_int(1, 3));
+        pks.resize(tests::random::get_int<size_t>(1, std::min<size_t>(3, pks.size())));
         q.partitions = std::move(pks);
     }
     q.select_s = tests::random::get_bool();
@@ -633,9 +704,9 @@ select_query random_query() {
     }
     // A restriction of the partition key, with a value from just below the
     // keys to just above them.
-    const auto random_pk_predicate = [] {
+    const auto random_pk_predicate = [&] {
         const auto op = std::array{comparison::eq, comparison::lt, comparison::gt}[tests::random::get_int(0, 2)];
-        return predicate{column::pk, op, tests::random::get_int<int32_t>(0, 6)};
+        return predicate{column::pk, op, tests::random::get_int<int32_t>(0, shape.partitions + 2)};
     };
     if (q.distinct) {
         q.select_v1 = false;
@@ -648,7 +719,7 @@ select_query random_query() {
     q.select_v1 = tests::random::get_bool();
     q.select_v2 = tests::random::get_bool();
     if (tests::random::get_int(0, 2) == 0) {
-        std::tie(q.ck_start, q.ck_end) = random_range(0, 6);
+        std::tie(q.ck_start, q.ck_end) = random_range(0, shape.clustering_keys + 1);
     }
     q.reversed = q.partitions && q.partitions->size() == 1 && tests::random::get_bool();
     if (tests::random::get_int(0, 3) == 0) {

@@ -476,16 +476,18 @@ SEASTAR_THREAD_TEST_CASE(test_model_matches_unpaged_cql) {
     }, config_with_tombstone_gc_extension()).get();
 }
 
-// Compares the model with unpaged CQL reads of random histories and queries.
+// Compares the model with unpaged CQL reads of random histories and queries,
+// of random shapes.
 SEASTAR_THREAD_TEST_CASE(test_model_matches_unpaged_cql_on_random_histories) {
     do_with_cql_env_thread([] (cql_test_env& env) {
         create_keyspace(env);
-        for (int i = 0; i < 30; ++i) {
+        for (int i = 0; i < 60; ++i) {
+            const auto shape = random_shape();
             std::vector<select_query> queries;
             for (int j = 0; j < 20; ++j) {
-                queries.push_back(random_query());
+                queries.push_back(random_query(shape));
             }
-            compare_with_cql(env, fmt::format("t{}", i), random_history(), queries);
+            compare_with_cql(env, fmt::format("t{}", i), random_history(shape.max_partition_run > 1 ? 48 : 12, shape), queries);
         }
     }, config_with_tombstone_gc_extension()).get();
 }

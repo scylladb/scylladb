@@ -145,8 +145,46 @@ utils::chunked_vector<mutation> to_mutations(schema_ptr s, const history& h, gc_
 std::string describe(const operation& op);
 std::string describe(const history& h);
 
-// A random valid history. Tests shouldn't make other assumptions about it.
-history random_history(size_t max_writes = 12);
+// How random_history_groups() correlates its writes. With the defaults, every
+// write chooses its keys on its own, among 4 partitions and 5 clustering keys.
+struct history_shape {
+    // The writes use the partition keys 1 to `partitions`.
+    int32_t partitions = 4;
+    // The writes use the clustering keys 1 to `clustering_keys`.
+    int32_t clustering_keys = 5;
+    // A run is a write of a row which repeats over consecutive clustering
+    // keys. This is the largest number of keys of a run. With 1, the history
+    // has no runs.
+    int32_t max_run = 1;
+    // A partition run is a write which repeats over partitions which are
+    // consecutive in ring order. This is the largest number of partitions of
+    // a partition run. With 1, the history has no partition runs.
+    int32_t max_partition_run = 1;
+};
+
+// A random shape. Three quarters of the shapes are narrow: 1 to 4 partitions
+// and 5, 12 or 40 clustering keys, and half of them have runs, of up to 4 or
+// 16 keys. The others are wide: 16 or 48 partitions and 2 or 5 clustering
+// keys, with partition runs of up to 4 or 16 partitions, and sometimes runs
+// of up to 4 keys.
+history_shape random_shape();
+
+// A random valid history, as groups of writes. Each group is one random
+// write, a run, or a partition run. The writes of a run are equal except for
+// their clustering keys, which are consecutive, and their timestamps, which
+// are consecutive too. A run is a row marker write, a regular cell write or a
+// row deletion. It gives a partition many rows, or many row tombstones in a
+// row. The writes of a partition run are equal except for their partition
+// keys, which are consecutive in ring order, and their timestamps. A
+// partition run is a write of any kind. It gives a scan many partitions in a
+// row which are alike: live, deleted, or with only a static row.
+//
+// The history has at most `max_writes` groups. Tests shouldn't make other
+// assumptions about it.
+std::vector<history> random_history_groups(size_t max_writes = 12, const history_shape& shape = {});
+
+// The writes of random_history_groups(), in one history.
+history random_history(size_t max_writes = 12, const history_shape& shape = {});
 
 // A column which a query can filter on: a non-key column, or the partition
 // key. A restriction on the partition key which is not part of the list of
@@ -213,8 +251,9 @@ void validate(const select_query& q);
 // clustering key.
 std::string to_cql(const select_query& q, std::string_view ks, std::string_view cf);
 
-// A random query which CQL can express, using a key domain overlapping with random_history().
-select_query random_query();
+// A random query which CQL can express. Its keys cover the keys which
+// random_history() uses with `shape`, and a little more.
+select_query random_query(const history_shape& shape = {});
 
 // A row of a query's answer.
 struct answer_row {
