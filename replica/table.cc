@@ -4945,11 +4945,24 @@ void table::update_effective_replication_map(locator::effective_replication_map_
 
 void table::update_tombstone_gc_rf_one() {
     auto& st = _compaction_manager.get_shared_tombstone_gc_state();
-    if (_erm && _erm->get_replication_factor() == 1) {
+    // The raft group of a strongly consistent tablet may have more members than the RF,
+    // e.g. during a migration, so only the promoted seal tells what can be purged.
+    if (_erm && _erm->get_replication_factor() == 1 && !uses_strong_consistency()) {
         st.set_table_rf_one(_schema->id());
     } else {
         st.set_table_rf_n(_schema->id());
     }
+}
+
+void table::update_tablet_repair_time(raft::group_id gid, gc_clock::time_point time) {
+    const auto extent = _sg_manager->find_raft_group(gid);
+    if (!extent || extent->covers != raft_group_extent::kind::whole) {
+        return;
+    }
+    // Unlike a repair, no replay position: raft replay re-applies the committed entries of every
+    // live commitlog segment, flushed or not, so all of them must keep holding gc_before down.
+    _compaction_manager.get_shared_tombstone_gc_state().update_repair_time(_schema->id(),
+            storage_group_for_id(extent->tablet.value()).token_range(), time);
 }
 
 void table::recalculate_tablet_count_stats() {

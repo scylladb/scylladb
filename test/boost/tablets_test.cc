@@ -9401,6 +9401,9 @@ SEASTAR_TEST_CASE(test_strongly_consistent_table_tombstone_gc_mode) {
         BOOST_REQUIRE(e.local_db().find_schema("sc_ks", "cf")->tombstone_gc_options().mode() == tombstone_gc_mode::disabled);
         e.execute_cql("create table sc_ks.cf2 (pk int primary key)").get();
         BOOST_REQUIRE(e.local_db().find_schema("sc_ks", "cf2")->tombstone_gc_options().mode() == tombstone_gc_mode::repair);
+        // Purging follows the promoted seal even with RF=1.
+        auto& cf2 = e.local_db().find_column_family("sc_ks", "cf2");
+        BOOST_REQUIRE(!cf2.get_compaction_manager().get_shared_tombstone_gc_state().is_table_rf_one(cf2.schema()->id()));
     }, cfg);
 }
 

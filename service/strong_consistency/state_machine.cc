@@ -66,6 +66,7 @@ class state_machine : public raft_state_machine {
     lw_shared_ptr<state_machine_stats> _stats;
 
     abort_source _as;
+    gate _repair_time_updates;
 
 public:
     state_machine(table_id table,
@@ -143,8 +144,29 @@ private:
         co_await _db.apply_in_memory(*m, m->schema()->table(),
                 _persistence.pin_raft_groups_for_apply(idx), db::no_timeout);
         _persistence.promote_seal(seal_idx);
-        // The sstables up to the seal may be merged now.
-        _db.find_column_family(_table).trigger_compaction(_group_id);
+        // The seal's rotated memtables are flushed in the background, so as not to block the
+        // apply. They must be flushed before the seal becomes the repair time, so wait for them
+        // here, off the apply path. After abort(), the group's next start records the promoted seal.
+        if (_repair_time_updates.is_closed()) {
+            co_return;
+        }
+        (void)with_gate(_repair_time_updates, [this, table = _db.find_column_family(_table).shared_from_this(),
+                ts = _persistence.promoted_seal()->ts] {
+            return record_promoted_seal_after_flushes(table, ts);
+        }).handle_exception([gid = _group_id, table = _table] (std::exception_ptr ep) {
+            logger.warn("group {}: recording the promoted seal in table {} failed: {:t}", gid, table, ep);
+        });
+    }
+
+    future<> record_promoted_seal_after_flushes(lw_shared_ptr<replica::table> table, api::timestamp_type ts) {
+        co_await table->await_started_flushes();
+        if (_as.abort_requested()) {
+            co_return;
+        }
+        // By the group id: the table finds the group's data anew, after the wait.
+        record_promoted_seal(*table, _group_id, ts);
+        // The sstables up to the seal may be merged now, and their tombstones purged.
+        table->trigger_compaction(_group_id);
     }
 
 public:
@@ -305,7 +327,7 @@ public:
     future<> abort() override {
         logger.debug("abort(): Aborting state machine for group {}", _group_id);
         _as.request_abort();
-        return make_ready_future<>();
+        return _repair_time_updates.close();
     }
 
     // FIXME: once implemented, the transfer has to carry the group's metadata (resize markers) stored in system.raft_groups
@@ -406,6 +428,11 @@ std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     lw_shared_ptr<state_machine_stats> stats)
 {
     return std::make_unique<state_machine>(table, gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
+}
+
+void record_promoted_seal(replica::table& table, raft::group_id gid, api::timestamp_type ts) {
+    const auto time = gc_clock::time_point(std::chrono::duration_cast<gc_clock::duration>(std::chrono::microseconds(ts)));
+    table.update_tablet_repair_time(gid, time);
 }
 
 future<> apply_truncate_command(replica::database& db, table_id table, raft::group_id gid,

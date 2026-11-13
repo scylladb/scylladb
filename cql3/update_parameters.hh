@@ -106,11 +106,12 @@ public:
     const query_options& _options;
 
     update_parameters(const schema_ptr schema_, const query_options& options,
-            api::timestamp_type timestamp, std::optional<gc_clock::duration> ttl, const prefetch_data& prefetched)
+            api::timestamp_type timestamp, std::optional<gc_clock::duration> ttl, const prefetch_data& prefetched,
+            gc_clock::time_point local_deletion_time = gc_clock::now())
         : _ttl(ttl)
         , _prefetched(prefetched)
         , _timestamp(timestamp)
-        , _local_deletion_time(gc_clock::now())
+        , _local_deletion_time(local_deletion_time)
         , _schema(std::move(schema_))
         , _options(options)
     {

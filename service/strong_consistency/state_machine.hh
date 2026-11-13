@@ -111,6 +111,10 @@ std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     raft_resize_tracker& resize_tracker,
     lw_shared_ptr<state_machine_stats> stats);
 
+// Records a promoted seal as the repair time of the tablet of its group: everything up to it is
+// on every replica, which is what tombstone GC in repair mode asks the repair history for.
+void record_promoted_seal(replica::table& table, raft::group_id gid, api::timestamp_type ts);
+
 // Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid` of
 // `table`, on this shard: drops the group's data, then updates `record` and writes it to the
 // group's row.

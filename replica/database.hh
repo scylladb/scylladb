@@ -1289,6 +1289,14 @@ public:
     // Flushes the memtables of the table, or the separator buffers of a logstor table, so that the
     // recent writes of the table reach its storage.
     future<> flush();
+    // Waits for every memtable flush started so far, rotated ones included.
+    future<> await_started_flushes() {
+        return _flush_barrier.advance_and_await();
+    }
+    // Records `time` as the repair time of the tablet which the given raft group of a strongly
+    // consistent table serves. Does nothing if this shard holds no data of the group, or if the
+    // group is a child of a resize which is not finalized: its seals are not promoted yet.
+    void update_tablet_repair_time(raft::group_id gid, gc_clock::time_point time);
     bool needs_flush() const;
     future<> clear(); // discards memtable(s) without flushing them to disk.
     future<db::replay_position> discard_sstables(db_clock::time_point);
