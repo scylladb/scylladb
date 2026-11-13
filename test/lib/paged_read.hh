@@ -258,6 +258,16 @@ struct read_options {
     // its own random sequence, so that they do not change the choices above.
     // Without a schedule seed, they change nothing.
     //
+    // Whether a read can fail its page, like a request which times out. The
+    // client then retries the page with the paging state which it sent, like
+    // a driver. At most two attempts of a page fail. A read can fail:
+    // - before the consistency level is reached;
+    // - in a reconciliation round;
+    // - in the PREPARE phase of a paxos round.
+    // Some of the replicas read their pages before the failure, and save
+    // their queriers if they keep them. So the retry finds queriers which
+    // are ahead of its paging state.
+    bool client_retries = false;
     // Whether each read chooses anew the replicas which count toward the
     // consistency level, like a coordinator which reads from any quorum.
     // Every set of that many replicas must then hold every write: a write
@@ -298,7 +308,9 @@ struct outcome {
     std::vector<read_model::answer_row> rows;
     // Why the client stopped before the query was exhausted: a paging state
     // which repeats an earlier one, too many pages, or a failed page. A page
-    // fails also when the statement makes too many reads for it.
+    // fails also when the statement makes too many reads for it. A failed
+    // attempt which the client retries is not an error, see
+    // read_options::client_retries.
     std::optional<std::string> error;
     // Whether `error` is an internal error of the production code.
     bool internal_error = false;
@@ -311,6 +323,9 @@ struct outcome {
     std::optional<std::string> allowed_error;
     // The number of repair mutations which the coordinator planned.
     size_t repair_mutations = 0;
+    // The number of failed attempts of pages which the client retried. See
+    // read_options::client_retries.
+    size_t retried_pages = 0;
     // The properties which the coordinator's reads violated: a repair
     // mutation adds data which no replica has, the result of a range
     // exceeds the limits of its command, a reply has more rows of a partition

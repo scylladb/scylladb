@@ -202,6 +202,35 @@ placed_history mixed_partitions_on_pairs() {
 
 } // anonymous namespace
 
+// Some reads fail their page, and the client retries it with the same paging
+// state. The replicas which read before the failure keep their queriers,
+// which are then ahead of the retry. The test also requires that requests
+// fail before the consistency level and in reconciliation rounds.
+SEASTAR_THREAD_TEST_CASE(test_client_retries) {
+    with_harness([] (harness& hs) {
+        size_t retried = 0;
+        size_t before_cl = 0;
+        size_t in_reconciliation = 0;
+        for (uint32_t seed = 1; seed <= 10; ++seed) {
+            for (const auto& h : {on_replicas(mixed_partitions(), 0b111), mixed_partitions_on_pairs()}) {
+                for (const auto& q : paging_queries()) {
+                    for (auto page_size : {1, 3, 100}) {
+                        const read_options opts{.replica_count = 3, .extra_replicas = 1, .page_size = page_size, .querier_cache = true,
+                                .schedule_seed = seed, .client_retries = true, .rotating_replicas = true};
+                        const auto o = run_and_check(hs, read_case{h, q, opts});
+                        retried += o.retried_pages;
+                        before_cl += count_trace_lines(o, "before the consistency level is reached, fails");
+                        in_reconciliation += count_trace_lines(o, "of the reconciliation fails");
+                    }
+                }
+            }
+        }
+        BOOST_REQUIRE_GT(before_cl, 0);
+        BOOST_REQUIRE_GT(in_reconciliation, 0);
+        BOOST_REQUIRE_EQUAL(retried, before_cl + in_reconciliation);
+    });
+}
+
 // Each read chooses the two replicas which count toward the consistency
 // level, and may leave out the third one. Any two replicas hold every write.
 // The test also requires that some reads choose other replicas than the first

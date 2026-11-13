@@ -75,6 +75,12 @@ constexpr std::string_view page_without_partition_or_cursor = "calculate_last_po
 using read_model::answer_row;
 using query_result = exceptions::coordinator_result<service::storage_proxy_coordinator_query_result>;
 
+// The failure of a read which fails its page. See
+// read_options::client_retries.
+struct page_failure : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 locator::host_id replica_id(size_t i) {
     return locator::host_id{utils::UUID(0, i + 1)};
 }
@@ -431,8 +437,13 @@ class coordinator {
     std::optional<std::mt19937> _schedule;
     // The choices of the options which were added later come from their own
     // generators, so that they do not change the other choices of a seed,
-    // which tests pin: the replicas of each read.
+    // which tests pin: the failures of pages, and the replicas of each read.
+    std::optional<std::mt19937> _page_failure_schedule;
     std::optional<std::mt19937> _replica_schedule;
+    // Whether a read may fail the current attempt of a page, and whether one
+    // did. See read_options::client_retries.
+    bool _page_failures_allowed = false;
+    bool _page_failed = false;
     // The vnode boundaries at which a scan splits, sorted. The same for all
     // pages.
     std::vector<dht::token> _split_tokens;
@@ -481,6 +492,23 @@ class coordinator {
             return canonical;
         }
         return pick(*_schedule, count);
+    }
+
+    // Chooses whether a read of `count` replicas fails its page. Returns the
+    // number of the replicas which read their pages before the failure, or
+    // nullopt if the read does not fail. See read_options::client_retries.
+    std::optional<size_t> choose_page_failure(size_t count) {
+        if (!_opts.client_retries || !_page_failure_schedule || !_page_failures_allowed || pick(*_page_failure_schedule, 8) != 0) {
+            return std::nullopt;
+        }
+        return pick(*_page_failure_schedule, count + 1);
+    }
+
+    // Fails the page. `what` says which read failed.
+    [[noreturn]] void fail_page(std::string_view what) {
+        trace("  {} fails, and so does the page", what);
+        _page_failed = true;
+        throw page_failure(fmt::format("{} failed", what));
     }
 
     // Shuffles `v`, or keeps its order without a schedule.
@@ -978,11 +1006,18 @@ class coordinator {
                 violation("A reconciliation round's row limit exceeds the rows which the page may return");
             }
             std::vector<service::mutation_page_reply> replies;
+            const auto failure = choose_page_failure(targets.size());
             for (auto i : targets) {
+                if (failure == replies.size()) {
+                    fail_page(fmt::format("round {} of the reconciliation", round));
+                }
                 auto reply = read_mutations(i, query_schema, round_cmd, round_range);
                 trace("  round {}: replica {} mutations: {} partitions, {} rows, {}, frontier {}", round, i, reply.partitions().size(), reply.row_count(),
                         describe(reply.is_short_read()), describe(s, reply));
                 replies.push_back({replica_id(i), make_foreign(make_lw_shared<reconcilable_result>(std::move(reply)))});
+            }
+            if (failure) {
+                fail_page(fmt::format("round {} of the reconciliation", round));
             }
             // The reconciliation gets the replies in the order of their
             // arrival.
@@ -1023,11 +1058,18 @@ class coordinator {
             }
             service::prepare_mutation_read(*round_cmd, _opts.empty_replica_mutation_pages);
             std::vector<service::mutation_page_reply> replies;
+            const auto failure = choose_page_failure(targets.size());
             for (auto i : targets) {
+                if (failure == replies.size()) {
+                    fail_page(fmt::format("round {} of the reconciliation", round));
+                }
                 auto reply = read_mutations(i, query_schema, *round_cmd, range);
                 trace("  round {}: replica {} mutations: {} partitions, {} rows, {}, frontier {}", round, i, reply.partitions().size(), reply.row_count(),
                         describe(reply.is_short_read()), describe(s, reply));
                 replies.push_back({replica_id(i), make_foreign(make_lw_shared<reconcilable_result>(std::move(reply)))});
+            }
+            if (failure) {
+                fail_page(fmt::format("round {} of the reconciliation", round));
             }
             // The resolution gets the replies in the order of their arrival.
             shuffle(replies);
@@ -1122,6 +1164,18 @@ class coordinator {
             lw_shared_ptr<query::result> result;
         };
         std::vector<first_round_reply> first_round;
+        // The request may fail before the consistency level is reached. The
+        // replicas which read their pages before that keep their queriers.
+        if (const auto failure = choose_page_failure(targets)) {
+            auto readers = replicas.contacted;
+            std::ranges::shuffle(readers, *_page_failure_schedule);
+            readers.resize(*failure);
+            for (auto i : readers) {
+                trace("  replica {} reads its page", i);
+                read_data(i, query_schema, *cmd, wants_data[i] ? data_opts : query::result_options::only_digest(digest_algorithm()), range);
+            }
+            fail_page("the request, before the consistency level is reached,");
+        }
         for (auto i : replicas.contacted) {
             if (wants_data[i]) {
                 auto data = received(i, *cmd, read_data(i, query_schema, *cmd, data_opts, range));
@@ -1241,8 +1295,15 @@ class coordinator {
                 ? *_local_replica : participants[choose(participants.size(), 0)];
         auto order = participants;
         shuffle(order);
+        // The PREPARE phase may fail, like on a timeout. The participants
+        // which read before that keep their queriers.
+        const auto failure = choose_page_failure(participants.size());
+        size_t reads = 0;
         service::prepare_reply_collector replies;
         for (auto i : order) {
+            if (failure == reads++) {
+                fail_page("the PREPARE phase");
+            }
             // paxos_state::prepare() ignores a failed read, and its reply then
             // has neither data nor a digest.
             if (choose(2, 1) == 0) {
@@ -1267,6 +1328,9 @@ class coordinator {
                 trace("  PREPARE: replica {} digest: {}, {}", i, describe(is_short), describe(*query_schema, promise.frontier));
             }
             replies.add(*query_schema, std::move(promise.data_or_digest), std::move(promise.frontier));
+        }
+        if (failure) {
+            fail_page("the PREPARE phase");
         }
         auto data = replies.take_values(*query_schema, cmd);
         if (!data) {
@@ -1443,6 +1507,7 @@ public:
     {
         if (_opts.schedule_seed) {
             _schedule.emplace(*_opts.schedule_seed);
+            _page_failure_schedule.emplace(*_opts.schedule_seed ^ 0x7f4a7c15);
             _replica_schedule.emplace(*_opts.schedule_seed ^ 0x85ebca6b);
             // Up to 4 vnode boundaries. Each one is at the token of a
             // partition, right before it, or at a random token. A range ends
@@ -1516,6 +1581,17 @@ public:
 
     std::vector<std::string> take_trace() {
         return std::exchange(_trace, {});
+    }
+
+    // Sets whether the reads of the next attempt of a page may fail it. See
+    // read_options::client_retries.
+    void allow_page_failures(bool allowed) {
+        _page_failures_allowed = allowed;
+    }
+
+    // Whether a read failed the last attempt of a page. Resets the answer.
+    bool take_page_failure() {
+        return std::exchange(_page_failed, false);
     }
 
     size_t repair_mutations() const {
@@ -1744,6 +1820,14 @@ outcome harness::run(const read_case& c) {
     // page, so it does not hide a repetition.
     std::set<bytes> seen_states;
     lw_shared_ptr<const service::pager::paging_state> state;
+    // The failed attempts of the current page, and their trace.
+    size_t failed_attempts = 0;
+    std::vector<std::string> failed_trace;
+    const auto take_trace = [&] {
+        auto trace = std::exchange(failed_trace, {});
+        std::ranges::move(coord.take_trace(), std::back_inserter(trace));
+        return trace;
+    };
     for (;;) {
         if (o.pages.size() == max_pages) {
             o.error = fmt::format("The client stopped after {} pages", max_pages);
@@ -1757,6 +1841,8 @@ outcome harness::run(const read_case& c) {
                         service::node_local_only::no});
         options->prepare(bound_names);
         service::query_state query_state(_env.local_client_state(), empty_service_permit());
+        // At most two attempts of a page fail, so that the query ends.
+        coord.allow_page_failures(failed_attempts < 2);
         page p;
         reads = 0;
         try {
@@ -1768,7 +1854,16 @@ outcome harness::run(const read_case& c) {
                 p.state = service::pager::paging_state::deserialize(next->serialize());
             }
         } catch (...) {
-            p.trace = coord.take_trace();
+            if (coord.take_page_failure()) {
+                // The client retries the page with the paging state which it
+                // sent.
+                ++failed_attempts;
+                ++o.retried_pages;
+                failed_trace = take_trace();
+                failed_trace.push_back("the client retries the page");
+                continue;
+            }
+            p.trace = take_trace();
             o.pages.push_back(std::move(p));
             // An internal error carries a backtrace, whose addresses depend
             // on the build. The kind of a failure must not.
@@ -1786,7 +1881,8 @@ outcome harness::run(const read_case& c) {
             }
             break;
         }
-        p.trace = coord.take_trace();
+        failed_attempts = 0;
+        p.trace = take_trace();
         p.trace.push_back(p.state ? fmt::format("paging state: {}", describe(*s, *p.state)) : "exhausted");
         o.rows.insert(o.rows.end(), p.rows.begin(), p.rows.end());
         state = p.state;
@@ -1897,7 +1993,7 @@ read_case harness::shrink(read_case c) {
             candidate.options.serial = false;
             try_candidate(std::move(candidate));
         }
-        for (auto option : {&read_options::rotating_replicas, &read_options::partial_contact}) {
+        for (auto option : {&read_options::client_retries, &read_options::rotating_replicas, &read_options::partial_contact}) {
             if (c.options.*option) {
                 auto candidate = c;
                 candidate.options.*option = false;
@@ -2039,6 +2135,9 @@ auto fmt::formatter<tests::paged_read::read_options>::format(const tests::paged_
     }
     if (o.schedule_seed) {
         fields.push_back(fmt::format(".schedule_seed = {}", *o.schedule_seed));
+    }
+    if (o.client_retries) {
+        fields.push_back(".client_retries = true");
     }
     if (o.rotating_replicas) {
         fields.push_back(".rotating_replicas = true");
