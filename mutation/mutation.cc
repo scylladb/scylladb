@@ -7,6 +7,7 @@
  */
 
 #include <seastar/coroutine/maybe_yield.hh>
+#include <seastar/coroutine/exception.hh>
 #include <seastar/util/closeable.hh>
 
 #include "mutation.hh"
@@ -282,7 +283,8 @@ public:
 future<> for_each_split_mutation(mutation source, size_t max_size, std::function<void(mutation)> process_mutation) {
     reader_concurrency_semaphore sem(reader_concurrency_semaphore::no_limits{}, "split_mutation",
         reader_concurrency_semaphore::register_metrics::no);
-    {
+    std::exception_ptr ex;
+    try {
         auto s = source.schema();
         auto reader = make_mutation_reader_from_mutations(s,
             sem.make_tracking_only_permit(s, "split_mutation", db::no_timeout, {}),
@@ -290,8 +292,14 @@ future<> for_each_split_mutation(mutation source, size_t max_size, std::function
         co_await with_closeable(std::move(reader), [&] (mutation_reader& reader) {
             return reader.consume(mutation_by_size_splitter(s, max_size, std::move(process_mutation)));
         });
+    } catch (...) {
+        ex = std::current_exception();
     }
+    // The semaphore has to be stopped, even if the read failed.
     co_await sem.stop();
+    if (ex) {
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
 }
 
 future<> split_mutation(mutation source, utils::chunked_vector<mutation>& target, size_t max_size) {
