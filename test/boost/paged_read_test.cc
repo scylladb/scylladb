@@ -1240,17 +1240,21 @@ SEASTAR_THREAD_TEST_CASE(test_legacy_reversed_read_keeps_per_partition_limit) {
 
 namespace {
 
-// 1 to 4 replicas, of which all but one may be extra replicas.
+// 1 to 4 replicas, of which all but one may be extra replicas. A quarter of
+// the cases choose the replicas which count toward the consistency level anew
+// in each read.
 read_options random_replicas() {
     read_options opts;
     opts.replica_count = tests::random::get_int<size_t>(1, 4);
     opts.extra_replicas = tests::random::get_int<size_t>(0, opts.replica_count - 1);
+    opts.rotating_replicas = tests::random::get_int(0, 3) == 0;
     return opts;
 }
 
 // Places the writes of each group of `groups` on a random set of the replicas
 // of `replicas`, see random_history_groups(). Each set includes a replica
-// which counts toward the consistency level.
+// which counts toward the consistency level. With rotating_replicas, each set
+// has more replicas than the extra ones.
 //
 // A third of the histories draw a set for each group.
 //
@@ -1273,6 +1277,9 @@ placed_history random_placement(const std::vector<history>& groups, const read_o
     const auto valid_set = [&] (replica_set holders) {
         if ((holders & cl_replicas).none()) {
             holders.set(tests::random::get_int<size_t>(0, block_for - 1));
+        }
+        while (replicas.rotating_replicas && holders.count() <= replicas.extra_replicas) {
+            holders.set(tests::random::get_int<size_t>(0, replicas.replica_count - 1));
         }
         return holders;
     };
@@ -1345,9 +1352,10 @@ std::pair<select_query, bool> random_query_and_serial(const history_shape& shape
     return {std::move(q), true};
 }
 
-// `opts` with its replica counts kept, and everything else random: the page
-// size, the byte and tombstone limits, the cluster features, an old
-// coordinator, the querier cache, repairs and the schedule.
+// `opts` with its replica counts and rotating_replicas kept, and everything
+// else random: the page size, the byte and tombstone limits, the cluster
+// features and an upgrade, an old coordinator, the querier cache, repairs,
+// the schedule, and the options which draw from it.
 read_options random_options(read_options opts) {
     // A page size of 0 makes the query unpaged.
     opts.page_size = std::array{0, 1, 2, 3, 5, 100}[tests::random::get_int(0, 5)];
@@ -1377,6 +1385,14 @@ read_options random_options(read_options opts) {
         opts.forged_limit_exponents = service::reconciliation_limit_exponents{choices[tests::random::get_int(0, 4)], choices[tests::random::get_int(0, 4)]};
     }
     opts.schedule_seed = tests::random::get_int<uint32_t>();
+    opts.client_retries = tests::random::get_int(0, 3) == 0;
+    opts.partial_contact = tests::random::get_int(0, 3) == 0;
+    opts.changing_coordinator = tests::random::get_int(0, 3) == 0;
+    // Most queries end after a page or two, so most upgrades happen after
+    // the first page.
+    if (!opts.read_frontiers && tests::random::get_bool()) {
+        opts.upgrade_at_page = tests::random::get_int(0, 3) != 0 ? 1 : tests::random::get_int<size_t>(2, 3);
+    }
     return opts;
 }
 
@@ -1385,9 +1401,12 @@ read_options random_options(read_options opts) {
 // The general test. It draws random histories of random shapes on random
 // replicas, see history_shape and random_placement(). It reads
 // each history with ten random queries and random options: page sizes, byte
-// and tombstone limits, cluster features, an old coordinator, serial reads
-// of one partition, a querier cache, repairs, a forged paging state and a
-// schedule of the coordinator. It uses every feature of the harness. It
+// and tombstone limits, cluster features and an upgrade during the query, an
+// old coordinator, serial reads of one partition, unpaged reads which ask for
+// static content, a querier cache, repairs,
+// a forged paging state, a schedule of the coordinator, failed pages which
+// the client retries, replicas which change from read to read, and a
+// coordinator which changes too. It uses every feature of the harness. It
 // checks each run under the contract of its options, see contract_of():
 // without read_frontiers, the coordinator runs the pre-READ_FRONTIERS code,
 // whose defects stay.
@@ -1425,6 +1444,22 @@ SEASTAR_THREAD_TEST_CASE(test_general) {
                 auto [q, serial] = random_query_and_serial(shape);
                 read_case c{h, std::move(q), random_options(replicas)};
                 c.options.serial = serial;
+                // A quarter of the queries which can ask for static content
+                // do, and run unpaged. See select_query::static_content. The
+                // option changes the answer only with a clustering
+                // restriction.
+                if (c.query.partitions && (c.query.ck_start || c.query.ck_end || c.query.clustering_keys) && c.query.filter.empty()
+                        && !c.query.distinct && tests::random::get_int(0, 3) == 0) {
+                    c.query.static_content = true;
+                    c.options.page_size = 0;
+                    // An unpaged read does not stop short, so only a limit
+                    // stops a replica inside a partition. The reads which
+                    // ask for static content in production have a limit of
+                    // one row, or none.
+                    if (tests::random::get_bool()) {
+                        (tests::random::get_bool() ? c.query.limit : c.query.per_partition_limit) = 1;
+                    }
+                }
                 testlog.debug("Running {}", describe(c));
                 ++runs;
                 const auto violations = hs.violations(c);
@@ -1435,8 +1470,8 @@ SEASTAR_THREAD_TEST_CASE(test_general) {
                 }
                 ++failures[violation_kind(violations)];
                 const auto shrunk = hs.shrink(c);
-                const auto expected = evaluate(*hs.schema(), complete_history(shrunk.history), shrunk.query);
                 const auto o = hs.run(shrunk);
+                const auto expected = expected_answer(*hs.schema(), shrunk, o);
                 BOOST_ERROR(fmt::format("Shrunk from:\n{}\n{}", describe(c), report(shrunk, o, expected, check(o, expected, contract_of(shrunk.options)))));
             }
         }
