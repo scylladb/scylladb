@@ -286,6 +286,12 @@ struct read_options {
     // page to another node, during a change of the topology. Otherwise the
     // seed makes these choices once for the whole query.
     bool changing_coordinator = false;
+    // The page from which the cluster enables every feature, and the
+    // coordinator is a current one. The pages before it run with the
+    // features of the options above, so this is like an upgrade which ends
+    // during the query. Requires read_frontiers to be disabled. The run has
+    // contract::upgrade.
+    std::optional<size_t> upgrade_at_page;
 };
 
 // A query over a history, with the options of its run.
@@ -321,7 +327,8 @@ struct outcome {
     // Whether `error` is an internal error of the production code.
     bool internal_error = false;
     // A failed page which the case's configuration allows, instead of
-    // `error`. Without read_frontiers, the coordinator can return a short
+    // `error`. Without read_frontiers, and before upgrade_at_page, the
+    // coordinator can return a short
     // page which has neither a partition nor a cursor. The pager then fails
     // the page with an internal error of
     // query::result_view::calculate_last_position(). The client gets an
@@ -332,6 +339,12 @@ struct outcome {
     // The number of failed attempts of pages which the client retried. See
     // read_options::client_retries.
     size_t retried_pages = 0;
+    // With read_options::upgrade_at_page, the first page which the upgraded
+    // cluster read, if the run reached it, and the paging state which the
+    // client sent with that page. The state is null if that page is the
+    // first one.
+    std::optional<size_t> upgraded_page;
+    lw_shared_ptr<const service::pager::paging_state> upgrade_state;
     // The properties which the coordinator's reads violated: a repair
     // mutation adds data which no replica has, the result of a range
     // exceeds the limits of its command, a reply has more rows of a partition
@@ -353,22 +366,52 @@ enum class contract {
     // outcome::coordinator_violations, which check the replicas and the
     // repairs.
     no_internal_error,
+    // With read_options::upgrade_at_page, the pages before the upgrade run
+    // the pre-READ_FRONTIERS code, under the no_internal_error contract.
+    // The pages from the upgrade on run the current code, which must
+    // continue the query from the paging state which the old code left,
+    // under the full contract. Their rows must equal the answer resumed at
+    // that state, see resumed_answer().
+    upgrade,
 };
 
-// The contract of a run with `opts`: full with read_frontiers, and
-// no_internal_error without it.
+// The contract of a run with `opts`: full with read_frontiers, upgrade
+// with upgrade_at_page, and no_internal_error otherwise.
 contract contract_of(const read_options& opts);
 
-// The properties which `o` violates, compared with the complete answer
-// `expected`. The full contract checks that:
-// - after every page, the rows so far are a prefix of the complete answer;
+// The answer of `q` over `h` which a query resumed at the paging state
+// `state` returns, like query_pager: the rows after the state's cursor, at
+// most get_remaining() of them. The page continues the cursor's partition
+// only if the cursor lies in its clustering rows, and either the rows have
+// clustering keys or the partition's row is pending. It then returns the
+// partition's rows after the cursor, and its static-only or DISTINCT row only
+// if that row is pending. It returns at most the per-partition limit of rows
+// of a partition, less get_rows_fetched_for_last_partition() in the cursor's
+// partition. A null state resumes nothing, so the answer is the complete one.
+// `s` must be a schema of the model's table.
+std::vector<read_model::answer_row> resumed_answer(const schema& s, const read_model::history& h, read_model::select_query q,
+        const service::pager::paging_state* state);
+
+// The rows which check() compares a run of `c` with, under the contract of
+// its options: for contract::upgrade, the answer resumed at
+// outcome::upgrade_state of `o`, and otherwise the complete answer. `s` must
+// be a schema of the model's table.
+std::vector<read_model::answer_row> expected_answer(const schema& s, const read_case& c, const outcome& o);
+
+// The properties which `o` violates, compared with the rows `expected`, see
+// expected_answer(). The full contract checks that:
+// - after every page, the rows so far are a prefix of `expected`;
 // - the client reaches the end of the query, unless a page failed with
 //   outcome::allowed_error;
-// - the rows of all pages equal the complete answer, with the same
-//   exception;
+// - the rows of all pages equal `expected`, with the same exception;
 // - the properties of outcome::coordinator_violations hold.
 // The no_internal_error contract checks only that no page failed with an
-// internal error, except outcome::allowed_error, and the last property.
+// internal error, except outcome::allowed_error, and the last property. The
+// upgrade contract checks the same before the upgrade. From the upgrade on,
+// it checks the first three properties for the pages from
+// outcome::upgraded_page on. Every failure ends the run, so a failure of a
+// run which reached the upgrade is a violation, also when it is not an
+// internal error.
 std::vector<std::string> check(const outcome& o, const std::vector<read_model::answer_row>& expected, contract ct = contract::full);
 
 // The kind of a failure: its violation messages with all digits removed.
@@ -376,7 +419,7 @@ std::vector<std::string> check(const outcome& o, const std::vector<read_model::a
 std::string violation_kind(const std::vector<std::string>& violations);
 
 // A report of a run which violates `violations`: the case, the expected and
-// actual rows, and every page with its trace.
+// actual rows, the upgrade if any, and every page with its trace.
 std::string report(const read_case& c, const outcome& o, const std::vector<read_model::answer_row>& expected,
         const std::vector<std::string>& violations);
 

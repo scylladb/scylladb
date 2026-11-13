@@ -279,6 +279,27 @@ SEASTAR_THREAD_TEST_CASE(test_changing_coordinator) {
     });
 }
 
+// The cluster enables its features after the first page. The pages after it
+// continue the paging state of a coordinator without read_frontiers, and the
+// replicas continue with the queriers of its reads. Identical replicas give
+// the complete answer also without read_frontiers.
+SEASTAR_THREAD_TEST_CASE(test_identical_replicas_with_upgrade) {
+    with_harness([] (harness& hs) {
+        size_t upgrades = 0;
+        for (bool native_reverse_queries : {false, true}) {
+            for (const auto& q : paging_queries()) {
+                for (auto page_size : {1, 2, 3}) {
+                    const read_options opts{.page_size = page_size, .native_reverse_queries = native_reverse_queries, .read_frontiers = false,
+                            .old_coordinator = true, .querier_cache = true, .schedule_seed = 1, .upgrade_at_page = 1};
+                    const auto o = run_and_check(hs, read_case{on_replicas(mixed_partitions(), 0b11), q, opts});
+                    upgrades += count_trace_lines(o, "the cluster enables every feature");
+                }
+            }
+        }
+        BOOST_REQUIRE_GT(upgrades, 0);
+    });
+}
+
 // The replica continues each page with the querier which it cached on the
 // previous page. Without a schedule, no replica evicts queriers.
 SEASTAR_THREAD_TEST_CASE(test_single_replica_with_querier_cache) {

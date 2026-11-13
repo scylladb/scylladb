@@ -423,7 +423,8 @@ class coordinator {
     utils::chunked_vector<mutation> _merged;
     // The time relative to which the values of the contents expire.
     gc_clock::time_point _query_time;
-    const read_options& _opts;
+    // upgrade() changes the features.
+    read_options _opts;
     const history_bounds _bounds;
     tests::reader_concurrency_semaphore_wrapper _semaphore;
     // Replies and results hold memory units of this limiter, so it must
@@ -1611,6 +1612,23 @@ public:
         return std::exchange(_page_failed, false);
     }
 
+    // Enables every cluster feature, and makes the coordinator current. See
+    // read_options::upgrade_at_page.
+    void upgrade() {
+        if (!_opts.read_frontiers) {
+            trace("the cluster enables every feature");
+        }
+        _opts.empty_replica_pages = true;
+        _opts.empty_replica_mutation_pages = true;
+        _opts.native_reverse_queries = true;
+        _opts.read_frontiers = true;
+        _opts.old_coordinator = false;
+    }
+
+    bool read_frontiers() const {
+        return _opts.read_frontiers;
+    }
+
     size_t repair_mutations() const {
         return _repair_mutations;
     }
@@ -1647,31 +1665,108 @@ std::string describe(const placed_history& h) {
 }
 
 contract contract_of(const read_options& opts) {
-    return opts.read_frontiers ? contract::full : contract::no_internal_error;
+    if (opts.read_frontiers) {
+        return contract::full;
+    }
+    return opts.upgrade_at_page ? contract::upgrade : contract::no_internal_error;
+}
+
+std::vector<answer_row> resumed_answer(const schema& s, const read_model::history& h, read_model::select_query q,
+        const service::pager::paging_state* state) {
+    if (!state) {
+        return read_model::evaluate(s, h, q);
+    }
+    const auto per_partition_limit = q.per_partition_limit;
+    q.limit.reset();
+    q.per_partition_limit.reset();
+    const auto rows = read_model::evaluate(s, h, q);
+    const auto cursor_components = state->get_partition_key().explode(s);
+    if (cursor_components.empty()) {
+        throw std::invalid_argument("A paging state without a partition cannot be resumed");
+    }
+    const auto make_pk = [&] (int32_t pk) {
+        return partition_key::from_single_value(s, int32_type->decompose(pk));
+    };
+    const int32_t cursor_pk = int_value(cursor_components.front());
+    const auto cursor_dk = dht::decorate_key(s, make_pk(cursor_pk));
+    const auto cursor_pos = state->get_position_in_partition();
+    const bool pending = state->get_partition_row_pending();
+    // See query_pager::continues_cursor_partition(). The rows of a DISTINCT
+    // query have no clustering keys.
+    const bool continues = cursor_pos.region() == partition_region::clustered && (!q.distinct || pending);
+    // The cursor's position is in the order of the query, which is reversed
+    // for a reversed query.
+    const auto query_schema = q.reversed ? s.make_reversed() : s.shared_from_this();
+    const position_in_partition::tri_compare pos_cmp(*query_schema);
+    // The pager drops the ranges before the cursor's partition, in the order
+    // of the query's partitions, see read_model::evaluate().
+    const auto partition_cmp = [&] (int32_t pk) {
+        return q.partitions ? pk <=> cursor_pk : dht::decorate_key(s, make_pk(pk)).tri_compare(s, cursor_dk);
+    };
+    std::vector<answer_row> resumed;
+    std::optional<int32_t> partition;
+    uint64_t partition_rows = 0;
+    for (const auto& r : rows) {
+        if (resumed.size() == state->get_remaining()) {
+            break;
+        }
+        const auto order = partition_cmp(r.pk);
+        if (order < 0 || (order == 0 && !continues)) {
+            continue;
+        }
+        if (order == 0) {
+            const bool after_cursor = r.ck
+                    ? pos_cmp(position_in_partition::for_key(clustering_key::from_single_value(s, int32_type->decompose(*r.ck))), cursor_pos) > 0
+                    : pending;
+            if (!after_cursor) {
+                continue;
+            }
+        }
+        if (partition != r.pk) {
+            partition = r.pk;
+            partition_rows = order == 0 ? state->get_rows_fetched_for_last_partition() : 0;
+        }
+        if (per_partition_limit && partition_rows >= *per_partition_limit) {
+            continue;
+        }
+        ++partition_rows;
+        resumed.push_back(r);
+    }
+    return resumed;
+}
+
+std::vector<answer_row> expected_answer(const schema& s, const read_case& c, const outcome& o) {
+    const auto h = complete_history(c.history);
+    if (contract_of(c.options) == contract::upgrade) {
+        return resumed_answer(s, h, c.query, o.upgrade_state.get());
+    }
+    return read_model::evaluate(s, h, c.query);
 }
 
 std::vector<std::string> check(const outcome& o, const std::vector<answer_row>& expected, contract ct) {
-    std::vector<std::string> violations;
-    if (ct == contract::no_internal_error) {
-        violations = o.coordinator_violations;
+    std::vector<std::string> violations = o.coordinator_violations;
+    if (ct == contract::no_internal_error || (ct == contract::upgrade && !o.upgraded_page)) {
         if (o.error && o.internal_error) {
             violations.push_back(*o.error);
         }
         return violations;
     }
-    size_t rows_so_far = 0;
-    for (size_t i = 0; i < o.pages.size(); ++i) {
-        rows_so_far += o.pages[i].rows.size();
-        if (rows_so_far > expected.size() || !std::equal(o.rows.begin(), o.rows.begin() + rows_so_far, expected.begin())) {
-            violations.push_back(fmt::format("After page {}, the rows are not a prefix of the complete answer", i));
+    // The pages which the full contract checks, and the answer which they
+    // must give.
+    const size_t first_page = ct == contract::upgrade ? *o.upgraded_page : 0;
+    const std::string_view answer = ct == contract::upgrade ? "the answer resumed at the upgrade" : "the complete answer";
+    std::vector<answer_row> rows;
+    for (size_t i = first_page; i < o.pages.size(); ++i) {
+        rows.insert(rows.end(), o.pages[i].rows.begin(), o.pages[i].rows.end());
+        if (rows.size() > expected.size() || !std::equal(rows.begin(), rows.end(), expected.begin())) {
+            violations.push_back(fmt::format("After page {}, the rows are not a prefix of {}", i, answer));
             break;
         }
     }
-    violations.insert(violations.end(), o.coordinator_violations.begin(), o.coordinator_violations.end());
     if (o.error) {
         violations.push_back(*o.error);
-    } else if (!o.allowed_error && o.rows != expected) {
-        violations.push_back("The rows of all pages differ from the complete answer");
+    } else if (!o.allowed_error && rows != expected) {
+        violations.push_back(fmt::format("The rows of all pages differ from {}", answer));
     }
     return violations;
 }
@@ -1689,6 +1784,10 @@ std::string violation_kind(const std::vector<std::string>& violations) {
 std::string report(const read_case& c, const outcome& o, const std::vector<answer_row>& expected, const std::vector<std::string>& violations) {
     auto out = fmt::format("{}\n{}\n{}\nExpected: {}\nActual:   {}\n", fmt::join(violations, "\n"), describe(c),
             statement_of(c.query, "ks", "cf"), expected, o.rows);
+    if (o.upgraded_page) {
+        out += fmt::format("The cluster upgraded at page {}, which got the paging state: {}\n", *o.upgraded_page,
+                o.upgrade_state ? describe(*read_model::make_schema(), *o.upgrade_state) : "none");
+    }
     for (size_t i = 0; i < o.pages.size(); ++i) {
         out += fmt::format("Page {}: {}\n", i, o.pages[i].rows);
         for (const auto& line : o.pages[i].trace) {
@@ -1738,6 +1837,9 @@ outcome harness::run(const read_case& c) {
     }
     if (opts.extra_replicas >= opts.replica_count) {
         throw std::invalid_argument(fmt::format("Some of the {} replicas must count toward the consistency level", opts.replica_count));
+    }
+    if (opts.upgrade_at_page && opts.read_frontiers) {
+        throw std::invalid_argument("Only a cluster which does not enable read_frontiers can enable features during the query");
     }
     const auto all_replicas = first_replicas(opts.replica_count);
     const auto cl_replicas = first_replicas(opts.replica_count - opts.extra_replicas);
@@ -1858,6 +1960,15 @@ outcome harness::run(const read_case& c) {
                         service::node_local_only::no});
         options->prepare(bound_names);
         service::query_state query_state(_env.local_client_state(), empty_service_permit());
+        if (opts.upgrade_at_page && o.pages.size() >= *opts.upgrade_at_page) {
+            if (!o.upgraded_page) {
+                o.upgraded_page = o.pages.size();
+                o.upgrade_state = state;
+            }
+            coord.upgrade();
+        }
+        // The contract of the code which decides this page.
+        const bool read_frontiers = coord.read_frontiers();
         // At most two attempts of a page fail, so that the query ends.
         coord.allow_page_failures(failed_attempts < 2);
         page p;
@@ -1890,7 +2001,7 @@ outcome harness::run(const read_case& c) {
                 what.replace(backtrace, std::string::npos, ")");
             }
             auto error = fmt::format("Page {} failed: {}", o.pages.size() - 1, what);
-            if (!opts.read_frontiers && what.find(page_without_partition_or_cursor) != std::string::npos) {
+            if (!read_frontiers && what.find(page_without_partition_or_cursor) != std::string::npos) {
                 o.allowed_error = std::move(error);
             } else {
                 o.error = std::move(error);
@@ -1920,8 +2031,8 @@ outcome harness::run(const read_case& c) {
 }
 
 std::vector<std::string> harness::violations(const read_case& c) {
-    const auto expected = read_model::evaluate(*schema(), complete_history(c.history), c.query);
-    return check(run(c), expected, contract_of(c.options));
+    const auto o = run(c);
+    return check(o, expected_answer(*schema(), c, o), contract_of(c.options));
 }
 
 read_case harness::shrink(read_case c) {
@@ -2017,6 +2128,11 @@ read_case harness::shrink(read_case c) {
                 candidate.options.*option = false;
                 try_candidate(std::move(candidate));
             }
+        }
+        if (c.options.upgrade_at_page) {
+            auto candidate = c;
+            candidate.options.upgrade_at_page.reset();
+            try_candidate(std::move(candidate));
         }
         // Enabled features are the default, which the printed case omits.
         if (!c.options.empty_replica_pages) {
@@ -2165,6 +2281,9 @@ auto fmt::formatter<tests::paged_read::read_options>::format(const tests::paged_
     }
     if (o.changing_coordinator) {
         fields.push_back(".changing_coordinator = true");
+    }
+    if (o.upgrade_at_page) {
+        fields.push_back(fmt::format(".upgrade_at_page = {}", *o.upgrade_at_page));
     }
     return fmt::format_to(ctx.out(), "read_options{{{}}}", fmt::join(fields, ", "));
 }
