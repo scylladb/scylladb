@@ -257,6 +257,28 @@ SEASTAR_THREAD_TEST_CASE(test_rotating_replicas_and_partial_contact) {
     });
 }
 
+// Each read of a query has another coordinator, with other vnode boundaries
+// and on another replica. The replicas keep their queriers, whose ranges then
+// differ from the ranges of the next page.
+SEASTAR_THREAD_TEST_CASE(test_changing_coordinator) {
+    with_harness([] (harness& hs) {
+        size_t changes = 0;
+        for (uint32_t seed = 1; seed <= 10; ++seed) {
+            for (const auto& h : {on_replicas(mixed_partitions(), 0b111), mixed_partitions_on_pairs()}) {
+                for (const auto& q : paging_queries()) {
+                    for (auto page_size : {1, 3, 100}) {
+                        const read_options opts{.replica_count = 3, .page_size = page_size, .querier_cache = true, .schedule_seed = seed,
+                                .changing_coordinator = true};
+                        const auto o = run_and_check(hs, read_case{h, q, opts});
+                        changes += count_trace_lines(o, "another coordinator serves the read");
+                    }
+                }
+            }
+        }
+        BOOST_REQUIRE_GT(changes, 0);
+    });
+}
+
 // The replica continues each page with the querier which it cached on the
 // previous page. Without a schedule, no replica evicts queriers.
 SEASTAR_THREAD_TEST_CASE(test_single_replica_with_querier_cache) {

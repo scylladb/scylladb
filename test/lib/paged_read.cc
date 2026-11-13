@@ -437,9 +437,11 @@ class coordinator {
     std::optional<std::mt19937> _schedule;
     // The choices of the options which were added later come from their own
     // generators, so that they do not change the other choices of a seed,
-    // which tests pin: the failures of pages, and the replicas of each read.
+    // which tests pin: the failures of pages, the replicas of each read, and
+    // the coordinator of each read.
     std::optional<std::mt19937> _page_failure_schedule;
     std::optional<std::mt19937> _replica_schedule;
+    std::optional<std::mt19937> _coordinator_schedule;
     // Whether a read may fail the current attempt of a page, and whether one
     // did. See read_options::client_retries.
     bool _page_failures_allowed = false;
@@ -509,6 +511,29 @@ class coordinator {
         trace("  {} fails, and so does the page", what);
         _page_failed = true;
         throw page_failure(fmt::format("{} failed", what));
+    }
+
+    // Draws the coordinator of a read from `gen`: its view of the ring, and
+    // the replica which it runs on, if any.
+    void draw_coordinator(std::mt19937& gen) {
+        // Up to 4 vnode boundaries. Each one is at the token of a partition,
+        // right before it, or at a random token. A range ends at its
+        // boundary, so a boundary at the token of a partition puts the
+        // partition at the end of a range.
+        _split_tokens.clear();
+        for (size_t n = pick(gen, 5); n > 0; --n) {
+            const auto kind = _merged.empty() ? 2 : pick(gen, 3);
+            const auto t = kind == 2 ? dht::token(std::uniform_int_distribution<int64_t>()(gen))
+                    : _merged[pick(gen, _merged.size())].decorated_key().token();
+            _split_tokens.push_back(kind == 1 ? dht::token(t.raw() - 1) : t);
+        }
+        std::ranges::sort(_split_tokens);
+        _split_tokens.erase(std::ranges::unique(_split_tokens).begin(), _split_tokens.end());
+        _merge_ranges = pick(gen, 2);
+        _local_replica.reset();
+        if (const auto r = pick(gen, _replicas.size() + 1); r < _replicas.size()) {
+            _local_replica = r;
+        }
     }
 
     // Shuffles `v`, or keeps its order without a schedule.
@@ -1509,25 +1534,13 @@ public:
             _schedule.emplace(*_opts.schedule_seed);
             _page_failure_schedule.emplace(*_opts.schedule_seed ^ 0x7f4a7c15);
             _replica_schedule.emplace(*_opts.schedule_seed ^ 0x85ebca6b);
-            // Up to 4 vnode boundaries. Each one is at the token of a
-            // partition, right before it, or at a random token. A range ends
-            // at its boundary, so a boundary at the token of a partition puts
-            // the partition at the end of a range. Without a schedule, scans do
-            // not split, as in a keyspace whose replicas do not depend on the
-            // token.
-            for (size_t n = choose(5, 0); n > 0; --n) {
-                const auto kind = _merged.empty() ? 2 : choose(3, 0);
-                const auto t = kind == 2 ? dht::token(std::uniform_int_distribution<int64_t>()(*_schedule))
-                        : _merged[choose(_merged.size(), 0)].decorated_key().token();
-                _split_tokens.push_back(kind == 1 ? dht::token(t.raw() - 1) : t);
-            }
-            std::ranges::sort(_split_tokens);
-            _split_tokens.erase(std::ranges::unique(_split_tokens).begin(), _split_tokens.end());
-            _merge_ranges = choose(2, 0);
-        }
-        // Without a schedule, the coordinator runs on replica 0.
-        if (const auto r = choose(_replicas.size() + 1, 0); r < _replicas.size()) {
-            _local_replica = r;
+            _coordinator_schedule.emplace(*_opts.schedule_seed ^ 0xc2b2ae35);
+            draw_coordinator(*_schedule);
+        } else {
+            // Without a schedule, scans do not split, as in a keyspace whose
+            // replicas do not depend on the token, and the coordinator runs
+            // on replica 0.
+            _local_replica = 0;
         }
         if (_opts.querier_cache) {
             for (size_t i = 0; i < _replicas.size(); ++i) {
@@ -1566,6 +1579,10 @@ public:
                 row_limit_cap] () mutable {
             _query_limit_exponents = limit_exponents;
             _query_row_limit_cap = row_limit_cap;
+            if (_opts.changing_coordinator && _coordinator_schedule) {
+                draw_coordinator(*_coordinator_schedule);
+                trace("another coordinator serves the read, on {}", _local_replica ? fmt::format("replica {}", *_local_replica) : std::string("no replica"));
+            }
             // The filtering pager of an old coordinator sets the
             // per-partition limit to the page size, which is the row limit of
             // its commands, also for DISTINCT.
@@ -1993,7 +2010,8 @@ read_case harness::shrink(read_case c) {
             candidate.options.serial = false;
             try_candidate(std::move(candidate));
         }
-        for (auto option : {&read_options::client_retries, &read_options::rotating_replicas, &read_options::partial_contact}) {
+        for (auto option : {&read_options::client_retries, &read_options::rotating_replicas, &read_options::partial_contact,
+                &read_options::changing_coordinator}) {
             if (c.options.*option) {
                 auto candidate = c;
                 candidate.options.*option = false;
@@ -2144,6 +2162,9 @@ auto fmt::formatter<tests::paged_read::read_options>::format(const tests::paged_
     }
     if (o.partial_contact) {
         fields.push_back(".partial_contact = true");
+    }
+    if (o.changing_coordinator) {
+        fields.push_back(".changing_coordinator = true");
     }
     return fmt::format_to(ctx.out(), "read_options{{{}}}", fmt::join(fields, ", "));
 }

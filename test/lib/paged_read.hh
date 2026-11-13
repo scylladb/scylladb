@@ -280,6 +280,12 @@ struct read_options {
     // replicas. Such a replica does not read, and keeps the queriers of its
     // earlier pages. Otherwise every read contacts all replicas.
     bool partial_contact = false;
+    // Whether each read of the statement has another coordinator: other
+    // vnode boundaries, another choice of merging ranges, and another replica
+    // which the coordinator runs on. This is like a client which sends each
+    // page to another node, during a change of the topology. Otherwise the
+    // seed makes these choices once for the whole query.
+    bool changing_coordinator = false;
 };
 
 // A query over a history, with the options of its run.
