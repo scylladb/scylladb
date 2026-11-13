@@ -1273,6 +1273,10 @@ public:
     // Flushes the memtables of the table, or the separator buffers of a logstor table, so that the
     // recent writes of the table reach its storage.
     future<> flush();
+    // Waits for every memtable flush started so far, rotated ones included.
+    future<> await_started_flushes() {
+        return _flush_barrier.advance_and_await();
+    }
     bool needs_flush() const;
     future<> clear(); // discards memtable(s) without flushing them to disk.
     future<db::replay_position> discard_sstables(db_clock::time_point);
