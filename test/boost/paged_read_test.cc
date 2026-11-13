@@ -114,6 +114,11 @@ std::vector<select_query> paging_queries() {
         select_query{.filter = {{column::v1, comparison::gt, 11}}},
         select_query{.per_partition_limit = 1},
         select_query{.limit = 3},
+        // A list of clustering keys gives a read several clustering ranges.
+        select_query{.clustering_keys = std::vector<int32_t>{4, 1, 2}},
+        select_query{.partitions = std::vector<int32_t>{1}, .clustering_keys = std::vector<int32_t>{2, 4, 1}, .reversed = true},
+        // A token range which starts right after partition 2.
+        select_query{.token_start = token_bound{token_of(*make_schema(), 2), false}},
     };
 }
 
@@ -1219,8 +1224,11 @@ std::pair<select_query, bool> random_query_and_serial(const history_shape& shape
     if (tests::random::get_int(0, 3) != 0) {
         return {std::move(q), false};
     }
-    // A query of given partitions does not restrict the partition key.
+    // A query of given partitions does not restrict the partition key, nor
+    // its token.
     std::erase_if(q.filter, [] (const predicate& p) { return p.col == column::pk; });
+    q.token_start.reset();
+    q.token_end.reset();
     q.partitions = std::vector<int32_t>{tests::random::get_int<int32_t>(1, shape.partitions + 1)};
     return {std::move(q), true};
 }

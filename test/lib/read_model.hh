@@ -49,6 +49,10 @@
 // - The filter, the per-partition limit and the limit apply in this order.
 //   Both limits count the rows which the filter accepts.
 // - The partition limit counts the partitions which give at least one row.
+// - A list of clustering keys (WHERE ck IN ...) is a clustering restriction.
+//   Its rows come in clustering order, whatever the order of the list.
+// - A restriction of the token (WHERE token(pk) > ...) keeps the partitions
+//   whose tokens it accepts. It does not change their order.
 
 namespace tests::read_model {
 
@@ -60,6 +64,9 @@ schema_ptr make_schema(std::string_view ks = "ks", std::string_view cf = "cf");
 
 // Returns `pks` sorted in ring order.
 std::vector<int32_t> ring_order(const schema& s, std::vector<int32_t> pks);
+
+// The token of partition `pk`.
+int64_t token_of(const schema& s, int32_t pk);
 
 // The lifetime of a written value, relative to the query time.
 enum class lifetime {
@@ -201,13 +208,27 @@ struct predicate {
     int32_t value;
 };
 
+// A bound of a token range.
+struct token_bound {
+    int64_t token;
+    bool inclusive;
+};
+
 struct select_query {
     // The partitions to read: pk IN (...). nullopt reads the whole ring.
     std::optional<std::vector<int32_t>> partitions;
-    // The restriction of the clustering key. Without either bound, the query
-    // has no clustering restriction.
+    // The restriction of the token of the partition key: token(pk) > ...
+    // A bound of nullopt is unbounded. Only a query of the whole ring can
+    // have one.
+    std::optional<token_bound> token_start;
+    std::optional<token_bound> token_end;
+    // The restriction of the clustering key. Without either bound and without
+    // `clustering_keys`, the query has no clustering restriction.
     std::optional<bound> ck_start;
     std::optional<bound> ck_end;
+    // The clustering keys to read: ck IN (...). The read then has one
+    // clustering range for each key. Excludes `ck_start` and `ck_end`.
+    std::optional<std::vector<int32_t>> clustering_keys;
     // Reverses the clustering order. The order of partitions does not change.
     bool reversed = false;
     // SELECT DISTINCT: at most one row for each partition.
@@ -237,9 +258,12 @@ struct select_query {
 // partition key and have a limit. A query can have at most one restriction
 // on the partition key, and only if it does not list its partitions. A query
 // with a partition limit cannot filter, because a read command counts
-// partitions before filtering. A list of partitions cannot be empty, and its
-// keys must be distinct. The clustering range cannot be empty, and the limits
-// must be positive.
+// partitions before filtering. A list of partitions or of clustering keys
+// cannot be empty, and its keys must be distinct. The clustering range and
+// the token range cannot be empty, and the limits must be positive. A query
+// with a list of clustering keys cannot have a clustering range. A query with
+// a token restriction cannot list its partitions, nor restrict the partition
+// key.
 void validate(const select_query& q);
 
 // The CQL statement of `q` on table `ks.cf`, without paging options.
@@ -252,7 +276,8 @@ void validate(const select_query& q);
 std::string to_cql(const select_query& q, std::string_view ks, std::string_view cf);
 
 // A random query which CQL can express. Its keys cover the keys which
-// random_history() uses with `shape`, and a little more.
+// random_history() uses with `shape`, and a little more. The bounds of its
+// token restriction are tokens of these keys.
 select_query random_query(const history_shape& shape = {});
 
 // A row of a query's answer.

@@ -299,6 +299,32 @@ SEASTAR_THREAD_TEST_CASE(test_order_and_limits) {
     // A filter on the partition key accepts every row of its partitions.
     const auto pk_below_2 = std::vector<predicate>{{column::pk, comparison::lt, 2}};
     BOOST_REQUIRE_EQUAL(evaluate(*s, h, select_query{.filter = pk_below_2}), p1);
+
+    // A list of clustering keys gives its rows in clustering order, also
+    // reversed. Key 4 has no row.
+    BOOST_REQUIRE_EQUAL(evaluate(*s, h, select_query{.clustering_keys = std::vector<int32_t>{3, 4, 1}}),
+            in_ring_order(*s, {{1, {p1[0], p1[2]}}, {2, {p2[0]}}}));
+    BOOST_REQUIRE_EQUAL(evaluate(*s, h, select_query{.partitions = std::vector<int32_t>{1}, .clustering_keys = std::vector<int32_t>{1, 3}, .reversed = true}),
+            (rows{p1[2], p1[0]}));
+}
+
+// A restriction of the token keeps the partitions whose tokens it accepts.
+SEASTAR_THREAD_TEST_CASE(test_token_restriction) {
+    auto s = make_schema();
+    auto h = two_partitions();
+    const auto all = evaluate(*s, h, select_query{});
+    const auto pks = ring_order(*s, {1, 2});
+    const auto first = evaluate(*s, h, select_query{.partitions = std::vector<int32_t>{pks[0]}});
+    const auto second = evaluate(*s, h, select_query{.partitions = std::vector<int32_t>{pks[1]}});
+    const auto t0 = token_of(*s, pks[0]);
+    const auto t1 = token_of(*s, pks[1]);
+    BOOST_REQUIRE_LT(t0, t1);
+
+    BOOST_REQUIRE_EQUAL(evaluate(*s, h, select_query{.token_start = token_bound{t0, true}}), all);
+    BOOST_REQUIRE_EQUAL(evaluate(*s, h, select_query{.token_start = token_bound{t0, false}}), second);
+    BOOST_REQUIRE_EQUAL(evaluate(*s, h, select_query{.token_end = token_bound{t1, false}}), first);
+    BOOST_REQUIRE_EQUAL(evaluate(*s, h, select_query{.token_start = token_bound{t0, false}, .token_end = token_bound{t1, false}}), rows{});
+    BOOST_REQUIRE_EQUAL(evaluate(*s, h, select_query{.token_start = token_bound{t1, true}, .token_end = token_bound{t1, true}}), second);
 }
 
 // A scan of the whole ring returns partitions in ring order, but CQL sorts the
@@ -329,6 +355,16 @@ SEASTAR_THREAD_TEST_CASE(test_invalid_inputs) {
     BOOST_REQUIRE_THROW(validate(select_query{.partitions = std::vector<int32_t>{1, 1}}), std::invalid_argument);
     BOOST_REQUIRE_THROW(validate(select_query{.filter = {{column::v1, comparison::eq, 1}}, .partition_limit = 1}), std::invalid_argument);
     BOOST_REQUIRE_THROW(validate(select_query{.limit = 0}), std::invalid_argument);
+    BOOST_REQUIRE_THROW(validate(select_query{.clustering_keys = std::vector<int32_t>{}}), std::invalid_argument);
+    BOOST_REQUIRE_THROW(validate(select_query{.clustering_keys = std::vector<int32_t>{1, 1}}), std::invalid_argument);
+    BOOST_REQUIRE_THROW(validate(select_query{.ck_start = bound{1, true}, .clustering_keys = std::vector<int32_t>{1}}), std::invalid_argument);
+    BOOST_REQUIRE_THROW(validate(select_query{.clustering_keys = std::vector<int32_t>{1}, .distinct = true, .select_v1 = false, .select_v2 = false}),
+            std::invalid_argument);
+    BOOST_REQUIRE_THROW(validate(select_query{.partitions = std::vector<int32_t>{1}, .token_start = token_bound{0, true}}), std::invalid_argument);
+    BOOST_REQUIRE_THROW(validate(select_query{.token_start = token_bound{0, true}, .filter = {{column::pk, comparison::gt, 1}}}), std::invalid_argument);
+    BOOST_REQUIRE_THROW(validate(select_query{.token_start = token_bound{1, true}, .token_end = token_bound{0, true}}), std::invalid_argument);
+    BOOST_REQUIRE_THROW(validate(select_query{.token_start = token_bound{0, true}, .token_end = token_bound{0, false}}), std::invalid_argument);
+    BOOST_REQUIRE_NO_THROW(validate(select_query{.token_start = token_bound{0, true}, .token_end = token_bound{0, true}}));
 
     BOOST_REQUIRE_THROW(to_cql(select_query{.partition_limit = 1}, "ks", "cf"), std::invalid_argument);
     BOOST_REQUIRE_THROW(to_cql(select_query{.reversed = true}, "ks", "cf"), std::invalid_argument);
@@ -355,6 +391,12 @@ SEASTAR_THREAD_TEST_CASE(test_to_cql) {
             "SELECT DISTINCT pk, s FROM ks.cf LIMIT 1");
     BOOST_REQUIRE_EQUAL(to_cql(select_query{.distinct = true, .select_v1 = false, .select_v2 = false, .filter = {{column::pk, comparison::gt, 1}}}, "ks", "cf"),
             "SELECT DISTINCT pk, s FROM ks.cf WHERE pk > 1 ALLOW FILTERING");
+    BOOST_REQUIRE_EQUAL(to_cql(select_query{.partitions = std::vector<int32_t>{1}, .clustering_keys = std::vector<int32_t>{3, 1}, .reversed = true}, "ks", "cf"),
+            "SELECT pk, ck, s, v1, v2 FROM ks.cf WHERE pk = 1 AND ck IN (3, 1) ORDER BY ck DESC");
+    BOOST_REQUIRE_EQUAL(to_cql(select_query{.clustering_keys = std::vector<int32_t>{2}}, "ks", "cf"),
+            "SELECT pk, ck, s, v1, v2 FROM ks.cf WHERE ck IN (2) ALLOW FILTERING");
+    BOOST_REQUIRE_EQUAL(to_cql(select_query{.token_start = token_bound{-5, false}, .token_end = token_bound{7, true}}, "ks", "cf"),
+            "SELECT pk, ck, s, v1, v2 FROM ks.cf WHERE token(pk) > -5 AND token(pk) <= 7");
 }
 
 namespace {
@@ -442,7 +484,20 @@ std::vector<select_query> standard_queries(const std::vector<int32_t>& pks) {
         select_query{.limit = 2},
         select_query{.per_partition_limit = 1},
         select_query{.limit = 3, .per_partition_limit = 2},
+        select_query{.clustering_keys = std::vector<int32_t>{3, 1}},
+        select_query{.partitions = pks, .clustering_keys = std::vector<int32_t>{2, 4, 1}, .per_partition_limit = 2},
+        select_query{.clustering_keys = std::vector<int32_t>{2}, .filter = {{column::v1, comparison::gt, 5}}},
     };
+    // Token ranges which start and end at the partitions.
+    const auto s = make_schema();
+    for (auto pk : pks) {
+        const auto t = token_of(*s, pk);
+        queries.push_back(select_query{.token_start = token_bound{t, false}});
+        queries.push_back(select_query{.token_end = token_bound{t, false}, .select_s = false});
+        queries.push_back(select_query{.token_start = token_bound{t, true}, .token_end = token_bound{t, true}, .ck_start = bound{2, true}});
+        queries.push_back(select_query{.token_start = token_bound{t, true}, .distinct = true, .select_v1 = false, .select_v2 = false});
+        queries.push_back(select_query{.partitions = std::vector<int32_t>{pk}, .clustering_keys = std::vector<int32_t>{3, 1, 2}, .reversed = true, .limit = 2});
+    }
     for (auto pk : pks) {
         queries.push_back(select_query{.partitions = std::vector<int32_t>{pk}, .reversed = true});
         queries.push_back(select_query{.partitions = std::vector<int32_t>{pk}, .ck_end = bound{3, false}, .reversed = true, .limit = 1});

@@ -1903,6 +1903,28 @@ read_case harness::shrink(read_case c) {
             candidate.query.ck_end.reset();
             try_candidate(std::move(candidate));
         }
+        if (c.query.clustering_keys) {
+            auto candidate = c;
+            candidate.query.clustering_keys.reset();
+            try_candidate(std::move(candidate));
+        }
+        for (size_t i = 0; c.query.clustering_keys && c.query.clustering_keys->size() > 1 && i < c.query.clustering_keys->size();) {
+            auto candidate = c;
+            candidate.query.clustering_keys->erase(candidate.query.clustering_keys->begin() + i);
+            if (!try_candidate(std::move(candidate))) {
+                ++i;
+            }
+        }
+        if (c.query.token_start) {
+            auto candidate = c;
+            candidate.query.token_start.reset();
+            try_candidate(std::move(candidate));
+        }
+        if (c.query.token_end) {
+            auto candidate = c;
+            candidate.query.token_end.reset();
+            try_candidate(std::move(candidate));
+        }
     }
     return c;
 }

@@ -87,6 +87,17 @@ std::string describe(const std::optional<bound>& b) {
     return b ? fmt::format("bound{{{}, {}}}", b->ck, b->inclusive) : "std::nullopt";
 }
 
+// Whether the token range between `start` and `end` contains `token`.
+bool contains(const std::optional<token_bound>& start, const std::optional<token_bound>& end, int64_t token) {
+    if (start && (start->inclusive ? token < start->token : token <= start->token)) {
+        return false;
+    }
+    if (end && (end->inclusive ? token > end->token : token >= end->token)) {
+        return false;
+    }
+    return true;
+}
+
 // The model's schema, for the functions which need only the tokens of keys.
 // The token of a key does not depend on the names of the keyspace and the
 // table.
@@ -247,7 +258,7 @@ std::vector<answer_row> partition_answer(int32_t pk, const partition_state& p, c
     const auto s = p.s.live_value(p.deletion);
     std::vector<live_row> candidates;
     for (const auto& [ck, r] : p.rows) {
-        if (!contains(q.ck_start, q.ck_end, ck)) {
+        if (!contains(q.ck_start, q.ck_end, ck) || (q.clustering_keys && !std::ranges::contains(*q.clustering_keys, ck))) {
             continue;
         }
         const auto deletion = p.row_deletion_of(ck, r);
@@ -273,7 +284,7 @@ std::vector<answer_row> partition_answer(int32_t pk, const partition_state& p, c
     if (q.reversed) {
         std::ranges::reverse(candidates);
     }
-    const bool has_ck_restriction = q.ck_start || q.ck_end;
+    const bool has_ck_restriction = q.ck_start || q.ck_end || q.clustering_keys;
     if (candidates.empty() && s && !has_ck_restriction) {
         candidates.push_back(live_row{std::nullopt, s, std::nullopt, std::nullopt});
     }
@@ -348,6 +359,10 @@ schema_ptr make_schema(std::string_view ks, std::string_view cf) {
             .with_column("v1", int32_type, column_kind::regular_column)
             .with_column("v2", int32_type, column_kind::regular_column)
             .build();
+}
+
+int64_t token_of(const schema& s, int32_t pk) {
+    return dht::decorate_key(s, make_pk(s, pk)).token().raw();
 }
 
 std::vector<int32_t> ring_order(const schema& s, std::vector<int32_t> pks) {
@@ -606,8 +621,27 @@ void validate(const select_query& q) {
     if (is_empty(q.ck_start, q.ck_end)) {
         throw std::invalid_argument(fmt::format("The clustering range of a query cannot be empty: {}", q));
     }
+    if (q.clustering_keys) {
+        if (q.clustering_keys->empty() || q.ck_start || q.ck_end) {
+            throw std::invalid_argument(fmt::format("A list of clustering keys cannot be empty, and excludes a clustering range: {}", q));
+        }
+        auto cks = *q.clustering_keys;
+        std::ranges::sort(cks);
+        if (std::ranges::adjacent_find(cks) != cks.end()) {
+            throw std::invalid_argument(fmt::format("The clustering keys of a query must be distinct: {}", q));
+        }
+    }
     const auto on_pk = [] (const predicate& p) { return p.col == column::pk; };
-    if (q.distinct && (q.ck_start || q.ck_end || q.reversed || q.select_v1 || q.select_v2 || !std::ranges::all_of(q.filter, on_pk)
+    if (q.token_start || q.token_end) {
+        if (q.partitions || std::ranges::any_of(q.filter, on_pk)) {
+            throw std::invalid_argument(fmt::format("A query with a token restriction cannot list its partitions, nor restrict the partition key: {}", q));
+        }
+        if (q.token_start && q.token_end && (q.token_start->token > q.token_end->token
+                || (q.token_start->token == q.token_end->token && !(q.token_start->inclusive && q.token_end->inclusive)))) {
+            throw std::invalid_argument(fmt::format("The token range of a query cannot be empty: {}", q));
+        }
+    }
+    if (q.distinct && (q.ck_start || q.ck_end || q.clustering_keys || q.reversed || q.select_v1 || q.select_v2 || !std::ranges::all_of(q.filter, on_pk)
             || q.per_partition_limit)) {
         throw std::invalid_argument(fmt::format("A DISTINCT query can only select the static column, filter on the partition key and have a limit: {}", q));
     }
@@ -657,6 +691,15 @@ std::string to_cql(const select_query& q, std::string_view ks, std::string_view 
                 ? fmt::format("pk = {}", q.partitions->front())
                 : fmt::format("pk IN ({})", fmt::join(*q.partitions, ", ")));
     }
+    if (q.token_start) {
+        restrictions.push_back(fmt::format("token(pk) {} {}", q.token_start->inclusive ? ">=" : ">", q.token_start->token));
+    }
+    if (q.token_end) {
+        restrictions.push_back(fmt::format("token(pk) {} {}", q.token_end->inclusive ? "<=" : "<", q.token_end->token));
+    }
+    if (q.clustering_keys) {
+        restrictions.push_back(fmt::format("ck IN ({})", fmt::join(*q.clustering_keys, ", ")));
+    }
     if (q.ck_start) {
         restrictions.push_back(fmt::format("ck {} {}", q.ck_start->inclusive ? ">=" : ">", q.ck_start->ck));
     }
@@ -682,7 +725,7 @@ std::string to_cql(const select_query& q, std::string_view ks, std::string_view 
     }
     // A clustering restriction without a partition restriction requires
     // filtering too.
-    if (!q.filter.empty() || (!q.partitions && (q.ck_start || q.ck_end))) {
+    if (!q.filter.empty() || (!q.partitions && (q.ck_start || q.ck_end || q.clustering_keys))) {
         cql += " ALLOW FILTERING";
     }
     return cql;
@@ -708,18 +751,53 @@ select_query random_query(const history_shape& shape) {
         const auto op = std::array{comparison::eq, comparison::lt, comparison::gt}[tests::random::get_int(0, 2)];
         return predicate{column::pk, op, tests::random::get_int<int32_t>(0, shape.partitions + 2)};
     };
+    // A restriction of the token, for a quarter of the scans which do not
+    // restrict the partition key. Each bound is the token of a key, so that
+    // the range starts or ends at a partition, or right before or after it.
+    const auto add_token_restriction = [&] {
+        if (q.partitions || std::ranges::any_of(q.filter, [] (const predicate& p) { return p.col == column::pk; })
+                || tests::random::get_int(0, 3) != 0) {
+            return;
+        }
+        const auto random_bound = [&] () -> std::optional<token_bound> {
+            if (tests::random::get_int(0, 2) == 0) {
+                return std::nullopt;
+            }
+            return token_bound{token_of(token_schema(), tests::random::get_int<int32_t>(1, shape.partitions + 1)), tests::random::get_bool()};
+        };
+        q.token_start = random_bound();
+        q.token_end = random_bound();
+        if (q.token_start && q.token_end) {
+            if (q.token_start->token > q.token_end->token) {
+                std::swap(q.token_start->token, q.token_end->token);
+            }
+            if (q.token_start->token == q.token_end->token) {
+                q.token_start->inclusive = q.token_end->inclusive = true;
+            }
+        }
+    };
     if (q.distinct) {
         q.select_v1 = false;
         q.select_v2 = false;
         if (!q.partitions && tests::random::get_int(0, 2) == 0) {
             q.filter.push_back(random_pk_predicate());
         }
+        add_token_restriction();
         return q;
     }
     q.select_v1 = tests::random::get_bool();
     q.select_v2 = tests::random::get_bool();
+    // A third of the queries restrict the clustering key: half of them with
+    // a range, and the others with a list of 1 to 4 keys, in any order.
     if (tests::random::get_int(0, 2) == 0) {
-        std::tie(q.ck_start, q.ck_end) = random_range(0, shape.clustering_keys + 1);
+        if (tests::random::get_bool()) {
+            std::tie(q.ck_start, q.ck_end) = random_range(0, shape.clustering_keys + 1);
+        } else {
+            auto cks = std::views::iota(int32_t(0), shape.clustering_keys + 2) | std::ranges::to<std::vector>();
+            std::ranges::shuffle(cks, tests::random::gen());
+            cks.resize(tests::random::get_int<size_t>(1, std::min<size_t>(4, cks.size())));
+            q.clustering_keys = std::move(cks);
+        }
     }
     q.reversed = q.partitions && q.partitions->size() == 1 && tests::random::get_bool();
     if (tests::random::get_int(0, 3) == 0) {
@@ -738,6 +816,7 @@ select_query random_query(const history_shape& shape) {
     if (tests::random::get_int(0, 3) == 0) {
         q.per_partition_limit = tests::random::get_int<uint64_t>(1, 3);
     }
+    add_token_restriction();
     return q;
 }
 
@@ -753,6 +832,7 @@ std::vector<answer_row> evaluate(const schema& s, const history& h, const select
         std::ranges::sort(pks);
     } else {
         pks = ring_order(s, partitions | std::views::keys | std::ranges::to<std::vector>());
+        std::erase_if(pks, [&] (int32_t pk) { return !contains(q.token_start, q.token_end, token_of(s, pk)); });
     }
 
     const auto limit = q.limit.value_or(std::numeric_limits<uint64_t>::max());
@@ -793,11 +873,20 @@ auto fmt::formatter<tests::read_model::select_query>::format(const tests::read_m
     if (q.partitions) {
         fields.push_back(fmt::format(".partitions = std::vector<int32_t>{{{}}}", fmt::join(*q.partitions, ", ")));
     }
+    if (q.token_start) {
+        fields.push_back(fmt::format(".token_start = token_bound{{{}, {}}}", q.token_start->token, q.token_start->inclusive));
+    }
+    if (q.token_end) {
+        fields.push_back(fmt::format(".token_end = token_bound{{{}, {}}}", q.token_end->token, q.token_end->inclusive));
+    }
     if (q.ck_start) {
         fields.push_back(fmt::format(".ck_start = {}", describe(q.ck_start)));
     }
     if (q.ck_end) {
         fields.push_back(fmt::format(".ck_end = {}", describe(q.ck_end)));
+    }
+    if (q.clustering_keys) {
+        fields.push_back(fmt::format(".clustering_keys = std::vector<int32_t>{{{}}}", fmt::join(*q.clustering_keys, ", ")));
     }
     if (q.reversed) {
         fields.push_back(".reversed = true");
