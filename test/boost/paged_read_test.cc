@@ -1131,27 +1131,88 @@ read_options random_replicas() {
     return opts;
 }
 
-// Places each write of `h` on a random set of the replicas of `replicas`.
-// The set includes a replica which counts toward the consistency level.
-placed_history random_placement(const history& h, const read_options& replicas) {
+// Places the writes of each group of `groups` on a random set of the replicas
+// of `replicas`, see random_history_groups(). Each set includes a replica
+// which counts toward the consistency level.
+//
+// A third of the histories draw a set for each group.
+//
+// A third draw a palette of sets first, and each group chooses a set of the
+// palette. Many groups then share their replicas, so a row with several
+// writes is often whole on some replicas and absent from the others, and a
+// run of rows on one set is often deleted on another. Half of the palettes
+// start with the set of all replicas. The replicas then agree on the groups
+// which choose it. The palette has one or two random sets too.
+//
+// A third place the writes by their timestamps. Each replica but one in four
+// has an outage: a random interval of timestamps, whose writes the replica
+// lacks. Such a replica lacks everything which was written or deleted during
+// its outage, in all partitions, like a node which was down for a while.
+placed_history random_placement(const std::vector<history>& groups, const read_options& replicas) {
     const size_t block_for = replicas.replica_count - replicas.extra_replicas;
     const replica_set cl_replicas((uint64_t(1) << block_for) - 1);
-    placed_history placed;
-    for (const auto& op : h) {
-        replica_set holders(tests::random::get_int<uint64_t>(1, (uint64_t(1) << replicas.replica_count) - 1));
+    const replica_set all_replicas((uint64_t(1) << replicas.replica_count) - 1);
+    // Adds replicas to `holders` until the harness accepts the set.
+    const auto valid_set = [&] (replica_set holders) {
         if ((holders & cl_replicas).none()) {
             holders.set(tests::random::get_int<size_t>(0, block_for - 1));
         }
-        placed.push_back(placed_operation{op, holders});
+        return holders;
+    };
+    const auto random_set = [&] {
+        return valid_set(replica_set(tests::random::get_int<uint64_t>(1, all_replicas.to_ullong())));
+    };
+    placed_history placed;
+    const auto mode = tests::random::get_int(0, 2);
+    if (mode == 0) {
+        // The timestamps of a history are 1 to the number of its writes.
+        const api::timestamp_type writes = std::ranges::fold_left(groups | std::views::transform(&history::size), size_t(0), std::plus<>());
+        std::vector<std::pair<api::timestamp_type, api::timestamp_type>> outages;
+        for (size_t r = 0; r < replicas.replica_count; ++r) {
+            auto first = tests::random::get_int<api::timestamp_type>(1, writes);
+            auto last = tests::random::get_int<api::timestamp_type>(1, writes);
+            if (first > last) {
+                std::swap(first, last);
+            }
+            // An empty interval is no outage.
+            outages.push_back(tests::random::get_int(0, 3) == 0 ? std::pair<api::timestamp_type, api::timestamp_type>(1, 0) : std::pair(first, last));
+        }
+        for (const auto& group : groups) {
+            for (const auto& op : group) {
+                const auto ts = std::visit([] (const auto& o) { return o.ts; }, op);
+                replica_set holders;
+                for (size_t r = 0; r < replicas.replica_count; ++r) {
+                    holders.set(r, ts < outages[r].first || ts > outages[r].second);
+                }
+                placed.push_back(placed_operation{op, valid_set(holders)});
+            }
+        }
+        return placed;
+    }
+    std::vector<replica_set> palette;
+    if (mode == 1) {
+        if (tests::random::get_bool()) {
+            palette.push_back(all_replicas);
+        }
+        for (int n = tests::random::get_int(1, 2); n > 0; --n) {
+            palette.push_back(random_set());
+        }
+    }
+    for (const auto& group : groups) {
+        const auto holders = palette.empty() ? random_set() : palette[tests::random::get_int<size_t>(0, palette.size() - 1)];
+        for (const auto& op : group) {
+            placed.push_back(placed_operation{op, holders});
+        }
     }
     return placed;
 }
 
-// A random query, which may read at SERIAL. Only a query of one partition can
-// read at SERIAL. Few random queries read one partition, so a quarter of the
-// others read one of the keys instead, at SERIAL.
-std::pair<select_query, bool> random_query_and_serial() {
-    auto q = random_query();
+// A random query of a history of `shape`, which may read at SERIAL. Only a
+// query of one partition can read at SERIAL. Few random queries read one
+// partition, so a quarter of the others read one of the keys instead, at
+// SERIAL.
+std::pair<select_query, bool> random_query_and_serial(const history_shape& shape) {
+    auto q = random_query(shape);
     if (q.partitions && q.partitions->size() == 1) {
         return {std::move(q), tests::random::get_bool()};
     }
@@ -1160,7 +1221,7 @@ std::pair<select_query, bool> random_query_and_serial() {
     }
     // A query of given partitions does not restrict the partition key.
     std::erase_if(q.filter, [] (const predicate& p) { return p.col == column::pk; });
-    q.partitions = std::vector<int32_t>{tests::random::get_int<int32_t>(1, 5)};
+    q.partitions = std::vector<int32_t>{tests::random::get_int<int32_t>(1, shape.partitions + 1)};
     return {std::move(q), true};
 }
 
@@ -1201,7 +1262,8 @@ read_options random_options(read_options opts) {
 
 } // anonymous namespace
 
-// The general test. It draws random histories on random replicas. It reads
+// The general test. It draws random histories of random shapes on random
+// replicas, see history_shape and random_placement(). It reads
 // each history with ten random queries and random options: page sizes, byte
 // and tombstone limits, cluster features, an old coordinator, serial reads
 // of one partition, a querier cache, repairs, a forged paging state and a
@@ -1232,10 +1294,15 @@ SEASTAR_THREAD_TEST_CASE(test_general) {
         for (int i = 0; i < history_count && !stopped(); ++i) {
             const auto replicas = random_replicas();
             // Longer histories give denser partitions and longer runs of
-            // tombstones.
-            const auto h = random_placement(random_history(std::array{6, 12, 24}[tests::random::get_int(0, 2)]), replicas);
+            // tombstones. The shape decides how many partitions and rows the
+            // writes share, and whether some writes repeat over runs of rows.
+            const auto shape = random_shape();
+            // A wide shape spreads its writes over many partitions, so it
+            // gets more of them.
+            const auto max_groups = shape.max_partition_run > 1 ? std::array{12, 24, 48} : std::array{6, 12, 24};
+            const auto h = random_placement(random_history_groups(max_groups[tests::random::get_int(0, 2)], shape), replicas);
             for (int j = 0; j < 10 && !stopped(); ++j) {
-                auto [q, serial] = random_query_and_serial();
+                auto [q, serial] = random_query_and_serial(shape);
                 read_case c{h, std::move(q), random_options(replicas)};
                 c.options.serial = serial;
                 testlog.debug("Running {}", describe(c));
