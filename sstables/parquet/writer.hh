@@ -157,6 +157,8 @@ struct writer_config {
     compression_codec codec = compression_codec::uncompressed;
     /// The level of ZSTD and GZIP. The library's default if unset.
     std::optional<int> compression_level;
+    /// The footer's created_by. The sstable writer sets it to
+    /// `scylla version <version>`.
     sstring created_by = "scylla";
 };
 

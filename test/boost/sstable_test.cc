@@ -1136,7 +1136,7 @@ BOOST_AUTO_TEST_CASE(test_mu_parquet_predicates) {
     BOOST_CHECK(has_compression_info_or_crc(mu));
     BOOST_CHECK(!has_m_format_checksums(mu_parquet));
     BOOST_CHECK(!supports_compact_storage(mu_parquet));
-    BOOST_CHECK(!is_writable(mu_parquet));
+    BOOST_CHECK(is_writable(mu_parquet));
     for (auto pred : {has_summary_and_index, has_mx_promoted_index, has_serialization_header, has_compaction_ancestors,
             has_correct_max_deletion_time, has_correct_min_max_column_names, has_originating_host_id, has_m_format_filter,
             uses_legacy_dk_order, index_keys_have_canonical_nans_and_varints, supports_incompatible_features,
@@ -1175,10 +1175,9 @@ BOOST_AUTO_TEST_CASE(test_mu_parquet_file_names) {
     BOOST_CHECK_EQUAL(mu_parquet_components.size() + 2, sstable_version_constants::get_component_map(mu).size());
 }
 
-// The Parquet writer and reader do not exist yet. Writing a `mu_parquet`
-// sstable must fail with an exception, not crash. Without the writer, there
-// is no `mu_parquet` sstable to load.
-SEASTAR_TEST_CASE(test_mu_parquet_is_not_supported_yet) {
+// The Parquet reader does not exist yet. Writing a `mu_parquet` sstable
+// works, and loading it must fail with an exception, not crash.
+SEASTAR_TEST_CASE(test_mu_parquet_load_is_not_supported_yet) {
     return test_env::do_with_async([] (test_env& env) {
         simple_schema ss;
         auto s = ss.schema();
@@ -1189,8 +1188,10 @@ SEASTAR_TEST_CASE(test_mu_parquet_is_not_supported_yet) {
         BOOST_CHECK_EQUAL(sst->get_format(), sstable_format_types::big);
         BOOST_CHECK_EQUAL(sst->get_disk_version(), sstable_disk_version_types::mu);
         auto rd = make_mutation_reader_from_mutations(s, env.make_reader_permit(), mut);
-        BOOST_REQUIRE_THROW(sst->write_components(std::move(rd), 1, s, env.manager().configure_writer("test"), encoding_stats{}).get(),
-                std::runtime_error);
+        sst->write_components(std::move(rd), 1, s, env.manager().configure_writer("test"), encoding_stats{}).get();
+
+        auto sst2 = env.make_sstable(s, sst->generation(), sstable_version_types::mu_parquet);
+        BOOST_REQUIRE_THROW(sst2->load(s->get_sharder()).get(), std::runtime_error);
     });
 }
 
