@@ -218,7 +218,8 @@ add_scylla_test(observable_test
 # optional_tests in test/boost/test_config.yaml.
 if(TARGET Parquet::parquet_shared)
   foreach(name
-      parquet_codec_test)
+      parquet_codec_test
+      parquet_encoding_test)
     add_scylla_test(${name}
       KIND SEASTAR
       LIBRARIES
