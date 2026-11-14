@@ -1392,7 +1392,7 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
 
     hs::get_chosen_sstable_version.set(r, [&db] (std::unique_ptr<http::request> req) {
         return smp::submit_to(0, [&db] {
-            auto format = db.local().get_user_sstables_manager().get_preferred_sstable_version();
+            auto format = db.local().get_user_sstables_manager().choose_default_sstable_version();
             return make_ready_future<json::json_return_type>(seastar::to_sstring(format));
         });
     });
