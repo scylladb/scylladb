@@ -219,7 +219,8 @@ add_scylla_test(observable_test
 if(TARGET Parquet::parquet_shared)
   foreach(name
       parquet_codec_test
-      parquet_encoding_test)
+      parquet_encoding_test
+      parquet_writer_test)
     add_scylla_test(${name}
       KIND SEASTAR
       LIBRARIES
