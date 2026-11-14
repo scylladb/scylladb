@@ -3064,9 +3064,9 @@ static std::vector<data_file> read_data_files(sharded<replica::database>& db, ta
 // Checks that every sample is a full chunk of some data component, so that
 // it contains no uninitialized bytes. Returns the versions of the sstables
 // that the samples come from.
-static std::set<sstables::sstable_version_types> check_samples(const utils::chunked_vector<temporary_buffer<char>>& samples,
+static sstables::sstable_version_set check_samples(const utils::chunked_vector<temporary_buffer<char>>& samples,
         const std::vector<data_file>& data_files, uint64_t chunk_size) {
-    std::set<sstables::sstable_version_types> versions;
+    sstables::sstable_version_set versions;
     for (const auto& sample : samples) {
         BOOST_REQUIRE_EQUAL(sample.size(), chunk_size);
         const std::string_view s(sample.get(), sample.size());
@@ -3109,8 +3109,12 @@ SEASTAR_TEST_CASE(test_sample_data_files_mixed_formats) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
         const auto id = make_table_for_sampling(e, "t", {"me", "mu", "me", "mu"});
         const auto data_files = read_data_files(e.db(), id);
-        const auto all_versions = std::set{sstables::sstable_version_types::me, sstables::sstable_version_types::mu};
-        BOOST_REQUIRE((data_files | std::views::transform(&data_file::version) | std::ranges::to<std::set>()) == all_versions);
+        const auto all_versions = sstables::sstable_version_set{sstables::sstable_version_types::me, sstables::sstable_version_types::mu};
+        sstables::sstable_version_set data_file_versions;
+        for (const auto& f : data_files) {
+            data_file_versions.insert(f.version);
+        }
+        BOOST_REQUIRE(data_file_versions == all_versions);
 
         // Samples smaller than a chunk start at a random place in a chunk.
         // Larger samples continue into the next chunks.
