@@ -635,9 +635,16 @@ static sstring toc_filename(const sstring& dir, schema_ptr schema, sstables::gen
 }
 
 future<shared_sstable> test_env::reusable_sst(schema_ptr schema, sstring dir, sstables::generation_type generation) {
+    // The file names hold the disk version, which `mu_parquet` shares with
+    // `mu`. Loading resolves the version from the TOC, as a loader does.
     for (auto v : std::views::reverse(all_sstable_versions)) {
+        if (has_parquet_data_file(v)) {
+            continue;
+        }
         if (co_await file_exists(toc_filename(dir, schema, generation, v))) {
-            co_return co_await reusable_sst(schema, dir, generation, v);
+            auto sst = make_sstable(schema, dir, generation, disk_version_of(v));
+            co_await sst->load(schema->get_sharder(), sstables::sstable_open_config{.load_first_and_last_position_metadata = true});
+            co_return sst;
         }
     }
     throw sst_not_found(dir, generation);

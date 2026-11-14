@@ -522,10 +522,9 @@ static schema_ptr large_partition_schema() {
     return s;
 }
 
-static future<shared_sstable> load_large_partition_sst(test_env& env, const sstables::sstable::version_types version) {
-    auto s = large_partition_schema();
-    auto dir = get_test_dir("large_partition", s);
-    return env.reusable_sst(std::move(s), std::move(dir), 3, version);
+// Must run in a thread.
+static shared_sstable load_large_partition_sst(test_env& env, const resource_sstable_variant& variant) {
+    return load_resource_sstable(env, large_partition_schema(), "large_partition", 3, variant);
 }
 
 // This is a rudimentary test that reads an sstable exported from Cassandra
@@ -533,13 +532,13 @@ static future<shared_sstable> load_large_partition_sst(test_env& env, const ssta
 // is read from disk, as an unparsed array, and doesn't actually use it to
 // search for anything.
 SEASTAR_TEST_CASE(promoted_index_read) {
-  return for_each_sstable_version([] (const sstables::sstable::version_types version) {
-    if (!has_summary_and_index(version)) {
+  return for_each_resource_sstable_variant([] (const resource_sstable_variant& variant) {
+    if (!has_summary_and_index(variant.version)) {
         // This test is so basic that updating it to support `ms` sstables is not worth the effort.
         return make_ready_future<>();
     }
-    return test_env::do_with_async([version] (test_env& env) {
-        auto sstp = load_large_partition_sst(env, version).get();
+    return test_env::do_with_async([variant] (test_env& env) {
+        auto sstp = load_large_partition_sst(env, variant);
         std::vector<sstables::test::index_entry> vec = sstables::test(sstp).read_indexes(env.make_reader_permit()).get();
         BOOST_REQUIRE(vec.size() == 1);
         BOOST_REQUIRE(vec[0].promoted_index_size > 0);
@@ -646,9 +645,9 @@ static future<int> count_rows(test_env& env, sstable_ptr sstp, schema_ptr s, sst
 // of read from disk, add printouts to the row reading code.
 SEASTAR_TEST_CASE(sub_partition_read) {
   schema_ptr s = large_partition_schema();
-  return for_each_sstable_version([s] (const sstables::sstable::version_types version) {
-    return test_env::do_with_async([s, version] (test_env& env) {
-        auto sstp = load_large_partition_sst(env, version).get();
+  return for_each_resource_sstable_variant([s] (const resource_sstable_variant& variant) {
+    return test_env::do_with_async([s, variant] (test_env& env) {
+        auto sstp = load_large_partition_sst(env, variant);
         {
             auto nrows = count_rows(env, sstp, s, "v1", "18wX", "18xB").get();
             // there should be 5 rows (out of 13520 = 20*26*26) in this range:
@@ -715,9 +714,9 @@ SEASTAR_TEST_CASE(sub_partition_read) {
 // sstable, there is actually just one partition).
 SEASTAR_TEST_CASE(sub_partitions_read) {
   schema_ptr s = large_partition_schema();
-  return for_each_sstable_version([s] (const sstables::sstable::version_types version) {
-   return test_env::do_with_async([s, version] (test_env& env) {
-        auto sstp = load_large_partition_sst(env, version).get();
+  return for_each_resource_sstable_variant([s] (const resource_sstable_variant& variant) {
+   return test_env::do_with_async([s, variant] (test_env& env) {
+        auto sstp = load_large_partition_sst(env, variant);
         auto nrows = count_rows(env, sstp, s, "18wX", "18xB").get();
         BOOST_REQUIRE(nrows == 5);
    });

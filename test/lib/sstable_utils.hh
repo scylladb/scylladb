@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <optional>
 
 #include "sstables/sstables.hh"
@@ -275,11 +277,63 @@ inline auto replacer_fn_no_op() {
     return [](compaction::compaction_completion_desc desc) -> void {};
 }
 
+// The versions of `Versions` for which `Pred` is true.
+template <const auto& Versions, auto Pred>
+consteval auto filter_sstable_versions() {
+    constexpr size_t n = std::ranges::count_if(Versions, Pred);
+    std::array<sstable_version_types, n> r{};
+    std::ranges::copy_if(Versions, r.begin(), Pred);
+    return r;
+}
+
+// Whether test/resource/sstables has sstables of version `v`. A Parquet
+// Data file gets them once its format is frozen.
+constexpr bool has_test_resource_sstables(sstable_version_types v) {
+    return !has_parquet_data_file(v);
+}
+
+// How a test of the sstables in test/resource/sstables gets the sstable of
+// a version.
+enum class resource_sstable_source {
+    // The sstable of the version in test/resource/sstables.
+    stored,
+    // The `mu` sstable in test/resource/sstables, rewritten to the version by
+    // the current writer.
+    rewritten,
+};
+
+struct resource_sstable_variant {
+    sstable_version_types version;
+    resource_sstable_source source = resource_sstable_source::stored;
+};
+
+// The sstables that the tests of test/resource/sstables read: the stored
+// sstable of every version that has one, and the `mu` sstable rewritten to
+// `mu_parquet`. The rewritten ones check the writer and the reader of
+// `mu_parquet` against the same assertions.
+inline constexpr auto resource_sstable_variants = [] {
+    constexpr auto stored = filter_sstable_versions<all_sstable_versions, has_test_resource_sstables>();
+    std::array<resource_sstable_variant, stored.size() + 1> r{};
+    std::ranges::transform(stored, r.begin(), [] (sstable_version_types v) {
+        return resource_sstable_variant{v};
+    });
+    r.back() = {sstable_version_types::mu_parquet, resource_sstable_source::rewritten};
+    return r;
+}();
+
+// The writable versions that can store a compact storage table.
+inline constexpr auto writable_sstable_versions_with_compact_storage = filter_sstable_versions<writable_sstable_versions, supports_compact_storage>();
+
+// The writable versions whose Data file has the mx layout, for the tests
+// of that layout and of its CompressionInfo.db and CRC.db.
+inline constexpr auto writable_sstable_versions_with_mx_data_file = filter_sstable_versions<writable_sstable_versions, has_mx_data_file>();
+
+// Runs `action` for each of resource_sstable_variants.
 template<typename AsyncAction>
-requires requires (AsyncAction aa, sstables::sstable::version_types& c) { { aa(c) } -> std::same_as<future<>>; }
+requires requires (AsyncAction aa, const resource_sstable_variant& v) { { aa(v) } -> std::same_as<future<>>; }
 inline
-future<> for_each_sstable_version(AsyncAction action) {
-    return seastar::do_for_each(all_sstable_versions, std::move(action));
+future<> for_each_resource_sstable_variant(AsyncAction action) {
+    return seastar::do_for_each(resource_sstable_variants, std::move(action));
 }
 
 } // namespace sstables
