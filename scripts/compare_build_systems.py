@@ -919,6 +919,7 @@ def run_cmake_configure(repo_root, mode, tmpdir, quiet=False):
         "cmake",
         f"-DCMAKE_BUILD_TYPE={cmake_type}",
         f"-DCMAKE_PREFIX_PATH={build_dir / 'conan' / 'cmake'}",
+        "-DScylla_USE_CONAN=ON",
         f"-DCMAKE_MAKE_PROGRAM={ninja}",
         "-DCMAKE_C_COMPILER=clang",
         "-DCMAKE_CXX_COMPILER=clang++",
