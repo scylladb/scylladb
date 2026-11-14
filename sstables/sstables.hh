@@ -135,6 +135,13 @@ struct sstable_writer_config {
     sstring origin;
     bool correct_pi_block_width = true;
     uint32_t large_data_records_per_sstable = 10;
+    // The tunables of the writer of a Parquet Data file (`has_parquet_data_file()`),
+    // in bytes. See writer_config in sstables/parquet/writer.hh. A tunable that
+    // is unset keeps the default of writer_config. Tests set them.
+    std::optional<uint64_t> parquet_row_group_size;
+    std::optional<uint64_t> parquet_page_set_size;
+    std::optional<uint64_t> parquet_min_page_size;
+    std::optional<uint64_t> parquet_dictionary_page_limit;
 
 private:
     explicit sstable_writer_config() {}
