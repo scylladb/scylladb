@@ -22,6 +22,8 @@
 #include "sstables/sstable_directory.hh"
 #include "replica/distributed_loader.hh"
 #include "replica/global_table_ptr.hh"
+#include "compaction/resharding.hh"
+#include "test/lib/random_utils.hh"
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/tmpdir.hh"
@@ -798,8 +800,104 @@ SEASTAR_TEST_CASE(sstable_directory_shared_sstables_reshard_respect_max_threshol
             return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_table_storage(), generation, sstables::sstable_state::upload);
         };
         distributed_loader_for_tests::reshard(sstdir, e.db(), "ks", "cf", std::move(make_sstable)).get();
-        verify_that_all_sstables_are_local(sstdir, 2 * this_smp_shard_count() * this_smp_shard_count()).get();
+        // Every job writes an sstable to every shard, and jobs are packed up to max_threshold sstables.
+        auto max_threshold = cf.schema()->max_compaction_threshold();
+        auto jobs = (num_sstables + max_threshold - 1) / max_threshold;
+        verify_that_all_sstables_are_local(sstdir, jobs * this_smp_shard_count()).get();
       });
+    });
+}
+
+// Resharding limits each job by space, by max_threshold, and to sstables with a common owner shard,
+// while producing as few jobs as possible, but no fewer than the fair share of work requires.
+SEASTAR_TEST_CASE(sstable_directory_reshard_jobs_respect_limits) {
+    return sstables::test_env::do_with_async([] (test_env& env) {
+        auto sst = make_sstable_for_this_shard(std::bind(new_env_sstable, std::ref(env)));
+
+        constexpr uint64_t MB = 1024 * 1024;
+        constexpr unsigned num_shards = 8;
+        constexpr size_t max_sstables_per_job = 32;
+
+        // Open infos of the shared sstables, with the given sizes and owners.
+        auto make_infos = [&] (const std::vector<std::pair<uint64_t, std::vector<shard_id>>>& sstables) {
+            utils::chunked_vector<sstables::foreign_sstable_open_info> infos;
+            for (const auto& [size, owners] : sstables) {
+                auto info = sst->get_open_info().get();
+                info.bytes_on_disk = size;
+                info.uncompressed_data_size = size;
+                info.owners = owners;
+                infos.push_back(std::move(info));
+            }
+            return infos;
+        };
+        auto total_size = [] (const auto& sstables) {
+            return std::ranges::fold_left(sstables | std::views::keys, uint64_t(0), std::plus{});
+        };
+
+        auto verify_jobs = [&] (const std::vector<std::pair<uint64_t, std::vector<shard_id>>>& sstables, uint64_t max_job_size, uint64_t fair_share) {
+            auto jobs = compaction::make_reshard_jobs(make_infos(sstables), max_job_size, max_sstables_per_job, fair_share).get();
+
+            size_t sstables_in_jobs = 0;
+            uint64_t size_of_jobs = 0;
+            for (const auto& job : jobs) {
+                BOOST_REQUIRE(!job.info_vec.empty());
+                BOOST_REQUIRE_LE(job.info_vec.size(), max_sstables_per_job);
+                auto size = std::ranges::fold_left(job.info_vec | std::views::transform(&sstables::foreign_sstable_open_info::bytes_on_disk), uint64_t(0), std::plus{});
+                BOOST_REQUIRE_EQUAL(job.bytes_on_disk, size);
+                // Only an sstable bigger than the budget may exceed it, and then it's resharded alone.
+                BOOST_REQUIRE(size <= max_job_size || job.info_vec.size() == 1);
+                BOOST_REQUIRE(!job.owners.empty());
+                for (const auto& info : job.info_vec) {
+                    for (auto owner : job.owners) {
+                        BOOST_REQUIRE(std::ranges::contains(info.owners, owner));
+                    }
+                }
+                sstables_in_jobs += job.info_vec.size();
+                size_of_jobs += size;
+            }
+            BOOST_REQUIRE_EQUAL(sstables_in_jobs, sstables.size());
+            BOOST_REQUIRE_EQUAL(size_of_jobs, total_size(sstables));
+            BOOST_REQUIRE_GE(jobs.size(), (total_size(sstables) + fair_share - 1) / fair_share);
+            return jobs;
+        };
+
+        std::vector<shard_id> all_shards = std::views::iota(0u, num_shards) | std::ranges::to<std::vector>();
+
+        // Plenty of space: sstables are packed up to max_threshold, into no more jobs than that, or than the fair share requires.
+        {
+            std::vector<std::pair<uint64_t, std::vector<shard_id>>> sstables(100, {10 * MB, all_shards});
+            for (unsigned shards : {1u, num_shards}) {
+                auto fair_share = (total_size(sstables) + shards - 1) / shards;
+                auto jobs = verify_jobs(sstables, std::numeric_limits<uint64_t>::max(), fair_share);
+                BOOST_REQUIRE_EQUAL(jobs.size(), std::max<size_t>((sstables.size() + max_sstables_per_job - 1) / max_sstables_per_job, shards));
+            }
+        }
+
+        // Little space: jobs are limited by it, and sstables bigger than it are resharded alone.
+        {
+            std::vector<std::pair<uint64_t, std::vector<shard_id>>> sstables;
+            for (unsigned i = 0; i < 200; ++i) {
+                sstables.emplace_back(tests::random::get_int<uint64_t>(1, 100 * MB), all_shards);
+            }
+            sstables.emplace_back(300 * MB, all_shards);
+            auto max_job_size = 200 * MB;
+            auto jobs = verify_jobs(sstables, max_job_size, total_size(sstables));
+            // Packing leaves no job that could be merged into another without exceeding the budget,
+            // so there are no more than twice as many jobs as the budget strictly requires.
+            BOOST_REQUIRE_LE(jobs.size(), 2 * (total_size(sstables) + max_job_size - 1) / max_job_size + 1);
+        }
+
+        // Sstables only go together with others they have a common owner with.
+        {
+            std::vector<std::pair<uint64_t, std::vector<shard_id>>> sstables;
+            for (unsigned i = 0; i < 200; ++i) {
+                auto first = tests::random::get_int<shard_id>(0, num_shards - 1);
+                auto count = tests::random::get_int<shard_id>(1, num_shards - first);
+                sstables.emplace_back(tests::random::get_int<uint64_t>(1, 100 * MB),
+                        std::views::iota(first, first + count) | std::ranges::to<std::vector>());
+            }
+            verify_jobs(sstables, 500 * MB, (total_size(sstables) + num_shards - 1) / num_shards);
+        }
     });
 }
 

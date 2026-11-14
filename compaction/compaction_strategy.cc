@@ -736,10 +736,14 @@ compaction_strategy make_compaction_strategy(compaction_strategy_type strategy, 
     return compaction_strategy(std::move(impl));
 }
 
+future<uint64_t> free_space_per_shard(const sstables::storage& storage) {
+    co_return co_await storage.free_space() / this_smp_shard_count();
+}
+
 future<reshape_config> make_reshape_config(const sstables::storage& storage, reshape_mode mode) {
     co_return reshape_config{
         .mode = mode,
-        .free_storage_space = co_await storage.free_space() / this_smp_shard_count(),
+        .free_storage_space = co_await free_space_per_shard(storage),
     };
 }
 
