@@ -1175,9 +1175,9 @@ BOOST_AUTO_TEST_CASE(test_mu_parquet_file_names) {
     BOOST_CHECK_EQUAL(mu_parquet_components.size() + 2, sstable_version_constants::get_component_map(mu).size());
 }
 
-// A `mu_parquet` sstable loads. A compact storage table cannot load it,
-// because the reader takes the column names from the serialization header,
-// which a dense table does not follow.
+// A `mu_parquet` sstable loads and reads back what was written. A compact
+// storage table cannot load it, because the reader takes the column names
+// from the serialization header, which a dense table does not follow.
 SEASTAR_TEST_CASE(test_mu_parquet_load) {
     return test_env::do_with_async([] (test_env& env) {
         auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
@@ -1196,6 +1196,9 @@ SEASTAR_TEST_CASE(test_mu_parquet_load) {
 
         auto sst2 = env.make_sstable(s, sst->generation(), sstable_version_types::mu_parquet);
         sst2->load(s->get_sharder()).get();
+        assert_that(sst2->make_reader(s, env.make_reader_permit(), query::full_partition_range, s->full_slice()))
+                .produces(mut)
+                .produces_end_of_stream();
 
         auto compact = schema_builder(s).with(schema_builder::compact_storage::yes).build();
         auto sst3 = env.make_sstable(compact, sst->generation(), sstable_version_types::mu_parquet);
@@ -1227,9 +1230,7 @@ SEASTAR_TEST_CASE(test_resolve_version_from_toc) {
         auto mut = mutation(s, partition_key::from_single_value(*s, int32_type->decompose(1)));
         mut.set_cell(clustering_key::make_empty(), "v", data_value(3), api::new_timestamp());
 
-        // `mu_parquet` is left out, because sstables of that version cannot
-        // be read.
-        for (auto version : {sstable_version_types::mu}) {
+        for (auto version : {sstable_version_types::mu, sstable_version_types::mu_parquet}) {
             auto other = version == sstable_version_types::mu ? sstable_version_types::mu_parquet : sstable_version_types::mu;
             auto sst = make_sstable_containing(env.make_sstable(s, version), {mut}).get();
 
