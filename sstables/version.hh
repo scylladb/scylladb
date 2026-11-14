@@ -244,14 +244,6 @@ constexpr bool writes_columns_in_schema_order(sstable_version_types v) {
     return version_is_one_of(v, {mu, mu_parquet});
 }
 
-// Returns true if `a` is an older version than `b`. This is the only order
-// between versions. `upgradesstables` uses it to find the sstables that a
-// newer version supersedes. It compares the enumerators, so it counts
-// `mu_parquet` as newer than `mu`.
-constexpr bool is_older_version(sstable_version_types a, sstable_version_types b) {
-    return std::to_underlying(a) < std::to_underlying(b);
-}
-
 // A set of sstable versions, or of disk versions.
 template <typename Version>
 class basic_sstable_version_set {
