@@ -21,6 +21,7 @@ no_parallel_cases:
 # and they are skipped
 optional_tests:
     - parquet_codec_test
+    - parquet_encoding_test
 # Enable compaction groups on tests except on a few, listed below
 all_can_run_compaction_groups_except:
     - exceptions_test
