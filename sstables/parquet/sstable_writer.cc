@@ -228,7 +228,8 @@ public:
         _cfg.monitor->on_write_started(_progress);
         const auto wc = make_writer_config(_cfg, s.get_compressor_params());
         _mapping.emplace(s, _header, *_data_writer, wc,
-                _sst.manager().register_parquet_writer(wc.page_set_size, wc.row_group_size));
+                _sst.manager().register_parquet_writer(wc.page_set_size, wc.row_group_size),
+                _cfg.parquet_random_row_defaults_seed ? make_random_row_defaults_policy(*_cfg.parquet_random_row_defaults_seed) : nullptr);
     }
 
     ~sstable_writer_impl() {

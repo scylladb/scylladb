@@ -146,6 +146,9 @@ struct sstable_writer_config {
     std::optional<uint64_t> parquet_page_set_size;
     std::optional<uint64_t> parquet_min_page_size;
     std::optional<uint64_t> parquet_dictionary_page_limit;
+    // For tests: the Parquet writer picks the defaults of each row at random,
+    // with this seed. See make_random_row_defaults_policy().
+    std::optional<uint64_t> parquet_random_row_defaults_seed;
 
 private:
     explicit sstable_writer_config() {}
