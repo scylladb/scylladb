@@ -703,6 +703,8 @@ public:
             }
             _action = action::released;
         }
+        // Whether replace(), remove() or release_to() was called.
+        bool changed() const noexcept { return _action != action::keep; }
     };
 
     // Calls func(block_index, block_being_rebuilt&) for each block in index order.

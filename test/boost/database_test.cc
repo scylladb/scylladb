@@ -73,6 +73,7 @@
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/core/with_timeout.hh>
 #include "service/qos/service_level_controller.hh"
+#include "service/storage_proxy.hh"
 #include "service/storage_service.hh"
 #include "locator/tablets.hh"
 
@@ -131,6 +132,18 @@ static future<> apply_mutation(sharded<replica::database>& sharded_db, table_id 
         });
     });
 }
+
+namespace service {
+
+struct storage_proxy_tester {
+    static auto read_row_digest(storage_proxy& sp, locator::effective_replication_map_ptr erm, schema_ptr s,
+            lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr) {
+        return sp.query_result_local(std::move(erm), std::move(s), std::move(cmd), pr,
+                query::result_options::only_digest(query::digest_algorithm::xxHash_row), nullptr, db::no_timeout, std::monostate());
+    }
+};
+
+} // namespace service
 
 BOOST_AUTO_TEST_SUITE(database_test)
 
@@ -3990,6 +4003,47 @@ SEASTAR_TEST_CASE(test_sample_data_files_with_replacement) {
                 BOOST_REQUIRE_LT(distinct.size(), samples.size());
             }
         }
+    });
+}
+
+// All-columns xxHash_row digest reads must leave a cached hash in the rows they read.
+SEASTAR_TEST_CASE(test_digest_reads_cache_row_hashes) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE ks.cf (pk int, ck int, v int, PRIMARY KEY (pk, ck))").get();
+        auto& table = e.local_db().find_column_family("ks", "cf");
+        const auto s = table.schema();
+        const auto id = s->id();
+
+        auto check = [&] (int32_t pk, std::function<dht::partition_range(const dht::decorated_key&)> make_range) {
+            e.execute_cql(format("INSERT INTO ks.cf (pk, ck, v) VALUES ({}, 0, 1)", pk)).get();
+            e.db().invoke_on_all([id] (replica::database& db) { return db.find_column_family(id).flush(); }).get();
+            const auto dk = dht::decorate_key(*s, partition_key::from_single_value(*s, int32_type->decompose(pk)));
+            const auto shard = table.shard_for_reads(dk.token());
+            auto cmd = make_lw_shared<query::read_command>(id, s->version(), s->full_slice(),
+                    query::max_result_size(std::numeric_limits<size_t>::max()), query::tombstone_limit::max);
+            const auto range = make_range(dk);
+            service::storage_proxy_tester::read_row_digest(e.get_storage_proxy().local(), table.get_effective_replication_map(), s, cmd, range).get();
+            BOOST_REQUIRE(e.db().invoke_on(shard, [&] (replica::database& db) {
+                auto& cache = db.find_column_family(id).get_row_cache();
+                return with_allocator(cache.get_cache_tracker().allocator(), [&] {
+                    size_t rows = 0;
+                    for (auto& r : cache.lookup(dk).partition().version()->partition().clustered_rows()) {
+                        if (!r.dummy()) {
+                            ++rows;
+                            if (!r.row().cells().row_hash()) {
+                                return false;
+                            }
+                        }
+                    }
+                    return rows == 1;
+                });
+            }).get());
+        };
+
+        testlog.info("single partition");
+        check(0, [] (const dht::decorated_key& dk) { return dht::partition_range::make_singular(dk); });
+        testlog.info("range scan");
+        check(1, [] (const dht::decorated_key&) { return dht::partition_range::make_open_ended_both_sides(); });
     });
 }
 
