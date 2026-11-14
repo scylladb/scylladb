@@ -153,6 +153,17 @@ public:
     /// The input that follows the values decoded so far. Meaningful only at
     /// the end of a run, for example after the last value of a page.
     const byte_reader& input() const noexcept { return _in; }
+
+    /// Whether the values decoded so far used all of the input: no input
+    /// follows them, except the padding of their bit-packed group. Call it
+    /// after the last value.
+    bool exhausted() const noexcept {
+        // A bit-packed run holds whole groups of 8 values, and a group is
+        // loaded when its first value is read. So the values left in the
+        // run are the rest of the current group and 8 for each group not
+        // yet loaded. Fewer than 8 are the padding of the current group.
+        return !_in.remaining() && (_repeated ? _left == 0 : _left < 8);
+    }
 };
 
 /// Estimates, in constant time per value, the size of the RLE/bit-packing
