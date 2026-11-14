@@ -220,6 +220,8 @@ public:
     // Nodes report the unrepaired size of each tablet replica in their load stats, and the
     // load balancer may trigger auto repair on it.
     gms::feature tablet_unrepaired_load_stats { *this, "TABLET_UNREPAIRED_LOAD_STATS"sv };
+    // Replicas understand query::digest_algorithm::xxHash_row.
+    gms::feature digest_row_hash { *this, "DIGEST_ROW_HASH"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a
