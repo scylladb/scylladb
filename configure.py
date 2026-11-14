@@ -645,6 +645,7 @@ scylla_tests = set([
     'test/boost/parquet_encoding_test',
     'test/boost/parquet_mapping_test',
     'test/boost/parquet_reader_test',
+    'test/boost/parquet_sstable_writer_test',
     'test/boost/parquet_writer_test',
     'test/boost/partitioner_test',
     'test/boost/position_range_utils_test',
@@ -1783,6 +1784,7 @@ arrow_tests = set([
     'test/boost/parquet_encoding_test',
     'test/boost/parquet_mapping_test',
     'test/boost/parquet_reader_test',
+    'test/boost/parquet_sstable_writer_test',
     'test/boost/parquet_writer_test',
 ])
 arrow_test_sources = set(t + '.cc' for t in arrow_tests)
