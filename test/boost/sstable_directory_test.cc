@@ -1077,6 +1077,55 @@ SEASTAR_TEST_CASE(sstable_directory_reshard_twcs_keeps_windows_apart) {
     });
 }
 
+// Resharding writes the output of each job on a shard as a run of sstables no bigger than
+// the strategy's maximum sstable size.
+static void test_reshard_respects_max_sstable_size(sstring compaction_class) {
+    if (this_smp_shard_count() == 1) {
+        fmt::print("Skipping test_reshard_respects_max_sstable_size, smp == 1\n");
+        return;
+    }
+
+    do_with_cql_env_thread([&] (cql_test_env& e) {
+        e.execute_cql(seastar::format("create table cf (p text PRIMARY KEY, c blob) with compaction = "
+                "{{'class': '{}', 'sstable_size_in_mb': '1'}}", compaction_class)).get();
+        constexpr uint64_t max_sstable_size = 1024 * 1024;
+        constexpr size_t value_size = 8 * 1024;
+        // Every shard gets about 3MB from every input sstable.
+        constexpr unsigned partitions_per_shard = 3 * max_sstable_size / value_size;
+
+        // Whether every shard has a run of more than one resharded sstable.
+        std::vector<char> found_multi_sstable_run(this_smp_shard_count(), false);
+        reshard_shared_sstables(e, 2 * this_smp_shard_count(), [] (replica::table& cf, sstables::generation_type generation, unsigned) {
+            make_sstable_for_all_shards(cf, sstables::sstable_state::upload, generation, this_smp_shard_count(), partitions_per_shard, 0,
+                    data_value(tests::random::get_bytes(value_size)));
+        }, [&] (std::vector<sstables::shared_sstable> sstables) {
+            std::map<sstables::run_id, std::vector<sstables::shared_sstable>> runs;
+            for (auto& sst : sstables) {
+                // The writer stops at the first partition boundary past the limit.
+                THREADSAFE_BOOST_REQUIRE(sst->data_size() <= max_sstable_size + 2 * value_size);
+                runs[sst->run_identifier()].push_back(std::move(sst));
+            }
+            for (auto& [_, run] : runs) {
+                // The sstables of a run must not overlap.
+                const auto& s = *run.front()->get_schema();
+                std::ranges::sort(run, [&] (const auto& a, const auto& b) {
+                    return a->get_first_decorated_key().tri_compare(s, b->get_first_decorated_key()) < 0;
+                });
+                for (size_t i = 1; i < run.size(); ++i) {
+                    THREADSAFE_BOOST_REQUIRE(run[i - 1]->get_last_decorated_key().tri_compare(s, run[i]->get_first_decorated_key()) < 0);
+                }
+                found_multi_sstable_run[this_shard_id()] |= run.size() > 1;
+            }
+        });
+
+        BOOST_REQUIRE(std::ranges::all_of(found_multi_sstable_run, std::identity{}));
+    }).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(sstable_directory_reshard_ics_respects_fragment_size) {
+    test_reshard_respects_max_sstable_size("IncrementalCompactionStrategy");
+}
+
 SEASTAR_THREAD_TEST_CASE(test_multiple_data_dirs) {
     std::vector<tmpdir> data_dirs;
     data_dirs.resize(2);
