@@ -1752,6 +1752,12 @@ tests_not_using_seastar_test_framework = set([
     'test/unit/cross_shard_barrier_test',
 ]) | pure_boost_tests
 
+# Tests that use Arrow C++ as the reference Parquet implementation.
+# Arrow is linked into these test binaries only, never into scylla.
+arrow_tests = set([
+])
+arrow_test_sources = set(t + '.cc' for t in arrow_tests)
+
 
 COVERAGE_INST_FLAGS = ['-fprofile-instr-generate', '-fcoverage-mapping', f'-fprofile-list=./{PROFILES_LIST_FILE_NAME}']
 if args.coverage:
@@ -2057,6 +2063,15 @@ build_modes =  {m: modes[m] for m in selected_modes}
 
 buildfile_final_name = args.buildfile_final_name or args.buildfile
 
+# conandata.yml lists Arrow, so Conan always provides it. With --no-conan,
+# Arrow is optional. Without it, the tests that use it are not built, and
+# test.py skips them. See optional_tests in test/boost/test_config.yaml.
+have_parquet = not args.skip_conan or have_pkg('parquet')
+if not have_parquet:
+    print('Parquet (Arrow C++) not found, the tests that use it will not be built')
+    tests -= arrow_tests
+    all_artifacts -= arrow_tests
+
 if args.artifacts:
     build_artifacts = set()
     for artifact in args.artifacts:
@@ -2148,6 +2163,9 @@ def conan_pkg_config_dependencies(install_result):
             continue
 
         node = graph['nodes'][node_id]
+        # Only some tests link a test dependency. See conan_test_flags().
+        if node['name'] in conan_test_libraries:
+            continue
         properties = node['cpp_info']['root']['properties'] or {}
         package = properties.get('pkg_config_name') or node['name']
         if package != 'none':
@@ -2156,28 +2174,51 @@ def conan_pkg_config_dependencies(install_result):
     return packages
 
 
-def conan_libraries():
-    """Return the packages that conandata.yml lists, as two dicts of Conan name to pkg-config name.
+def conan_requirements():
+    """Return the packages that conandata.yml lists."""
+    with open(Path(curdir) / CONAN_DATA_FILE) as conan_data_file:
+        return yaml.safe_load(conan_data_file)['requirements']
 
-    The first holds the packages that Scylla links, the second the ones that
-    Seastar consumes and Scylla does not ("seastar_dependency: true"). Scylla
-    picks the latter up through seastar.pc, so they are kept out of its own
-    compile and link flags; configure_seastar() points Seastar at them.
+
+def conan_libraries(requirements):
+    """Return the packages that conandata.yml lists, as three dicts of Conan name to pkg-config name.
+
+    The first holds the packages that Scylla links. The second holds the ones
+    that Seastar consumes and Scylla does not ("seastar_dependency: true").
+    Scylla picks them up through seastar.pc, so they are kept out of its own
+    compile and link flags; configure_seastar() points Seastar at them. The
+    third holds the ones that only some tests link ("test_dependency: true").
 
     A header-only package has nothing to link and no pkg-config name. It is
-    left out of the first dict, and its name in the second is None.
+    left out of the first and the third dicts, and its name in the second is None.
     """
-    with open(Path(curdir) / CONAN_DATA_FILE) as conan_data_file:
-        requirements = yaml.safe_load(conan_data_file)['requirements']
     scylla_libraries = {}
     seastar_libraries = {}
+    test_libraries = {}
     for requirement in requirements:
         library = requirement.get('library')
         if requirement.get('seastar_dependency', False):
             seastar_libraries[requirement['name']] = library
-        elif library:
+        elif not library:
+            continue
+        elif requirement.get('test_dependency', False):
+            test_libraries[requirement['name']] = library
+        else:
             scylla_libraries[requirement['name']] = library
-    return scylla_libraries, seastar_libraries
+    return scylla_libraries, seastar_libraries, test_libraries
+
+
+def conan_package_arguments(requirements):
+    """Return the "conan install" arguments that set the settings and conf of single packages, from conandata.yml."""
+    arguments = []
+    for requirement in requirements:
+        for key, value in requirement.get('settings', {}).items():
+            arguments.append(f'--settings:host={requirement["name"]}/*:{key}={value}')
+        for key, value in requirement.get('conf', {}).items():
+            # Conan parses a conf value as a Python literal.
+            value = repr(value) if isinstance(value, list) else value
+            arguments.append(f'--conf:host={requirement["name"]}/*:{key}={value}')
+    return arguments
 
 
 def conan_seastar_roots(install_result):
@@ -2307,6 +2348,7 @@ def install_conan_dependencies() -> ConanDependencies:
                 f'--profile:all={conan_profile}',
                 f'--settings:host=build_type={build_type}',
                 f'--conf:host=user.scylla:generator={generator}',
+                *conan_package_arguments(conan_data_requirements),
                 '--build=missing',
                 f'--output-folder={output_folder}',
                 '--format=json',
@@ -2349,7 +2391,8 @@ def install_conan_dependencies() -> ConanDependencies:
         })
 
 
-conan_scylla_libraries, conan_seastar_libraries = conan_libraries()
+conan_data_requirements = conan_requirements()
+conan_scylla_libraries, conan_seastar_libraries, conan_test_libraries = conan_libraries(conan_data_requirements)
 
 if args.skip_conan:
     conan_dependencies = None
@@ -2917,6 +2960,34 @@ if isinstance(conan_dependencies, ConanPkgConfigDependencies):
             for libdir in shlex.split(pkg_config(pkg, '--libs-only-L', pkg_config_path=pkg_config_dir)):
                 modes[mode]['conan_libs'] += f' -Wl,-rpath,{libdir.removeprefix("-L")}'
 
+def conan_test_flags(package, pkg_config_dir):
+    """Return the cflags and libs of a test dependency that Conan installed.
+
+    The libs include an rpath to the package's libraries, which are found
+    nowhere else at runtime.
+    """
+    cflags = pkg_config(package, '--cflags', pkg_config_path=pkg_config_dir)
+    libs = pkg_config(package, '--libs', pkg_config_path=pkg_config_dir)
+    for libdir in shlex.split(pkg_config(package, '--libs-only-L', pkg_config_path=pkg_config_dir)):
+        libs += f' -Wl,-rpath,{libdir.removeprefix("-L")}'
+    return cflags, libs
+
+
+# The parquet package pulls in arrow. Only the tests in arrow_tests use them.
+# conandata.yml lists Arrow as a test dependency, so with Conan it is in
+# Conan's pkg-config directory. With --no-conan, it is the system's Arrow, if
+# any. With --use-cmake, CMake finds it.
+for mode in build_modes:
+    if isinstance(conan_dependencies, ConanPkgConfigDependencies):
+        pkg_config_dir, _ = conan_dependencies.by_mode[mode]
+        modes[mode]['arrow_cflags'], modes[mode]['arrow_libs'] = conan_test_flags('parquet', pkg_config_dir)
+    elif args.skip_conan and have_parquet:
+        modes[mode]['arrow_cflags'] = pkg_config('parquet', '--cflags')
+        modes[mode]['arrow_libs'] = pkg_config('parquet', '--libs')
+    else:
+        modes[mode]['arrow_cflags'] = ''
+        modes[mode]['arrow_libs'] = ''
+
 user_cflags += ' -fvisibility-inlines-hidden'
 user_ldflags += ' -fvisibility-inlines-hidden'
 if args.staticcxx:
@@ -3330,6 +3401,8 @@ def write_build_file(f,
                     local_libs += f' {seastar_testing_libs}'
                 else:
                     local_libs += ' ' + '-lgnutls' + ' ' + '-lboost_unit_test_framework'
+                if binary in arrow_tests:
+                    local_libs += ' ' + modeval['arrow_libs']
                 # Our code's debugging information is huge, and multiplied
                 # by many tests yields ridiculous amounts of disk space.
                 # So we strip the tests by default; The user can very
@@ -3436,6 +3509,8 @@ def write_build_file(f,
             f.write(f'build {obj}: {cxx_cmd}.{mode} {src} | {profile_dep} {seastar_dep} {abseil_dep} {gen_headers_dep} {pch_dep}\n')
             if src in modeval['per_src_extra_cxxflags']:
                 f.write('    cxxflags = {seastar_cflags} $cxxflags $cxxflags_{mode} {extra_cxxflags}\n'.format(mode=mode, extra_cxxflags=modeval["per_src_extra_cxxflags"][src], **modeval))
+            if modeval['arrow_cflags'] and src in arrow_test_sources:
+                f.write(f'    obj_cxxflags = {modeval["arrow_cflags"]}\n')
         for swagger in swaggers:
             hh = swagger.headers(gen_dir)[0]
             cc = swagger.sources(gen_dir)[0]

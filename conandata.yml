@@ -23,6 +23,16 @@
 #            seastar.pc, so it is kept out of Scylla's own compile and link
 #            flags, and Seastar is pointed at it through <name>_ROOT: its
 #            Conan name must be the name Seastar finds the package by.
+#   test_dependency: Optional, false when absent. True for a package that
+#            only some tests link, never Scylla. It is kept out of Scylla's
+#            own compile and link flags. With --no-conan, the system's
+#            library is optional, and the tests that need it are not built
+#            without it. Cannot be combined with seastar_dependency.
+#   settings: Optional. Conan settings for this package only, such as
+#            compiler.cppstd, passed as "-s:h <name>/*:<setting>=<value>".
+#   conf:    Optional. Conan configuration for this package only, passed as
+#            "-c:h <name>/*:<key>=<value>". A list value is passed as a
+#            Python list.
 requirements:
   - name: clock-bound
     version: "3.0.0-rc.0"
@@ -48,3 +58,28 @@ requirements:
     library: libxxhash
     options:
       shared: true
+  # Arrow C++ is the reference Parquet implementation in tests. The tests
+  # use every Parquet codec.
+  - name: arrow
+    version: "23.0.1"
+    library: parquet
+    test_dependency: true
+    options:
+      # A shared Arrow embeds its static dependencies. A static one would
+      # bring them, Boost among them, into the flags of the tests, where they
+      # replace the versions that Scylla is built with.
+      shared: true
+      parquet: true
+      with_zstd: true
+      with_snappy: true
+      with_lz4: true
+    settings:
+      # Arrow 23 requires C++20.
+      compiler.cppstd: gnu20
+    conf:
+      # Hide the embedded dependencies. Otherwise libparquet.so exports them,
+      # and they clash with the libraries that Scylla links.
+      tools.build:sharedlinkflags: ["-Wl,--exclude-libs,ALL"]
+      # Make the flag above part of the package ID, so that a binary built
+      # without it is never used.
+      tools.info.package_id:confs: ["tools.build:sharedlinkflags"]

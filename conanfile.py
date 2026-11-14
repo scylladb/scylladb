@@ -33,8 +33,19 @@ def check_conandata(conan_data: dict) -> None:
         options = requirement.get("options")
         if not header_only and (not isinstance(options, dict) or not isinstance(options.get("shared"), bool)):
             errors.append(f'{requirement}: "options" must have "shared: true" or "shared: false"')
-        if not isinstance(requirement.get("seastar_dependency", False), bool):
-            errors.append(f'{requirement}: "seastar_dependency" must be true or false')
+        for key in ("seastar_dependency", "test_dependency"):
+            if not isinstance(requirement.get(key, False), bool):
+                errors.append(f'{requirement}: "{key}" must be true or false')
+        if requirement.get("seastar_dependency") is True and requirement.get("test_dependency") is True:
+            errors.append(f'{requirement}: "seastar_dependency" and "test_dependency" cannot both be true')
+        settings = requirement.get("settings", {})
+        if not isinstance(settings, dict) or not all(
+                isinstance(key, str) and isinstance(value, str) for key, value in settings.items()):
+            errors.append(f'{requirement}: "settings" must map setting names to quoted strings')
+        conf = requirement.get("conf", {})
+        if not isinstance(conf, dict) or not all(
+                isinstance(key, str) and isinstance(value, (str, list)) for key, value in conf.items()):
+            errors.append(f'{requirement}: "conf" must map configuration names to strings or lists')
     if errors:
         raise ValueError("\n".join(["conandata.yml is not well formed:", *errors]))
 

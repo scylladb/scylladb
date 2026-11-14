@@ -249,6 +249,16 @@ Note that tests which have no executable of their own are built into
 `test/boost/combined_tests`, so `--build` can build a lot more than the test
 selected.
 
+Some tests need Arrow C++, the reference implementation of Parquet. They
+link it, and Scylla does not. Conan provides Arrow (see `conandata.yml`), so
+every build with Conan builds these tests. With `configure.py --no-conan`,
+Arrow comes from the system, and it is optional. When it is missing,
+configure.py and CMake print a notice and do not build these tests.
+`test.py` then skips them with "needs an optional dependency which the
+build system did not find". To run them, install Arrow C++ with its Parquet
+library, and run configure.py or cmake again. A suite lists such tests in
+`optional_tests` in its `test_config.yaml`.
+
 ### Debugging unit tests
 
 If a test fails, its log can be found in
