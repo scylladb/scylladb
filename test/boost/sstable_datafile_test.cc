@@ -563,18 +563,18 @@ static shared_sstable sstable_for_overlapping_test(test_env& env, const schema_p
 
 SEASTAR_TEST_CASE(check_read_indexes) {
     return test_env::do_with_async([] (test_env& env) {
-        for_each_sstable_version([&env] (const sstables::sstable::version_types version) {
-            if (!has_summary_and_index(version)) {
+        for_each_resource_sstable_variant([&env] (const resource_sstable_variant& variant) {
+            if (!has_summary_and_index(variant.version)) {
                 // read_indexes isn't implemented for BTI indexes
                 return make_ready_future<>();
             }
-            return seastar::async([&env, version] {
+            return seastar::async([&env, variant] {
                 auto builder = schema_builder(this_smp_shard_count(), "test", "summary_test")
                     .with_column("a", int32_type, column_kind::partition_key);
                 builder.set_min_index_interval(256);
                 auto s = builder.build();
 
-                auto sst = env.reusable_sst(s, get_test_dir("summary_test", s), 1, version).get();
+                auto sst = load_resource_sstable(env, s, "summary_test", 1, variant);
                     auto list = sstables::test(sst).read_indexes(env.make_reader_permit()).get();
                         BOOST_REQUIRE(list.size() == 130);
             });
@@ -600,9 +600,16 @@ SEASTAR_TEST_CASE(check_multi_schema) {
     //        e blob
     //);
     return test_env::do_with_async([] (test_env& env) {
-        for_each_sstable_version([&env] (const sstables::sstable::version_types version) {
-            return seastar::async([&env, version] {
+        for_each_resource_sstable_variant([&env] (const resource_sstable_variant& variant) {
+            return seastar::async([&env, variant] {
                 auto set_of_ints_type = set_type_impl::get_instance(int32_type, true);
+                auto write_schema = schema_builder(this_smp_shard_count(), "test", "test_multi_schema")
+                    .with_column("a", int32_type, column_kind::partition_key)
+                    .with_column("b", int32_type)
+                    .with_column("c", int32_type)
+                    .with_column("d", set_of_ints_type)
+                    .with_column("e", int32_type)
+                    .build();
                 auto builder = schema_builder(this_smp_shard_count(), "test", "test_multi_schema")
                     .with_column("a", int32_type, column_kind::partition_key)
                     .with_column("c", set_of_ints_type)
@@ -610,7 +617,7 @@ SEASTAR_TEST_CASE(check_multi_schema) {
                     .with_column("e", bytes_type);
                 auto s = builder.build();
 
-                auto sst = env.reusable_sst(s, get_test_dir("multi_schema_test", s), 1, version).get();
+                auto sst = load_resource_sstable(env, s, "multi_schema_test", 1, variant, write_schema);
                 auto reader = sstable_mutation_reader(sst, s, env.make_reader_permit());
                 auto close_reader = deferred_close(reader);
                 std::invoke([&] {
@@ -697,7 +704,7 @@ SEASTAR_TEST_CASE(test_sliced_mutation_reads) {
     // insert into sliced_mutation_reads_test (pk, ck, v1) values (1, 3, 1);
     // insert into sliced_mutation_reads_test (pk, ck, v1) values (1, 5, 1);
     return test_env::do_with_async([] (test_env& env) {
-      for (auto version : all_sstable_versions) {
+      for (const auto& variant : resource_sstable_variants) {
         auto set_of_ints_type = set_type_impl::get_instance(int32_type, true);
         auto builder = schema_builder(this_smp_shard_count(), "ks", "sliced_mutation_reads_test")
             .with_column("pk", int32_type, column_kind::partition_key)
@@ -706,7 +713,7 @@ SEASTAR_TEST_CASE(test_sliced_mutation_reads) {
             .with_column("v2", set_of_ints_type);
         auto s = builder.build();
 
-        auto sst = env.reusable_sst(s, get_test_dir("sliced_mutation_reads", s), 1, version).get();
+        auto sst = load_resource_sstable(env, s, "sliced_mutation_reads", 1, variant);
 
         {
             auto ps = partition_slice_builder(*s)
@@ -788,7 +795,10 @@ SEASTAR_TEST_CASE(test_wrong_range_tombstone_order) {
     // delete from wrong_range_tombstone_order where p = 0 and a = 2 and b = 2;
 
     return test_env::do_with_async([] (test_env& env) {
-      for (const auto version : all_sstable_versions) {
+      for (const auto& variant : resource_sstable_variants) {
+        if (!supports_compact_storage(variant.version)) {
+            continue;
+        }
         auto s = schema_builder(this_smp_shard_count(), "ks", "wrong_range_tombstone_order")
             .with(schema_builder::compact_storage::yes)
             .with_column("p", int32_type, column_kind::partition_key)
@@ -801,7 +811,7 @@ SEASTAR_TEST_CASE(test_wrong_range_tombstone_order) {
         auto pkey = partition_key::from_exploded(*s, { int32_type->decompose(0) });
         auto dkey = dht::decorate_key(*s, std::move(pkey));
 
-        auto sst = env.reusable_sst(s, get_test_dir("wrong_range_tombstone_order", s), 1, version).get();
+        auto sst = load_resource_sstable(env, s, "wrong_range_tombstone_order", 1, variant);
         auto reader = sstable_mutation_reader(sst, s, env.make_reader_permit());
 
         using kind = mutation_fragment_v2::kind;
@@ -857,7 +867,7 @@ SEASTAR_TEST_CASE(test_counter_read) {
         //  0 |  0 | 13 | -92
 
         return test_env::do_with_async([] (test_env& env) {
-          for (const auto version : all_sstable_versions) {
+          for (const auto& variant : resource_sstable_variants) {
             auto s = schema_builder(this_smp_shard_count(), "ks", "counter_test")
                     .with_column("pk", int32_type, column_kind::partition_key)
                     .with_column("ck", int32_type, column_kind::clustering_key)
@@ -868,7 +878,7 @@ SEASTAR_TEST_CASE(test_counter_read) {
             auto node1 = counter_id(utils::UUID("8379ab99-4507-4ab1-805d-ac85a863092b"));
             auto node2 = counter_id(utils::UUID("b8a6c3f3-e222-433f-9ce9-de56a8466e07"));
 
-            auto sst = env.reusable_sst(s, get_test_dir("counter_test", s), 5, version).get();
+            auto sst = load_resource_sstable(env, s, "counter_test", 5, variant);
             auto reader = sstable_mutation_reader(sst, s, env.make_reader_permit());
             auto close_reader = deferred_close(reader);
 
@@ -982,14 +992,14 @@ SEASTAR_TEST_CASE(test_promoted_index_read) {
     // ]
 
     return test_env::do_with_async([] (test_env& env) {
-      for (const auto version : all_sstable_versions) {
+      for (const auto& variant : resource_sstable_variants) {
         auto s = schema_builder(this_smp_shard_count(), "ks", "promoted_index_read")
                 .with_column("pk", int32_type, column_kind::partition_key)
                 .with_column("ck1", int32_type, column_kind::clustering_key)
                 .with_column("ck2", int32_type, column_kind::clustering_key)
                 .with_column("v", int32_type)
                 .build();
-        auto sst = env.reusable_sst(s, get_test_dir("promoted_index_read", s), 1, version).get();
+        auto sst = load_resource_sstable(env, s, "promoted_index_read", 1, variant);
         auto pkey = partition_key::from_exploded(*s, { int32_type->decompose(0) });
         auto dkey = dht::decorate_key(*s, std::move(pkey));
 
@@ -1013,6 +1023,9 @@ SEASTAR_TEST_CASE(test_promoted_index_read) {
 
 static void test_min_max_clustering_key(test_env& env, schema_ptr s, std::vector<bytes> exploded_pk, std::vector<std::vector<bytes>> exploded_cks,
         std::vector<bytes> min_components, std::vector<bytes> max_components, sstable_version_types version, bool remove = false) {
+    if (s->is_compact_table() && !supports_compact_storage(version)) {
+        return;
+    }
     auto mt = make_lw_shared<replica::memtable>(s);
     auto insert_data = [&mt, &s] (std::vector<bytes>& exploded_pk, std::vector<bytes>&& exploded_ck) {
         const column_definition& r1_col = *s->get_column_definition("r1");
@@ -1348,7 +1361,7 @@ SEASTAR_TEST_CASE(sstable_tombstone_metadata_check) {
 
             // Range tombstone with prefix bounds in a compact-storage table,
             // together with a prefix row and a full-key row.
-            {
+            if (supports_compact_storage(version)) {
                 auto s2 = schema_builder(this_smp_shard_count(), "ks", "cf2")
                         .with(schema_builder::compact_storage::yes)
                         .with_column("pk", utf8_type, column_kind::partition_key)
@@ -1376,7 +1389,7 @@ SEASTAR_TEST_CASE(sstable_tombstone_metadata_check) {
 
             // Same as above, but with a reversed clustering column, to make sure
             // prefix-vs-full-key comparison doesn't get flipped by column order.
-            {
+            if (supports_compact_storage(version)) {
                 auto s2 = schema_builder(this_smp_shard_count(), "ks", "cf3")
                         .with(schema_builder::compact_storage::yes)
                         .with_column("pk", utf8_type, column_kind::partition_key)
@@ -1738,7 +1751,7 @@ SEASTAR_TEST_CASE(sstable_multi_partition_min_max_metadata_check) {
 // A tighter stored max (prefix row followed by a full key) must not drop rows from sliced reads.
 SEASTAR_TEST_CASE(sstable_prefix_row_sliced_read_after_tight_max) {
     return test_env::do_with_async([] (test_env& env) {
-        for (const auto version : writable_sstable_versions) {
+        for (const auto version : writable_sstable_versions_with_compact_storage) {
             auto s = schema_builder(this_smp_shard_count(), "ks", "cf_slice")
                     .with(schema_builder::compact_storage::yes)
                     .with_column("pk", utf8_type, column_kind::partition_key)
@@ -1955,13 +1968,13 @@ SEASTAR_TEST_CASE(sstable_composite_reverse_tombstone_metadata_check) {
 
 SEASTAR_TEST_CASE(test_partition_skipping) {
     return test_env::do_with_async([] (test_env& env) {
-      for (const auto version : all_sstable_versions) {
+      for (const auto& variant : resource_sstable_variants) {
         auto s = schema_builder(this_smp_shard_count(), "ks", "test_skipping_partitions")
                 .with_column("pk", int32_type, column_kind::partition_key)
                 .with_column("v", int32_type)
                 .build();
 
-        auto sst = env.reusable_sst(s, get_test_dir("partition_skipping",s), 1, version).get();
+        auto sst = load_resource_sstable(env, s, "partition_skipping", 1, variant);
 
         std::vector<dht::decorated_key> keys;
         for (int i = 0; i < 10; i++) {
@@ -2519,7 +2532,7 @@ SEASTAR_TEST_CASE(test_wrong_counter_shard_order) {
         //      -replication-factor 3 -partition-count 2 -clustering-row-count 4
         // on a three-node Scylla 1.7.4 cluster.
         return test_env::do_with_async([] (test_env& env) {
-          for (const auto version : all_sstable_versions) {
+          for (const auto& variant : resource_sstable_variants) {
             auto s = schema_builder(this_smp_shard_count(), "scylla_bench", "test_counters")
                     .with_column("pk", long_type, column_kind::partition_key)
                     .with_column("ck", long_type, column_kind::clustering_key)
@@ -2530,7 +2543,7 @@ SEASTAR_TEST_CASE(test_wrong_counter_shard_order) {
                     .with_column("c5", counter_type)
                     .build();
 
-            auto sst = env.reusable_sst(s, get_test_dir("wrong_counter_shard_order", s), 2, version).get();
+            auto sst = load_resource_sstable(env, s, "wrong_counter_shard_order", 2, variant);
             auto reader = sstable_mutation_reader(sst, s, env.make_reader_permit());
             auto close_reader = deferred_close(reader);
 
@@ -2598,7 +2611,8 @@ SEASTAR_TEST_CASE(test_broken_promoted_index_is_skipped) {
     // delete from ks.test where pk = 1 and ck = 2;
     return test_env::do_with_async([] (test_env& env) {
       sstables::scoped_no_abort_on_malformed_sstable_error no_abort;
-      for (const auto version : all_sstable_versions) {
+      for (const auto& variant : resource_sstable_variants) {
+        const auto version = variant.version;
         if (!has_summary_and_index(version)) {
             // This is an old test for some workaround for
             // incorrectly-generated promoted indexes.
@@ -2637,15 +2651,15 @@ SEASTAR_TEST_CASE(test_old_format_non_compound_range_tombstone_is_read) {
     // insert into ks.test (pk, ck, v) values (1, 3, 1);
     // delete from ks.test where pk = 1 and ck = 2;
     return test_env::do_with_async([] (test_env& env) {
-        for (const auto version : all_sstable_versions) {
-            if (has_kl_data_file(version)) { // Applies only to formats older than 'm'
+        for (const auto& variant : resource_sstable_variants) {
+            if (has_kl_data_file(variant.version)) { // Applies only to formats older than 'm'
                 auto s = schema_builder(this_smp_shard_count(), "ks", "test")
                     .with_column("pk", int32_type, column_kind::partition_key)
                     .with_column("ck", int32_type, column_kind::clustering_key)
                     .with_column("v", int32_type)
                     .build(schema_builder::compact_storage::yes);
 
-                auto sst = env.reusable_sst(s, get_test_dir("broken_non_compound_pi_and_range_tombstone", s), 1, version).get();
+                auto sst = load_resource_sstable(env, s, "broken_non_compound_pi_and_range_tombstone", 1, variant);
 
                 auto pk = partition_key::from_exploded(*s, { int32_type->decompose(1) });
                 auto dk = dht::decorate_key(*s, pk);
@@ -3221,7 +3235,7 @@ SEASTAR_TEST_CASE(test_validate_checksums) {
         const std::map<sstring, sstring> no_compression_params = {};
         const std::map<sstring, sstring> lz4_compression_params = {{compression_parameters::SSTABLE_COMPRESSION, "LZ4Compressor"}};
 
-        for (const auto version : writable_sstable_versions) {
+        for (const auto version : writable_sstable_versions_with_mx_data_file) {
             testlog.info("version={}", version);
             for (const auto& compression_params : {no_compression_params, lz4_compression_params}) {
                 testlog.info("compression={}", compression_params);
@@ -3389,7 +3403,7 @@ SEASTAR_TEST_CASE(test_index_fast_forwarding_after_eof) {
 
         const auto muts = tests::generate_random_mutations(random_schema, 2).get();
 
-        auto sst = env.make_sstable(schema, writable_sstable_versions.back());
+        auto sst = env.make_sstable(schema, get_highest_sstable_version());
         {
             auto mr = make_mutation_reader_from_mutations(schema, permit, muts);
             auto close_mr = deferred_close(mr);
