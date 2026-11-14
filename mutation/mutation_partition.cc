@@ -732,19 +732,48 @@ void write_counter_cell(RowWriter& w, const query::partition_slice& slice, ::ato
             .end_qr_cell();
 }
 
-// A cell's hash as fed into a fresh xx_hasher, i.e. the cached cell hash.
-static uint64_t cell_xxhash(atomic_cell_or_collection_view c, const column_definition& def) {
-    if (def.is_atomic()) {
-        return atomic_cell_xxhash(c.as_atomic_cell(def), def);
+namespace {
+struct cell_digest_and_max_ts {
+    cell_hash::size_type hash;
+    api::timestamp_type max_ts;
+};
+}
+
+// Feeds a collection like feed_hash(h, cm, def) and returns its newest timestamp from the same walk.
+static cell_digest_and_max_ts collection_cell_digest(collection_mutation_view cm, const column_definition& def) {
+    xx_hasher h;
+    auto tomb = cm.tomb();
+    feed_hash(h, tomb);
+    auto max_ts = tomb.timestamp;
+    for (auto&& [key, value] : cm) {
+        feed_hash(h, key);
+        feed_hash(h, value, def);
+        max_ts = std::max(max_ts, value.timestamp());
     }
-    query::default_hasher h;
-    feed_hash(h, c.as_collection_mutation(), def);
-    return h.finalize_uint64();
+    return {h.finalize_uint64(), max_ts};
+}
+
+// A cell's digest and newest timestamp, as cached by row::prepare_hash(); the digest is the one
+// appending_hash<row> computes for an uncached cell.
+static cell_digest_and_max_ts cell_digest(atomic_cell_or_collection_view cell, const column_definition& def) {
+    if (def.is_atomic()) {
+        auto c = cell.as_atomic_cell(def);
+        return {atomic_cell_xxhash(c, def), c.timestamp()};
+    }
+    return collection_cell_digest(cell.as_collection_mutation(), def);
 }
 
 // A cell's max timestamp, as fed to max_timestamp by the digest.
 static api::timestamp_type cell_max_timestamp(atomic_cell_or_collection_view c, const column_definition& def) {
     return def.is_atomic() ? c.as_atomic_cell(def).timestamp() : c.as_collection_mutation().last_update(*def.type);
+}
+
+// As above, but from the cache if set; the cached timestamp is valid only with the cached hash.
+static api::timestamp_type cell_max_timestamp(const cell_and_hash_view& c, const column_definition& def) {
+    if (c.max_timestamp && *c.max_timestamp != api::missing_timestamp && c.cached_hash()) {
+        return *c.max_timestamp;
+    }
+    return cell_max_timestamp(c.cell, def);
 }
 
 template<typename Hasher>
@@ -771,17 +800,18 @@ void appending_hash<row>::operator()(Hasher& h, const row& cells, const schema& 
             }
         } else {
             auto cm = cell_and_hash->cell.as_collection_mutation();
-            max_ts.update(cm.last_update(*def.type));
             if constexpr (query::using_hash_of_hash_v<Hasher>) {
                 auto ch = cell_and_hash->cached_hash();
                 if (ch) {
+                    max_ts.update(cell_max_timestamp(*cell_and_hash, def));
                     feed_hash(h, *ch);
                 } else {
-                    Hasher cellh;
-                    feed_hash(cellh, cm, def);
-                    feed_hash(h, cellh.finalize_uint64());
+                    auto d = collection_cell_digest(cm, def);
+                    max_ts.update(d.max_ts);
+                    feed_hash(h, d.hash);
                 }
             } else {
+                max_ts.update(cm.last_update(*def.type));
                 feed_hash(h, cm, def);
             }
         }
@@ -833,11 +863,17 @@ static void feed_row_digest(buffered_xx_hasher& h, const row& cells, const schem
                 feed_hash(h, c, def);
                 continue;
             }
-        } else {
-            max_ts.update(cell_and_hash->cell.as_collection_mutation().last_update(*def.type));
         }
-        auto ch = cell_and_hash->cached_hash();
-        feed_hash(h, ch ? ch->hash : cell_xxhash(cell_and_hash->cell, def));
+        if (auto ch = cell_and_hash->cached_hash()) {
+            if (!def.is_atomic()) {
+                max_ts.update(cell_max_timestamp(*cell_and_hash, def));
+            }
+            feed_hash(h, ch->hash);
+        } else {
+            auto d = cell_digest(cell_and_hash->cell, def);
+            max_ts.update(d.max_ts);
+            feed_hash(h, d.hash);
+        }
     }
 }
 
@@ -850,8 +886,16 @@ static auto all_column_ids(const schema& s, column_kind kind) {
 // noinline keeps the 4 KB hasher buffer out of the querier's frame.
 [[gnu::noinline]] static uint64_t row_digest(const row& cells, const schema& s, column_kind kind, const query::column_id_vector& columns, bool all_columns, max_timestamp& max_ts) {
     if (auto rh = all_columns ? cells.row_hash() : cell_hash_opt()) {
+        // Cells come in id order, so the finder reuses the block.
+        row::cell_and_hash_finder find_hash(cells);
         cells.for_each_cell([&] (column_id id, atomic_cell_or_collection_view c) {
-            max_ts.update(cell_max_timestamp(c, s.column_at(kind, id)));
+            auto& def = s.column_at(kind, id);
+            if (def.is_atomic()) {
+                max_ts.update(c.as_atomic_cell(def).timestamp());
+                return;
+            }
+            // Collections only: the cached timestamp needs a hash-slot lookup.
+            max_ts.update(cell_max_timestamp(*find_hash(id), def));
         });
         return rh->hash;
     }
@@ -891,7 +935,11 @@ void row::prepare_hash_slow(const schema& s, column_kind kind, digest_request dr
         bitmask::for_each_set(block.hashed(), [&] (unsigned slot) {
             auto* hash = block.hash(slot);
             if (!*hash) {
-                *hash = cell_hash{cell_xxhash(atomic_cell_or_collection_view(block.cell(slot)), s.column_at(kind, column_of(block_index, slot)))};
+                auto d = cell_digest(atomic_cell_or_collection_view(block.cell(slot)), s.column_at(kind, column_of(block_index, slot)));
+                *hash = cell_hash{d.hash};
+                if (auto* ts = block.max_timestamp(slot)) {
+                    *ts = d.max_ts;
+                }
             }
         });
     });
@@ -1268,12 +1316,12 @@ row::cells_height(const schema& s, column_kind kind) noexcept {
 }
 
 void
-row::put_cell(unsigned height, column_id id, const managed_bytes_view& value, managed_bytes* stealable, cell_hash_opt hash) {
-    put_cell(height, _cells.find_block(block_index_of(id)), id, value, stealable, hash);
+row::put_cell(unsigned height, column_id id, const managed_bytes_view& value, managed_bytes* stealable, cell_hash_opt hash, bool collection) {
+    put_cell(height, _cells.find_block(block_index_of(id)), id, value, stealable, hash, collection);
 }
 
 void
-row::put_cell(unsigned height, const block_type* old_block, column_id id, const managed_bytes_view& value, managed_bytes* stealable, cell_hash_opt hash) {
+row::put_cell(unsigned height, const block_type* old_block, column_id id, const managed_bytes_view& value, managed_bytes* stealable, cell_hash_opt hash, bool collection) {
     if (value.empty()) {
         // The builder would ignore it, and could be left with no cells to build.
         on_internal_error(mplog, format("row::put_cell: empty cell for column {}", id));
@@ -1284,7 +1332,7 @@ row::put_cell(unsigned height, const block_type* old_block, column_id id, const 
     atomic_cell_or_collection_block_builder builder;
     bool added = false;
     auto add_new = [&] {
-        builder.add_borrowed(slot, value, hash, stealable);
+        builder.add_borrowed(slot, value, hash, stealable, collection);
         added = true;
     };
     if (old_block) {
@@ -1295,7 +1343,7 @@ row::put_cell(unsigned height, const block_type* old_block, column_id id, const 
                     return;
                 }
             }
-            builder.add_borrowed(e.slot, e.cell, e.hash_value(), e.external_storage);
+            builder.add_borrowed(*old_block, e, true);
         });
     }
     if (!added) {
@@ -1318,7 +1366,7 @@ row::apply_cell(const schema& s, const column_definition& def, const atomic_cell
     auto slot = slot_of(def.id);
     auto height = cells_height(s, def.kind);
     if (!block || !block->contains(slot)) {
-        put_cell(height, block, def.id, value.data(), stealable, hash);
+        put_cell(height, block, def.id, value.data(), stealable, hash, !def.is_atomic());
         return;
     }
     auto existing = atomic_cell_or_collection_view(block->cell(slot));
@@ -1327,13 +1375,13 @@ row::apply_cell(const schema& s, const column_definition& def, const atomic_cell
             auto dst = existing.copy(*def.type);
             auto src = value.copy(*def.type);
             counter_cell_view::apply(def, dst, src); // FIXME: Optimize
-            put_cell(height, block, def.id, managed_bytes_view(dst.data()), &dst.data(), {});
+            put_cell(height, block, def.id, managed_bytes_view(dst.data()), &dst.data(), {}, false);
         } else if (compare_atomic_cell_for_merge(existing.as_atomic_cell(def), value.as_atomic_cell(def)) < 0) {
-            put_cell(height, block, def.id, value.data(), stealable, hash);
+            put_cell(height, block, def.id, value.data(), stealable, hash, false);
         }
     } else {
         auto merged = atomic_cell_or_collection(merge(*def.type, existing.as_collection_mutation(), value.as_collection_mutation()));
-        put_cell(height, block, def.id, managed_bytes_view(merged.data()), &merged.data(), {});
+        put_cell(height, block, def.id, managed_bytes_view(merged.data()), &merged.data(), {}, true);
         if (tracker) {
             tracker->on_collection_merged(def, *find_cell(def.id));
         }
@@ -1360,7 +1408,12 @@ row::apply_monotonically(const schema& s, const column_definition& column, atomi
 
 void
 row::append_cell(const schema& s, column_kind kind, column_id id, atomic_cell_or_collection value) {
-    put_cell(cells_height(s, kind), id, managed_bytes_view(value.data()), &value.data(), cell_hash_opt());
+    put_cell(cells_height(s, kind), id, managed_bytes_view(value.data()), &value.data(), cell_hash_opt(), !s.column_at(kind, id).is_atomic());
+}
+
+bool
+row::cell_appender::is_collection(column_id id) const {
+    return !_schema.column_at(_kind, id).is_atomic();
 }
 
 unsigned
@@ -1392,7 +1445,7 @@ row::cell_appender::flush() {
             if (_builder.slots() & bitmask::bit<block_type::mask_type>(e.slot)) {
                 on_internal_error(mplog, format("row::cell_appender: column {} is already set", column_of(_block_index, e.slot)));
             }
-            _builder.add_borrowed(e.slot, e.cell, e.hash_value(), e.external_storage);
+            _builder.add_borrowed(*existing, e, true);
         });
     }
     auto new_block = _builder.build();
@@ -1412,13 +1465,14 @@ row::cell_appender::flush() {
 void
 row::cell_appender::set_with_append_hint(column_id id, atomic_cell_or_collection&& cell) {
     auto slot = prepare_append(id);
-    _builder.add_owned(slot, std::move(cell.data()), {});
+    const bool large_collection = is_large_collection(id, cell.data().size());
+    _builder.add_owned(slot, std::move(cell.data()), {}, large_collection);
 }
 
 void
 row::cell_appender::set_with_append_hint(column_id id, const atomic_cell_or_collection_view& cell) {
     auto slot = prepare_append(id);
-    _builder.add_copy(slot, cell.data(), {});
+    _builder.add_copy(slot, cell.data(), {}, is_large_collection(id, cell.data().size()));
 }
 
 void
@@ -1435,7 +1489,7 @@ row::merge_block(const schema& s, column_kind kind, block_index_type block_index
 
     atomic_cell_or_collection_block_builder builder;
     auto add_theirs = [&] (unsigned slot) {
-        builder.add_borrowed(slot, other_block.cell(slot), other_block.hash_value(slot), steal ? other_block.external_storage(slot) : nullptr);
+        builder.add_borrowed(other_block, other_block.entry(slot), steal);
     };
 
     if (!this_block) {
@@ -1498,13 +1552,13 @@ row::merge_block(const schema& s, column_kind kind, block_index_type block_index
                 builder.add_owned(slot, std::move(dst.data()), {});
             } else {
                 auto merged = atomic_cell_or_collection(merge(*def.type, ours_cell.as_collection_mutation(), theirs_cell.as_collection_mutation()));
-                builder.add_owned(slot, std::move(merged.data()), {});
+                builder.add_owned(slot, std::move(merged.data()), {}, true);
                 merged_collections |= bit;
             }
         } else if (!(ours & bit) || (theirs_win & bit)) {
             add_theirs(slot);
         } else {
-            builder.add_borrowed(slot, this_block->cell(slot), this_block->hash_value(slot), this_block->external_storage(slot));
+            builder.add_borrowed(*this_block, this_block->entry(slot), true);
         }
     });
     auto new_block = builder.build();
@@ -1531,7 +1585,7 @@ row::find_cell_and_hash(column_id id) const {
     if (!block || !block->contains(slot)) {
         return std::nullopt;
     }
-    return cell_and_hash_view{atomic_cell_or_collection_view(block->cell(slot)), block->hash(slot)};
+    return cell_and_hash_view{atomic_cell_or_collection_view(block->cell(slot)), block->hash(slot), block->max_timestamp(slot)};
 }
 
 std::optional<atomic_cell_or_collection_view>
@@ -2027,21 +2081,21 @@ compact_and_expire_result row::compact_and_expire(
             if (!builder) {
                 builder.emplace();
                 bitmask::for_each_set(kept_before_change, [&] (unsigned slot) {
-                    builder->add_borrowed(slot, block->cell(slot), block->hash_value(slot), block->external_storage(slot));
+                    builder->add_borrowed(*block, block->entry(slot), true);
                 });
             }
         };
         block->for_each_cell([&] (const block_type::cell_entry& e) {
             auto keep = [&] {
                 if (builder) {
-                    builder->add_borrowed(e.slot, e.cell, e.hash_value(), e.external_storage);
+                    builder->add_borrowed(*block, e, true);
                 } else {
                     kept_before_change |= bitmask::bit<block_type::mask_type>(e.slot);
                 }
             };
             auto replace = [&] (atomic_cell_or_collection&& replacement) {
                 start_changing();
-                builder->add_owned(e.slot, std::move(replacement.data()), {});
+                builder->add_owned(e.slot, std::move(replacement.data()), {}, !s.column_at(kind, column_of(block_index, e.slot)).is_atomic());
             };
             auto erase = [&] {
                 start_changing();

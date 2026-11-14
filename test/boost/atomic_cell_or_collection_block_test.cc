@@ -48,6 +48,7 @@ static cells_map contents(const block& b) {
         BOOST_REQUIRE_EQUAL((e.external_storage != nullptr), b.is_external(e.slot));
         BOOST_REQUIRE_EQUAL(e.hash != nullptr, e.cell.size() >= block::hashed_cell_min_size);
         BOOST_REQUIRE_EQUAL(e.hash != nullptr, b.hash(e.slot) != nullptr);
+        BOOST_REQUIRE(!b.max_timestamp(e.slot) || e.hash);
         ret.emplace(e.slot, std::pair(linearized_cell(e.cell), e.hash_value()));
     });
     return ret;
@@ -205,6 +206,60 @@ SEASTAR_THREAD_TEST_CASE(test_in_place_modification) {
     check_contents(*b, expected);
 }
 
+// Only hashed collections get a timestamp slot, which moves with the cell like its hash.
+SEASTAR_THREAD_TEST_CASE(test_timestamp_slots_only_for_large_collections) {
+    constexpr auto min = block::hashed_cell_min_size;
+    // Slots 0, 1: small and large atomic cells; 2, 3, 5: small, large and large collections; 6: external collection.
+    const std::map<unsigned, size_t> sizes{{0, 10}, {1, min}, {2, 10}, {3, min + 1}, {5, min + 5}, {6, builder::inline_budget + 1}};
+    std::map<unsigned, managed_bytes> cells;
+    size_t inline_size = 0;
+    builder bld;
+    for (auto [slot, size] : sizes) {
+        cells.emplace(slot, make_cell(size, slot));
+        bld.add_copy(slot, managed_bytes_view(cells[slot]), cell_hash{slot + 1}, slot >= 2);
+        inline_size += slot == 6 ? 0 : size;
+    }
+    auto b = bld.build();
+    BOOST_REQUIRE_EQUAL(b->external(), 0b1000000);
+    BOOST_REQUIRE_EQUAL(b->hashed(), 0b1101010);
+    BOOST_REQUIRE_EQUAL(b->timestamped(), 0b1101000);
+    BOOST_REQUIRE(!b->max_timestamp(1));
+    BOOST_REQUIRE_EQUAL(*b->max_timestamp(3), api::missing_timestamp);
+    BOOST_REQUIRE_EQUAL(b->storage_size(), block::storage_size_for(sizes.size(), 1, 4, 3, inline_size));
+    *b->max_timestamp(3) = 33;
+    *b->max_timestamp(5) = 55;
+    *b->max_timestamp(6) = 66;
+
+    auto check = [&] (const block& c) {
+        BOOST_REQUIRE_EQUAL(c.timestamped(), 0b1101000);
+        BOOST_REQUIRE_EQUAL(*c.max_timestamp(3), 33);
+        BOOST_REQUIRE_EQUAL(*c.max_timestamp(5), 55);
+        BOOST_REQUIRE_EQUAL(*c.max_timestamp(6), 66);
+        BOOST_REQUIRE_EQUAL(c.hash_value(5)->hash, 6);
+        for (auto& [slot, cell] : cells) {
+            BOOST_REQUIRE_EQUAL(linearized_cell(c.cell(slot)), linearized_cell(managed_bytes_view(cell)));
+        }
+    };
+    check(*b);
+    check(*b->clone());
+    builder rebuilt;
+    b->for_each_cell([&] (const block::cell_entry& e) {
+        rebuilt.add_borrowed(*b, e, false);
+    });
+    check(*rebuilt.build());
+
+    logalloc::region region;
+    with_allocator(region.allocator(), [&] {
+        {
+            tree t;
+            t.set_block(0, 0, b->clone());
+            region.full_compaction();
+            check(*t.find_block(0));
+        }
+        BOOST_REQUIRE_EQUAL(region.occupancy().used_space(), 0);
+    });
+}
+
 SEASTAR_THREAD_TEST_CASE(test_hash_slots_only_for_large_cells) {
     constexpr auto min = block::hashed_cell_min_size;
     for (unsigned big : {0u, 1u, 3u, nr_cells}) {
@@ -219,7 +274,7 @@ SEASTAR_THREAD_TEST_CASE(test_hash_slots_only_for_large_cells) {
         for (auto& [slot, size] : cells) {
             inline_size += size;
         }
-        BOOST_REQUIRE_EQUAL(b->storage_size(), block::storage_size_for(nr_cells, 0, big, inline_size));
+        BOOST_REQUIRE_EQUAL(b->storage_size(), block::storage_size_for(nr_cells, 0, big, 0, inline_size));
         check_contents(*b, expected);
         auto c = b->clone();
         check_contents(*c, expected);

@@ -3661,6 +3661,81 @@ static schema_ptr make_row_hash_test_schema() {
             .build();
 }
 
+// prepare_hash() caches large collections' max timestamps next to their hashes; the digest's max_ts uses them.
+SEASTAR_THREAD_TEST_CASE(test_cell_hash_caches_max_timestamp) {
+    auto s = make_row_hash_test_schema();
+    const auto kind = column_kind::regular_column;
+    auto& r1_def = *s->get_column_definition(to_bytes("r1"));
+    auto& r3_def = *s->get_column_definition(to_bytes("r3"));
+    auto& m_def = *s->get_column_definition(to_bytes("m"));
+    collection_mutation_writer w(tombstone(3, gc_clock::now()));
+    for (int32_t i = 0; i < 8; ++i) {
+        // Timestamps 10..20, the newest neither first nor last.
+        w.push_back(managed_bytes_view(int32_type->decompose(i)),
+                atomic_cell::make_live(*bytes_type, (i * 7) % 11 + 10, bytes(32, 'y'), atomic_cell::collection_member::yes));
+    }
+    row r;
+    r.apply(*s, r3_def, atomic_cell_or_collection(atomic_cell::make_live(*bytes_type, 5, bytes(200, 'x'))));
+    r.apply(*s, m_def, atomic_cell_or_collection(std::move(w).finish()));
+    const api::timestamp_type r3_ts = r.find_cell(r3_def.id)->as_atomic_cell(r3_def).timestamp();
+    const api::timestamp_type m_ts = r.find_cell(m_def.id)->as_collection_mutation().last_update(*m_def.type);
+    BOOST_REQUIRE_EQUAL(r3_ts, 5);
+    BOOST_REQUIRE_EQUAL(m_ts, 20);
+
+    const std::vector<query::column_id_vector> column_sets{{r3_def.id}, {m_def.id}, {r3_def.id, m_def.id}};
+    auto digests = [&] {
+        std::vector<std::pair<uint64_t, api::timestamp_type>> ret;
+        for (auto& columns : column_sets) {
+            xx_hasher h;
+            max_timestamp ts;
+            appending_hash<row>{}(h, r, *s, kind, columns, ts);
+            ret.emplace_back(h.finalize_uint64(), ts.max);
+        }
+        return ret;
+    };
+    const auto uncached = digests();
+    BOOST_REQUIRE_EQUAL(uncached[0].second, r3_ts);
+    BOOST_REQUIRE_EQUAL(uncached[1].second, m_ts);
+
+    // A large atomic cell has a hash slot but no timestamp slot; a large collection has both.
+    BOOST_REQUIRE(r.find_cell_and_hash(r3_def.id)->hash);
+    BOOST_REQUIRE(!r.find_cell_and_hash(r3_def.id)->max_timestamp);
+    BOOST_REQUIRE(r.find_cell_and_hash(m_def.id)->max_timestamp);
+    r.prepare_hash(*s, kind, digest_request::cells);
+    BOOST_REQUIRE(r.cell_hash_for(r3_def.id));
+    BOOST_REQUIRE(r.cell_hash_for(m_def.id));
+    BOOST_REQUIRE_EQUAL(*r.find_cell_and_hash(m_def.id)->max_timestamp, m_ts);
+    BOOST_REQUIRE(digests() == uncached);
+
+    // The cached value is what the digest reads.
+    *r.find_cell_and_hash(m_def.id)->max_timestamp = 1000;
+    BOOST_REQUIRE_EQUAL(digests()[1].second, 1000);
+
+    // Rebuilding the block for another column's write keeps the cached timestamp.
+    r.apply(*s, r1_def, atomic_cell_or_collection(atomic_cell::make_live(*int32_type, 1, int32_type->decompose(7))));
+    BOOST_REQUIRE_EQUAL(*r.find_cell_and_hash(m_def.id)->max_timestamp, 1000);
+    BOOST_REQUIRE_EQUAL(digests()[1].second, 1000);
+
+    // Without cached hashes, the max timestamp is walked again.
+    r.clear_hash();
+    BOOST_REQUIRE(!r.cell_hash_for(m_def.id));
+    BOOST_REQUIRE(digests() == uncached);
+
+    // xxHash_row reads the cached timestamp too, on the row-hash path (full) and per cell (partial).
+    mutation mut(s, partition_key::from_single_value(*s, int32_type->decompose(0)));
+    mut.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(0)), m_def, r.find_cell(m_def.id)->copy(*m_def.type));
+    auto& mut_cells = mut.partition().clustered_rows().begin()->row().cells();
+    mut_cells.prepare_hash(*s, kind, digest_request::cells_and_row);
+    BOOST_REQUIRE(mut_cells.row_hash());
+    *mut_cells.find_cell_and_hash(m_def.id)->max_timestamp = 1000;
+    const auto full = partition_slice_builder(*s).build();
+    const auto partial = partition_slice_builder(*s).with_regular_column(to_bytes("m")).build();
+    for (auto* ps : {&full, &partial}) {
+        auto res = query_mutation(mutation(mut), *ps, query::max_rows, gc_clock::now(), query::result_options::only_digest(query::digest_algorithm::xxHash_row));
+        BOOST_REQUIRE_EQUAL(res.last_modified(), 1000);
+    }
+}
+
 // r2 is never set; r3 is large enough to get a cached cell hash.
 // One deletion time for all calls, so mutations built in different seconds digest alike.
 static const gc_clock::time_point row_hash_test_deletion_time = gc_clock::now();

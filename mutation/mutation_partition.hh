@@ -68,6 +68,9 @@ struct cell_and_hash {
 struct cell_and_hash_view {
     atomic_cell_or_collection_view cell;
     cell_hash_opt* hash;
+    // Cached newest timestamp; null unless the cell is a collection with a hash slot.
+    // Set only by lookups (find_cell_and_hash(), cell_and_hash_finder), not by for_each_cell().
+    api::timestamp_type* max_timestamp = nullptr;
 
     cell_hash_opt cached_hash() const noexcept { return hash ? *hash : cell_hash_opt(); }
 };
@@ -165,7 +168,7 @@ public:
             if (!_block || !_block->contains(slot)) {
                 return std::nullopt;
             }
-            return cell_and_hash_view{atomic_cell_or_collection_view(_block->cell(slot)), _block->hash(slot)};
+            return cell_and_hash_view{atomic_cell_or_collection_view(_block->cell(slot)), _block->hash(slot), _block->max_timestamp(slot)};
         }
     };
 
@@ -186,6 +189,8 @@ public:
     // appender may be used after an exception.
     class cell_appender {
         row& _row;
+        const schema& _schema;
+        column_kind _kind;
         atomic_cell_or_collection_block_builder _builder;
         block_index_type _block_index = 0;
         // While the row is empty, the built blocks are added here, and the row's
@@ -200,10 +205,17 @@ public:
         void flush();
         // Prepares for appending `id`, returning its slot.
         unsigned prepare_append(column_id id);
+        bool is_collection(column_id id) const;
+        // Only large collections get a timestamp slot; checking the size first skips the schema lookup.
+        bool is_large_collection(column_id id, size_t size) const {
+            return size >= atomic_cell_or_collection_block::hashed_cell_min_size && is_collection(id);
+        }
     public:
         // The row holds the columns of `kind` (static or regular) in schema `s`.
         cell_appender(row& r, const schema& s, column_kind kind) noexcept
             : _row(r)
+            , _schema(s)
+            , _kind(kind)
             , _loader(cells_height(s, kind), cells_nr_blocks(s, kind))
             , _height(cells_height(s, kind))
             , _use_loader(_height > 0) {
@@ -218,7 +230,7 @@ public:
         template <std::invocable<managed_bytes_mutable_view> Writer>
         void set_serialized_with_append_hint(column_id id, size_t size, Writer&& write) {
             auto slot = prepare_append(id);
-            write(_builder.add_uninitialized(slot, size, {}));
+            write(_builder.add_uninitialized(slot, size, {}, is_large_collection(id, size)));
         }
         void finish();
         // Whether there are appended cells which finish() would add to the row.
@@ -235,9 +247,10 @@ private:
     static unsigned cells_height(const schema& s, column_kind kind) noexcept;
     // Replaces or inserts the cell at `id`. If `stealable` is not null, it holds
     // `value` and may be moved from. `height` is cells_height() of the row.
-    void put_cell(unsigned height, column_id id, const managed_bytes_view& value, managed_bytes* stealable, cell_hash_opt hash);
+    // `collection` tells whether the cell is a collection, see atomic_cell_or_collection_block_builder.
+    void put_cell(unsigned height, column_id id, const managed_bytes_view& value, managed_bytes* stealable, cell_hash_opt hash, bool collection);
     // Like put_cell(), given the block of `id`'s block index (find_block()), or null.
-    void put_cell(unsigned height, const block_type* old_block, column_id id, const managed_bytes_view& value, managed_bytes* stealable, cell_hash_opt hash);
+    void put_cell(unsigned height, const block_type* old_block, column_id id, const managed_bytes_view& value, managed_bytes* stealable, cell_hash_opt hash, bool collection);
     void apply_cell(const schema& s, const column_definition& column, const atomic_cell_or_collection_view& value, managed_bytes* stealable, cell_hash_opt hash,
             db::large_data_cache_tracker* tracker);
     // Merges the block of other at block_index into this row, whose block there
