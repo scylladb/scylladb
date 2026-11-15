@@ -6603,6 +6603,55 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_erase_frees_the_segments_of_a_stopped_grou
     BOOST_REQUIRE(stopped_cg.logstor_segments().empty());
 }
 
+// An erase does not free a segment that has another reference, as when a migration streams the
+// segment out. The erased range covers the records of the segment, so the erase only takes the
+// segment out of the group, the reader can still read it, and the last reference frees it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_leaves_a_referenced_segment_to_its_reference) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    auto& sm = ls.get_segment_manager();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "v0", api::timestamp_type(1)));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 2u);
+
+    // A record stream source holds such references to the segments of its group.
+    segment_manager_test_access access(sm);
+    std::vector<segment_ref> refs;
+    for (const auto segment_id : segment_ids(ls, cg)) {
+        refs.push_back(access.make_segment_ref(segment_id));
+    }
+    BOOST_REQUIRE_EQUAL(refs.size(), 2u);
+
+    ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+
+    // The holder of the references can still read the segments.
+    for (const auto& ref : refs) {
+        size_t chunk_count = 0;
+        access.read_chunks(ref.id(), [&chunk_count] (const scanned_chunk& chunk) {
+            ++chunk_count;
+            BOOST_REQUIRE(chunk.body_valid());
+            BOOST_REQUIRE(chunk.info().kind() == segment_kind::full);
+            return make_ready_future<>();
+        }).get();
+        BOOST_REQUIRE_EQUAL(chunk_count, 1u);
+    }
+    require_recovery_matches(ls, schema, cg.logstor_index());
+
+    // The release of the last references frees the segments, and the store goes on.
+    const auto in_use_before_release = sm.get_usage().segment_bytes_in_use;
+    refs.clear();
+    BOOST_REQUIRE_EQUAL(in_use_before_release - sm.get_usage().segment_bytes_in_use, 2 * sm.get_segment_size());
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk2", "v0", api::timestamp_type(1)));
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
 // A switch of the active segment takes the new segment's sequence first and makes the segment
 // active later.

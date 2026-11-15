@@ -251,8 +251,8 @@ public:
     // if the group has no live record.
     // Compaction of `group` is disabled only while this function lists the segments. The source
     // owns a reference to each listed segment until it has read the segment.
-    // The caller must not discard the group while the source owns a reference, because
-    // an erase fails with an internal error at a segment that has another reference.
+    // An erase of the group can run while the source owns a reference, and the last reference to a
+    // segment then frees it.
     future<std::unique_ptr<record_stream_source>> make_record_stream_source(logstor_group& group);
 
     // Makes a sink that receives a record stream of the table. The sink finds the compaction group
@@ -281,8 +281,6 @@ private:
     // Holds a reference to the segment during the read, so that the segment is not freed and used
     // again under the read.
     // Throws std::runtime_error if the segment is free.
-    // The caller must not discard the group of the segment during the read, because
-    // an erase fails with an internal error at a segment that has another reference.
     future<> read_chunks(log_segment_id, noncopyable_function<future<>(const scanned_chunk&)> fn);
 
     friend class segment_manager_impl;
