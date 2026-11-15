@@ -14,6 +14,7 @@
 #include <seastar/core/weak_ptr.hh>
 
 #include "compress.hh"
+#include "sstables/parquet/stats.hh"
 #include "sstables/types.hh"
 #include "utils/i_filter.hh"
 
@@ -37,6 +38,8 @@ struct shareable_components {
     // shards that load the sstable read the copy of the owner shard.
     // It is a pointer, so that this header needs no Parquet headers.
     std::unique_ptr<const sstables::parquet::file_summary> parquet_summary;
+    // Counts the memory of parquet_summary in the metrics of its shard.
+    sstables::parquet::accounted_memory parquet_summary_memory;
 
     shareable_components();
     ~shareable_components();
