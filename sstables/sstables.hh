@@ -989,6 +989,13 @@ public:
     // Like the above, but reads the data file with the given stream options.
     future<temporary_buffer<char>> data_read(disk_read_range range, size_t len, reader_permit permit, file_input_stream_options options);
 
+    // Whether data_read() returns the uncompressed rows that a compression
+    // dictionary is trained on. A Parquet Data file holds encoded and
+    // compressed pages instead.
+    bool can_sample_data_for_dictionary() const noexcept {
+        return !has_parquet_data_file(_version);
+    }
+
 private:
     // Translates the logical range [begin, end) of the data component to a
     // disk_read_range. Requires begin < end <= data_size(). Must not be called
