@@ -1,0 +1,143 @@
+Parquet SSTables
+================
+
+An SSTable can store its data in a Parquet file instead of the native Data file.
+The other components of the SSTable, such as the index and the bloom filter, stay the same.
+Such SSTables have the version ``mu`` and the format ``big``, as native ``mu`` SSTables have.
+The Parquet file is named ``mu-<generation>-big-Data.parquet``, in place of
+``mu-<generation>-big-Data.db``. The other files keep their names.
+A Parquet SSTable has no ``CompressionInfo.db`` and no ``CRC.db``, because the Parquet file holds
+its own compression metadata and checksums.
+
+Choosing the format
+-------------------
+
+The ``sstable_data_format`` :ref:`cluster configuration option <cluster-config>` chooses the
+format of new SSTables of a table. Its values are ``native`` (the default) and ``parquet``.
+It can be set for a table, a keyspace, or the whole cluster:
+
+.. code-block:: cql
+
+   ALTER TABLE ks.tbl WITH sstable_data_format = 'parquet';
+   ALTER KEYSPACE ks WITH sstable_data_format = 'parquet';
+   ALTER CLUSTER WITH sstable_data_format = 'parquet';
+
+A table value overrides a keyspace value, which overrides a cluster value.
+Setting the option to ``NULL`` removes the value at that scope.
+A materialized view and a secondary index follow the value of their base table.
+
+You can set the option only when every node in the cluster runs a version that supports Parquet
+SSTables. Until then, no node writes them.
+
+A Parquet SSTable always has the version ``mu``. The ``sstable_format`` option in
+``scylla.yaml`` applies only to native SSTables.
+
+Some tables ignore the option and always use the native format:
+
+* The tables of the system keyspaces, such as ``system``, ``system_schema``, ``system_auth``,
+  ``system_distributed``, and ``system_traces``.
+* Tables with ``COMPACT STORAGE``. Such a table also refuses to load a Parquet SSTable.
+
+When the option takes effect
+----------------------------
+
+A change of the option needs no restart.
+It applies to the next SSTable that the table writes: in a memtable flush, a compaction, a
+repair, or a streaming operation.
+Existing SSTables keep their format until a compaction rewrites them.
+When a node restarts, it reads the option before it loads its SSTables and replays its commit log,
+so the SSTables that it writes then have the table's format too.
+At that point, the node knows the option as it was when the node stopped. A change made while the
+node was down reaches the node only after the commit log replay.
+A table can hold SSTables of both formats at once, and reads work in either case.
+Each SSTable is read according to its own format, also when it arrives through streaming,
+restore, or ``nodetool refresh`` in a table that does not use Parquet.
+
+Converting a table
+------------------
+
+To convert the existing SSTables of a table, set the option and then run
+:doc:`nodetool upgradesstables </operating-scylla/nodetool-commands/upgradesstables>` on every node:
+
+.. code-block:: console
+
+   nodetool upgradesstables ks tbl
+
+``upgradesstables`` rewrites every SSTable whose format differs from the table's choice.
+To convert a table back to the native format, set the option to ``native``, or to ``NULL`` if no
+broader scope chooses Parquet, and run ``upgradesstables`` again.
+
+Versions of ScyllaDB without Parquet SSTables cannot read them. So a node that has Parquet
+SSTables cannot be downgraded to such a version. A backup or snapshot that has them cannot be
+restored, or loaded with ``nodetool refresh``, into a cluster of such a version. Before a downgrade,
+or before a backup for such a cluster, convert every table back to the native format as described
+above, on every node.
+
+Limitations
+-----------
+
+A page holds whole rows, so the data of one column in one row must fit in one page. A page holds
+at most 2016 MiB. A row with more data than that in one column cannot be written to a Parquet
+SSTable. Only a non-frozen collection or user-defined type can grow that large, for example
+through many small writes.
+
+* A compaction, a repair, or a streaming operation that writes the row fails. Its input stays.
+  To store such rows, set ``sstable_data_format`` of the table to ``native``. The change applies
+  to the next SSTable that the node writes, so it needs no restart.
+* A memtable flush of the row fails, and the node stops. This needs more than 2016 MiB of new
+  data in one column of one row before the table's memtable is flushed. A memtable is flushed
+  before the memtables of a shard use half of its memory, so common workloads cannot reach this.
+  After a restart, the commit log replay flushes the row again, with the option as the node knew
+  it when it stopped. So the node stops again, even if the option was changed while it was down.
+
+Reading the Data file with other tools
+--------------------------------------
+
+The Data file of a Parquet SSTable is a standard Parquet file. Apache Spark 4.3 needs extra
+settings to read some of them:
+
+* A ``uuid`` or ``timeuuid`` column has the Parquet ``UUID`` annotation, and Spark cannot infer
+  the schema of a file that has one. Such a read fails with
+  ``Illegal Parquet type: FIXED_LEN_BYTE_ARRAY (UUID)``. This includes ``uuid`` and ``timeuuid``
+  elements, keys, and fields of non-frozen collections and user-defined types. Give the read a
+  schema, with ``binary`` in place of each such UUID type:
+
+  .. code-block:: python
+
+     spark.read.schema("pk int, u binary").parquet(path)
+
+* Spark reads a ``time`` column only when ``spark.sql.timeType.enabled`` is ``true``.
+
+Compression
+-----------
+
+A Parquet file compresses each page on its own. The table's ``compression`` option chooses the
+algorithm:
+
+.. list-table::
+   :widths: 50 50
+   :header-rows: 1
+
+   * - ``sstable_compression``
+     - Parquet page compression
+   * - None (``compression = {}``)
+     - None
+   * - ``LZ4Compressor``, ``LZ4WithDictsCompressor``
+     - LZ4
+   * - ``SnappyCompressor``
+     - Snappy
+   * - ``DeflateCompressor``
+     - Gzip
+   * - ``ZstdCompressor``, ``ZstdWithDictsCompressor``
+     - Zstd, at the table's ``compression_level``
+
+The default compression of a user table is ``LZ4WithDictsCompressor``, which gives LZ4 pages.
+To get Zstd pages, choose ``ZstdCompressor`` or ``ZstdWithDictsCompressor``:
+
+.. code-block:: cql
+
+   ALTER TABLE ks.tbl WITH compression = {'sstable_compression': 'ZstdCompressor'};
+
+Parquet SSTables use no trained compression dictionaries.
+The ``chunk_length_in_kb`` sub-option has no effect on them, because pages replace the compressed
+chunks of the native format.
