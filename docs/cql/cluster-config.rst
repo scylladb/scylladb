@@ -402,6 +402,13 @@ Available options
        On links where packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
        ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
        be between ``32`` and ``1048576`` (1 MiB). Default: ``64``.
+   * - ``sstable_data_format``
+     - text
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The format of the data of new SSTables of a table: ``native`` or ``parquet``. Default:
+       ``native``. It applies to SSTables written after the change. System tables and tables with
+       ``COMPACT STORAGE`` ignore it. A materialized view or a secondary index follows its base
+       table. See :doc:`Parquet SSTables </architecture/sstable/sstable-parquet>`.
 
 .. _cql-cluster-config-yaml-options:
 
