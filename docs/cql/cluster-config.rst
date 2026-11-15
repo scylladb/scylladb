@@ -235,6 +235,13 @@ Available options
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
        those types. A type nested much deeper can crash a node.
+   * - ``sstable_data_format``
+     - text
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The format of the data of new SSTables of a table: ``native`` or ``parquet``. Default:
+       ``native``. It applies to SSTables written after the change. System tables and tables with
+       ``COMPACT STORAGE`` ignore it. A materialized view or a secondary index follows its base
+       table. See :doc:`Parquet SSTables </architecture/sstable/sstable-parquet>`.
 
 .. _cql-cluster-config-yaml-options:
 
