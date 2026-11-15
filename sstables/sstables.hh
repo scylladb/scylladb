@@ -449,6 +449,16 @@ public:
     // (has_parquet_data_file()). The Data file must be open.
     parquet::sstable_read_state& get_parquet_read_state() const;
     const parquet::file_summary& get_parquet_file_summary() const;
+    // The page compression of a Parquet Data file (has_parquet_data_file()),
+    // for reports. The writer uses one codec for every column. `algorithm`
+    // is the qualified name of the table compression that gives the codec,
+    // and `codec` is the name of the codec. Nothing for an uncompressed
+    // Data file and for other versions. The Data file must be open.
+    struct parquet_compression_info {
+        sstring algorithm;
+        sstring codec;
+    };
+    std::optional<parquet_compression_info> get_parquet_compression() const;
     // The Data file, for a read that tracks its buffers with `permit`, and
     // traces its reads with `trace_state`.
     file make_data_file_for_read(reader_permit permit, tracing::trace_state_ptr trace_state) const;
