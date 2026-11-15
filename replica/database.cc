@@ -400,6 +400,7 @@ static auto configure_sstables_manager(const db::config& cfg, const database_con
         .ignore_component_digest_mismatch = cfg.ignore_component_digest_mismatch(),
         .enable_dangerous_direct_import_of_cassandra_counters = cfg.enable_dangerous_direct_import_of_cassandra_counters(),
         .parquet_writer_memory_fraction = cfg.parquet_writer_memory_fraction,
+        .test_sstable_data_format_default = cfg.test_sstable_data_format_default,
         .register_metrics = true,
     };
 }
