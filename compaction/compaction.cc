@@ -1062,12 +1062,22 @@ private:
             return can_never_purge;
         }
         return [this] (const dht::decorated_key& dk, is_shadowable is_shadowable) {
+            // The compactor asks this before it hands the partition to the writer
+            // (and never hands over a fully purged partition), so on_new_partition()
+            // hasn't yet applied the replacements and flushes queued since the
+            // previous partition.
+            update_pending_ranges();
             return get_max_purgeable_timestamp(_table_s, *_selector, _compacting_for_max_purgeable_func, dk, _bloom_filter_checks, _compacting_max_timestamp, !_tombstone_gc_state.is_commitlog_check_enabled(),
                     _skip_memtable_for_tombstone_gc, is_shadowable);
         };
     }
 
     virtual void on_new_partition() {}
+
+    // Applies to the snapshot of sstables, which the compaction consults for
+    // data that tombstones delete, the sstable replacements and flushes that
+    // happened since it was taken (see compaction_manager::propagate_replacement()).
+    virtual void update_pending_ranges() {}
 
     virtual void on_end_of_compaction() {};
 
@@ -1463,7 +1473,7 @@ private:
         }
     }
 
-    void update_pending_ranges() {
+    void update_pending_ranges() override {
         auto pending_replacements = std::exchange(_cdata.pending_replacements, {});
         if (!_sstable_set || _sstable_set->all()->empty() || pending_replacements.empty()) { // set can be empty for testing scenario.
             return;
@@ -1478,6 +1488,12 @@ private:
                     continue;
                 }
                 _sstable_set->erase(sst);
+            }
+            // A flush adds sstables and removes none. It moves data out of the memtables,
+            // which a compaction with skip_memtable_for_tombstone_gc doesn't consult, so it
+            // has no reason to consult the flushed sstables either.
+            if (pending_replacement.removed.empty() && _skip_memtable_for_tombstone_gc) {
+                continue;
             }
             for (auto& sst : pending_replacement.added) {
                 _sstable_set->insert(sst);
