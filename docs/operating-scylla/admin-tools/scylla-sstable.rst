@@ -747,7 +747,10 @@ validation will proceed using only the per-chunk checksums.
 
 An SStable whose data component is a Parquet file (``Data.parquet``) has no ``CRC.db`` and no
 compressed chunks: each page of the file carries its own checksum. For such an SStable, this
-operation validates only the digest, and reports ``"has_checksums": false``.
+operation validates the checksum of every page and the digest, and reports ``"has_checksums": true``.
+The checksum of the file's footer is checked when the SStable is loaded, as the digests of the
+other components are. If it does not match, the operation fails with "Could not load SSTable"
+instead of reporting the SStable as invalid.
 
 The content is dumped in JSON, using the following schema:
 

@@ -197,6 +197,24 @@ future<row_group_index> decode_row_group_index(const file_summary& s, uint32_t g
 /// make_row_group_index() of any columns, while the compact form lives.
 size_t row_group_index_decode_memory(const file_summary& s, uint32_t g) noexcept;
 
+/// The largest page header that the parsers accept. The headers of our
+/// writer take less than 100 bytes. The bound keeps a damaged page from
+/// making the decoder, which runs without preemption points, scan the whole
+/// page.
+inline constexpr uint64_t max_page_header_size = 64 << 10;
+
+/// A page header, and the size that it takes in the file.
+struct page_header_in_file {
+    page_header header;
+    uint64_t size;
+};
+
+/// Parses the header at the start of `page`, which holds at least the
+/// header. The decoders and the verifier (file_verifier.hh) parse headers
+/// with it.
+template <FragmentedView View>
+page_header_in_file parse_page_header_in_file(View page);
+
 /// The sanity checks that the reader makes on a page header. A page has no
 /// record of its own beyond its header, so these checks and the checksum are
 /// all that guard it. Each raises the malformed sstable error.
@@ -208,10 +226,15 @@ void check_page_sizes(const page_header& h, uint64_t body_size);
 /// check_page_sizes() must have passed.
 void check_page_checksum(const page_header& h, uint32_t crc);
 /// check_dictionary_page_header(): the dictionary page of column `c`.
+/// check_page_sizes() must have passed.
 void check_dictionary_page_header(const leaf_column& col, leaf_index c, const page_header& h);
 /// check_data_page_header(): a data page of column `c` that the OffsetIndex
 /// says covers `rows` rows. check_page_sizes() must have passed.
 void check_data_page_header(const leaf_column& col, leaf_index c, const page_header& h, uint64_t rows);
+/// check_uncompressed_size(): a page of column `c` declares at most
+/// `max_uncompressed_size` bytes. The reader and the verifier pass the size
+/// of the largest chunk of the row group (file_summary::row_group_entry).
+void check_uncompressed_size(leaf_index c, const page_header& h, uint64_t max_uncompressed_size);
 
 /// A decoded dictionary page. Booleans have no dictionary.
 using any_dictionary = std::variant<dictionary<int32_t>, dictionary<int64_t>, dictionary<float>, dictionary<double>, dictionary<byte_array_view>>;
