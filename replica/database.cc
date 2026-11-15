@@ -4471,6 +4471,11 @@ static file_input_stream_options sample_read_options(const sstables::sstable& ss
 // The number of `chunk_size`-sized units of data of an sstable. It is the weight
 // of the sstable in the draw of sample_data_files().
 static uint64_t sample_units(const sstables::sstable& sst, uint64_t chunk_size) {
+    // A Parquet Data file is not sampled. Its bytes are encoded and
+    // compressed pages, and there are no trained dictionaries for it.
+    if (!sst.can_sample_data_for_dictionary()) {
+        return 0;
+    }
     if (!sst.uses_physical_positions()) {
         return sst.data_size() / chunk_size;
     }
