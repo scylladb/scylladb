@@ -1807,8 +1807,10 @@ void segment_manager_impl::raise_active_segment_floor(segment_sequence seq) noex
 // from the index.
 // The caller must disable the compaction of the group.
 // Each segment ends in one of these states:
-// - A segment with no live record is taken out of the group and freed.
-// - A segment with no live record and another reference is an internal error.
+// - A segment with no live record and no other reference is taken out of the group and freed.
+// - A segment with no live record and another reference, for example from the snapshot of a
+//   stale stream of a tablet migration, is only taken out of the group, and its last reference
+//   frees it.
 // - A segment with live records stays in the group for compaction. An erase of part of the range
 //   of the group leaves such segments.
 // - A segment with live records in a stopped group is an internal error, because the erase removed
@@ -1834,10 +1836,6 @@ future<> segment_manager_impl::free_erased_segments(logstor_group& group, bool s
             }
             logstor_logger.trace("Leaving {} with live records in its group", seg_id);
         } else {
-            // Belonging to the group is the only reference the segment may have left.
-            if (desc.ref_count != 1) {
-                on_internal_error(logstor_logger, format("Discarding segment {} with non-zero reference count", seg_id));
-            }
             segments.push_back(seg_id);
         }
         co_await coroutine::maybe_yield();
@@ -1846,10 +1844,19 @@ future<> segment_manager_impl::free_erased_segments(logstor_group& group, bool s
     logstor_logger.debug("Freeing {} segments of table {} after an erase", segments.size(), group.table_id());
 
     // Removing and freeing a segment cannot fail, so every segment taken out of the group is also
-    // freed.
+    // freed, here or by its last reference.
+    //
+    // Belonging to the group is one reference. The loop reads the reference count after the
+    // removal, and not in the loop above, because another reference can be taken or released while
+    // the erase yields. A segment out of its group with no reference gets no new reference.
     for (auto seg_id : segments) {
-        ss.remove_segment(get_segment_descriptor(seg_id));
-        free_segment(seg_id);
+        auto& desc = get_segment_descriptor(seg_id);
+        ss.remove_segment(desc);
+        if (desc.ref_count == 0) {
+            free_segment(seg_id);
+        } else {
+            logstor_logger.debug("Leaving {} to its other references", seg_id);
+        }
         co_await coroutine::maybe_yield();
     }
 }
