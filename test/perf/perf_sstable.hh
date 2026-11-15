@@ -130,6 +130,8 @@ public:
         compaction_input_layout compaction_layout;
         // Memory a memtable may use while generating compaction input before it is flushed.
         size_t memtable_size;
+        sstables::sstable_version_types version = sstables::get_highest_sstable_version();
+        std::optional<compression_parameters> compression;
     };
 
 private:
@@ -239,7 +241,7 @@ private:
     }
 
     shared_sstable make_new_sstable() {
-        return _env.make_sstable(s, dir(), _env.new_generation(), sstables::get_highest_sstable_version(), _cfg.buffer_size);
+        return _env.make_sstable(s, dir(), _env.new_generation(), _cfg.version, _cfg.buffer_size);
     }
 
     // Compacts `input` into new sstables, which it returns. Only `input` is read:
@@ -356,6 +358,9 @@ private:
         }
         builder.set_comment("Perf tests");
         builder.set_compaction_strategy(type);
+        if (_cfg.compression) {
+            builder.set_compressor_params(*_cfg.compression);
+        }
         return builder.build(schema_builder::compact_storage::no);
     }
 
@@ -471,7 +476,7 @@ public:
             size_t partitions = _mt->partition_count();
 
             test_setup::create_empty_test_dir(dir()).get();
-            auto sst = _env.make_sstable(s, dir(), sstables::generation_type(idx), sstables::get_highest_sstable_version(), _cfg.buffer_size);
+            auto sst = _env.make_sstable(s, dir(), sstables::generation_type(idx), _cfg.version, _cfg.buffer_size);
 
             auto start = perf_sstable_test_env::now();
             write_memtable_to_sstable(*_mt, sst).get();
