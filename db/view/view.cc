@@ -3016,12 +3016,28 @@ public:
         return stop_iteration::no;
     }
 
+    // Replaces the views to build with their current schemas, so they match the
+    // base schema read at the same point. Call with no preemption in between.
+    void refresh_views_to_build() {
+        // A schema change updates the base table and its views together, without yielding.
+        const auto& current_views = _step.base->views();
+        std::vector<view_ptr> refreshed;
+        for (const auto& v : _views_to_build) {
+            auto it = std::ranges::find(current_views, v->id(), [] (const view_ptr& c) { return c->id(); });
+            if (it != current_views.end()) {
+                refreshed.push_back(*it);
+            }
+        }
+        _views_to_build = std::move(refreshed);
+    }
+
     void flush_fragments() {
         inject_failure("view_builder_flush_fragments");
         _builder._as.check();
         if (!_fragments.empty()) {
             _fragments.emplace_front(*_step.reader.schema(), _builder._permit, partition_start(_step.current_key, tombstone()));
             auto base_schema = _step.base->schema();
+            refresh_views_to_build();
             auto reader = make_mutation_reader_from_fragments(_step.reader.schema(), _builder._permit, std::move(_fragments));
             auto close_reader = defer([&reader] { reader.close().get(); });
             reader.upgrade_schema(base_schema);
