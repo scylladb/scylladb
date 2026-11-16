@@ -5,7 +5,7 @@
 #
 
 from test.cluster.test_strong_consistency import wait_for_leader
-from test.cluster.util import new_test_keyspace, reconnect_driver
+from test.cluster.util import commitlog_sector_has_data, commitlog_segments, corrupt_commitlog_segment, new_test_keyspace, reconnect_driver
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.pylib.tablets import get_tablet_replica
@@ -809,6 +809,52 @@ async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
         for pk in (0, rows // 2, rows - 1):
             got = await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = {pk}")
             assert len(got) == 1 and got[0].c == pk * 10, f"pk={pk} did not survive the crash"
+
+
+@pytest.mark.asyncio
+async def test_damaged_segment_refuses_the_boot_and_the_override_starts_it(manager: ScyllaClusterManager):
+    """A segment that cannot be read in full may have held acknowledged raft batches, so
+    replay refuses to start a node that hosts a strongly consistent group, naming the
+    segment. strongly_consistent_tables_start_on_damaged_commitlog starts it anyway.
+
+    The boost tests call on_unreadable_segment() by hand; here the damage comes through
+    commitlog_replayer. The rows past the damaged sector are gone for good on a single
+    replica, so after the override the test only asserts that the table is served again."""
+    # The refusal is per shard: with one, the damaged segment is the group's shard's.
+    server = await manager.server_add(cmdline=['--smp', '1'])
+    cql, _ = await manager.get_ready_cql([server])
+    log = await manager.server_open_log(server.server_id)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', "
+                                 "'replication_factor': 1} AND tablets = {'initial': 1} "
+                                 "AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int, padding text);")
+        padding = 'x' * 4096
+        for pk in range(50):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, c, padding) VALUES ({pk}, {pk * 10}, '{padding}')")
+        await manager.server_stop(server.server_id, convict=False)
+
+        workdir = await manager.server_get_workdir(server.server_id)
+        victims = [s for s in commitlog_segments(workdir) if commitlog_sector_has_data(s, 1)]
+        assert victims, "no segment holds data past its first sector"
+        corrupt_commitlog_segment(victims[0], sector=1)
+
+        mark = await log.mark()
+        await manager.server_start(server.server_id, expected_error="cannot replay the raft log: segment")
+        corrupted = await log.grep('Corrupted file:', from_mark=mark)
+        assert corrupted, "the damaged segment was not reported by the replayer"
+        assert os.path.basename(victims[0]) in corrupted[0][0], f"the replayer reported another file: {corrupted[0][0]}"
+
+        await manager.server_update_config(server.server_id, 'strongly_consistent_tables_start_on_damaged_commitlog', True)
+        mark = await log.mark()
+        await manager.server_start(server.server_id)
+        await log.wait_for('Starting because strongly_consistent_tables_start_on_damaged_commitlog is set',
+                           from_mark=mark, timeout=120)
+        cql = manager.get_cql()
+        await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60)
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (-1, -10)")
+        got = await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = -1")
+        assert [r.c for r in got] == [-10]
 
 
 @pytest.mark.asyncio
