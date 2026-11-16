@@ -1982,7 +1982,7 @@ static future<> do_test_azure_provider_with_invalid_user(const azure_test_env& a
     // should fail
     BOOST_REQUIRE_EXCEPTION(
         co_await test_provider("'key_provider': 'AzureKeyProviderFactory', 'azure_host': 'azure_test', 'cipher_algorithm':'AES/CBC/PKCS5Padding', 'secret_key_strength': 128", tmp, yaml)
-        , service_error, [](const service_error& e) {
+        , permission_error, [](const permission_error& e) {
             try {
                 std::rethrow_if_nested(e);
             } catch (const encryption::vault_error& inner) {
@@ -2235,7 +2235,7 @@ SEASTAR_FIXTURE_TEST_CASE(test_azure_host, fake_azure, *check_azure_mock_test_de
         co_await configure_azure_mock_server(host, port, "vault", "Forbidden", 1);
         BOOST_REQUIRE_THROW(
             co_await azhost.get_or_create_key(kinfo, nullptr),
-            encryption::service_error
+            encryption::permission_error
         );
     }
 }
