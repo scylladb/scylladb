@@ -691,34 +691,44 @@ future<kmip_host::impl::con_ptr> kmip_host::impl::get_connection(const sstring& 
     });
 }
 
+[[noreturn]]
+static void translate_kmip_error(const kmip_error& e);
 
 future<kmip_host::impl::con_ptr> kmip_host::impl::get_connection(KMIP_CMD* cmd) {
     userdata u{ KMIP_CMD_get_userdata(cmd) };
     if (u.host != nullptr) {
-        return get_connection(u.host).then([](con_ptr cp) {
-            return cp;
-        });
+        co_return co_await get_connection(u.host);
     }
 
-    using con_ptr = ::shared_ptr<kmip_host::impl::connection>;
-    using con_opt = std::optional<con_ptr>;
+    if (_options.hosts.empty()) {
+        throw configuration_error("No KMIP hosts defined");
+    }
 
-    return repeat_until_value([this, i = size_t(0)]() mutable {
-        if (i++ == _options.hosts.size()) {
-            throw missing_resource_error("Could not connect to any server");
-        }
+    std::exception_ptr e;
+
+    for (size_t i = 0; i < _options.hosts.size(); ++i) {
         auto& host = _options.hosts[_index % _options.hosts.size()];
-        return get_connection(host).then([](con_ptr cp) {
-            return con_opt(std::move(cp));
-        }).handle_exception([this, host](auto) {
-            ++_index;
-            // if we fail one host, clear out any 
-            // caches for it just in case. 
-            return clear_connections(host).then([] {
-                return con_opt();
-            });
-        });
-    });
+        try {
+            co_return co_await get_connection(host);
+        } catch (...) {
+            e = std::current_exception();
+        }
+        ++_index;
+        // if we fail one host, clear out any
+        // caches for it just in case.
+        co_await clear_connections(host);
+    }
+
+    // if we get here, e is set.
+
+    try {
+        std::rethrow_exception(e);
+    } catch (kmip_error& e) {
+        translate_kmip_error(e);
+    } catch (...) {
+        // any exception here should be related to network (albeit indirectly)
+        std::throw_with_nested(network_error("Could not connect to any server"));
+    }
 }
 
 future<> kmip_host::impl::clear_connections(const sstring& host) {
