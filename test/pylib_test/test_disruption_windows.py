@@ -18,7 +18,7 @@ These tests need neither a cluster nor the checker.
 from __future__ import annotations
 
 import pytest
-from cassandra import WriteFailure
+from cassandra import ReadFailure, WriteFailure
 from cassandra.connection import ConnectionShutdown
 from cassandra.protocol import InvalidRequest, InvalidRequestException, ServerError
 
@@ -191,3 +191,12 @@ async def test_a_write_cut_off_by_a_drop_is_unknown_only_in_a_reset(clock):
     assert tolerate_resets(exc, _ctx(workload, 12, 18)) is Outcome.UNKNOWN
     assert tolerate_resets(exc, _ctx(workload, 30, 40)) is None
     assert tolerate_resets(WriteFailure("Write to ks.t failed."), _ctx(workload, 12, 18)) is None
+
+
+def test_a_read_that_failed_where_it_was_served_is_not_excused():
+    """A read is excused when the connection to the node serving it was lost,
+    but not when that node failed to read the data (SCYLLADB-6020)."""
+    ctx = _ctx(_workload(), 12, 18, op="read")
+
+    assert tolerate_reboot(ReadFailure("Read request failed while forwarding to host"), ctx) is Outcome.FAIL
+    assert tolerate_reboot(ReadFailure("Strongly consistent read from ks.t failed: an error."), ctx) is None
