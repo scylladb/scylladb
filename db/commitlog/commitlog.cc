@@ -603,10 +603,6 @@ public:
     void flush_segments(uint64_t size_to_remove);
     void check_no_data_older_than_allowed();
 
-    replay_position flush_position() const {
-        return _flush_position;
-    }
-
     // whitebox testing
     std::function<future<>()> _oversized_pre_wait_memory_func;
 
@@ -4466,10 +4462,6 @@ db::replay_position db::commitlog::min_position() const {
 
 db::replay_position db::commitlog::current_position() const {
     return _segment_manager->current_position();
-}
-
-db::replay_position db::commitlog::flush_position() const {
-    return _segment_manager->flush_position();
 }
 
 db::replay_position db::commitlog::last_written_position() const {

@@ -415,12 +415,6 @@ public:
     // be replayed on the next reboot.
     replay_position min_position() const;
 
-    // How far the flush requests have got: every closed segment at or below this
-    // position has had its dirty tables asked to flush. Of those, only the oldest
-    // segment is asked again. Never moves backwards. Advanced after a round's
-    // handlers run, so a handler sees the previous value.
-    replay_position flush_position() const;
-
     // The last position written on this shard, whether or not it has reached the
     // disk yet: the end of the newest entry. Every entry added so far is at or below
     // it, and every entry added later is above it. Default-constructed (not valid())
