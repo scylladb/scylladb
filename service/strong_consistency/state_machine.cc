@@ -131,10 +131,10 @@ public:
                 if (const auto* tc = std::get_if<truncate_command>(&cmd.change)) {
                     auto record = co_await raft_groups_storage::load_truncate_record(
                             _sys_ks.query_processor(), _group_id, this_shard_id());
-                    // Nothing of this entry reaches a memtable, so no pin. The entry is
-                    // reported applied only below, once the record is durable, so its
-                    // segment outlives the record's sync and a crash replays the entry.
-                    co_await apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record);
+                    // Taken after the read above, which yields. The record goes to the
+                    // system.raft_groups memtable with this reference.
+                    co_await apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record,
+                            _persistence.pin_raft_groups_for_apply(command[i]->idx));
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
@@ -341,22 +341,19 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
 }
 
 future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,
-        raft::index_t idx, const truncate_command& tc, truncate_record& record) {
-    if (record.last_truncate_request_id == tc.request_id) {
-        logger.debug("group {}: truncate of tablet {} by request {} was already applied, skipping",
-                gid, tablet, tc.request_id);
+        raft::index_t idx, const truncate_command& tc, truncate_record& record, db::rp_handle entry_ref) {
+    if (record.last_truncate_request_id == tc.request_id && record.truncate_index != idx) {
+        logger.debug("group {}: truncate of tablet {} by request {} was already applied at index {}, skipping its retry at {}",
+                gid, tablet, tc.request_id, record.truncate_index, idx);
         co_return;
     }
-    logger.info("group {}: truncating tablet {} at {} by request {}",
-            gid, tablet, tc.truncated_at, tc.request_id);
+    logger.info("group {}: truncating tablet {} at {} by request {}, index {}",
+            gid, tablet, tc.truncated_at, tc.request_id, idx);
     co_await db.find_column_family(tablet.table).truncate_tablet_locally(db, tablet.tablet);
     record = truncate_record{.truncated_at = tc.truncated_at, .last_truncate_request_id = tc.request_id, .truncate_index = idx};
-    // Durable before returning, so no entry after this one is applied until the record is.
-    // Otherwise a crash could leave an sstable of post-truncate writes without the record,
-    // and the replayed entry would delete it.
     co_await utils::get_local_injector().inject("truncate_apply_before_record", utils::wait_for_message(5min));
-    const auto m = raft_groups_storage::make_truncate_record_mutation(gid, this_shard_id(), record);
-    co_await db.apply(m.schema(), freeze(m), tracing::trace_state_ptr(), db::commitlog_force_sync::yes, db::no_timeout);
+    auto m = raft_groups_storage::make_truncate_record_mutation(gid, this_shard_id(), record);
+    co_await db.apply_in_memory(m, m.schema()->table(), std::move(entry_ref), db::no_timeout);
 }
 
 namespace detail {

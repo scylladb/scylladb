@@ -12,6 +12,7 @@
 #include "utils/chunked_vector.hh"
 #include <deque>
 #include <optional>
+#include <span>
 
 namespace service::strong_consistency {
 
@@ -20,29 +21,12 @@ struct raft_term_and_index {
     raft::term_t term{0};
 };
 
-// One truncation as persisted in system.raft_groups.truncations: in this
-// segment, the then-current copies of indexes [from, to] were truncated.
-struct truncation_record {
-    db::segment_id_type segment{0};
-    raft::index_t from{0};
-    raft::index_t to{0};
-
-    bool operator==(const truncation_record&) const = default;
-};
-
 // One record per commitlog segment holding this group's entries.
 struct segment_record {
-    // Reference at the position this record's first batch was written to,
-    // accounted to the group's own table. Source of the per-command references.
-    // A resize marker's reference is cloned from it too, under system.raft_groups,
-    // which holds the marker's row.
-    db::rp_handle pin_table;
-    // A clone of pin_table, accounted to system.raft_groups and
-    // taken when the record is created. A segment holding only raft entries is
-    // raft_groups-dirty through this reference alone, and the closed signal a release
-    // waits for arrives only in a flush round naming that table, so the reference
-    // must exist before that round.
-    db::rp_handle pin_raft_groups;
+    // The reference the record's first batch was written with, accounted to
+    // system.raft_groups. It alone keeps the segment for this group. The references
+    // handed to applied commands and to the release are clones of it.
+    db::rp_handle ref;
     // Index range of this group's entries in the segment, both ends inclusive.
     raft::index_t first_index{0};
     raft::index_t max_index{0};
@@ -55,7 +39,7 @@ struct segment_record {
     utils::chunked_vector<raft::index_t> noncmd_indexes;
 
     db::segment_id_type segment() const {
-        return pin_table.rp().id;
+        return ref.rp().id;
     }
 
     // Term of the entry at `max_index`, the term persisted with that index.
@@ -67,76 +51,61 @@ struct segment_record {
     // record holding only dummies and configurations.
     std::optional<raft::index_t> last_cmd() const;
 
-    std::optional<std::pair<raft::index_t, raft::configuration>> last_conf() const {
-        if (configs.empty()) {
-            return std::nullopt;
-        }
-        return configs.back();
+    // The newest configuration the record's entries carried, nullptr if none did.
+    const raft::configuration* last_conf() const {
+        return configs.empty() ? nullptr : &configs.back().second;
     }
 
     // Drop everything at or above `idx` after a truncation, and clamp `max_index`.
     void trim_from(raft::index_t idx);
 
-    // Give up both references without decrementing, so the segments outlive this
-    // record. Teardown paths only.
+    // Give up the reference without decrementing, so the segment outlives this
+    // record and the next replay reads it. Shutdown paths only.
     void detach() {
-        pin_table.release();
-        pin_raft_groups.release();
+        ref.release();
     }
 };
 
-// What commitlog replay hands a starting group: its rewritten uncommitted
-// entries, and the records for the batches they were rewritten as.
+// What commitlog replay hands a starting group: its uncommitted entries, and the
+// reference of the one batch replay rewrote them as. No entries, no reference.
 struct replayed_data_per_group {
-    std::deque<segment_record> records;
-    raft::log_entries entries;
+    db::rp_handle ref;
+    raft::log_entry_ptr_list entries;
 };
 
-// Bounds on a group's log, which together bound one raft batch. raft's add_entry()
-// rejects a command over raft_max_command_size, and fsm's log_limiter_semaphore
-// holds a leader's accounted log at raft_max_log_size, of which a batch is a subset.
-// Only a single entry has to fit a commitlog entry; a batch that does not is split.
+// Bounds on a group's log. raft's add_entry() rejects a command over
+// raft_max_command_size, and fsm's log_limiter_semaphore holds a leader's accounted
+// log at raft_max_log_size, of which a batch is a subset.
 inline constexpr size_t raft_max_log_size = 20 * 1024 * 1024;
 inline constexpr size_t raft_max_command_size = 100 * 1024;
 
-// Write `entries` to `cl` under `table` as one raft batch carrying `commit_idx`,
-// and return the reference that write produced. `entries` must not be empty.
-// Internal error if the batch does not fit one commitlog entry: every copy of an
-// entry must live in a single segment. Fixing an oversized batch means splitting
-// it into whole batches; fragmenting one entry instead needs the commitlog to
-// release an oversized entry's tail segments per position (SCYLLADB-3986).
-future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id table,
+// Write `entries` to `cl` under `raft_groups_table` as one raft batch carrying
+// `commit_idx`, and return the reference that write produced. `entries` must not
+// be empty. The batch is one commitlog entry whatever its size: the commitlog
+// spreads an entry too large for one segment over several, and the returned
+// reference is on the first of them. The later ones are newer, and the commitlog
+// deletes a segment only after every older one, so the first one keeps them all.
+future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id raft_groups_table,
         raft::group_id group_id, raft::index_t commit_idx, const raft::log_entry_ptr_list& entries);
 
-// Split `entries` into consecutive batches, each of which write_raft_batch() can
-// write as one commitlog entry, and return each batch's end offset. A batch that
-// already fits returns a single offset without measuring its entries one by one.
-std::vector<size_t> split_raft_batch(const db::commitlog& cl, raft::group_id group_id,
-        raft::index_t commit_idx, const raft::log_entry_ptr_list& entries);
-
-// Check the configured commitlog can hold one raft entry carrying a
-// `command_size`-byte command. Throws if it cannot, so the node refuses to
-// start; without the check write_raft_batch() aborts the node on the first large
-// write. A batch of several entries needs no check: store_log_entries() splits a
-// batch that does not fit. The smallest segment the commitlog allows leaves 512KB
-// for one entry, so only raising raft_max_command_size trips the check in
-// production. command_size is a parameter so a test can drive the refusal.
-void check_commitlog_can_hold_a_raft_entry(const db::commitlog& cl,
-        size_t command_size = raft_max_command_size);
-
-// Upper bound on what write_raft_batch() measures for a one-entry batch with a
-// `command_size`-byte command.
-size_t max_single_entry_batch_size(size_t command_size);
-
-// Fold a written batch into `segment_queue`, extending the newest record or
-// starting a new one when the batch landed in a segment new to the group.
-void account_batch(std::deque<segment_record>& segment_queue, const db::cf_id_type& raft_groups_table_id,
-        db::rp_handle&& handle, std::span<const raft::log_entry_ptr> entries);
+// Fold a written batch into `segment_queue`.
+//
+// A batch that starts at or below the newest index held replaces everything from
+// its first index on: raft truncated its log there before writing the batch. The
+// records holding only replaced entries are dropped with their references, and the
+// one straddling the batch's first index is clamped. This happens here, after the
+// batch is durable, and not when raft announces the truncation: until then the
+// replaced entries are the only copy of that part of the log on disk.
+//
+// The batch then extends the newest record, or starts a new one when it landed in
+// a segment new to the group.
+void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& handle,
+        std::span<const raft::log_entry_ptr> entries);
 
 // One group's raft log in the commitlog: which segments hold it, what index range
-// each holds, which references keep them, and what a truncation superseded.
-// raft_groups_storage owns the group's row and the raft::persistence interface,
-// and asks raft_commitlog what may be released.
+// each holds, and which references keep them. raft_groups_storage owns the group's
+// row and the raft::persistence interface, and asks raft_commitlog what may be
+// released.
 //
 // A lifetime of a segment containing a SC record:
 //
@@ -145,15 +114,17 @@ void account_batch(std::deque<segment_record>& segment_queue, const db::cf_id_ty
 //    |                 one batch = one commitlog entry = ONE position
 //    v            `- account_batch --> new record, or extend the newest
 //  +------------------------------------------------------------------+
-//  | segment held by: pin_table + pin_raft_groups                     |
+//  | segment held by: the record's ref (under system.raft_groups)     |
 //  +------------------------------------------------------------------+
 //    |
 //    +- COMMIT  store_commit_idx(i) --> _commit_index --> maybe_release()
 //    |            no IO at all
 //    |
 //    +- APPLY   state_machine::apply()
-//    |            pin_target_table_for_apply(idx) = pin_table.clone(tablet table)
-//    |            --> the clone lands in the TABLET TABLE's memtable
+//    |            a write:    ref.clone(tablet table) --> the TABLET TABLE's
+//    |                        memtable
+//    |            a marker or a truncate: ref.clone(raft_groups) --> the
+//    |                        raft_groups memtable, with the cells it writes
 //    |            note_applied(idx) --> _apply_index --> maybe_release()
 //    |
 //    +- CLOSE   commitlog round --> groups_manager handler
@@ -161,7 +132,7 @@ void account_batch(std::deque<segment_record>& segment_queue, const db::cf_id_ty
 //    v
 //  RELEASE GATE  front_releasable(commit_idx, apply_idx)
 //  +------------------------------------------------------------------+
-//  | final      size()>1  OR  rp <= closed_up_to()                    |
+//  | closed     size()>1  OR  segment <= the last reported round      |
 //  | committed  max_index <= commit_idx                               |
 //  | applied    !last_cmd()  OR  *last_cmd() <= apply_idx             |
 //  +------------------------------------------------------------------+
@@ -170,47 +141,40 @@ void account_batch(std::deque<segment_record>& segment_queue, const db::cf_id_ty
 //  WRITE DESCRIPTOR  mutation --> system.raft_groups memtable
 //    |                 snapshot_idx  = max_index
 //    |                 snapshot_term = max_term()
-//    |                 snapshot_config, truncations
-//    |                 carrying pin_raft_groups  <== MOVED IN
+//    |                 snapshot_config
+//    |                 carrying ref.clone(raft_groups)
 //    v
-//  pop_released()    record destroyed, pin_table dropped
+//  pop_released()    record destroyed, ref dropped
 //  +------------------------------------------------------------------+
 //  | segment now held ONLY by memtable contents:                      |
 //  |   tablet table  <- the per-command clones                        |
-//  |   raft_groups   <- the descriptor mutation's handle              |
+//  |   raft_groups   <- the descriptor, marker and truncate clones    |
 //  +------------------------------------------------------------------+
 //    |
-//    +- round already ran?  --yes--> _request_flush(seg+1:0) for raft_groups,
-//    |                               and the tablet table if the record held
-//    |                               any command
-//    |                      --no--> the round ahead covers it
 //    v
-//  BOTH MEMTABLES FLUSH --> refcount 0 --> SEGMENT RECLAIMED
+//  THE MEMTABLES FLUSH --> refcount 0 --> the segment is deleted once every
+//                                         older segment of the shard is
 class raft_commitlog {
     const raft::group_id _group_id;
-    // The tablet's own table: batches are written under it, and the per-command
-    // references handed to apply() are accounted to it.
+    // The tablet's own table, which the per-command references handed to apply()
+    // are accounted to.
     const db::cf_id_type _table_id;
-    // system.raft_groups, under which each segment's second reference is held.
+    // system.raft_groups: batches are written under it, so every record's
+    // reference is accounted to it.
     const db::cf_id_type _raft_groups_table_id;
     db::commitlog& _commit_log;
 
     // One record per segment this group has entries in, oldest first.
     std::deque<segment_record> _commitlog_segment_queue;
-    // A pin past the front record means the front has not been released; see
-    // pin_table().
-    logging::logger::rate_limit _pin_past_front_rate_limit{std::chrono::seconds(10)};
-    // Truncation history as persisted in the row. Not ordered by segment; within
-    // one segment it is chronological, which is all replay's cursors need.
-    std::vector<truncation_record> _truncations;
-    // Furthest flush-round position reported through mark_segment_closed(); a
-    // round is the commitlog asking a segment's dirty tables to flush (see
-    // db::commitlog::flush_position). Only half of closed_up_to().
-    db::replay_position _reported_up_to;
-    raft::log_entries _replayed_entries;
+    // Furthest flush-round position reported through mark_segment_closed(). A
+    // round is the commitlog asking the dirty tables of its closed segments to
+    // flush, so every segment at or below this position's is closed. Empty until
+    // the first round; until then only a newer record tells that a segment closed.
+    db::replay_position _closed_up_to;
+    raft::log_entry_ptr_list _replayed_entries;
 
-    // The pin_table of the record holding `idx`. Aborts if there is none.
-    const db::rp_handle& pin_table(raft::index_t idx);
+    // The reference of the record holding `idx`, which must be the front one.
+    const db::rp_handle& front_ref(raft::index_t idx) const;
 
 public:
     raft_commitlog(raft::group_id group_id, db::commitlog& commit_log, table_id target_table_id,
@@ -220,76 +184,35 @@ public:
     // Write the entries as one batch (see write_raft_batch) and account it.
     future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries, raft::index_t commit_idx);
 
-    // Discard the entries at or above `idx`, dropping or clamping the records
-    // that held them and remembering in _truncations what was superseded.
-    void truncate_log(raft::index_t idx);
-
     // Another reference to the segment holding `idx`, accounted to the tablet's
     // table, for the memtable the applied mutation goes into. The reference sits at
     // the segment start; retention counts per segment, so the count is exact.
-    // Aborts if no record holds `idx`.
-    db::rp_handle pin_target_table_for_apply(raft::index_t idx);
-    // Like pin_target_table_for_apply(), but accounted to system.raft_groups, for a resize
-    // marker whose row goes there.
-    db::rp_handle pin_raft_groups_for_apply(raft::index_t idx);
+    //
+    // `idx` must be in the front record. Commands apply in index order and
+    // raft_groups_storage releases a record as soon as its last command is
+    // applied, so the command being applied is always there.
+    db::rp_handle pin_target_table_for_apply(raft::index_t idx) const;
+    // Like pin_target_table_for_apply(), but accounted to system.raft_groups, for
+    // an entry whose apply writes to the group's row there: a resize marker or a
+    // truncate.
+    db::rp_handle pin_raft_groups_for_apply(raft::index_t idx) const;
 
-    // Report a flush round's position: everything at or below it is in a closed
-    // segment. One of the two inputs of closed_up_to().
+    // Report a flush round's position: every segment at or below its segment is
+    // closed.
     void mark_segment_closed(db::replay_position pos);
 
     // The oldest record that may now be released, or nullptr. Ownership stays
     // here: the caller persists the descriptor, then calls pop_released().
-    segment_record* front_releasable(raft::index_t commit_idx, raft::index_t apply_idx);
+    const segment_record* front_releasable(raft::index_t commit_idx, raft::index_t apply_idx) const;
     void pop_released();
-
-    // Seed the truncation history from the group's row, once, before the group starts.
-    void seed_truncations(std::vector<truncation_record> truncations) {
-        _truncations = std::move(truncations);
-    }
-
-    // Drop the truncation records whose segment the commitlog no longer lists. The
-    // segment file is removed a moment later, in the background, so a crash in
-    // between leaves copies on disk with no record covering them (SCYLLADB-4094).
-    void purge_stale_truncations();
-    const std::vector<truncation_record>& truncations() const {
-        return _truncations;
-    }
 
     // Give up every reference this group holds, for good: for a group destroyed
     // deliberately, whose log nothing will ever replay. Call only after the raft
     // server has been aborted.
     void release_all();
 
-    // The position the tablet table must flush to for the segments release_all() is
-    // about to give up, or disengaged when no record is past its segment's flush
-    // round. Call before release_all(), which clears the queue read here.
-    std::optional<db::replay_position> flush_position_for_release_all() const;
-
     // The entries commitlog replay recovered, handed over once.
     raft::log_entries load_log();
-
-    // How far the commitlog's flush rounds have got: a record at or below the
-    // returned position has had its segment's round. _reported_up_to and
-    // flush_position() are both needed: _reported_up_to carries the round now
-    // running, whose handler runs before flush_position() advances, and
-    // flush_position() carries rounds whose handler never reached this group,
-    // as in the boot window.
-    //
-    // A round reaching a record means the record's segment stopped allocating, so
-    // nothing more of this group can land there. Two commitlog details carry the claim:
-    //
-    // A round ends at or below the start of the still-allocating segment, when one
-    // exists. A record's pin_table is never at offset 0, because a segment opens
-    // with its descriptor header, so no record of a live segment compares at or below
-    // flush_position().
-    //
-    // The max-data-lifetime sweep reports a segment it closes in the same pass,
-    // discarding the close's future. segment::close() sets _closed before its first
-    // co_await, so is_still_allocating() is already false when the round is
-    // reported; only the file work is deferred.
-    db::replay_position closed_up_to() const {
-        return std::max(_reported_up_to, _commit_log.flush_position());
-    }
 };
 
 } // namespace service::strong_consistency

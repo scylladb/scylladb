@@ -215,12 +215,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     tablet_group_leader_cache _leader_cache;
 
     // Keeps the flush handler registered. The handler forwards each round's
-    // position to every group; see raft_commitlog::closed_up_to().
+    // position to every group; see raft_commitlog::mark_segment_closed().
     std::optional<db::commitlog::flush_handler_anchor> _flush_handler;
-
-    // Ask table `id` to flush, in the background. `pos` only decides whether the
-    // table skips the request.
-    void request_flush(db::cf_id_type id, db::replay_position pos);
 
     // The children of a resize whose priority members have to be set to the leader of their
     // parent, as soon as they are added or again on the next tick.

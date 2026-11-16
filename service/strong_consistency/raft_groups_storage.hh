@@ -50,19 +50,20 @@ struct truncate_record {
     // request can put a second truncate entry in the log; the id lets the state machine apply
     // it as a no-op.
     utils::UUID last_truncate_request_id;
-    // The log index of the truncate entry. The commitlog replay skips the entries below it.
+    // The log index of the truncate entry. It tells the entry itself, applied a second
+    // time after a restart, from a retry of its request at another index.
     raft::index_t truncate_index = raft::index_t(0);
 };
 
 // The write timestamp for a cell or a tombstone of a system.raft_groups row.
 //
 // A group's row is written by the one shard that hosts the group: by CQL (bootstrap,
-// votes, the erase, the descriptor at the end of commitlog replay), and by mutations
-// built in code (releases, resize markers, the truncate record). Timestamps only
-// order these writes among themselves, so all of them take this shard-local counter.
-// It follows the wall clock, but never repeats or goes back when the clock does. A
-// value that every replica must agree on, like a leader's timestamp, is stored as a
-// cell value instead.
+// votes, the erase), and by mutations applied straight to the memtable (releases,
+// resize markers, the truncate record). Timestamps only order these writes among
+// themselves, so all of them take this shard-local counter. It follows the wall
+// clock, but never repeats or goes back when the clock does. A value that every
+// replica must agree on, like a leader's timestamp, is stored as a cell value
+// instead.
 api::timestamp_type next_raft_groups_row_timestamp();
 
 // Moves this shard's counter to the highest write timestamp found in the shard's part
@@ -73,10 +74,6 @@ api::timestamp_type next_raft_groups_row_timestamp();
 // writes a row.
 void seed_raft_groups_row_timestamp(const replica::database& db);
 
-// Ask table `id` to flush, in the background. `pos` only decides whether the
-// table skips the request.
-using flush_request_fn = std::function<void(db::cf_id_type id, db::replay_position pos)>;
-
 // Raft persistence for strongly consistent tablet groups: the raft log is stored
 // in the commitlog, one commitlog entry per batch, and system.raft_groups keeps
 // the snapshot details. raft_commitlog owns everything about segments.
@@ -84,15 +81,13 @@ class raft_groups_storage : public raft::persistence {
     raft::group_id _group_id;
     raft::server_id _server_id;
     uint16_t _shard;
+    // The key of the group's row in system.raft_groups.
+    const partition_key _row_key;
     cql3::query_processor& _qp;
     replica::database& _db;
     // system.raft_groups: the table whose memtable carries the descriptor
     // mutations.
     const db::cf_id_type _raft_groups_table_id;
-    // The tablet's own table, which apply() puts this group's commands into.
-    const db::cf_id_type _target_table_id;
-    // Empty in tests that do not care which flushes a release asks for.
-    flush_request_fn _request_flush;
 
     // The group's raft log in the commitlog; see raft_commitlog's class comment.
     raft_commitlog _raft_commitlog;
@@ -105,16 +100,11 @@ class raft_groups_storage : public raft::persistence {
     // The configuration the last release persisted, so that a record carrying
     // no configuration of its own re-persists it.
     raft::configuration _snapshot_config;
-    // Per group, so one group's failing descriptor write cannot hide another's.
-    logging::logger::rate_limit _descriptor_write_rate_limit{std::chrono::seconds(10)};
-    // The truncation history as the row currently holds it, so a release can leave
-    // that cell alone when nothing changed.
-    std::vector<truncation_record> _persisted_truncations;
 
 public:
     explicit raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
-        replayed_data_per_group replayed_data, flush_request_fn request_flush = {});
+        replayed_data_per_group replayed_data);
 
     future<> store_term_and_vote(raft::term_t term, raft::server_id vote) override;
     future<std::pair<raft::term_t, raft::server_id>> load_term_and_vote() override;
@@ -126,7 +116,12 @@ public:
     // A no-op: the record releases write the descriptor, from the indexes the
     // group has made durable.
     future<> store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) override;
+    // Also drops what the entries replace: the entries raft truncated right before
+    // the call. See account_batch().
     future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override;
+    // A no-op. Raft calls it only right before store_log_entries() with entries
+    // starting at `idx`, and the truncated entries must stay referenced until those
+    // are durable: a crash in between must find the old end of the log on disk.
     future<> truncate_log(raft::index_t idx) override;
     future<> abort() override;
 
@@ -137,8 +132,10 @@ public:
     // Take a reference for the command at `idx`, for the mutation apply() puts
     // in the target table's memtable: the segment lives until that flush.
     db::rp_handle pin_target_table_for_apply(raft::index_t idx);
-    // The same for a resize marker, whose row apply() puts in the system.raft_groups
-    // memtable.
+    // The same for a resize marker or a truncate, whose cells apply() puts in the
+    // system.raft_groups memtable. The entry then stays on disk until its cells are
+    // in an sstable, so after a crash either the cells are durable or the entry is
+    // replayed and writes them again.
     db::rp_handle pin_raft_groups_for_apply(raft::index_t idx);
 
     // Tell the storage that the command at `idx` has been handed to a memtable.
@@ -149,37 +146,35 @@ public:
     // deliberately; see raft_commitlog::release_all().
     void release_all();
 
-    // Report the commitlog's flush position. Releasing the newest record needs it.
-    void mark_segment_closed(db::replay_position pos);
+    // Report a commitlog flush round naming system.raft_groups. Releasing the
+    // newest record needs it.
+    void mark_segment_closed(db::replay_position pos) noexcept;
 
-    // Release every record that is now committed, applied and closed.
-    void maybe_release();
+    // Release every record that is now committed, applied and closed. Synchronous,
+    // and it does not call into the commitlog except to move references, so it is
+    // safe inside a flush round.
+    //
+    // A release cannot fail. Its only fallible step is an allocation in the
+    // memtable, and an exception there terminates the process, like a failed
+    // memtable flush does: a record that stays at the front after its commands were
+    // applied would break the rule that the command being applied is in the front
+    // record.
+    void maybe_release() noexcept;
 
-    // Everything one group's row holds, as commitlog replay needs to read it.
+    // What the row of a bootstrapped group holds, apart from the vote and the resize
+    // markers.
     struct persisted_descriptor {
-        bool exists = false;
         raft::index_t idx{0};
         raft::term_t term{0};
         raft::configuration config;
-        std::vector<truncation_record> truncations;
         truncate_record truncate;
     };
 
     // The statics below read and write a group's row without a raft_groups_storage,
     // which commitlog replay needs: it runs before any group exists.
-    static future<raft::index_t> load_commit_idx(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
-
-    // The persisted commit index, or nullopt when this shard persists nothing about the
-    // group at all. load_commit_idx() reports both as 0, but the two mean very different
-    // things: a group that was bootstrapped and hasn't committed anything yet, versus one
-    // whose state was never written or has been erased because the replica left. Commitlog
-    // replay and group startup both have to reject entries in the second case.
-    static future<std::optional<raft::index_t>> load_commit_idx_if_persisted(cql3::query_processor& qp,
-        raft::group_id gid, shard_id shard);
 
     // Deletes the group's row, which is everything this shard persists about it: term and
-    // vote, the snapshot descriptor, the truncation history, the resize markers and the
-    // truncate record.
+    // vote, the snapshot descriptor, the resize markers and the truncate record.
     //
     // Called when a replica leaves the group, so that a tablet migrated back to this shard
     // later rejoins with no history of its previous membership. Without it the replica
@@ -192,25 +187,28 @@ public:
     // record which the tablet's storage cleanup writes (see table::cleanup_tablet()).
     static future<> erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
 
-    // The whole row, for a replay that has to decide what to keep.
-    static future<persisted_descriptor> load_descriptor(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
-    // Persist a descriptor by CQL. Only advances the index, so a replay that
-    // runs twice cannot move the group backwards.
+    // Disengaged if the group was never bootstrapped on `shard`, or was erased since:
+    // the row is missing, or has no snapshot_idx.
+    static future<std::optional<persisted_descriptor>> load_descriptor(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
+    // Persist a descriptor by CQL, at the end of commitlog replay. The caller writes
+    // only a descriptor whose index is above the row's.
     static future<> store_descriptor(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
-        raft::index_t idx, raft::term_t term, const raft::configuration& config,
-        const std::vector<truncation_record>& truncations);
+        raft::index_t idx, raft::term_t term, const raft::configuration& config);
     // The last truncate applied by the group `gid` hosted on `shard`, a default record if none.
     // Static like load_descriptor(), so that the commitlog replay can read it without a
     // raft_groups_storage instance.
     static future<truncate_record> load_truncate_record(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
     // Builds the mutation which records `record` in the system.raft_groups row of the group
-    // `gid` hosted on `shard`.
+    // `gid` hosted on `shard`. The caller applies it to the memtable only, with a reference
+    // to the segment of the truncate entry; see pin_raft_groups_for_apply().
     static mutation make_truncate_record_mutation(raft::group_id gid, shard_id shard, const truncate_record& record);
 
 private:
-    // Write the released record's descriptor and the group's truncation history into
-    // the raft_groups memtable, pruning truncations whose segment is already gone.
-    void write_descriptor_and_purge_stale_truncations(segment_record& record);
+    // Write the released record's descriptor into the raft_groups memtable, bypassing
+    // the commitlog, with a clone of the record's reference. One memtable flush then
+    // makes the descriptor durable and lets the segment go, so the two cannot come
+    // apart in a crash.
+    void write_snapshot_descriptor(const segment_record& record) noexcept;
 };
 
 } // namespace service::strong_consistency

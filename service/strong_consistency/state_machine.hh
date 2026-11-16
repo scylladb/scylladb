@@ -94,10 +94,26 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     lw_shared_ptr<state_machine_stats> stats);
 
 // Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid`, which
-// serves `tablet`, on this shard. Returns once the record is durable. A no-op when `record`
-// already carries tc.request_id.
+// serves `tablet`, on this shard: drops the tablet's data, then updates `record` and writes it
+// to the group's row.
+//
+// `record` is the last truncate the group applied. It decides between two cases that both
+// carry a request id already recorded:
+//  - the same index: this very entry is being applied a second time. After a restart raft
+//    applies again every entry whose commit was not yet on disk, and the commitlog replay
+//    applies again every committed entry it reads. The entry truncates again. Nothing is
+//    lost: the commitlog keeps every batch written after a batch it still holds, so every
+//    write that followed the truncate is applied again after it.
+//  - another index: the coordinator retried the request without knowing that its first
+//    attempt was committed. Skipped, or it would delete the writes made in between.
+//
+// The record is written to the system.raft_groups memtable only, with `entry_ref`, a
+// reference to the segment of the truncate entry (empty during commitlog replay, which
+// flushes all memtables before it deletes any segment). A retry is then never replayed
+// without the record: either the record is in an sstable, or the first attempt's entry is
+// still on disk and is applied, and recorded, before the retry.
 future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,
-        raft::index_t idx, const truncate_command& tc, truncate_record& record);
+        raft::index_t idx, const truncate_command& tc, truncate_record& record, db::rp_handle entry_ref);
 
 // Resolves schemas for frozen mutations and upgrades them to the current schema if needed.
 //

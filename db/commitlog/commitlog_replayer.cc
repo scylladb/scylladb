@@ -293,7 +293,7 @@ future<> db::commitlog_replayer::impl::process(
                     co_return;
                 }
                 co_await raft_buffer.add_batch(_db.local(), _qp->local(), _sys_ks.local(),
-                        batch.group_id, *hosted, rp.id, batch.commit_idx, batch.entries);
+                        batch.group_id, *hosted, batch.commit_idx, batch.entries);
             } catch (...) {
                 std::throw_with_nested(raft_replay_error(fmt::format(
                         "failed to replay raft batch for group {} at {}", batch.group_id, rp)));
@@ -413,7 +413,7 @@ future<> db::commitlog_replayer::impl::process(
         throw;
     } catch (raft_replay_error&) {
         // Skipping one raft batch takes its state transitions with it. The rest
-        // of the pass then runs against a floor and truncation cursors that never
+        // of the pass then runs against a commit index and a buffer that never
         // saw it, which can hole a group's log. Startup deletes the old segments,
         // so the skipped copy goes with them. Fail the replay instead.
         throw;
