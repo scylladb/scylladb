@@ -12,7 +12,7 @@ from .util import new_test_table, unique_name, new_materialized_view, new_second
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException
 from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
-from .rest_api import scylla_inject_error
+from .rest_api import scylla_inject_error, wait_for_injection_enter, message_injection
 
 from . import nodetool
 
@@ -1830,3 +1830,24 @@ def test_prepared_view_options_validated_on_every_execute(cql, test_keyspace):
 
         with new_materialized_view(cql, table, '*', 'v, p', 'v is not null and p is not null') as mv:
             rejected_twice(cql.prepare(f"ALTER MATERIALIZED VIEW {mv}{bad_options}"))
+
+# Rename a base table's key column while a view is being built. The view
+# builder is paused after it picked the view's schema for a partition, but
+# before it reads the base's schema to generate the partition's view updates.
+# Reproduces SCYLLADB-6324 (the old view schema was paired with the new base
+# schema, which aborted the node).
+# scylla_only because it uses error injection.
+@pytest.mark.parametrize("test_keyspace", ["vnodes", "tablets"], indirect=True)
+def test_rename_base_column_while_building(scylla_only, cql, test_keyspace):
+    injection = 'view_builder_consume_end_of_partition_delay'
+    with new_test_table(cql, test_keyspace, 'p int, c int, v int, PRIMARY KEY (p, c)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, 2, 3)')
+        with scylla_inject_error(cql, injection, one_shot=True):
+            with new_materialized_view(cql, table, '*', 'c, p', 'c is not null and p is not null') as mv:
+                try:
+                    wait_for_injection_enter(cql, injection)
+                    cql.execute(f'ALTER TABLE {table} RENAME c TO c2')
+                finally:
+                    message_injection(cql, injection)
+                wait_for_view_built(cql, mv)
+                assert [(2, 1, 3)] == list(cql.execute(f'SELECT c2, p, v FROM {mv}'))
