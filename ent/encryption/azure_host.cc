@@ -27,6 +27,7 @@
 #include "encryption.hh"
 #include "encryption_exceptions.hh"
 #include "key_cache.hh"
+#include "utils/http_client_error_processing.hh"
 
 using namespace std::chrono_literals;
 
@@ -35,13 +36,17 @@ static logging::logger azlog("azure_vault");
 namespace encryption {
 
 vault_error vault_error::make_error(const http::reply::status_type& status, std::string_view result) {
-    const auto& jres = rjson::parse(result);
-    const auto& error_details = rjson::get(jres, ERROR_KEY);
-    return vault_error(
-            status,
-            rjson::get<std::string>(error_details, ERROR_CODE_KEY),
-            rjson::get<std::string>(error_details, ERROR_MESSAGE_KEY)
-    );
+    try {
+        const auto& jres = rjson::parse(result);
+        const auto& error_details = rjson::get(jres, ERROR_KEY);
+        return vault_error(
+                status,
+                rjson::get<std::string>(error_details, ERROR_CODE_KEY),
+                rjson::get<std::string>(error_details, ERROR_MESSAGE_KEY)
+        );
+    } catch (rjson::error& e) {
+        return vault_error(status, result, e.what());
+    }
 }
 
 class vault_log_filter : public rest::http_log_filter {
@@ -326,41 +331,44 @@ future<rjson::value> azure_host::impl::send_request_with_retry(const sstring& ho
     while (true) {
         try {
             co_return co_await send_request(host, port, use_https, path, body, filter);
+        } catch (rjson::error& e) {
+            std::throw_with_nested(malformed_response_error(fmt::format("{}/{}", host, path)));
+        } catch (azure::creds_auth_error& e) {
+            auto status = e.status();
+            // auth does its own retries (todo: change), so if we get here, we
+            // should just give up
+            if (utils::http::from_http_code(status) == utils::http::retryable::yes) {
+                std::throw_with_nested(service_error(e.what()));
+            }
+            std::throw_with_nested(permission_error(e.what()));
         } catch (azure::auth_error& e) {
+            // if we get here, we failed on command line or whatnot. throw hard exception
             std::throw_with_nested(permission_error(fmt::format("{}/{}", host, path)));
         } catch (vault_error& e) {
             auto status = e.status();
-
-            if (retries >= max_retries) {
-                if (status == http::reply::status_type::unauthorized) {
-                    std::throw_with_nested(permission_error(fmt::format("{}/{}", host, path)));
-                } else {
-                    std::throw_with_nested(service_error(fmt::format("{}/{}", host, path)));
-                }
-            }
 
             // Always retry if the request is unauthorized, to catch races where
             // the token expired while making the request. This is not optimal,
             // as an unauthorized response may have a non-retryable cause, but
             // there is no way to tell from the error code, and the error message
             // is not meant for decision making.
-            if (status == http::reply::status_type::unauthorized) {
+            if (retries < max_retries && status == http::reply::status_type::unauthorized) {
                 azlog.debug("[{}] {}/{}: Request failed with status {}. Reason: {}. Retrying...",
                         _log_prefix, host, path, static_cast<int>(status), e.what());
                 retries++;
                 continue;
             }
 
-            bool should_retry =
-                    status == http::reply::status_type::request_timeout ||
-                    status == http::reply::status_type::too_many_requests ||
-                    status == http::reply::status_type::internal_server_error ||
-                    status == http::reply::status_type::bad_gateway ||
-                    status == http::reply::status_type::service_unavailable ||
-                    status == http::reply::status_type::gateway_timeout;
+            bool should_retry = utils::http::from_http_code(status) == utils::http::retryable::yes;
 
-            if (!should_retry) {
-                std::throw_with_nested(service_error(fmt::format("{}/{}", host, path)));
+            if (retries >= max_retries || !should_retry) {
+                auto msg = fmt::format("{}/{}", host, path);
+                if (status == http::reply::status_type::unauthorized || status == http::reply::status_type::forbidden) {
+                    std::throw_with_nested(permission_error(msg));
+                } else if (!should_retry && http::reply::classify_status(e.status()) == http::reply::status_class::client_error) {
+                    std::throw_with_nested(missing_resource_error(msg));
+                }
+                std::throw_with_nested(service_error(msg));
             }
 
             backoff = DELTA_BACKOFF * (1 << retries);
