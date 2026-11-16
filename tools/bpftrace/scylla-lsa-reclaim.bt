@@ -1,0 +1,34 @@
+#!/usr/bin/env bpftrace
+/*
+ * Copyright (C) 2026-present ScyllaDB
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+/*
+ * scylla-lsa-reclaim: print every LSA reclaim that stalled the reactor or
+ * ran non-preemptibly. On exit, print reclaim duration histograms, bytes
+ * released and counts per reclaim kind (reclaim, reclaim_segments, compact,
+ * evict).
+ *
+ * Usage: bpftrace tools/bpftrace/scylla-lsa-reclaim.bt -p $(pgrep -x scylla)
+ */
+
+BEGIN
+{
+    printf("Watching scylla LSA reclaims... Hit Ctrl-C to end.\n");
+    printf("%-10s %-18s %10s %10s %8s\n", "TIME", "KIND", "REQ_KB", "FREED_KB", "MS");
+}
+
+usdt:*:scylla:lsa_reclaim_done
+{
+    @reclaim_us[str(arg0)] = hist(arg3);
+    @reclaimed_bytes[str(arg0)] = sum(arg2);
+    @reclaims[str(arg0), arg4 ? "preemptible" : "non-preemptible"] = count();
+}
+
+/* arg5 is the stall flag: the reclaim took longer than blocked-reactor-notify-ms. */
+usdt:*:scylla:lsa_reclaim_done /arg5 || !arg4/
+{
+    printf("%s   %-18s %10d %10d %8d %s%s\n", strftime("%H:%M:%S", nsecs),
+           str(arg0), arg1 / 1024, arg2 / 1024, arg3 / 1000,
+           arg4 ? "" : "non-preemptible ", arg5 ? "STALL" : "");
+}
