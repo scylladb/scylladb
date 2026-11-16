@@ -14,6 +14,7 @@ from typing import Tuple
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import gather_safely, unique_name, wait_for, wait_for_cql_and_get_hosts, Host
+from test.cluster.strong_consistency.outcomes import READ_FAILED_WHERE_SERVED
 from test.cluster.util import ensure_raft_group_leader_on, get_topology_coordinator, create_new_test_keyspace, new_test_keyspace, new_test_table, reconnect_driver, trigger_stepdown
 from test.pylib.internal_types import HostID, ServerInfo, ServerUpState
 from cassandra import InvalidRequest, ReadFailure, ReadTimeout, Unavailable, WriteTimeout, WriteFailure
@@ -2583,6 +2584,104 @@ async def test_redirected_requests_latency_metrics(manager: ScyllaClusterManager
             on_replica = await manager.metrics.query(replica.ip_addr)
             assert on_replica.get('scylla_strong_consistency_coordinator_write_latency_count') == 2
             assert on_replica.get('scylla_strong_consistency_coordinator_read_latency_count') == 1
+
+async def test_failed_read_is_read_failure(manager: ScyllaClusterManager):
+    """A strongly consistent read that fails on the node running it reaches the client as
+    READ_FAILURE with the request's consistency level, also after a bounce to another shard
+    or a redirect to another node. Reproduces SCYLLADB-6020.
+    """
+    limit = 512 * 1024
+    config = {'max_memory_for_unlimited_query_soft_limit': limit,
+              'max_memory_for_unlimited_query_hard_limit': limit}
+    replica = await manager.server_add(config=config, cmdline=DEFAULT_CMDLINE)
+    # With balancing off, the node added below gets no tablet and no tablet changes its shard.
+    await manager.disable_tablet_balancing()
+
+    # With tablets on both shards, whichever shard the connection below reaches, some keys belong to the other one.
+    ks_opts = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 8} AND consistency = 'global'"
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        async with new_test_table(manager, ks, "pk int, ck int, v blob, PRIMARY KEY (pk, ck)") as table:
+            tablets = await get_all_tablet_replicas(manager, replica, ks, table.split('.')[-1])
+            pk_by_shard: dict[int, int] = {}
+            for pk in range(100):
+                pk_by_shard.setdefault(shard_of_key(tablets, pk), pk)
+            logger.info(f"The first key of each shard's tablets: {pk_by_shard}")
+            assert len(pk_by_shard) > 1
+            pks = list(pk_by_shard.values())
+
+            non_replica = await manager.server_add(config=config, cmdline=DEFAULT_CMDLINE)
+            cql, [_, non_replica_host] = await manager.get_ready_cql([replica, non_replica])
+            replica_host_id = await manager.get_host_id(replica.server_id)
+
+            logger.info(f"Write a partition of ~800 KB, over the limit of {limit} bytes, for each of these keys")
+            insert = cql.prepare(f"INSERT INTO {table} (pk, ck, v) VALUES (?, ?, ?)")
+            await gather_safely(*(cql.run_async(insert, [pk, ck, b'x' * 10000]) for pk in pks for ck in range(80)))
+
+            async def read_fails(session, pk: int, host: Host | None = None) -> None:
+                # A read at ONE could miss the latest rows: a write returns before the replica applies it.
+                statement = SimpleStatement(f"SELECT ck, v FROM {table} WHERE pk = {pk}", consistency_level=ConsistencyLevel.QUORUM,
+                                            retry_policy=FallthroughRetryPolicy())
+                with pytest.raises(ReadFailure, match=f"exceeds hard limit of {limit}") as e:
+                    await session.run_async(statement, host=host)
+                assert (e.value.consistency, e.value.required_responses, e.value.received_responses, e.value.failures) == \
+                    (ConsistencyLevel.QUORUM, 1, 0, 1)
+                assert READ_FAILED_WHERE_SERVED in str(e.value)
+                assert f"Failed replicas: {replica_host_id} (UNKNOWN)." in str(e.value)
+
+            async def bounces(server: ServerInfo, kind: str) -> float:
+                metrics = await manager.metrics.query(server.ip_addr)
+                return metrics.get(f'scylla_strong_consistency_coordinator_read_{kind}_bounces') or 0
+
+            with session_pinned_to_shard(manager, replica) as (pinned_cql, connection_shard):
+                other_shard = next(shard for shard in pk_by_shard if shard != connection_shard)
+                shard_bounces_before = await bounces(replica, 'shard')
+
+                logger.info(f"Read a partition whose tablet is on shard {connection_shard}, the shard the read arrives on")
+                await read_fails(pinned_cql, pk_by_shard[connection_shard])
+                assert await bounces(replica, 'shard') == shard_bounces_before
+
+                logger.info(f"Read a partition whose tablet is on shard {other_shard}, so shard {connection_shard} bounces the read")
+                await read_fails(pinned_cql, pk_by_shard[other_shard])
+                assert await bounces(replica, 'shard') == shard_bounces_before + 1
+
+            logger.info("Read a partition through the node that holds no tablet, which redirects the read to the replica")
+            await read_fails(cql, pks[0], host=non_replica_host)
+            assert await bounces(non_replica, 'node') == 1
+
+async def test_failed_read_requires_what_unavailable_requires(manager: ScyllaClusterManager):
+    """A strongly consistent read that fails reports as required the replicas Unavailable reports
+    for the same request: a majority of the tablet's raft voters at QUORUM or LOCAL_QUORUM, and one
+    replica at ONE or LOCAL_ONE. Reproduces SCYLLADB-6020 and the READ_FAILURE part of SCYLLADB-6612.
+    """
+    limit = 512 * 1024
+    config = {'max_memory_for_unlimited_query_soft_limit': limit,
+              'max_memory_for_unlimited_query_hard_limit': limit}
+    servers = await manager.servers_add(3, config=config, cmdline=DEFAULT_CMDLINE, auto_rack_dc='dc1')
+    cql, hosts = await manager.get_ready_cql(servers)
+    host_ids = [await manager.get_host_id(server.server_id) for server in servers]
+
+    ks_opts = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1} AND consistency = 'global'"
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        async with new_test_table(manager, ks, "pk int, ck int, v blob, PRIMARY KEY (pk, ck)") as table:
+            insert = cql.prepare(f"INSERT INTO {table} (pk, ck, v) VALUES (0, ?, ?)")
+            await gather_safely(*(cql.run_async(insert, [ck, b'x' * 10000]) for ck in range(80)))
+
+            async def read_fails(host: Host, cl: ConsistencyLevel, required: int) -> str:
+                statement = SimpleStatement(f"SELECT ck, v FROM {table} WHERE pk = 0", consistency_level=cl,
+                                            retry_policy=FallthroughRetryPolicy())
+                with pytest.raises(ReadFailure, match=f"exceeds hard limit of {limit}") as e:
+                    await cql.run_async(statement, host=host)
+                assert (e.value.consistency, e.value.required_responses, e.value.received_responses, e.value.failures) == (cl, required, 0, 1)
+                [failed_host_id] = re.findall(r"Failed replicas: (\S+) \(UNKNOWN\)\.", str(e.value))
+                return failed_host_id
+
+            for cl in [ConsistencyLevel.QUORUM, ConsistencyLevel.LOCAL_QUORUM]:
+                failed_host_id = await read_fails(hosts[0], cl, 2)
+
+            reader = hosts[host_ids.index(failed_host_id)]
+            logger.info(f"Read at ONE and LOCAL_ONE through {reader}, which ran the failed QUORUM read, so it has applied every write")
+            for cl in [ConsistencyLevel.ONE, ConsistencyLevel.LOCAL_ONE]:
+                assert await read_fails(reader, cl, 1) == failed_host_id
 
 @pytest.mark.asyncio
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
