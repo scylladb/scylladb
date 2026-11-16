@@ -425,6 +425,21 @@ SEASTAR_TEST_CASE(test_loading_cache_loading_reloading_unprivileged) {
     });
 }
 
+SEASTAR_TEST_CASE(test_loading_cache_loading_reloading_separate) {
+    return seastar::async([] {
+        using namespace std::chrono;
+        loader loader1, loader2;
+        loading_cache_for_test<int, sstring, 1, utils::loading_cache_reload_enabled::yes> loading_cache({num_loaders, 100ms, 20ms}, testlog, loader1.get(), loader2.get());
+        auto stop_cache_reload = seastar::defer([&loading_cache] noexcept { loading_cache.stop().get(); });
+        // Load one entry into the unprivileged section.
+        // Make sure it's reloaded.
+        loading_cache.get_ptr(0).discard_result().get();
+        manual_clock_sleep_fn(60ms).get();
+        BOOST_REQUIRE(eventually_true([&] { return loader1.load_count() == 1; }, manual_clock_sleep_fn));
+        BOOST_REQUIRE(eventually_true([&] { return loader2.load_count() >= 1; }, manual_clock_sleep_fn));
+    });
+}
+
 SEASTAR_TEST_CASE(test_loading_cache_max_size_eviction) {
     return seastar::async([] {
         using namespace std::chrono;
