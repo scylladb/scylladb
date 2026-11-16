@@ -29,6 +29,7 @@
 #include "utils/assert.hh"
 #include "utils/logalloc.hh"
 #include "utils/log.hh"
+#include "utils/usdt.hh"
 #include "utils/dynamic_bitset.hh"
 #include "utils/log_heap.hh"
 #include "utils/preempt.hh"
@@ -1563,6 +1564,7 @@ reclaim_timer::reclaim_timer(const char* name,
         return;
     }
 
+    SCYLLA_USDT(lsa_reclaim_start, _name, _memory_to_release, _segments_to_release, bool(_preemptible));
     _start = clock::now();
     sample_stats(_start_stats);
 }
@@ -1575,6 +1577,8 @@ reclaim_timer::~reclaim_timer() {
     _duration = clock::now() - _start;
     _total_duration += _duration;
     _stall_detected = _duration >= _duration_threshold;
+    SCYLLA_USDT(lsa_reclaim_done, _name, _memory_to_release, _memory_released,
+                std::chrono::duration_cast<std::chrono::microseconds>(_duration).count(), bool(_preemptible), _stall_detected);
     if (_debug_enabled || _stall_detected) {
         sample_stats(_end_stats);
         _stat_diff = _end_stats - _start_stats;
@@ -2831,6 +2835,7 @@ size_t tracker::impl::compact_and_evict_locked(size_t reserve_segments, size_t m
                 break;
             }
         }
+        timing_guard.set_memory_released(mem_in_use - _segment_pool->total_memory_in_use());
     }
 
     auto released_during_compaction = mem_in_use - _segment_pool->total_memory_in_use();
@@ -2840,6 +2845,7 @@ size_t tracker::impl::compact_and_evict_locked(size_t reserve_segments, size_t m
         reclaim_timer timing_guard("evict", _stats.evict_time, preempt, memory_to_release, reserve_segments, *this, [&] (log_level level) {
             timing_logger.log(level, "- processed {} regions, reclaimed from {}", regions, evictable_regions);
         });
+        const size_t mem_before_evict = _segment_pool->total_memory_in_use();
         llogger.debug("Considering evictable regions.");
         // FIXME: Fair eviction
         for (region::impl* r : _regions) {
@@ -2855,6 +2861,7 @@ size_t tracker::impl::compact_and_evict_locked(size_t reserve_segments, size_t m
                 }
             }
         }
+        timing_guard.set_memory_released(mem_before_evict - _segment_pool->total_memory_in_use());
     }
 
     mem_released += mem_in_use - _segment_pool->total_memory_in_use();
