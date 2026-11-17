@@ -161,6 +161,9 @@ schema_ptr make_group0_raft_schema(sstring name) {
 // raft_groups_storage::write_descriptor_and_purge_stale_truncations). A reader
 // sees a matching (idx, term) pair and a configuration that belongs to that index.
 //
+// Every cell and tombstone of a row is written by the shard hosting the group, at
+// that shard's own timestamp; see next_raft_groups_row_timestamp().
+//
 //   vote_term       term this node last voted in
 //   vote            server it voted for
 //   snapshot_idx    highest index that is committed, applied and safe to drop
@@ -174,9 +177,10 @@ schema_ptr make_group0_raft_schema(sstring name) {
 //                   superseded entry copies without consulting terms. Frozen, so
 //                   one release sets the whole history as one cell
 //   start_resize,   the resize markers this group has applied, if a split or merge
-//   end_resize      is replacing it. Written by apply(), not by a release: a marker's
-//                   write time is the timestamp the leader stamped it with. The kind
-//                   of the resize in progress comes from the tablet metadata
+//   end_resize      is replacing it. Written by apply(), not by a release.
+//                   start_resize is a flag; end_resize holds the timestamp the
+//                   leader stamped the marker with. The kind of the resize in
+//                   progress comes from the tablet metadata
 //   truncated_at, last_truncate_request_id, truncate_index
 //                   the last truncate_command the group applied: its write
 //                   timestamp, the topology request that issued it and its log
@@ -207,7 +211,7 @@ schema_ptr make_tablet_raft_groups_schema(sstring name) {
                         tuple_type_impl::get_instance({long_type, long_type, long_type}), false))
         // the resize markers
         .with_column("start_resize", boolean_type)
-        .with_column("end_resize", boolean_type)
+        .with_column("end_resize", long_type)
         // the last truncate the group applied
         .with_column("truncated_at", long_type)
         .with_column("last_truncate_request_id", uuid_type)

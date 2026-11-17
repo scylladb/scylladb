@@ -30,6 +30,21 @@ namespace service::strong_consistency {
 
 logging::logger rgslog("raft_groups_storage");
 
+static thread_local api::timestamp_type last_raft_groups_row_timestamp = api::min_timestamp;
+
+api::timestamp_type next_raft_groups_row_timestamp() {
+    last_raft_groups_row_timestamp = std::max(api::new_timestamp(), last_raft_groups_row_timestamp + 1);
+    return last_raft_groups_row_timestamp;
+}
+
+void seed_raft_groups_row_timestamp(const replica::database& db) {
+    const auto& table = db.find_column_family(db::system_keyspace::raft_groups()->id());
+    const auto stored = table.get_max_timestamp_for_token_range(dht::token_range::make_open_ended_both_sides());
+    if (stored) {
+        last_raft_groups_row_timestamp = std::max(last_raft_groups_row_timestamp, *stored);
+    }
+}
+
 namespace {
 
 // Serialize a raft::configuration for the system.raft_groups snapshot_config
@@ -116,11 +131,12 @@ raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::dat
 
 future<> raft_groups_storage::store_term_and_vote(raft::term_t term, raft::server_id vote) {
     rgslog.debug("Raft group {} on shard {} stores term {} and vote {}.", _group_id, _shard, term, vote);
-    static const auto store_cql = format("INSERT INTO system.{} (shard, group_id, vote_term, vote) VALUES (?, ?, ?, ?)",
-        db::system_keyspace::RAFT_GROUPS);
+    static const auto store_cql = format("INSERT INTO system.{} (shard, group_id, vote_term, vote) VALUES (?, ?, ?, ?) "
+            "USING TIMESTAMP ?", db::system_keyspace::RAFT_GROUPS);
     return _qp.execute_internal(
         store_cql,
-        {int16_t(_shard), _group_id.id, int64_t(term.value()), vote.id}, cql3::query_processor::cache_internal::yes).discard_result();
+        {int16_t(_shard), _group_id.id, int64_t(term.value()), vote.id, next_raft_groups_row_timestamp()},
+        cql3::query_processor::cache_internal::yes).discard_result();
 }
 
 future<std::pair<raft::term_t, raft::server_id>> raft_groups_storage::load_term_and_vote() {
@@ -170,24 +186,24 @@ future<std::optional<raft::index_t>> raft_groups_storage::load_commit_idx_if_per
     co_return raft::index_t(rs->one().get_or<int64_t>("snapshot_idx", raft::index_t{}.value()));
 }
 
-future<> raft_groups_storage::erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
-        api::timestamp_type max_marker_timestamp) {
+future<> raft_groups_storage::erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     // One row holds everything this shard persists about the group, so the erase is one
     // statement and cannot be left half done. Afterwards the group reads as never
     // bootstrapped, so start_raft_group() bootstraps it afresh if this shard ever hosts
-    // it again.
+    // it again. The tombstone takes the timestamp every other write to the row takes
+    // (see next_raft_groups_row_timestamp()), so it is above all of the row's cells and
+    // below whatever a later bootstrap writes.
     static const auto delete_group_cql = format("DELETE FROM system.{} USING TIMESTAMP ? WHERE shard = ? AND group_id = ?",
         db::system_keyspace::RAFT_GROUPS);
-    const auto group_timestamp = std::max(api::new_timestamp(), max_marker_timestamp + 1);
-    co_await qp.execute_internal(delete_group_cql, {group_timestamp, int16_t(shard), gid.id}, cql3::query_processor::cache_internal::yes);
+    co_await qp.execute_internal(delete_group_cql, {next_raft_groups_row_timestamp(), int16_t(shard), gid.id},
+            cql3::query_processor::cache_internal::yes);
 
     rgslog.info("erase_persisted_state: erased the persisted raft state of group {} on shard {}", gid, shard);
 }
 
 future<utils::chunked_vector<raft_groups_storage::group_boot_state>> raft_groups_storage::load_group_boot_states(
         cql3::query_processor& qp, shard_id shard) {
-    static const auto load_cql = format("SELECT group_id, WRITETIME(start_resize) AS start_ts, WRITETIME(end_resize) AS end_ts "
-            "FROM system.{} WHERE shard = ? ALLOW FILTERING",
+    static const auto load_cql = format("SELECT group_id, start_resize, end_resize FROM system.{} WHERE shard = ? ALLOW FILTERING",
             db::system_keyspace::RAFT_GROUPS);
     const auto rows = co_await qp.execute_internal(load_cql, {int16_t(shard)}, cql3::query_processor::cache_internal::yes);
     utils::chunked_vector<group_boot_state> ret;
@@ -195,8 +211,8 @@ future<utils::chunked_vector<raft_groups_storage::group_boot_state>> raft_groups
     for (const auto& row : *rows) {
         ret.push_back(group_boot_state{
             .group_id = raft::group_id{row.get_as<utils::UUID>("group_id")},
-            .start_resize_timestamp = row.get_opt<api::timestamp_type>("start_ts"),
-            .end_resize_timestamp = row.get_opt<api::timestamp_type>("end_ts"),
+            .start_resize = row.has("start_resize"),
+            .end_resize_timestamp = row.get_opt<api::timestamp_type>("end_resize"),
         });
     }
     co_return ret;
@@ -206,20 +222,16 @@ future<truncate_record> raft_groups_storage::load_truncate_record(cql3::query_pr
     co_return (co_await load_descriptor(qp, gid, shard)).truncate;
 }
 
-future<> raft_groups_storage::store_truncate_record(replica::database& db, raft::group_id gid, shard_id shard,
-        truncate_record& record) {
-    auto& cf = db.find_column_family(db::system_keyspace::raft_groups()->id());
-    auto s = cf.schema();
+mutation raft_groups_storage::make_truncate_record_mutation(raft::group_id gid, shard_id shard, const truncate_record& record) {
+    auto s = db::system_keyspace::raft_groups();
     mutation m(s, partition_key::from_exploded(*s, {short_type->decompose(int16_t(shard)), timeuuid_type->decompose(gid.id)}));
     // No clustering key: the whole row is one clustered row at the empty key.
     const auto ckey = clustering_key::make_empty();
-    // This node's clock, like the rest of the row, so that erase_persisted_state() beats it.
-    const auto ts = std::max(api::new_timestamp(), record.written_at + 1);
-    record.written_at = ts;
+    const auto ts = next_raft_groups_row_timestamp();
     m.set_clustered_cell(ckey, "truncated_at", data_value(int64_t(record.truncated_at)), ts);
     m.set_clustered_cell(ckey, "last_truncate_request_id", data_value(record.last_truncate_request_id), ts);
     m.set_clustered_cell(ckey, "truncate_index", data_value(int64_t(record.truncate_index.value())), ts);
-    co_await db.apply(s, freeze(m), tracing::trace_state_ptr(), db::commitlog_force_sync::yes, db::no_timeout);
+    return m;
 }
 
 future<raft::log_entries> raft_groups_storage::load_log() {
@@ -400,13 +412,7 @@ void raft_groups_storage::write_descriptor_and_purge_stale_truncations(segment_r
     mutation m(schema, std::move(pk));
     // No clustering key: the whole row is one clustered row at the empty key.
     const auto ckey = clustering_key::make_empty();
-    // Strictly increasing per group; see _last_row_timestamp. The CQL writers of this
-    // row use a clock of their own, so under a backwards clock step a CQL write and a
-    // release can order wrongly against each other, including an erase that loses to
-    // surviving descriptor cells. Closing the race needs the tombstone to derive its
-    // timestamp from the row itself (the fence design's rule 2).
-    _last_row_timestamp = std::max(api::new_timestamp(), _last_row_timestamp + 1);
-    const api::timestamp_type ts = _last_row_timestamp;
+    const api::timestamp_type ts = next_raft_groups_row_timestamp();
     m.set_clustered_cell(ckey, "snapshot_idx", data_value(int64_t(record.max_index.value())), ts);
     m.set_clustered_cell(ckey, "snapshot_term", data_value(int64_t(record.max_term().value())), ts);
     m.set_clustered_cell(ckey, "snapshot_config", data_value(serialize_config(_snapshot_config)), ts);
@@ -453,7 +459,7 @@ future<raft_groups_storage::persisted_descriptor> raft_groups_storage::load_desc
         cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     static const auto load_cql = format(
             "SELECT snapshot_idx, snapshot_term, snapshot_config, truncations, "
-            "truncated_at, last_truncate_request_id, truncate_index, WRITETIME(truncate_index) AS written_at FROM system.{} "
+            "truncated_at, last_truncate_request_id, truncate_index FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
     auto result = co_await qp.execute_internal(load_cql, {int16_t(shard), gid.id},
@@ -475,7 +481,6 @@ future<raft_groups_storage::persisted_descriptor> raft_groups_storage::load_desc
     ret.truncate.truncated_at = row.get_or<int64_t>("truncated_at", ret.truncate.truncated_at);
     ret.truncate.last_truncate_request_id = row.get_or<utils::UUID>("last_truncate_request_id", ret.truncate.last_truncate_request_id);
     ret.truncate.truncate_index = raft::index_t(row.get_or<int64_t>("truncate_index", ret.truncate.truncate_index.value()));
-    ret.truncate.written_at = row.get_or<int64_t>("written_at", ret.truncate.written_at);
     co_return ret;
 }
 
@@ -498,11 +503,12 @@ future<> raft_groups_storage::store_descriptor(cql3::query_processor& qp, raft::
     }
     static const auto store_cql = format(
             "INSERT INTO system.{} (shard, group_id, snapshot_idx, snapshot_term, snapshot_config, truncations) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?) USING TIMESTAMP ?",
             db::system_keyspace::RAFT_GROUPS);
     co_await qp.execute_internal(store_cql,
             {int16_t(shard), gid.id, int64_t(idx.value()), int64_t(term.value()),
-             data_value(serialize_config(config)), serialize_truncations(truncations)},
+             data_value(serialize_config(config)), serialize_truncations(truncations),
+             next_raft_groups_row_timestamp()},
             cql3::query_processor::cache_internal::yes);
 }
 
@@ -515,13 +521,13 @@ future<> raft_groups_storage::bootstrap(raft::configuration initial_configuation
     _apply_index = std::max(_apply_index, init_index);
     static const auto store_cql = format(
             "INSERT INTO system.{} (shard, group_id, snapshot_idx, snapshot_term, snapshot_config, truncations) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?) USING TIMESTAMP ?",
             db::system_keyspace::RAFT_GROUPS);
     // snapshot_idx being present is what marks the group as bootstrapped.
     co_await _qp.execute_internal(store_cql,
             {int16_t(_shard), _group_id.id, int64_t(init_index.value()), int64_t(0),
              data_value(serialize_config(_snapshot_config)),
-             serialize_truncations({})},
+             serialize_truncations({}), next_raft_groups_row_timestamp()},
             cql3::query_processor::cache_internal::yes);
 }
 

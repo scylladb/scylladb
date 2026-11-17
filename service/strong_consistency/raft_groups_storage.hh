@@ -9,6 +9,7 @@
 
 #include "raft/raft.hh"
 #include "mutation/timestamp.hh"
+#include "mutation/mutation.hh"
 #include "utils/UUID.hh"
 #include "utils/chunked_vector.hh"
 
@@ -52,10 +53,26 @@ struct truncate_record {
     utils::UUID last_truncate_request_id;
     // The log index of the truncate entry. The commitlog replay skips the entries below it.
     raft::index_t truncate_index = raft::index_t(0);
-    // The write timestamp of the record's cells, from this node's clock like every other
-    // cell of the row; the next record is stamped above it.
-    api::timestamp_type written_at = api::min_timestamp;
 };
+
+// The write timestamp for a cell or a tombstone of a system.raft_groups row.
+//
+// A group's row is written by the one shard that hosts the group: by CQL (bootstrap,
+// votes, the erase, the descriptor at the end of commitlog replay), and by mutations
+// built in code (releases, resize markers, the truncate record). Timestamps only
+// order these writes among themselves, so all of them take this shard-local counter.
+// It follows the wall clock, but never repeats or goes back when the clock does. A
+// value that every replica must agree on, like a leader's timestamp, is stored as a
+// cell value instead.
+api::timestamp_type next_raft_groups_row_timestamp();
+
+// Moves this shard's counter to the highest write timestamp found in the shard's part
+// of system.raft_groups, sstables and memtables, so that the next write is above it.
+// The counter restarts from the wall clock with the process, and the clock may be
+// behind the one an earlier run wrote the rows with. To be called at startup, once
+// the commitlog's writes to the table are back in its memtable and before anything
+// writes a row.
+void seed_raft_groups_row_timestamp(const replica::database& db);
 
 // Ask table `id` to flush, in the background. `pos` only decides whether the
 // table skips the request.
@@ -89,9 +106,6 @@ class raft_groups_storage : public raft::persistence {
     // The configuration the last release persisted, so that a record carrying
     // no configuration of its own re-persists it.
     raft::configuration _snapshot_config;
-    // Timestamp of the last descriptor mutation, kept strictly increasing so two
-    // releases in one reactor task cannot tie.
-    api::timestamp_type _last_row_timestamp = api::min_timestamp;
     // Per group, so one group's failing descriptor write cannot hide another's.
     logging::logger::rate_limit _descriptor_write_rate_limit{std::chrono::seconds(10)};
     // The truncation history as the row currently holds it, so a release can leave
@@ -165,7 +179,8 @@ public:
         raft::group_id gid, shard_id shard);
 
     // Deletes the group's row, which is everything this shard persists about it: term and
-    // vote, the snapshot descriptor and the truncation history.
+    // vote, the snapshot descriptor, the truncation history, the resize markers and the
+    // truncate record.
     //
     // Called when a replica leaves the group, so that a tablet migrated back to this shard
     // later rejoins with no history of its previous membership. Without it the replica
@@ -176,22 +191,14 @@ public:
     // skips them: while the tablet is away because this shard does not host the group,
     // and after it returns because they are at or below the position of the cleanup
     // record which the tablet's storage cleanup writes (see table::cleanup_tablet()).
-    //
-    // The raft_groups row is deleted above both this node's clock and the highest timestamp of the
-    // resize markers in that row (`max_marker_timestamp`). The markers are stamped by the leader's
-    // clock, which may be ahead of this node's. Passing `max_marker_timestamp` may put the
-    // tombstone above this node's clock, so that it also hides the row which a later bootstrap of
-    // the group on this shard writes. Only a group that is never bootstrapped here again, such as
-    // a resized parent, may pass it.
-    static future<> erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
-            api::timestamp_type max_marker_timestamp = api::min_timestamp);
+    static future<> erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
 
-    // What groups_manager::start() needs of a group `shard` persists a row for: the timestamps of
-    // the resize markers the group applied, if any. A marker's cell carries the marker's
-    // timestamp as its write time.
+    // What groups_manager::start() needs of a group `shard` persists a row for: the resize
+    // markers the group applied, if any. start_resize is a flag. end_resize holds the
+    // timestamp its marker carried.
     struct group_boot_state {
         raft::group_id group_id;
-        std::optional<api::timestamp_type> start_resize_timestamp;
+        bool start_resize = false;
         std::optional<api::timestamp_type> end_resize_timestamp;
     };
     // One for every row of `shard`.
@@ -208,10 +215,9 @@ public:
     // Static like load_descriptor(), so that the commitlog replay can read it without a
     // raft_groups_storage instance.
     static future<truncate_record> load_truncate_record(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
-    // Writes `record` through the commitlog and returns once it is synced to disk. Stamped above
-    // `record.written_at`, the previous record's write time, which is updated to the new one.
-    static future<> store_truncate_record(replica::database& db, raft::group_id gid, shard_id shard,
-            truncate_record& record);
+    // Builds the mutation which records `record` in the system.raft_groups row of the group
+    // `gid` hosted on `shard`.
+    static mutation make_truncate_record_mutation(raft::group_id gid, shard_id shard, const truncate_record& record);
 
 private:
     // Write the released record's descriptor and the group's truncation history into

@@ -38,8 +38,16 @@ mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const r
         timeuuid_type->decompose(gid.id),
     });
     mutation m(s, std::move(pk));
-    m.set_clustered_cell(clustering_key::make_empty(), to_bytes(fmt::to_string(marker.kind)), data_value(true),
-            marker.timestamp);
+    const auto ckey = clustering_key::make_empty();
+    const auto ts = next_raft_groups_row_timestamp();
+    switch (marker.kind) {
+    case resize_marker_kind::start_resize:
+        m.set_clustered_cell(ckey, "start_resize", data_value(true), ts);
+        break;
+    case resize_marker_kind::end_resize:
+        m.set_clustered_cell(ckey, "end_resize", data_value(int64_t(marker.timestamp)), ts);
+        break;
+    }
     return m;
 }
 
@@ -342,13 +350,13 @@ future<> apply_truncate_command(replica::database& db, locator::global_tablet_id
     logger.info("group {}: truncating tablet {} at {} by request {}",
             gid, tablet, tc.truncated_at, tc.request_id);
     co_await db.find_column_family(tablet.table).truncate_tablet_locally(db, tablet.tablet);
-    record = truncate_record{.truncated_at = tc.truncated_at, .last_truncate_request_id = tc.request_id, .truncate_index = idx,
-            .written_at = record.written_at};
+    record = truncate_record{.truncated_at = tc.truncated_at, .last_truncate_request_id = tc.request_id, .truncate_index = idx};
     // Durable before returning, so no entry after this one is applied until the record is.
     // Otherwise a crash could leave an sstable of post-truncate writes without the record,
     // and the replayed entry would delete it.
     co_await utils::get_local_injector().inject("truncate_apply_before_record", utils::wait_for_message(5min));
-    co_await raft_groups_storage::store_truncate_record(db, gid, this_shard_id(), record);
+    const auto m = raft_groups_storage::make_truncate_record_mutation(gid, this_shard_id(), record);
+    co_await db.apply(m.schema(), freeze(m), tracing::trace_state_ptr(), db::commitlog_force_sync::yes, db::no_timeout);
 }
 
 namespace detail {
