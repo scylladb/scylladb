@@ -142,6 +142,9 @@ public:
     virtual replica::database* real_database_ptr(data_dictionary::database db) const override {
         return &real_database(db);
     }
+    virtual future<> with_tables_metadata_read_lock(data_dictionary::database db, std::function_ref<future<>()> f) const override {
+        return real_database(db).get_tables_metadata().with_read_lock(f);
+    }
     virtual schema_ptr get_cdc_base_table(data_dictionary::database db, const schema& s) const override {
         return cdc::get_base_table(unwrap(db), s);
     }

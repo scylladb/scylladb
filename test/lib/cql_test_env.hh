@@ -263,6 +263,11 @@ public:
 
     data_dictionary::database data_dictionary();
 
+    // Waits until a schema change waits, on this shard, for the callers of
+    // data_dictionary::database::with_tables_metadata_read_lock().
+    // Runs in a seastar thread.
+    void wait_until_schema_change_waits();
+
     virtual sharded<qos::service_level_controller>& service_level_controller_service() = 0;
 
     // Call only on shard0.
