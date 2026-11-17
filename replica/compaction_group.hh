@@ -114,6 +114,10 @@ class compaction_group : public compaction::compaction_backlog_source {
     // FIXME: make the windows configurable.
     static constexpr seastar::lowres_clock::duration rate_window = std::chrono::minutes(30);
     static constexpr seastar::lowres_clock::duration achieved_window = std::chrono::minutes(5);
+    // The window of what ended regular compactions read and wrote. Longer than the rate
+    // window: compactions of the largest tier are rare, big, and have the lowest survival
+    // ratio, so over half an hour the ratio would swing depending on whether one of them ended.
+    static constexpr seastar::lowres_clock::duration completed_window = std::chrono::hours(2);
     seastar::lowres_clock::time_point _rates_start = seastar::lowres_clock::now();
     // Bytes flushed from memtables into this group.
     utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _flushed_bytes{rate_window, _rates_start};
@@ -128,6 +132,9 @@ class compaction_group : public compaction::compaction_backlog_source {
     utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes{achieved_window, _rates_start};
     // The same over the rate window.
     utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes_long{rate_window, _rates_start};
+    // The data regular compactions read and wrote, as each ends.
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _completed_input_bytes{completed_window, _rates_start};
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _completed_output_bytes{completed_window, _rates_start};
     friend class table;
 private:
     std::unique_ptr<compaction_group_view> make_compacting_view();

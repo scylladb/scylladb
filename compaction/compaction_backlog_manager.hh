@@ -37,6 +37,13 @@ struct rate_stats {
     utils::rate<utils::units::bytes> compacted_bytes;
     // The same, over the window of the flushed rates.
     utils::rate<utils::units::bytes> compacted_bytes_long;
+    // The data read and written by the regular compactions that ended in the last two
+    // hours, counted when each ends. Written divided by read is the survival ratio: the
+    // part of the data a compaction reads that it writes back out. Overwritten and deleted
+    // data doesn't survive, so it is 1 when all the data is unique, and lower the more of
+    // it is overwritten or deleted.
+    utils::rate<utils::units::bytes> completed_input_bytes;
+    utils::rate<utils::units::bytes> completed_output_bytes;
 };
 
 // What a backlog tracker needs to know about the data it accounts for: the sstables
