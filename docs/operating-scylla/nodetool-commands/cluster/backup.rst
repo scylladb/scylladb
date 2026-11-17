@@ -61,6 +61,16 @@ ScyllaDB nodetool cluster backup command supports the following options:
      The snapshot is recorded as backed up to that location as a whole, not per table, so no further tables are uploaded,
      and the command fails. To back up other tables, or to back up the same tables again, take a new snapshot.
 
+  .. warning:: A backup is identified in its location by the snapshot name alone.
+     Run a backup again under the same name only to retry a backup of the same snapshot.
+     Do not back up a different snapshot under a name that was already backed up to the same location,
+     for example after clearing the snapshot and taking a new one with the same name:
+     the new backup replaces the manifest of the earlier one, and the SSTables that only the earlier
+     backup referenced stay in the bucket, held by its references. Use a new snapshot name instead.
+
+  .. note:: A cluster snapshot taken with ScyllaDB 2026.4 or earlier cannot be backed up after the upgrade.
+     Take a new snapshot under a new name.
+
   For example:
 
   ::
