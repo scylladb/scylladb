@@ -11,11 +11,13 @@
 
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <seastar/core/future.hh>
 
 #include "tasks/task_manager.hh"
 #include "db/snapshot_types.hh"
 #include "schema/schema_fwd.hh"
+#include "utils/chunked_vector.hh"
 
 namespace db {
 class snapshot_ctl;
@@ -27,6 +29,7 @@ class storage_proxy;
 }
 
 namespace replica {
+    class database;
     class table;
 }
 
@@ -39,6 +42,16 @@ std::string snapshot_prefix_from_manifest(std::string_view manifest_path);
 
 // Throws std::invalid_argument naming the tables that the committed snapshot attempt lacks.
 future<> check_snapshot_has_tables(db::snapshot_table_helper&, std::string_view tag, std::string_view committed_name, const std::set<std::pair<sstring, sstring>>& tables);
+
+// Releases the references and deletes the catalog rows written under
+// `name`, the catalog name of one snapshot attempt. `tables` are the names on
+// the schema rows of `name`, written before the attempt's RPCs, so they cover
+// tables dropped since. A reference may be a compacted-away sstable's last
+// claim, so it is released, not deleted, and its components go with it. Local
+// tables have no references, their residue is the rows alone. The schema rows
+// and the attempt row of `name` are left to the caller.
+future<> collect_snapshot_residue(replica::database& db, const std::unordered_set<sstring>& datacenters, const sstring& name,
+        const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth);
 
 // named_tables are the tables the request named explicitly, which the snapshot must hold.
 future<tasks::task_id> 
