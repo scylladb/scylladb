@@ -60,10 +60,12 @@ enum class resize_marker_kind : uint8_t {
 // keyed by the shard hosting the group, which differs between replicas.
 struct resize_marker {
     resize_marker_kind kind;
-    // The timestamp of the marker's cell, taken from the clock of the leader which appended the
-    // entry - the clock every write of the group is stamped by - so that the marker sorts after
-    // every write appended ahead of it. Carried in the entry rather than taken on apply so that
-    // every replica, and every replay, writes the same cell.
+    // Taken from the clock of the leader which appended the entry - the clock every write of
+    // the group is stamped by - so it is above the timestamp of every write appended ahead of
+    // the marker. Carried in the entry, so that every replica reads the same number. For
+    // end_resize it is stored as the value of the row's end_resize cell. It is not the write
+    // time of any cell: the row's cells are written at the hosting shard's own timestamp, see
+    // next_raft_groups_row_timestamp().
     api::timestamp_type timestamp;
 };
 

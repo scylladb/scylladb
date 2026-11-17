@@ -828,57 +828,135 @@ SEASTAR_TEST_CASE(test_groups_erase_persisted_state_isolation) {
     });
 }
 
-// Test that erase_persisted_state() deletes a resize marker stamped by a clock ahead of this
-// node's once it is given the marker's timestamp, and only then.
-SEASTAR_TEST_CASE(test_groups_erase_persisted_state_above_markers) {
+// A resize marker and a truncate record carry a timestamp of the group's leader, whose
+// clock can be ahead of this node's by any amount. The row keeps that timestamp as a
+// value and writes the cells at this shard's own timestamp, like every other cell of
+// the row. So the erase removes them with the rest of the row, and the same entries
+// applied after the erase write them again.
+SEASTAR_TEST_CASE(test_groups_erase_takes_cells_carrying_a_leaders_timestamp) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto& raft_groups_table = env.local_db().find_column_family(db::system_keyspace::raft_groups()->id());
         const auto ahead = api::new_timestamp()
                 + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
 
-        co_await qp.execute_internal(
-                "INSERT INTO system.raft_groups (shard, group_id, end_resize) VALUES (?, ?, true) USING TIMESTAMP ?",
-                {int16_t(test_shard), gid.id, ahead}, cql3::query_processor::cache_internal::no);
-        const auto marker_present = [&] () -> future<bool> {
+        const resize_marker end_marker{.kind = resize_marker_kind::end_resize, .timestamp = ahead};
+        const truncate_record record{.truncated_at = ahead, .last_truncate_request_id = utils::make_random_uuid(),
+                .truncate_index = raft::index_t(3)};
+        // What applying a marker entry and a truncate entry writes to the row. The
+        // segment reference they carry in a running group plays no part here.
+        const auto apply_both = [&] {
+            raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard, end_marker));
+            raft_groups_table.apply(raft_groups_storage::make_truncate_record_mutation(gid, test_shard, record));
+        };
+        const auto load_end_resize = [&] () -> future<std::optional<api::timestamp_type>> {
             auto rs = co_await qp.execute_internal(
                     "SELECT end_resize FROM system.raft_groups WHERE shard = ? AND group_id = ?",
                     {int16_t(test_shard), gid.id}, cql3::query_processor::cache_internal::no);
-            co_return !rs->empty() && rs->one().has("end_resize");
+            if (rs->empty()) {
+                co_return std::nullopt;
+            }
+            co_return rs->one().get_opt<api::timestamp_type>("end_resize");
         };
 
-        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
-        BOOST_CHECK(co_await marker_present());
+        apply_both();
+        BOOST_CHECK(co_await load_end_resize() == ahead);
+        const auto loaded = co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard);
+        BOOST_CHECK_EQUAL(loaded.truncated_at, ahead);
+        BOOST_CHECK(loaded.last_truncate_request_id == record.last_truncate_request_id);
+        BOOST_CHECK_EQUAL(loaded.truncate_index, record.truncate_index);
 
-        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard, ahead);
-        BOOST_CHECK(!co_await marker_present());
+        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
+        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).exists);
+        BOOST_CHECK(!(co_await load_end_resize()).has_value());
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncated_at,
+                api::min_timestamp);
+
+        // The tombstone is at the local time of the erase, below any later write, so
+        // cells holding the same values as before are live again.
+        apply_both();
+        BOOST_CHECK(co_await load_end_resize() == ahead);
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncate_index,
+                record.truncate_index);
     });
 }
 
-// The truncate record is stamped by this node's clock, not by the leader's truncated_at, so a
-// plain erase takes it with the row, and a record written after another is stamped above it.
-SEASTAR_TEST_CASE(test_groups_erase_persisted_state_takes_truncate_record) {
+// The row as a restart finds it after the node's clock was set back: its cells were
+// written at timestamps above the clock. seed_raft_groups_row_timestamp() runs at
+// startup so that the writes of the new run are above them.
+SEASTAR_TEST_CASE(test_groups_row_writes_follow_cells_written_under_a_clock_ahead) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto schema = db::system_keyspace::raft_groups();
+        auto& raft_groups_table = env.local_db().find_column_family(schema->id());
         const auto ahead = api::new_timestamp()
                 + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
-        truncate_record record{.truncated_at = ahead, .last_truncate_request_id = utils::make_random_uuid(),
-                .truncate_index = raft::index_t(3)};
-        co_await raft_groups_storage::store_truncate_record(env.local_db(), gid, test_shard, record);
-        const auto loaded = co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL(loaded.truncated_at, ahead);
-        BOOST_CHECK_EQUAL(loaded.written_at, record.written_at);
-        BOOST_CHECK_LT(loaded.written_at, ahead);
 
-        truncate_record next{.truncated_at = ahead + 1, .last_truncate_request_id = utils::make_random_uuid(),
-                .truncate_index = raft::index_t(5), .written_at = loaded.written_at};
-        co_await raft_groups_storage::store_truncate_record(env.local_db(), gid, test_shard, next);
-        BOOST_CHECK_GT(next.written_at, loaded.written_at);
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncate_index, raft::index_t(5));
+        mutation m(schema, partition_key::from_exploded(*schema,
+                {short_type->decompose(int16_t(test_shard)), timeuuid_type->decompose(gid.id)}));
+        m.set_clustered_cell(clustering_key::make_empty(), "snapshot_idx", data_value(int64_t(5)), ahead);
+        raft_groups_table.apply(m);
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).idx, raft::index_t(5));
+
+        seed_raft_groups_row_timestamp(env.local_db());
+        BOOST_CHECK_GT(next_raft_groups_row_timestamp(), ahead);
+
+        co_await raft_groups_storage::store_descriptor(qp, gid, test_shard, raft::index_t(7), raft::term_t(1),
+                raft::configuration{}, {});
+        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).idx, raft::index_t(7));
 
         co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
-        BOOST_CHECK_EQUAL((co_await raft_groups_storage::load_truncate_record(qp, gid, test_shard)).truncated_at, api::min_timestamp);
+        BOOST_CHECK(!(co_await raft_groups_storage::load_descriptor(qp, gid, test_shard)).exists);
+    });
+}
+
+// The markers of a resize as the row holds them: start_resize is a flag, and end_resize
+// is the timestamp its marker entry carried, a number every replica has to read back
+// unchanged whatever its own clock says. groups_manager::start() reads the same two
+// cells, with load_group_boot_states(), when a replica restarts in the middle of a
+// resize.
+SEASTAR_TEST_CASE(test_groups_end_resize_holds_the_markers_timestamp) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto& raft_groups_table = env.local_db().find_column_family(db::system_keyspace::raft_groups()->id());
+        // An hour ahead of this node's clock, so that no write time of a cell equals it.
+        const auto leader_timestamp = api::new_timestamp()
+                + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
+
+        const auto load_markers = [&] () -> future<::shared_ptr<cql3::untyped_result_set>> {
+            co_return co_await qp.execute_internal(
+                    "SELECT start_resize, end_resize FROM system.raft_groups WHERE shard = ? AND group_id = ?",
+                    {int16_t(test_shard), gid.id}, cql3::query_processor::cache_internal::no);
+        };
+
+        raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard,
+                resize_marker{.kind = resize_marker_kind::start_resize, .timestamp = leader_timestamp - 1}));
+        {
+            const auto rs = co_await load_markers();
+            BOOST_REQUIRE(!rs->empty());
+            BOOST_CHECK(rs->one().get_as<bool>("start_resize"));
+            BOOST_CHECK(!rs->one().has("end_resize"));
+        }
+
+        raft_groups_table.apply(make_resize_marker_mutation(gid, test_shard,
+                resize_marker{.kind = resize_marker_kind::end_resize, .timestamp = leader_timestamp}));
+        {
+            const auto rs = co_await load_markers();
+            BOOST_REQUIRE(!rs->empty());
+            BOOST_CHECK(rs->one().get_as<bool>("start_resize"));
+            BOOST_CHECK_EQUAL(rs->one().get_as<api::timestamp_type>("end_resize"), leader_timestamp);
+        }
+
+        // Reads end_resize as a timestamp: a mismatch with the type the cell is written
+        // with fails here.
+        const auto states = co_await raft_groups_storage::load_group_boot_states(qp, test_shard);
+        const auto it = std::ranges::find(states, gid, &raft_groups_storage::group_boot_state::group_id);
+        BOOST_REQUIRE(it != states.end());
+        BOOST_CHECK(it->start_resize);
+        BOOST_CHECK(it->end_resize_timestamp == leader_timestamp);
     });
 }
 

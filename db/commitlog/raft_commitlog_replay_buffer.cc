@@ -352,7 +352,9 @@ future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::qu
 
     for (auto& entry : remaining_entries) {
         if (entry->idx <= group.commit_idx) {
-            // A copy of a committed entry is identical, so re-applying it is a no-op by timestamp.
+            // A copy of a committed entry is identical, so applying it again changes
+            // nothing: a write carries the timestamp it had, a resize marker sets its
+            // cell to the value the cell already holds, and a recorded truncate is skipped.
             note_committed(group, entry);
             co_await apply_committed(db, sys_ks, group_id, group, entry);
             ++group.applied;
