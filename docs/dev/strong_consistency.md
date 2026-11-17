@@ -52,6 +52,18 @@ its last release.
 The row also holds the resize markers (`start_resize`, `end_resize`) of a parent group
 being replaced by a tablet split or merge.
 
+A group's row is written only by the shard that hosts the group, and every cell and
+tombstone of it takes its write timestamp from one counter of that shard
+(`next_raft_groups_row_timestamp()`), whether the write goes through CQL or is built as a
+mutation. The counter follows the wall clock but never goes back when the clock does,
+and at startup it is moved to the highest timestamp the shard's part of the table holds
+(`seed_raft_groups_row_timestamp()`), which covers a clock set back across a restart.
+The writes therefore take effect in the order they were made: the erase of a
+departing replica's row is above all of the row's cells and below whatever a later
+bootstrap of the group on this shard writes. A timestamp that every replica must agree
+on, such as the leader's timestamp of an `end_resize` marker or of a truncate, is stored
+as a cell value, not as a cell's write time.
+
 The table is marked `wait_for_sync_to_commitlog`, because votes and the initial
 descriptor are written by CQL and must be durable before the write that depends
 on them is acknowledged (SCYLLADB-3828).
@@ -584,9 +596,11 @@ as a column of the group's own row in `system.raft_groups`, whose partition key 
 the shard hosting the group, and replicas may host the same group on different shards. A single
 mutation could therefore not serve all of them, so `raft_command` is a variant
 (`write_mutation`, `resize_marker`) and every replica builds its own mutation when it applies
-the entry. The marker carries the timestamp of its cell, taken by the leader which appended it,
-so every replica and every replay writes the same cell. The kind of resize in progress comes from
-the tablet metadata, not from the markers.
+the entry. The marker carries a timestamp taken by the leader which appended it. `start_resize`
+is recorded as a flag, and `end_resize` as that timestamp, stored as the cell's value so that
+every replica reads the same number. The cells themselves are written at the hosting shard's own
+timestamp, like the rest of the row. The kind of resize in progress comes from the tablet
+metadata, not from the markers.
 
 `service::strong_consistency::raft_resize_tracker` holds, per shard, which markers the parent of
 every resize the replica takes part in has applied. It is reloaded from `system.raft_groups`

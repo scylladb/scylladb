@@ -450,14 +450,13 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         logger.info("schedule_raft_group_deletion(): raft server for group id {} is destroyed", id);
 
         // The group's part in its resize, if any: a parent's whole state, or a child's mapping.
-        const auto marker_timestamp = _resize_tracker.max_marker_timestamp(id);
         _resize_tracker.erase_group(id);
         // We erase the persisted state while the group is still in _raft_groups, which is what
         // stop_shard() waits for. A failed erase is fatal, like any failure of a control
         // operation (see chain_control_op()): nothing repeats this erase, and a row left behind
         // would make the group read as bootstrapped.
         if (reason == group_deletion_reason::tablet_left) {
-            co_await raft_groups_storage::erase_persisted_state(_qp, id, this_shard_id(), marker_timestamp);
+            co_await raft_groups_storage::erase_persisted_state(_qp, id, this_shard_id());
         }
         // A start queued behind us, with a new gate, keeps the entry and bootstraps the group afresh.
         if (state.gate.get() == g.get() && _raft_groups.erase(id) != 1) {
@@ -1511,7 +1510,6 @@ future<> groups_manager::erase_rows_of_unhosted_groups() {
         logger.info("erase_rows_of_unhosted_groups(): group id {} is not hosted by this shard, erasing its row", gid);
         // Frees every unclaimed entry: replay hands entries only to a group with a row.
         _raft_replay_buffer.take_replayed_group_entries(gid);
-        // At this node's clock, not above the resize markers: the group may come back after a cleanup.
         co_await raft_groups_storage::erase_persisted_state(_qp, gid, this_shard_id());
     }
 }
