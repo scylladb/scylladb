@@ -130,6 +130,7 @@
 #include "db/virtual_tables.hh"
 
 #include "service/strong_consistency/groups_manager.hh"
+#include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
 #include "service/strong_consistency/coordinator.hh"
@@ -2398,6 +2399,15 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // endpoint list can come from cluster config. The config tables are system tables,
             // so what they held at shutdown can be applied before the user keyspaces load.
             cluster_config_manager.local().refresh().get();
+
+            if (cfg->check_experimental(db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES)) {
+                // Here system.raft_groups holds every row write that survived the
+                // previous run, and this run has written none: its first writers are
+                // the raft replay below and the raft groups, which start after it.
+                db.invoke_on_all([] (replica::database& db) {
+                    service::strong_consistency::seed_raft_groups_row_timestamp(db);
+                }).get();
+            }
 
             checkpoint(stop_signal, "loading non-system sstables");
             replica::distributed_loader::init_non_system_keyspaces(db, proxy, sys_ks, group0_client, stop_signal.as_local_abort_source()).get();
