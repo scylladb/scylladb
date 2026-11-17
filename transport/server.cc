@@ -83,6 +83,7 @@
 #include "utils/reusable_buffer.hh"
 #include "utils/histogram_metrics_helper.hh"
 #include "utils/error_injection.hh"
+#include "utils/stall_free.hh"
 
 template<typename T = void>
 using coordinator_result = exceptions::coordinator_result<T>;
@@ -2173,14 +2174,20 @@ class batch_message {
     const bool _trace_entries;
     const cql3::statements::batch_statement::type _type;
     const uint16_t _entry_count;
+    const request_reader _first_entry;
     request_reader _in;
     uint16_t _entries_read = 0;
+    // Entries can be read twice, see restart(), but each is traced once.
+    uint16_t _entries_traced = 0;
     std::vector<cql3::statements::batch_statement::single_statement> _modifications;
     std::vector<std::reference_wrapper<const audit::audit_info>> _audit_infos;
     std::vector<cql3::raw_value_view_vector_with_unset> _values;
     std::unordered_map<cql3::prepared_cache_key_type, cql3::authorized_prepared_statements_cache::value_type> _pending_authorization_entries;
     // The schema of the last prepared entry that was compared with its table.
     const schema* _current_schema = nullptr;
+    // A textual entry's statement, and the bytes its parse allocated.
+    using parsed_entry = std::pair<std::unique_ptr<cql3::statements::raw::parsed_statement>, uint64_t>;
+    std::vector<parsed_entry> _parsed;
 public:
     // in is at the first entry.
     batch_message(service::client_state& client_state, sharded<cql3::query_processor>& qp, request_reader in, cql_protocol_version_type version,
@@ -2194,6 +2201,7 @@ public:
         , _trace_entries(init_trace && _trace_state)
         , _type(type)
         , _entry_count(entry_count)
+        , _first_entry(in)
         , _in(in)
     {
         _modifications.reserve(entry_count);
@@ -2201,30 +2209,45 @@ public:
         _values.reserve(entry_count);
     }
 
+    using skip_prepared = bool_class<class skip_prepared_tag>;
+
     // Reads entries up to the next textual entry or the end of the message.
     // At a textual entry it stops with the entry's kind read, so its text
-    // comes next in the input.
-    utils::result_with_exception_ptr<void> read_prepared_entries();
+    // comes next in the input. With skip_prepared::yes it reads past the
+    // prepared entries without adding them.
+    utils::result_with_exception_ptr<void> read_prepared_entries(skip_prepared skip = skip_prepared::no);
 
     // Whether all entries are read.
     bool at_end() const {
         return _entries_read == _entry_count;
     }
 
-    // Reads a message that has a textual entry, from that entry to the end.
+    // Reads a message that has a textual entry. Its parse and prepare can
+    // yield. This parses the textual entries first, then holds off schema
+    // changes and reads all entries again. All entries use one keyspace.
     future<> read_with_textual_entries();
+
+    // Frees the entries read so far, with yields. A message that fails after
+    // many entries holds many statements.
+    future<> clear_gently();
 
     // Executes the batch. All entries must be read.
     future<cql_server::process_fn_return_type> execute(uint16_t stream, service_permit permit, cql3::computed_function_values cached_pk_fn_calls,
             std::optional<db::timeout_clock::time_point> deadline, cql_sg_stats& sg_stats, api::timestamp_type request_start_timestamp);
 private:
+    // Parses the textual entries from the current one to the end of the
+    // message, and skips the prepared entries between them.
+    future<> parse_textual_entries();
+    utils::result_with_exception_ptr<void> skip_values();
+    utils::result_with_exception_ptr<void> skip_prepared_entry();
     utils::result_with_exception_ptr<void> add_prepared();
     utils::result_with_exception_ptr<void> add_statement(cql3::statements::prepared_statement::checked_weak_ptr ps,
             const cql3::prepared_cache_key_type* prepared_key, bool needs_authorization);
+    void restart();
 };
 
 utils::result_with_exception_ptr<void>
-batch_message::read_prepared_entries() {
+batch_message::read_prepared_entries(skip_prepared skip) {
     while (_entries_read < _entry_count) {
         const utils::result_with_exception_ptr<int8_t> kind = _in.read_byte();
         if (!kind) {
@@ -2235,9 +2258,9 @@ batch_message::read_prepared_entries() {
         case 0:
             return bo::success();
         case 1: {
-            auto added = add_prepared();
-            if (!added) {
-                return bo::failure(std::move(added).assume_error());
+            auto entry = skip ? skip_prepared_entry() : add_prepared();
+            if (!entry) {
+                return bo::failure(std::move(entry).assume_error());
             }
             break;
         }
@@ -2252,25 +2275,85 @@ batch_message::read_prepared_entries() {
 
 future<>
 batch_message::read_with_textual_entries() {
+    // The statement of a textual entry is awaited, so other tasks run from
+    // here on. A USE on this connection among them could change the keyspace
+    // that the entries resolve their tables against, so they all use the
+    // keyspace from now.
+    const auto client_state = _client_state.snapshot();
+    // A parse does not depend on the schema, so a schema change does not wait
+    // for the parses.
+    co_await coroutine::try_future(parse_textual_entries());
+    // A schema change could leave two entries on different versions of one
+    // table, so none runs until all entries are read.
+    co_await coroutine::try_future(_qp.local().db().with_tables_metadata_read_lock([&] () -> future<> {
+    // A schema change may have run after the entries before the first
+    // textual one were read. Read all entries again.
+    restart();
+    for (auto& [statement, allocated_in_parse] : _parsed) {
+        // The prepared entries before this textual one.
+        auto status = read_prepared_entries();
+        if (!status) {
+            co_await coroutine::return_exception_ptr(std::move(status).assume_error());
+        }
+        utils::result_with_exception_ptr<utils::chunked_string> query = _in.read_long_chunked_string();
+        if (!query) {
+            co_await coroutine::return_exception_ptr(std::move(query).assume_error());
+        }
+        auto prepared = co_await coroutine::try_future(_qp.local().prepare_batch_message_statement(
+                std::move(statement), allocated_in_parse, std::move(query).assume_value(), client_state));
+        auto added = add_statement(prepared->checked_weak_from_this(), nullptr, true);
+        if (!added) {
+            co_await coroutine::return_exception_ptr(std::move(added).assume_error());
+        }
+    }
+    // The prepared entries after the last textual one.
+    auto status = read_prepared_entries();
+    if (!status) {
+        co_await coroutine::return_exception_ptr(std::move(status).assume_error());
+    }
+    }));
+}
+
+future<>
+batch_message::parse_textual_entries() {
     while (!at_end()) {
         utils::result_with_exception_ptr<utils::chunked_string> query = _in.read_long_chunked_string();
         if (!query) {
             co_await coroutine::return_exception_ptr(std::move(query).assume_error());
         }
-        auto statement = co_await coroutine::try_future_without_preemption_check(_qp.local().get_statement(
-                std::move(query).assume_value(), _client_state, _dialect, cql3::query_processor::prepared_for_driver::no));
-        if (_trace_entries) {
-            tracing::add_query(_trace_state, statement->statement->raw_cql_statement);
+        _parsed.push_back(co_await coroutine::try_future(_qp.local().parse_batch_message_statement(query.assume_value(), _dialect)));
+        auto skipped = skip_values();
+        if (!skipped) {
+            co_await coroutine::return_exception_ptr(std::move(skipped).assume_error());
         }
-        auto added = add_statement(statement->checked_weak_from_this(), nullptr, true);
-        if (!added) {
-            co_await coroutine::return_exception_ptr(std::move(added).assume_error());
-        }
-        auto status = read_prepared_entries();
+        auto status = read_prepared_entries(skip_prepared::yes);
         if (!status) {
             co_await coroutine::return_exception_ptr(std::move(status).assume_error());
         }
     }
+}
+
+// Reads past the values of an entry. They are read again after restart().
+utils::result_with_exception_ptr<void>
+batch_message::skip_values() {
+    std::vector<cql3::raw_value_view> values;
+    cql3::unset_bind_variable_vector unset;
+    auto rvl = _in.read_value_view_list(_version, values, unset);
+    if (!rvl) {
+        return bo::failure(std::move(rvl).assume_error());
+    }
+    ++_entries_read;
+    return bo::success();
+}
+
+// Reads past a prepared entry. It is read again after restart().
+utils::result_with_exception_ptr<void>
+batch_message::skip_prepared_entry() {
+    utils::result_with_exception_ptr<bytes> cache_key_bytes = _in.read_short_bytes();
+    if (!cache_key_bytes) {
+        return bo::failure(std::move(cache_key_bytes).assume_error());
+    }
+    return skip_values();
 }
 
 utils::result_with_exception_ptr<void>
@@ -2292,9 +2375,6 @@ batch_message::add_prepared() {
         }
         // authorize a particular prepared statement only once
         needs_authorization = _pending_authorization_entries.emplace(cache_key, ps->checked_weak_from_this()).second;
-    }
-    if (_trace_entries) {
-        tracing::add_query(_trace_state, ps->statement->raw_cql_statement);
     }
     return add_statement(std::move(ps), &cache_key, needs_authorization);
 }
@@ -2323,9 +2403,12 @@ batch_message::add_statement(cql3::statements::prepared_statement::checked_weak_
         }
         _current_schema = &s;
     }
-    if (_trace_entries) {
+    // Skip tracing entries already traced before restart().
+    if (_trace_entries && _entries_read == _entries_traced) {
+        tracing::add_query(_trace_state, ps->statement->raw_cql_statement);
         tracing::add_table_name(_trace_state, modif_statement_ptr->keyspace(), modif_statement_ptr->column_family());
         tracing::add_prepared_statement(_trace_state, ps);
+        ++_entries_traced;
     }
     if (auto* inner_ai = ps->statement->get_audit_info()) {
         _audit_infos.emplace_back(*inner_ai);
@@ -2348,6 +2431,22 @@ batch_message::add_statement(cql3::statements::prepared_statement::checked_weak_
     _values.emplace_back(cql3::raw_value_view_vector_with_unset(std::move(tmp), std::move(unset)));
     ++_entries_read;
     return bo::success();
+}
+
+future<> batch_message::clear_gently() {
+    co_await utils::clear_gently(_parsed);
+    co_await utils::clear_gently(_modifications);
+}
+
+// Makes the entries be read again from the first one.
+void batch_message::restart() {
+    _in = _first_entry;
+    _entries_read = 0;
+    _modifications.clear();
+    _audit_infos.clear();
+    _values.clear();
+    _pending_authorization_entries.clear();
+    _current_schema = nullptr;
 }
 
 future<cql_server::process_fn_return_type>
@@ -2437,7 +2536,11 @@ batch_message::execute(uint16_t stream, service_permit permit, cql3::computed_fu
 static future<cql_server::process_fn_return_type>
 read_with_textual_entries_and_execute(batch_message message, uint16_t stream, service_permit permit, cql3::computed_function_values cached_pk_fn_calls,
         std::optional<db::timeout_clock::time_point> deadline, cql_sg_stats& sg_stats, api::timestamp_type request_start_timestamp) {
-    co_await coroutine::try_future(message.read_with_textual_entries());
+    auto read = co_await coroutine::as_future(message.read_with_textual_entries());
+    if (read.failed()) {
+        co_await message.clear_gently();
+    }
+    co_await coroutine::try_future(std::move(read));
     co_return co_await message.execute(stream, std::move(permit), std::move(cached_pk_fn_calls), deadline, sg_stats, request_start_timestamp);
 }
 
