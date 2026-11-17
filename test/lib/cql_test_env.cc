@@ -34,6 +34,7 @@
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/sleep.hh>
 #include "service/client_routes.hh"
 #include "service/migration_manager.hh"
 #include "service/qos/raft_service_level_distributed_data_accessor.hh"
@@ -148,6 +149,33 @@ static const sstring testing_superuser = "tester";
 data_dictionary::database
 cql_test_env::data_dictionary() {
     return db().local().as_data_dictionary();
+}
+
+void
+cql_test_env::wait_until_schema_change_waits() {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    for (;;) {
+        // When with_tables_metadata_read_lock() returns, either:
+        // - no schema change holds or waits for the lock: the probe has run,
+        //   and ran is true, or
+        // - a schema change holds or waits for the lock: the probe waits
+        //   behind it, and ran is false until it runs after the schema
+        //   change. So the probe must outlive this function.
+        auto ran = make_lw_shared<bool>(false);
+        auto probe = make_lw_shared<std::function<future<>()>>([ran] {
+            *ran = true;
+            return make_ready_future<>();
+        });
+        auto call = data_dictionary().with_tables_metadata_read_lock(*probe).finally([probe] {});
+        if (!*ran) {
+            return;
+        }
+        call.get();
+        if (std::chrono::steady_clock::now() > deadline) {
+            throw std::runtime_error("wait_until_schema_change_waits(): no schema change waited within 30s");
+        }
+        seastar::sleep(std::chrono::milliseconds(1)).get();
+    }
 }
 
 class single_node_cql_env : public cql_test_env {

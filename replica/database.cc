@@ -3825,6 +3825,16 @@ future<rwlock::holder> database::tables_metadata::hold_write_lock() {
     co_return co_await _cf_lock.hold_write_lock();
 }
 
+future<> database::tables_metadata::with_read_lock(std::function_ref<future<>()> f) {
+    // Run f at once when the lock is free: an await suspends whenever the
+    // reactor needs the CPU, and always in debug builds.
+    auto holder = _cf_lock.try_hold_read_lock();
+    if (!holder) {
+        holder = co_await _cf_lock.hold_read_lock();
+    }
+    co_await f();
+}
+
 void database::tables_metadata::add_table(database& db, keyspace& ks, table& cf, schema_ptr s) {
     SCYLLA_ASSERT(!_cf_lock.try_write_lock()); // lock should be acquired before the call
     add_table_helper(db, ks, cf, s);

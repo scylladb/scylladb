@@ -564,6 +564,29 @@ SEASTAR_TEST_CASE(test_drop_nested_user_type_in_use) {
     });
 }
 
+// A schema change waits for a call of with_tables_metadata_read_lock(),
+// and is applied when the call ends.
+SEASTAR_TEST_CASE(test_schema_change_waits_for_tables_metadata_read_lock) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("create table ks.t (pk int primary key, v int);").get();
+        auto db = e.data_dictionary();
+        const auto version = db.find_schema("ks", "t")->version();
+
+        promise<> release;
+        auto wait_for_release = [&] { return release.get_future(); };
+        auto call = db.with_tables_metadata_read_lock(wait_for_release);
+        auto alter = e.execute_cql("alter table ks.t add c int;");
+        e.wait_until_schema_change_waits();
+        BOOST_REQUIRE(!alter.available());
+        BOOST_REQUIRE(db.find_schema("ks", "t")->version() == version);
+
+        release.set_value();
+        call.get();
+        alter.get();
+        BOOST_REQUIRE(db.find_schema("ks", "t")->version() != version);
+    });
+}
+
 SEASTAR_TEST_CASE(test_prepared_statement_is_invalidated_by_schema_change) {
     return do_with_cql_env([](cql_test_env& e) {
         return seastar::async([&] {

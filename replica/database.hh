@@ -1761,6 +1761,10 @@ public:
 
         // write lock is needed during adding or removing table
         future<rwlock::holder> hold_write_lock();
+        // Runs f under the lock held for reading, so no table is added or
+        // removed and no schema change commits until f ends. f must not take
+        // the lock again.
+        future<> with_read_lock(std::function_ref<future<>()> f);
         void add_table(database& db, keyspace& ks, table& cf, schema_ptr s);
         void remove_table(database& db, table& cf) noexcept;
 
