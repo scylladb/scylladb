@@ -28,7 +28,7 @@
 #include <seastar/util/memory-data-source.hh>
 
 #include "replica/logstor/ondisk.hh"
-#include "replica/logstor/segment_io.hh"
+#include "replica/logstor/segment_scanner.hh"
 #include "replica/logstor/write_buffer.hh"
 #include "schema/schema_builder.hh"
 #include "test/lib/logstor_record_utils.hh"
