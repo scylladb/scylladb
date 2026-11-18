@@ -67,8 +67,8 @@ public:
     std::optional<std::chrono::seconds> scrub_period() const noexcept override {
         return table().scrub_period();
     }
-    bool compaction_enforce_min_threshold() const noexcept override {
-        return _enforce_min_threshold;
+    unsigned effective_compaction_min_threshold() const noexcept override {
+        return compaction::effective_min_threshold(min_compaction_threshold(), _enforce_min_threshold);
     }
     void set_compaction_enforce_min_threshold(bool enforce_min_threshold) noexcept {
         _enforce_min_threshold = enforce_min_threshold;

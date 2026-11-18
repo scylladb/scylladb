@@ -324,6 +324,8 @@ public:
     }
     // The rates this group measures, as of now, to be stored in the sstables it writes.
     sstables::rates_metadata make_rates_metadata() const;
+    // compaction_backlog_source: the number of runs a tier needs for regular compaction to compact it
+    unsigned effective_compaction_min_threshold() const noexcept override;
     sstables::sstable_set make_main_sstable_set() const;
     void set_main_sstables(lw_shared_ptr<sstables::sstable_set> new_main_sstables);
 
