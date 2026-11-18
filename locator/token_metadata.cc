@@ -122,6 +122,10 @@ public:
         return _leaving_endpoints;
     }
 
+    const std::unordered_map<host_id, host_id>& get_replacing_endpoints() const {
+        return _replacing_endpoints;
+    }
+
     const std::unordered_map<token, host_id>& get_bootstrap_tokens() const {
         return _bootstrap_tokens;
     }
@@ -961,6 +965,12 @@ token_metadata::get_token_to_endpoint() const {
 const std::unordered_set<host_id>&
 token_metadata::get_leaving_endpoints() const {
     return _impl->get_leaving_endpoints();
+}
+
+// Maps the node being replaced to its replacing node.
+const std::unordered_map<host_id, host_id>&
+token_metadata::get_replacing_endpoints() const {
+    return _impl->get_replacing_endpoints();
 }
 
 const std::unordered_map<token, host_id>&

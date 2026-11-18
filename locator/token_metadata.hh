@@ -211,6 +211,7 @@ public:
     std::vector<token> get_tokens(const host_id& addr) const;
     const std::unordered_map<token, host_id>& get_token_to_endpoint() const;
     const std::unordered_set<host_id>& get_leaving_endpoints() const;
+    const std::unordered_map<host_id, host_id>& get_replacing_endpoints() const;
     const std::unordered_map<token, host_id>& get_bootstrap_tokens() const;
 
     /**
