@@ -88,7 +88,7 @@ private:
     token_metadata::version_tracker_t _version_tracker;
 
     // Note: if any member is added to this class
-    // clone_async() must be updated to copy that member.
+    // clone_async() must be updated to copy that member (the topology change info only on the same shard).
 
     void sort_tokens();
 
@@ -275,6 +275,10 @@ private:
 public:
     void set_read_new(token_metadata::read_new_t read_new) {
         _read_new = read_new;
+        // A cloned info holds its own copy.
+        if (_topology_change_info) {
+            _topology_change_info->read_new = read_new;
+        }
     }
 
 public:
@@ -355,6 +359,17 @@ future<std::unique_ptr<token_metadata_impl>> token_metadata_impl::clone_async() 
     }
     ret->_leaving_endpoints = _leaving_endpoints;
     ret->_replacing_endpoints = _replacing_endpoints;
+    // Same shard only, as the target token_metadata is shared.
+    // Other shards get the pending and read replicas by cloning shard 0's effective replication maps.
+    if (_topology_change_info && _topology.shard() == this_shard_id()) {
+        utils::chunked_vector<token> all_tokens;
+        all_tokens.reserve(_topology_change_info->all_tokens.size());
+        for (const auto& t : _topology_change_info->all_tokens) {
+            all_tokens.push_back(t);
+            co_await coroutine::maybe_yield();
+        }
+        ret->_topology_change_info.emplace(_topology_change_info->target_token_metadata, std::move(all_tokens), _topology_change_info->read_new);
+    }
     ret->_ring_version = _ring_version;
     ret->_version = _version;
     co_return ret;
@@ -440,6 +455,9 @@ future<> token_metadata_impl::update_normal_tokens(std::unordered_set<token> tok
         co_return;
     }
 
+    // A ring change makes a cloned topology change info stale; the caller recomputes it if needed.
+    co_await utils::clear_gently(_topology_change_info);
+    _topology_change_info.reset();
     if (!_topology.has_node(endpoint)) {
         on_internal_error(tlogger, format("token_metadata_impl: {} must be a member of topology to update normal tokens", endpoint));
     }
@@ -570,6 +588,9 @@ void token_metadata_impl::add_bootstrap_tokens(std::unordered_set<token> tokens,
         }
     }
 
+    // Sync mutators drop the info without clear_gently: the source token_metadata still holds the target ring,
+    // so only the chunked token copy is freed.
+    _topology_change_info.reset();
     std::erase_if(_bootstrap_tokens, [endpoint] (const std::pair<token, host_id>& n) { return n.second == endpoint; });
 
     for (auto t : tokens) {
@@ -582,6 +603,7 @@ void token_metadata_impl::remove_bootstrap_tokens(std::unordered_set<token> toke
         tlogger.warn("tokens is empty in remove_bootstrap_tokens!");
         return;
     }
+    _topology_change_info.reset();
     for (auto t : tokens) {
         _bootstrap_tokens.erase(t);
     }
@@ -600,6 +622,7 @@ bool token_metadata_impl::is_any_node_being_replaced() const {
 }
 
 void token_metadata_impl::remove_endpoint(host_id endpoint) {
+    _topology_change_info.reset();
     remove_by_value(_bootstrap_tokens, endpoint);
     remove_by_value(_token_to_endpoint_map, endpoint);
     _normal_token_owners.erase(endpoint);
@@ -824,10 +847,12 @@ future<> token_metadata_impl::update_normal_token_owners() {
 }
 
 void token_metadata_impl::add_leaving_endpoint(host_id endpoint) {
+     _topology_change_info.reset();
      _leaving_endpoints.emplace(endpoint);
 }
 
 void token_metadata_impl::del_leaving_endpoint(host_id endpoint) {
+     _topology_change_info.reset();
      _leaving_endpoints.erase(endpoint);
 }
 
@@ -835,12 +860,14 @@ void token_metadata_impl::add_replacing_endpoint(host_id existing_node, host_id 
     if (existing_node == replacing_node) {
         on_internal_error(tlogger, seastar::format("Can't replace node {} with itself", existing_node));
     }
+    _topology_change_info.reset();
     tlogger.info("Added node {} as pending replacing endpoint which replaces existing node {}",
             replacing_node, existing_node);
     _replacing_endpoints[existing_node] = replacing_node;
 }
 
 void token_metadata_impl::del_replacing_endpoint(host_id existing_node) {
+    _topology_change_info.reset();
     if (_replacing_endpoints.contains(existing_node)) {
         tlogger.info("Removed node {} as pending replacing endpoint which replaces existing node {}",
                 _replacing_endpoints[existing_node], existing_node);
