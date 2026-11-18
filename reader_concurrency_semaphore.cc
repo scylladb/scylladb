@@ -13,6 +13,7 @@
 #include <seastar/util/log.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/core/metrics.hh>
 #include <utility>
 
@@ -33,6 +34,9 @@ struct reader_concurrency_semaphore::inactive_read {
     const dht::partition_range* range = nullptr;
     eviction_notify_handler notify_handler;
     inactive_read_handle* handle = nullptr;
+    // The permit's timer is the TTL of the inactive read, see set_notify_handler().
+    // Otherwise it is the timeout of the read.
+    bool ttl = false;
 
     explicit inactive_read(mutation_reader reader_, const dht::partition_range* range_) noexcept
         : reader(std::move(reader_))
@@ -43,6 +47,7 @@ struct reader_concurrency_semaphore::inactive_read {
         , range(o.range)
         , notify_handler(std::move(o.notify_handler))
         , handle(o.handle)
+        , ttl(o.ttl)
     {
         o.handle = nullptr;
     }
@@ -227,6 +232,21 @@ private:
     }
 
     void on_timeout() {
+        if (_state == reader_permit::state::inactive && _aux_data && _aux_data->ir) {
+            // Evicting the inactive read closes its reader, which can be
+            // expensive. Timer callbacks run in the reactor's poller context,
+            // outside of any task quota, so leave it to the eviction loop.
+            // The read stays registered until then, so its owner can still
+            // resume it. That is fine if the timer was the TTL of the inactive
+            // read. If it was the timeout of the read, the read has to fail
+            // even if it is resumed.
+            if (!_aux_data->ir->ttl) {
+                mark_timed_out();
+            }
+            _semaphore.schedule_eviction(*this);
+            return;
+        }
+
         auto ex = named_semaphore_timed_out(_semaphore._name);
         _ex = std::make_exception_ptr(ex);
 
@@ -244,10 +264,7 @@ private:
                 maybe_dump_reader_permit_diagnostics(_semaphore, "timed out", this);
                 break;
             case state::inactive:
-                _semaphore.evict(*this, reader_concurrency_semaphore::evict_reason::time);
-                // Return here on purpose. The evicted permit is destroyed when closing a reader.
-                // As a consequence, any member access beyond this point is invalid.
-                return;
+                // Not a registered inactive read (anymore), nothing to evict.
             case state::evicted:
             case state::preemptive_aborted:
                 break;
@@ -550,6 +567,10 @@ public:
 
     bool aborted() const {
         return bool(_ex);
+    }
+
+    void mark_timed_out() {
+        _ex = std::make_exception_ptr(named_semaphore_timed_out(_semaphore._name));
     }
 
     const std::exception_ptr& get_abort_exception() const noexcept {
@@ -1011,6 +1032,19 @@ namespace {
 struct stop_execution_loop {
 };
 
+struct stop_eviction_loop {
+};
+
+future<> close_evicted_reader(mutation_reader reader, std::string_view semaphore_name) noexcept {
+    const auto schema = reader.schema();
+    // Don't let a failed close kill the eviction loop.
+    auto f = co_await coroutine::as_future(reader.close());
+    if (f.failed()) {
+        rcslog.warn("[semaphore {}] failed to close the reader of an evicted inactive read of {}.{}, ignoring: {}",
+                semaphore_name, schema->ks_name(), schema->cf_name(), f.get_exception());
+    }
+}
+
 }
 
 future<> reader_concurrency_semaphore::execution_loop() noexcept {
@@ -1242,7 +1276,7 @@ reader_concurrency_semaphore::~reader_concurrency_semaphore() {
         on_internal_error_noexcept(rcslog, format("~reader_concurrency_semaphore(): semaphore {} not stopped before destruction", _name));
         // With the below conditions, we can get away with the semaphore being
         // unstopped. In this case don't force an abort.
-        SCYLLA_ASSERT(_inactive_reads.empty() && !_close_readers_gate.get_count() && !_permit_gate.get_count() && !_execution_loop_future);
+        SCYLLA_ASSERT(_inactive_reads.empty() && _inactive_reads_to_evict.empty() && !_close_readers_gate.get_count() && !_permit_gate.get_count() && !_execution_loop_future);
         broken();
     }
 }
@@ -1293,6 +1327,7 @@ void reader_concurrency_semaphore::set_notify_handler(inactive_read_handle& irh,
     ir.notify_handler = std::move(notify_handler);
     if (ttl_opt) {
         irh._permit->set_timeout(lowres_clock::now() + *ttl_opt);
+        ir.ttl = true;
     }
 }
 
@@ -1325,15 +1360,20 @@ mutation_reader_opt reader_concurrency_semaphore::unregister_inactive_read(inact
 }
 
 future<bool> reader_concurrency_semaphore::try_evict_one_inactive_read(evict_reason reason) {
-    if (_inactive_reads.empty()) {
+    if (_inactive_reads.empty() && _inactive_reads_to_evict.empty()) {
         co_return false;
     }
-    auto reader = detach_inactive_reader(_inactive_reads.front(), reason);
+    auto reader = _inactive_reads_to_evict.empty()
+            ? detach_inactive_reader(_inactive_reads.front(), reason)
+            : detach_scheduled_inactive_reader(_inactive_reads_to_evict.front());
     co_await reader.close();
     co_return true;
 }
 
 void reader_concurrency_semaphore::clear_inactive_reads() {
+    while (!_inactive_reads_to_evict.empty()) {
+        close_reader(detach_scheduled_inactive_reader(_inactive_reads_to_evict.front()));
+    }
     while (!_inactive_reads.empty()) {
         evict(_inactive_reads.front(), evict_reason::manual);
     }
@@ -1348,15 +1388,18 @@ future<> reader_concurrency_semaphore::evict_inactive_reads_for_table(table_id i
     };
 
     permit_list_type evicted_readers;
-    auto it = _inactive_reads.begin();
-    while (it != _inactive_reads.end()) {
-        auto& permit = *it;
-        auto& ir = *permit.aux_data_ref().ir;
-        ++it;
-        if (ir.reader.schema()->id() == id && overlaps_with_range(ir)) {
-            do_detach_inactive_reader(permit, evict_reason::manual);
-            permit.unlink();
-            evicted_readers.push_back(permit);
+    // Inactive reads scheduled for eviction are still registered, evict them too.
+    for (auto* inactive_reads : {&_inactive_reads, &_inactive_reads_to_evict}) {
+        auto it = inactive_reads->begin();
+        while (it != inactive_reads->end()) {
+            auto& permit = *it;
+            auto& ir = *permit.aux_data_ref().ir;
+            ++it;
+            if (ir.reader.schema()->id() == id && overlaps_with_range(ir)) {
+                do_detach_inactive_reader(permit, evict_reason::manual);
+                permit.unlink();
+                evicted_readers.push_back(permit);
+            }
         }
     }
     while (!evicted_readers.empty()) {
@@ -1378,7 +1421,12 @@ future<> reader_concurrency_semaphore::stop() noexcept {
     SCYLLA_ASSERT(!_stopped);
     _stopped = true;
     clear_inactive_reads();
+    // The eviction loop is kept alive while waiting for the permits, to evict
+    // the inactive reads whose timer expires in the meanwhile.
     co_await _permit_gate.close();
+    // No permits left, so no inactive reads either, the eviction loop is idle.
+    // Stop it, it releases its _close_readers_gate holder on exit.
+    _eviction_cv.broken(std::make_exception_ptr(stop_eviction_loop{}));
     // Gate for closing readers is only closed after waiting for all reads, as the evictable
     // readers might take the inactive registration path and find the gate closed.
     co_await _close_readers_gate.close();
@@ -1423,6 +1471,55 @@ mutation_reader reader_concurrency_semaphore::detach_inactive_reader(reader_perm
 
 void reader_concurrency_semaphore::evict(reader_permit::impl& permit, evict_reason reason) noexcept {
     close_reader(detach_inactive_reader(permit, reason));
+}
+
+void reader_concurrency_semaphore::schedule_eviction(reader_permit::impl& permit) noexcept {
+    permit.unlink();
+    _inactive_reads_to_evict.push_back(permit);
+    _eviction_cv.signal();
+}
+
+mutation_reader reader_concurrency_semaphore::detach_scheduled_inactive_reader(reader_permit::impl& permit) noexcept {
+    if (permit.aux_data_ref().ir->ttl) {
+        // The TTL expired, mark the permit now. An expired timeout of the
+        // read was marked by the timer already.
+        permit.mark_timed_out();
+    }
+    return detach_inactive_reader(permit, evict_reason::time);
+}
+
+void reader_concurrency_semaphore::maybe_start_eviction_loop() {
+    if (_eviction_loop_started) {
+        return;
+    }
+    // The loop holds _close_readers_gate until it exits, stop() waits for it via the gate.
+    (void)with_gate(_close_readers_gate, [this] { return eviction_loop(); });
+    // Set only after with_gate() succeeded, so the loop can be started on a retry, if it throws.
+    _eviction_loop_started = true;
+}
+
+future<> reader_concurrency_semaphore::eviction_loop() noexcept {
+    const auto has_work = [this] {
+        return !_inactive_reads_to_evict.empty() || (!_inactive_reads.empty() && should_evict_inactive_read());
+    };
+    while (true) {
+        try {
+            co_await _eviction_cv.when(has_work);
+        } catch (stop_eviction_loop) {
+            co_return;
+        }
+
+        while (has_work()) {
+            // Evict the inactive reads whose timer expired first: they are
+            // evicted anyway and closing them might free up enough resources
+            // to spare evicting more inactive reads.
+            auto reader = _inactive_reads_to_evict.empty()
+                    ? detach_inactive_reader(_inactive_reads.front(), evict_reason::permit)
+                    : detach_scheduled_inactive_reader(_inactive_reads_to_evict.front());
+            co_await close_evicted_reader(std::move(reader), _name);
+            co_await coroutine::maybe_yield();
+        }
+    }
 }
 
 void reader_concurrency_semaphore::close_reader(mutation_reader reader) {
@@ -1492,24 +1589,9 @@ future<> reader_concurrency_semaphore::enqueue_waiter(reader_permit::impl& permi
     return fut;
 }
 
-void reader_concurrency_semaphore::evict_readers_in_background() {
-    if (_evicting) {
-        return;
-    }
-    _evicting = true;
-    // Evict inactive readers in the background while wait list isn't empty
-    // This is safe since stop() closes _gate;
-    (void)with_gate(_close_readers_gate, [this] {
-        return repeat([this] {
-            if (_inactive_reads.empty() || !should_evict_inactive_read()) {
-                _evicting = false;
-                return make_ready_future<stop_iteration>(stop_iteration::yes);
-            }
-            return detach_inactive_reader(_inactive_reads.front(), evict_reason::permit).close().then([] {
-                return stop_iteration::no;
-            });
-        });
-    });
+void reader_concurrency_semaphore::evict_readers_in_background() noexcept {
+    // The eviction loop evicts inactive reads while should_evict_inactive_read() is true.
+    _eviction_cv.signal();
 }
 
 reader_concurrency_semaphore::admit_result
@@ -1547,7 +1629,7 @@ reader_concurrency_semaphore::can_admit_read(const reader_permit::impl& permit) 
 
     const auto reason = has_available_units(permit.base_resources());
     if (reason != reason::all_ok) {
-        if (_inactive_reads.empty()) {
+        if (_inactive_reads.empty() && _inactive_reads_to_evict.empty()) {
             return {can_admit::no, reason};
         } else {
             return {can_admit::maybe, reason};
@@ -1753,6 +1835,10 @@ void reader_concurrency_semaphore::on_permit_preemptive_aborted() noexcept {
 }
 
 void reader_concurrency_semaphore::on_permit_created(reader_permit::impl& permit) {
+    // Readers (and so inactive reads) cannot exist
+    // without a permit, so the eviction loop is guaranteed to be running by
+    // the time it is needed. Failing to start it fails the permit creation.
+    maybe_start_eviction_loop();
     _permit_gate.enter();
     _permit_list.push_back(permit);
     ++_stats.total_permits;
@@ -1875,6 +1961,7 @@ void reader_concurrency_semaphore::foreach_permit(noncopyable_function<void(cons
     std::ranges::for_each(_wait_list._memory_queue, std::ref(func));
     std::ranges::for_each(_ready_list, std::ref(func));
     std::ranges::for_each(_inactive_reads, std::ref(func));
+    std::ranges::for_each(_inactive_reads_to_evict, std::ref(func));
 }
 
 void reader_concurrency_semaphore::foreach_permit(noncopyable_function<void(const reader_permit&)> func) const {
