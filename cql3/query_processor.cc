@@ -755,8 +755,7 @@ query_processor::get_statement(const std::string_view& query, const service::cli
     p->statement->raw_cql_statement = sstring(query);
     auto audit_info = p->statement->get_audit_info();
     if (audit_info) {
-        audit_info->set_query_string(query);
-        p->statement->sanitize_audit_info();
+        audit_info->set_query_string(p->statement->mask_secrets(sstring(query)));
     }
     return p;
 }
