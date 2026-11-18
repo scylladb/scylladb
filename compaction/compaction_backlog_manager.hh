@@ -49,6 +49,8 @@ public:
     virtual lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const = 0;
     // The rates measured by the group.
     virtual rate_stats rates() const = 0;
+    // The number of runs a tier needs for regular compaction to compact it.
+    virtual unsigned effective_compaction_min_threshold() const noexcept = 0;
 };
 
 // Compaction rates of a compaction group, which the compaction controller compares

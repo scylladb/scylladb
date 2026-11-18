@@ -5661,6 +5661,7 @@ struct dummy_backlog_source : public compaction::compaction_backlog_source {
     const schema_ptr& schema() const noexcept override { return _s; }
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override { return nullptr; }
     compaction::rate_stats rates() const override { return {}; }
+    unsigned effective_compaction_min_threshold() const noexcept override { return 2; }
 };
 
 // Test double whose backlog() always throws.

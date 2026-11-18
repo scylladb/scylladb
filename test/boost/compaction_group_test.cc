@@ -102,7 +102,7 @@ public:
     virtual const schema_ptr& schema() const noexcept override { return _schema; }
     virtual unsigned min_compaction_threshold() const noexcept override { return _schema->min_compaction_threshold(); }
     virtual std::optional<std::chrono::seconds> scrub_period() const noexcept override { return std::nullopt; }
-    virtual bool compaction_enforce_min_threshold() const noexcept override { return false; }
+    virtual unsigned effective_compaction_min_threshold() const noexcept override { return compaction::effective_min_threshold(min_compaction_threshold(), false); }
     virtual future<lw_shared_ptr<const sstables::sstable_set>> main_sstable_set() const override { co_return make_lw_shared<const sstables::sstable_set>(_main_set); }
     virtual future<lw_shared_ptr<const sstables::sstable_set>> maintenance_sstable_set() const override { co_return make_lw_shared<const sstables::sstable_set>(_maintenance_set); }
     virtual lw_shared_ptr<const sstables::sstable_set> sstable_set_for_tombstone_gc(const ::schema&) const override { return make_lw_shared<const sstables::sstable_set>(_main_set); }

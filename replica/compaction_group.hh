@@ -283,6 +283,8 @@ public:
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override;
     // compaction_backlog_source: the rates of the group
     compaction::rate_stats rates() const override;
+    // compaction_backlog_source: the number of runs a tier needs for regular compaction to compact it
+    unsigned effective_compaction_min_threshold() const noexcept override;
     sstables::sstable_set make_main_sstable_set() const;
     void set_main_sstables(lw_shared_ptr<sstables::sstable_set> new_main_sstables);
 

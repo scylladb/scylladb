@@ -3575,8 +3575,9 @@ public:
             return _t.schema()->min_compaction_threshold();
         }
     }
-    bool compaction_enforce_min_threshold() const noexcept override {
-        return _t.get_config().compaction_enforce_min_threshold || _t._is_bootstrap_or_replace;
+    unsigned effective_compaction_min_threshold() const noexcept override {
+        return compaction::effective_min_threshold(min_compaction_threshold(),
+                _t.get_config().compaction_enforce_min_threshold || _t._is_bootstrap_or_replace);
     }
     future<lw_shared_ptr<const sstables::sstable_set>> main_sstable_set() const override {
         return make_sstable_set_for_this_view(_cg.main_sstables(), [this] { return _cg.make_main_sstable_set(); });
@@ -6162,6 +6163,11 @@ std::vector<mutation_source> table::select_memtables_as_mutation_sources(dht::to
 
 compaction::compaction_backlog_tracker& compaction_group::get_backlog_tracker() {
     return *_backlog_tracker;
+}
+
+unsigned compaction_group::effective_compaction_min_threshold() const noexcept {
+    return compaction::effective_min_threshold(_t.schema()->min_compaction_threshold(),
+            _t.get_config().compaction_enforce_min_threshold || _t._is_bootstrap_or_replace);
 }
 
 lw_shared_ptr<const sstables::sstable_set> compaction_group::sstables_for_backlog() const {

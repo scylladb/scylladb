@@ -409,10 +409,10 @@ size_t time_window_compaction_strategy::window_min_threshold(const compaction_gr
     // the write amplification of compacting as few as 2 similar-sized sstables, like STCS and
     // ICS already do when min_threshold isn't enforced. Only the active window, which absorbs
     // the write workload, is held to the configured min_threshold.
-    if (is_last_active_bucket(bucket_key, now) || cg.compaction_enforce_min_threshold()) {
+    if (is_last_active_bucket(bucket_key, now)) {
         return min_threshold;
     }
-    return 2;
+    return cg.effective_compaction_min_threshold();
 }
 
 time_window_compaction_strategy::bucket_compaction_mode
