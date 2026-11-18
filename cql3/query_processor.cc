@@ -540,10 +540,13 @@ future<::shared_ptr<cql_transport::messages::result_message>> query_processor::e
     while (true)  {
         try {
             auto guard = co_await remote_.get().mm.start_group0_operation();
+            utils::get_local_injector().inject("execute_with_guard_concurrent_modification", [] {
+                throw service::group0_concurrent_modification{};
+            });
             co_return co_await fn(query_state, statement, options, std::move(guard));
         } catch (const service::group0_concurrent_modification& ex) {
             log.warn("Failed to execute statement \"{}\" due to guard conflict.{}.",
-                    statement->raw_cql_statement, retries ? " Retrying" : " Number of retries exceeded, giving up");
+                    statement->mask_secrets(statement->raw_cql_statement), retries ? " Retrying" : " Number of retries exceeded, giving up");
             if (retries--) {
                 continue;
             }
