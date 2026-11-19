@@ -10,6 +10,7 @@
 
 #include <seastar/core/sharded.hh>
 #include <seastar/core/future.hh>  // IWYU pragma: keep
+#include <seastar/core/semaphore.hh>
 #include <seastar/core/weak_ptr.hh>
 
 #include "utils/hash.hh"
@@ -144,7 +145,18 @@ class toppartitions_query {
     size_t _capacity;
     std::unique_ptr<sharded<toppartitions_data_listener>> _query;
 
+    // Only used on shard 0.
+    static thread_local semaphore _run_slots;
+
 public:
+    // Each run installs listeners on every shard, so the bound is node-wide.
+    static constexpr size_t max_concurrent_runs = 4;
+
+    // Released when destroyed, on shard 0, whatever happens to the run. Null when no slot was free.
+    using run_slot = foreign_ptr<std::unique_ptr<semaphore_units<>>>;
+    // Never waits, so a run in a starved service level cannot hold up a waiting one.
+    static future<run_slot> try_reserve_run();
+
     toppartitions_query(seastar::sharded<replica::database>& xdb, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash>&& table_filters,
         std::unordered_set<sstring>&& keyspace_filters, std::chrono::milliseconds duration, size_t list_size, size_t capacity);
 
