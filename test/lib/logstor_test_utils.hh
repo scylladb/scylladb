@@ -206,6 +206,7 @@ class test_logstor_group final : public replica::logstor::logstor_group {
     seastar::gate _non_empty_gate;
     seastar::gate _alive_gate;
     seastar::gate _write_targets;
+    bool _table_stopped{false};
 public:
     test_logstor_group(schema_ptr schema, replica::logstor::logstor& ls, bool cache_enabled = false)
         : logstor_group(ls.get_segment_manager().get_segment_size(), &ls.get_segment_manager().shard_segment_stats())
@@ -238,6 +239,15 @@ public:
 
     ::table_id table_id() const noexcept override {
         return _table_id;
+    }
+
+    bool table_stopped() const noexcept override {
+        return _table_stopped;
+    }
+
+    // Makes the group answer as the group of a table whose stop started.
+    void set_table_stopped() noexcept {
+        _table_stopped = true;
     }
 
     replica::logstor::primary_index& logstor_index() noexcept override {
