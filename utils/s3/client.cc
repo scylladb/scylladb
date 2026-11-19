@@ -20,6 +20,7 @@
 #else
 #include <rapidxml/rapidxml.hpp>
 #endif
+#include <seastar/core/abort_on_expiry.hh>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/fstream.hh>
 #include <seastar/core/future.hh>
@@ -31,6 +32,7 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/units.hh>
 #include <seastar/core/temporary_buffer.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/util/short_streams.hh>
@@ -1586,6 +1588,23 @@ future<> client::multipart_upload::copy_part(sstring source_object, std::optiona
     });
 }
 
+// The time limit of a DELETE that cleans up after a multipart upload, for all its attempts together. An endpoint that
+// does not answer must not block the close of the sink and client::close() forever. The limit includes the wait for a
+// free connection, because this wait does not end if the endpoint answers no request.
+static constexpr std::chrono::milliseconds cleanup_delete_timeout = 60s;
+
+// Calls `func` with an abort source that fires at the time limit. `func` sends the DELETE with this abort source, and not
+// with the one of the caller: if that one has already fired, the client does not send the DELETE.
+template <std::invocable<abort_source*> Func>
+static future<> with_cleanup_deadline(Func func) {
+    // A test can set a shorter limit.
+    const auto timeout = utils::get_local_injector().inject_parameter<uint32_t>("s3_cleanup_delete_timeout_ms")
+            .transform([] (uint32_t ms) { return std::chrono::milliseconds(ms); })
+            .value_or(cleanup_delete_timeout);
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + timeout);
+    co_await func(&deadline.abort_source());
+}
+
 future<> client::multipart_upload::abort_upload() {
     // Part uploads still running in the background refer to this object, so wait
     // for them. complete_upload() may have closed the gate already.
@@ -1595,13 +1614,14 @@ future<> client::multipart_upload::abort_upload() {
     s3l.trace("DELETE upload {}", _upload_id);
     auto req = http::request::make("DELETE", _client->_host, _object_name);
     req.set_query_param("uploadId", std::exchange(_upload_id, "")); // now upload_started() returns false
-    co_await _client->make_request(std::move(req), ignore_reply, http::reply::status_type::no_content)
-        .handle_exception([this](const std::exception_ptr& ex) -> future<> {
-            // Here we discard whatever exception is thrown when aborting multipart upload since we don't care about cleanly aborting it since there are other
-            // means to clean up dangling parts, for example `rclone cleanup` or S3 bucket's Lifecycle Management Policy
-            s3l.warn("Failed to abort multipart upload. Object: '{}'. Reason: {})", _object_name, ex);
-            co_return;
-        });
+    auto f = co_await coroutine::as_future(with_cleanup_deadline([this, &req] (abort_source* as) {
+        return _client->make_request(std::move(req), ignore_reply, http::reply::status_type::no_content, as);
+    }));
+    if (f.failed()) {
+        // Do not report the failure to the caller. There are other means to remove the parts, for example `rclone cleanup`
+        // or a lifecycle policy of the bucket.
+        s3l.warn("Failed to abort the multipart upload of '{}', so its parts can stay in the bucket: {}", _object_name, f.get_exception());
+    }
 }
 
 future<> client::multipart_upload::complete_upload() {
