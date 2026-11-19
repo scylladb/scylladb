@@ -3012,6 +3012,176 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_retry_ends_when_logstor_sto
     BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1u);
 }
 
+// Checks a separator task against a failed allocation at each of its allocation points, one point
+// in each round. The task moves its record to the separator buffer of the group, the separator
+// fiber goes on with the next task, and no segment is kept.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_survives_allocation_failures) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    // Each round adds one segment to the group, and the checks count the segments, so no compaction
+    // may merge them.
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // The injection holds each task before its first step, so that the failed allocation is one
+    // of the task and not one of the write.
+    constexpr std::string_view task_wait = "logstor_separator_task_wait";
+    auto& injector = utils::get_local_injector();
+    injector.enable(task_wait);
+    auto disable = seastar::defer([&injector, task_wait] noexcept { injector.disable(task_wait); });
+
+    auto& alloc_injector = memory::local_failure_injector();
+    auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+    for (uint64_t round = 0; ; ++round) {
+        auto m = make_kv_mutation(schema, seastar::format("pk{}", round), "separator-value");
+        ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+        BOOST_REQUIRE(eventually_true([&] { return injector.waiters(task_wait) == 1; }));
+
+        alloc_injector.fail_after(round);
+        injector.receive_message(task_wait);
+        // This wait makes no allocation, so the failed allocation is one of the task.
+        while (!cg.separator_has_data()) {
+            seastar::thread::yield();
+        }
+        const bool injected = alloc_injector.failed();
+        alloc_injector.cancel();
+        testlog.debug("round {}: injected {}", round, injected);
+
+        ls.flush_to_separator().get();
+        cg.flush_separator().get();
+        BOOST_REQUIRE(!cg.separator_has_data());
+        BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+        BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+        BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), round + 1);
+        auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(read);
+        assert_that(*read).is_equal_to(m);
+
+        if (!injected) {
+            break;
+        }
+    }
+}
+
+// Checks a separator task against a failed allocation at each of its allocation points up to the
+// point where the allocation of the separator buffer of the group waits for the pool, one point in
+// each round. A write that fails while that allocation waits runs again, and it must not start a
+// second allocation of a buffer, because the group can keep only one buffer.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_task_survives_allocation_failures_while_a_buffer_allocation_waits) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    // Each round adds one segment to the group, and the checks count the segments, so no compaction
+    // may merge them.
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // The test takes all the buffers of the pool of separator buffers, so that the allocation of the
+    // buffer of the group waits. A wait injection cannot hold the allocation here, because the wait
+    // of an injection allocates in a function that must not fail.
+    std::vector<owned_write_buffer> pool_buffers;
+    auto give_back_pool_buffers = [&pool_buffers] {
+        for (auto& buf : pool_buffers) {
+            buf->close().get();
+        }
+        pool_buffers.clear();
+    };
+    auto give_back = seastar::defer([&give_back_pool_buffers] noexcept { give_back_pool_buffers(); });
+
+    // The first injection holds each task before its first step, so that the failed allocation is
+    // one of the task and not one of the write.
+    // The second injection counts the ends of the backoffs of the separator retries.
+    constexpr std::string_view task_wait = "logstor_separator_task_wait";
+    constexpr std::string_view retry_resumed = "logstor_separator_retry_resumed";
+    auto& injector = utils::get_local_injector();
+    injector.enable(task_wait);
+    injector.enable(retry_resumed);
+    auto disable = seastar::defer([&injector, task_wait, retry_resumed] noexcept {
+        injector.disable(task_wait);
+        injector.disable(retry_resumed);
+    });
+    // Returns the failed attempts of all the separator retries, because all of them end their
+    // backoffs in the same injection.
+    auto separator_failures = [] {
+        return uint64_t(read_segment_manager_metric("separator_task_failures") + read_segment_manager_metric("separator_flush_failures"));
+    };
+
+    auto& alloc_injector = memory::local_failure_injector();
+    auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+    for (uint64_t round = 0; ; ++round) {
+        const auto pool_capacity = size_t(read_segment_manager_metric("separator_buffer_pool_capacity"));
+        while (pool_buffers.size() < pool_capacity) {
+            pool_buffers.push_back(ls.get_compaction_manager().allocate_separator_buffer().get());
+        }
+
+        auto m = make_kv_mutation(schema, seastar::format("pk{}", round), "separator-value");
+        ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+        BOOST_REQUIRE(eventually_true([&] { return injector.waiters(task_wait) == 1; }));
+
+        const auto pool_waits_before = read_segment_manager_metric("separator_buffer_allocation_waits");
+        const auto failures_before = separator_failures();
+        const auto resumes_before = injector.enter_count(retry_resumed);
+
+        alloc_injector.fail_after(round);
+        injector.receive_message(task_wait);
+        // The loop ends when an allocation of the buffer waits for the pool and no retry waits for
+        // its backoff, so a second allocation of a buffer, if a retry starts one, also waits.
+        // A retry waits for its backoff while the failures are more than the ends of the backoffs.
+        // The two counts only increase, so the result does not depend on when the loop reads them.
+        // The loop makes no allocation that can fail, so the failed allocation is one of the task.
+        while (true) {
+            {
+                // The read of a metric allocates.
+                memory::scoped_critical_alloc_section metric_reads;
+                const auto failures = separator_failures() - failures_before;
+                const auto resumes = injector.enter_count(retry_resumed) - resumes_before;
+                if (failures == resumes
+                        && read_segment_manager_metric("separator_buffer_allocation_waits") > pool_waits_before) {
+                    break;
+                }
+            }
+            seastar::thread::yield();
+        }
+        const bool injected = alloc_injector.failed();
+        alloc_injector.cancel();
+        testlog.debug("round {}: injected {}", round, injected);
+
+        // Each allocation that waits gets a buffer now. A second allocation for the group ends in
+        // an internal error.
+        give_back_pool_buffers();
+        BOOST_REQUIRE(eventually_true([&] { return cg.separator_has_data(); }));
+
+        ls.flush_to_separator().get();
+        cg.flush_separator().get();
+        BOOST_REQUIRE(!cg.separator_has_data());
+        BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+        BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+        BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), round + 1);
+        auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(read);
+        assert_that(*read).is_equal_to(m);
+
+        if (!injected) {
+            break;
+        }
+    }
+}
+
 // Checks that the stop of logstor ends the retry of a separator flush, so that the stop does not
 // wait for a flush that keeps failing. The flush keeps the segment of its record, and recovery
 // separates the record at the next start.
@@ -3047,6 +3217,60 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_retry_ends_when_logstor_st
 }
 
 #endif // SCYLLA_ENABLE_ERROR_INJECTION
+
+// Checks a separator flush against a failed allocation at each of its allocation points, one point
+// in each round. The flush call succeeds, or it fails and the next call succeeds. In both cases the
+// record is in a segment of the group, and no segment is kept.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_survives_allocation_failures) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    // Each round adds one segment to the group, and the checks count the segments, so no compaction
+    // may merge them.
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    auto& alloc_injector = memory::local_failure_injector();
+    auto cancel = seastar::defer([&alloc_injector] noexcept { alloc_injector.cancel(); });
+    for (uint64_t round = 0; ; ++round) {
+        auto m = make_kv_mutation(schema, seastar::format("pk{}", round), "separator-value");
+        ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+        ls.flush_to_separator().get();
+
+        alloc_injector.fail_after(round);
+        bool call_failed = false;
+        try {
+            cg.flush_separator().get();
+        } catch (const std::bad_alloc&) {
+            call_failed = true;
+        }
+        const bool injected = alloc_injector.failed();
+        alloc_injector.cancel();
+        testlog.debug("round {}: injected {}, call failed {}", round, injected, call_failed);
+        if (call_failed) {
+            cg.flush_separator().get();
+        }
+
+        BOOST_REQUIRE(!cg.separator_has_data());
+        BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+        BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+        BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), round + 1);
+        auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(read);
+        assert_that(*read).is_equal_to(m);
+
+        if (!injected) {
+            break;
+        }
+    }
+}
 
 // The live bytes of a segment set are maintained as segments are linked, freed from and unlinked,
 // rather than computed by walking it, so every one of those paths has to keep them in step with the
