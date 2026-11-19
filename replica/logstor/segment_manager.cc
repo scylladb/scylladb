@@ -500,6 +500,7 @@ future<bool> separator_retry::after_failed_step(std::exception_ptr ex) noexcept 
     _sleep_done = {};
     _sleep_timer.arm(std::exchange(_sleep_time, std::min(_sleep_time * 2, max_sleep_time)));
     co_await _sleep_done.get_future();
+    utils::get_local_injector().enter("logstor_separator_retry_resumed");
     co_return true;
 }
 
