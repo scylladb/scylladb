@@ -506,6 +506,7 @@ db::snapshot::start_global_backup(db::snapshot_ctl& ctl, tasks::task_manager::mo
     task_builder.set_scope("datacenter")
                 .set_keyspace(ks_tables.begin()->first)
                 .set_table(ks_tables.begin()->second)
+                .set_entity(snapshot_name)
                 .set_is_abortable(tasks::is_abortable::yes)
                 .set_is_internal(tasks::is_internal::no)
                 .set_is_user_task(tasks::is_user_task::yes)
