@@ -40,6 +40,11 @@ public:
         return *this;
     }
 
+    configure& with_highlight_request_budget(std::size_t budget) {
+        ::vector_search::vector_store_client_tester::set_highlight_request_budget(_vs_ref.get(), budget);
+        return *this;
+    }
+
     configure& with_dns(std::map<std::string, std::optional<std::string>> dns_) {
         ::vector_search::vector_store_client_tester::set_dns_resolver(
                 _vs_ref.get(), [dns = std::move(dns_)](auto const& host) -> seastar::future<std::vector<seastar::net::inet_address>> {

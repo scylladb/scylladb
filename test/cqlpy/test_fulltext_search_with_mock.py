@@ -614,7 +614,7 @@ def select_highlight(table, ids, limit=None):
 
 
 def test_highlight_sends_one_request_with_the_rows_text(cql, distinct_fts_table, vector_store_mock):
-    """One `/highlight` request per query, carrying the search term and the base-table text of every row read, in result order."""
+    """One `/highlight` request per query while the rows' text fits in one, carrying the search term and the base-table text of every row read, in result order."""
     table = distinct_fts_table
     ids = [2, 0, 3]
     vector_store_mock.set_next_bm25_response(200, bm25_response(ids))
@@ -631,6 +631,38 @@ def test_highlight_sends_one_request_with_the_rows_text(cql, distinct_fts_table,
     # The documents must be the rows' own text, in the order the rows came back.
     assert body["documents"] == [DISTINCT_CONTENT[i] for i in ids]
     assert [row.excerpt for row in rows] == ["a", "b", "c"]
+
+
+# The text of the documents the coordinator puts in one `/highlight` request.
+HIGHLIGHT_REQUEST_TEXT = 1024 * 1024
+
+
+def test_highlight_spreads_rows_over_several_requests(cql, test_keyspace, vector_store_mock):
+    """Rows whose text together is more than one `/highlight` request carries are sent in several
+    requests, and every row still gets its own fragment.
+    """
+    ids = [3, 0, 2, 1]
+    # Each row takes a third of a request, so the four of them can't share one.
+    filler = "fox " * (HIGHLIGHT_REQUEST_TEXT // 3 // len("fox "))
+    contents = {i: f"row {i} {filler}" for i in ids}
+    with new_test_table(cql, test_keyspace, "id int primary key, content text") as table:
+        cql.execute(f"CREATE CUSTOM INDEX ON {table}(content) USING 'fulltext_index'")
+        insert = cql.prepare(f"INSERT INTO {table} (id, content) VALUES (?, ?)")
+        for i, content in contents.items():
+            cql.execute(insert, [i, content])
+        vector_store_mock.set_next_bm25_response(200, bm25_response(ids))
+        vector_store_mock.set_highlight_fragment_per_document(lambda document: document[:len("row 0")])
+
+        rows = list(cql.execute(select_highlight(table, ids)))
+
+    # Each fragment is the start of its own row's text, so a row paired with another row's fragment shows.
+    assert [(row.id, row.excerpt) for row in rows] == [(i, f"row {i}") for i in ids]
+    reqs = vector_store_mock.highlight_requests
+    texts = [sum(len(d.encode()) for d in json.loads(req.body)["documents"]) for req in reqs]
+    assert len(texts) > 1 and all(text <= HIGHLIGHT_REQUEST_TEXT for text in texts), f"text per request: {texts}"
+    # Requests may be sent concurrently, so only which texts were sent is compared, not their order.
+    sent = [document for req in reqs for document in json.loads(req.body)["documents"]]
+    assert sorted(sent) == sorted(contents.values())
 
 
 def test_no_highlight_in_select_makes_no_highlight_request(cql, fts_setup_with_mock, vector_store_mock):
