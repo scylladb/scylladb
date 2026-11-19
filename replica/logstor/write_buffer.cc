@@ -181,7 +181,11 @@ write_buffer::write_buffer(size_t buffer_size, segment_kind kind)
 {}
 
 future<> write_buffer::complete_writes(segment_position chunk_position) {
-    _written.set_value(chunk_position);
+    if (!_written.available()) {
+        _written.set_value(chunk_position);
+    } else if (_written.failed()) {
+        on_internal_error(logstor_logger, "Attempted to complete the writes of a write buffer after they aborted");
+    }
     co_await close();
 }
 

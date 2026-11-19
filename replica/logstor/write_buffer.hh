@@ -290,6 +290,7 @@ public:
 
     // Completes the tracked writes once the chunk of the buffer is written at `chunk_position`, and
     // waits for the holders of the written records.
+    // A call that failed can run again with the same position, and it completes the writes one time.
     future<> complete_writes(segment_position chunk_position);
 
     // Waits for the holders of the written records.
