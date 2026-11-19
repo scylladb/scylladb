@@ -557,7 +557,9 @@ escaped::
 
 It is accepted only in the ``SELECT`` clause, under the same rules as ``BM25()``
 there. The result is of type ``text`` and is ``null`` for a row in which no
-fragment could be found; the row itself is still returned. See
+fragment could be found; the row itself is still returned. A row whose
+highlighted text is larger than the full-text index accepts makes the query
+fail. See
 :ref:`Highlighting <fulltext-highlighting>` for the details.
 
 For the full list of query constraints and requirements, see
