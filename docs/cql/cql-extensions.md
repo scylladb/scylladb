@@ -228,6 +228,12 @@ value. For example, to run the PRUNE with 100 parallel reads/writes, you can use
 `EXECUTE COMMAND <name> [WITH <param> = <value> AND ...]` runs a built-in administrative
 command, see {doc}`CQL Commands </cql/commands>`.
 
+## DESCRIBE COMMANDS
+
+`DESCRIBE COMMANDS` lists the commands `EXECUTE COMMAND` accepts, one row per parameter,
+with its type and whether it is mandatory. If a keyspace, or an object in the current
+keyspace, is named `commands`, that object is described instead, as before.
+
 (synchronous-materialized-views)=
 
 ## Synchronous materialized views
