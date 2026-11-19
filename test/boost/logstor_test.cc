@@ -2738,6 +2738,280 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_close_waits_for_a_flush_that_sta
     }
 }
 
+namespace {
+
+// Checks that the flush wrote the records of `mutations` to the one segment of the group, that the
+// index points at each record there, that the segment holds no other live record, and that the
+// separator kept no segment.
+void require_separated(logstor& ls, test_logstor_group& cg, schema_ptr schema, std::span<const mutation> mutations) {
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.separator_held_segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 0u);
+
+    auto snapshot = ls.get_segment_manager().make_snapshot(cg).get();
+    BOOST_REQUIRE_EQUAL(snapshot.size(), 1u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_at(0).record_count, mutations.size());
+    for (const auto& m : mutations) {
+        auto entry = lookup_location(cg.logstor_index(), make_index_key(*schema, m.decorated_key()), *schema);
+        BOOST_REQUIRE(entry);
+        BOOST_REQUIRE_EQUAL(entry->segment.value, snapshot.front().segment_id.value);
+
+        auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(read);
+        assert_that(*read).is_equal_to(m);
+    }
+}
+
+void require_separated(logstor& ls, test_logstor_group& cg, schema_ptr schema, const mutation& m) {
+    require_separated(ls, cg, schema, std::span(&m, 1));
+}
+
+// Checks that a separator flush whose step fails one time at the injection `failure` tries the step
+// again and succeeds.
+void test_separator_tries_a_failed_step_again(std::string_view failure) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    auto& injector = utils::get_local_injector();
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    // The record is in the separator buffer, so the injection can be one that also fails the write
+    // of a mixed segment.
+    injector.enable(failure, true);
+    cg.flush_separator().get();
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("separator_flush_failures"), 1u);
+
+    // The one-shot injection is off after it failed one attempt.
+    BOOST_REQUIRE(!injector.is_enabled(failure));
+    require_separated(ls, cg, schema, m);
+}
+
+}
+
+// A failed chunk write frees its segment, and the next attempt seals the buffer again for a new
+// segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_tries_a_failed_chunk_write_again) {
+    test_separator_tries_a_failed_step_again("logstor_fail_segment_write");
+}
+
+// The reservation of the room for the new segment in the segment set of the group fails, before the
+// flush takes a segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_tries_a_failed_room_reservation_again) {
+    test_separator_tries_a_failed_step_again("logstor_fail_segment_room_reservation");
+}
+
+// Checks that a separator flush that keeps failing waits, and that it succeeds when the cause of the
+// failure goes away.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_waits_while_it_fails) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    auto flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+    BOOST_REQUIRE(!flush.available());
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+
+    injector.disable(failure);
+    flush.get();
+    require_separated(ls, cg, schema, m);
+}
+
+// Checks that a separator flush that retries while the other buffer of its group is full completes
+// when the failure ends, and that the separator then goes on for all the groups.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_retry_with_both_buffers_of_the_group_busy) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group retrying(schema, ls);
+    test_logstor_group other(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    // Each value takes most of a separator buffer, so each record needs a buffer of its own.
+    const auto large_value = sstring(ls.get_segment_manager().get_segment_size() * 5 / 8, 'x');
+    std::vector<mutation> retrying_records;
+    for (auto pk : {"a0", "a1", "a2"}) {
+        retrying_records.push_back(make_kv_mutation(schema, pk, large_value));
+    }
+
+    // The second record switches the buffers of the group, and the flush of the first record starts
+    // and fails. The third record finds both buffers busy.
+    ls.write(retrying_records[0], write_target(&retrying, {}), db::no_timeout).get();
+    ls.write(retrying_records[1], write_target(&retrying, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    ls.write(retrying_records[2], write_target(&retrying, {}), db::no_timeout).get();
+
+    auto other_record = make_kv_mutation(schema, "b0", "other-value");
+    ls.write(other_record, write_target(&other, {}), db::no_timeout).get();
+    auto separated = ls.flush_to_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+
+    injector.disable(failure);
+    separated.get();
+    other.flush_separator().get();
+    retrying.flush_separator().get();
+
+    require_separated(ls, other, schema, other_record);
+    BOOST_REQUIRE_EQUAL(retrying.logstor_segments().segment_count(), retrying_records.size());
+    for (const auto& m : retrying_records) {
+        auto read = read_mutation(ls, schema, retrying.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+        BOOST_REQUIRE(read);
+        assert_that(*read).is_equal_to(m);
+    }
+}
+
+// Checks that the stop of the table of a group ends the retry of a separator flush of the group,
+// whose chunk write fails at each attempt. The index still points at the record in its mixed
+// segment, so the flush fails and keeps that segment, and the close of the group, which waits for
+// the flush, completes.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_retry_ends_when_the_table_stops) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "logstor_fail_segment_write";
+    auto& injector = utils::get_local_injector();
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    // The record is in its mixed segment, so the injection fails only the writes of the flush.
+    injector.enable(failure);
+
+    auto flush = cg.flush_separator();
+    auto remove = ls.get_compaction_manager().remove(cg);
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+    BOOST_REQUIRE(!flush.available());
+    BOOST_REQUIRE(!remove.available());
+
+    cg.set_table_stopped();
+    BOOST_REQUIRE_THROW(flush.get(), std::runtime_error);
+    remove.get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1u);
+    auto read = read_mutation(ls, schema, cg.logstor_index(), m.decorated_key(), schema->full_slice()).get();
+    BOOST_REQUIRE(read);
+    assert_that(*read).is_equal_to(m);
+}
+
+// Checks that each flush call after a separator flush of the group failed reports the failure, also
+// a call that has no buffer to flush, because the records of the failed flush are in no segment of
+// the group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_call_after_a_failed_flush_reports_the_failure) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    auto flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+    cg.set_table_stopped();
+    BOOST_REQUIRE_THROW(flush.get(), std::runtime_error);
+
+    BOOST_REQUIRE(!cg.separator_has_data());
+    BOOST_REQUIRE_THROW(cg.flush_separator().get(), std::runtime_error);
+}
+
+// Checks that the stop of logstor ends the retry of a separator flush, so that the stop does not
+// wait for a flush that keeps failing. The flush keeps the segment of its record, and recovery
+// separates the record at the next start.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_retry_ends_when_logstor_stops) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "fail_flush_separator_buffer";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    ls.write(make_kv_mutation(schema, "pk0", "separator-value"), write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    auto flush = cg.flush_separator();
+    BOOST_REQUIRE(eventually_true([&] { return injector.enter_count(failure) >= 2; }));
+    BOOST_REQUIRE(!flush.available());
+
+    ls.stop().get();
+    BOOST_REQUIRE_THROW(flush.get(), std::runtime_error);
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("kept_segments"), 1u);
+}
+
 #endif // SCYLLA_ENABLE_ERROR_INJECTION
 
 // The live bytes of a segment set are maintained as segments are linked, freed from and unlinked,
@@ -4669,11 +4943,13 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_fails_when_segment_allocation_fails)
     // Each write takes most of a segment, so each write takes at least one segment from the pool.
     // The replenisher cannot replace them, so a write must wait for a segment after some writes.
     // That write gets the error of the failed allocation.
+    // The loop does not wait for the separator, because the separator tries a failed flush again
+    // until the allocation works again.
     const auto value = sstring(segment_size * 5 / 8, 'x');
     std::exception_ptr write_error;
     for (size_t i = 0; i < 1000 && !write_error; ++i) {
         try {
-            write_and_flush_segment(ls, cg, make_kv_mutation(schema, seastar::format("pk{}", i), value));
+            ls.write(make_kv_mutation(schema, seastar::format("pk{}", i), value), write_target(&cg, {}), db::no_timeout).get();
         } catch (...) {
             write_error = std::current_exception();
         }
