@@ -212,26 +212,55 @@ class ManagerClient():
            To be used when a current cluster wants to be reused."""
         await self.client.put_json("/cluster/mark-clean")
 
-    async def server_stop(self, server_id: ServerNum) -> None:
-        """Stop specified server"""
+    async def server_stop(self, server_id: ServerNum, seen_by: list[ServerInfo] | None = None) -> None:
+        """Stop specified server.
+
+        Optionally waits for the servers in seen_by to see it as dead.
+        """
         logger.debug("ManagerClient stopping %s", server_id)
         await self.client.put_json(f"/cluster/server/{server_id}/stop")
+        await self._server_seen_dead_by(server_id, seen_by)
 
-    async def server_stop_gracefully(self, server_id: ServerNum, timeout: float = 60) -> None:
-        """Stop specified server gracefully"""
+    async def _server_seen_dead_by(self, server_id: ServerNum, seen_by: list[ServerInfo] | None, interval: float = 45.) -> None:
+        """Wait till the given servers see a stopped server as dead."""
+        if seen_by:
+            server_ip = await self.get_host_ip(server_id)
+            await asyncio.gather(*(self.server_not_sees_other_server(s.ip_addr, server_ip, interval=interval) for s in seen_by))
+
+    async def _server_seen_live_by(self, server_id: ServerNum, seen_by: list[ServerInfo] | None, interval: float = 45.) -> None:
+        """Wait till the given servers see a started server as alive."""
+        if seen_by:
+            server_ip = await self.get_host_ip(server_id)
+            await asyncio.gather(*(self.server_sees_other_server(s.ip_addr, server_ip, interval=interval) for s in seen_by))
+
+    async def server_stop_gracefully(self, server_id: ServerNum, timeout: float = 60,
+                                     seen_by: list[ServerInfo] | None = None) -> None:
+        """Stop specified server gracefully.
+
+        Optionally waits for the servers in seen_by to see it as dead.
+        """
         logger.debug("ManagerClient stopping gracefully %s", server_id)
         await self.client.put_json(f"/cluster/server/{server_id}/stop_gracefully", timeout=timeout)
+        await self._server_seen_dead_by(server_id, seen_by)
 
     async def server_start(self, server_id: ServerNum, expected_error: Optional[str] = None,
                            wait_others: int = 0, wait_interval: float = 45, seeds: Optional[List[IPAddress]] = None,
                            timeout: Optional[float] = None, connect_driver: bool = True,
-                           auth_provider: Optional[dict] = None) -> None:
-        """Start specified server and optionally wait for it to learn of other servers"""
+                           auth_provider: Optional[dict] = None,
+                           seen_by: list[ServerInfo] | None = None) -> None:
+        """Start specified server and optionally wait for it to learn of other servers.
+
+        Optionally waits also for the servers in seen_by to see it as alive,
+        e.g. the one that coordinates the requests which follow. When
+        restarting a server, pass them as seen_by when stopping it too, or they
+        may still see it as alive from before it was stopped.
+        """
         logger.debug("ManagerClient starting %s", server_id)
         data = {"expected_error": expected_error, "seeds": seeds, "connect_driver": connect_driver, "auth_provider": auth_provider}
 
         await self.client.put_json(f"/cluster/server/{server_id}/start", data, timeout=timeout)
         await self.server_sees_others(server_id, wait_others, interval = wait_interval)
+        await self._server_seen_live_by(server_id, seen_by, interval=wait_interval)
         if expected_error is None:
             if self.cql:
                 self._driver_update()
