@@ -217,6 +217,8 @@ public:
     gms::feature tablet_restore_repair { *this, "TABLET_RESTORE_REPAIR"sv };
     // Gates the clear_snapshot_directory RPC verb of the cluster clearsnapshot.
     gms::feature cluster_clear_snapshot { *this, "CLUSTER_CLEAR_SNAPSHOT"sv };
+    // Gates the `tablets_shard0_skew_host` column of system.topology.
+    gms::feature tablets_shard0_skew { *this, "TABLETS_SHARD0_SKEW"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a
