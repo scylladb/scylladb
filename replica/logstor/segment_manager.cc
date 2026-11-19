@@ -3070,10 +3070,16 @@ void logstor_group::switch_active_separator_buffer() {
         on_internal_error(logstor_logger, "Attempted to switch active separator buffer while flush is in progress");
     }
 
+    utils::get_local_injector().inject("logstor_fail_separator_flush_start", [] {
+        throw std::bad_alloc();
+    });
+    promise<> flush_done;
+    shared_future<> flush(flush_done.get_future());
+
     std::swap(_active_buffer, _flushing_buffer);
     ++_separator_generation;
-
-    _separator_flush = shared_future(start_separator_flush());
+    start_separator_flush().forward_to(std::move(flush_done));
+    _separator_flush = std::move(flush);
 }
 
 future<> logstor_group::start_separator_flush() noexcept {

@@ -2605,6 +2605,39 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_tries_a_failed_segment_tak
     test_separator_flush_waits_while_a_step_fails("logstor_fail_separator_segment_take");
 }
 
+// Checks that a separator flush that does not start, for example because the allocation of its
+// shared future fails, leaves the records in the buffer that the next flush takes. The flush call
+// fails, and the next flush call writes the records.
+SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_that_does_not_start_leaves_its_records_for_the_next_flush) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+
+    constexpr std::string_view failure = "logstor_fail_separator_flush_start";
+    auto& injector = utils::get_local_injector();
+    injector.enable(failure, true);
+    auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+    auto m = make_kv_mutation(schema, "pk0", "separator-value");
+    ls.write(m, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    BOOST_REQUIRE_THROW(cg.flush_separator().get(), std::bad_alloc);
+    BOOST_REQUIRE(cg.separator_has_data());
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 0u);
+
+    cg.flush_separator().get();
+    require_separated(ls, cg, schema, m);
+}
+
 // Checks that a separator flush that retries while the other buffer of its group is full completes
 // when the failure ends, and that the separator then goes on for all the groups.
 SEASTAR_THREAD_TEST_CASE(test_logstor_separator_flush_retry_with_both_buffers_of_the_group_busy) {
