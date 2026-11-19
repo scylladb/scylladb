@@ -1319,6 +1319,7 @@ public:
 
     ::table_id table_id() const noexcept override;
     bool automatic_compaction_disabled() const noexcept override;
+    bool table_stopped() const noexcept override;
 
     logstor::primary_index& logstor_index() noexcept override;
     const logstor::primary_index& logstor_index() const noexcept override;
@@ -1362,6 +1363,10 @@ const logstor::primary_index& compaction_group_logstor_state::logstor_index() co
 
 bool compaction_group_logstor_state::automatic_compaction_disabled() const noexcept {
     return _cg->is_auto_compaction_disabled_by_user();
+}
+
+bool compaction_group_logstor_state::table_stopped() const noexcept {
+    return _cg->table_stopped();
 }
 
 logstor::compaction_manager& compaction_group_logstor_state::logstor_compaction_manager() noexcept {
@@ -3174,6 +3179,10 @@ bool compaction_group::is_auto_compaction_disabled_by_user() const noexcept {
     return _t.is_auto_compaction_disabled_by_user();
 }
 
+bool compaction_group::table_stopped() const noexcept {
+    return _t.async_gate().is_closed();
+}
+
 void table::trigger_offstrategy_compaction() {
     // Run in background.
     // This is safe since the the compaction task is tracked
@@ -3827,7 +3836,12 @@ future<> compaction_group::stop(sstring reason) noexcept {
     }
 
     if (flush_future.failed()) {
-        co_await seastar::coroutine::return_exception_ptr(flush_future.get_exception());
+        auto ex = flush_future.get_exception();
+        // At a stop of the table, the separator flush logged its failure and kept the segments of
+        // its records, and a failure here would make table::stop() skip the rest of its teardown.
+        if (!uses_logstor() || !table_stopped()) {
+            co_await seastar::coroutine::return_exception_ptr(std::move(ex));
+        }
     }
 }
 
