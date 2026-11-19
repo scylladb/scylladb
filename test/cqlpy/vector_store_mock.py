@@ -91,6 +91,7 @@ class VectorStoreMock:
         self._ann_responses_by_index: dict[str, Response] = {}
         self._bm25_responses_by_index: dict[str, BM25Response] = {}
         self._next_highlight_response = HighlightResponse()
+        self._highlight_fragment: Callable[[str], str | None] | None = None
         self._next_like_response = LikeResponse()
         self._next_status_response = Response(status=200, body='"SERVING"')
         # Maps "{keyspace}/{index}" -> Response for per-index status queries.
@@ -152,6 +153,14 @@ class VectorStoreMock:
         with self._lock:
             self._next_highlight_response = HighlightResponse(status=status, body=body)
 
+    def set_highlight_fragment_per_document(self, fragment: Callable[[str], str | None]) -> None:
+        """Answers every `/highlight` request with `fragment(document)` for each document it carries.
+
+        Unlike a set reply, this fits whatever split of the documents into requests the coordinator makes.
+        """
+        with self._lock:
+            self._highlight_fragment = fragment
+
     def set_next_like_response(self, status: int, body: str) -> None:
         with self._lock:
             self._next_like_response = LikeResponse(status=status, body=body)
@@ -178,6 +187,7 @@ class VectorStoreMock:
             self._ann_responses_by_index.clear()
             self._bm25_responses_by_index.clear()
             self._next_highlight_response = HighlightResponse()
+            self._highlight_fragment = None
             self._next_like_response = LikeResponse()
             self._next_status_response = Response(status=200, body='"SERVING"')
             self._index_status_responses.clear()
@@ -205,6 +215,10 @@ class VectorStoreMock:
         with self._lock:
             self._highlight_requests.append(request)
             response = self._next_highlight_response
+            fragment = self._highlight_fragment
+        if fragment is not None:
+            documents = json.loads(request.body)["documents"]
+            response = HighlightResponse(body=json.dumps({"highlights": [fragment(d) for d in documents]}))
         send_response(response)
 
     def _handle_like(self, request: Request, send_response: Callable[[LikeResponse], None]) -> None:
@@ -238,9 +252,22 @@ class VectorStoreMock:
             def log_message(self, format, *args):
                 pass
 
-            def do_POST(self):
+            def _read_body(self) -> str:
+                # A /highlight body is written as it is sent, so it comes in chunks.
+                if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                    chunks = []
+                    while size := int(self.rfile.readline().split(b";")[0], 16):
+                        chunks.append(self.rfile.read(size))
+                        self.rfile.readline()
+                    # Skip the trailers, up to the empty line that ends the body.
+                    while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                        pass
+                    return b"".join(chunks).decode()
                 length = int(self.headers.get("Content-Length", 0))
-                body = self.rfile.read(length).decode()
+                return self.rfile.read(length).decode()
+
+            def do_POST(self):
+                body = self._read_body()
                 req = Request(path=self.path, body=body)
                 if self.path.endswith("/ann"):
                     mock._handle_ann(req, self._send_response)

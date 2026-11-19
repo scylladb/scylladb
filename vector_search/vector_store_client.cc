@@ -17,6 +17,8 @@
 #include "dht/i_partitioner.hh"
 #include "keys/keys.hh"
 #include "utils/rjson.hh"
+#include "utils/chain_abort_source.hh"
+#include "bytes_ostream.hh"
 #include "types/json_utils.hh"
 #include "schema/schema.hh"
 #include <charconv>
@@ -25,10 +27,12 @@
 #include <ranges>
 #include <regex>
 #include <span>
+#include <seastar/core/loop.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/metrics.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/http/client.hh>
 #include <seastar/http/request.hh>
@@ -60,6 +64,7 @@ using port_number = vector_search::vector_store_client::port_number;
 using primary_key = vector_search::primary_key;
 using primary_keys = vector_search::vector_store_client::primary_keys;
 using reply_content = std::vector<seastar::temporary_buffer<char>>;
+using document = vector_search::vector_store_client::document;
 using documents = vector_search::vector_store_client::documents;
 using highlights = vector_search::vector_store_client::highlights;
 using service_reply_format_error = vector_search::vector_store_client::service_reply_format_error;
@@ -354,11 +359,73 @@ auto read_like_json(rjson::value const& json, schema_ptr const& schema) -> std::
     return read_scored_primary_keys_json(json, schema, std::nullopt);
 }
 
-auto write_highlight_json(query_string query, documents docs) -> json_content {
-    auto quoted_docs = docs | std::views::transform([](auto const& doc) {
-        return rjson::quote_json_string(doc);
-    });
-    return seastar::format(R"({{"query":{},"documents":[{}]}})", rjson::from_string(query), fmt::join(quoted_docs, ","));
+/// The bytes of document text per /highlight request. A query's documents are spread over requests of up to
+/// this size, each of which the load balancer sends to a Vector Store node of its own choice.
+constexpr std::size_t default_highlight_request_budget = 1024 * 1024;
+
+/// How many of one call's /highlight requests are in flight at once.
+constexpr std::size_t highlight_request_concurrency = 4;
+
+/// Documents are escaped in slices of this many bytes, yielding between slices.
+constexpr std::size_t json_escape_slice_size = 64 * 1024;
+
+constexpr std::string_view highlight_json_head = R"({"query":)";
+constexpr std::string_view highlight_json_documents = R"(,"documents":[)";
+constexpr std::string_view highlight_json_tail = "]}";
+
+/// Writes the body of a /highlight request to `out`, escaping each document a slice at a time. Stops
+/// between slices once `as` is aborted: aborting the request doesn't stop a body that is being written.
+auto write_highlight_body(output_stream<char>& out, std::string_view quoted_query, std::span<const document> docs, abort_source& as) -> future<> {
+    co_await out.write(highlight_json_head.data(), highlight_json_head.size());
+    co_await out.write(quoted_query.data(), quoted_query.size());
+    co_await out.write(highlight_json_documents.data(), highlight_json_documents.size());
+    auto slice = bytes_ostream{};
+    for (std::size_t i = 0; i < docs.size(); ++i) {
+        if (i > 0) {
+            co_await out.write(",", 1);
+        }
+        co_await out.write("\"", 1);
+        for (std::size_t pos = 0; pos < docs[i].size(); pos += json_escape_slice_size) {
+            if (as.abort_requested()) {
+                co_await coroutine::return_exception_ptr(as.abort_requested_exception_ptr());
+            }
+            rjson::escape_json_string(slice, std::string_view(docs[i]).substr(pos, json_escape_slice_size));
+            for (bytes_view fragment : slice.fragments()) {
+                co_await out.write(reinterpret_cast<const char*>(fragment.data()), fragment.size());
+            }
+            slice.clear();
+            co_await coroutine::maybe_yield();
+        }
+        co_await out.write("\"", 1);
+    }
+    co_await out.write(highlight_json_tail.data(), highlight_json_tail.size());
+}
+
+/// Neighbouring documents sent in one /highlight request.
+struct document_run {
+    std::size_t first;
+    std::size_t count;
+};
+
+/// Splits the documents into runs of neighbours whose text adds up to at most `budget` bytes, in order, so
+/// that the replies can be joined back in the order of the documents. A larger document gets its own run.
+auto split_highlight_documents(std::span<const document> docs, std::size_t budget) -> std::vector<document_run> {
+    auto runs = std::vector<document_run>{};
+    auto begin = std::size_t{0};
+    auto size = std::size_t{0};
+    for (std::size_t i = 0; i < docs.size(); ++i) {
+        if (i > begin && size + docs[i].size() > budget) {
+            runs.push_back({.first = begin, .count = i - begin});
+            begin = i;
+            size = 0;
+        }
+        size += docs[i].size();
+    }
+    // No documents still make one request, as before the split.
+    if (begin < docs.size() || runs.empty()) {
+        runs.push_back({.first = begin, .count = docs.size() - begin});
+    }
+    return runs;
 }
 
 auto read_highlight_json(rjson::value const& json, std::size_t documents_sent) -> std::expected<highlights, fts_error> {
@@ -501,6 +568,7 @@ struct vector_store_client::impl {
     truststore _truststore;
     clients _primary_clients;
     clients _secondary_clients;
+    std::size_t _highlight_request_budget = default_highlight_request_budget;
 
     impl(utils::config_file::named_value<sstring> primary_uris, utils::config_file::named_value<sstring> secondary_uris,
             utils::config_file::named_value<uint32_t> unreachable_node_detection_time_in_ms,
@@ -677,15 +745,63 @@ struct vector_store_client::impl {
 
     auto highlight(keyspace_name keyspace, index_name name, query_string fts_query, documents docs, abort_source& as)
             -> future<std::expected<highlights, fts_error>> {
-        auto documents_sent = docs.size();
-        auto content = co_await post_to_index("highlight", format("/api/v1/indexes/{}/{}/highlight", keyspace, name),
-                write_highlight_json(std::move(fts_query), std::move(docs)), as);
+        auto path = format("/api/v1/indexes/{}/{}/highlight", keyspace, name);
+        auto quoted_query = seastar::format("{}", rjson::from_string(fts_query));
+        auto runs = split_highlight_documents(docs, _highlight_request_budget);
+        auto replies = std::vector<highlights>(runs.size());
+        // Fragments are matched to documents by position, so one failed request fails the call: the
+        // requests not started yet are skipped, and those still running are aborted rather than run to
+        // completion. Only the first failure is kept: the aborted ones fail too, and their errors would
+        // only say that they were aborted.
+        auto first_error = std::optional<fts_error>{};
+        auto failed = false;
+        auto runs_as = abort_source{};
+        const auto query_abort = utils::chain_abort_source(runs_as, as);
+        co_await max_concurrent_for_each(std::views::iota(std::size_t{0}, runs.size()), highlight_request_concurrency, [&](std::size_t i) -> future<> {
+            if (failed) {
+                co_return;
+            }
+            auto run = std::span<const document>(docs).subspan(runs[i].first, runs[i].count);
+            auto reply = co_await coroutine::as_future(highlight_run(path, quoted_query, run, runs_as));
+            if (reply.failed()) {
+                failed = true;
+                runs_as.request_abort();
+                co_await coroutine::return_exception_ptr(reply.get_exception());
+            }
+            auto fragments = reply.get();
+            if (fragments) {
+                replies[i] = std::move(*fragments);
+            } else if (!failed) {
+                failed = true;
+                first_error = std::move(fragments.error());
+                runs_as.request_abort();
+            }
+        });
+        if (first_error) {
+            co_return std::unexpected{std::move(*first_error)};
+        }
+
+        auto fragments = highlights{};
+        fragments.reserve(docs.size());
+        for (auto& reply : replies) {
+            std::ranges::move(reply, std::back_inserter(fragments));
+        }
+        co_return fragments;
+    }
+
+    auto highlight_run(http_path path, std::string_view quoted_query, std::span<const document> docs, abort_source& as)
+            -> future<std::expected<highlights, fts_error>> {
+        // The query, the documents and the abort source outlive the request.
+        auto body = request_body([quoted_query, docs, &as](output_stream<char>& out) {
+            return write_highlight_body(out, quoted_query, docs, as);
+        });
+        auto content = co_await post_to_index("highlight", std::move(path), std::move(body), as);
         if (!content) {
             co_return std::unexpected{content.error()};
         }
 
         try {
-            co_return read_highlight_json(rjson::parse(std::move(*content)), documents_sent);
+            co_return read_highlight_json(rjson::parse(std::move(*content)), docs.size());
         } catch (const rjson::error& e) {
             vslogger.error("Vector Store returned invalid JSON: {}", e.what());
             co_return std::unexpected{service_reply_format_error{}};
@@ -867,6 +983,10 @@ auto vector_store_client_tester::resolve_hostname(vector_store_client& vsc, abor
 
 unsigned vector_store_client_tester::truststore_reload_count(vector_store_client& vsc) {
     return vsc._impl->_truststore.reload_count();
+}
+
+void vector_store_client_tester::set_highlight_request_budget(vector_store_client& vsc, std::size_t budget) {
+    vsc._impl->_highlight_request_budget = budget;
 }
 
 } // namespace vector_search
