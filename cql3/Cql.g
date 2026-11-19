@@ -1604,6 +1604,11 @@ describeStatement returns [std::unique_ptr<cql3::statements::raw::describe_state
     | (K_FUNCTIONS) => K_FUNCTIONS                  { $stmt = cql3::statements::raw::describe_statement::functions();              }
     | K_FUNCTION fn=functionName                    { $stmt = cql3::statements::raw::describe_statement::function(fn);             }
     | (K_AGGREGATES) => K_AGGREGATES                { $stmt = cql3::statements::raw::describe_statement::aggregates();             }
+    // Only as the whole target, so a keyspace or table named commands stays reachable as commands.t / ks.commands.
+    // EOF is checked semantically: in a syntactic predicate it compiles to a signed/unsigned comparison.
+    | (K_COMMANDS (K_WITH | ';')) => K_COMMANDS     { $stmt = cql3::statements::raw::describe_statement::commands();               }
+    | { this->LA(2) == CommonTokenType::TOKEN_EOF }? => K_COMMANDS
+                                                    { $stmt = cql3::statements::raw::describe_statement::commands();               }
     | K_AGGREGATE ag=functionName                   { $stmt = cql3::statements::raw::describe_statement::aggregate(ag);            }
     | ( ( ksT=IDENT                                 { keyspace = sstring{$ksT.text}; }
         | ksT=QUOTED_NAME                           { keyspace = sstring{$ksT.text}; }
@@ -1788,7 +1793,7 @@ functionName returns [cql3::functions::function_name s]
 allowedFunctionName returns [sstring s]
     : f=IDENT                       { $s = $f.text; std::transform(s.begin(), s.end(), s.begin(), ::tolower); }
     | f=QUOTED_NAME                 { $s = $f.text; }
-    | u=unreserved_function_keyword { $s = u; if (auto l = to_lower(u); l == "command" || l == "invoke") { $s = std::move(l); } }
+    | u=unreserved_function_keyword { $s = u; if (auto l = to_lower(u); l == "command" || l == "commands" || l == "invoke") { $s = std::move(l); } }
     | K_TOKEN                       { $s = "token"; }
     | K_COUNT                       { $s = "count"; }
     | K_ANN                         { $s = "ann"; }
@@ -2296,6 +2301,7 @@ basic_unreserved_keyword returns [sstring str]
         | K_EXECUTE
         | K_COMMAND
         | K_INVOKE
+        | K_COMMANDS
         | K_MUTATION_FRAGMENTS
         | K_EFFECTIVE
         | K_OBJECT
@@ -2519,6 +2525,7 @@ K_CONCURRENCY: C O N C U R R E N C Y;
 K_EXECUTE:     E X E C U T E;
 K_COMMAND:     C O M M A N D;
 K_INVOKE:      I N V O K E;
+K_COMMANDS:    C O M M A N D S;
 
 K_MUTATION_FRAGMENTS:    M U T A T I O N '_' F R A G M E N T S;
 

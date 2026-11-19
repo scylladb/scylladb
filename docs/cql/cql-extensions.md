@@ -230,6 +230,13 @@ value. For example, to run the PRUNE with 100 parallel reads/writes, you can use
 command, see {doc}`CQL Commands </cql/commands>`. `INVOKE COMMAND`, the spelling of
 Cassandra's implementation of CEP-38, is an alias.
 
+## DESCRIBE COMMANDS
+
+`DESCRIBE COMMANDS` lists the commands `EXECUTE COMMAND` accepts, one row per parameter,
+with its type and whether it is mandatory. If a keyspace, or an object in the current
+keyspace, is named `commands`, that object is described instead, with two extra null
+columns (`parameter` and `mandatory`).
+
 (synchronous-materialized-views)=
 
 ## Synchronous materialized views
