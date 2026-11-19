@@ -1807,6 +1807,8 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
             co_return json_void();
         } catch (const data_dictionary::no_such_column_family& e) {
             throw httpd::bad_param_exception(e.what());
+        } catch (const std::invalid_argument& e) {
+            throw httpd::bad_param_exception(e.what());
         } catch (...) {
             apilog.error("del_snapshot failed: {:t}", std::current_exception());
             throw;

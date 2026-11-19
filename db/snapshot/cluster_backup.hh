@@ -60,4 +60,11 @@ start_global_backup(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::str
 future<>
 backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move);
 
+// Clears a cluster snapshot. It deletes the snapshot directories of the tag, the
+// references of its object-storage tables and its catalog rows. A backup of it stays.
+// Rejects the request with std::invalid_argument before starting the task when
+// the tag is unknown, or when a snapshot or a backup of it is in progress.
+future<tasks::task_id>
+start_cluster_clear_snapshot(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name);
+
 }

@@ -150,6 +150,11 @@ public:
 
     future<tasks::task_id> start_global_backup(std::unordered_map<sstring, snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag, bool move_files);
 
+    // Clears a cluster snapshot. It deletes the snapshot directories of the tag,
+    // the bucket references of its object-storage tables and its catalog
+    // rows. A backup of the tag stays.
+    future<tasks::task_id> clear_cluster_snapshot(sstring tag);
+
     future<> disable_all_operations();
 
     // Must be called on shard 0
