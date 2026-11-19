@@ -33,6 +33,9 @@ This enables automatic repair for every tablet table with a repair period of 1 d
 keyspace ``ks``, and turns it back on for ``ks.important`` with a repair period of 1 hour. The setting is
 stored in the cluster schema, so it applies to every node without editing per-node configuration files.
 
+Setting these options requires the ``CONFIGURE`` permission. See
+:ref:`cluster configuration permissions <cql-cluster-config-permissions>`.
+
 Setting an option to ``NULL`` removes it from that scope, so the next broader scope applies again:
 
 .. code-block:: cql
