@@ -12,6 +12,7 @@
 #include "utils/error_injection.hh"
 
 #include <seastar/coroutine/exception.hh>
+#include <seastar/core/smp.hh>
 
 #include <tuple>
 
@@ -150,6 +151,17 @@ toppartitions_query::toppartitions_query(sharded<replica::database>& xdb, std::u
 
 future<> toppartitions_query::scatter() {
     return _query->start(std::ref(_xdb), _table_filters, _keyspace_filters);
+}
+
+thread_local semaphore toppartitions_query::_run_slots{toppartitions_query::max_concurrent_runs};
+
+future<toppartitions_query::run_slot> toppartitions_query::try_reserve_run() {
+    return smp::submit_to(0, [] {
+        if (_run_slots.available_units() <= 0) {
+            return run_slot();
+        }
+        return make_foreign(std::make_unique<semaphore_units<>>(consume_units(_run_slots, 1)));
+    });
 }
 
 using top_t = toppartitions_data_listener::global_top_k_results;
