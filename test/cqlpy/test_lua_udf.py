@@ -672,8 +672,8 @@ def test_udf_filtering(cql, test_keyspace, scylla_only):
             with pytest.raises(InvalidRequest, match="Only the token function and scoring functions are supported in function-call restrictions"):
                 cql.execute(f"SELECT val FROM {table} WHERE {test_keyspace}.{f}(val) > 10")
 
-# COMMAND and INVOKE are unreserved keywords; they must still work as unquoted function names.
-@pytest.mark.parametrize("name", ["command", "Command", "invoke"])
+# COMMAND, COMMANDS and INVOKE are unreserved keywords; they must still work as unquoted function names.
+@pytest.mark.parametrize("name", ["command", "Commands", "invoke"])
 def test_function_named_like_command_keyword(cql, test_keyspace, scylla_only, name):
     with new_test_table(cql, test_keyspace, "k int PRIMARY KEY") as table:
         cql.execute(f"INSERT INTO {table} (k) VALUES (7)")
