@@ -369,6 +369,7 @@ future<bool> separator_retry::after_failed_step(std::exception_ptr ex) noexcept 
         _sleep_timer.arm(std::min(deadline, timer<>::clock::now() + stop_check_period));
         co_await _sleep_done.get_future();
     }
+    utils::get_local_injector().enter("logstor_separator_retry_resumed");
     co_return true;
 }
 
