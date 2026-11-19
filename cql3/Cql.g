@@ -62,6 +62,7 @@ options {
 #include "cql3/statements/list_service_level_statement.hh"
 #include "cql3/statements/list_service_level_attachments_statement.hh"
 #include "cql3/statements/list_effective_service_level_statement.hh"
+#include "cql3/statements/execute_command_statement.hh"
 #include "cql3/statements/grant_role_statement.hh"
 #include "cql3/statements/revoke_role_statement.hh"
 #include "cql3/statements/drop_role_statement.hh"
@@ -367,6 +368,7 @@ cqlStatement returns [std::unique_ptr<raw::parsed_statement> stmt]
     | st49=describeStatement           { $stmt = std::move(st49); }
     | st50=listEffectiveServiceLevelStatement { $stmt = std::move(st50); }
     | st51=alterClusterStatement       { $stmt = std::move(st51); }
+    | st52=executeCommandStatement     { $stmt = std::move(st52); }
     ;
 
 /*
@@ -1549,6 +1551,19 @@ listEffectiveServiceLevelStatement returns [std::unique_ptr<list_effective_servi
     ;
 
 /**
+ * EXECUTE COMMAND <name> [WITH <param> = <term> AND ...]
+ */
+executeCommandStatement returns [std::unique_ptr<cql3::statements::raw::execute_command_statement> stmt]
+    @init {
+        std::vector<std::pair<sstring, expression>> args;
+    }
+    : K_EXECUTE K_COMMAND cmd=ident
+      ( K_WITH k1=ident '=' v1=term { args.emplace_back(k1->to_string(), std::move(v1)); }
+        ( K_AND kn=ident '=' vn=term { args.emplace_back(kn->to_string(), std::move(vn)); } )* )?
+      { $stmt = std::make_unique<cql3::statements::raw::execute_command_statement>(cmd->to_string(), std::move(args)); }
+    ;
+
+/**
  * (DESCRIBE | DESC) (
  *    CLUSTER
  *    [FULL] SCHEMA
@@ -1773,7 +1788,7 @@ functionName returns [cql3::functions::function_name s]
 allowedFunctionName returns [sstring s]
     : f=IDENT                       { $s = $f.text; std::transform(s.begin(), s.end(), s.begin(), ::tolower); }
     | f=QUOTED_NAME                 { $s = $f.text; }
-    | u=unreserved_function_keyword { $s = u; }
+    | u=unreserved_function_keyword { $s = u; if (auto l = to_lower(u); l == "command" || l == "commands") { $s = std::move(l); } }
     | K_TOKEN                       { $s = "token"; }
     | K_COUNT                       { $s = "count"; }
     | K_ANN                         { $s = "ann"; }
@@ -2279,6 +2294,7 @@ basic_unreserved_keyword returns [sstring str]
         | K_DESCRIBE
         | K_DESC
         | K_EXECUTE
+        | K_COMMAND
         | K_MUTATION_FRAGMENTS
         | K_EFFECTIVE
         | K_OBJECT
@@ -2500,6 +2516,7 @@ K_PRUNE:       P R U N E;
 K_CONCURRENCY: C O N C U R R E N C Y;
 
 K_EXECUTE:     E X E C U T E;
+K_COMMAND:     C O M M A N D;
 
 K_MUTATION_FRAGMENTS:    M U T A T I O N '_' F R A G M E N T S;
 
