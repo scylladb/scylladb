@@ -74,7 +74,7 @@ results are merged.
 
 The index stores none of the text an excerpt is generated from, and generating one needs the
 analyzer and corpus statistics that only the index has. So a query selecting `BM25_HIGHLIGHT()`
-makes a second request, to the `/highlight` endpoint, after the base-table rows have been read,
+makes further requests, to the `/highlight` endpoint, after the base-table rows have been read,
 carrying the search term and the highlighted column's text of the rows. The alternatives, storing
 the text in the index or having the index read the base table, were rejected: the first duplicates
 data the base table owns, the second gives the index a read path into the cluster.
@@ -88,6 +88,13 @@ column; `highlights_of()` sends that text to the index and turns the reply into 
 values; `values_provider` is built from those values and does no I/O: `try_fill()` hands out the
 value computed for each row, in order, and says which rows to leave out.
 
+`vector_store_client::highlight()` splits the documents into runs of neighbours whose text adds up
+to at most 1 MiB (`split_highlight_documents()`) and sends each run in a request of its own, up to
+four at once, so that several nodes of the index can serve one query. A document is never split, so
+a larger one is a run of its own. The budget counts the text as read, not as escaped into JSON. Each
+body is written as it is sent, escaping the text in small chunks, so neither a body nor an escaped
+document is held in memory. The replies are joined in the order of the documents.
+
 The reply is positional: entry *i* belongs to the *i*-th document sent, and carries no primary
 keys. Position is exact because `join_table_results()` walks the serialized `query::result` with
 `query::result_view::consume()`, visiting the partitions and rows in the order they were
@@ -100,9 +107,10 @@ leaves the highlighted column out of it, as its score and rank are null. The sco
 is delivered by position too, although it is matched by key.
 
 A row the index found no fragment in gets a null and is kept. A failed or timed-out `/highlight`
-call fails the whole `SELECT`. No request is made when there is no row to send.
+request fails the whole `SELECT`: the runs not started yet are not sent, and those in flight are
+aborted. No request is made when there is no row to send.
 
 The fragment is generated from the row as read, not from the text that was indexed, so the two
-differ for a row written after the index last caught up with the table. The second request is
-load-balanced like any other, so it can be served by a node whose corpus statistics differ slightly
-from the one that ranked the rows, and pick a slightly different window.
+differ for a row written after the index last caught up with the table. Each `/highlight` request
+is load-balanced like any other, so it can be served by a node whose corpus statistics differ
+slightly from the one that ranked the rows, and pick a slightly different window.

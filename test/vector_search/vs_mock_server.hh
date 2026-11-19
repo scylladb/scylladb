@@ -96,6 +96,29 @@ public:
         _next_search_response = std::move(r);
     }
 
+    /// In mode::highlight, answers every request with each document it carries as that document's
+    /// fragment, so the replies fit however the client splits the documents into requests.
+    void echo_highlight_documents() {
+        _echo_highlight_documents = true;
+    }
+
+    /// Answers a request whose body contains `marker` with `r`, whatever the other requests get, once
+    /// `requests_started` search requests have reached the server, so that the others are in flight then.
+    void respond_to_requests_containing(seastar::sstring marker, response r, std::size_t requests_started = 0) {
+        _marked_response = marked_response{.marker = std::move(marker), .reply = std::move(r), .requests_started = requests_started};
+    }
+
+    /// Reads the body of each search request `piece_size` bytes at a time, pausing after each piece, as a
+    /// slow server would. A body that the client cuts short is kept as far as it was read.
+    void read_search_bodies_slowly(std::size_t piece_size, std::chrono::milliseconds pause) {
+        _slow_read = slow_read{piece_size, pause};
+    }
+
+    /// Reads the rest of the bodies being read slowly, and later bodies, at full speed.
+    void read_search_bodies_at_full_speed() {
+        _slow_read.reset();
+    }
+
     void search_response_delay(std::chrono::seconds delay) {
         _search_response_delay = delay;
     }
@@ -164,6 +187,24 @@ private:
         });
     }
 
+    seastar::future<seastar::sstring> read_search_body(seastar::input_stream<char>& in) {
+        if (!_slow_read) {
+            co_return co_await util::read_entire_stream_contiguous(in);
+        }
+        auto body = std::string{};
+        try {
+            while (auto piece = co_await (_slow_read ? in.read_up_to(_slow_read->piece_size) : in.read())) {
+                body.append(piece.get(), piece.size());
+                if (_slow_read) {
+                    co_await seastar::sleep(_slow_read->pause);
+                }
+            }
+        } catch (...) {
+            // The client cut the body short, or the server is stopping.
+        }
+        co_return seastar::sstring(body);
+    }
+
     seastar::future<std::unique_ptr<seastar::http::reply>> handle_search_request(
             std::unique_ptr<seastar::http::request> req, std::unique_ptr<seastar::http::reply> rep) {
         auto full_path = req->get_path_param("path");
@@ -173,10 +214,34 @@ private:
             rep->write_body("json", R"("not found")");
             co_return rep;
         }
-        request r{.path = INDEXES_PATH + "/" + full_path, .body = co_await util::read_entire_stream_contiguous(*req->content_stream)};
+        ++_search_requests_started;
+        request r{.path = INDEXES_PATH + "/" + full_path, .body = co_await read_search_body(*req->content_stream)};
+        auto response = _next_search_response;
+        if (_mode == mode::highlight && _echo_highlight_documents) {
+            // A body that the client cut short doesn't parse.
+            auto request_json = rjson::try_parse(r.body);
+            if (auto* documents = request_json ? rjson::find(*request_json, "documents") : nullptr) {
+                auto reply = rjson::empty_object();
+                rjson::add(reply, "highlights", rjson::copy(*documents));
+                auto body = rjson::print(reply);
+                response = {seastar::http::reply::status_type::ok, seastar::sstring(body.data(), body.size())};
+            } else {
+                response = {seastar::http::reply::status_type::bad_request, R"("no documents")"};
+            }
+        }
+        if (_marked_response && r.body.find(_marked_response->marker) != seastar::sstring::npos) {
+            response = _marked_response->reply;
+            // Give up sooner than the caller does, so that it gets the reply below rather than its own timeout.
+            if (!co_await repeat_until(STANDARD_WAIT / 2, [this] {
+                    return seastar::make_ready_future<bool>(_search_requests_started >= _marked_response->requests_started);
+                })) {
+                // Fail plainly rather than answer late, as if the others had been in flight.
+                response = {seastar::http::reply::status_type::internal_server_error, R"("the other requests never started")"};
+            }
+        }
         _search_requests.push_back(std::move(r));
-        rep->set_status(_next_search_response.status);
-        rep->write_body("json", _next_search_response.body);
+        rep->set_status(response.status);
+        rep->write_body("json", response.body);
         if (_search_response_delay > std::chrono::seconds::zero()) {
             co_await seastar::sleep(_search_response_delay);
         }
@@ -234,6 +299,19 @@ private:
     std::vector<request> _index_status_requests;
     response _next_search_response = default_response(_mode);
     std::chrono::seconds _search_response_delay = std::chrono::seconds(0);
+    bool _echo_highlight_documents = false;
+    struct slow_read {
+        std::size_t piece_size;
+        std::chrono::milliseconds pause;
+    };
+    std::optional<slow_read> _slow_read;
+    struct marked_response {
+        seastar::sstring marker;
+        response reply;
+        std::size_t requests_started;
+    };
+    std::optional<marked_response> _marked_response;
+    std::size_t _search_requests_started = 0;
     response _next_status_response{seastar::http::reply::status_type::ok, rjson::quote_json_string("SERVING")};
     response _next_index_status_response{seastar::http::reply::status_type::ok, R"({"status":"SERVING","count":0,"build_progress":100.0})"};
     const seastar::sstring INDEXES_PATH = "/api/v1/indexes";
