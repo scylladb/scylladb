@@ -166,15 +166,14 @@ auto fmt::formatter<collection_mutation_view::printer>::format(const collection_
     return fmt::format_to(out, "}}");
 }
 
-collection_mutation_compact_and_expire_result compact_and_expire(
-        collection_mutation&& cm,
+collection_mutation_view_compact_and_expire_result compact_and_expire(
+        const collection_mutation_view& cmv,
         column_id id,
         row_tombstone base_tomb,
         gc_clock::time_point query_time,
         can_gc_fn& can_gc,
         gc_clock::time_point gc_before,
         compaction_garbage_collector* collector) {
-    collection_mutation_view cmv = cm;
     compact_and_expire_result res{};
     auto tomb = cmv.tomb();
     if (tomb) {
@@ -200,8 +199,8 @@ collection_mutation_compact_and_expire_result compact_and_expire(
         }
         losers->push_back(key, cell);
     };
-    // Takes an rvalue reference so that cm is moved from only after collect(), which can throw.
-    auto finish = [&] (collection_mutation&& collection) -> collection_mutation_compact_and_expire_result {
+    // A disengaged collection means the input is kept as is.
+    auto finish = [&] (std::optional<collection_mutation> collection) -> collection_mutation_view_compact_and_expire_result {
         if (losers) {
             collector->collect(id, std::move(*losers).finish());
         }
@@ -234,7 +233,7 @@ collection_mutation_compact_and_expire_result compact_and_expire(
     }
     if (min_ts > cover_ts && all_live && unchanged_tomb) {
         res.live_cells += cells;
-        return finish(std::move(cm));
+        return finish(std::nullopt);
     }
 
     collection_mutation_writer survivors(tomb);
@@ -269,6 +268,19 @@ collection_mutation_compact_and_expire_result compact_and_expire(
         }
     }
     return finish(std::move(survivors).finish());
+}
+
+collection_mutation_compact_and_expire_result compact_and_expire(
+        collection_mutation&& cm,
+        column_id id,
+        row_tombstone base_tomb,
+        gc_clock::time_point query_time,
+        can_gc_fn& can_gc,
+        gc_clock::time_point gc_before,
+        compaction_garbage_collector* collector) {
+    auto r = compact_and_expire(collection_mutation_view(cm), id, base_tomb, query_time, can_gc, gc_before, collector);
+    // cm is moved from only after the throwing steps above.
+    return {r.collection ? std::move(*r.collection) : std::move(cm), r.result};
 }
 
 /// A CollectionMutationAdaptor is a static interface that adapts a collection
