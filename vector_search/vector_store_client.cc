@@ -604,7 +604,7 @@ struct vector_store_client::impl {
         co_return ret;
     }
 
-    auto post_to_index(std::string_view op, http_path path, json_content content, abort_source& as) -> future<std::expected<reply_content, ann_error>> {
+    auto post_to_index(std::string_view op, http_path path, request_body content, abort_source& as) -> future<std::expected<reply_content, ann_error>> {
         if (is_disabled()) {
             vslogger.error("Disabled Vector Store while calling {}", op);
             co_return std::unexpected{disabled{}};
@@ -693,7 +693,7 @@ struct vector_store_client::impl {
     }
 
     future<clients::request_result> request(
-            seastar::httpd::operation_type method, seastar::sstring path, std::optional<seastar::sstring> content, seastar::abort_source& as) {
+            seastar::httpd::operation_type method, seastar::sstring path, std::optional<request_body> content, seastar::abort_source& as) {
         auto success_or_aborted = [](const auto& result) {
             return result || std::holds_alternative<vector_store_client::aborted>(result.error());
         };
