@@ -82,6 +82,10 @@ std::vector<::shared_ptr<index_target>> create_index_statement::validate_while_e
         throw exceptions::invalid_request_exception("Secondary indexes are not supported on materialized views");
     }
 
+    if (db.get_cdc_base_table(*schema)) {
+        throw exceptions::invalid_request_exception("Secondary indexes are not supported on CDC log tables");
+    }
+
     if (schema->is_dense()) {
         throw exceptions::invalid_request_exception(
                 "Secondary indexes are not supported on COMPACT STORAGE tables that have clustering columns");
