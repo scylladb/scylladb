@@ -205,12 +205,11 @@ public:
                     continue;
                 }
                 if (const auto* tc = std::get_if<truncate_command>(&cmd.change)) {
-                    auto record = co_await raft_groups_storage::load_truncate_record(
-                            _sys_ks.query_processor(), _group_id, this_shard_id());
-                    // Taken after the read above, which yields. The record goes to the
-                    // system.raft_groups memtable with this reference.
+                    auto record = _persistence.last_truncate();
+                    // The record goes to the system.raft_groups memtable with this reference.
                     co_await apply_truncate_command(_db, _table, _group_id, command[i]->idx, *tc, record,
                             _persistence.pin_raft_groups_for_apply(command[i]->idx));
+                    _persistence.set_last_truncate(record);
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }

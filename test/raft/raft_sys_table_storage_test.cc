@@ -1045,6 +1045,27 @@ SEASTAR_TEST_CASE(test_groups_row_writes_take_effect_in_the_order_made) {
     });
 }
 
+// The state machine reads the truncate record from memory, so a restarted group has to load it
+// with its descriptor.
+SEASTAR_TEST_CASE(test_groups_truncate_record_survives_reload) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto storage = make_groups_storage(env, gid);
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        co_await storage.bootstrap(raft::configuration({srv}), false);
+        BOOST_CHECK(storage.last_truncate() == truncate_record{});
+
+        truncate_record record{.truncated_at = api::new_timestamp(), .last_truncate_request_id = utils::make_random_uuid(),
+                .truncate_index = raft::index_t(7)};
+        env.local_db().find_column_family(db::system_keyspace::raft_groups()->id())
+                .apply(raft_groups_storage::make_truncate_record_mutation(gid, test_shard, record));
+
+        auto restarted = make_groups_storage(env, gid);
+        co_await restarted.load_snapshot_descriptor();
+        BOOST_CHECK(restarted.last_truncate() == record);
+    });
+}
+
 // Every stored index is held by a record, and the reference it hands out is a
 // clone at the start of the segment the batch was written to.
 SEASTAR_TEST_CASE(test_groups_store_and_get_replay_positions) {

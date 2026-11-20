@@ -57,6 +57,8 @@ struct truncate_record {
     // The log index of the truncate entry. It tells the entry itself, applied a second
     // time after a restart, from a retry of its request at another index.
     raft::index_t truncate_index = raft::index_t(0);
+
+    bool operator==(const truncate_record&) const = default;
 };
 
 // The write timestamp for a cell or a tombstone of a system.raft_groups row.
@@ -184,6 +186,7 @@ class raft_groups_storage : public raft::persistence {
     // no configuration of its own re-persists it.
     raft::configuration _snapshot_config;
     seal_ledger _ledger;
+    truncate_record _truncate;
     unsealed_writes _unsealed;
 
 public:
@@ -271,6 +274,15 @@ public:
     }
     api::timestamp_type newest_seal_timestamp() const noexcept {
         return _ledger.newest_seal_timestamp();
+    }
+    // The last truncate the group applied: a copy of the row's record, so that it can be read
+    // without a yield. The caller of apply_truncate_command() updates the copy once the
+    // record is in the row.
+    const truncate_record& last_truncate() const noexcept {
+        return _truncate;
+    }
+    void set_last_truncate(const truncate_record& record) noexcept {
+        _truncate = record;
     }
 
     // What the row of a bootstrapped group holds, apart from the vote and the resize

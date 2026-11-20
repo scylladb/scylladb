@@ -314,6 +314,7 @@ future<raft::snapshot_descriptor> raft_groups_storage::load_snapshot_descriptor(
     // The seeding below must stay idempotent.
     _snapshot_config = snap.config;
     _ledger = std::move(row->ledger);
+    _truncate = row->truncate;
     _commit_index = std::max(_commit_index, snap.idx);
     _apply_index = std::max(_apply_index, snap.idx);
     rgslog.debug("loaded descriptor for group_id={}: idx={}, term={}", _group_id, snap.idx, snap.term);
