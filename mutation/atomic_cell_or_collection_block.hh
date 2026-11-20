@@ -26,6 +26,7 @@
 #include "utils/assert.hh"
 #include "utils/fragment_range.hh"
 #include "utils/managed_bytes.hh"
+#include "utils/small_vector.hh"
 
 // Packed, allocation-light storage for the cells of a row.
 //
@@ -534,6 +535,8 @@ public:
     // blocks holds), as a mask indexed by block_index % fanout.
     atomic_cell_or_collection_block_vector::mask_type group_present(block_index_type block_index) const noexcept;
 
+    class loader;
+
     // Calls func(block_index, const block_type&) for each block in index order.
     // func may return stop_iteration.
     stop_iteration for_each_block(std::invocable<block_index_type, const block_type&> auto&& func) const {
@@ -697,6 +700,74 @@ public:
 
     // Memory used by all the nodes and external cells.
     size_t memory_usage() const noexcept;
+};
+
+// Builds a tree from blocks, so that every vector is allocated once, with
+// exactly the capacity for its children (atomic_cell_or_collection_block_tree::set_block()
+// grows vectors by doubling, as it can't know how many children they will end
+// up with).
+//
+// The loader keeps the blocks in a list sorted by block index; blocks may be
+// added in any order, but usually come in increasing index order, and are then
+// appended. load_into() builds the vectors from the list, height by height. It
+// knows the number of vectors and their sizes before linking any of them, so it
+// allocates them all first, and links them without failing.
+//
+// The list holds up to inline_blocks blocks without allocating. The number of
+// blocks of a row is bounded by its number of columns, so the loader is told
+// that bound, and allocates (in the standard allocator) at most once, for all
+// of them.
+//
+// The held blocks are LSA-migratable, so the loader must not be moved.
+class atomic_cell_or_collection_block_tree::loader {
+    struct entry {
+        block_index_type index;
+        // Owns (is the back-reference of) the block.
+        node_ptr block;
+    };
+    static constexpr unsigned inline_blocks = 16;
+    // Sorted by index; the indexes are distinct.
+    utils::small_vector<entry, inline_blocks> _blocks;
+    // The most blocks set_block() is expected to hold.
+    size_t _max_blocks;
+    // The height of the tree to build.
+    unsigned _height;
+    // The number of cells in all blocks.
+    uint32_t _size = 0;
+
+    // Points the back-references of the blocks from _blocks[first] on at their entries.
+    void set_owners(size_t first) noexcept;
+    // The position of block_index in _blocks, or where it would be inserted.
+    size_t lower_bound(block_index_type block_index) const noexcept;
+    void load_nonempty_into(atomic_cell_or_collection_block_tree& tree);
+public:
+    // Builds a tree of `height` (see height_for_nr_blocks()). The list is sized for
+    // max_blocks blocks when it outgrows its inline storage; more blocks work, but
+    // grow it again.
+    explicit loader(unsigned height, size_t max_blocks = inline_blocks) noexcept : _max_blocks(max_blocks), _height(height) {}
+    loader(const loader&) = delete;
+    loader& operator=(const loader&) = delete;
+    ~loader() {
+        if (!empty()) {
+            clear();
+        }
+    }
+
+    bool empty() const noexcept { return _blocks.empty(); }
+    // Returns the block at block_index, if it was added.
+    block_type* find_block(block_index_type block_index) noexcept;
+    // Adds block at block_index, replacing the block there, if any. If it throws,
+    // block still owns the block, and the loader holds the blocks added before.
+    void set_block(block_index_type block_index, block_ptr&& block);
+    // Moves all blocks into `tree`, which must be empty, and gets the loader's
+    // height. If it throws, the loader still holds the blocks and the tree is empty.
+    void load_into(atomic_cell_or_collection_block_tree& tree) {
+        if (!empty()) {
+            load_nonempty_into(tree);
+        }
+    }
+    // Destroys all blocks.
+    void clear() noexcept;
 };
 
 stop_iteration atomic_cell_or_collection_block_tree::for_each_block_in(node_ptr p, unsigned height, block_index_type base,

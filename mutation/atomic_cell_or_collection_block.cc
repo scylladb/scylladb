@@ -539,3 +539,134 @@ atomic_cell_or_collection_block_tree::group_present(block_index_type block_index
     return p.vector()->present();
 }
 
+void atomic_cell_or_collection_block_tree::loader::set_owners(size_t first) noexcept {
+    for (size_t i = first; i < _blocks.size(); ++i) {
+        _blocks[i].block.set_owner(&_blocks[i].block);
+    }
+}
+
+size_t atomic_cell_or_collection_block_tree::loader::lower_bound(block_index_type block_index) const noexcept {
+    // Blocks usually come in increasing index order.
+    if (_blocks.empty() || _blocks.back().index < block_index) {
+        return _blocks.size();
+    }
+    return std::ranges::lower_bound(_blocks, block_index, std::less<>(), &entry::index) - _blocks.begin();
+}
+
+atomic_cell_or_collection_block*
+atomic_cell_or_collection_block_tree::loader::find_block(block_index_type block_index) noexcept {
+    const auto pos = lower_bound(block_index);
+    return pos < _blocks.size() && _blocks[pos].index == block_index ? _blocks[pos].block.block() : nullptr;
+}
+
+void atomic_cell_or_collection_block_tree::loader::set_block(block_index_type block_index, block_ptr&& block) {
+    const auto pos = lower_bound(block_index);
+    if (pos < _blocks.size() && _blocks[pos].index == block_index) {
+        auto& slot = _blocks[pos].block;
+        _size -= slot.block()->nr_present();
+        current_allocator().destroy(slot.block());
+        _size += block->nr_present();
+        install(slot, node_ptr(block.release()));
+        return;
+    }
+    if (_blocks.size() == _blocks.capacity()) {
+        // Allocates at most once if no more than _max_blocks blocks are set.
+        // The entries move, so their blocks need to be told.
+        _blocks.reserve(std::max(_max_blocks, _blocks.size() * 2));
+        set_owners(0);
+    }
+    // Doesn't allocate; the entries after pos move.
+    _blocks.insert(_blocks.begin() + pos, entry{block_index, {}});
+    _size += block->nr_present();
+    install(_blocks[pos].block, node_ptr(block.release()));
+    set_owners(pos + 1);
+}
+
+void atomic_cell_or_collection_block_tree::loader::load_nonempty_into(atomic_cell_or_collection_block_tree& tree) {
+    SCYLLA_ASSERT(tree.empty());
+    constexpr unsigned bits = atomic_cell_or_collection_block_vector_index_bits;
+    const unsigned height = _height;
+    throwing_assert(height_for(_blocks.back().index) <= height);
+    if (height == 0) {
+        // A single block, with index 0.
+        install(tree._root, _blocks.front().block);
+    } else {
+        // The nodes of height h are identified by the distinct `index >> (h * bits)`
+        // of the blocks they hold; the vectors of height h are the parents of the
+        // nodes of height h - 1, grouped by their identifiers `>> bits`. Calls
+        // on_child(child, identifier) for each node of height h - 1, numbered in
+        // index order, and on_vector() before the first child of each vector of
+        // height h.
+        auto for_each_child = [&] (unsigned h, std::invocable<size_t, block_index_type> auto&& on_child, std::invocable<> auto&& on_vector) {
+            const unsigned child_shift = (h - 1) * bits;
+            size_t child = 0;
+            for (size_t i = 0; i < _blocks.size(); ++i) {
+                const auto key = _blocks[i].index >> child_shift;
+                if (i > 0 && (_blocks[i - 1].index >> child_shift) == key) {
+                    continue;
+                }
+                if (i == 0 || (_blocks[i - 1].index >> child_shift >> bits) != key >> bits) {
+                    on_vector();
+                }
+                on_child(child++, key);
+            }
+        };
+        // Allocate all vectors first, empty but with their final capacity, in order
+        // of height and then index. vectors[level_begin[h]] is the first vector of
+        // height h; the last vector is the root.
+        std::array<size_t, max_height + 1> level_begin;
+        size_t nr_vectors = 0;
+        for (unsigned h = 1; h <= height; ++h) {
+            level_begin[h] = nr_vectors;
+            for_each_child(h, [] (size_t, block_index_type) {}, [&] { ++nr_vectors; });
+        }
+        utils::small_vector<node_ptr, 4> vectors;
+        vectors.reserve(nr_vectors);
+        try {
+            for (unsigned h = 1; h <= height; ++h) {
+                unsigned capacity = 0;
+                auto add_vector = [&] {
+                    if (capacity) {
+                        vectors.push_back(make_vector(0, nullptr, capacity));
+                        vectors.back().set_owner(&vectors.back());
+                    }
+                    capacity = 0;
+                };
+                for_each_child(h, [&] (size_t, block_index_type) { ++capacity; }, add_vector);
+                add_vector();
+            }
+        } catch (...) {
+            for (auto& v : vectors) {
+                current_allocator().destroy(v.vector());
+            }
+            throw;
+        }
+        // Link the vectors, bottom-up; this doesn't allocate.
+        for (unsigned h = 1; h <= height; ++h) {
+            size_t next_parent = level_begin[h];
+            size_t parent = 0;
+            for_each_child(h, [&] (size_t child, block_index_type key) {
+                auto* v = vectors[parent].vector();
+                const auto child_node = h == 1 ? _blocks[child].block : vectors[level_begin[h - 1] + child];
+                // Children come in index order, so each goes after those before it.
+                auto* slot = new (&v->children()[v->nr_children()]) node_ptr();
+                install(*slot, child_node);
+                v->_present |= bitmask::bit<atomic_cell_or_collection_block_vector::mask_type>(key & (atomic_cell_or_collection_block_vector::fanout - 1));
+            }, [&] { parent = next_parent++; });
+        }
+        install(tree._root, vectors.back());
+    }
+    tree._height = height;
+    tree._size = _size;
+    _blocks.clear();
+    _size = 0;
+}
+
+void atomic_cell_or_collection_block_tree::loader::clear() noexcept {
+    for (auto& e : _blocks) {
+        current_allocator().destroy(e.block.block());
+    }
+    _blocks.clear();
+    _size = 0;
+}
+
