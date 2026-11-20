@@ -13,6 +13,7 @@
 
 #include <seastar/core/sstring.hh>
 
+#include "bytes_ostream.hh"
 #include "utils/rjson.hh"
 
 using namespace seastar;
@@ -44,6 +45,25 @@ BOOST_AUTO_TEST_CASE(test_value_to_quoted_string) {
 
     for (size_t i = 0; i < input.size(); ++i) {
         BOOST_CHECK_EQUAL(rjson::quote_json_string(input[i]), expected[i]);
+    }
+}
+
+// A string escaped in slices comes out as if it was escaped whole, also when a slice ends inside a
+// multi-byte character.
+BOOST_AUTO_TEST_CASE(test_escape_json_string_in_slices) {
+    const auto input = sstring("tab\t \"quoted\" back\\slash \x01 chào 大家好 всем");
+    const auto expected = sstring("tab\\t \\\"quoted\\\" back\\\\slash \\u0001 chào 大家好 всем");
+
+    for (size_t slice = 1; slice <= 7; ++slice) {
+        auto out = bytes_ostream{};
+        for (size_t pos = 0; pos < input.size(); pos += slice) {
+            rjson::escape_json_string(out, std::string_view(input).substr(pos, slice));
+        }
+        auto written = sstring{};
+        for (bytes_view fragment : out.fragments()) {
+            written += sstring(reinterpret_cast<const char*>(fragment.data()), fragment.size());
+        }
+        BOOST_CHECK_EQUAL(written, expected);
     }
 }
 
