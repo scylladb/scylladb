@@ -742,15 +742,11 @@ private:
     manager_set_link_type _manager_set_link;
 
 
-    // The _large_data_stats map stores e.g. largest partitions, rows, cells sizes,
-    // and max number of rows in a partition.
-    //
-    // It can be disengaged normally when loading legacy sstables that do not have this
-    // information in their scylla metadata.
-    std::optional<scylla_metadata::large_data_stats> _large_data_stats;
+    // Per-shard copy: the records carry intrusive hooks into a per-shard index.
     std::optional<scylla_metadata::large_data_records> _large_data_records;
+    // Fills _large_data_records from the Scylla component, if it has them.
+    void init_large_data_records();
     sstring _origin;
-    std::optional<scylla_metadata::ext_timestamp_stats> _ext_timestamp_stats;
     optimized_optional<sstable_id> _sstable_identifier;
 
     // Total reclaimable memory from all the components of the SSTable.
@@ -1302,8 +1298,9 @@ public:
     }
 
     // Return the large_data_stats_entry identified by large_data_type
-    // iff _large_data_stats is available and the requested entry is in
-    // the map.  Otherwise, return a disengaged optional.
+    // iff the scylla metadata has large data stats with the requested entry.
+    // Otherwise, return a default-constructed entry.
+    // Reads scylla_metadata, which other shards share via get_open_info(): it must not change after that.
     std::optional<large_data_stats_entry> get_large_data_stat(large_data_type t) const noexcept;
 
     // Return the large_data_records stored in scylla_metadata, if present.
@@ -1317,8 +1314,9 @@ public:
     }
 
     // Return the extended timestamp statistics map.
-    // Some or all entries may be missing if not present in scylla_metadata
-    scylla_metadata::ext_timestamp_stats::map_type get_ext_timestamp_stats() const noexcept;
+    // Some or all entries may be missing if not present in scylla_metadata.
+    // Points into scylla_metadata: don't hold across a co_await, replacing scylla_metadata invalidates it.
+    const scylla_metadata::ext_timestamp_stats::map_type& get_ext_timestamp_stats() const noexcept;
 
     const sstring& get_origin() const noexcept {
         return _origin;
