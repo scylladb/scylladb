@@ -1640,7 +1640,8 @@ async def test_tombstone_gc_no_resurrection_hints_flush_failure(manager: ScyllaC
     Scenario:
       - D and T written to all replicas and flushed.
       - Repair runs with injection that makes hints flush fail on servers[2].
-      - repair_time must stay at epoch (guard: hints_batchlog_flushed=False).
+      - repair_time must stay at epoch, although the repair finishes and the
+        sstables it covered join the repaired set.
       - Compaction on the repaired set: T not GC-eligible → key stays deleted.
     """
     servers, cql, hosts, ks, table_id, logs = await _setup_tombstone_gc_cluster(manager)
@@ -1662,11 +1663,7 @@ async def test_tombstone_gc_no_resurrection_hints_flush_failure(manager: ScyllaC
     try:
         # Repair warns about hints flush failure but continues (repair.cc outer catch).
         # flush_time stays at epoch so repair_time will be set to epoch in system.tablets.
-        # Use a short timeout: the call may never return because the topology coordinator
-        # keeps re-scheduling repairs when repair_time stays at epoch.
-        await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all", incremental_mode='incremental', timeout=30)
-    except Exception:
-        pass  # repair may report failure or time out; we care about side-effects only
+        await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all", incremental_mode='incremental')
     finally:
         await manager.api.disable_injection(servers[2].ip_addr, "repair_flush_hints_batchlog_handler_bm_uninitialized")
 
