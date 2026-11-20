@@ -788,16 +788,16 @@ bool fsm::prev_term_lease_expired() {
         state.lease_wait_start = now;
     }
     // Prefer the deposed leader's own recorded interval when its entry is still
-    // present in the in-memory log (above the snapshot); this lets us commit as
-    // soon as that specific entry is more than delta old.
+    // present in the in-memory log (a trailing entry of a snapshot included);
+    // this lets us commit as soon as that specific entry is more than delta old.
     const auto prev_idx = state.last_prev_term_idx;
-    if (prev_idx > _log.get_snapshot().idx) {
+    if (_log.in_memory(prev_idx)) {
         const auto& lease_entry = *_log[prev_idx.value()];
         if (lease_entry.lease_time) {
             return lease_entry.lease_time->older_than(delta, *now);
         }
     }
-    // The deposed leader's entry is folded into a snapshot, the log was empty at
+    // The deposed leader's entry was dropped from the log, the log was empty at
     // election, or the entry carries no interval of its own. Fall back to
     // waiting a full delta since we became leader.
     return state.lease_wait_start->older_than(delta, *now);
@@ -807,9 +807,10 @@ bool fsm::can_serve_lease_read() {
     if (!leaseguard_enabled()) {
         return false;
     }
-    // The committed entry must be present in the in-memory log (not folded into
-    // a snapshot) for its recorded interval to be available.
-    if (_commit_idx <= _log.get_snapshot().idx) {
+    // The committed entry must be present in the in-memory log for its
+    // recorded interval to be available. A snapshot does not by itself remove
+    // it: it may leave it in the log as a trailing entry.
+    if (!_log.in_memory(_commit_idx)) {
         return false;
     }
     const auto now = _config.leaseguard->clock.interval_now();
@@ -1100,12 +1101,12 @@ void fsm::tick_leader() {
         if (auto now = _config.leaseguard->clock.interval_now()) {
             const auto delta = _config.leaseguard->delta;
             // The newest committed entry, when it is still in the in-memory log.
-            // Once it has been folded into a snapshot its interval is gone, which
+            // Once it has been dropped from the log its interval is gone, which
             // is indistinguishable from holding no lease -- and note this is a
             // state a read-only workload cannot leave on its own, since only a new
             // entry can restore a lease. So treat it like an unstamped entry and
             // renew. (The bounds check also keeps _log[] indexing in range.)
-            const log_entry* newest = _commit_idx > _log.get_snapshot().idx
+            const log_entry* newest = _log.in_memory(_commit_idx)
                     ? &*_log[_commit_idx.value()] : nullptr;
             // Renew once the newest committed entry is past half the lease
             // duration -- early enough that a still-valid lease stays valid
