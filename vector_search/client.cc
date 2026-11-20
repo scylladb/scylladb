@@ -13,6 +13,7 @@
 #include "utils/exponential_backoff_retry.hh"
 #include "utils/rjson.hh"
 #include <seastar/http/request.hh>
+#include <seastar/util/iostream.hh>
 #include <seastar/util/short_streams.hh>
 #include <seastar/net/socket_defs.hh>
 #include <seastar/net/api.hh>
@@ -158,6 +159,25 @@ auto constexpr BACKOFF_RETRY_MIN_TIME = 100ms;
 
 } // namespace
 
+request_body::request_body(writer write)
+    : _data(std::move(write)) {
+}
+
+request_body::request_body(sstring json)
+    : _data(std::move(json)) {
+}
+
+void request_body::write_to(http::request& req) && {
+    if (auto* json = std::get_if<sstring>(&_data)) {
+        req.write_body("json", std::move(*json));
+        return;
+    }
+    // Copied into every write, so that the request can be sent again.
+    req.write_body("json", [write = std::get<writer>(std::move(_data))](output_stream<char>&& out) {
+        return util::write_to_stream_and_close(std::move(out), write);
+    });
+}
+
 client::client(logging::logger& logger, endpoint_type endpoint_, utils::updateable_value<uint32_t> unreachable_node_detection_time_in_ms,
         ::shared_ptr<seastar::tls::certificate_credentials> credentials)
     : _endpoint(std::move(endpoint_))
@@ -167,7 +187,7 @@ client::client(logging::logger& logger, endpoint_type endpoint_, utils::updateab
 }
 
 seastar::future<client::request_result> client::request(
-        seastar::httpd::operation_type method, seastar::sstring path, std::optional<seastar::sstring> content, seastar::abort_source& as) {
+        seastar::httpd::operation_type method, seastar::sstring path, std::optional<request_body> content, seastar::abort_source& as) {
     if (is_checking_status_in_progress()) {
         co_return std::unexpected(service_unavailable_error{});
     }
@@ -195,12 +215,12 @@ seastar::future<client::request_result> client::request(
     co_return resp;
 }
 
-seastar::future<client::response> client::request_impl(seastar::httpd::operation_type method, seastar::sstring path, std::optional<seastar::sstring> content,
+seastar::future<client::response> client::request_impl(seastar::httpd::operation_type method, seastar::sstring path, std::optional<request_body> content,
         std::optional<seastar::http::reply::status_type>&& expected_status, seastar::abort_source& as) {
 
     auto req = http::request::make(method, _endpoint.host, std::move(path));
     if (content) {
-        req.write_body("json", std::move(*content));
+        std::move(*content).write_to(req);
     }
     auto resp = response{seastar::http::reply::status_type::ok, std::vector<seastar::temporary_buffer<char>>()};
     auto handler = [&resp](http::reply const& reply, input_stream<char> body) -> future<> {

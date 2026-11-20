@@ -13,16 +13,36 @@
 #include "utils/updateable_value.hh"
 #include <chrono>
 #include <seastar/core/future.hh>
+#include <seastar/core/iostream.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/abort_source.hh>
 #include <seastar/http/client.hh>
 #include <seastar/http/common.hh>
+#include <seastar/http/request.hh>
 #include <seastar/net/tls.hh>
+#include <functional>
 #include <optional>
 #include <expected>
 #include <variant>
 
 namespace vector_search {
+
+/// The body of a request to the Vector Store: a string, or a function that writes a large body as it
+/// is sent, so that it is never held in memory whole.
+class request_body {
+public:
+    /// Writes the body to `out`, without closing it. Runs again for every node the request is sent to.
+    using writer = std::function<seastar::future<>(seastar::output_stream<char>& out)>;
+
+    explicit request_body(writer write);
+    request_body(seastar::sstring json);
+
+    /// Makes this the body of `req`. A written body goes with chunked transfer encoding.
+    void write_to(seastar::http::request& req) &&;
+
+private:
+    std::variant<seastar::sstring, writer> _data;
+};
 
 class client {
 public:
@@ -44,7 +64,7 @@ public:
             ::shared_ptr<seastar::tls::certificate_credentials> credentials);
 
     seastar::future<request_result> request(
-            seastar::httpd::operation_type method, seastar::sstring path, std::optional<seastar::sstring> content, seastar::abort_source& as);
+            seastar::httpd::operation_type method, seastar::sstring path, std::optional<request_body> content, seastar::abort_source& as);
 
     seastar::future<> close();
 
@@ -57,7 +77,7 @@ public:
     }
 
 private:
-    seastar::future<response> request_impl(seastar::httpd::operation_type method, seastar::sstring path, std::optional<seastar::sstring> content,
+    seastar::future<response> request_impl(seastar::httpd::operation_type method, seastar::sstring path, std::optional<request_body> content,
             std::optional<seastar::http::reply::status_type>&& expected, seastar::abort_source& as);
     seastar::future<bool> check_status();
     void handle_server_unavailable(const seastar::sstring& reason);
