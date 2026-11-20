@@ -264,7 +264,7 @@ static max_purgeable get_max_purgeable_timestamp(const compaction_group_view& ta
             continue;
         }
         api::timestamp_type min_timestamp = sst->get_stats_metadata().min_timestamp;
-        auto ts_stats = sst->get_ext_timestamp_stats();
+        const auto& ts_stats = sst->get_ext_timestamp_stats();
         if (!ts_stats.empty()) {
             auto stat = is_shadowable ?
                     sstables::ext_timestamp_stats_type::min_live_row_marker_timestamp :
@@ -281,12 +281,16 @@ static max_purgeable get_max_purgeable_timestamp(const compaction_group_view& ta
             if (!hk) {
                 hk = sstables::sstable::make_hashed_key(*table_s.schema(), dk.key());
             }
+            auto ts_stat = [&] (sstables::ext_timestamp_stats_type t) {
+                auto i = ts_stats.find(t);
+                return i != ts_stats.end() ? i->second : 0;
+            };
             clogger.trace("get_max_purgeable_timestamp={}: min_timestamp={} timestamp={} filter_has_key={} is_shadowable={} stats.min_timestamp={} min_live_timestamp={} min_live_row_marker_timestamp={}: sst={}",
                     min_timestamp >= timestamp || !sst->filter_has_key(*hk) ? timestamp : min_timestamp,
                     min_timestamp, timestamp, sst->filter_has_key(*hk), is_shadowable,
                     sst->get_stats_metadata().min_timestamp,
-                    ts_stats[sstables::ext_timestamp_stats_type::min_live_timestamp],
-                    ts_stats[sstables::ext_timestamp_stats_type::min_live_row_marker_timestamp],
+                    ts_stat(sstables::ext_timestamp_stats_type::min_live_timestamp),
+                    ts_stat(sstables::ext_timestamp_stats_type::min_live_row_marker_timestamp),
                     sst->get_filename());
         }
         // There's no point in looking up the key in the sstable filter if
