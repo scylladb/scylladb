@@ -60,6 +60,8 @@ struct truncate_record {
     // At least the write timestamp of the record's cells, and of every other write to the
     // row, including its erase; the next record is stamped above it.
     api::timestamp_type written_at = api::min_timestamp;
+
+    bool operator==(const truncate_record&) const = default;
 };
 
 // A point in the raft log of a strongly consistent tablet at which its data is cut.
@@ -190,6 +192,7 @@ class raft_groups_storage : public raft::persistence {
     // that cell alone when nothing changed.
     std::vector<truncation_record> _persisted_truncations;
     seal_ledger _ledger;
+    truncate_record _truncate;
     unsealed_writes _unsealed;
 
 public:
@@ -267,6 +270,15 @@ public:
     }
     api::timestamp_type newest_seal_timestamp() const noexcept {
         return _ledger.newest_seal_timestamp();
+    }
+    // The last truncate the group applied: a copy of the row's record, so that it can be read
+    // without a yield. store_truncate_record() writes the row, and its caller updates the
+    // copy once the write is durable.
+    const truncate_record& last_truncate() const noexcept {
+        return _truncate;
+    }
+    void set_last_truncate(const truncate_record& record) noexcept {
+        _truncate = record;
     }
 
     // Everything one group's row holds, as commitlog replay needs to read it.

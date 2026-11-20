@@ -129,6 +129,14 @@ std::optional<raft_seal> read_promoted_seal(const cql3::untyped_result_set_row& 
             .ts = api::timestamp_type(value_cast<int64_t>(fields[1]))};
 }
 
+truncate_record read_truncate_record(const cql3::untyped_result_set_row& row, api::timestamp_type written_at) {
+    truncate_record ret{.written_at = written_at};
+    ret.truncated_at = row.get_or<int64_t>("truncated_at", ret.truncated_at);
+    ret.last_truncate_request_id = row.get_or<utils::UUID>("last_truncate_request_id", ret.last_truncate_request_id);
+    ret.truncate_index = raft::index_t(row.get_or<int64_t>("truncate_index", ret.truncate_index.value()));
+    return ret;
+}
+
 mutation make_seals_mutation(raft::group_id gid, shard_id shard, collection_mutation seals) {
     auto s = db::system_keyspace::raft_groups();
     auto pk = partition_key::from_exploded(*s, {
@@ -407,13 +415,16 @@ future<raft::snapshot_descriptor> raft_groups_storage::load_snapshot_descriptor(
     // The whole descriptor is in the group's own row: one read, and the index,
     // the term and the configuration were always written together.
     static const auto load_cql = format(
-            "SELECT snapshot_idx, snapshot_term, snapshot_config, truncations, seals, promoted_seal FROM system.{} "
+            "SELECT snapshot_idx, snapshot_term, snapshot_config, truncations, seals, promoted_seal, "
+            "truncated_at, last_truncate_request_id, truncate_index FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
     ::shared_ptr<cql3::untyped_result_set> result = co_await _qp.execute_internal(load_cql,
             {int16_t(_shard), _group_id.id}, cql3::query_processor::cache_internal::yes);
     // Also before a bootstrap, which must beat the erase of an earlier incarnation.
-    _ledger.seed_row_timestamp(co_await load_row_timestamp(_qp, _group_id, _shard));
+    const auto row_timestamp = co_await load_row_timestamp(_qp, _group_id, _shard);
+    _ledger.seed_row_timestamp(row_timestamp);
+    _truncate = truncate_record{.written_at = row_timestamp};
     if (result->empty() || !result->one().has("snapshot_idx")) {
         // No descriptor yet; groups_manager will bootstrap() the group.
         rgslog.debug("Raft group {} on shard {} has no snapshot.", _group_id, _shard);
@@ -441,6 +452,7 @@ future<raft::snapshot_descriptor> raft_groups_storage::load_snapshot_descriptor(
         _raft_commitlog.seed_truncations(_persisted_truncations);
     }
     _ledger.seed_seals(row);
+    _truncate = read_truncate_record(row, row_timestamp);
     _commit_index = std::max(_commit_index, snap.idx);
     _apply_index = std::max(_apply_index, snap.idx);
     rgslog.debug("loaded descriptor for group_id={}: idx={}, term={}, truncations={}",
@@ -658,9 +670,7 @@ future<raft_groups_storage::persisted_descriptor> raft_groups_storage::load_desc
     if (row.has("truncations")) {
         ret.truncations = deserialize_truncations(row.get_view("truncations"));
     }
-    ret.truncate.truncated_at = row.get_or<int64_t>("truncated_at", ret.truncate.truncated_at);
-    ret.truncate.last_truncate_request_id = row.get_or<utils::UUID>("last_truncate_request_id", ret.truncate.last_truncate_request_id);
-    ret.truncate.truncate_index = raft::index_t(row.get_or<int64_t>("truncate_index", ret.truncate.truncate_index.value()));
+    ret.truncate = read_truncate_record(row, row_timestamp);
     ret.ledger.seed_seals(row);
     co_return ret;
 }

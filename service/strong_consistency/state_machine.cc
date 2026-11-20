@@ -175,12 +175,12 @@ public:
                     continue;
                 }
                 if (const auto* tc = std::get_if<truncate_command>(&cmd.change)) {
-                    auto record = co_await raft_groups_storage::load_truncate_record(
-                            _sys_ks.query_processor(), _group_id, this_shard_id());
+                    auto record = _persistence.last_truncate();
                     // Nothing of this entry reaches a memtable, so no pin. The entry is
                     // reported applied only below, once the record is durable, so its
                     // segment outlives the record's sync and a crash replays the entry.
                     co_await apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record);
+                    _persistence.set_last_truncate(record);
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }

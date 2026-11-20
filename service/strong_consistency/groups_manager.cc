@@ -1135,14 +1135,20 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
                 on_internal_error(logger, ::format("leader_info_updater({}, group_id={}): the range is not stored by this shard",
                         tablet, gid));
             }
-            const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
+            if (!state.storage) {
+                // The group is being torn down: its server is aborted.
+                state.leader_info = std::nullopt;
+                state.leader_info_cond.broadcast();
+                co_return;
+            }
+            const auto truncated_at = state.storage->last_truncate().truncated_at;
             // A seal writes nothing to the table, so its timestamp is seeded from the row.
             const auto newest_seal = seal_boundaries_for(gid).transform([] (const auto& b) { return b.newest; }).value_or(api::min_timestamp);
             // The leadership may have changed during the barrier. The next pass re-checks
             // it without yielding, so a stale value is never handed out.
             state.leader_info = leader_info {
                 .term = current_term,
-                .last_timestamp = std::max({*last_timestamp, truncate.truncated_at, newest_seal})
+                .last_timestamp = std::max({*last_timestamp, truncated_at, newest_seal})
             };
             logger.debug("leader_info_updater({}, group_id={}): read_barrier() completed, "
                 "new leader term {}, last_timestamp {}",
