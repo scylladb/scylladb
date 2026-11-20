@@ -264,6 +264,9 @@ private:
     config _config;
     std::vector<sstables::file_io_extension*> _file_io_extensions;
     gms::feature_service& _features;
+    // Shared by all sstables made with the same generator. Sstables and their files
+    // keep references to the handlers, so entries are never erased.
+    std::unordered_map<io_error_handler_gen, io_error_handlers> _error_handlers;
 
     // _active and _undergoing_close are used in scylla-gdb.py to fetch all sstables
     // on current shard using "scylla sstables" command. If those fields are renamed,
@@ -514,6 +517,7 @@ private:
     // remove an arbitrary sstable with the same total_memory_reclaimed().
     void erase_from_reclaimed(sstable* sst) noexcept;
 private:
+    const io_error_handlers& get_error_handlers(io_error_handler_gen gen);
     db::large_data_handler& get_large_data_handler() const {
         return _large_data_handler;
     }
