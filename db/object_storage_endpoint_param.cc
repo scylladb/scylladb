@@ -7,15 +7,19 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
  
+#include <algorithm>
 #include <string>
 #include <tuple>
+#include <unordered_set>
 #include <variant>
 #include <yaml-cpp/yaml.h>
 
 #include <boost/lexical_cast.hpp>
+#include <seastar/util/log.hh>
 
 #include "utils/s3/creds.hh"
 #include "utils/http.hh"
+#include "utils/rjson.hh"
 #include "object_storage_endpoint_param.hh"
 
 using namespace std::string_literals;
@@ -215,6 +219,112 @@ db::object_storage_endpoint_param db::object_storage_endpoint_param::decode(cons
     }
     // TODO: other types
     throw std::invalid_argument(fmt::format("Could not decode object_storage_endpoint_param: {}", boost::lexical_cast<std::string>(node)));
+}
+
+std::string db::object_storage_endpoint_param::canonical_list_json(std::string_view text) {
+    rjson::value doc;
+    try {
+        doc = rjson::parse(text);
+    } catch (...) {
+        throw std::invalid_argument(fmt::format("the value is not JSON: {}", std::current_exception()));
+    }
+    if (!doc.IsArray()) {
+        throw std::invalid_argument("the value is not a list");
+    }
+    for (rapidjson::SizeType i = 0; i < doc.Size(); ++i) {
+        const auto& entry = doc[i];
+        if (!entry.IsObject()) {
+            throw std::invalid_argument(fmt::format("entry {}: not an object", i));
+        }
+        static const std::unordered_set<std::string_view> known_keys{
+            "name", "type", "uri", "port", "https", "aws_region", "iam_role_arn", "credentials_file"};
+        std::unordered_set<std::string_view> keys;
+        std::string_view type = s3_type;
+        std::string_view name;
+        for (auto it = entry.MemberBegin(); it != entry.MemberEnd(); ++it) {
+            const auto key = rjson::to_string_view(it->name);
+            if (!known_keys.contains(key)) {
+                throw std::invalid_argument(fmt::format("entry {}: unknown key {}", i, key));
+            }
+            if (!keys.insert(key).second) {
+                throw std::invalid_argument(fmt::format("entry {}: the key {} is given twice", i, key));
+            }
+            // What decode() reads as a number and as a boolean; every other member is text.
+            const auto& value = it->value;
+            bool right_type = value.IsString();
+            if (key == "port") {
+                right_type = value.IsUint();
+            } else if (key == "https") {
+                right_type = value.IsBool();
+            }
+            if (!right_type) {
+                throw std::invalid_argument(fmt::format("entry {}: the value of {} has the wrong JSON type", i, key));
+            }
+            if (key == "name" && value.GetStringLength() == 0) {
+                throw std::invalid_argument(fmt::format("entry {}: the value of name is empty", i));
+            }
+            if (key == "port" && (value.GetUint() == 0 || value.GetUint() > 65535)) {
+                throw std::invalid_argument(fmt::format("entry {}: the value of port is not in the range 1..65535", i));
+            }
+            if (key == "type") {
+                type = rjson::to_string_view(value);
+            } else if (key == "name") {
+                name = rjson::to_string_view(value);
+            }
+        }
+        if (type != s3_type && type != gs_type) {
+            throw std::invalid_argument(fmt::format("entry {}: the value of type is not {} or {}", i, s3_type, gs_type));
+        }
+        // decode() ignores a key that its branch for the type does not read.
+        const auto other_type_keys = type == gs_type
+                ? std::initializer_list<std::string_view>{"aws_region", "iam_role_arn", "port", "https"}
+                : std::initializer_list<std::string_view>{"credentials_file"};
+        for (auto key : other_type_keys) {
+            if (keys.contains(key)) {
+                throw std::invalid_argument(fmt::format("entry {}: the key {} does not apply to an entry of type {}", i, key, type));
+            }
+        }
+        // A URL, in uri or in name, has its own port and scheme. decode() reads the two keys
+        // only with a name that is a host.
+        const bool url_address = keys.contains("uri") || name.starts_with("http://") || name.starts_with("https://");
+        for (std::string_view key : {"port", "https"}) {
+            if (url_address && keys.contains(key)) {
+                throw std::invalid_argument(fmt::format("entry {}: the key {} does not apply to an entry whose address is a URL", i, key));
+            }
+        }
+    }
+    return rjson::print(doc);
+}
+
+std::vector<db::object_storage_endpoint_param> db::object_storage_endpoint_param::parse_list(std::string_view text) {
+    // Canonical JSON is a subset of YAML that the decoder of scylla.yaml reads as it is.
+    const auto doc = YAML::Load(canonical_list_json(text));
+    std::vector<object_storage_endpoint_param> endpoints;
+    std::unordered_set<std::string> names;
+    for (size_t i = 0; i < doc.size(); ++i) {
+        try {
+            auto ep = decode(doc[i]);
+            // Entries with one address share a client, so they cannot build it differently.
+            auto other = std::ranges::find_if(endpoints, [&ep] (const object_storage_endpoint_param& o) {
+                return o.type() == ep.type() && o.endpoint() == ep.endpoint() && !o.same_client_settings(ep);
+            });
+            if (other != endpoints.end()) {
+                throw std::invalid_argument(fmt::format("it has the address of endpoint {} with other settings", other->key()));
+            }
+            endpoints.push_back(std::move(ep));
+        } catch (...) {
+            throw std::invalid_argument(fmt::format("entry {}: {}", i, std::current_exception()));
+        }
+        // decode() falls back to AWS_DEFAULT_REGION, which differs between nodes, and the
+        // list is applied on all of them.
+        if (endpoints.back().is_s3_storage() && !doc[i]["aws_region"]) {
+            throw std::invalid_argument(fmt::format("entry {}: an S3 entry needs aws_region", i));
+        }
+        if (!names.insert(endpoints.back().key()).second) {
+            throw std::invalid_argument(fmt::format("entry {}: the name {} is used twice", i, endpoints.back().key()));
+        }
+    }
+    return endpoints;
 }
 
 const std::string db::object_storage_endpoint_param::s3_type = "s3";
