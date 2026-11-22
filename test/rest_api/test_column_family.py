@@ -177,6 +177,34 @@ def test_column_family_min_row_size(cql, test_keyspace, rest_api, storage_engine
         assert resp.json() > 0
 
 
+# Test that the column_family API counts the writes of a table and times
+# them. nodetool cfstats reads this API.
+@pytest.mark.parametrize("storage_engine", storage_engines(StorageEngine.NORMAL, StorageEngine.LOGSTOR), indirect=True)
+def test_column_family_write_stats(cql, test_keyspace, rest_api, storage_engine):
+    key_count = 10
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int", storage_engine.table_options) as t:
+        test_table = t.split('.')[1]
+        insert = cql.prepare(f"INSERT INTO {t} (pk, v) VALUES (?, ?)")
+        for pk in range(key_count):
+            cql.execute(insert, [pk, pk])
+
+        resp = rest_api.send("GET", f"column_family/metrics/write/{test_keyspace}:{test_table}")
+        resp.raise_for_status()
+        assert resp.json() == key_count
+
+        resp = rest_api.send("GET", f"column_family/metrics/write_latency/moving_average_histogram/{test_keyspace}:{test_table}")
+        resp.raise_for_status()
+        latency = resp.json()
+        assert latency['hist']['count'] == key_count
+        # A logstor write returns only after its buffer is written to disk,
+        # so its time is much more than the resolution of 1 us, and a time
+        # of 0 shows that the latency counter did not start.
+        # A memtable write can take less than 1 us, so the check is only for
+        # a logstor table.
+        if storage_engine is StorageEngine.LOGSTOR:
+            assert latency['hist']['max'] > 0
+
+
 # Test that get_live|total_disk_space_used returns sane values
 def test_sstables_total_disk_space_sanity(cql, this_dc, rest_api):
     ksdef = f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : '1' }}"
