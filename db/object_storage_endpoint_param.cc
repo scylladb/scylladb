@@ -7,8 +7,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
  
+#include <algorithm>
 #include <string>
 #include <tuple>
+#include <unordered_set>
 #include <variant>
 #include <yaml-cpp/yaml.h>
 
@@ -215,6 +217,44 @@ db::object_storage_endpoint_param db::object_storage_endpoint_param::decode(cons
     }
     // TODO: other types
     throw std::invalid_argument(fmt::format("Could not decode object_storage_endpoint_param: {}", boost::lexical_cast<std::string>(node)));
+}
+
+std::vector<db::object_storage_endpoint_param> db::object_storage_endpoint_param::parse_list(std::string_view text) {
+    YAML::Node doc;
+    try {
+        doc = YAML::Load(std::string(text));
+    } catch (const YAML::Exception& e) {
+        throw std::invalid_argument(fmt::format("cannot parse the endpoint list: {}", e.what()));
+    }
+    if (!doc.IsSequence()) {
+        throw std::invalid_argument("the value is not a list");
+    }
+    std::vector<object_storage_endpoint_param> endpoints;
+    std::unordered_set<std::string> names;
+    for (size_t i = 0; i < doc.size(); ++i) {
+        try {
+            auto ep = decode(doc[i]);
+            // Entries with one address share a client, so they cannot build it differently.
+            auto other = std::ranges::find_if(endpoints, [&ep] (const object_storage_endpoint_param& o) {
+                return o.type() == ep.type() && o.endpoint() == ep.endpoint() && !o.same_client_settings(ep);
+            });
+            if (other != endpoints.end()) {
+                throw std::invalid_argument(fmt::format("it has the address of endpoint {} with other settings", other->key()));
+            }
+            endpoints.push_back(std::move(ep));
+        } catch (const std::exception& e) {
+            throw std::invalid_argument(fmt::format("entry {}: {}", i, e.what()));
+        }
+        // decode() falls back to AWS_DEFAULT_REGION, which differs between nodes, and the
+        // list is applied on all of them.
+        if (endpoints.back().is_s3_storage() && !doc[i]["aws_region"]) {
+            throw std::invalid_argument(fmt::format("entry {}: an S3 entry needs aws_region", i));
+        }
+        if (!names.insert(endpoints.back().key()).second) {
+            throw std::invalid_argument(fmt::format("entry {}: the name {} is used twice", i, endpoints.back().key()));
+        }
+    }
+    return endpoints;
 }
 
 const std::string db::object_storage_endpoint_param::s3_type = "s3";
