@@ -54,6 +54,11 @@ update, the entry resolves to the client of the new address from then on. An
 sstable that is already open keeps the client it was opened with. When no entry
 names the old address, the `storage_manager` drops its client from the map.
 
+The endpoint list can also be stored in cluster config, as the option
+`object_storage_endpoints` (see `docs/dev/cluster_config.md`). Its value is the
+list as one line of JSON, and it replaces the `scylla.yaml` list of the nodes
+it applies to.
+
 ## Configuring GCP storage access
 
 Similarly to AWS, define endpoint details in `scylla.yaml` like:
