@@ -215,6 +215,44 @@ Do not change the ``uri`` of a name that a keyspace uses. ScyllaDB does not
 move the data: the sstables that it writes after the change go to the new
 address, and the sstables that are at the old address stay there.
 
+.. _admin-object-storage-cql:
+
+Setting the endpoints with CQL
+==============================
+
+You can set the endpoint list with CQL, with no change to ``scylla.yaml``. The
+list is the :doc:`cluster configuration </cql/cluster-config>` option
+``object_storage_endpoints``. Its value is a JSON list with the same entries as
+in ``scylla.yaml``, on one line:
+
+.. code-block:: cql
+
+   ALTER CLUSTER WITH object_storage_endpoints =
+     '[{"name": "store", "type": "s3", "uri": "https://s3.us-east-1.amazonaws.com", "aws_region": "us-east-1"}]';
+
+You can set the option for the cluster only, so every node gets the same list.
+
+Obey these rules:
+
+* The list replaces the ``object_storage_endpoints`` list of the
+  ``scylla.yaml`` of every node. ScyllaDB does not merge the two lists.
+* ScyllaDB rejects a value in which an entry is not valid. Each S3 entry must
+  have ``aws_region``: the ``AWS_DEFAULT_REGION`` of a node is not used for
+  a list that applies to all nodes.
+* ``credentials_file`` is a path on each node.
+* ScyllaDB rejects a list that does not have an endpoint that a keyspace
+  uses, with the type that the keyspace uses.
+* ``= NULL`` removes the list, and each node uses its ``scylla.yaml`` list
+  again. ScyllaDB does not examine the ``scylla.yaml`` lists: before you
+  remove the list, make sure that each node has the endpoints that the
+  keyspaces use.
+
+To see the endpoints that a node uses, query ``system.config`` on that node:
+
+.. code-block:: cql
+
+   SELECT source, value FROM system.config WHERE name = 'object_storage_endpoints';
+
 S3 credentials
 ==============
 
