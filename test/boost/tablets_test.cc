@@ -46,6 +46,7 @@
 #include "locator/tablets.hh"
 #include "cql3/query_options.hh"
 #include "service/tablet_allocator.hh"
+#include "service/tablet_load_balancer_engine.hh"
 #include "locator/tablet_replication_strategy.hh"
 #include "locator/tablet_sharder.hh"
 #include "locator/load_sketch.hh"
@@ -62,6 +63,8 @@
 
 #include <boost/regex.hpp>
 #include <atomic>
+#include <random>
+#include <set>
 #include "utils/assert.hh"
 #include "cql3/query_processor.hh"
 
@@ -5036,6 +5039,585 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_random_load) {
     testlog.info("{}: Starting test case {} for RF={}", std::source_location::current().function_name(), i + 1, rf);
     do_test_case(rf).get();
   }
+}
+
+// Drives the engine directly (sblb::make_plan()), round by round with its moves applied:
+// a rack of nodes with capacities, two shards each, and single-replica tablets.
+namespace {
+
+struct engine_rack {
+    struct tablet {
+        table_id table;
+        tablet_id id;
+        uint64_t size;
+        unsigned node;
+        unsigned shard;
+        bool movable = true; // false: counted, but not offered to the engine
+    };
+    std::vector<host_id> hosts;
+    std::vector<uint64_t> capacity;
+    unsigned shards_per_node = 2;
+    std::vector<unsigned> node_shards; // per node, overrides shards_per_node
+    std::vector<tablet> tablets;
+    std::set<table_id> strongly_consistent;
+    // Replication constraint: may the tablet go to the node? All may by default.
+    std::function<bool(const tablet&, unsigned node)> may_go = [] (const tablet&, unsigned) { return true; };
+
+    unsigned shards_of(unsigned n) const {
+        return node_shards.empty() ? shards_per_node : node_shards[n];
+    }
+
+    static engine_rack make(std::vector<uint64_t> capacities) {
+        engine_rack r;
+        for (size_t n = 0; n < capacities.size(); ++n) {
+            r.hosts.push_back(host_id(utils::UUID(0, n + 1)));
+        }
+        r.capacity = std::move(capacities);
+        return r;
+    }
+
+    static table_id table(unsigned i) {
+        return table_id(utils::UUID(1, i + 1));
+    }
+
+    std::vector<sblb::node_input> input() const {
+        std::vector<sblb::node_input> out;
+        for (unsigned n = 0; n < hosts.size(); ++n) {
+            sblb::node_input ni{.id = hosts[n], .capacity = capacity[n]};
+            ni.shards.resize(shards_of(n));
+            for (uint32_t i = 0; i < tablets.size(); ++i) {
+                const auto& t = tablets[i];
+                if (t.node != n) {
+                    continue;
+                }
+                auto& si = ni.shards[t.shard];
+                si.used += t.size;
+                ni.used += t.size;
+                si.tablet_count++;
+                auto pt = std::ranges::find(si.tablet_count_per_table, t.table, &std::pair<table_id, uint64_t>::first);
+                if (pt == si.tablet_count_per_table.end()) {
+                    si.tablet_count_per_table.emplace_back(t.table, 1);
+                } else {
+                    pt->second++;
+                }
+                if (!t.movable) {
+                    continue;
+                }
+                auto ct = std::ranges::find(si.candidates, t.table, &sblb::table_candidates::table);
+                if (ct == si.candidates.end()) {
+                    si.candidates.push_back(sblb::table_candidates{.table = t.table,
+                                                                   .no_intranode_moves = strongly_consistent.contains(t.table)});
+                    ct = std::prev(si.candidates.end());
+                }
+                ct->candidates.push_back(sblb::candidate{.handle = i, .size = t.size, .count = 1,
+                                                         .tablets = {global_tablet_id{t.table, t.id}}});
+            }
+            out.push_back(std::move(ni));
+        }
+        return out;
+    }
+
+    // One round, not applied.
+    std::vector<sblb::planned_move> plan(const sblb::engine_config& cfg, sblb::persistent_state& st) const {
+        return sblb::make_plan(cfg, st, input(), [this] (uint32_t handle, tablet_replica, tablet_replica dst) {
+            return may_go(tablets[handle], unsigned(std::ranges::find(hosts, dst.host) - hosts.begin()));
+        }).get();
+    }
+
+    void apply(const std::vector<sblb::planned_move>& moves) {
+        for (const auto& m : moves) {
+            auto& t = tablets[m.handle];
+            BOOST_REQUIRE(hosts[t.node] == m.src.host && t.shard == m.src.shard);
+            t.node = unsigned(std::ranges::find(hosts, m.dst.host) - hosts.begin());
+            t.shard = m.dst.shard;
+        }
+    }
+
+    // Plans and applies rounds until the engine plans nothing; the number of moves.
+    size_t converge(const sblb::engine_config& cfg, size_t limit = 100) {
+        sblb::persistent_state st;
+        size_t moves = 0;
+        for (size_t round = 0; round < limit; ++round) {
+            auto moved = plan(cfg, st);
+            if (moved.empty()) {
+                return moves;
+            }
+            apply(moved);
+            moves += moved.size();
+        }
+        BOOST_FAIL("the engine did not converge");
+        return moves;
+    }
+
+    // Tablet count per (node, shard), of one table or of all.
+    std::map<std::pair<unsigned, unsigned>, size_t> per_shard(std::optional<table_id> only = std::nullopt) const {
+        std::map<std::pair<unsigned, unsigned>, size_t> out;
+        for (unsigned n = 0; n < hosts.size(); ++n) {
+            for (unsigned s = 0; s < shards_of(n); ++s) {
+                out[{n, s}] = 0;
+            }
+        }
+        for (const auto& t : tablets) {
+            if (!only || t.table == *only) {
+                out[{t.node, t.shard}]++;
+            }
+        }
+        return out;
+    }
+
+    size_t on_node(table_id table, unsigned n) const {
+        return std::ranges::count_if(tablets, [&] (const tablet& t) { return t.table == table && t.node == n; });
+    }
+
+    double util(unsigned n) const {
+        uint64_t used = 0;
+        for (const auto& t : tablets) {
+            used += t.node == n ? t.size : 0;
+        }
+        return double(used) / double(capacity[n]);
+    }
+};
+
+using shard_counts = std::map<std::pair<unsigned, unsigned>, size_t>;
+
+} // anonymous namespace
+
+// 3 tables of 16 empty tablets on a 100 GB and a 50 GB node, all on the big one, as in
+// test_size_based_load_balancing::test_balance_empty_tablets. Per table the fair shares
+// are 5.33 and 2.67, bands [5, 6] and [2, 3]. The totals bring the shards to their
+// capacity shares 16/16/8/8.
+SEASTAR_THREAD_TEST_CASE(test_engine_totals_follow_capacity_across_tables) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto make = [] {
+        auto r = engine_rack::make({100 * gib, 50 * gib});
+        for (unsigned t = 0; t < 3; ++t) {
+            for (unsigned i = 0; i < 16; ++i) {
+                r.tablets.push_back({engine_rack::table(t), tablet_id(i), 0, 0, i % 2});
+            }
+        }
+        return r;
+    };
+    {
+        sblb::engine_config cfg;
+        auto r = make();
+        auto moves = r.converge(cfg);
+        testlog.info("{} moves, per shard {}", moves, r.per_shard());
+        BOOST_REQUIRE(r.per_shard() == shard_counts({{{0, 0}, 16}, {{0, 1}, 16}, {{1, 0}, 8}, {{1, 1}, 8}}));
+        for (unsigned t = 0; t < 3; ++t) {
+            auto cells = r.per_shard(engine_rack::table(t));
+            for (unsigned s = 0; s < 2; ++s) {
+                const auto on_big = cells[{0, s}];
+                const auto on_small = cells[{1, s}];
+                BOOST_REQUIRE(on_big >= 5 && on_big <= 6);
+                BOOST_REQUIRE(on_small >= 2 && on_small <= 3);
+            }
+        }
+    }
+}
+
+// 2 tablets and a second node joins, as in test_truncate_with_tablets. Every per-table
+// band is [0, 1] on four shards, so only the node totals (band [1, 1]) move one.
+SEASTAR_THREAD_TEST_CASE(test_engine_totals_spread_two_tablets_over_a_new_node) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto r = engine_rack::make({100 * gib, 100 * gib});
+    for (unsigned i = 0; i < 2; ++i) {
+        r.tablets.push_back({engine_rack::table(0), tablet_id(i), 0, 0, i});
+    }
+    sblb::engine_config cfg;
+    sblb::persistent_state st;
+    auto plan = sblb::make_plan(cfg, st, r.input(), [] (uint32_t, tablet_replica, tablet_replica) { return true; }).get();
+    BOOST_REQUIRE_EQUAL(plan.size(), 1);
+    BOOST_REQUIRE(plan.front().dst.host == r.hosts[1]);
+}
+
+// Every shard total exactly at its share: a one-tablet cell fix unsettles two totals
+// and still wins; the totals are then restored by a move of another table.
+SEASTAR_THREAD_TEST_CASE(test_engine_cell_repair_is_not_blocked_by_exact_totals) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto r = engine_rack::make({100 * gib, 100 * gib});
+    const auto big = engine_rack::table(0);
+    const std::array<unsigned, 4> counts{3, 3, 3, 1}; // of the 10-tablet table, per shard
+    unsigned i = 0;
+    unsigned j = 0;
+    for (unsigned s = 0; s < 4; ++s) {
+        for (unsigned k = 0; k < counts[s]; ++k) {
+            r.tablets.push_back({big, tablet_id(i++), gib, s / 2, s % 2});
+        }
+        for (unsigned k = counts[s]; k < 10; ++k) {
+            r.tablets.push_back({engine_rack::table(1 + j), tablet_id(0), gib, s / 2, s % 2});
+            ++j;
+        }
+    }
+    r.converge(sblb::engine_config{});
+    auto cells = r.per_shard(big);
+    for (const auto& [k, c] : cells) {
+        BOOST_REQUIRE_GE(c, size_t(2));
+    }
+    BOOST_REQUIRE(r.per_shard() == shard_counts({{{0, 0}, 10}, {{0, 1}, 10}, {{1, 0}, 10}, {{1, 1}, 10}}));
+}
+
+// Two nodes with equal disk utilization. Table 0 is all on node 0, table 1 all on
+// node 1, table 2 is spread evenly. Bytes justify no move; the per-table counts do.
+SEASTAR_THREAD_TEST_CASE(test_engine_spreads_tables_concentrated_on_opposite_nodes) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto r = engine_rack::make({100 * gib, 100 * gib});
+    for (unsigned i = 0; i < 16; ++i) {
+        r.tablets.push_back({engine_rack::table(0), tablet_id(i), gib, 0, i % 2});
+        r.tablets.push_back({engine_rack::table(1), tablet_id(i), gib, 1, i % 2});
+        r.tablets.push_back({engine_rack::table(2), tablet_id(i), gib, i % 2, (i / 2) % 2});
+    }
+    auto moves = r.converge(sblb::engine_config{});
+    testlog.info("{} moves", moves);
+    for (unsigned t = 0; t < 3; ++t) {
+        BOOST_REQUIRE(r.per_shard(engine_rack::table(t)) == shard_counts({{{0, 0}, 4}, {{0, 1}, 4}, {{1, 0}, 4}, {{1, 1}, 4}}));
+    }
+}
+
+// A small table with all its tablets on one shard, next to a large balanced table.
+// Its bytes are negligible; it is spread over all the shards anyway.
+SEASTAR_THREAD_TEST_CASE(test_engine_spreads_small_table_from_one_shard) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto r = engine_rack::make({100 * gib, 100 * gib, 100 * gib});
+    for (unsigned i = 0; i < 60; ++i) {
+        r.tablets.push_back({engine_rack::table(0), tablet_id(i), gib, i % 3, (i / 3) % 2});
+    }
+    for (unsigned i = 0; i < 6; ++i) {
+        r.tablets.push_back({engine_rack::table(1), tablet_id(i), uint64_t(1) << 20, 0, 0});
+    }
+    r.converge(sblb::engine_config{});
+    for (const auto& [shard, count] : r.per_shard(engine_rack::table(1))) {
+        BOOST_REQUIRE_EQUAL(count, 1);
+    }
+    for (const auto& [shard, count] : r.per_shard(engine_rack::table(0))) {
+        BOOST_REQUIRE_EQUAL(count, 10);
+    }
+}
+
+// From a converged placement, tablet sizes drifting by up to 5% and a node reporting
+// 2% less capacity plan nothing.
+SEASTAR_THREAD_TEST_CASE(test_engine_ignores_noise_within_tolerance) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto r = engine_rack::make({100 * gib, 100 * gib, 100 * gib});
+    for (unsigned t = 0; t < 2; ++t) {
+        for (unsigned i = 0; i < 30; ++i) {
+            r.tablets.push_back({engine_rack::table(t), tablet_id(i), gib, i % 3, (i / 3) % 2});
+        }
+    }
+    sblb::engine_config cfg;
+    sblb::persistent_state st;
+    BOOST_REQUIRE(r.plan(cfg, st).empty());
+
+    auto jittered = r;
+    std::mt19937 gen(1);
+    std::uniform_real_distribution<double> factor(0.95, 1.05);
+    for (auto& t : jittered.tablets) {
+        t.size = uint64_t(double(t.size) * factor(gen));
+    }
+    BOOST_REQUIRE(jittered.plan(cfg, st).empty());
+
+    auto dipped = r;
+    dipped.capacity[0] = dipped.capacity[0] * 98 / 100;
+    BOOST_REQUIRE(dipped.plan(cfg, st).empty());
+}
+
+// Tablet counts are balanced, but node 0 holds bigger tablets and is at 93%, above the
+// safety threshold. It is brought below the threshold.
+SEASTAR_THREAD_TEST_CASE(test_engine_relieves_node_above_safety_threshold) {
+    constexpr uint64_t mib = uint64_t(1) << 20;
+    auto r = engine_rack::make({100000 * mib, 100000 * mib, 100000 * mib});
+    for (unsigned i = 0; i < 60; ++i) {
+        const unsigned node = i % 3;
+        r.tablets.push_back({engine_rack::table(0), tablet_id(i), (node == 0 ? 4650 : 4000) * mib, node, (i / 3) % 2});
+    }
+    sblb::engine_config cfg;
+    BOOST_REQUIRE_GT(r.util(0), cfg.u_high);
+    auto moves = r.converge(cfg);
+    testlog.info("{} moves, utilization {} {} {}", moves, r.util(0), r.util(1), r.util(2));
+    BOOST_REQUIRE_GT(moves, 0);
+    for (unsigned n = 0; n < 3; ++n) {
+        BOOST_REQUIRE_LE(r.util(n), cfg.u_high);
+    }
+}
+
+// Both nodes are at 91%. Table 1 is all on node 0, so its counts ask for moves to
+// node 1, which would raise node 1 further above the safety threshold. Nothing is
+// planned. With the threshold raised out of the way, the table is spread.
+SEASTAR_THREAD_TEST_CASE(test_engine_does_not_trade_safety_for_counts) {
+    constexpr uint64_t mib = uint64_t(1) << 20;
+    auto make = [&] {
+        auto r = engine_rack::make({100000 * mib, 100000 * mib});
+        for (unsigned i = 0; i < 10; ++i) {
+            r.tablets.push_back({engine_rack::table(0), tablet_id(i), 8300 * mib, 0, i % 2, false});
+            r.tablets.push_back({engine_rack::table(0), tablet_id(10 + i), 9100 * mib, 1, i % 2, false});
+        }
+        for (unsigned i = 0; i < 8; ++i) {
+            r.tablets.push_back({engine_rack::table(1), tablet_id(i), 1000 * mib, 0, i % 2});
+        }
+        return r;
+    };
+    sblb::engine_config cfg;
+    {
+        auto r = make();
+        sblb::persistent_state st;
+        BOOST_REQUIRE(r.plan(cfg, st).empty());
+    }
+    {
+        auto r = make();
+        cfg.u_high = 0.96;
+        r.converge(cfg);
+        BOOST_REQUIRE_GT(r.on_node(engine_rack::table(1), 1), 0);
+    }
+}
+
+// The safety threshold set to 0.97, 0.99 and 1.0 (which counts as 0.99): a node at 99.5%
+// with balanced counts is still relieved below it, by swaps of bigger tablets for
+// smaller ones. Node-disk balancing is out of the way.
+SEASTAR_THREAD_TEST_CASE(test_engine_relieves_node_with_high_safety_threshold) {
+    constexpr uint64_t mib = uint64_t(1) << 20;
+    for (double u_high : {0.97, 0.99, 1.0}) {
+        auto r = engine_rack::make({100000 * mib, 100000 * mib, 100000 * mib});
+        for (unsigned i = 0; i < 60; ++i) {
+            const unsigned node = i % 3;
+            r.tablets.push_back({engine_rack::table(0), tablet_id(i), (node == 0 ? 4975 : 4000) * mib, node, (i / 3) % 2});
+        }
+        sblb::engine_config cfg;
+        cfg.u_high = u_high;
+        cfg.disk_high = 10.0;
+        auto moves = r.converge(cfg);
+        testlog.info("u_high {}: {} moves, utilization {} {} {}", u_high, moves, r.util(0), r.util(1), r.util(2));
+        BOOST_REQUIRE_LE(r.util(0), std::min(u_high, 0.99));
+    }
+}
+
+// A node without capacity gets no share and takes no tablets.
+SEASTAR_THREAD_TEST_CASE(test_engine_skips_node_without_capacity) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto r = engine_rack::make({100 * gib, 0, 100 * gib});
+    for (unsigned i = 0; i < 40; ++i) {
+        r.tablets.push_back({engine_rack::table(0), tablet_id(i), gib, 0, i % 2});
+    }
+    r.converge(sblb::engine_config{});
+    BOOST_REQUIRE_EQUAL(r.on_node(engine_rack::table(0), 1), 0);
+    BOOST_REQUIRE_EQUAL(r.on_node(engine_rack::table(0), 0), 20);
+    BOOST_REQUIRE_EQUAL(r.on_node(engine_rack::table(0), 2), 20);
+}
+
+// DC-wide scope: tablet 0 already has a replica on node 2 and may not go there. Equal
+// sizes make it both the smallest and the largest candidate of the overloaded shard;
+// another tablet of that shard is moved instead.
+SEASTAR_THREAD_TEST_CASE(test_engine_moves_another_tablet_when_one_may_not_go) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto r = engine_rack::make({100 * gib, 100 * gib, 100 * gib});
+    const std::array<unsigned, 6> counts{4, 2, 2, 2, 2, 0}; // per (node, shard)
+    unsigned i = 0;
+    for (unsigned s = 0; s < counts.size(); ++s) {
+        for (unsigned k = 0; k < counts[s]; ++k) {
+            r.tablets.push_back({engine_rack::table(0), tablet_id(i++), gib, s / 2, s % 2});
+        }
+    }
+    r.may_go = [] (const engine_rack::tablet& t, unsigned node) { return !(t.id == tablet_id(0) && node == 2); };
+    r.converge(sblb::engine_config{});
+    for (const auto& [shard, count] : r.per_shard()) {
+        BOOST_REQUIRE_EQUAL(count, 2);
+    }
+    BOOST_REQUIRE_EQUAL(r.tablets[0].node, 0);
+}
+
+// One node, every table with one tablet, all on shard 0. The smallest tablet belongs to a
+// strongly consistent table, which may not change shard; the shard totals are balanced
+// with the other tables.
+SEASTAR_THREAD_TEST_CASE(test_engine_balances_totals_around_strongly_consistent_tablets) {
+    constexpr uint64_t mib = uint64_t(1) << 20;
+    auto r = engine_rack::make({100000 * mib});
+    r.tablets.push_back({engine_rack::table(0), tablet_id(0), mib, 0, 0});
+    for (unsigned t = 1; t < 4; ++t) {
+        r.tablets.push_back({engine_rack::table(t), tablet_id(0), 1000 * mib, 0, 0});
+    }
+    r.strongly_consistent.insert(engine_rack::table(0));
+    r.converge(sblb::engine_config{});
+    BOOST_REQUIRE(r.per_shard() == shard_counts({{{0, 0}, 2}, {{0, 1}, 2}}));
+    BOOST_REQUIRE_EQUAL(r.tablets[0].shard, 0);
+}
+
+// Node 1 is at 97%. With the safety and node-disk measures out of the way, the counts
+// of table 1 ask for a move to it, which would end above the critical utilization.
+// Nothing is planned. With the critical limit lifted, the move is planned.
+SEASTAR_THREAD_TEST_CASE(test_engine_does_not_fill_a_node_past_critical) {
+    constexpr uint64_t mib = uint64_t(1) << 20;
+    auto r = engine_rack::make({100000 * mib, 100000 * mib});
+    for (unsigned i = 0; i < 2; ++i) {
+        r.tablets.push_back({engine_rack::table(0), tablet_id(i), 48500 * mib, 1, i, false});
+    }
+    for (unsigned i = 0; i < 8; ++i) {
+        r.tablets.push_back({engine_rack::table(1), tablet_id(i), 2000 * mib, 0, i % 2});
+    }
+    sblb::engine_config cfg;
+    cfg.u_high = 1.0;
+    cfg.disk_high = 10.0;
+    sblb::persistent_state st;
+    BOOST_REQUIRE(r.plan(cfg, st).empty());
+    cfg.critical = 1.0;
+    auto moves = r.plan(cfg, st);
+    BOOST_REQUIRE(!moves.empty());
+    BOOST_REQUIRE(moves.front().dst.host == r.hosts[1]);
+}
+
+// Random placement of four tables with different tablet sizes on nodes with different
+// capacities. With frozen inputs no placement occurs twice, and the rounds end with an
+// empty plan.
+SEASTAR_THREAD_TEST_CASE(test_engine_converges_without_repeating_a_placement) {
+    constexpr uint64_t mib = uint64_t(1) << 20;
+    auto r = engine_rack::make({100000 * mib, 150000 * mib, 200000 * mib});
+    std::mt19937 gen(7);
+    const std::array<unsigned, 4> tablet_counts{20, 7, 33, 1};
+    const std::array<uint64_t, 4> tablet_sizes{500, 3000, 1500, 100};
+    std::uniform_real_distribution<double> factor(0.5, 1.5);
+    std::uniform_int_distribution<unsigned> node(0, 2);
+    std::uniform_int_distribution<unsigned> shard(0, 1);
+    for (unsigned t = 0; t < tablet_counts.size(); ++t) {
+        for (unsigned i = 0; i < tablet_counts[t]; ++i) {
+            r.tablets.push_back({engine_rack::table(t), tablet_id(i), uint64_t(double(tablet_sizes[t] * mib) * factor(gen)), node(gen), shard(gen)});
+        }
+    }
+    auto placement = [&] {
+        std::vector<std::pair<unsigned, unsigned>> p;
+        for (const auto& t : r.tablets) {
+            p.emplace_back(t.node, t.shard);
+        }
+        return p;
+    };
+    sblb::engine_config cfg;
+    sblb::persistent_state st;
+    std::set<std::vector<std::pair<unsigned, unsigned>>> seen{placement()};
+    size_t rounds = 0;
+    while (true) {
+        auto moves = r.plan(cfg, st);
+        if (moves.empty()) {
+            break;
+        }
+        r.apply(moves);
+        BOOST_REQUIRE(seen.insert(placement()).second);
+        BOOST_REQUIRE_LT(++rounds, 200);
+    }
+    testlog.info("converged in {} rounds", rounds);
+}
+
+// Disk capacities 1 : 2.7, equal tablet sizes, everything on the small node. Counts
+// follow the capacity shares and the utilization is equal within the tolerance.
+SEASTAR_THREAD_TEST_CASE(test_engine_counts_follow_unequal_disks) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto r = engine_rack::make({100 * gib, 270 * gib});
+    for (unsigned i = 0; i < 75; ++i) {
+        r.tablets.push_back({engine_rack::table(0), tablet_id(i), gib, 0, i % 2});
+    }
+    sblb::engine_config cfg;
+    r.converge(cfg);
+    auto cells = r.per_shard();
+    testlog.info("per shard {}, utilization {} {}", cells, r.util(0), r.util(1));
+    for (unsigned s = 0; s < 2; ++s) {
+        BOOST_REQUIRE_EQUAL((cells[{0, s}]), 10);
+        BOOST_REQUIRE((cells[{1, s}]) >= 27 && (cells[{1, s}]) <= 28);
+    }
+    BOOST_REQUIRE_LE(std::abs(r.util(0) - r.util(1)), cfg.disk_high);
+}
+
+// Equal disks, 8 and 16 shards. The nodes get equal counts, so a shard of the 8-shard
+// node holds twice the tablets of a shard of the 16-shard node.
+SEASTAR_THREAD_TEST_CASE(test_engine_counts_follow_unequal_shard_counts) {
+    constexpr uint64_t gib = uint64_t(1) << 30;
+    auto r = engine_rack::make({100 * gib, 100 * gib});
+    r.node_shards = {8, 16};
+    for (unsigned i = 0; i < 96; ++i) {
+        r.tablets.push_back({engine_rack::table(0), tablet_id(i), gib / 2, 0, i % 8});
+    }
+    r.converge(sblb::engine_config{});
+    for (const auto& [shard, count] : r.per_shard()) {
+        BOOST_REQUIRE_EQUAL(count, shard.first == 0 ? 6 : 3);
+    }
+}
+
+// Node 0 is at 93% and node 1, ten times bigger, at 94%. The counts of table 1 ask for
+// moves from node 0 to node 1. A byte counts less on the bigger node, so the safety
+// measure would fall, but node 1 is the fuller one and would end fuller. Nothing is
+// planned. With node 1 at 85% the moves are planned.
+SEASTAR_THREAD_TEST_CASE(test_engine_does_not_fill_a_fuller_node_above_the_safety_threshold) {
+    constexpr uint64_t mib = uint64_t(1) << 20;
+    auto make = [&] (uint64_t node1_filler) {
+        auto r = engine_rack::make({100000 * mib, 1000000 * mib});
+        for (unsigned i = 0; i < 2; ++i) {
+            r.tablets.push_back({engine_rack::table(0), tablet_id(i), 44500 * mib, 0, i % 2, false});
+        }
+        for (unsigned i = 0; i < 10; ++i) {
+            r.tablets.push_back({engine_rack::table(0), tablet_id(2 + i), node1_filler * mib, 1, i % 2, false});
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            r.tablets.push_back({engine_rack::table(1), tablet_id(i), 1000 * mib, 0, i % 2});
+        }
+        return r;
+    };
+    sblb::engine_config cfg;
+    {
+        auto r = make(94000);
+        sblb::persistent_state st;
+        BOOST_REQUIRE(r.plan(cfg, st).empty());
+    }
+    {
+        auto r = make(85000);
+        r.converge(cfg);
+        BOOST_REQUIRE_GT(r.on_node(engine_rack::table(1), 1), 0);
+    }
+}
+
+// Node 0 is at 95%, node 1 at 85%, and nodes 2 and 3 at 20%. The tablets of node 0 may
+// only go to node 1, as when the two big nodes already hold a replica of each. Node 1 is
+// above the mean utilization, but below the safety threshold, so node 0 is relieved to it.
+SEASTAR_THREAD_TEST_CASE(test_engine_relieves_node_above_safety_threshold_to_a_node_above_the_mean) {
+    constexpr uint64_t mib = uint64_t(1) << 20;
+    auto r = engine_rack::make({100000 * mib, 100000 * mib, 100000 * mib, 100000 * mib});
+    const uint64_t filler[] = {42500, 40500, 8000, 8000};
+    for (unsigned n = 0; n < 4; ++n) {
+        for (unsigned i = 0; i < 2; ++i) {
+            r.tablets.push_back({engine_rack::table(0), tablet_id(2 * n + i), filler[n] * mib, n, i, false});
+        }
+        // The counts of table 1 are balanced: 2 per shard. Only node 0's may move.
+        for (unsigned i = 0; i < 4; ++i) {
+            r.tablets.push_back({engine_rack::table(1), tablet_id(4 * n + i), (n == 0 ? 2500 : 1000) * mib, n, i % 2, n == 0});
+        }
+    }
+    r.may_go = [] (const engine_rack::tablet&, unsigned node) { return node < 2; };
+    sblb::engine_config cfg;
+    BOOST_REQUIRE_GT(r.util(0), cfg.u_high);
+
+    r.converge(cfg);
+
+    BOOST_REQUIRE_LE(r.util(0), cfg.u_high);
+    BOOST_REQUIRE_LE(r.util(1), cfg.u_high);
+}
+
+// Node 0 is at 60% and node 1 at 10%, with balanced counts, so only bytes ask for moves.
+// The tablets of the six fullest shards of node 0 may not go to node 1; those of its
+// other two shards may. The fullest shards do not use up the shortlist of sources.
+SEASTAR_THREAD_TEST_CASE(test_engine_balances_bytes_past_shards_whose_tablets_may_not_go) {
+    constexpr uint64_t mib = uint64_t(1) << 20;
+    auto r = engine_rack::make({100000 * mib, 100000 * mib});
+    r.shards_per_node = 8;
+    for (unsigned i = 0; i < 16; ++i) {
+        const unsigned shard = i / 2;
+        r.tablets.push_back({engine_rack::table(1), tablet_id(i), (shard < 6 ? 4000 : 3000) * mib, 0, shard});
+        r.tablets.push_back({engine_rack::table(1), tablet_id(16 + i), 625 * mib, 1, shard});
+    }
+    r.may_go = [] (const engine_rack::tablet& t, unsigned node) {
+        return node == 0 || t.id.value() >= 12;
+    };
+    sblb::engine_config cfg;
+    sblb::persistent_state st;
+    const double before = r.util(0);
+
+    auto moves = r.plan(cfg, st);
+
+    BOOST_REQUIRE(!moves.empty());
+    r.apply(moves);
+    BOOST_REQUIRE_LT(r.util(0), before);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_balancing_heterogeneous_cluster) {
