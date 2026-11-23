@@ -12,7 +12,8 @@ from typing import Tuple
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import gather_safely, unique_name, wait_for, Host
-from test.cluster.util import ensure_raft_group_leader_on, get_topology_coordinator, create_new_test_keyspace, new_test_keyspace, new_test_table, reconnect_driver
+from test.cluster.util import ensure_raft_group_leader_on, get_topology_coordinator, create_new_test_keyspace, new_test_keyspace, new_test_table, \
+    reconnect_driver, DEFAULT_CMDLINE, wait_for_leader, get_table_raft_group_id
 from test.pylib.internal_types import HostID, ServerInfo
 from cassandra import InvalidRequest, ReadTimeout, Unavailable, WriteTimeout, WriteFailure
 from cassandra.cluster import ConsistencyLevel
@@ -38,14 +39,6 @@ import asyncio
 
 
 logger = logging.getLogger(__name__)
-
-
-DEFAULT_CMDLINE = [
-        '--logger-log-level', 'sc_groups_manager=debug',
-        '--logger-log-level', 'sc_coordinator=debug',
-        '--logger-log-level', 'sc_state_machine=debug',
-        '--logger-log-level', 'raft_groups_storage=debug'
-    ]
 
 
 class _Timex(ctypes.Structure):
@@ -138,22 +131,6 @@ def leaseguard_config(request):
             'strong_consistency_lease_duration_in_ms': LEASE_TEST_DURATION_MS}
 
 
-async def wait_for_leader(manager: ScyllaClusterManager, s: ServerInfo, group_id: str,
-                          expected_host_id: str | None = None, timeout: float = 60):
-    """Wait until `s` reports a leader for `group_id` - with `expected_host_id`, until it
-    reports that one.
-
-    current_leader() on a follower is the last leader it heard from, so a replica that a
-    migration has just removed keeps being reported until the follower's election timeout
-    fires. A caller that knows which node has to end up leading must wait that window out
-    instead of asserting on the first reading.
-    """
-    async def get_leader_host_id():
-        result = await manager.api.get_raft_leader(s.ip_addr, group_id)
-        return result if expected_host_id is None or result == expected_host_id else None
-    label = f"group {group_id} to be led by {expected_host_id}" if expected_host_id else f"a leader of group {group_id}"
-    return await wait_for(get_leader_host_id, time.time() + timeout, label=label)
-
 async def collect_all_raft_state(cql, host):
     state = {}
     # vote_term and snapshot_idx are regular columns and the table has no
@@ -223,11 +200,6 @@ async def assert_no_cross_shard_routing(manager: ScyllaClusterManager, server: S
             f"Sharder routed token {token} to shard {shard}, "
             f"but partitioner computed shard {shard_from_partitioner}."
         )
-
-async def get_table_raft_group_id(manager: ScyllaClusterManager, ks: str, table: str):
-    table_id = await manager.get_table_id(ks, table)
-    rows = await manager.get_cql().run_async(f"SELECT raft_group_id FROM system.tablets where table_id = {table_id}")
-    return str(rows[0].raft_group_id)
 
 async def expect_retry_before_timeout(manager: ScyllaClusterManager, server: ServerInfo, query: str,
                                       error: type[Exception], retries_metric: str, reason: str, scale_timeout,
