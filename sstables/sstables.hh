@@ -1177,10 +1177,6 @@ public:
     // This will change sstable level only in memory.
     void set_sstable_level(uint32_t);
 
-    void generate_new_run_identifier() {
-        _run_identifier = run_id::create_random_id();
-    }
-
     // Changes the run identifier in memory only. The Scylla metadata keeps the one stored on
     // disk, so the sstable is known by that one again once it's loaded again.
     // Sstable sets index their sstables by run identifier. So once this is called, the sstable
