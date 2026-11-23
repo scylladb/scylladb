@@ -1106,6 +1106,62 @@ SEASTAR_TEST_CASE(test_db_config_backed_option_applies_to_db_config_and_restores
     });
 }
 
+// The tablet balancer options are db::config-backed at the CLUSTER scope, so that the
+// topology coordinator reads the same values whichever node runs it. An override applies on
+// every shard, values outside the options' rules are rejected, and removing the overrides
+// restores the node's own values.
+SEASTAR_TEST_CASE(test_tablet_load_balancer_options_are_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& cfg = e.db_config();
+        auto& mgr = e.cluster_config_manager();
+        const auto dc = e.shared_token_metadata().local().get()->get_topology().get_datacenter();
+        auto on_every_shard = [&] (auto get, auto expected) {
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+                BOOST_REQUIRE_EQUAL(smp::submit_to(shard, [&] { return get(); }).get(), expected);
+            }
+        };
+        auto algorithm = [&] { return cfg.tablet_load_balancer_algorithm(); };
+        auto u_high = [&] { return cfg.tablet_load_balancer_safety_threshold(); };
+        auto disk_high = [&] { return cfg.tablet_load_balancer_utilization_tolerance(); };
+        auto check = [&] (sstring a, double u, double d) {
+            on_every_shard(algorithm, a);
+            on_every_shard(u_high, u);
+            on_every_shard(disk_high, d);
+        };
+        const auto own = std::make_tuple(algorithm(), u_high(), disk_high());
+
+        // The test environment may run with either algorithm, so set both in turn.
+        e.execute_cql("ALTER CLUSTER WITH tablet_load_balancer_algorithm = 'size-based'").get();
+        e.execute_cql("ALTER CLUSTER WITH tablet_load_balancer_safety_threshold = 1").get();
+        e.execute_cql("ALTER CLUSTER WITH tablet_load_balancer_utilization_tolerance = 0.1").get();
+        mgr.local().refresh().get();
+        check("size-based", 1, 0.1);
+
+        e.execute_cql("ALTER CLUSTER WITH tablet_load_balancer_algorithm = 'pressure'").get();
+        e.execute_cql("ALTER CLUSTER WITH tablet_load_balancer_safety_threshold = 0.8").get();
+        mgr.local().refresh().get();
+        check("pressure", 0.8, 0.1);
+
+        for (auto stmt : {
+                sstring("ALTER CLUSTER WITH tablet_load_balancer_algorithm = 'fast'"),
+                sstring("ALTER CLUSTER WITH tablet_load_balancer_safety_threshold = 0"),
+                sstring("ALTER CLUSTER WITH tablet_load_balancer_safety_threshold = 1.5"),
+                sstring("ALTER CLUSTER WITH tablet_load_balancer_utilization_tolerance = 1"),
+                sstring("ALTER CLUSTER WITH tablet_load_balancer_utilization_tolerance = -0.1"),
+                seastar::format("ALTER DATACENTER \"{}\" WITH tablet_load_balancer_algorithm = 'size-based'", dc)}) {
+            BOOST_REQUIRE_THROW(e.execute_cql(stmt).get(), exceptions::invalid_request_exception);
+        }
+        mgr.local().refresh().get();
+        check("pressure", 0.8, 0.1);
+
+        for (auto name : {"tablet_load_balancer_algorithm", "tablet_load_balancer_safety_threshold", "tablet_load_balancer_utilization_tolerance"}) {
+            e.execute_cql(seastar::format("ALTER CLUSTER WITH {} = null", name)).get();
+        }
+        mgr.local().refresh().get();
+        std::apply(check, own);
+    });
+}
+
 // A callback registered after the manager is ready gets its initial delivery without a
 // further config write or an explicit refresh: the registration requests the pass itself.
 SEASTAR_TEST_CASE(test_callback_registered_after_ready_gets_initial_delivery) {

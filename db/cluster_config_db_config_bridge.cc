@@ -181,6 +181,9 @@ cluster_config_db_config_bridge::cluster_config_db_config_bridge(sharded<cluster
     };
 
     bind_entry(cfg.tablets_per_shard_goal);
+    bind_entry(cfg.tablet_load_balancer_algorithm);
+    bind_entry(cfg.tablet_load_balancer_safety_threshold);
+    bind_entry(cfg.tablet_load_balancer_utilization_tolerance);
 
     // Every db_config option needs a binding above, or an accepted ALTER would do nothing.
     for (const auto& opt : cluster_config_registry::options()) {
