@@ -1891,6 +1891,14 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "drops its tablets from the repair request without reporting them as failed. Cancelling a transition which was "
         "adding a replica leaves that tablet below its replication factor until balancing is enabled again. Callers of the "
         "API can pass their own grace period, which overrides this. 0, the default, cancels nothing.")
+    , tablet_load_balancer_algorithm(this, "tablet_load_balancer_algorithm", liveness::LiveUpdate, value_status::Used, "current",
+        "Tablet load balancing algorithm for the inter-node and intra-node balancing phases. Can be set to the following values:\n"
+        "\tcurrent: the existing balancer (default).\n"
+        "\tpressure: candidates graded by the change they cause in three imbalance measures: disk safety, tablet counts and node utilization (experimental).")
+    , tablet_load_balancer_u_high(this, "tablet_load_balancer_u_high", liveness::LiveUpdate, value_status::Used, 0.90,
+        "pressure balancer: safety threshold. A node above it is relieved, and a migration may bring a node above it, or further above it, only if it relieves a fuller node. Values above 0.99 count as 0.99.")
+    , tablet_load_balancer_disk_high(this, "tablet_load_balancer_disk_high", liveness::LiveUpdate, value_status::Used, 0.05,
+        "pressure balancer: tolerance of a node's utilization around the mean, beyond which node-disk balancing starts (scaled down as the cluster fills).")
     /**
     * @Group Ungrouped properties
     */
