@@ -31,6 +31,7 @@ Syntax
    nodetool [(-h <host> | --host <host>)] [(-p <port> | --port <port>)] cluster backup
                [--keyspaces <keyspace>]...
                [--table <table>[,<table>...]]
+               [--tables <keyspace>[:<table>[,<table>...]]]...
                [(-s <snapshot> | --snapshot <snapshot>)]
                (-l | --location) <dc>,<endpoint>,<bucket>[,<prefix>]
                [(-l | --location) <dc2>,<endpoint2>,<bucket2>[,<prefix2>]]...
@@ -83,6 +84,15 @@ ScyllaDB nodetool cluster backup command supports the following options:
   ::
 
      nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot --keyspaces mykeyspace --table team_roster
+
+- ``--tables`` backs up tables from any number of keyspaces, as ``<keyspace>[:<table>[,<table>...]]``. Repeat it for each keyspace.
+  A keyspace given without tables selects all of its tables. This option cannot be combined with ``--keyspaces`` or ``--table``.
+
+  For example, to back up two tables of ``mykeyspace`` and all tables of ``yourkeyspace`` from one snapshot:
+
+  ::
+
+     nodetool cluster backup --location dc1,s3.us-east-2.amazonaws.com,bucket-foo,backups/mysnapshot --snapshot mysnapshot --tables mykeyspace:team_roster,team_players --tables yourkeyspace
 
 - ``--move-files`` moves the SSTable files instead of copying them: each node deletes the SSTable files it uploaded from its local disk.
 
