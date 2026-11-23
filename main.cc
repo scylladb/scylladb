@@ -1871,6 +1871,9 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             };
             auto tablets_per_shard_goal_observer = cfg->tablets_per_shard_goal.observe(notify_topology);
             auto tablets_initial_scale_factor_observer = cfg->tablets_initial_scale_factor.observe(notify_topology);
+            auto tablet_load_balancer_algorithm_observer = cfg->tablet_load_balancer_algorithm.observe(notify_topology);
+            auto tablet_load_balancer_safety_threshold_observer = cfg->tablet_load_balancer_safety_threshold.observe(notify_topology);
+            auto tablet_load_balancer_utilization_tolerance_observer = cfg->tablet_load_balancer_utilization_tolerance.observe(notify_topology);
 
             // Fail on a gossiper seeds lookup error only if the node is not bootstrapped.
             const bool fail_on_lookup_error = !sys_ks.local().bootstrap_complete();

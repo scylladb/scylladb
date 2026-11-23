@@ -1960,7 +1960,8 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , size_based_balance_threshold_percentage(this, "size_based_balance_threshold_percentage", liveness::LiveUpdate, value_status::Used, 1.0,
         "Sets the maximum difference in percentages between the most loaded and least loaded nodes, below which the load balancer considers nodes balanced.")
     , minimal_tablet_size_for_balancing(this, "minimal_tablet_size_for_balancing", liveness::LiveUpdate, value_status::Used, service::default_target_tablet_size / 100,
-        "Sets the minimal tablet size for the load balancer. For any tablet smaller than this, the balancer will use this size instead of the actual tablet size.")
+        "Sets the minimal tablet size for the load balancer. For any tablet smaller than this, the balancer will use this size instead of the actual tablet size. "
+        "The pressure balancer (tablet_load_balancer_algorithm) uses the actual sizes.")
     , tablet_transition_abort_grace_period_in_seconds(this, "tablet_transition_abort_grace_period_in_seconds", liveness::LiveUpdate, value_status::Used, 0,
         "Default grace period given to in-flight tablet transitions when disabling tablet balancing. Transitions which can "
         "still be cancelled after it, tablet repairs included, are cancelled; the others are waited for. A cancelled repair "
