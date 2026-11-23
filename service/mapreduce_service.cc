@@ -527,6 +527,7 @@ future<query::mapreduce_result> mapreduce_service::execute_on_this_shard(
                 throw std::runtime_error("mapreduce_service is shutting down");
             }
 
+            co_await utils::get_local_injector().inject("mapreduce_pause_fetch_page", utils::wait_for_message(5min));
             co_await pager->fetch_page(rs_builder, DEFAULT_INTERNAL_PAGING_SIZE, now, timeout);
         }
 
