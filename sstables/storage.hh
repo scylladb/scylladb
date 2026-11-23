@@ -135,6 +135,9 @@ struct clone_cfg {
     // gets a new one. Not compatible with sharing: a shared clone keeps the sstable_id
     // of the source.
     std::optional<sstable_id> sid = {};
+    // If engaged, stored with the clone where set_repaired_at() would, overriding the
+    // value in its Statistics. If not, a clone that rewrites Statistics must carry it there.
+    std::optional<int64_t> repaired_at = {};
 };
 
 class storage {
@@ -204,6 +207,11 @@ public:
     virtual future<uint64_t> free_space() const = 0;
     virtual future<> unlink_component(const sstable& sst, component_type) noexcept = 0;
     virtual future<size_t> num_references(const sstable& sst) const = 0;
+    // Persists repaired_at without rewriting Statistics; it then overrides the
+    // Statistics value on load. Object storage only.
+    virtual future<> set_repaired_at(const sstable& sst, int64_t repaired_at) const = 0;
+    // The value persisted by set_repaired_at() or a clone, if any.
+    virtual future<std::optional<int64_t>> load_repaired_at(const sstable& sst) const = 0;
 
     virtual std::string_view prefix() const  = 0;
     virtual sstring component_fqn(const sstable& sst, component_type type) const  = 0;
