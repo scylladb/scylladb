@@ -9,6 +9,8 @@
 #include "service/mapreduce_service.hh"
 
 #include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/core/future-util.hh>
@@ -302,8 +304,8 @@ public:
         _tr_info(tracing::make_trace_info(tr_state))
     {}
 
-    future<query::mapreduce_result> dispatch_to_node(const locator::effective_replication_map& erm, locator::host_id id, query::mapreduce_request req) {
-        if (_mapreducer._proxy.is_me(erm, id)) {
+    future<query::mapreduce_result> dispatch_to_node(bool is_local, locator::host_id id, query::mapreduce_request req) {
+        if (is_local) {
             co_return co_await dispatch_to_shards_locally(req, _tr_info);
         }
 
@@ -570,11 +572,15 @@ future<> mapreduce_service::uninit_messaging_service() {
     return ser::mapreduce_request_rpc_verbs::unregister(&_messaging);
 }
 
-future<> mapreduce_service::dispatch_range_and_reduce(const locator::effective_replication_map_ptr& erm, retrying_dispatcher& dispatcher, const query::mapreduce_request& req, query::mapreduce_request&& req_with_modified_pr, locator::host_id addr, query::mapreduce_result& shared_accumulator, tracing::trace_state_ptr tr_state) {
+future<> mapreduce_service::dispatch_range_and_reduce(bool is_local, retrying_dispatcher& dispatcher, const query::mapreduce_request& req, query::mapreduce_request&& req_with_modified_pr, locator::host_id addr, query::mapreduce_result& shared_accumulator, tracing::trace_state_ptr tr_state) {
     tracing::trace(tr_state, "Sending mapreduce_request to {}", addr);
     flogger.debug("dispatching mapreduce_request={} to address={}", req_with_modified_pr, addr);
 
-    query::mapreduce_result partial_result = co_await dispatcher.dispatch_to_node(*erm, addr, std::move(req_with_modified_pr));
+    query::mapreduce_result partial_result = co_await dispatcher.dispatch_to_node(is_local, addr, std::move(req_with_modified_pr));
+    co_await merge_partial_result(req, std::move(partial_result), addr, shared_accumulator, tr_state);
+}
+
+future<> mapreduce_service::merge_partial_result(const query::mapreduce_request& req, query::mapreduce_result partial_result, locator::host_id addr, query::mapreduce_result& shared_accumulator, tracing::trace_state_ptr tr_state) {
     auto partial_printer = seastar::value_of([&req, &partial_result] {
         return query::mapreduce_result::printer {
             .functions = get_functions(req),
@@ -641,7 +647,7 @@ future<> mapreduce_service::dispatch_to_vnodes(schema_ptr schema, replica::colum
         locator::host_id addr = vnodes_with_addr.first;
         query::mapreduce_request req_with_modified_pr = req;
         req_with_modified_pr.pr = std::move(vnodes_with_addr.second);
-        co_await dispatch_range_and_reduce(erm, dispatcher, req, std::move(req_with_modified_pr), addr, result, tr_state);
+        co_await dispatch_range_and_reduce(_proxy.is_me(*erm, addr), dispatcher, req, std::move(req_with_modified_pr), addr, result, tr_state);
     });
 }
 
@@ -723,9 +729,17 @@ public:
                     [&] (locator::tablet_replica replica) -> future<> {
                 auto& ranges = _ranges_per_replica.get_map().find(replica)->second;
                 for (const auto& range : ranges) {
-                    auto erm = table().get_effective_replication_map();
-                    if (!_ranges_per_replica.is_up_to_date(erm->get_token_metadata_ptr())) {
-                        co_return;
+                    // The ERM is not held while the range is processed: the
+                    // replica reads it on the shard given by shard_id_hint, and
+                    // its pager takes a fresh ERM for each page. Holding one here
+                    // would block topology changes until the whole range is read.
+                    bool is_local;
+                    {
+                        auto erm = table().get_effective_replication_map();
+                        if (!_ranges_per_replica.is_up_to_date(erm->get_token_metadata_ptr())) {
+                            co_return;
+                        }
+                        is_local = _mapreducer._proxy.is_me(*erm, replica.host);
                     }
 
                     auto it = _ranges_left.find(range);
@@ -734,7 +748,27 @@ public:
                         query::mapreduce_request req_with_modified_pr = _req;
                         req_with_modified_pr.pr = dht::partition_range_vector{range};
                         req_with_modified_pr.shard_id_hint = replica.shard;
-                        co_await _mapreducer.dispatch_range_and_reduce(erm, _dispatcher, _req, std::move(req_with_modified_pr), replica.host, _result, _tr_state);
+                        tracing::trace(_tr_state, "Sending mapreduce_request to {}", replica.host);
+                        flogger.debug("dispatching mapreduce_request={} to address={}", req_with_modified_pr, replica.host);
+                        auto f = co_await coroutine::as_future(_dispatcher.dispatch_to_node(is_local, replica.host, std::move(req_with_modified_pr)));
+                        if (f.failed()) {
+                            auto ex = f.get_exception();
+                            // The topology isn't held while the range is read, so the node
+                            // may lose the tablet in the meantime, e.g. when it is
+                            // decommissioned, and fail the read. Send the range to the
+                            // tablet's new replica instead. Nothing of this range has been
+                            // merged yet, so it is safe to read it again. If the table
+                            // was dropped, the read failed because of that.
+                            if (!_mapreducer._db.local().column_family_exists(_schema->id()) || is_replica_of(replica.host, range)) {
+                                co_await coroutine::return_exception_ptr(std::move(ex));
+                            }
+                            tracing::trace(_tr_state, "{} no longer replicates the range, retrying: {}", replica.host, ex);
+                            flogger.debug("{} no longer replicates range {}, retrying: {}", replica.host, range, ex);
+                            _ranges_left.insert(range);
+                            // The topology changed, so the remaining ranges of this slot are stale.
+                            co_return;
+                        }
+                        co_await _mapreducer.merge_partial_result(_req, f.get(), replica.host, _result, _tr_state);
                     }
 
                     // can potentially stall e.g. with a large tablet count.
@@ -745,6 +779,13 @@ public:
     }
 
 private:
+    bool is_replica_of(locator::host_id host, const dht::partition_range& range) const {
+        auto erm = table().get_effective_replication_map();
+        auto& tablets = erm->get_token_metadata_ptr()->tablets().get_tablet_map(_schema->id());
+        const auto& tablet_info = tablets.get_tablet_info(tablets.get_tablet_id(end_token(range)));
+        return std::ranges::any_of(tablet_info.replicas, [&] (const locator::tablet_replica& r) { return r.host == host; });
+    }
+
     // The motivation for ranges_per_tablet_replica_t is to store
     // a `tablet_replica -> range` mapping that is guaranteed to be
     // consistent with the given topology version
