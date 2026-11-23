@@ -48,8 +48,8 @@ Parameter                                                             Descriptio
 
 ``[<keyspaces...>]`` List of keyspaces. By default, all keyspaces.
 
-The 'cluster snapshot' version of this command will issue the snapshot on all nodes in the cluster, whereas 
-the non-cluster version only operates on the destination node. 
+This command takes the snapshot on the destination node only. To take a snapshot on all nodes in the cluster, see
+:doc:`nodetool cluster snapshot </operating-scylla/nodetool-commands/cluster/snapshot>`.
 
 Examples
 ........
@@ -118,6 +118,7 @@ Additional Resources
 ^^^^^^^^^^^^^^^^^^^^
 
 * :doc:`Backup your data </operating-scylla/procedures/backup-restore/backup>`
+* :doc:`nodetool cluster snapshot </operating-scylla/nodetool-commands/cluster/snapshot>`
 * :doc:`ScyllaDB Snapshots </kb/snapshots>`
 
 .. include:: /rst_include/apache-copyrights.rst
