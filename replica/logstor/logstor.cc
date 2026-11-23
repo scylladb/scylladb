@@ -162,8 +162,8 @@ void space_check::check_under_level() noexcept {
     }
 }
 
-logstor::logstor(logstor_config config, ::cache_tracker& shared_cache_tracker)
-    : _segment_manager(config.segment_manager_cfg)
+logstor::logstor(logstor_config config, ::cache_tracker& shared_cache_tracker, table_catalog& catalog)
+    : _segment_manager(config.segment_manager_cfg, catalog)
     , _write_buffer(write_buffer_ring_config{
             .buffer_size = _segment_manager.get_segment_size(),
             .flush_sg = config.flush_sg,
@@ -191,8 +191,8 @@ logstor::logstor(logstor_config config, ::cache_tracker& shared_cache_tracker)
     });
 }
 
-future<recovery_summary> logstor::do_recovery(table_catalog& catalog) {
-    auto summary = co_await _segment_manager.do_recovery(catalog);
+future<recovery_summary> logstor::do_recovery() {
+    auto summary = co_await _segment_manager.do_recovery();
     _space_check.after_recovery();
     co_return summary;
 }
