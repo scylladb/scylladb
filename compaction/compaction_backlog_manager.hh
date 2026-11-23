@@ -47,6 +47,14 @@ struct rate_stats {
 // Deliberately not a compaction_group_view: a view is scoped to one repair state and
 // is the target a compaction runs against, while a backlog is a property of the whole
 // group, which has a single tracker.
+//
+// FIXME: make the backlog tracker aware of the repair sets. Compaction never compacts
+// sstables of different repair states together, but the group's single tracker counts
+// them together, so a tier mixing them looks ready although no compaction can take it.
+// Each compaction group view should have its own tracker, for its own sstables.
+// See https://scylladb.atlassian.net/browse/SCYLLADB-6565. Waiting for
+// https://github.com/scylladb/scylladb/pull/32224, which makes it much simpler: the
+// trackers will no longer need updating on every sstable move between repair sets.
 class compaction_backlog_source {
 public:
     virtual ~compaction_backlog_source() = default;
