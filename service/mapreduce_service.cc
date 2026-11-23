@@ -218,15 +218,19 @@ class partition_ranges_owned_by_this_shard {
     // the pieces owned by the current shard, using _intersecter.
     const dht::partition_range_vector _partition_ranges;
     size_t _range_idx;
-    std::optional<dht::ring_position_range_sharder> _intersecter;
+    // Taken only when the ranges have to be split with the table's sharder.
+    // When the shard is forced, the ranges are returned as they are, and
+    // holding an ERM would only block topology changes for as long as the
+    // ranges are being read.
     locator::effective_replication_map_ptr _erm;
+    // Refers to the sharder of _erm, so it is declared after it.
+    std::optional<dht::ring_position_range_sharder> _intersecter;
     std::optional<shard_id> forced_shard;
 public:
     partition_ranges_owned_by_this_shard(schema_ptr s, dht::partition_range_vector v, std::optional<shard_id> forced_shard)
         :  _s(s)
         , _partition_ranges(v)
         , _range_idx(0)
-        , _erm(_s->table().get_effective_replication_map())
         , forced_shard(forced_shard)
     {}
 
@@ -265,6 +269,9 @@ public:
                 return std::nullopt;
             }
 
+            if (!_erm) {
+                _erm = _s->table().get_effective_replication_map();
+            }
             _intersecter.emplace(_erm->get_sharder(*_s), std::move(_partition_ranges[_range_idx]));
         }
     }
