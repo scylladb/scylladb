@@ -6502,7 +6502,9 @@ future<locator::load_stats> storage_service::load_stats_for_tablet_based_tables(
     }, locator::load_stats{}, std::plus<locator::load_stats>());
 
     load_stats.capacity[this_host] = _disk_space_monitor->space().capacity;
-    load_stats.critical_disk_utilization[this_host] = _disk_space_monitor->disk_utilization() > _db.local().get_config().critical_disk_utilization_level();
+    // The injection marks the disk numbers as not real, so the node does not act on them, nor should the tablet balancer.
+    load_stats.critical_disk_utilization[this_host] = !utils::get_local_injector().is_enabled("suppress_disk_space_threshold_checks")
+            && _disk_space_monitor->disk_utilization() > _db.local().get_config().critical_disk_utilization_level();
 
     const std::filesystem::space_info si = _disk_space_monitor->space();
     load_stats.capacity[this_host] = si.capacity;

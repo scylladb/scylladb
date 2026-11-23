@@ -57,6 +57,7 @@ struct load_balancer_dc_stats {
     uint64_t stop_batch_size = 0;
     uint64_t cross_rack_collocations = 0;
     uint64_t rebuilds_produced = 0;
+    uint64_t engine_plans = 0;
 
     load_balancer_dc_stats operator-(const load_balancer_dc_stats& other) const {
         return {
@@ -77,6 +78,7 @@ struct load_balancer_dc_stats {
             stop_batch_size - other.stop_batch_size,
             cross_rack_collocations - other.cross_rack_collocations,
             rebuilds_produced - other.rebuilds_produced,
+            engine_plans - other.engine_plans,
         };
     }
 };
