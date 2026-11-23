@@ -328,10 +328,9 @@ public:
     // to consume the future even if the upload fails, or seastar reports it as an ignored
     // exceptional future.
     std::pair<data_sink, future<sstring>> make_upload_sink_and_get_etag(sstring object_name, object_metadata = {}, seastar::abort_source* = nullptr);
-    // Writes the data into temporary "piece" objects of max_parts_per_piece parts
-    // (maximum_parts_in_piece by default) and copies each piece into the target
-    // object, in ranges of at most max_copy_part_size (maximum_part_size by default;
-    // tests lower it, but not below 2 * minimum_part_size).
+    // Uploads up to min(max_parts_per_piece, half the part numbers) parts directly, then the rest as temporary
+    // "piece" objects copied in with UploadPartCopy, in ranges of at most max_copy_part_size (maximum_part_size
+    // by default; tests lower it, but not below 2 * minimum_part_size); tops out near 25 TB.
     data_sink make_upload_jumbo_sink(sstring object_name, object_metadata = {}, std::optional<unsigned> max_parts_per_piece = {},
                                      std::optional<size_t> max_copy_part_size = {}, seastar::abort_source* = nullptr);
     // Same etag contract as make_upload_sink_and_get_etag() above.
