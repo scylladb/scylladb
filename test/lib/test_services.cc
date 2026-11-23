@@ -541,6 +541,11 @@ test_env::db_config() {
     return *_impl->db_config;
 }
 
+gms::feature_service&
+test_env::features() {
+    return _impl->feature_service;
+}
+
 tmpdir&
 test_env::tempdir() noexcept {
     return _impl->dir;

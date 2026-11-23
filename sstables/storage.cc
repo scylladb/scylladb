@@ -31,6 +31,7 @@
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_directory.hh"
 #include "sstables/sstables_manager.hh"
+#include "gms/feature_service.hh"
 #include "sstables/sstable_version.hh"
 #include "sstables/integrity_checked_file_impl.hh"
 #include "sstables/writer.hh"
@@ -1616,7 +1617,10 @@ future<entry_descriptor> object_storage_base::clone_from(sstable& src, generatio
     co_await src.manager().sstables_registry().create_entry(owner(), node_owner, status_creating, *desc.state, desc);
     // Restored sstables are unrepaired: the Statistics of `src` may hold a value its source
     // node overrode on its reference, and `src` is opened without it (upload state).
-    co_await create_reference(sid, gen, node_owner, 0);
+    // Until the feature is enabled no reference overrides Statistics, and a node without
+    // it would clone this one from Statistics, so keep Statistics until then.
+    auto repaired_at = src.manager().get_features().object_storage_repaired_at_in_ref ? std::optional<int64_t>(0) : std::nullopt;
+    co_await create_reference(sid, gen, node_owner, repaired_at);
 
     if (share_components) {
         // The backup can be dropped before this node reference is created. Then the

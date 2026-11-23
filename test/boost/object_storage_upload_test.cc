@@ -20,6 +20,7 @@
 #include <seastar/util/defer.hh>
 
 #include "db/config.hh"
+#include "gms/feature_service.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/object_storage_client.hh"
 #include "utils/error_injection.hh"
@@ -209,11 +210,17 @@ future<> test_persist_repaired_at(test_env_config cfg) {
             BOOST_REQUIRE_EQUAL(clone->get_stats_metadata().repaired_at, 42);
         }
 
-        // A restored sstable is unrepaired, whatever its Statistics (7) or source reference (42) say.
-        auto desc = env.make_storage(schema)->clone_from(*sst, env.new_generation(), {}).get();
-        auto restored = env.manager().make_sstable(schema, env.get_storage_options(), desc.generation, desc.sid, sstable_state::normal, desc.version, desc.format);
-        restored->load(schema->get_sharder()).get();
-        BOOST_REQUIRE_EQUAL(restored->get_stats_metadata().repaired_at, 0);
+        // A restored sstable keeps its Statistics (7) until the feature is enabled, then it is
+        // unrepaired, whatever its Statistics or source reference (42) say.
+        for (int64_t expected : {7, 0}) {
+            if (expected == 0) {
+                env.features().object_storage_repaired_at_in_ref.enable();
+            }
+            auto desc = env.make_storage(schema)->clone_from(*sst, env.new_generation(), {}).get();
+            auto restored = env.manager().make_sstable(schema, env.manager().attach_table_storage(*schema, env.get_storage_options()), desc.generation, desc.sid, sstable_state::normal, desc.version, desc.format);
+            restored->load(schema->get_sharder()).get();
+            BOOST_REQUIRE_EQUAL(restored->get_stats_metadata().repaired_at, expected);
+        }
 
         // An sstable marked for deletion is left alone.
         auto doomed = env.reusable_sst(sst).get();

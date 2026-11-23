@@ -203,6 +203,7 @@ public:
     test_env_compaction_manager& test_compaction_manager();
     reader_concurrency_semaphore& semaphore();
     db::config& db_config();
+    gms::feature_service& features();
     tmpdir& tempdir() noexcept;
     data_dictionary::storage_options get_storage_options() const noexcept;
 
