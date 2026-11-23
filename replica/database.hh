@@ -2120,8 +2120,8 @@ public:
     using is_new_cf = bool_class<struct is_new_cf_tag>;
     // `storage_handle` is the handle to the storage of the table on this shard,
     // see open_table_storage().
-    void add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, sstables::table_storage_handle_ptr storage_handle, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata = nullptr, std::optional<service::storage_mode> storage_mode = std::nullopt);
-    future<> add_column_family_and_make_directory(schema_ptr schema, is_new_cf is_new, std::optional<service::storage_mode> storage_mode = std::nullopt);
+    void add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, sstables::table_storage_handle_ptr storage_handle, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata = nullptr);
+    future<> add_column_family_and_make_directory(schema_ptr schema, is_new_cf is_new);
 
 
     /* throws no_such_column_family if missing */
