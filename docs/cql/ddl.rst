@@ -355,6 +355,19 @@ consistent keyspaces: Raft replicates their writes. A repair of their tables is 
 :doc:`automatic repair </features/automatic-repair>` skips them, and neither the keyspace
 nor its tables accept the automatic repair options.
 
+Tables in a keyspace with `local` or `global` consistency do not support:
+
+- ``counter`` columns
+- materialized views and indexes
+- CDC
+- per-row TTL
+- per-partition rate limits (``per_partition_rate_limit``)
+- large data guardrails (``large_data_guardrails_enabled``)
+- ``paxos_grace_seconds``
+- the ``logstor`` storage engine
+
+The ``speculative_retry`` option has no effect on them.
+
 .. _preferred-rack-option:
 
 Keyspace ``preferred_rack`` option :label-caution:`Experimental`
