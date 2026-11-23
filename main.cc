@@ -2461,7 +2461,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             checkpoint(stop_signal, "initializing paxos store");
             static seastar::sharded<service::paxos::paxos_store> paxos_store;
-            paxos_store.start(std::ref(sys_ks), std::ref(feature_service), std::ref(db), std::ref(mm)).get();
+            paxos_store.start(std::ref(sys_ks), std::ref(feature_service), std::ref(db), std::ref(mm),
+                    std::ref(stop_signal.as_sharded_abort_source())).get();
             auto stop_paxos_store = defer_verbose_shutdown("paxos store", [] {
                 paxos_store.stop().get();
             });
