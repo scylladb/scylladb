@@ -778,7 +778,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_writes_a_frozen_mutation) {
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -823,7 +823,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_rejects_a_key_over_the_frame_key_siz
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -858,7 +858,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_largest_accepted_record_can_be_separated) 
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -889,7 +889,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_after_stop_fails_the_future) {
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
 
@@ -913,7 +913,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_after_short_read) {
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -938,7 +938,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_read_fails_after_two_short_reads) {
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -966,7 +966,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_record_that_does_not_fit_a_segment
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -995,7 +995,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_failed_compaction_returns_its_buffer_to_th
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -1067,7 +1067,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_failing_index_update_returns_it
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -2011,7 +2011,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_write_io_error_signals_disk_error)
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -2058,7 +2058,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_and_separator_flush) {
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -2119,7 +2119,7 @@ public:
         , ls(make_test_logstor_config(dir.path(), logstor_params{
                 .critical_disk_utilization_level = utils::updateable_value<double>(level),
             }), cache.shared_tracker) {
-        test_recovery_catalog no_tables;
+        test_table_catalog no_tables;
         ls.do_recovery(no_tables).get();
         ls.start().get();
         cg.emplace(schema, ls);
@@ -2445,7 +2445,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_discarded_group_does_not_free_its_unflushe
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -2507,7 +2507,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_closed_group_takes_no_separator_writes) {
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -2549,7 +2549,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_write_to_a_closed_group_closes_i
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -2592,7 +2592,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_writers_of_a_group_share_one_buf
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -2673,7 +2673,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_separator_close_waits_for_a_flush_that_sta
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -2988,7 +2988,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_group_compaction_rewrites_live_records) {
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3108,7 +3108,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_needing_more_outputs_than_the_r
 
     shared_logstor_cache cache;
     logstor ls(std::move(cfg), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3185,7 +3185,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_rewrites_records_of_two_schema_
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3252,7 +3252,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_fails_on_mapping_that_does_not_
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3326,7 +3326,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_estimates_the_schema_table_per_
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3368,7 +3368,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_drop_table_state_erases_the_column_mapping
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3413,7 +3413,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_disabled_group_does_not_compact_on_submit)
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3494,7 +3494,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_that_fails_after_a_free_keeps_t
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3594,7 +3594,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_split_compaction_splits_segments_between_t
 
     shared_logstor_cache cache;
     logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3739,7 +3739,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_split_compaction_with_most_records_on_one_
         .segment_size = segment_size,
         .disk_size = segment_count * segment_size,
     }), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3829,7 +3829,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_a_disk_too_small_for_a_write_besid
             exception_predicate::message_contains("reserves for compaction"));
 
     logstor ls(make_config(min_disk_segment_count), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -3866,7 +3866,7 @@ struct reader_test_env {
 
     explicit reader_test_env(bool cache_enabled = false, schema_ptr s = make_kv_schema())
             : schema(std::move(s)) {
-        test_recovery_catalog no_tables;
+        test_table_catalog no_tables;
         ls.do_recovery(no_tables).get();
         ls.start().get();
         cg.emplace(schema, ls, cache_enabled);
@@ -4550,7 +4550,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_stops_while_segment_allocation_fails) {
         .file_size = file_size,
         .disk_size = 8 * file_size,
     }), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
 
     // The pool is empty when the store starts, so the first allocation of the replenisher fails.
@@ -4590,7 +4590,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_write_fails_when_segment_allocation_fails)
         .file_size = file_size,
         .disk_size = 8 * file_size,
     }), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
@@ -4657,7 +4657,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_uses_free_segments_when_file_format_fails)
         .disk_size = 8 * file_size,
         .format_on_startup = false,
     }), cache.shared_tracker);
-    test_recovery_catalog no_tables;
+    test_table_catalog no_tables;
     ls.do_recovery(no_tables).get();
     ls.start().get();
     auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
