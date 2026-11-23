@@ -135,6 +135,7 @@ class raft_group0_client;
 class tablet_virtual_task;
 class task_manager_module;
 class topology_state_machine;
+namespace paxos { class paxos_store; }
 namespace strong_consistency {
     class groups_manager;
 }
@@ -535,7 +536,7 @@ private:
 
 public:
 
-    future<> join_cluster(sharded<service::storage_proxy>& proxy,
+    future<> join_cluster(sharded<service::storage_proxy>& proxy, paxos::paxos_store& paxos_store,
             start_hint_manager start_hm, gms::generation_type new_generation);
 
     void set_group0(service::raft_group0&);
@@ -558,7 +559,9 @@ public:
 private:
     bool is_replacing();
     future<> start_sys_dist_ks() const;
-    future<> join_topology(sharded<service::storage_proxy>& proxy,
+    // Removes `service` from the SERVICES_NOT_READY of this node, and publishes the result.
+    future<> mark_service_ready(std::string_view service);
+    future<> join_topology(sharded<service::storage_proxy>& proxy, paxos::paxos_store& paxos_store,
             std::unordered_set<gms::inet_address> initial_contact_nodes,
             std::unordered_map<locator::host_id, gms::loaded_endpoint_state> loaded_endpoints,
             start_hint_manager start_hm,
@@ -925,6 +928,9 @@ private:
 
     future<> _topology_change_coordinator = make_ready_future<>();
     future<> topology_change_coordinator_fiber(raft::server&, raft::term_t, cdc::generation_service&, sharded<db::system_distributed_keyspace>&, abort_source&);
+
+    // The services this node lists in SERVICES_NOT_READY, as gms::service_* constants. Shard 0 only.
+    std::set<std::string_view> _services_not_ready;
 
     // Those futures hold results of streaming for various operations
     std::optional<shared_future<>> _bootstrap_result;
