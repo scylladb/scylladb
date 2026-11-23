@@ -53,8 +53,9 @@ ScyllaDB nodetool cluster backup command supports the following options:
   By default, a new snapshot is taken, named after the current time, in milliseconds since the Unix epoch.
 
   .. caution:: If the snapshot already exists, it is not extended to the selected tables. Select only the keyspaces and tables
-     that the snapshot includes: a selected table that is not in the snapshot is backed up with a manifest that lists no SSTables,
-     and the backup still reports success.
+     that the snapshot includes. A table named with ``--table`` or ``--tables`` must be in the snapshot, or the backup fails
+     without uploading anything. A table selected through its keyspace is not checked: if it is not in the snapshot,
+     it is backed up with a manifest that lists no SSTables, and the backup still reports success.
 
   .. warning:: Do not back up a snapshot again to a location it was already backed up to successfully.
      The snapshot is recorded as backed up to that location as a whole, not per table, so no further tables are uploaded,
@@ -87,6 +88,7 @@ ScyllaDB nodetool cluster backup command supports the following options:
 
 - ``--tables`` backs up tables from any number of keyspaces, as ``<keyspace>[:<table>[,<table>...]]``. Repeat it for each keyspace.
   A keyspace given without tables selects all of its tables. This option cannot be combined with ``--keyspaces`` or ``--table``.
+  If the snapshot already exists, every table named explicitly must be in it, or the backup fails.
 
   For example, to back up two tables of ``mykeyspace`` and all tables of ``yourkeyspace`` from one snapshot:
 
