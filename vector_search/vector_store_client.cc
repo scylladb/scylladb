@@ -597,6 +597,7 @@ struct vector_store_client::impl {
 
         auto resp = co_await request(operation_type::POST, std::move(path), std::move(content), as);
         if (!resp) {
+            vslogger.error("{}", std::visit(error_visitor{}, resp.error()));
             co_return std::unexpected{std::visit(
                     [](auto&& err) {
                         return ann_error{err};
@@ -686,6 +687,14 @@ struct vector_store_client::impl {
             auto result = co_await _primary_clients.request(method, path, content, as);
             if (success_or_aborted(result) || _secondary_uris.empty()) {
                 co_return result;
+            }
+            if (std::holds_alternative<index_building_error>(result.error())) {
+                // Secondary is tried anyway; this if only picks the returned error. Unless secondary
+                // serves the request, return the primary error, as it tells the index is still building.
+                auto secondary_result = co_await _secondary_clients.request(method, path, content, as);
+                auto served_or_aborted = secondary_result ? secondary_result->status == status_type::ok
+                                                          : std::holds_alternative<vector_store_client::aborted>(secondary_result.error());
+                co_return served_or_aborted ? std::move(secondary_result) : std::move(result);
             }
         }
 
