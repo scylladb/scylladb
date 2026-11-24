@@ -25,6 +25,7 @@
 #include "sstables/partition_index_cache.hh"
 #include "sstables/sstables.hh"
 #include "object_storage_client.hh"
+#include "data_dictionary/data_dictionary.hh"
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature.hh"
@@ -278,6 +279,9 @@ storage_manager::storage_manager(const db::config& cfg, config stm_cfg)
 }
 
 future<> storage_manager::stop() {
+    // Waits until every table_directories_ref is destroyed, and the removals
+    // of directories that they started are done.
+    co_await _table_directories_gate.close();
     for (auto ep : _object_storage_endpoints) {
         if (ep.second.client != nullptr) {
             co_await ep.second.client->close();
@@ -285,6 +289,174 @@ future<> storage_manager::stop() {
     }
 }
 
+
+// The path of the directory of a table relative to its data directory,
+// `<keyspace>/<table>-<id>`. See make_table_storage_options().
+static sstring table_directories_key(const std::filesystem::path& table_dir) {
+    return (table_dir.parent_path().filename() / table_dir.filename()).native();
+}
+
+auto storage_manager::use_table_directories(table_id id, const std::filesystem::path& table_dir) -> table_directories_state_ptr {
+    if (this_shard_id() != 0) {
+        on_internal_error(smlogger, "The directories of tables are tracked on shard 0");
+    }
+    auto key = table_directories_key(table_dir);
+    auto& ts = _table_directories[key];
+    if (!ts) {
+        ts = make_lw_shared<table_directories_state>();
+        ts->key = std::move(key);
+        ts->id = id;
+    }
+    ++ts->pins;
+    return ts;
+}
+
+future<> storage_manager::unuse_table_directories(table_directories_state_ptr ts) noexcept {
+    try {
+        // The check is made under the lock, so it sees the result of a
+        // creation or a removal of the directories that is in progress.
+        auto units = co_await get_units(ts->lock, 1);
+        if (ts->refs == 0 && ts->remove_dirs_when_unreferenced) {
+            co_await utils::get_local_injector().inject("storage_manager_remove_table_directories_wait", utils::wait_for_message(std::chrono::seconds(60)));
+            for (const auto& dir : ts->dirs) {
+                try {
+                    smlogger.info("Removing the directory {} of dropped table {}", dir, ts->id);
+                    co_await remove_table_directory_if_has_no_snapshots(dir);
+                } catch (...) {
+                    smlogger.warn("Failed to remove the directory {} of dropped table {}: {}", dir, ts->id, std::current_exception());
+                }
+            }
+            ts->created = false;
+            ts->remove_dirs_when_unreferenced = false;
+        }
+    } catch (...) {
+        smlogger.warn("Failed to remove the directories of dropped table {}: {}", ts->id, std::current_exception());
+    }
+    // An operation that came during the removal keeps the state. If it adds
+    // a reference, it creates the directories again.
+    if (--ts->pins == 0 && ts->refs == 0) {
+        // Every fiber that holds the state holds a pin on it, and only the
+        // last pin erases it. So the state is still in the map.
+        auto it = _table_directories.find(ts->key);
+        if (it != _table_directories.end() && it->second == ts) {
+            _table_directories.erase(it);
+        } else [[unlikely]] {
+            on_internal_error_noexcept(smlogger, format("The state of the table directory {} is not in the map", ts->key));
+        }
+        ts->unused.set_value();
+    }
+}
+
+// See table_storage_handle.hh.
+class table_directories_ref {
+    storage_manager& _sm;
+    storage_manager::table_directories_state_ptr _ts;
+    // Makes storage_manager::stop() wait for the destructor.
+    gate::holder _holder;
+public:
+    table_directories_ref(storage_manager& sm, storage_manager::table_directories_state_ptr ts, gate::holder holder) noexcept
+        : _sm(sm)
+        , _ts(std::move(ts))
+        , _holder(std::move(holder))
+    {
+        ++_ts->refs;
+    }
+    table_directories_ref(const table_directories_ref&) = delete;
+    table_directories_ref& operator=(const table_directories_ref&) = delete;
+    ~table_directories_ref() {
+        --_ts->refs;
+        // If this was the last reference and the table was dropped, the
+        // directories are removed now. The removal waits for the lock and
+        // for the disk, so it runs in the background, as an operation on the
+        // state. It takes the gate holder over.
+        ++_ts->pins;
+        (void)_sm.unuse_table_directories(std::move(_ts)).finally([holder = std::move(_holder)] {});
+    }
+};
+
+future<table_directories_ref_ptr> storage_manager::acquire_table_directories(table_id id, std::vector<std::filesystem::path> dirs) {
+    auto ts = use_table_directories(id, dirs.front());
+    table_directories_ref_ptr ref;
+    std::exception_ptr ex;
+    try {
+        utils::get_local_injector().enter("storage_manager_acquire_table_directories");
+        auto holder = _table_directories_gate.hold();
+        // Waits for the removal of the directories of a dropped table with
+        // the same directory, if one is running.
+        auto units = co_await get_units(ts->lock, 1);
+        ts->dirs = std::move(dirs);
+        if (!ts->created) {
+            co_await init_table_directories(ts->dirs);
+            ts->created = true;
+        }
+        // The flag is cleared only after the reference is made, which can
+        // fail. Without a reference, nothing would remove the directories
+        // of a dropped table.
+        ref = make_foreign(std::make_unique<table_directories_ref>(*this, ts, std::move(holder)));
+        ts->remove_dirs_when_unreferenced = false;
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await unuse_table_directories(std::move(ts));
+    if (ex) {
+        std::rethrow_exception(std::move(ex));
+    }
+    co_return ref;
+}
+
+future<> storage_manager::drop_table_directories(table_id id, std::vector<std::filesystem::path> dirs) {
+    auto ts = use_table_directories(id, dirs.front());
+    try {
+        // The state of the directories is changed only under the lock, so
+        // that a creation or a removal that is in progress, which reads
+        // `dirs` and the flags across suspension points, sees no change.
+        auto units = co_await get_units(ts->lock, 1);
+        ts->remove_dirs_when_unreferenced = true;
+        ts->dirs = std::move(dirs);
+    } catch (...) {
+        smlogger.warn("Failed to mark the directories of table {} as dropped: {}", id, std::current_exception());
+    }
+    // Removes the directories now if they have no reference.
+    co_await unuse_table_directories(std::move(ts));
+}
+
+future<bool> storage_manager::remove_table_directory_if_unused(table_id id, std::filesystem::path table_dir) {
+    auto ts = use_table_directories(id, table_dir);
+    bool unused = false;
+    try {
+        auto units = co_await get_units(ts->lock, 1);
+        // Other operations in progress don't keep the directories in use. For
+        // example, clear_snapshot() calls this for the directory of the
+        // table in each data directory in parallel.
+        unused = ts->refs == 0;
+        if (unused) {
+            smlogger.info("Removing the directory {} of dropped table {}", table_dir, id);
+            co_await remove_table_directory_if_has_no_snapshots(table_dir);
+            ts->created = false;
+            // remove_dirs_when_unreferenced stays as it is. It covers the
+            // directory of the table in every data directory, and only one
+            // of them is removed here. If it is set,
+            // unuse_table_directories() below removes the others, and finds
+            // this one gone.
+        }
+    } catch (...) {
+        smlogger.warn("Failed to remove the directory {} of dropped table {}: {}", table_dir, id, std::current_exception());
+    }
+    co_await unuse_table_directories(std::move(ts));
+    co_return unused;
+}
+
+future<> storage_manager::await_table_directories_unused(table_id id) {
+    std::vector<shared_future<>> unused;
+    for (const auto& [key, ts] : _table_directories) {
+        if (ts->id == id) {
+            unused.emplace_back(ts->unused.get_shared_future());
+        }
+    }
+    for (auto& f : unused) {
+        co_await f.get_future();
+    }
+}
 
 auto storage_manager::get_endpoint(const sstring& endpoint) -> object_storage_endpoint& {
     auto found = _object_storage_endpoints.find(endpoint);
@@ -698,6 +870,74 @@ future<> sstables_manager::init_keyspace_storage(const data_dictionary::storage_
 
 future<> sstables_manager::destroy_table_storage(const data_dictionary::storage_options& so) {
     return sstables::destroy_table_storage(so);
+}
+
+table_storage_handle::table_storage_handle(table_id id, lw_shared_ptr<const data_dictionary::storage_options> options,
+        table_directories_ref_ptr directories)
+    : _id(id)
+    , _options(std::move(options))
+    , _directories(std::move(directories))
+{
+}
+
+table_storage_handle::~table_storage_handle() = default;
+
+future<table_storage_handle_ptr> sstables_manager::open_table_storage(const schema& s, const data_dictionary::storage_options& keyspace_so) {
+    auto id = s.id();
+    auto so = make_table_storage_options(s, keyspace_so);
+    const auto* local = std::get_if<data_dictionary::storage_options::local>(&so->value);
+    if (!local || local->dir.empty()) {
+        // Object storage has no directory to create or to remove, so the
+        // handle is not counted. The same holds for a node without data
+        // directories.
+        co_return make_lw_shared<table_storage_handle>(id, std::move(so), nullptr);
+    }
+    auto dirs = get_local_directories(*local);
+    if (!_storage) {
+        on_internal_error(smlogger, format("Opening the storage of table {} without a storage manager", id));
+    }
+    auto ref = co_await _storage->container().invoke_on(0, [id, dirs = std::move(dirs)] (storage_manager& sm) mutable {
+        return sm.acquire_table_directories(id, std::move(dirs));
+    });
+    co_return make_lw_shared<table_storage_handle>(id, std::move(so), std::move(ref));
+}
+
+table_storage_handle_ptr sstables_manager::attach_table_storage(const schema& s, lw_shared_ptr<const data_dictionary::storage_options> so) {
+    return make_lw_shared<table_storage_handle>(s.id(), std::move(so), nullptr);
+}
+
+future<> sstables_manager::drop_table_directories(table_id id, const data_dictionary::storage_options& table_so) {
+    const auto* local = std::get_if<data_dictionary::storage_options::local>(&table_so.value);
+    if (!local || local->dir.empty()) {
+        // Nothing is created for a table on object storage, see
+        // open_table_storage().
+        co_return;
+    }
+    auto dirs = get_local_directories(*local);
+    if (!_storage) {
+        on_internal_error(smlogger, format("Dropping the directories of table {} without a storage manager", id));
+    }
+    co_await _storage->container().invoke_on(0, [id, dirs = std::move(dirs)] (storage_manager& sm) mutable {
+        return sm.drop_table_directories(id, std::move(dirs));
+    });
+}
+
+future<bool> sstables_manager::remove_table_directory_if_unused(table_id id, std::filesystem::path table_dir) {
+    if (!_storage) {
+        on_internal_error(smlogger, format("Removing directory {} of table {} without a storage manager", table_dir, id));
+    }
+    return _storage->container().invoke_on(0, [id, table_dir = std::move(table_dir)] (storage_manager& sm) mutable {
+        return sm.remove_table_directory_if_unused(id, std::move(table_dir));
+    });
+}
+
+future<> sstables_manager::await_table_directories_unused(table_id id) {
+    if (!_storage) {
+        return make_ready_future<>();
+    }
+    return _storage->container().invoke_on(0, [id] (storage_manager& sm) {
+        return sm.await_table_directories_unused(id);
+    });
 }
 
 void sstables_manager::validate_new_keyspace_storage_options(const data_dictionary::storage_options& so) {
