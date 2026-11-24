@@ -1858,9 +1858,8 @@ future<> storage_service::join_topology(sharded<service::storage_proxy>& proxy, 
     if (copies_paxos_state) {
         // Copy before the node publishes its new storage mode, so that a crash in the middle
         // copies again, and forward finalization waits for the copy.
-        co_await utils::get_local_injector().inject("pause_paxos_state_copy",
-                utils::wait_for_message(std::chrono::minutes(5)));
-        co_await paxos_store.copy_pending_state();
+        auto task = co_await _vnodes_to_tablets_migration_module->start_paxos_state_copy(paxos_store);
+        co_await task->done();
     }
 
     co_await update_topology_with_local_metadata(raft_server);
