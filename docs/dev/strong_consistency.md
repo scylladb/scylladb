@@ -726,3 +726,8 @@ shard, `groups_manager::leader_colocator()`, sets the preferred leaders of the c
 parent whenever the leader of the parent changes. The fiber cannot read the leader of the parent
 while an operation on the Raft server of the parent, such as its start, is in progress. It then
 tries again on every tick until it can.
+
+The guard which withdraws the list of a group whose leadership keeps moving back and forth
+skips the children. The leadership of a child without a preferred leader stays on the replica
+which holds it, and the hand-off of requests to the child will wait until the leaders of the
+child and of the parent are on the same node.
