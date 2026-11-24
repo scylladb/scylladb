@@ -9,9 +9,13 @@
 
 #pragma once
 
+#include <unordered_map>
+
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/gate.hh>
+#include <seastar/core/semaphore.hh>
+#include <seastar/core/shared_future.hh>
 #include <seastar/core/metrics.hh>
 
 #include "utils/assert.hh"
@@ -20,6 +24,7 @@
 #include "sstables/sstables.hh"
 #include "sstables/shareable_components.hh"
 #include "sstables/shared_sstable.hh"
+#include "sstables/table_storage_handle.hh"
 #include "sstables/version.hh"
 #include "db/cache_tracker.hh"
 #include "db/object_storage_endpoint_param.hh"
@@ -118,6 +123,60 @@ class storage_manager : public peering_sharded_service<storage_manager> {
     shared_ptr<object_storage_client> get_address_client(const sstring& address);
     void reload_group_connections(const db::config& cfg, std::optional<unsigned> budget_override = std::nullopt);
 
+    // The directories of a table on local storage that are referenced on some
+    // shard, or are being created or removed. Kept on shard 0.
+    struct table_directories_state {
+        // The key of the state in _table_directories.
+        sstring key;
+        // The ID of the table, for logs and for await_table_directories_unused().
+        table_id id;
+        // The paths of the directory of the table, one per data directory.
+        // There is usually one data directory. But the data_file_directories
+        // option can list several, and the table then has a directory in each
+        // of them. New sstables are written only to the first.
+        std::vector<std::filesystem::path> dirs;
+        // The number of table_directories_ref objects. Every counted
+        // table_storage_handle on any shard holds one. The directories are
+        // in use while refs is not zero.
+        size_t refs = 0;
+        // The operations on the state in progress. They keep the state, but
+        // they don't keep the directories in use.
+        size_t pins = 0;
+        // Whether the directories exist.
+        bool created = false;
+        // Whether the directories are to be removed once they have no
+        // reference. Set when the table is dropped. Cleared when the removal
+        // is done, or when a new table takes the directories over.
+        bool remove_dirs_when_unreferenced = false;
+        // Serializes the creation and the removal of the directories.
+        semaphore lock{1};
+        // Resolved when the directories have no reference and no operation in
+        // progress, and their removal, if any, is done.
+        shared_promise<> unused;
+    };
+    using table_directories_state_ptr = lw_shared_ptr<table_directories_state>;
+    // Keyed by the path of the directory of the table relative to its data
+    // directory, `<keyspace>/<table>-<id>`, see table_directories_key(). The path
+    // contains the name of the table, not only its ID. A table that is
+    // created with the ID and the name of a dropped table has the same
+    // directory, and shares its state. With the ID and another name, it has
+    // another directory, with a state of its own.
+    std::unordered_map<sstring, table_directories_state_ptr> _table_directories;
+
+    // Starts an operation on the state of the directories of the table whose
+    // directory is `table_dir`. The state is created if it doesn't exist.
+    table_directories_state_ptr use_table_directories(table_id id, const std::filesystem::path& table_dir);
+    // Ends an operation that use_table_directories() started. If the
+    // directories have no reference and remove_dirs_when_unreferenced is set,
+    // removes them first. Forgets the state if it has no reference and no
+    // operation in progress.
+    future<> unuse_table_directories(table_directories_state_ptr ts) noexcept;
+
+    // Used on shard 0. Every table_directories_ref holds it, and so does the
+    // removal of the directories that the last reference starts in the
+    // background. stop() waits for them.
+    seastar::named_gate _table_directories_gate{"storage_manager::table_directories"};
+
 public:
     struct config {
         size_t object_storage_clients_memory = 16 << 20; // 16M by default
@@ -132,6 +191,41 @@ public:
     sstring get_endpoint_type(sstring endpoint);
     future<> stop();
     std::vector<sstring> endpoints(sstring type = "") const noexcept;
+
+private:
+    // The functions below count the references to the directories of each
+    // table on local storage across shards, and create and remove the
+    // directories. They run on shard 0. Only sstables_manager calls them. A
+    // table on object storage has no directories, so it is not tracked.
+    //
+    // The directories of a table are identified by their path relative to
+    // their data directory, which contains the name of the table and its ID.
+    // `dirs` and `table_dir` name them.
+    //
+    // Creating and removing the directories of one table is serialized.
+    // Different tables don't wait for each other.
+    friend class sstables_manager;
+    friend class table_directories_ref;
+
+    // Returns a new reference to the directories of the table. Creates the
+    // directories if they don't exist. Clears remove_dirs_when_unreferenced: a
+    // table that is created with the ID and the name of a dropped table
+    // takes the directories over.
+    //
+    // There is no function that releases the reference. Destroying the
+    // returned object does. The last reference removes the directories, if
+    // the table was dropped.
+    future<table_directories_ref_ptr> acquire_table_directories(table_id id, std::vector<std::filesystem::path> dirs);
+    // Sets remove_dirs_when_unreferenced, for a dropped table. Removes the
+    // directories if they have no reference. Otherwise, the last reference
+    // removes them.
+    future<> drop_table_directories(table_id id, std::vector<std::filesystem::path> dirs);
+    // Removes a directory of the table if the directories have no reference.
+    // Returns whether they have none.
+    future<bool> remove_table_directory_if_unused(table_id id, std::filesystem::path table_dir);
+    // Waits until the directories of every table with the ID have no
+    // reference, and their removal, if any, is done.
+    future<> await_table_directories_unused(table_id id);
 };
 
 class sstables_manager {
@@ -333,6 +427,39 @@ public:
 
     // To be called by the sstable to signal its unlinking
     void on_unlink(sstable* sst);
+
+    // Opens the storage of a table, given the storage options of its
+    // keyspace, and returns a handle to it. On local storage, creates the
+    // directories of the table first if they don't exist. See
+    // table_storage_handle.
+    //
+    // If the directories of a dropped table with the same ID and the same
+    // name are being removed, waits until the removal is done. If they are
+    // still referenced, the new table takes them over, and they are not
+    // removed. A dropped table with the same ID and another name has other
+    // directories, and the new table doesn't affect them.
+    future<table_storage_handle_ptr> open_table_storage(const schema& s, const data_dictionary::storage_options& keyspace_so);
+    // Returns a handle to storage that the caller creates and removes on
+    // its own. It doesn't keep the storage in place. For tables that never
+    // write sstables, and for tests and tools, which work without a
+    // database.
+    table_storage_handle_ptr attach_table_storage(const schema& s, lw_shared_ptr<const data_dictionary::storage_options> so);
+    // Tells that the table was dropped, so its directories must be removed.
+    // They are removed once they have no reference on any shard: before this
+    // returns if they have none, otherwise in the background, by whoever
+    // releases the last reference. Does nothing for a table on object
+    // storage.
+    future<> drop_table_directories(table_id id, const data_dictionary::storage_options& table_so);
+    // Removes one directory of a dropped table, unless the directories of the
+    // table are referenced on some shard. Returns whether they have no
+    // reference.
+    // If it has, and the table was dropped with drop_table_directories(), the
+    // last reference removes the directory.
+    future<bool> remove_table_directory_if_unused(table_id id, std::filesystem::path table_dir);
+    // Waits until the directories of the table have no reference on any
+    // shard, and the removal that the last reference started, if any, is
+    // done. Returns at once for a table on object storage. For tests.
+    future<> await_table_directories_unused(table_id id);
 
     std::vector<std::filesystem::path> get_local_directories(const data_dictionary::storage_options::local& so) const;
 
