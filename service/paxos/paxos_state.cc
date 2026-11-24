@@ -380,6 +380,15 @@ future<> paxos_store::stop() {
     return stopped.then([this] { _stopped = true; });
 }
 
+future<double> paxos_store::get_copy_progress() {
+    const auto [completed, total] = co_await container().map_reduce0([] (const paxos_store& store) {
+        return std::pair(store._copy_progress.completed, store._copy_progress.total);
+    }, std::pair(0.0, 0.0), [] (std::pair<double, double> a, std::pair<double, double> b) {
+        return std::pair(a.first + b.first, a.second + b.second);
+    });
+    co_return total ? 100 * completed / total : 0;
+}
+
 void paxos_store::prune_invalid_prepared_statements() {
     std::erase_if(_prepared_statements, [] (const auto& entry) {
         return !entry.second;
@@ -882,14 +891,18 @@ struct copy_stats {
 } // anonymous namespace
 
 // Applies `convert` to every partition of the table `source_id` stored on this shard and
-// writes what it returns to the memtables of this node, skipping the commitlog.
+// writes what it returns to the memtables of this node, skipping the commitlog. Counts the
+// table in `progress` as it goes: the reader returns the partitions in token order.
 // Holds an operation on each table while it reads or writes its data, so that a DROP of the
 // table waits for it, as for regular reads and writes. Another node may drop a migrating table
 // at any time, and with it its $paxos table, so the copy skips the tables it no longer finds.
 template <typename Convert>
-static future<copy_stats> copy_local_partitions(replica::database& db, table_id source_id, abort_source& as, Convert convert) {
+static future<copy_stats> copy_local_partitions(replica::database& db, table_id source_id,
+        paxos_state_copy_progress& progress, abort_source& as, Convert convert) {
+    const auto tables_done = progress.completed;
     const auto table = db.get_tables_metadata().get_table_if_exists(source_id);
     if (!table) {
+        progress.completed = tables_done + 1;
         co_return copy_stats{};
     }
     const auto read_op = table->read_in_progress();
@@ -907,6 +920,7 @@ static future<copy_stats> copy_local_partitions(replica::database& db, table_id 
     try {
         while (auto mo = co_await read_mutation_from_mutation_reader(reader)) {
             as.check();
+            progress.completed = tables_done + double(dht::unbias(mo->token())) / 0x1p64;
             for (auto& m : co_await convert(*mo)) {
                 const auto target = db.get_tables_metadata().get_table_if_exists(m.schema()->id());
                 if (!target) {
@@ -964,6 +978,7 @@ static future<copy_stats> copy_local_partitions(replica::database& db, table_id 
     if (ex) {
         co_await coroutine::return_exception_ptr(std::move(ex));
     }
+    progress.completed = tables_done + 1;
     co_return stats;
 }
 
@@ -1044,7 +1059,9 @@ future<> paxos_store::copy_pending_state() {
     const auto stats = co_await container().map_reduce0([&] (paxos_store& store) -> future<copy_stats> {
         auto& db = store._db;
         copy_stats stats;
+        auto& progress = store._copy_progress;
         if (copy.to_tablets) {
+            progress = {.total = 1};
             auto state_schemas = get_paxos_state_schemas(db, copy);
             std::unordered_map<table_id, schema_ptr> missing_state_schemas;
             std::unordered_map<table_id, table_id> base_of_missing;
@@ -1058,7 +1075,7 @@ future<> paxos_store::copy_pending_state() {
                     missing_state_schemas.emplace(base, std::move(s));
                 }
             }
-            stats += co_await copy_local_partitions(db, db::system_keyspace::paxos()->id(), store._as,
+            stats += co_await copy_local_partitions(db, db::system_keyspace::paxos()->id(), progress, store._as,
                     [&] (const mutation& m) -> future<utils::chunked_vector<mutation>> {
                 // A table that saw no LWT since the migration started has no $paxos table yet. Create it
                 // once a partition has live state of the table, which a conversion into its missing
@@ -1083,8 +1100,10 @@ future<> paxos_store::copy_pending_state() {
                 co_return internal::system_paxos_to_paxos_state_tables(m, state_schemas, now);
             });
         } else {
-            for (const auto& [base, state_schema] : get_paxos_state_schemas(db, copy)) {
-                stats += co_await copy_local_partitions(db, state_schema->id(), store._as,
+            const auto state_schemas = get_paxos_state_schemas(db, copy);
+            progress = {.total = double(state_schemas.size())};
+            for (const auto& [base, state_schema] : state_schemas) {
+                stats += co_await copy_local_partitions(db, state_schema->id(), progress, store._as,
                         [base, now] (const mutation& m) -> future<utils::chunked_vector<mutation>> {
                     utils::chunked_vector<mutation> result;
                     if (auto converted = internal::paxos_state_table_to_system_paxos(m, base, now)) {
