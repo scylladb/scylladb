@@ -2366,6 +2366,11 @@ public:
     // see sstables::sstables_manager::open_table_storage(). The table object
     // takes the returned handle, see add_column_family().
     future<sstables::table_storage_handle_ptr> open_table_storage(const schema& s, const data_dictionary::storage_options& keyspace_so);
+private:
+    // Removes the directory of a dropped table for clear_snapshot(), unless
+    // the directories of the table have a user on some shard.
+    future<> remove_dropped_table_dir(sstring ks_name, table_id id, std::filesystem::path table_dir);
+public:
 
     const dirty_memory_manager_logalloc::region_group& dirty_memory_region_group() const {
         return _dirty_memory_manager.region_group();
