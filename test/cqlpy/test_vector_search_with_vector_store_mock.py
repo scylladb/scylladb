@@ -19,7 +19,8 @@ import pytest
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
 
-from .util import new_test_keyspace, new_test_table, unique_name
+from .util import VECTOR_STORE_TIMEOUT, config_value_context, new_test_keyspace, new_test_table, unique_name
+from .vector_store_mock import VectorStoreMock
 
 
 def wait_for_vector_store_node_recovery(cql, table, vector_store_mock):
@@ -297,7 +298,7 @@ def test_vector_search_503_from_ann_when_vector_store_is_serving(cql, test_keysp
         vector_store_mock.set_next_ann_response(
             HTTPStatus.SERVICE_UNAVAILABLE,
             '{"reason":"INDEX_BUILDING","message":"Index is not available yet as it is still being constructed, progress: 33.333%"}')
-        with pytest.raises(InvalidRequest, match="503.*still being constructed"):
+        with pytest.raises(InvalidRequest, match="index is still building.*still being constructed"):
             cql.execute(
                 f"SELECT pk1, pk2, ck1, ck2 FROM {table} WHERE pk1 IN (5, 6) ORDER BY embedding ANN OF [0.1, 0.2, 0.3] LIMIT 2")
 
@@ -439,3 +440,85 @@ def test_vector_search_now_is_evaluated_per_execution(cql, test_keyspace, vector
 
         first = sent_now()
         assert sent_now() != first
+
+
+# Reproduces VECTOR-1217: the index is still being built on the primary vector store node,
+# but the secondary node already serves it. Scylla must send the query to the secondary node
+# instead of returning the 503 to the client.
+def test_vector_search_ann_falls_back_to_secondary_node_when_index_is_building(cql, test_keyspace, vector_store_mock, skip_without_tablets):
+    host = cql.hosts[0].endpoint.address
+    primary = vector_store_mock
+    secondary = VectorStoreMock()
+    secondary.start(host)
+    try:
+        with new_test_table(cql, test_keyspace, "p int primary key, v vector<float, 3>") as table, \
+                config_value_context(cql, "vector_store_secondary_uri", f"http://{host}:{secondary.port}"):
+            cql.execute(f"CREATE CUSTOM INDEX ON {table}(v) USING 'vector_index'")
+            cql.execute(f"INSERT INTO {table} (p, v) VALUES (1, [0.1, 0.2, 0.3])")
+            primary.set_next_ann_response(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                '{"reason":"INDEX_BUILDING","message":"Index is not available yet as it is still being constructed, progress: 33.333%"}')
+            secondary.set_next_ann_response(200, json.dumps({"primary_keys": {"p": [1]}, "similarity_scores": [0.5]}))
+
+            rows = list(cql.execute(f"SELECT p FROM {table} ORDER BY v ANN OF [0.1, 0.2, 0.3] LIMIT 1"))
+
+            # The primary node was asked.
+            assert len(primary.ann_requests) == 1
+            # The secondary node answers the query.
+            assert [r.p for r in rows] == [1]
+    finally:
+        secondary.stop()
+
+
+# The index is still being built on the primary vector store node and the secondary node
+# cannot serve the query either (it does not know the index yet). Scylla must return
+# the primary's "still building" error, not the secondary's 404.
+def test_vector_search_ann_returns_index_building_error_when_secondary_node_fails(cql, test_keyspace, vector_store_mock, skip_without_tablets):
+    host = cql.hosts[0].endpoint.address
+    primary = vector_store_mock
+    secondary = VectorStoreMock()
+    secondary.start(host)
+    try:
+        with new_test_table(cql, test_keyspace, "p int primary key, v vector<float, 3>") as table, \
+                config_value_context(cql, "vector_store_secondary_uri", f"http://{host}:{secondary.port}"):
+            cql.execute(f"CREATE CUSTOM INDEX ON {table}(v) USING 'vector_index'")
+            primary.set_next_ann_response(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                '{"reason":"INDEX_BUILDING","message":"Index is not available yet as it is still being constructed, progress: 33.333%"}')
+            secondary.set_next_ann_response(HTTPStatus.NOT_FOUND, "index does not exist")
+
+            with pytest.raises(InvalidRequest, match="index is still building.*still being constructed"):
+                cql.execute(f"SELECT p FROM {table} ORDER BY v ANN OF [0.1, 0.2, 0.3] LIMIT 1")
+    finally:
+        secondary.stop()
+
+
+# The index is still being built on one primary vector store node, but another primary
+# node already serves it. Scylla must send the query to the other node instead of
+# returning the 503 to the client.
+def test_vector_search_ann_falls_back_to_next_primary_node_when_index_is_building(cql, test_keyspace, vector_store_mock, skip_without_tablets):
+    host = cql.hosts[0].endpoint.address
+    building = vector_store_mock
+    serving = VectorStoreMock()
+    serving.start(host)
+    try:
+        with new_test_table(cql, test_keyspace, "p int primary key, v vector<float, 3>") as table, \
+                config_value_context(cql, "vector_store_primary_uri", f"http://{host}:{building.port},http://{host}:{serving.port}"):
+            cql.execute(f"CREATE CUSTOM INDEX ON {table}(v) USING 'vector_index'")
+            cql.execute(f"INSERT INTO {table} (p, v) VALUES (1, [0.1, 0.2, 0.3])")
+            building.set_next_ann_response(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                '{"reason":"INDEX_BUILDING","message":"Index is not available yet as it is still being constructed, progress: 33.333%"}')
+            serving.set_next_ann_response(200, json.dumps({"primary_keys": {"p": [1]}, "similarity_scores": [0.5]}))
+
+            # The load balancer picks nodes in random order, so query until the building node is asked.
+            deadline = time.monotonic() + VECTOR_STORE_TIMEOUT
+            while not building.ann_requests and time.monotonic() < deadline:
+                rows = list(cql.execute(f"SELECT p FROM {table} ORDER BY v ANN OF [0.1, 0.2, 0.3] LIMIT 1"))
+
+            # The building node was asked.
+            assert building.ann_requests
+            # The serving node answers the query.
+            assert [r.p for r in rows] == [1]
+    finally:
+        serving.stop()
