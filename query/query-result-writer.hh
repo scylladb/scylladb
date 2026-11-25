@@ -217,7 +217,7 @@ public:
     // Requires that sr.has_any_live_data()
     stop_iteration consume(static_row&& sr, tombstone current_tombstone);
     // Requires that cr.has_any_live_data()
-    stop_iteration consume(clustering_row&& cr, row_tombstone current_tombstone);
+    stop_iteration consume(clustering_row&& cr, const row_tombstone& current_tombstone);
     stop_iteration consume(range_tombstone_change&&) { return stop_iteration::no; }
     uint64_t consume_end_of_stream();
 };

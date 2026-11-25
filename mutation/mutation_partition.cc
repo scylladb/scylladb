@@ -1951,7 +1951,7 @@ void mutation_querier::prepare_writers() {
     }
 }
 
-stop_iteration mutation_querier::consume(clustering_row&& cr, row_tombstone current_tombstone) {
+stop_iteration mutation_querier::consume(clustering_row&& cr, const row_tombstone& current_tombstone) {
     prepare_writers();
 
     const query::partition_slice& slice = _pw.slice();
