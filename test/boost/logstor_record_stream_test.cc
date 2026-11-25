@@ -441,7 +441,7 @@ struct no_space_accounting final : public space_accounting_subscriber {
 void index_records(primary_index& index, const temporary_buffer<char>& segment, log_segment_id segment_id) {
     memory_chunk_reader(copy_of(segment))(segment_id, [&index] (const scanned_chunk& chunk) {
         for (const auto& record : chunk.records()) {
-            index.insert(record.header.index_key(), index_entry{.location = record.location, .timestamp = record.header.timestamp});
+            BOOST_REQUIRE(index.insert(record.header.index_key(), index_entry{.location = record.location, .timestamp = record.header.timestamp}).inserted());
         }
         return make_ready_future<>();
     }).get();

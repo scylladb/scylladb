@@ -303,10 +303,15 @@ future<> logstor::do_write(const schema& s, dht::decorated_key dk, api::timestam
     auto [location, op] = co_await coroutine::try_future(
             _write_buffer.write(std::move(writer), timeout, std::move(target)));
 
-    cg.logstor_index().insert(key, index_entry{
+    auto& index = cg.logstor_index();
+    const index_entry entry{
         .location = location,
         .timestamp = ts,
-    });
+    };
+    const auto outcome = index.insert(key, entry);
+    if (outcome.result == primary_index::insert_result::tied) {
+        index.replace_if(key, *outcome.previous_entry, entry);
+    }
     count_failure.cancel();
 }
 

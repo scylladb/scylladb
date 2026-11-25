@@ -330,6 +330,101 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_space_accounting) {
     BOOST_REQUIRE_EQUAL(accounting.freed_locations.size(), 6u);
 }
 
+// replace_if() replaces the index value of a key only when the index still holds the expected
+// value. A replace frees the old location and adds the new one in the space accounting, and it
+// evicts the cached partition, because the partition belongs to the old record.
+SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_replace_if_replaces_only_the_expected_value) {
+    auto schema = make_logstor_schema();
+    struct : space_accounting_subscriber {
+        std::vector<record_location> added;
+        std::vector<record_location> freed;
+
+        void on_add_record(record_location location) noexcept override {
+            added.push_back(location);
+        }
+        void on_free_record(record_location location) noexcept override {
+            freed.push_back(location);
+        }
+        void on_move_record(record_location, record_location) noexcept override {
+        }
+    } accounting;
+    shared_logstor_cache cache;
+    primary_index index(schema, accounting, &cache.logstor_tracker, true);
+
+    const auto key = make_primary_index_key(*schema, "pk0");
+    const auto other_key = make_primary_index_key(*schema, "pk1");
+    const auto stored = make_index_entry(1, 0, 10, 1);
+    const auto replacement = make_index_entry(2, 0, 12, 1);
+
+    BOOST_REQUIRE(!index.replace_if(key, stored, replacement));
+    BOOST_REQUIRE(!index.find(key));
+
+    BOOST_REQUIRE(index.insert(key, stored).inserted());
+    populate(index, key, make_mutation(schema, "pk0", "v0"));
+    BOOST_REQUIRE(lookup_exists(index, key, schema));
+
+    // The expected value has another location, another timestamp or another key.
+    BOOST_REQUIRE(!index.replace_if(key, make_index_entry(1, 16, 10, 1), replacement));
+    BOOST_REQUIRE(!index.replace_if(key, make_index_entry(1, 0, 10, 2), replacement));
+    BOOST_REQUIRE(!index.replace_if(other_key, stored, replacement));
+    BOOST_REQUIRE(index.find(key) == stored);
+    BOOST_REQUIRE(lookup_exists(index, key, schema));
+    BOOST_REQUIRE(accounting.freed.empty());
+
+    BOOST_REQUIRE(index.replace_if(key, stored, replacement));
+    BOOST_REQUIRE(index.find(key) == replacement);
+    BOOST_REQUIRE(!lookup_exists(index, key, schema));
+    BOOST_REQUIRE(accounting.freed == std::vector{stored.location});
+    BOOST_REQUIRE(accounting.added == (std::vector{stored.location, replacement.location}));
+    BOOST_REQUIRE_EQUAL(index.get_usage().live_record_bytes, replacement.location.size);
+    BOOST_REQUIRE_EQUAL(index.get_usage().key_count, 1u);
+}
+
+// find_guarded() returns the index value of a key with a read guard, and await_read_guards() waits
+// until the guard is destroyed.
+SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_find_guarded_holds_a_read_guard) {
+    auto schema = make_logstor_schema();
+    primary_index index(schema, noop_space_accounting, nullptr, false);
+
+    const auto key = make_primary_index_key(*schema, "pk0");
+    const auto entry = make_index_entry(1, 0, 10, 1);
+
+    BOOST_REQUIRE(!index.find_guarded(key));
+
+    BOOST_REQUIRE(index.insert(key, entry).inserted());
+    auto found = index.find_guarded(key);
+    BOOST_REQUIRE(found);
+    BOOST_REQUIRE(found->entry == entry);
+
+    auto guards_released = index.await_read_guards();
+    BOOST_REQUIRE(!guards_released.available());
+    found.reset();
+    guards_released.get();
+}
+
+// insert() changes nothing when the index holds an entry with the same timestamp, and reports the
+// tie, because only the content of the two records shows which one to keep.
+SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_insert_reports_an_equal_timestamp) {
+    auto schema = make_logstor_schema();
+    primary_index index(schema, noop_space_accounting, nullptr, false);
+
+    const auto key = make_primary_index_key(*schema, "pk0");
+    const auto stored = make_index_entry(1, 0, 10, 1);
+    const auto tied = make_index_entry(2, 0, 12, 1);
+    const auto newer = make_index_entry(3, 0, 14, 2);
+
+    BOOST_REQUIRE(index.insert(key, stored).inserted());
+
+    const auto outcome = index.insert(key, tied);
+    BOOST_REQUIRE(outcome.result == primary_index::insert_result::tied);
+    BOOST_REQUIRE(outcome.previous_entry == stored);
+    BOOST_REQUIRE(index.find(key) == stored);
+
+    BOOST_REQUIRE(index.insert(key, newer).inserted());
+    BOOST_REQUIRE(index.insert(key, tied).result == primary_index::insert_result::superseded);
+    BOOST_REQUIRE(index.find(key) == newer);
+}
+
 // Checks that range erase and clear() account for freed log locations correctly.
 SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_range_erase_and_clear_space_accounting) {
     auto schema = make_logstor_schema();
@@ -507,9 +602,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_memory_usage) {
     }
 
     for (size_t i = 0; i < key_count; ++i) {
-        index.insert(keys[i], index_entry{
+        BOOST_REQUIRE(index.insert(keys[i], index_entry{
                 .location = record_location{.segment = log_segment_id{1}, .offset = uint32_t(i * 64), .size = 32},
-                .timestamp = api::timestamp_type(i + 1)});
+                .timestamp = api::timestamp_type(i + 1)}).inserted());
     }
     BOOST_REQUIRE_EQUAL(index.get_usage().key_count, key_count);
 
@@ -535,7 +630,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_memory_usage) {
 
     primary_index root_only(schema, noop_space_accounting, nullptr, false);
     const auto location = record_location{.segment = log_segment_id{1}, .offset = 0, .size = 32};
-    root_only.insert(keys[0], index_entry{.location = location, .timestamp = 1});
+    BOOST_REQUIRE(root_only.insert(keys[0], index_entry{.location = location, .timestamp = 1}).inserted());
     BOOST_REQUIRE(root_only.erase(keys[0], location));
     BOOST_REQUIRE_GT(root_only.get_usage().memory_usage, 0u);
     BOOST_REQUIRE_EQUAL(after_clear, root_only.get_usage().memory_usage);
@@ -662,8 +757,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_destructor_evicts_cached_par
 
     auto key0 = make_primary_index_key(*schema, "pk0");
     auto key1 = make_primary_index_key(*schema, "pk1");
-    index->insert(key0, make_index_entry(1, 0, 10, 1));
-    index->insert(key1, make_index_entry(1, 16, 10, 1));
+    BOOST_REQUIRE(index->insert(key0, make_index_entry(1, 0, 10, 1)).inserted());
+    BOOST_REQUIRE(index->insert(key1, make_index_entry(1, 16, 10, 1)).inserted());
     populate(*index, key0, make_mutation(schema, "pk0", "v0"));
     populate(*index, key1, make_mutation(schema, "pk1", "v1"));
 
@@ -1057,7 +1152,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_insert_survives_allocation_f
         for (uint64_t fail_at = 0; ; ++fail_at) {
             primary_index index(schema, noop_space_accounting, nullptr, false);
             for (int j = 0; j < i; ++j) {
-                index.insert(keys[j], entry_of(j));
+                BOOST_REQUIRE(index.insert(keys[j], entry_of(j)).inserted());
             }
 
             // Only the insert runs with the injector armed, because the checks below can allocate.

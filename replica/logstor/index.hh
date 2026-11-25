@@ -328,6 +328,8 @@ public:
         inserted,
         // The index already holds a newer entry for this key; nothing changed.
         superseded,
+        // The index already holds an entry for this key with the same timestamp; nothing changed.
+        tied,
     };
 
     struct insert_outcome {
@@ -338,20 +340,11 @@ public:
         bool inserted() const noexcept { return result == insert_result::inserted; }
     };
 
-    // Which of two entries of the same key is the newer one. Every write of an existing key asks
-    // this, so the default is a stateless functor and the comparator a template parameter: the
-    // compare is then inlined, rather than a std::function built per insert to call it through.
-    // Only recovery has a comparator of its own, and it captures state, which entry_cmp_fn is for.
-    struct default_entry_cmp {
-        std::strong_ordering operator()(const index_entry& a, const index_entry& b) const noexcept {
-            return a.timestamp <=> b.timestamp;
-        }
-    };
-
-    using entry_cmp_fn = std::function<std::strong_ordering(const index_entry&, const index_entry&)>;
-
-    // Inserts the entry of a key, or overwrites the entry that the index holds for the key when
-    // `cmp` does not find the new entry older. insert_result::inserted covers both cases.
+    // Inserts the entry of a key, or overwrites the entry that the index holds for the key when the
+    // new entry has a higher timestamp. insert_result::inserted covers both cases.
+    // When the two entries have the same timestamp, the timestamps do not show which record to keep,
+    // so the function changes nothing and returns insert_result::tied. The caller decides which
+    // record to keep, and installs the decision with replace_if().
     //
     // An overwrite allocates nothing, so it runs under the lock alone, and it cannot fail. The insert
     // of a new key runs in the allocating section, which can compact the region before it runs its
@@ -359,8 +352,7 @@ public:
     // position that the first seek found only when the reclaim counter of the region did not change
     // after that seek, and seeks the key again when it did.
     // The caller must not hold the lock of the index, because the section needs the region unlocked.
-    template <typename EntryCmp = default_entry_cmp>
-    insert_outcome insert(const primary_index_key& key, index_entry new_entry, const EntryCmp& cmp = {}) {
+    [[nodiscard]] insert_outcome insert(const primary_index_key& key, index_entry new_entry) {
         assert_unlocked();
         tree_type::bound_hint hint;
         iterator i;
@@ -369,16 +361,19 @@ public:
             logalloc::reclaim_lock lock(_region);
             i = _entries.lower_bound(key, primary_index_key_cmp{}, hint);
             if (hint.match) {
-                if (cmp(i->entry(), new_entry) > 0) {
-                    return {insert_result::superseded, std::make_optional(i->entry())};
+                const auto old_entry = i->entry();
+                if (old_entry.timestamp > new_entry.timestamp) {
+                    return {insert_result::superseded, old_entry};
+                }
+                if (old_entry.timestamp == new_entry.timestamp) {
+                    return {insert_result::tied, old_entry};
                 }
                 // Overwriting with newer data: evict the stale cached partition.
                 evict_cached_partition(*i);
-                auto old_entry = i->entry();
                 i->set_entry(new_entry);
                 space_accounting_on_record_freed(old_entry.location);
                 space_accounting_on_record_added(new_entry.location);
-                return {insert_result::inserted, std::make_optional(old_entry)};
+                return {insert_result::inserted, old_entry};
             }
             reclaim_counter = _region.reclaim_counter();
         }
@@ -395,6 +390,23 @@ public:
         ++_key_count;
         space_accounting_on_record_added(new_entry.location);
         return {insert_result::inserted, std::nullopt};
+    }
+
+    // Replaces the index value of `key` with `new_entry` only if the index still holds `expected` for
+    // the key. Returns false, and changes nothing, if the index holds another value or does not have
+    // the key.
+    // Evicts the cached partition and moves the space accounting, as insert() does when it replaces.
+    bool replace_if(const primary_index_key& key, const index_entry& expected, index_entry new_entry) {
+        logalloc::reclaim_lock lock(_region);
+        auto e = find_entry(key);
+        if (!e || e->entry() != expected) {
+            return false;
+        }
+        evict_cached_partition(*e);
+        e->set_entry(new_entry);
+        space_accounting_on_record_freed(expected.location);
+        space_accounting_on_record_added(new_entry.location);
+        return true;
     }
 
     bool update_record_location(const primary_index_key& key, record_location old_location, record_location new_location) {
@@ -461,6 +473,21 @@ public:
         return erase(dht::token_range());
     }
 
+    // An index value and the guard that keeps its location readable.
+    struct guarded_entry {
+        index_entry entry;
+        index_read_guard guard;
+    };
+
+    // Returns the index value of `key` with a guard for its location, or nullopt if the index does
+    // not have the key. The lookup does not read the cache.
+    std::optional<guarded_entry> find_guarded(const primary_index_key& key) const {
+        logalloc::reclaim_lock lock(_region);
+        return find_entry(key).transform([this] (const primary_index_entry& e) {
+            return guarded_entry{.entry = e.entry(), .guard = make_read_guard()};
+        });
+    }
+
     // A record location and the guard that keeps the location readable.
     struct guarded_location {
         record_location location;
@@ -507,6 +534,7 @@ public:
     }
 
     // Returns the index value of `key`, or nullopt if the index does not have the key.
+    // The location comes without a guard, so the caller must not read the record from it.
     std::optional<index_entry> find(const primary_index_key& key) const {
         logalloc::reclaim_lock lock(_region);
         return find_entry(key).transform([] (const primary_index_entry& e) { return e.entry(); });
