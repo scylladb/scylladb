@@ -9,6 +9,7 @@
 #include "clients.hh"
 #include "load_balancer.hh"
 #include "utils/exceptions.hh"
+#include "utils/on_internal_error.hh"
 #include <random>
 #include <expected>
 #include <seastar/coroutine/as_future.hh>
@@ -17,6 +18,47 @@
 using namespace seastar;
 
 namespace vector_search {
+
+// No `default`, so -Wswitch fails the build when a new value has no name.
+std::string_view to_name(request_status status) {
+    switch (status) {
+    using enum request_status;
+    case ok:
+        return "ok";
+    case rejected:
+        return "rejected";
+    case not_ready:
+        return "not_ready";
+    case unavailable:
+        return "unavailable";
+    case error:
+        return "error";
+    case aborted:
+        return "aborted";
+    case num_statuses:
+        break;
+    }
+    utils::on_internal_error(fmt::format("invalid request_status {}", int(status)));
+}
+
+request_status to_request_status(http::reply::status_type status) {
+    using status_type = http::reply::status_type;
+    if (http::reply::classify_status(status) == http::reply::status_class::success) {
+        return request_status::ok;
+    }
+    switch (status) {
+    case status_type::bad_request:
+    case status_type::unprocessable_entity:
+        return request_status::rejected;
+    // Scylla only queries an index it knows, so a 404 means the Vector Store has not picked it up yet.
+    case status_type::not_found:
+    case status_type::service_unavailable:
+        return request_status::not_ready;
+    default:
+        return request_status::error;
+    }
+}
+
 namespace {
 
 /// Timeout for waiting for a new client to be available
