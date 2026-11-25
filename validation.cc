@@ -19,7 +19,7 @@ namespace validation {
 /**
  * Based on org.apache.cassandra.thrift.ThriftValidation#validate_key()
  */
-std::optional<sstring> is_cql_key_invalid(const schema& schema, partition_key_view key) {
+std::optional<sstring> is_cql_key_invalid(const schema& schema, const partition_key_view& key) {
     // C* validates here that the thrift key is not empty.
     // It can only be empty if it is not composite and its only component in CQL form is empty.
     if (schema.partition_key_size() == 1 && (*key.begin(schema)).empty()) {
@@ -42,7 +42,7 @@ std::optional<sstring> is_cql_key_invalid(const schema& schema, partition_key_vi
 }
 
 void
-validate_cql_key(const schema& schema, partition_key_view key) {
+validate_cql_key(const schema& schema, const partition_key_view& key) {
     if (auto err = is_cql_key_invalid(schema, key); err) {
         throw exceptions::invalid_request_exception(std::move(*err));
     }
