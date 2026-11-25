@@ -1716,14 +1716,18 @@ future<R> db::commitlog::segment_manager::allocate_when_possible(T writer, db::t
     // If this is already too big now, we should fall back early. This measurement does not count
     // overhead into the estimate, i.e. it might be worse.
     if (size < max_mutation_size) {
-        auto fut = get_units(_request_controller, size, timeout);
-        if (_request_controller.waiters()) {
-            totals.requests_blocked_memory++;
-        }
-
         scope_increment_counter allocating(totals.active_allocations);
 
-        auto permit = co_await std::move(fut);
+        request_controller_units permit;
+        if (_request_controller.try_wait(size)) {
+            permit = request_controller_units(_request_controller, size);
+        } else {
+            auto fut = get_units(_request_controller, size, timeout);
+            if (_request_controller.waiters()) {
+                totals.requests_blocked_memory++;
+            }
+            permit = co_await std::move(fut);
+        }
         sseg_ptr s;
 
         if (!_segments.empty() && _segments.back()->is_still_allocating()) {
