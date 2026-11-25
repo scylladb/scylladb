@@ -672,9 +672,14 @@ public:
         segment_schema_versions schema_versions;
     };
 
-    // Scans one segment into the resolver's indexes. `cmp` decides between two records of the same
-    // key.
-    future<index_segment_result> index_segment_records(log_segment_id, const primary_index::entry_cmp_fn& cmp, const index_resolver&);
+    // Decides between two records of one key with the same timestamp: returns true if the record at
+    // `candidate` replaces the record at `stored` in the index.
+    using tie_rule = noncopyable_function<bool(const index_entry& stored, const index_entry& candidate)>;
+
+    // Scans one segment into the resolver's indexes. Of two records of one key, the record with the
+    // higher timestamp wins, and `candidate_wins_tie` decides between two records with the same
+    // timestamp.
+    future<index_segment_result> index_segment_records(log_segment_id, const tie_rule& candidate_wins_tie, const index_resolver&);
 
     future<> rebuild_index_from_disk(index_resolver resolve) {
         co_await rebuild_index(_file_mgr.allocated_file_count() * _geometry.segments_per_file(), resolve);
@@ -2515,18 +2520,14 @@ future<segment_manager_impl::rebuild_index_result> segment_manager_impl::rebuild
         return first_chunk ? first_chunk->segment.segment_seq : segment_sequence(0);
     };
 
-    // Keep the latest record for each key. For equal records, keep the one from the segment with
-    // the highest sequence number.
-    primary_index::entry_cmp_fn cmp_with_seq = [&segment_seq_of] (const index_entry& old_entry, const index_entry& candidate) -> std::strong_ordering {
-        if (auto c = primary_index::default_entry_cmp{}(old_entry, candidate); c != 0) {
-            return c;
-        }
-        const auto old_seq = segment_seq_of(old_entry.location.segment);
-        const auto new_seq = segment_seq_of(candidate.location.segment);
-        if (auto c = old_seq <=> new_seq; c != 0) {
-            return c;
-        }
-        return old_entry.location.offset <=> candidate.location.offset;
+    // Of two records of one key with the same timestamp, recovery keeps the record that was written
+    // later: the record in the segment with the higher sequence, or at the higher offset in one
+    // segment.
+    // Known limit: recovery does not compare the content of the two records, so the record that it
+    // keeps can differ from the record that the write path kept. See SCYLLADB-6194.
+    const tie_rule later_record_wins = [&segment_seq_of] (const index_entry& stored, const index_entry& candidate) {
+        return std::tuple(segment_seq_of(stored.location.segment), stored.location.offset)
+                < std::tuple(segment_seq_of(candidate.location.segment), candidate.location.offset);
     };
 
     // The scan of a large store takes a long time, so the scan logs its progress at this interval.
@@ -2543,7 +2544,7 @@ future<segment_manager_impl::rebuild_index_result> segment_manager_impl::rebuild
     };
 
     co_await max_concurrent_for_each(std::views::iota(uint64_t(0), segment_count), 32,
-        [this, &cmp_with_seq, &resolve, &first_chunk_headers, &result, &on_segment_scanned] (uint64_t seg_idx) -> future<> {
+        [this, &later_record_wins, &resolve, &first_chunk_headers, &result, &on_segment_scanned] (uint64_t seg_idx) -> future<> {
             const log_segment_id seg_id(seg_idx);
             // The scan reads a whole segment in its first read, also when the first chunk is not
             // valid. A segment that was never written, or that discard_segments() freed, starts
@@ -2556,7 +2557,7 @@ future<segment_manager_impl::rebuild_index_result> segment_manager_impl::rebuild
                 logstor_logger.trace("Recovering segment {} with sequence {}", seg_id, segment_seq);
                 result.max_segment_seq = std::max(result.max_segment_seq, segment_seq);
                 first_chunk_headers[seg_idx] = std::move(first_chunk);
-                auto indexed = co_await index_segment_records(seg_id, cmp_with_seq, resolve);
+                auto indexed = co_await index_segment_records(seg_id, later_record_wins, resolve);
                 for (auto schema_version : indexed.schema_versions) {
                     result.schema_version_segments[schema_version].push_back(seg_id);
                 }
@@ -2569,7 +2570,7 @@ future<segment_manager_impl::rebuild_index_result> segment_manager_impl::rebuild
 }
 
 future<segment_manager_impl::index_segment_result> segment_manager_impl::index_segment_records(log_segment_id segment_id,
-        const primary_index::entry_cmp_fn& cmp, const index_resolver& resolve) {
+        const tie_rule& candidate_wins_tie, const index_resolver& resolve) {
     index_segment_result result;
     auto& listed_versions = result.schema_versions;
     co_await for_each_chunk(segment_id, [&] (const scanned_chunk& chunk) -> future<> {
@@ -2583,7 +2584,12 @@ future<segment_manager_impl::index_segment_result> segment_manager_impl::index_s
             const auto& header = record.header;
             logstor_logger.trace("Recovery: read record at {} key {} ts {}", record.location, header.key, header.timestamp);
             if (auto* index = resolve(header)) {
-                index->insert(header.index_key(), index_entry{.location = record.location, .timestamp = header.timestamp}, cmp);
+                const auto key = header.index_key();
+                const index_entry entry{.location = record.location, .timestamp = header.timestamp};
+                const auto outcome = index->insert(key, entry);
+                if (outcome.result == primary_index::insert_result::tied && candidate_wins_tie(*outcome.previous_entry, entry)) {
+                    index->replace_if(key, *outcome.previous_entry, entry);
+                }
             }
             co_await coroutine::maybe_yield();
         }
@@ -2929,7 +2935,12 @@ future<> segment_manager_impl::adopt_streamed_segment(recovery_catalog& catalog,
         // The segment has no valid chunk, so it holds no record.
         co_return;
     }
-    co_await index_segment_records(seg_id, primary_index::default_entry_cmp{}, make_index_resolver(catalog, stats));
+    // Known limit: a streamed record replaces a stored record with the same timestamp, and does not
+    // merge with it. See SCYLLADB-6194.
+    const tie_rule streamed_record_wins = [] (const index_entry&, const index_entry&) {
+        return true;
+    };
+    co_await index_segment_records(seg_id, streamed_record_wins, make_index_resolver(catalog, stats));
     if (place_recovered_segment(catalog, seg_id, *first_chunk, stats) == needs_separation::yes) {
         co_await separate_segment_records(catalog, seg_id, stats);
     }
