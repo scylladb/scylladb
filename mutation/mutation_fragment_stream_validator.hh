@@ -9,6 +9,7 @@
 #pragma once
 
 #include "mutation_fragment_v2.hh"
+#include <memory>
 
 enum class mutation_fragment_stream_validation_level {
     none, // disable validation altogether
@@ -25,15 +26,19 @@ enum class mutation_fragment_stream_validation_level {
 class mutation_fragment_stream_validator {
 public:
     class validation_result {
-        sstring _what;
+        // Null when valid.
+        std::unique_ptr<sstring> _what;
     private:
         explicit validation_result() = default;
-        explicit validation_result(sstring what) : _what(std::move(what)) { }
+        explicit validation_result(sstring what) : _what(std::make_unique<sstring>(std::move(what))) { }
     public:
-        static validation_result invalid(sstring what) { return validation_result(what); }
+        static validation_result invalid(sstring what) { return validation_result(std::move(what)); }
         static validation_result valid() { return validation_result(); }
-        bool is_valid() const { return _what.empty(); }
-        const sstring& what() const { return _what; }
+        bool is_valid() const { return !_what; }
+        const sstring& what() const {
+            static const sstring empty;
+            return _what ? *_what : empty;
+        }
         explicit operator bool() const { return is_valid(); }
         bool operator!() const { return !is_valid(); }
     };

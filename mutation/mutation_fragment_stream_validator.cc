@@ -233,7 +233,7 @@ void mutation_fragment_stream_validator::reset(const mutation_fragment& mf) {
 
 namespace {
 
-bool on_validation_error(seastar::logger& l, const mutation_fragment_stream_validating_filter& zis, mutation_fragment_stream_validator::validation_result res) {
+bool on_validation_error(seastar::logger& l, const mutation_fragment_stream_validating_filter& zis, const mutation_fragment_stream_validator::validation_result& res) {
     if (!zis.raise_errors()) {
         l.error("[validator {} for {}] {}", fmt::ptr(&zis), zis.full_name(), res.what());
         return false;
