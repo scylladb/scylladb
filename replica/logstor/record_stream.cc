@@ -376,7 +376,13 @@ future<> record_stream_sink::write_record(const chunk_record& record) {
     gb->index_updates.push_back(gb->buffer->write(writer).then_unpack(
             [stats = &_stats, index, key = std::move(key), timestamp = header.timestamp] (record_location location, seastar::gate::holder) {
         ++stats->records_received;
-        if (!index->insert(key, index_entry{.location = location, .timestamp = timestamp}).inserted()) {
+        const index_entry entry{.location = location, .timestamp = timestamp};
+        const auto outcome = index->insert(key, entry);
+        if (outcome.result == primary_index::insert_result::tied) {
+            // Known limit: a streamed record replaces a stored record with the same timestamp, and
+            // does not merge with it. See SCYLLADB-6194.
+            index->replace_if(key, *outcome.previous_entry, entry);
+        } else if (!outcome.inserted()) {
             ++stats->records_superseded;
         }
     }));
