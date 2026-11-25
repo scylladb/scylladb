@@ -13,6 +13,7 @@
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
 #include "types/types.hh"
+#include "validation.hh"
 
 #include "idl/keys.dist.hh"
 #include "serializer_impl.hh"
@@ -258,5 +259,20 @@ BOOST_AUTO_TEST_CASE(test_partition_key_serialization_format) {
         auto in = ser::as_input_stream(actual);
         auto read_back = ser::deserialize(in, std::type_identity<partition_key>());
         BOOST_REQUIRE_EQUAL(to_bytes(read_back.representation()), to_bytes(key.representation()));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_cql_key_validation_rejects_empty_single_component) {
+    auto s = schema_builder(1, "ks", "cf")
+            .with_column("pk", bytes_type, column_kind::partition_key)
+            .with_column("v", bytes_type)
+            .build();
+    auto empty = partition_key::from_single_value(*s, bytes());
+    auto err = validation::is_cql_key_invalid(*s, empty);
+    BOOST_REQUIRE(err);
+    BOOST_REQUIRE_EQUAL(*err, "Key may not be empty");
+    for (size_t size : {1, 2, 15, 300}) {
+        auto key = partition_key::from_single_value(*s, bytes(bytes::initialized_later(), size));
+        BOOST_REQUIRE(!validation::is_cql_key_invalid(*s, key));
     }
 }
