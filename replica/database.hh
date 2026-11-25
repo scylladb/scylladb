@@ -2372,6 +2372,13 @@ public:
     static future<> cleanup_drop_table_on_all_shards(sharded<database>& sharded_db,
             sharded<db::system_keyspace>& sys_ks,
             bool with_snapshot, global_table_ptr& table_shards);
+    // Stops a dropped table on all shards. Waits for its reads and evicts its inactive
+    // reads first: they reference the table, but table::stop() does not wait for them.
+    // With discard_memtables, the stop discards what is left in the memtables (see
+    // table::mark_dropped()), otherwise it flushes it.
+    // Never fails: it logs the errors it encounters, and goes on stopping the table on
+    // the other shards. There is no need to wrap it to keep a loop of stops going.
+    static future<> stop_dropped_table_on_all_shards(sharded<database>& sharded_db, global_table_ptr& table_shards, bool discard_memtables) noexcept;
     static future<> legacy_drop_table_on_all_shards(sharded<database>& sharded_db, sharded<db::system_keyspace>& sys_ks,
             sstring ks_name, sstring cf_name,
             bool with_snapshot = true);
