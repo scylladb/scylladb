@@ -180,7 +180,7 @@ public:
         }
     public:
         struct end_iterator_tag {};
-        iterator(const managed_bytes_view& v) : _v(v) {
+        iterator(const managed_bytes_view& v) : _v(v.copy_by_fields()) {
             read_current();
         }
         iterator(end_iterator_tag, const managed_bytes_view& v) : _v() {}
