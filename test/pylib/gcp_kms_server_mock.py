@@ -189,7 +189,7 @@ class GcpKmsRequestHandler(BaseHTTPRequestHandler):
             user = self.extract_client_id()
             if self.vault.can_impersonate(user, principal):
                 self.do_send_response(200, {
-                    "expireTime": (dt.datetime.now() + dt.timedelta(seconds=self.TOKEN_DURATION)).strftime('%FT%TZ'),
+                    "expireTime": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=self.TOKEN_DURATION)).strftime('%FT%TZ'),
                     "accessToken": base64.b64encode(principal.encode()).decode()
                 })
             else:

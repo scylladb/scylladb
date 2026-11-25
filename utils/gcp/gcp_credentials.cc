@@ -388,12 +388,17 @@ get_access_token(google_credentials& creds, const scopes_type& scope, shared_ptr
                 { AUTHORIZATION, fmt::format("Bearer {}", c.source_credentials->token.token) },
             }));
 
-            struct tm tmp;
-            ::strptime(rjson::get<std::string>(json, "expireTime").data(), "%FT%TZ", &tmp);
+            struct tm tmp = {};
+            auto expire_time = rjson::get<std::string>(json, "expireTime");
+            // No trailing 'Z' in the format: RFC 3339 allows fractional seconds before it.
+            if (!::strptime(expire_time.c_str(), "%FT%T", &tmp)) {
+                throw rjson::malformed_value("expireTime", expire_time);
+            }
 
             access_token a;
 
-            a.expiry = timeout_clock::from_time_t(::mktime(&tmp));
+            // expireTime is UTC; mktime() would read it as local time.
+            a.expiry = timeout_clock::from_time_t(::timegm(&tmp));
             a.scopes = scope;
             a.token = rjson::get<std::string>(json, "accessToken");
 
