@@ -5766,7 +5766,9 @@ table::query(schema_ptr query_schema,
         *saved_querier = std::move(querier_opt);
     }
 
-    co_return make_lw_shared<query::result>(qs.builder.build(std::move(last_pos)));
+    co_return qs.builder.build_with([] (auto&&... args) {
+        return make_lw_shared<query::result>(std::forward<decltype(args)>(args)...);
+    }, std::move(last_pos));
 }
 
 future<reconcilable_result>

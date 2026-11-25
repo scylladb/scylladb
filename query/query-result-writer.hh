@@ -173,21 +173,30 @@ public:
                                 _partition_count, _last_modified);
     }
 
-    result build(std::optional<full_position> last_pos = {}) {
+    // Builds the result by calling make() with the arguments of a result constructor,
+    // so that the caller can construct it in place.
+    template <typename Make>
+    auto build_with(Make make, std::optional<full_position> last_pos = {}) {
         std::move(_w).end_partitions().end_query_result();
         switch (_request) {
         case result_request::only_result:
-            return result(std::move(_out), _short_read, _row_count, _partition_count, std::move(last_pos), std::move(_memory_accounter).done());
+            return make(std::move(_out), _short_read, _row_count, _partition_count, std::move(last_pos), std::move(_memory_accounter).done());
         case result_request::only_digest: {
             bytes_ostream buf;
             ser::writer_of_query_result<bytes_ostream>(buf).start_partitions().end_partitions().end_query_result();
-            return result(std::move(buf), result_digest(_digest.finalize_array()), _last_modified, _short_read, {}, {}, std::move(last_pos));
+            return make(std::move(buf), result_digest(_digest.finalize_array()), _last_modified, _short_read, uint64_t(0), std::optional<uint32_t>(), std::move(last_pos));
         }
         case result_request::result_and_digest:
-            return result(std::move(_out), result_digest(_digest.finalize_array()),
+            return make(std::move(_out), result_digest(_digest.finalize_array()),
                           _last_modified, _short_read, _row_count, _partition_count, std::move(last_pos), std::move(_memory_accounter).done());
         }
         abort();
+    }
+
+    result build(std::optional<full_position> last_pos = {}) {
+        return build_with([] (auto&&... args) {
+            return result(std::forward<decltype(args)>(args)...);
+        }, std::move(last_pos));
     }
 };
 
