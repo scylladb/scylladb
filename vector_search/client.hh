@@ -24,6 +24,18 @@
 
 namespace vector_search {
 
+/// Outcome of a request to the Vector Store, exported as the `status` label of the
+/// requests metric. Each value says who has to act.
+enum class request_status {
+    ok,          ///< 2xx: nobody.
+    rejected,    ///< 400 or 422, the query is wrong: the user.
+    not_ready,   ///< 503 or 404, the index is still building or not yet known to the Vector Store: nobody, unless it lasts.
+    unavailable, ///< No URI configured, no address resolved, or no endpoint answered: ops.
+    error,       ///< Any other status (403, 5xx), a reply that cannot be parsed, or any other exception: Vector Store, or a bug.
+    aborted,     ///< The request was aborted.
+    num_statuses
+};
+
 class client {
 public:
     struct response {

@@ -18,12 +18,18 @@
 #include "utils/log.hh"
 #include "utils/updateable_value.hh"
 #include <expected>
+#include <string_view>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/condition-variable.hh>
 #include <vector>
 
 namespace vector_search {
+
+std::string_view to_name(request_status status);
+
+/// The status of an HTTP reply of the Vector Store.
+request_status to_request_status(seastar::http::reply::status_type status);
 
 class clients {
 public:
