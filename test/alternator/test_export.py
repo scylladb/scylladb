@@ -2218,17 +2218,26 @@ def test_export_table_export_type_echoed_only_when_requested(test_table_s_for_ex
         wait_for_exports(client, first_export_arn, desc['ExportArn'])
 
 
-# Test that non-DYNAMODB_JSON format (ION) is rejected.
-def test_export_table_unsupported_format_ion(test_table_s_for_export_only, scylla_only):
-    client = test_table_s_for_export_only.meta.client
-    table_arn = get_table_arn(test_table_s_for_export_only)
-
-    with pytest.raises(ClientError, match='ValidationException.*[eE]xportFormat'):
-        client.export_table_to_point_in_time(
-            TableArn=table_arn,
-            S3Bucket='my-bucket',
-            ExportFormat='ION',
-        )
+# Test that the parameters of the export features which Alternator does not support are refused:
+# another ExportFormat, an incremental export, the S3 options, and FilterSpecification (DynamoDB
+# applies it to the exported items, Alternator exports all the items). The botocore version of the
+# tests does not know FilterSpecification, so the requests are written out.
+@pytest.mark.parametrize('parameters, error', [
+    ({'ExportFormat': 'ION'}, '[eE]xportFormat'),
+    ({'ExportType': 'INCREMENTAL_EXPORT'}, '[eE]xportType'),
+    ({'IncrementalExportSpecification': {'ExportFromTime': 1700000000, 'ExportToTime': 1700003600,
+                                         'ExportViewType': 'NEW_IMAGE'}}, '[iI]ncrementalExportSpecification'),
+    ({'S3BucketOwner': '123456789012'}, 'S3BucketOwner'),
+    ({'S3SseAlgorithm': 'AES256'}, 'S3SseAlgorithm'),
+    ({'S3SseKmsKeyId': 'test-key-id'}, 'S3SseKmsKeyId'),
+    ({'FilterSpecification': {'FilterExpression': 'attribute_exists(p)'}}, 'FilterSpecification'),
+], ids=['ExportFormat', 'ExportType', 'IncrementalExportSpecification', 'S3BucketOwner', 'S3SseAlgorithm',
+        'S3SseKmsKeyId', 'FilterSpecification'])
+def test_export_table_unsupported_parameters(dynamodb, test_table_s_for_export_only, scylla_only, parameters, error):
+    payload = json.dumps({'TableArn': get_table_arn(test_table_s_for_export_only), 'S3Bucket': 'my-bucket',
+                          'ClientToken': str(uuid.uuid4()), **parameters})
+    with pytest.raises(ManualRequestError, match=f'ValidationException.*{error}'):
+        manual_request(dynamodb, 'ExportTableToPointInTime', payload)
 
 
 # Test that call to UpdateContinuousBackups is rejected.
@@ -2240,64 +2249,6 @@ def test_update_continuous_backups_rejected(test_table_s_for_export_only, scylla
             TableName=test_table_s_for_export_only.name,
             PointInTimeRecoverySpecification={'PointInTimeRecoveryEnabled': True}
         )
-
-
-# Test that incremental export is rejected.
-def test_export_table_unsupported_incremental(test_table_s_for_export_only, scylla_only):
-    client = test_table_s_for_export_only.meta.client
-    table_arn = get_table_arn(test_table_s_for_export_only)
-
-    with pytest.raises(ClientError, match='ValidationException.*[eE]xportType'):
-        client.export_table_to_point_in_time(
-            TableArn=table_arn,
-            S3Bucket='my-bucket',
-            ExportType='INCREMENTAL_EXPORT',
-        )
-
-
-# Test that IncrementalExportSpecification is rejected.
-def test_export_table_unsupported_incremental_spec(test_table_s_for_export_only, scylla_only):
-    client = test_table_s_for_export_only.meta.client
-    table_arn = get_table_arn(test_table_s_for_export_only)
-
-    with pytest.raises(ClientError, match='ValidationException.*[iI]ncrementalExportSpecification'):
-        client.export_table_to_point_in_time(
-            TableArn=table_arn,
-            S3Bucket='my-bucket',
-            IncrementalExportSpecification={
-                'ExportFromTime': int(time.time()) - 3600,
-                'ExportToTime': int(time.time()),
-                'ExportViewType': 'NEW_IMAGE',
-            },
-        )
-
-
-@pytest.mark.parametrize('unsupported_parameter, value', [
-    ('S3BucketOwner', '123456789012'),
-    ('S3SseAlgorithm', 'AES256'),
-    ('S3SseKmsKeyId', 'test-key-id'),
-])
-def test_export_table_unsupported_s3_options(test_table_s_for_export_only, scylla_only, unsupported_parameter, value):
-    client = test_table_s_for_export_only.meta.client
-    table_arn = get_table_arn(test_table_s_for_export_only)
-
-    with pytest.raises(ClientError, match=f'ValidationException.*{unsupported_parameter}'):
-        client.export_table_to_point_in_time(
-            TableArn=table_arn,
-            S3Bucket='my-bucket',
-            **{unsupported_parameter: value},
-        )
-
-
-# Test that FilterSpecification is rejected. DynamoDB applies it to the exported items, Alternator
-# exports all the items. The botocore version of the tests does not know this new parameter, so the
-# request is written out.
-def test_export_table_filter_specification(dynamodb, test_table_s_for_export_only, scylla_only):
-    payload = json.dumps({'TableArn': get_table_arn(test_table_s_for_export_only),
-                          'S3Bucket': 'my-bucket',
-                          'FilterSpecification': {'FilterExpression': 'attribute_exists(p)'}})
-    with pytest.raises(ManualRequestError, match='ValidationException.*FilterSpecification'):
-        manual_request(dynamodb, 'ExportTableToPointInTime', payload)
 
 
 # Test that ExportTime close to now is accepted, and reported rounded to the nearest millisecond, as
