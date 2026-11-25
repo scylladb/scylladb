@@ -555,6 +555,11 @@ public:
     std::optional<bytes_view> single_contiguous_component() const {
         return c_type::single_contiguous_component(representation());
     }
+
+    // Returns whether the key's first component is empty.
+    bool first_component_empty() const {
+        return c_type::first_component_empty(representation());
+    }
 };
 
 template <>
@@ -605,6 +610,11 @@ public:
     // Returns the key's only component, if it has a single component with contiguous bytes.
     std::optional<bytes_view> single_contiguous_component() const {
         return view().single_contiguous_component();
+    }
+
+    // Returns whether the key's first component is empty.
+    bool first_component_empty() const {
+        return view().first_component_empty();
     }
 
     partition_key(partition_key&& v) = default;

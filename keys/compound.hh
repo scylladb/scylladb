@@ -208,6 +208,14 @@ public:
     static std::ranges::subrange<iterator> components(const managed_bytes_view& v) {
         return std::ranges::subrange(begin(v), end(v));
     }
+    // Returns whether the first component of the representation v is empty.
+    static bool first_component_empty(const managed_bytes_view& v) {
+        bytes_view frag = v.current_fragment();
+        if (frag.size() >= sizeof(size_type) && frag.size() == v.size_bytes()) [[likely]] {
+            return seastar::read_be<size_type>(reinterpret_cast<const char*>(frag.data())) == 0;
+        }
+        return (*begin(v)).empty();
+    }
     // Returns the only component of the representation v, if v holds a single component
     // and its bytes are contiguous.
     static std::optional<bytes_view> single_contiguous_component(const managed_bytes_view& v) noexcept {
