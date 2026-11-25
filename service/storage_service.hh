@@ -1036,6 +1036,7 @@ public:
     // When disabling, waits for the in-flight tablet transitions. Those still in flight after
     // grace_period are cancelled where possible; zero cancels nothing. Without grace_period, the
     // tablet_transition_abort_grace_period_in_seconds option applies.
+    // Disabling also revokes the pending split and merge decisions.
     future<> set_tablet_balancing_enabled(bool enabled, std::optional<std::chrono::seconds> grace_period = std::nullopt);
 
     // Disabling also revokes the pending split and merge decisions, so the tablet count of every
