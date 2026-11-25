@@ -539,6 +539,20 @@ private:
 public:
     managed_bytes_basic_view() = default;
     managed_bytes_basic_view(const managed_bytes_basic_view&) = default;
+
+    // Returns a copy made with 8-byte loads of the fields. Views are often written
+    // field by field right before they are copied, and a copy made with wider loads
+    // could not be store-forwarded from those stores. The asm statement keeps the
+    // compiler from merging the loads.
+    managed_bytes_basic_view copy_by_fields() const noexcept {
+        auto p = _current_fragment.data();
+        auto n = _current_fragment.size();
+        auto next = _next_fragments;
+        auto size = _size;
+        asm ("" : "+r"(p), "+r"(n), "+r"(next), "+r"(size));
+        return managed_bytes_basic_view(fragment_type(p, n), next, size);
+    }
+
     managed_bytes_basic_view(owning_type& mb) {
         if (mb.is_inline()) {
             _current_fragment = fragment_type(mb._s._u.inline_data, mb._s._inline_size);
