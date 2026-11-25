@@ -19,7 +19,10 @@ atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_typ
     return atomic_cell_type::make_live(timestamp, single_fragment_range(value));
 }
 
-atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_type timestamp, managed_bytes_view value, atomic_cell::collection_member cm) {
+atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_type timestamp, const managed_bytes_view& value, atomic_cell::collection_member cm) {
+    if (value.current_fragment().size() == value.size_bytes()) [[likely]] {
+        return atomic_cell_type::make_live(timestamp, single_fragment_range(bytes_view(value.current_fragment())));
+    }
     return atomic_cell_type::make_live(timestamp, fragment_range(value));
 }
 
@@ -37,8 +40,11 @@ atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_typ
     return atomic_cell_type::make_live(timestamp, single_fragment_range(value), expiry, ttl);
 }
 
-atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_type timestamp, managed_bytes_view value,
+atomic_cell atomic_cell::make_live(const abstract_type& type, api::timestamp_type timestamp, const managed_bytes_view& value,
                              gc_clock::time_point expiry, gc_clock::duration ttl, atomic_cell::collection_member cm) {
+    if (value.current_fragment().size() == value.size_bytes()) [[likely]] {
+        return atomic_cell_type::make_live(timestamp, single_fragment_range(bytes_view(value.current_fragment())), expiry, ttl);
+    }
     return atomic_cell_type::make_live(timestamp, fragment_range(value), expiry, ttl);
 }
 
