@@ -150,24 +150,6 @@ if start_s3:
     s3_endpoint = f"http://{s3_ip}:{S3MockServer.IMAGE_PORT}"
     print(f'S3 server is: {s3_endpoint}.')
 
-# Scylla cannot parse object_storage_endpoints from the command line. Thus we
-# write a copy of the options file with the endpoint. After #33075, the
-# endpoint can be a command line option, and this can go.
-def add_s3_endpoint_to_options_file(cmd, dir):
-    import yaml
-    i = cmd.index('--options-file') + 1
-    with open(cmd[i]) as f:
-        conf = yaml.safe_load(f) or {}
-    # No credentials: Scylla gets them from the environment (see
-    # scylladb/scylla-pkg#3845).
-    conf['object_storage_endpoints'] = [{'name': s3_endpoint,
-                                         'aws_region': S3MockServer.DEFAULT_REGION,
-                                         'iam_role_arn': '',
-                                         'type': 's3'}]
-    cmd[i] = os.path.join(dir, 'scylla.yaml')
-    with open(cmd[i], 'w') as f:
-        yaml.safe_dump(conf, f)
-
 # run_alternator_cmd runs the same as run_scylla_cmd with *additional*
 # parameters, so in particular both CQL and Alternator will be enabled.
 # This is useful for us because we need CQL to setup authentication.
@@ -209,7 +191,8 @@ def run_alternator_cmd(pid, dir):
     if '--vs' in sys.argv:
         cmd += run.vector_store_scylla_options(ip)
     if s3_endpoint:
-        add_s3_endpoint_to_options_file(cmd, dir)
+        # No credentials: Scylla takes them from the environment (see scylladb/scylla-pkg#3845).
+        cmd += ['--object-storage-endpoints', f'[{{name: {s3_endpoint}, aws_region: {S3MockServer.DEFAULT_REGION}}}]']
     cmd += extra_scylla_options
 
     for i in remove_scylla_options:
@@ -230,6 +213,11 @@ def run_alternator_cmd(pid, dir):
             cmd.remove('--tablet-load-stats-refresh-interval-in-seconds=1')
         if major < [2025,2] and '--tablets-mode-for-new-keyspaces=disabled' in cmd:
             cmd.remove('--tablets-mode-for-new-keyspaces=disabled')
+        # Older releases do not accept object_storage_endpoints on the command line. Without the S3
+        # server in their configuration, the tests that need it are skipped.
+        if major < [2027,1] and '--object-storage-endpoints' in cmd:
+            i = cmd.index('--object-storage-endpoints')
+            del cmd[i:i+2]
 
     return (cmd, env)
 
