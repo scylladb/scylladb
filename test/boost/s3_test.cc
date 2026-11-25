@@ -1296,7 +1296,7 @@ SEASTAR_THREAD_TEST_CASE(test_chunked_download_data_source_proxy) {
     test_download_data_source(make_proxy_client, true, 3 * 1024);
 }
 
-void test_chunked_download_data_source(const client_maker_function& client_maker, size_t object_size) {
+void test_download_data_source_with_delays(const client_maker_function& client_maker, bool is_chunked, size_t object_size) {
     tmpdir tmp;
     const auto file_path = tmp.path() / "test_object";
     create_file(file_path, object_size).get();
@@ -1306,19 +1306,25 @@ void test_chunked_download_data_source(const client_maker_function& client_maker
     const auto object_name = guard.object_path("test_object");
     cln->upload_file(file_path, object_name).get();
 
+    auto make_source = [&] {
+        return is_chunked ? cln->make_chunked_download_source(object_name, s3::full_range) : cln->make_download_source(object_name, s3::full_range);
+    };
+
     testlog.info("Download object");
-    auto in = input_stream<char>(cln->make_chunked_download_source(object_name, s3::full_range));
+    auto in = input_stream<char>(make_source());
     auto close = seastar::deferred_close(in);
 
     file rf = open_file_dma(file_path.native(), open_flags::ro).get();
     auto file_input = make_file_input_stream(std::move(rf));
     auto close_file = seastar::deferred_close(file_input);
 
-    // The fiber gives up after default_max_retries failed requests in a row, so the
-    // whole read has to stay under that -- the proxy flavour spends part of the budget
-    // on its own injected errors. Buffers arrive socket-sized, so the loop spins about
-    // object_size / 128 KiB times; spacing the injections over that spreads them across
-    // the download rather than bunching them at the start.
+    // The chunked source's fiber gives up after default_max_retries failed requests
+    // in a row, so the failures in a row have to stay under that -- the proxy flavour
+    // adds its own injected errors. The other source retries the failed attempts to
+    // read one buffer with the client's retry strategy, which allows more. Buffers
+    // arrive socket-sized, so the loop spins about object_size / 128 KiB times;
+    // spacing the injections over that spreads them across the download rather
+    // than bunching them at the start.
     constexpr size_t injected_failures = 3;
     static_assert(injected_failures < aws::default_aws_retry_strategy::default_max_retries);
     const size_t trigger_interval = std::max(1ul, object_size / 128_KiB / (injected_failures + 1));
@@ -1327,7 +1333,8 @@ void test_chunked_download_data_source(const client_maker_function& client_maker
     size_t trigger_counter = 0;
     size_t injected = 0;
     while (true) {
-        // We want the background fiber to fill the buffer queue and start waiting to drain it
+        // We want the chunked source's background fiber to fill the buffer queue and
+        // start waiting to drain it
         seastar::sleep(100us).get();
         auto buf = in.read().get();
         total_size += buf.size();
@@ -1352,7 +1359,8 @@ void test_chunked_download_data_source(const client_maker_function& client_maker
     BOOST_REQUIRE_EQUAL(injected, injected_failures);
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
     utils::get_local_injector().enable("kill_s3_inflight_req");
-    auto in_throw = input_stream<char>(cln->make_chunked_download_source(object_name, s3::full_range));
+    auto disable_kill = defer([] () noexcept { utils::get_local_injector().disable("kill_s3_inflight_req"); });
+    auto in_throw = input_stream<char>(make_source());
     auto close_throw = seastar::deferred_close(in_throw);
 
     auto reader = [&in_throw] {
@@ -1363,21 +1371,64 @@ void test_chunked_download_data_source(const client_maker_function& client_maker
             }
         }
     };
-    BOOST_REQUIRE_EXCEPTION(
-        reader(), aws::aws_exception, [](const aws::aws_exception& e) {
-            return e.error().get_error_type() == aws::aws_error_type::RESOURCE_NOT_FOUND;
-        });
+    if (is_chunked) {
+        BOOST_REQUIRE_EXCEPTION(
+            reader(), aws::aws_exception, [](const aws::aws_exception& e) {
+                return e.error().get_error_type() == aws::aws_error_type::RESOURCE_NOT_FOUND;
+            });
+    } else {
+        // download_source maps the failure to the client's usual errors.
+        BOOST_REQUIRE_EXCEPTION(
+            reader(), storage_io_error, [](const storage_io_error& e) {
+                return e.code().value() == ENOENT;
+            });
+    }
 #else
     testlog.info("Skipping error injection test, as it requires SCYLLA_ENABLE_ERROR_INJECTION to be enabled");
 #endif
 }
 
 SEASTAR_THREAD_TEST_CASE(test_chunked_download_data_source_with_delays_s3) {
-    test_chunked_download_data_source(make_s3_client, 20_MiB);
+    test_download_data_source_with_delays(make_s3_client, true, 20_MiB);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_chunked_download_data_source_with_delays_proxy) {
-    test_chunked_download_data_source(make_proxy_client, 20_MiB);
+    test_download_data_source_with_delays(make_proxy_client, true, 20_MiB);
+}
+
+// Reproduces #33363: before the fix, a failure to read the body made the transport
+// send the GET again, and the source hung.
+SEASTAR_THREAD_TEST_CASE(test_download_data_source_with_delays_s3) {
+    test_download_data_source_with_delays(make_s3_client, false, 20_MiB);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_download_data_source_with_delays_proxy) {
+    test_download_data_source_with_delays(make_proxy_client, false, 20_MiB);
+}
+
+class download_cancelled_marker : public std::exception {
+public:
+    const char* what() const noexcept override { return "download_cancelled_marker"; }
+};
+
+// An aborted download fails with the abort's exception, not with a storage
+// error, which callers such as the compaction manager treat as a failure of
+// the object store.
+SEASTAR_THREAD_TEST_CASE(test_download_data_source_aborted) {
+    s3_test_fixture guard(make_s3_client);
+    auto cln = guard.client();
+    const auto name = guard.object_path("testabortedobject");
+    auto out = output_stream<char>(cln->make_upload_sink(name));
+    out.write(sstring(1024, 'x')).get();
+    out.flush().get();
+    out.close().get();
+
+    seastar::abort_source as;
+    as.request_abort_ex(download_cancelled_marker{});
+    auto in = input_stream<char>(cln->make_download_source(name, s3::full_range, &as));
+    auto close = seastar::deferred_close(in);
+    // Check that the read failed with the abort's exception.
+    BOOST_REQUIRE_THROW(in.read().get(), download_cancelled_marker);
 }
 
 void test_object_copy(const client_maker_function& client_maker, std::string_view object_name, size_t chunk_size, size_t chunks) {
