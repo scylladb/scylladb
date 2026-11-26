@@ -85,7 +85,7 @@ of the REST API (see the :doc:`storage_service API reference </reference/api/sto
 If the backup was taken from a keyspace or a table with a different name than the destination, also pass
 ``--source-keyspace`` with the original keyspace name, ``--source-table`` with the original table name, or both.
 
-The optional ``repair`` query parameter says whether to repair each tablet once it is restored: ``full``, the default,
+The ``--repair`` option says whether to repair each tablet once it is restored: ``full``, the default,
 runs a full repair of the tablet, and ``disabled`` leaves it unrepaired; with ``disabled``, run a full repair of the
 table after the restore. The repair needs every node to support the ``TABLET_RESTORE_REPAIR`` cluster feature. Until
 then the restore does not repair, and its task fails once the data is restored. A tablet whose repair fails, for
@@ -110,7 +110,7 @@ downloaded and repairs the tablets.
    Monitor the task with the :doc:`nodetool tasks </operating-scylla/nodetool-commands/tasks/index>` commands, for example
    ``nodetool tasks wait <task ID>`` to wait for it to finish, or ``nodetool tasks status <task ID>`` to see its progress.
 
-#. If you restored with ``repair=disabled``, run a full repair of the restored table after the restore completes, with
+#. If you restored with ``--repair disabled``, run a full repair of the restored table after the restore completes, with
    :doc:`nodetool cluster repair </operating-scylla/nodetool-commands/cluster/repair>` on any single node, for example
    ``nodetool cluster repair mykeyspace team_roster``.
 
