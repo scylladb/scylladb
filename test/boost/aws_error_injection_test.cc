@@ -27,6 +27,7 @@ enum class failure_policy : uint8_t {
     RETRYABLE_FAILURE = 1,
     NONRETRYABLE_FAILURE = 2,
     NEVERENDING_RETRYABLE_FAILURE = 3,
+    INITIATE_FAILURE = 4,
 };
 
 static uint16_t get_port() {
@@ -247,4 +248,19 @@ SEASTAR_THREAD_TEST_CASE(test_delete_objects_failure_1) {
 SEASTAR_THREAD_TEST_CASE(test_delete_objects_failure_2) {
     BOOST_REQUIRE_EXCEPTION(test_client_delete_objects(seastar_test::get_name(), failure_policy::NONRETRYABLE_FAILURE),
             std::exception, delete_objects_failed_with("-1 (AccessDenied: Access Denied)"));
+}
+
+// When the upload cannot be started, the part that triggered it is lost, so the sink has to stay
+// failed: a flush that wrote the rest would leave a wrong object under the target name.
+SEASTAR_THREAD_TEST_CASE(test_upload_sink_stays_failed_after_initiate_failure) {
+    const sstring name(fmt::format("/test/initiate-failure-plain-{}", ::getpid()));
+    register_policy(name, failure_policy::INITIATE_FAILURE);
+    auto cln = s3::client::make(get_address(), make_mock_config());
+    auto close_client = deferred_close(*cln);
+
+    auto sink = cln->make_upload_sink(name);
+    auto close_sink = deferred_close(sink);
+    BOOST_REQUIRE_THROW(sink.put(temporary_buffer<char>(6_MiB)).get(), std::exception);
+    sink.put(temporary_buffer<char>(1000)).get();
+    BOOST_REQUIRE_THROW(sink.flush().get(), std::exception);
 }
