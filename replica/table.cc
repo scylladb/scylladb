@@ -5625,6 +5625,11 @@ future<> table::truncate_logstor() {
         }
         return cgs;
     };
+    // Logstor writes do not go through the commitlog, so there is no replay position to record, and
+    // the erased range alone makes the truncate durable.
+    // The erased range is exact only when no write to the table runs during the erase. A truncate
+    // does not stop the writes to the table, so a write that runs during the truncate can be lost
+    // or come back at the next restart (SCYLLADB-5484).
     co_await erase_logstor(permit, dht::token_range(), std::move(list_cgs));
 }
 

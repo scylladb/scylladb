@@ -108,6 +108,61 @@ To compare the two records, the write reads the stored record from the disk. Two
 5. A job that runs next to another job starts only if its batch reclaims at least 75% of what the best batch of the shard reclaims per byte copied.
 6. Automatic compaction skips the compaction groups of a table whose automatic compaction is off, for example after `nodetool disableautocompaction`. A compaction that is asked for through the logstor compaction API still runs.
 
+**Erase:**
+
+Tablet cleanup and truncate remove records from the index, and no newer record on disk shadows
+them. So the erase saves an erased range in the erased range file of the shard (see
+[Erased Ranges](#erased-ranges)) before it erases the index entries. The erased range holds the
+table, the token range of the erase and `S`, the last segment sequence that the shard issued.
+
+The table gives the groups that hold a record of the range: the registered groups that overlap the
+range, and the stopped groups that still hold segments. The erase does this work:
+- It drains the write path and the separator buffers of the groups and disables the compaction of
+  the registered groups before it chooses `S`, so every record of the range is in a segment at a
+  sequence of at most `S`.
+- It flushes the separator buffers before it takes the erase semaphore of the index, because the
+  flush can wait for a free segment, and the removal of a group must not wait for that.
+- It takes the list of the groups and reads which of them are registered while it holds the erase
+  semaphore. It disables their compaction and waits for its end, and it lists the groups again after
+  the wait until no group is new, because a split can add a group during the wait. The removal of a
+  group from the compaction manager holds the semaphore until the separator of the group is closed
+  and the compaction of the group ended. So during the rest of the erase a registered group stays
+  registered, and a group that is not registered is a stopped group with no separator flush and no
+  compaction, whose segments the erase only frees.
+- It updates and saves the erased ranges one erase at a time, because the erases of every table
+  share the erased range file of the shard.
+- It erases the index range, frees the segments of the groups that have no live record, and
+  raises the floor of the active segment to `S`, so that the next write to the range lands at a
+  sequence above `S`. The erase does not stop the active segment and does not wait for a new one.
+  The next write switches from an active segment at or below the floor.
+
+The erase does not hold the writes to the range, so its caller must allow no write to the range
+until the erase ends. The callers are in these cases:
+- A tablet cleanup stops the groups first, so no write reaches the range.
+- A drop removes the table and waits for its writes before the erase.
+- A truncate does not stop the writes to the table, which is a known limit (SCYLLADB-5484). A
+  write that runs during the truncate can get a wrong result at the next restart:
+  - When the truncate kept the write, reads return it until the restart, and the restart loses it,
+    because the write is in the active segment at a sequence of at most `S`.
+  - When the truncate erased the write, the restart brings it back, because the separator writes
+    the copy of the write in its buffer to a segment above `S`.
+
+The table must also keep each group of the erase alive, and must merge none of them into another
+group, until the erase ends. The table holds its sstable list permit during the erase, and a tablet
+merge moves the segments of a group under the same permit.
+
+A group of the table that is not in the last list needs no step of the erase, for example a child
+of a tablet split that starts after the last list. Such a group holds no record of the range that is
+older than the erase, because a group gets a record only in these ways:
+- From a write to the group or from a stream into the group. The caller allows no write to the
+  range, and no tablet migrates into the range during the erase: the topology coordinator runs a
+  truncate only when no tablet transition runs, and a cleanup is a stage of the transition of its
+  tablet.
+- From its own compaction, which copies only the records that the group holds.
+- From a split compaction of another group. The erase disables the compaction of its registered
+  groups, and split compaction uses the same compaction state.
+- From a tablet merge, which the permit of the table stops.
+
 ## Usage
 
 ### Enabling Logstor

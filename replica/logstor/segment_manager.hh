@@ -238,6 +238,7 @@ public:
     // hold segments. The erase can call it more than one time.
     // The caller must keep each group that `list_groups` returned alive, and must merge no group of
     // the table, until the erase ends.
+    // The caller must pass a range that holds a token.
     // The caller must allow no write to the range until the erase ends, and must drain the write
     // path first.
     future<> erase(primary_index&, dht::token_range, erase_group_lister list_groups);
