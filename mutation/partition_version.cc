@@ -313,6 +313,12 @@ unsigned partition_snapshot::version_count()
     return count;
 }
 
+partition_entry::partition_entry(const schema& s)
+{
+    auto new_version = current_allocator().construct<partition_version>(s.shared_from_this());
+    _version = partition_version_ref(*new_version);
+}
+
 partition_entry::partition_entry(const schema& s, mutation_partition_v2 mp)
 {
     auto new_version = current_allocator().construct<partition_version>(std::move(mp), s.shared_from_this());
