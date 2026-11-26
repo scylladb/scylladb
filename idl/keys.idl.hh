@@ -8,7 +8,3 @@
 
 #include "keys/compound_key_serializer.hh"
 
-class clustering_key_prefix {
-    std::vector<bytes> explode();
-};
-

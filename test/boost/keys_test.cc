@@ -276,3 +276,36 @@ BOOST_AUTO_TEST_CASE(test_cql_key_validation_rejects_empty_single_component) {
         BOOST_REQUIRE(!validation::is_cql_key_invalid(*s, key));
     }
 }
+
+BOOST_AUTO_TEST_CASE(test_clustering_key_prefix_serialization_format) {
+    auto s = schema_builder(1, "ks", "cf")
+            .with_column("pk", bytes_type, column_kind::partition_key)
+            .with_column("ck1", bytes_type, column_kind::clustering_key)
+            .with_column("ck2", bytes_type, column_kind::clustering_key)
+            .with_column("ck3", bytes_type, column_kind::clustering_key)
+            .with_column("v", bytes_type)
+            .build();
+    std::vector<clustering_key_prefix> keys = {
+        clustering_key_prefix::make_empty(),
+        clustering_key_prefix::from_exploded(*s, {bytes()}),
+        clustering_key_prefix::from_exploded(*s, {bytes("a"), bytes(bytes::initialized_later(), 1000)}),
+        clustering_key_prefix::from_exploded(*s, {bytes("x"), bytes(), bytes("yz")}),
+    };
+    for (const auto& key : keys) {
+        // The layout of a type with a single std::vector<bytes> member: its serialized
+        // size including the 4-byte size field, then the vector.
+        bytes_ostream components;
+        ser::serialize(components, key.explode());
+        bytes_ostream expected;
+        ser::serialize(expected, uint32_t(sizeof(uint32_t) + components.size()));
+        expected.append(components);
+
+        bytes_ostream actual;
+        ser::serialize(actual, key);
+        BOOST_REQUIRE(actual.linearize() == expected.linearize());
+
+        auto in = ser::as_input_stream(actual);
+        auto read_back = ser::deserialize(in, std::type_identity<clustering_key_prefix>());
+        BOOST_REQUIRE_EQUAL(to_bytes(read_back.representation()), to_bytes(key.representation()));
+    }
+}

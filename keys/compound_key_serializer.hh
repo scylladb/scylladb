@@ -64,4 +64,10 @@ struct serializer<partition_key> : public compound_key_serializer<partition_key,
 template <>
 struct serializer<const partition_key> : public serializer<partition_key> {};
 
+template <>
+struct serializer<clustering_key_prefix> : public compound_key_serializer<clustering_key_prefix, allow_prefixes::yes> {};
+
+template <>
+struct serializer<const clustering_key_prefix> : public serializer<clustering_key_prefix> {};
+
 }
