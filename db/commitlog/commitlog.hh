@@ -310,7 +310,9 @@ public:
 
     /**
      * Delete aforementioned segments, and possible metadata
-     * associated with them
+     * associated with them. A file that fails to be deleted stays
+     * queued and is retried later, so the call can return with
+     * it still on disk.
      */
     future<> delete_segments(std::vector<sstring>) const;
 

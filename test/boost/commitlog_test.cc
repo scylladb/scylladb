@@ -52,6 +52,7 @@
 #include "test/lib/key_utils.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/checked-file-impl.hh"
+#include "utils/disk-error-handler.hh"
 #include "idl/commitlog.dist.impl.hh"
 #include "locator/abstract_replication_strategy.hh"
 
@@ -293,6 +294,8 @@ namespace {
 
 struct record_deletes_extension : public db::commitlog_file_extension {
     std::vector<std::string> deleted;
+    // Number of before_delete() calls to fail with an I/O error.
+    int fail = 0;
     // When set, the next before_delete() waits for it first.
     std::optional<shared_future<>> hold;
 
@@ -302,6 +305,10 @@ struct record_deletes_extension : public db::commitlog_file_extension {
     seastar::future<> before_delete(const seastar::sstring& filename) override {
         if (auto h = std::exchange(hold, std::nullopt)) {
             co_await h->get_future();
+        }
+        if (fail > 0) {
+            --fail;
+            throw std::system_error(EIO, std::system_category(), "injected before_delete failure");
         }
         deleted.emplace_back(filename);
         co_return;
@@ -353,6 +360,35 @@ future<> released_segment_bounds_min_position(commitlog& log, record_deletes_ext
     hold.set_value();
     co_await wait_for_deleted(log, ex, 1);
     BOOST_REQUIRE(log.min_position() > released);
+}
+
+future<std::vector<sstring>> create_fake_segments(sstring dir, std::vector<segment_id_type> ids) {
+    std::vector<sstring> files;
+    for (auto id : ids) {
+        files.push_back(dir + "/" + commitlog::descriptor(id, commitlog::descriptor::FILENAME_PREFIX).filename());
+        auto f = co_await open_file_dma(files.back(), open_flags::wo | open_flags::create);
+        co_await f.truncate(4096);
+        co_await f.close();
+    }
+    co_return files;
+}
+
+// Writes until the log has `n` segments, makes them all deletable, and
+// returns their names.
+future<std::vector<sstring>> release_segments(commitlog& log, size_t n) {
+    sstring data(100 * 1024, 'x');
+    auto uuid = make_table_id();
+    rp_set rps;
+    while (log.get_active_segment_names().size() < n) {
+        rps.put(co_await log.add_mutation(uuid, data.size(), db::commitlog::force_sync::no, [&] (db::commitlog::output& dst) {
+            dst.write(data.data(), data.size());
+        }));
+    }
+    co_await log.force_new_active_segment();
+    co_await log.sync_all_segments();
+    auto names = log.get_active_segment_names();
+    log.discard_completed_segments(uuid, rps);
+    co_return std::vector<sstring>(names.begin(), names.end());
 }
 
 std::vector<segment_id_type> segment_ids(const std::vector<std::string>& names) {
@@ -418,6 +454,53 @@ future<> released_segment_counts_until_deleted(commitlog& log, record_deletes_ex
     hold.set_value();
     co_await wait_for_deleted(log, ex, 1);
     BOOST_REQUIRE(log.min_gc_time(uuid) == never);
+}
+
+future<> retries_failed_delete_in_order(commitlog& log, record_deletes_extension& ex) {
+    int errors = 0;
+    bs2::scoped_connection c = commit_error.connect([&errors] { ++errors; });
+
+    // The first delete waits until newer segments are released as well,
+    // then fails.
+    promise<> unblock;
+    ex.hold = unblock.get_future();
+    ex.fail = 1;
+    auto names = co_await release_segments(log, 3);
+    auto newer = co_await release_segments(log, 3);
+    names.insert(names.end(), newer.begin(), newer.end());
+    unblock.set_value();
+
+    // The timer retries the failed oldest segment. Once every file is
+    // counted, wait_for_pending_deletes() waits for the round that deleted
+    // the last one.
+    for (int i = 0; i < 1000 && ex.deleted.size() < names.size(); ++i) {
+        co_await seastar::sleep(std::chrono::milliseconds(10));
+    }
+    BOOST_REQUIRE_EQUAL(ex.deleted.size(), names.size());
+    co_await log.wait_for_pending_deletes();
+    BOOST_REQUIRE_EQUAL(ex.fail, 0);
+    BOOST_REQUIRE_EQUAL(errors, 1);
+    BOOST_REQUIRE_EQUAL(ex.deleted.size(), names.size());
+    BOOST_REQUIRE(std::ranges::is_sorted(segment_ids(ex.deleted)));
+}
+
+future<> delete_segments_leaves_failed_file_queued(commitlog& log, record_deletes_extension& ex) {
+    int errors = 0;
+    bs2::scoped_connection c = commit_error.connect([&errors] { ++errors; });
+
+    auto files = co_await create_fake_segments(log.active_config().commit_log_location, {1001, 1003, 1005});
+
+    // The call reports the failure, but does not fail: the file stays queued.
+    // The timer's rounds fail as well until the checks are done.
+    ex.fail = std::numeric_limits<int>::max();
+    co_await log.delete_segments(files);
+    BOOST_REQUIRE_GT(errors, 0);
+    BOOST_REQUIRE(ex.deleted.empty());
+
+    // The timer's round retries it, then deletes the newer files.
+    ex.fail = 0;
+    co_await wait_for_deleted(log, ex, files.size());
+    BOOST_REQUIRE(std::ranges::is_sorted(segment_ids(ex.deleted)));
 }
 
 future<> delete_replayed_segments_in_order(commitlog& log, record_deletes_extension& ex) {
@@ -488,6 +571,42 @@ SEASTAR_TEST_CASE(test_commitlog_released_segment_counts_until_deleted) {
 
     co_await cl_test(cfg, [&ex] (commitlog& log) {
         return released_segment_counts_until_deleted(log, ex);
+    });
+}
+
+// A segment that fails to be deleted is reported as a commitlog I/O error and
+// retried, and no newer segment is deleted before it.
+SEASTAR_TEST_CASE(test_commitlog_retries_failed_delete_in_order) {
+    auto ep = std::make_unique<record_deletes_extension>();
+    auto& ex = *ep;
+    db::extensions myexts;
+    myexts.add_commitlog_file_extension("record_deletes", std::move(ep));
+
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_sync_period_in_ms = 10;
+    cfg.extensions = &myexts;
+
+    co_await cl_test(cfg, [&ex] (commitlog& log) {
+        return retries_failed_delete_in_order(log, ex);
+    });
+}
+
+// A failed delete of a replayed segment is reported, and the file is deleted
+// by a later round, before the newer ones.
+SEASTAR_TEST_CASE(test_commitlog_delete_segments_leaves_failed_file_queued) {
+    auto ep = std::make_unique<record_deletes_extension>();
+    auto& ex = *ep;
+    db::extensions myexts;
+    myexts.add_commitlog_file_extension("record_deletes", std::move(ep));
+
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_sync_period_in_ms = 10;
+    cfg.extensions = &myexts;
+
+    co_await cl_test(cfg, [&ex] (commitlog& log) {
+        return delete_segments_leaves_failed_file_queued(log, ex);
     });
 }
 
