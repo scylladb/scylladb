@@ -617,7 +617,7 @@ public:
         return sstring(_file_mgr.file_path(_geometry.position_of(segment_id).file_id).native());
     }
 
-    future<> discard_segments(logstor_group&);
+    future<> erase(table_id, primary_index&, dht::token_range, std::vector<logstor_group*> groups, logstor_group* stopped_group);
 
     size_t get_memory_usage() const noexcept {
         return _segment_descs.capacity() * sizeof(segment_descriptor)
@@ -751,6 +751,8 @@ private:
     }
 
     void free_segment(log_segment_id) noexcept;
+
+    future<> free_erased_segments(logstor_group&, bool stopped);
 
     segment_descriptor& get_segment_descriptor(log_segment_id segment_id) noexcept {
         return _segment_descs[segment_id.value];
@@ -1466,19 +1468,65 @@ void segment_manager_impl::free_segment(log_segment_id segment_id) noexcept {
     _stats.segments_freed++;
 }
 
-future<> segment_manager_impl::discard_segments(logstor_group& cg) {
-    auto compaction_disable_guard = co_await _compaction_mgr.disable_compaction(cg);
-
+// Erases the records of `table` in `range`.
+// The caller must allow no write to the range until the erase ends, and must drain the write path
+// into the separator first.
+// The caller can skip the drain when `range` is inside `stopped_group`, because the gate of a
+// stopped group closed after each write to the group was done (compaction_group::stop()).
+// The caller must give in `groups` every group of `index` that overlaps `range`, `stopped_group`
+// included, and must keep each of them alive until the erase ends.
+future<> segment_manager_impl::erase(table_id table, primary_index& index, dht::token_range range, std::vector<logstor_group*> groups,
+        logstor_group* stopped_group) {
     auto holder = _async_gate.hold();
 
-    auto& ss = cg.logstor_segments();
+    // The caller drained the write path into the separator, and the erase flushes the separator
+    // buffers of the groups here, so that every record of the range is in a segment of a group.
+    // The flush comes before compaction is disabled, because a flush needs a free segment for each
+    // group and compaction frees segments.
+    // remove() closed the separator of a stopped group, so the flush skips it.
+    co_await coroutine::parallel_for_each(groups, [] (logstor_group* group) {
+        return group->flush_separator();
+    });
 
-    // Collect and validate the segments to discard before removing any of them, so that this
-    // cannot fail with a segment already out of the group but not yet freed, which would leak it
-    // and leave its data on disk for recovery to find.
-    // Compaction is the only thing that removes segments from a group and it is disabled here, so
-    // the positions of the first `segment_count` segments stay valid. Segments appended while this runs
-    // are past `segment_count` and are left in the group.
+    std::vector<compaction_reenabler> compaction_disabled;
+    compaction_disabled.reserve(groups.size());
+    co_await coroutine::parallel_for_each(groups, [this, &compaction_disabled] (logstor_group* group) {
+        return _compaction_mgr.disable_compaction(*group).then([&compaction_disabled] (compaction_reenabler reenabler) {
+            compaction_disabled.push_back(std::move(reenabler));
+        });
+    });
+
+    co_await index.erase(range);
+    if (index.has_keys_in(range)) {
+        // A write that lands in the range during the erase leaves a key in the range, so this is a
+        // warning and not an error.
+        logstor_logger.warn("Erase of table {} range {} left keys in the range", table, range);
+    }
+    // A reader that took a location of the range before the index erase can still read it, so the
+    // readers must finish before the segments are freed.
+    co_await index.await_read_guards();
+    co_await coroutine::parallel_for_each(groups, [this, stopped_group] (logstor_group* group) {
+        return free_erased_segments(*group, group == stopped_group);
+    });
+}
+
+// Takes the segments of `group` out of the group after an erase removed the records of the group
+// from the index.
+// The caller must disable the compaction of the group.
+// Each segment ends in one of these states:
+// - A segment with no live record is taken out of the group, its first block is zeroed, and it is
+//   freed.
+// - A segment with no live record and another reference is an internal error.
+// - A segment with live records stays in the group for compaction.
+// - A segment with live records in a stopped group is an internal error, because the erase removed
+//   the whole range of a stopped group and nothing streams into it.
+future<> segment_manager_impl::free_erased_segments(logstor_group& group, bool stopped) {
+    auto& ss = group.logstor_segments();
+
+    // Collect the segments before removing any of them, so that this cannot fail with a segment
+    // already out of the group but not yet freed, which would leak it.
+    // Compaction is the only thing that removes segments from a group and it is disabled, so the
+    // positions of the first `segment_count` segments stay valid.
     const auto segment_count = ss.segment_count();
     utils::chunked_vector<log_segment_id> segments;
     segments.reserve(segment_count);
@@ -1486,14 +1534,18 @@ future<> segment_manager_impl::discard_segments(logstor_group& cg) {
         auto& desc = ss.segment_at(i);
         auto seg_id = desc_to_segment_id(desc);
 
+        if (desc.record_bytes(_cfg.segment_size) != 0) {
+            if (stopped) {
+                on_internal_error(logstor_logger, fmt::format("{} of the stopped group of table {} has {} bytes of live records after the erase of its range",
+                        seg_id, group.table_id(), desc.record_bytes(_cfg.segment_size)));
+            }
+            logstor_logger.trace("Leaving {} with live records in its group", seg_id);
+            continue;
+        }
+
         // Belonging to the group is the only reference the segment may have left.
         if (desc.ref_count != 1) {
             on_internal_error(logstor_logger, format("Discarding segment {} with non-zero reference count", seg_id));
-        }
-
-        // the index should be cleared before discarding segments, so no data should be reachable
-        if (desc.record_bytes(_cfg.segment_size) != 0) {
-            on_internal_error(logstor_logger, format("Discarding segment {} that has data", seg_id));
         }
 
         segments.push_back(seg_id);
@@ -1509,7 +1561,7 @@ future<> segment_manager_impl::discard_segments(logstor_group& cg) {
 
     logstor_logger.debug("Discarding {} segments", segments.size());
 
-    // Invalidate the first header block so recovery treats the slot as empty.
+    // Invalidate the first header block so recovery treats the segment as empty.
     co_await max_concurrent_for_each(segments, 32, [this] (log_segment_id seg_id) -> future<> {
         logstor_logger.trace("Discard segment {}", seg_id);
         auto [file_id, file_offset] = _geometry.position_of(seg_id);
@@ -2496,8 +2548,9 @@ sstring segment_manager::get_segment_file_path(log_segment_id segment_id) const 
     return _impl->get_segment_file_path(segment_id);
 }
 
-future<> segment_manager::discard_segments(logstor_group& cg) {
-    return _impl->discard_segments(cg);
+future<> segment_manager::erase(table_id table, primary_index& index, dht::token_range range, std::vector<logstor_group*> groups,
+        logstor_group* stopped_group) {
+    return _impl->erase(table, index, std::move(range), std::move(groups), stopped_group);
 }
 
 segment_manager_usage segment_manager::get_usage() const noexcept {
