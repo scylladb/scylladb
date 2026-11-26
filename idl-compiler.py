@@ -1497,17 +1497,15 @@ inline void skip(Input& v, std::type_identity<{t}>) {{
 template<typename Input>
 {t} deserialize(Input& v, std::type_identity<{t}>) {{
   return seastar::with_serialized_stream(v, [] (auto& v) {{
-    auto in = ser::copy_stream(v);
-    deserialize(in, std::type_identity<size_type>());
-    size_type o = deserialize(in, std::type_identity<size_type>());
+    size_type size = deserialize(v, std::type_identity<size_type>());
+    size_type o = deserialize(v, std::type_identity<size_type>());
     """)
     for index, param in enumerate(typ.template_parameters):
         fprintln(hout, f"""
     if (o == {index}) {{
-        v.skip(sizeof(size_type)*2);
         return {t}(deserialize(v, std::type_identity<{param_view_type(param)}>()));
     }}""")
-    fprintln(hout, f'    return {t}(deserialize(v, std::type_identity<unknown_variant_type>()));\n  }});\n}}')
+    fprintln(hout, f'    return {t}(read_unknown_variant(v, size, o));\n  }});\n}}')
 
 
 def add_view(cout, cls):
