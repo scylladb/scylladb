@@ -12,6 +12,7 @@ import time
 import pytest
 import requests
 from cassandra import ConsistencyLevel
+from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import InvalidRequest, SyntaxException, Unauthorized
 from cassandra.query import SimpleStatement
 
@@ -96,6 +97,36 @@ def test_toppartitions_matches_rest(scylla_only, cql, test_keyspace):
         assert cql_reads[0].partition_key == rest_result['read'][0]['partition']
 
 
+# A capacity above the sampler's default of 256 must keep every key, not evict.
+def test_toppartitions_capacity_above_default(scylla_only, cql, test_keyspace):
+    with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int") as table:
+        keyspace, cf = table.split('.')
+        # cqlpy runs --smp 2, so each shard sees about 500 keys, above the old 256.
+        def traffic(cql, tables, done):
+            insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+            # Concurrent passes, repeated until the window ends: a slow build still covers all keys.
+            while not done():
+                execute_concurrent_with_args(cql, insert, [(pk, 0) for pk in range(1000)])
+        _, writes = cql_toppartitions(cql, keyspace, cf, duration=10000, traffic=traffic, capacity=1024, list_size=1024)
+        assert len(writes) == 1000
+
+
+# With more keys than capacity on each shard, merging the shards' lists fills the result,
+# and the hot key must still rank first.
+def test_toppartitions_small_capacity_keeps_hot_key(scylla_only, cql, test_keyspace):
+    with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int") as table:
+        keyspace, cf = table.split('.')
+        def traffic(cql, tables, done):
+            insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+            # pk 0 takes ~40% of the writes, above the 1/capacity share a sampler is sure to keep.
+            while not done():
+                execute_concurrent_with_args(cql, insert, [(0, 0)] * 30 + [(pk, 0) for pk in range(1, 50)])
+        _, writes = cql_toppartitions(cql, keyspace, cf, traffic=traffic, capacity=4, list_size=4)
+        assert_ranked(writes)
+        assert len(writes) == 4
+        assert writes[0].partition_key == "0"
+
+
 # With only the table given, nodetool's defaults (capacity 256, list_size 10) apply.
 def test_toppartitions_default_capacity_and_list_size(scylla_only, cql, test_keyspace):
     with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int") as table:
@@ -111,25 +142,28 @@ def test_toppartitions_default_capacity_and_list_size(scylla_only, cql, test_key
         assert len(writes) == 10
 
 
-@pytest.mark.parametrize("args", [
-    "capacity = 20 AND list_size = 512",  # list_size must be <= capacity
-    "capacity = 20 AND list_size = 0",    # list_size must be positive
-    "capacity = -1 AND list_size = -2",   # capacity must be positive
-    "kind = 'bogus'",                     # only 'read' or 'write'
-    "duration = 0",                       # no sampling window
-    "duration = 3600001",                 # window is capped at an hour
-    "local = false",                      # cluster-wide is not supported yet
-    "local = 1",                          # type-checked at prepare
-    "capacity = 'x'",                     # type-checked at prepare
-    "duration = blobasint(0x)",           # empty, not null
-    "bogus = 1",                          # unknown argument
-    "capacity = 64 AND capacity = 64",    # duplicate argument
+@pytest.mark.parametrize("args,match", [
+    ("capacity = 20 AND list_size = 512", "must not exceed capacity"),
+    ("capacity = 20 AND list_size = 0", "list_size must be positive"),
+    ("capacity = -1 AND list_size = -2", "capacity must be in"),
+    ("capacity = 10001", "capacity must be in"),
+    ("kind = 'bogus'", "kind must be"),
+    ("duration = 0", "duration must be in"),
+    ("duration = 3600001", "duration must be in"),
+    ("local = false", "Cluster-wide toppartitions is not supported"),
+    ("local = 1", "local"),  # type-checked at prepare
+    ("capacity = 'x'", "capacity"),  # type-checked at prepare
+    ("duration = blobasint(0x)", "duration"),  # empty, not null
+    ("bogus = 1", "Unknown argument"),
+    ("capacity = 64 AND capacity = 64", "more than once"),
 ])
-def test_toppartitions_rejects_invalid_args(scylla_only, cql, test_keyspace, args):
+def test_toppartitions_rejects_invalid_args(scylla_only, cql, test_keyspace, args, match):
     with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY") as table:
         keyspace, cf = table.split('.')
-        with pytest.raises(InvalidRequest):
-            cql.execute(f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' AND table_name = '{cf}' AND {args}")
+        # The local cases give local themselves, or they would only test the duplicate check.
+        local = "" if args.startswith("local") else "local = true AND "
+        with pytest.raises(InvalidRequest, match=match):
+            cql.execute(f"EXECUTE COMMAND toppartitions WITH {local}keyspace_name = '{keyspace}' AND table_name = '{cf}' AND {args}")
 
 
 def test_toppartitions_unknown_command(scylla_only, cql):
@@ -173,8 +207,8 @@ def test_toppartitions_malformed_is_a_syntax_error(scylla_only, cql, query):
         cql.execute(query)
 
 
-# capacity is not capped: like nodetool's, it sizes the merged result, not the per-shard trackers.
-@pytest.mark.parametrize("capacity,list_size", [(2, 1), (1000000, 10)])
+# Both ends of the accepted capacity range work.
+@pytest.mark.parametrize("capacity,list_size", [(2, 1), (10000, 10)])
 def test_toppartitions_capacity_boundaries(scylla_only, cql, test_keyspace, capacity, list_size):
     with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int") as table:
         keyspace, cf = table.split('.')
@@ -326,9 +360,14 @@ def test_toppartitions_select_permission(scylla_only, cql, test_keyspace):
         with util.new_user(cql) as user:
             with util.new_session(cql, user) as user_cql:
                 cql.execute(f"GRANT SELECT ON {table} TO {user}")
-                user_cql.execute(f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 1")
-                for where in ("keyspace_name = 'system_schema' AND table_name = 'keyspaces'", f"table_name = '{other_cf}' AND keyspace_name = '{keyspace}'", f"keyspace_name = '{keyspace}'", "duration = 1",
-                              f"keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 60001"):
+                user_cql.execute(f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' "
+                                 f"AND table_name = '{cf}' AND duration = 1 AND capacity = 256")
+                for where in ("keyspace_name = 'system_schema' AND table_name = 'keyspaces'",
+                              f"table_name = '{other_cf}' AND keyspace_name = '{keyspace}'",
+                              f"keyspace_name = '{keyspace}'",
+                              "duration = 1",
+                              f"keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 60001",
+                              f"keyspace_name = '{keyspace}' AND table_name = '{cf}' AND capacity = 257"):
                     with pytest.raises(Unauthorized):
                         user_cql.execute(f"EXECUTE COMMAND toppartitions WITH local = true AND {where}")
 

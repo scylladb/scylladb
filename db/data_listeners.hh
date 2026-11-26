@@ -66,7 +66,11 @@ struct toppartitions_item_key {
     dht::decorated_key key;
 
     toppartitions_item_key(const schema_ptr& schema, const dht::decorated_key& key) : schema(schema), key(key) {}
-    toppartitions_item_key(const toppartitions_item_key& key) noexcept : schema(key.schema), key(key.key) {}
+    // Copying the key allocates, so it is not noexcept: an allocation failure must fail the sample, not terminate.
+    toppartitions_item_key(const toppartitions_item_key&) = default;
+    toppartitions_item_key(toppartitions_item_key&&) noexcept = default;
+    toppartitions_item_key& operator=(const toppartitions_item_key&) = default;
+    toppartitions_item_key& operator=(toppartitions_item_key&&) noexcept = default;
 
     struct hash {
         size_t operator()(const toppartitions_item_key& k) const {
@@ -108,14 +112,13 @@ public:
     };
     using global_top_k_results = utils::chunked_vector<global_top_k_result>;
 public:
-    static global_top_k_results globalize(top_k::results&& r);
-    static future<top_k::results> localize(const global_top_k_results& r);
+    static future<global_top_k_results> globalize(top_k::results r);
 private:
     top_k _top_k_read;
     top_k _top_k_write;
 
 public:
-    toppartitions_data_listener(replica::database& db, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> table_filters, std::unordered_set<sstring> keyspace_filters);
+    toppartitions_data_listener(replica::database& db, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> table_filters, std::unordered_set<sstring> keyspace_filters, size_t capacity);
     ~toppartitions_data_listener();
 
     virtual mutation_reader on_read(const schema_ptr& s, const dht::partition_range& range,
@@ -136,6 +139,9 @@ class toppartitions_query {
     std::unique_ptr<sharded<toppartitions_data_listener>> _query;
 
 public:
+    // Each shard keeps up to this many read and write entries for the whole window.
+    static constexpr size_t max_capacity = 10000;
+
     toppartitions_query(seastar::sharded<replica::database>& xdb, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash>&& table_filters,
         std::unordered_set<sstring>&& keyspace_filters, std::chrono::milliseconds duration, size_t list_size, size_t capacity);
 

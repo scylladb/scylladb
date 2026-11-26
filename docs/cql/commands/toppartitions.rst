@@ -14,13 +14,14 @@ Parameters:
 * ``local``: mandatory, must be ``true``
 * ``keyspace_name``, ``table_name``: sample one keyspace or one table (default: all tables)
 * ``duration``: sampling window in milliseconds (``-d``, default 5000, at most one hour)
-* ``capacity``: sampler capacity (``-s``, default 256)
+* ``capacity``: sampler capacity (``-s``, default 256, at most 10000)
 * ``list_size``: partitions reported per sampler (``-k``, default 10 or ``capacity`` if smaller, at most ``capacity``)
 * ``kind``: ``'read'`` or ``'write'`` to report a single sampler (``-a``, default both)
 
 Superusers can sample anything. Any other role can sample a single user table it has
-``SELECT`` on, given by both ``keyspace_name`` and ``table_name``, for at most 60000 ms.
+``SELECT`` on, given by both ``keyspace_name`` and ``table_name``, for at most 60000 ms with a ``capacity`` of at most 256.
 As with ``SELECT``, a materialized view, an index or a CDC log table needs ``SELECT`` on its base table.
+At most 4 runs can be in progress per node, and roles that are not superusers can start only 3 of them, so one is always left for a superuser. Further runs are rejected with ``InvalidRequest``.
 Sampling a whole keyspace, all tables, or an internal table is superuser-only.
 
 .. code-block:: cql

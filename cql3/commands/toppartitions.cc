@@ -40,6 +40,7 @@ using namespace std::chrono_literals;
 constexpr auto max_duration = std::chrono::milliseconds(1h);
 // Bounds how long a role that is not a superuser keeps listeners on every shard.
 constexpr auto max_non_superuser_duration = std::chrono::milliseconds(1min);
+constexpr int32_t default_capacity = 256;
 
 // EXECUTE COMMAND toppartitions: samples this node's reads/writes for `duration` ms, like
 // nodetool toppartitions, and returns the hottest partitions.
@@ -146,6 +147,10 @@ public:
         if (args.get<int32_t>(param::duration).value_or(0) > max_non_superuser_duration.count()) {
             throw exceptions::unauthorized_exception(format("Only a superuser can sample for more than {} ms", max_non_superuser_duration.count()));
         }
+        // Capacity sizes two samplers on every shard for the whole window.
+        if (args.get<int32_t>(param::capacity).value_or(default_capacity) > default_capacity) {
+            throw exceptions::unauthorized_exception(format("Only a superuser can use a capacity above {}", default_capacity));
+        }
     }
 
     future<std::unique_ptr<result_set>> run(query_processor& qp, const command_args& args, abort_source& as) const override {
@@ -153,7 +158,7 @@ public:
         auto ks = args.get<sstring>(param::keyspace_name);
         auto cf = args.get<sstring>(param::table_name);
         auto duration = std::chrono::milliseconds(args.get<int32_t>(param::duration).value_or(5000));
-        auto capacity = args.get<int32_t>(param::capacity).value_or(256);
+        auto capacity = args.get<int32_t>(param::capacity).value_or(default_capacity);
         auto list_size = args.get<int32_t>(param::list_size).value_or(std::min(10, capacity));
         auto kind = args.get<sstring>(param::kind);
 
@@ -166,8 +171,8 @@ public:
         if (duration <= 0ms || duration > max_duration) {
             throw exceptions::invalid_request_exception(format("duration must be in [1, {}] ms", max_duration.count()));
         }
-        if (capacity <= 0) {
-            throw exceptions::invalid_request_exception("capacity must be positive");
+        if (capacity <= 0 || size_t(capacity) > db::toppartitions_query::max_capacity) {
+            throw exceptions::invalid_request_exception(format("capacity must be in [1, {}]", db::toppartitions_query::max_capacity));
         }
         if (list_size <= 0) {
             throw exceptions::invalid_request_exception("list_size must be positive");
@@ -213,7 +218,7 @@ public:
             if (kind && *kind != k) {
                 continue;
             }
-            for (auto& r : (k == "read" ? results.read : results.write).top(list_size)) {
+            for (auto& r : co_await (k == "read" ? results.read : results.write).top_gently(list_size)) {
                 auto& s = *r.item.schema;
                 // The listeners filter by name; a table recreated meanwhile isn't the one access was checked for.
                 if (authorized_id && s.id() != *authorized_id) {
