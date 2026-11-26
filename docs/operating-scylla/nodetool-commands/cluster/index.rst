@@ -10,6 +10,7 @@ Nodetool cluster
    backup <backup>
    clearsnapshot <clearsnapshot>
    restore <restore>
+   listsnapshots <listsnapshots>
 
 **cluster** - Nodetool supercommand for running cluster operations.
 
@@ -22,3 +23,4 @@ Supported cluster suboperations
 * :doc:`backup </operating-scylla/nodetool-commands/cluster/backup>`  - Back up a cluster-wide snapshot to object storage.
 * :doc:`clearsnapshot </operating-scylla/nodetool-commands/cluster/clearsnapshot>`  :code:`-t <tag>` - Clear the cluster snapshot with the given tag
 * :doc:`restore </operating-scylla/nodetool-commands/cluster/restore>`  :code:`<keyspace>` - Restore a table from a cluster-wide backup in object storage.
+* :doc:`listsnapshots </operating-scylla/nodetool-commands/cluster/listsnapshots>` - List the cluster snapshots and their tables
