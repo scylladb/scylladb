@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <vector>
 #include <seastar/core/shared_future.hh>
 #include <seastar/core/file.hh>
 #include <seastar/core/rwlock.hh>
@@ -20,6 +21,7 @@
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/util/bool_class.hh>
 #include "bytes_fwd.hh"
+#include "dht/i_partitioner_fwd.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "replica/logstor/segment_io.hh"
 #include "replica/logstor/write_buffer.hh"
@@ -191,10 +193,12 @@ public:
     // be called on the shard owning the segment.
     sstring get_segment_file_path(log_segment_id) const;
 
-    // Removes all the segments of the group and frees them. Waits for an ongoing compaction of
-    // the group and keeps compaction disabled while discarding, so the caller doesn't have to.
-    // The index must be cleared first, so that no record of the group is reachable.
-    future<> discard_segments(logstor_group&);
+    // Erases all the records of `table` in `range`, so that reads do not find them.
+    // `groups` are the groups of `table` in `range`, and `stopped_group` is the one of them that is
+    // stopped, if any.
+    // The caller must allow no write to the range until the erase ends, and must drain the write
+    // path first.
+    future<> erase(table_id, primary_index&, dht::token_range, std::vector<logstor_group*> groups, logstor_group* stopped_group = nullptr);
 
     segment_manager_usage get_usage() const noexcept;
 
