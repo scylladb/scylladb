@@ -12,6 +12,7 @@ import time
 import pytest
 import requests
 from cassandra import ConsistencyLevel
+from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import InvalidRequest, SyntaxException, Unauthorized
 from cassandra.query import SimpleStatement
 
@@ -96,6 +97,20 @@ def test_toppartitions_matches_rest(scylla_only, cql, test_keyspace):
         assert cql_reads[0].partition_key == rest_result['read'][0]['partition']
 
 
+# A capacity above the sampler's default of 256 must keep every key, not evict.
+def test_toppartitions_capacity_above_default(scylla_only, cql, test_keyspace):
+    with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int") as table:
+        keyspace, cf = table.split('.')
+        # cqlpy runs --smp 2, so each shard sees about 500 keys, above the old 256.
+        def traffic(cql, tables, done):
+            insert = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+            # Concurrent passes, repeated until the window ends: a slow build still covers all keys.
+            while not done():
+                execute_concurrent_with_args(cql, insert, [(pk, 0) for pk in range(1000)])
+        _, writes = cql_toppartitions(cql, keyspace, cf, duration=10000, traffic=traffic, capacity=4096, list_size=4096)
+        assert len(writes) == 1000
+
+
 # With only the table given, nodetool's defaults (capacity 256, list_size 10) apply.
 def test_toppartitions_default_capacity_and_list_size(scylla_only, cql, test_keyspace):
     with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int") as table:
@@ -115,6 +130,7 @@ def test_toppartitions_default_capacity_and_list_size(scylla_only, cql, test_key
     "capacity = 20 AND list_size = 512",  # list_size must be <= capacity
     "capacity = 20 AND list_size = 0",    # list_size must be positive
     "capacity = -1 AND list_size = -2",   # capacity must be positive
+    "capacity = 10001",                   # capacity is capped
     "kind = 'bogus'",                     # only 'read' or 'write'
     "duration = 0",                       # no sampling window
     "duration = 3600001",                 # window is capped at an hour
@@ -173,8 +189,8 @@ def test_toppartitions_malformed_is_a_syntax_error(scylla_only, cql, query):
         cql.execute(query)
 
 
-# capacity is not capped: like nodetool's, it sizes the merged result, not the per-shard trackers.
-@pytest.mark.parametrize("capacity,list_size", [(2, 1), (1000000, 10)])
+# Both ends of the accepted capacity range work.
+@pytest.mark.parametrize("capacity,list_size", [(2, 1), (10000, 10)])
 def test_toppartitions_capacity_boundaries(scylla_only, cql, test_keyspace, capacity, list_size):
     with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int") as table:
         keyspace, cf = table.split('.')
@@ -317,9 +333,10 @@ def test_toppartitions_select_permission(scylla_only, cql, test_keyspace):
         with util.new_user(cql) as user:
             with util.new_session(cql, user) as user_cql:
                 cql.execute(f"GRANT SELECT ON {table} TO {user}")
-                user_cql.execute(f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 1")
+                user_cql.execute(f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 1 AND capacity = 256")
                 for where in ("keyspace_name = 'system_schema' AND table_name = 'keyspaces'", f"table_name = '{other_cf}' AND keyspace_name = '{keyspace}'", f"keyspace_name = '{keyspace}'", "duration = 1",
-                              f"keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 60001"):
+                              f"keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 60001",
+                              f"keyspace_name = '{keyspace}' AND table_name = '{cf}' AND capacity = 257"):
                     with pytest.raises(Unauthorized):
                         user_cql.execute(f"EXECUTE COMMAND toppartitions WITH local = true AND {where}")
 

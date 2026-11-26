@@ -11,6 +11,7 @@
 #include "readers/filtering.hh"
 
 #include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 
 #include <tuple>
 
@@ -51,7 +52,8 @@ toppartitions_item_key::operator sstring() const {
 }
 
 toppartitions_data_listener::toppartitions_data_listener(replica::database& db, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> table_filters,
-        std::unordered_set<sstring> keyspace_filters) : _db(db), _table_filters(std::move(table_filters)), _keyspace_filters(std::move(keyspace_filters)) {
+        std::unordered_set<sstring> keyspace_filters, size_t capacity)
+        : _db(db), _table_filters(std::move(table_filters)), _keyspace_filters(std::move(keyspace_filters)), _top_k_read(capacity), _top_k_write(capacity) {
     dblog.debug("toppartitions_data_listener: installing {}", fmt::ptr(this));
     _db.data_listeners().install(this);
 }
@@ -93,14 +95,15 @@ void toppartitions_data_listener::on_write(const schema_ptr& s, const frozen_mut
     }
 }
 
-toppartitions_data_listener::global_top_k_results
-toppartitions_data_listener::globalize(top_k::results&& r) {
+future<toppartitions_data_listener::global_top_k_results>
+toppartitions_data_listener::globalize(top_k::results r) {
     toppartitions_data_listener::global_top_k_results n;
     n.reserve(r.size());
     for (auto&& e : r) {
         n.emplace_back(global_top_k_result{toppartitions_global_item_key(std::move(e.item)), e.count, e.error});
+        co_await coroutine::maybe_yield();
     }
-    return n;
+    co_return n;
 }
 
 future<toppartitions_data_listener::top_k::results>
@@ -123,7 +126,7 @@ toppartitions_query::toppartitions_query(sharded<replica::database>& xdb, std::u
 }
 
 future<> toppartitions_query::scatter() {
-    return _query->start(std::ref(_xdb), _table_filters, _keyspace_filters);
+    return _query->start(std::ref(_xdb), _table_filters, _keyspace_filters, _capacity);
 }
 
 using top_t = toppartitions_data_listener::global_top_k_results;
@@ -131,11 +134,14 @@ using top_t = toppartitions_data_listener::global_top_k_results;
 future<toppartitions_query::results> toppartitions_query::gather(unsigned res_size) {
     dblog.debug("toppartitions_query::gather");
 
-    auto map = [res_size] (toppartitions_data_listener& listener) {
+    auto map = [res_size] (toppartitions_data_listener& listener) -> future<foreign_ptr<std::unique_ptr<std::tuple<top_t, top_t>>>> {
         dblog.trace("toppartitions_query::map_reduce with listener {}", fmt::ptr(&listener));
-        top_t rd = toppartitions_data_listener::globalize(listener._top_k_read.top(res_size));
-        top_t wr = toppartitions_data_listener::globalize(listener._top_k_write.top(res_size));
-        return make_foreign(std::make_unique<std::tuple<top_t, top_t>>(std::move(rd), std::move(wr)));
+        // Snapshot both samplers at the same moment; res_size is read before the first co_await.
+        auto rd_top = listener._top_k_read.top(res_size);
+        auto wr_top = listener._top_k_write.top(res_size);
+        top_t rd = co_await toppartitions_data_listener::globalize(std::move(rd_top));
+        top_t wr = co_await toppartitions_data_listener::globalize(std::move(wr_top));
+        co_return make_foreign(std::make_unique<std::tuple<top_t, top_t>>(std::move(rd), std::move(wr)));
     };
     results res{res_size};
     std::exception_ptr ex;
@@ -144,8 +150,15 @@ future<toppartitions_query::results> toppartitions_query::gather(unsigned res_si
         // for this shard to catch up with the schema of the other shards.
         auto shard_results = co_await _query->map(map);
         for (auto& rd_wr : shard_results) {
-            res.read.append(co_await toppartitions_data_listener::localize(std::get<0>(*rd_wr)));
-            res.write.append(co_await toppartitions_data_listener::localize(std::get<1>(*rd_wr)));
+            // Insert entry by entry: a bulk append at large capacity can run for a long time without yielding.
+            for (auto& r : co_await toppartitions_data_listener::localize(std::get<0>(*rd_wr))) {
+                res.read.append(r.item, r.count, r.error);
+                co_await coroutine::maybe_yield();
+            }
+            for (auto& r : co_await toppartitions_data_listener::localize(std::get<1>(*rd_wr))) {
+                res.write.append(r.item, r.count, r.error);
+                co_await coroutine::maybe_yield();
+            }
         }
     } catch (...) {
         ex = std::current_exception();
