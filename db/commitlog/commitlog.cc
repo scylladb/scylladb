@@ -2934,7 +2934,18 @@ void db::commitlog::segment_manager::add_file_to_dispose(named_file f, dispose_m
 }
 
 future<> db::commitlog::segment_manager::delete_segments(std::vector<sstring> files) {
-    for (auto& s : files) {
+    // Dispose of the files in id order. Names that do not parse go first.
+    auto by_id = files | std::views::transform([this] (sstring& s) {
+        std::optional<segment_id_type> id;
+        try {
+            id = descriptor(s, cfg.fname_prefix).id;
+        } catch (...) {
+        }
+        return std::pair(id, std::move(s));
+    }) | std::ranges::to<std::vector>();
+    std::ranges::sort(by_id);
+
+    for (auto& [id, s] : by_id) {
         // Note: this is only for replay files. We can decide to
         // recycle these, but they don't count into footprint,
         // thus unopened named_files are what we want (known_size == 0)

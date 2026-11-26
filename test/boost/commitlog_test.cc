@@ -420,6 +420,22 @@ future<> released_segment_counts_until_deleted(commitlog& log, record_deletes_ex
     BOOST_REQUIRE(log.min_gc_time(uuid) == never);
 }
 
+future<> delete_replayed_segments_in_order(commitlog& log, record_deletes_extension& ex) {
+    std::vector<sstring> files;
+    // Ids well above those of the live segments.
+    for (segment_id_type id : {1005, 1003, 1009, 1001, 1007}) {
+        files.push_back(log.active_config().commit_log_location + "/" + commitlog::descriptor(id, commitlog::descriptor::FILENAME_PREFIX).filename());
+        auto f = co_await open_file_dma(files.back(), open_flags::wo | open_flags::create);
+        co_await f.truncate(4096);
+        co_await f.close();
+    }
+
+    co_await log.delete_segments(files);
+
+    BOOST_REQUIRE_EQUAL(ex.deleted.size(), files.size());
+    BOOST_REQUIRE(std::ranges::is_sorted(segment_ids(ex.deleted)));
+}
+
 }
 
 // A clean segment must not be deleted while an older segment is still dirty,
@@ -472,6 +488,22 @@ SEASTAR_TEST_CASE(test_commitlog_released_segment_counts_until_deleted) {
 
     co_await cl_test(cfg, [&ex] (commitlog& log) {
         return released_segment_counts_until_deleted(log, ex);
+    });
+}
+
+// Replayed segments passed to delete_segments() must be deleted in id order.
+SEASTAR_TEST_CASE(test_commitlog_delete_replayed_segments_in_order) {
+    auto ep = std::make_unique<record_deletes_extension>();
+    auto& ex = *ep;
+    db::extensions myexts;
+    myexts.add_commitlog_file_extension("record_deletes", std::move(ep));
+
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.extensions = &myexts;
+
+    co_await cl_test(cfg, [&ex] (commitlog& log) {
+        return delete_replayed_segments_in_order(log, ex);
     });
 }
 
