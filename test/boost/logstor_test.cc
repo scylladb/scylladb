@@ -3392,7 +3392,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_drop_table_state_erases_the_column_mapping
         };
         write_and_flush_segment(ls, cg, two_versions);
         BOOST_REQUIRE_GT(estimates.schema_table_size_estimate(schema->id()), 0u);
-        ls.erase(schema->id(), cg.logstor_index(), dht::token_range(), {&cg}).get();
+        ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
     }
     BOOST_REQUIRE_EQUAL(mappings.size(), 3u);
 
@@ -4798,7 +4798,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_erase_of_an_empty_range_does_nothing) {
             dht::token_range::make({token, false}, {dht::token::from_int64(11), false}),
             dht::token_range::make({token, true}, {dht::token::from_int64(9), true}),
             dht::token_range::make_starting_with({dht::token::from_int64(std::numeric_limits<int64_t>::max()), false})}) {
-        ls.erase(schema->id(), cg.logstor_index(), range, {&cg}).get();
+        ls.erase(schema->id(), cg.logstor_index(), range).get();
     }
 
     BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
