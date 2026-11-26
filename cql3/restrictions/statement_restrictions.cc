@@ -2058,10 +2058,9 @@ dht::partition_range_vector partition_ranges_from_token(const predicate& ex,
 
 /// Turns a partition-key value into a partition_range. \p pk must have elements for all partition columns.
 dht::partition_range range_from_bytes(const schema& schema, const std::vector<managed_bytes>& pk) {
-    const auto k = partition_key::from_exploded(pk);
-    const auto tok = dht::get_token(schema, k);
-    const query::ring_position pos(std::move(tok), std::move(k));
-    return dht::partition_range::make_singular(std::move(pos));
+    auto k = partition_key::from_exploded(pk);
+    auto tok = dht::get_token(schema, k);
+    return dht::partition_range::make_singular(dht::ring_position(std::move(tok), std::move(k)));
 }
 
 void error_if_exceeds_partition_key_limit(size_t size, size_t partition_limit) {
@@ -2120,7 +2119,9 @@ dht::partition_range_vector partition_ranges_from_EQs(
         }
         pk_value[schema.position(*require_on_single_column(e))] = std::move(vals[0]);
     }
-    return {range_from_bytes(schema, pk_value)};
+    dht::partition_range_vector ranges;
+    ranges.emplace_back(range_from_bytes(schema, pk_value));
+    return ranges;
 }
 
 } // anonymous namespace
