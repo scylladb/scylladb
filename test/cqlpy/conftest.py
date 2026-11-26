@@ -24,7 +24,7 @@ import random
 from test.pylib.skip_types import skip_env
 from test.pylib.connect_options import add_host_option, add_cql_connection_options, add_s3_options
 from test.pylib.scylla_cluster import ScyllaCluster
-from .util import unique_name, new_test_keyspace, new_function, keyspace_has_tablets, cql_session, local_process_id, local_process_command, is_scylla, config_value_context, is_cassandra_older_than, Clock
+from .util import StorageEngine, unique_name, new_test_keyspace, new_function, keyspace_has_tablets, cql_session, local_process_id, local_process_command, is_scylla, config_value_context, is_cassandra_older_than, Clock
 from .nodetool import scylla_log
 from ..conftest import dynamic_scope
 from .vector_store_mock import VectorStoreMock
@@ -183,6 +183,24 @@ def test_keyspace(request, test_keyspace_vnodes, test_keyspace_tablets, cql, thi
         cql.execute("CREATE KEYSPACE " + name + " WITH REPLICATION = { 'class' : 'NetworkTopologyStrategy', '" + this_dc + "' : 1 }")
         yield name
         cql.execute("DROP KEYSPACE " + name)
+
+# The "storage_engine" fixture returns the StorageEngine of the table of a
+# test. A test that uses the fixture lists its engines in a parametrize mark,
+# for example:
+#   @pytest.mark.parametrize("storage_engine", storage_engines(StorageEngine.NORMAL, StorageEngine.LOGSTOR), indirect=True)
+# The test adds storage_engine.table_options to the CREATE TABLE statement of
+# its table.
+# The fixture fails a test that does not list its engines, so that the reader
+# of a test always sees the engines that the test runs on.
+# The logstor engine is a Scylla-only feature, so the fixture skips the
+# logstor case when the test runs on Cassandra.
+@pytest.fixture
+def storage_engine(request, cql):
+    if not hasattr(request, "param"):
+        pytest.fail("storage_engine: parametrize the test with storage_engines() and indirect=True")
+    if request.param is StorageEngine.LOGSTOR and not is_scylla(cql):
+        skip_env("The logstor storage engine is a Scylla-only feature")
+    return request.param
 
 # The "scylla_only" fixture can be used by tests for Scylla-only features,
 # which do not exist on Apache Cassandra. A test using this fixture will be
