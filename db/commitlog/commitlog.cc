@@ -414,9 +414,11 @@ public:
         _request_controller.signal(size);
     }
 
-    template<typename T, typename R = typename T::result_type>
-    requires std::derived_from<T, db::commitlog::entry_writer> && std::same_as<R, decltype(std::declval<T>().result())>
-    future<R> allocate_when_possible(T writer, db::timeout_clock::time_point timeout);
+    // Constructs a T from args and allocates its entries. Constructs the writer before
+    // the first suspension point, so args may refer to the caller's temporaries.
+    template<typename T, typename... Args>
+    requires std::derived_from<T, db::commitlog::entry_writer> && std::same_as<typename T::result_type, decltype(std::declval<T>().result())>
+    future<typename T::result_type> allocate_when_possible(db::timeout_clock::time_point timeout, Args&&... args);
 
     future<> oversized_allocation(entry_writer&, db::timeout_clock::time_point timeout);
 
@@ -1709,9 +1711,12 @@ size_t db::commitlog::segment_manager::sector_overhead(segment_id_type id, size_
     return 0;
 }
 
-template<typename T, typename R>
-requires std::derived_from<T, db::commitlog::entry_writer> && std::same_as<R, decltype(std::declval<T>().result())>
-future<R> db::commitlog::segment_manager::allocate_when_possible(T writer, db::timeout_clock::time_point timeout) {
+template<typename T, typename... Args>
+requires std::derived_from<T, db::commitlog::entry_writer> && std::same_as<typename T::result_type, decltype(std::declval<T>().result())>
+future<typename T::result_type> db::commitlog::segment_manager::allocate_when_possible(db::timeout_clock::time_point timeout, Args&&... args) {
+    // Built in the coroutine frame: moving a writer built by the caller would copy it
+    // with loads which store forwarding can't serve.
+    T writer(std::forward<Args>(args)...);
     auto size = writer.size();
     // If this is already too big now, we should fall back early. This measurement does not count
     // overhead into the estimate, i.e. it might be worse.
@@ -3553,7 +3558,7 @@ future<db::rp_handle> db::commitlog::add(const cf_id_type& id,
             return std::move(res);
         }
     };
-    return _segment_manager->allocate_when_possible(serializer_func_entry_writer(id, size, std::move(func), sync), timeout);
+    return _segment_manager->allocate_when_possible<serializer_func_entry_writer>(timeout, id, size, std::move(func), sync);
 }
 
 future<db::rp_handle> db::commitlog::add_entry(const cf_id_type& id, const commitlog_mutation_entry_writer& cew, timeout_clock::time_point timeout)
@@ -3596,7 +3601,7 @@ future<db::rp_handle> db::commitlog::add_entry(const cf_id_type& id, const commi
             return std::move(res);
         }
     };
-    return _segment_manager->allocate_when_possible(cl_entry_writer(cew), timeout);
+    return _segment_manager->allocate_when_possible<cl_entry_writer>(timeout, cew);
 }
 
 future<utils::chunked_vector<db::rp_handle>>
@@ -3664,7 +3669,7 @@ db::commitlog::add_entries(utils::chunked_vector<commitlog_mutation_entry_writer
     };
 
     force_sync sync(std::any_of(entry_writers.begin(), entry_writers.end(), [](auto& w) { return bool(w.sync()); }));
-    return _segment_manager->allocate_when_possible(cl_entries_writer(sync, std::move(entry_writers)), timeout);
+    return _segment_manager->allocate_when_possible<cl_entries_writer>(timeout, sync, std::move(entry_writers));
 }
 
 db::commitlog::commitlog(config cfg)
