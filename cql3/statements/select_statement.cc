@@ -315,26 +315,30 @@ const sstring& select_statement::column_family() const {
 query::partition_slice
 select_statement::make_partition_slice(const query_options& options) const
 {
-    query::column_id_vector static_columns;
-    query::column_id_vector regular_columns;
-
-    if (_selection->contains_static_columns()) {
-        static_columns.reserve(_selection->get_column_count());
-    }
-
-    regular_columns.reserve(_selection->get_column_count());
-
-    for (auto&& col : _selection->get_columns()) {
-        if (col->is_static()) {
-            static_columns.push_back(col->id);
-        } else if (col->is_regular()) {
-            regular_columns.push_back(col->id);
+    // Fills the column vectors of the constructed slice. Moving a column_id_vector
+    // copies its inline storage with wide loads, which store forwarding can't serve
+    // right after the narrow push_back() stores.
+    auto add_columns = [this] (query::partition_slice& slice, bool with_regular) {
+        if (_selection->contains_static_columns()) {
+            slice.static_columns.reserve(_selection->get_column_count());
         }
-    }
+        if (with_regular) {
+            slice.regular_columns.reserve(_selection->get_column_count());
+        }
+        for (auto&& col : _selection->get_columns()) {
+            if (col->is_static()) {
+                slice.static_columns.push_back(col->id);
+            } else if (with_regular && col->is_regular()) {
+                slice.regular_columns.push_back(col->id);
+            }
+        }
+    };
 
     if (_parameters->is_distinct()) {
-        return query::partition_slice({ query::clustering_range::make_open_ended_both_sides() },
-            std::move(static_columns), {}, _opts, nullptr);
+        auto slice = query::partition_slice({ query::clustering_range::make_open_ended_both_sides() },
+            {}, {}, _opts, nullptr);
+        add_columns(slice, false);
+        return slice;
     }
 
     auto bounds =_restrictions->get_clustering_bounds(options);
@@ -355,8 +359,9 @@ select_statement::make_partition_slice(const query_options& options) const
 
     const uint64_t per_partition_limit = get_inner_loop_limit(get_limit(options, _per_partition_limit, true),
         _selection->is_aggregate());
-    return query::partition_slice(std::move(bounds),
-        std::move(static_columns), std::move(regular_columns), _opts, nullptr, per_partition_limit);
+    auto slice = query::partition_slice(std::move(bounds), {}, {}, _opts, nullptr, per_partition_limit);
+    add_columns(slice, true);
+    return slice;
 }
 
 uint64_t select_statement::get_limit(const query_options& options, const std::optional<expr::expression>& limit, bool is_per_partition_limit) const
