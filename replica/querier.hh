@@ -81,13 +81,13 @@ public:
         , _query_ranges(query_ranges)
     { }
 
-    querier_base(schema_ptr schema, reader_permit permit, dht::partition_range range,
-            query::partition_slice slice, const mutation_source& ms, tracing::trace_state_ptr trace_ptr,
+    querier_base(schema_ptr schema, reader_permit permit, const dht::partition_range& range,
+            const query::partition_slice& slice, const mutation_source& ms, tracing::trace_state_ptr trace_ptr,
             querier_config config)
         : _schema(std::move(schema))
         , _permit(std::move(permit))
-        , _range(make_lw_shared<const dht::partition_range>(std::move(range)))
-        , _slice(std::make_unique<const query::partition_slice>(std::move(slice)))
+        , _range(make_lw_shared<const dht::partition_range>(range))
+        , _slice(std::make_unique<const query::partition_slice>(slice))
         , _reader(ms.make_mutation_reader(_schema, _permit, *_range, *_slice, std::move(trace_ptr), streamed_mutation::forwarding::no, mutation_reader::forwarding::no))
         , _query_ranges(*_range)
         , _qr_config(std::move(config))
@@ -157,12 +157,12 @@ public:
     querier(const mutation_source& ms,
             schema_ptr schema,
             reader_permit permit,
-            dht::partition_range range,
-            query::partition_slice slice,
+            const dht::partition_range& range,
+            const query::partition_slice& slice,
             tracing::trace_state_ptr trace_ptr,
             const tombstone_gc_state& gc_state,
             querier_config config = {})
-        : querier_base(schema, permit, std::move(range), std::move(slice), ms, std::move(trace_ptr), std::move(config))
+        : querier_base(schema, permit, range, slice, ms, std::move(trace_ptr), std::move(config))
         , _compaction_state(make_lw_shared<compact_for_query_state>(*schema, gc_clock::time_point{}, *_slice, 0, 0, gc_state)) {
     }
 
