@@ -160,6 +160,17 @@ public:
     future<std::vector<db::snapshot::backup_location_info>>
     list_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring>, sstring tag);
 
+    struct cluster_snapshot_info {
+        sstring tag;
+        db_clock::time_point created_at;
+        // (keyspace, table) pairs
+        std::vector<std::pair<sstring, sstring>> tables;
+    };
+
+    // Lists the committed cluster snapshots from the snapshot catalog, so any
+    // node gives the same answer. A snapshot taken per node is not listed.
+    future<std::vector<cluster_snapshot_info>> list_cluster_snapshots();
+
     future<> disable_all_operations();
 
     // Must be called on shard 0
