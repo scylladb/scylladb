@@ -143,7 +143,7 @@ class read_context final : public enable_lw_shared_from_this<read_context> {
     std::optional<dht::decorated_key> _key;
     bool _partition_exists;
     row_cache::phase_type _phase;
-public:
+
     read_context(row_cache& cache,
             schema_ptr schema,
             reader_permit permit,
@@ -152,7 +152,9 @@ public:
             tombstone_gc_state gc_state,
             max_purgeable_fn get_max_purgeable,
             tracing::trace_state_ptr trace_state,
-            mutation_reader::forwarding fwd_mr)
+            mutation_reader::forwarding fwd_mr,
+            const mutation_source* snapshot,
+            row_cache::phase_type phase)
         : _cache(cache)
         , _schema(std::move(schema))
         , _permit(std::move(permit))
@@ -164,12 +166,43 @@ public:
         , _tombstone_gc_state(std::move(gc_state))
         , _get_max_purgeable(std::move(get_max_purgeable))
         , _underlying(_cache, *this)
+        , _underlying_snapshot(snapshot ? mutation_source_opt(*snapshot) : mutation_source_opt())
+        , _phase(phase)
     {
         ++_cache._tracker._stats.reads;
         if (!_range_query) {
             _key = range.start()->value().as_decorated_key();
         }
     }
+public:
+    read_context(row_cache& cache,
+            schema_ptr schema,
+            reader_permit permit,
+            const dht::partition_range& range,
+            const query::partition_slice& slice,
+            tombstone_gc_state gc_state,
+            max_purgeable_fn get_max_purgeable,
+            tracing::trace_state_ptr trace_state,
+            mutation_reader::forwarding fwd_mr)
+        : read_context(cache, std::move(schema), std::move(permit), range, slice, std::move(gc_state),
+                std::move(get_max_purgeable), std::move(trace_state), fwd_mr, nullptr, {})
+    { }
+
+    // Creates a context for a single-partition range which has entered that
+    // partition, like enter_partition(key(), snapshot, phase).
+    read_context(row_cache& cache,
+            schema_ptr schema,
+            reader_permit permit,
+            const dht::partition_range& range,
+            const query::partition_slice& slice,
+            tombstone_gc_state gc_state,
+            max_purgeable_fn get_max_purgeable,
+            tracing::trace_state_ptr trace_state,
+            const mutation_source& snapshot,
+            row_cache::phase_type phase)
+        : read_context(cache, std::move(schema), std::move(permit), range, slice, std::move(gc_state),
+                std::move(get_max_purgeable), std::move(trace_state), mutation_reader::forwarding::no, &snapshot, phase)
+    { }
     ~read_context() {
         ++_cache._tracker._stats.reads_done;
         if (_underlying_created) {
