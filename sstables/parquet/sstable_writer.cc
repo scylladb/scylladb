@@ -221,10 +221,10 @@ class sstable_writer_impl final : public sstable_writer::writer_impl {
 
 public:
     sstable_writer_impl(sstable& sst, const ::schema& s, uint64_t estimated_partitions,
-            const sstable_writer_config& cfg, encoding_stats enc_stats, shard_id shard)
+            const sstable_writer_config& cfg, encoding_stats enc_stats)
         : sstable_writer::writer_impl(sst, s, cfg)
         , _enc_stats(enc_stats)
-        , _shard(shard)
+        , _shard(cfg.shard)
         , _run_identifier(cfg.run_identifier)
         , _header(make_serialization_header(s, _enc_stats))
         , _size_threshold(partition_split_size_threshold(_cfg.max_sstable_size))
@@ -243,7 +243,7 @@ public:
         _data_writer = _sealer.make_digest_data_writer();
         _trie_index.emplace(_sst);
         _filter.emplace(_sst, estimated_partitions);
-        _sealer.set_owner_shard(shard);
+        _sealer.set_owner_shard(_shard);
         _cfg.monitor->on_write_started(_progress);
         const auto wc = make_writer_config(_cfg, s.get_compressor_params());
         _mapping.emplace(s, _header, *_data_writer, wc,
@@ -440,11 +440,10 @@ std::unique_ptr<sstable_writer::writer_impl> make_sstable_writer(sstable& sst,
         const ::schema& s,
         uint64_t estimated_partitions,
         const sstable_writer_config& cfg,
-        encoding_stats enc_stats,
-        shard_id shard) {
+        encoding_stats enc_stats) {
     auto resolved = cfg;
     sst.manager().resolve_parquet_writer_tunables(s, resolved);
-    return std::make_unique<sstable_writer_impl>(sst, s, estimated_partitions, resolved, enc_stats, shard);
+    return std::make_unique<sstable_writer_impl>(sst, s, estimated_partitions, resolved, enc_stats);
 }
 
 } // namespace sstables::parquet

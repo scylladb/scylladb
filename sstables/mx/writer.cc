@@ -780,12 +780,11 @@ private:
 public:
 
     writer(sstable& sst, const schema& s, uint64_t estimated_partitions,
-        const sstable_writer_config& cfg, encoding_stats enc_stats,
-        shard_id shard = this_shard_id())
+        const sstable_writer_config& cfg, encoding_stats enc_stats)
         : sstable_writer::writer_impl(sst, s, cfg)
         , _version(sst.get_version())
         , _enc_stats(clamp_enc_stats_ttl(enc_stats))
-        , _shard(shard)
+        , _shard(cfg.shard)
         , _tmp_bufs(_sst.sstable_buffer_size)
         , _sst_schema(make_sstable_schema(s, _enc_stats, _version))
         , _run_identifier(cfg.run_identifier)
@@ -805,7 +804,7 @@ public:
         _index_position_resolver = index_position_resolver(_physical_index_positions);
         init_file_writers();
         _filter.emplace(_sst, estimated_partitions);
-        _sealer.set_owner_shard(shard);
+        _sealer.set_owner_shard(_shard);
 
         _cfg.monitor->on_write_started(_data_writer->offset_tracker());
         _pi_write_m.promoted_index_block_size = cfg.promoted_index_block_size;
@@ -1577,9 +1576,8 @@ std::unique_ptr<sstable_writer::writer_impl> make_writer(sstable& sst,
         const schema& s,
         uint64_t estimated_partitions,
         const sstable_writer_config& cfg,
-        encoding_stats enc_stats,
-        shard_id shard) {
-    return std::make_unique<writer>(sst, s, estimated_partitions, cfg, enc_stats, shard);
+        encoding_stats enc_stats) {
+    return std::make_unique<writer>(sst, s, estimated_partitions, cfg, enc_stats);
 }
 
 }

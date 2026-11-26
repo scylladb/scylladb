@@ -75,14 +75,14 @@ void sstable_writer::writer_impl::record_corrupt_row(clustering_row&& clustered_
 }
 
 sstable_writer::sstable_writer(sstable& sst, const schema& s, uint64_t estimated_partitions,
-        const sstable_writer_config& cfg, encoding_stats enc_stats, shard_id shard) {
+        const sstable_writer_config& cfg, encoding_stats enc_stats) {
     if (!is_writable(sst.get_version())) {
         on_internal_error(sstlog, format("writing sstables with too old format: {}", static_cast<int>(sst.get_version())));
     }
     if (has_parquet_data_file(sst.get_version())) {
-        _impl = parquet::make_sstable_writer(sst, s, estimated_partitions, cfg, enc_stats, shard);
+        _impl = parquet::make_sstable_writer(sst, s, estimated_partitions, cfg, enc_stats);
     } else {
-        _impl = mc::make_writer(sst, s, estimated_partitions, cfg, enc_stats, shard);
+        _impl = mc::make_writer(sst, s, estimated_partitions, cfg, enc_stats);
     }
     if (cfg.replay_position) {
         _impl->_collector.set_replay_position(cfg.replay_position.value());
