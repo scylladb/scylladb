@@ -1038,6 +1038,39 @@ async def test_drop_table(manager: ScyllaClusterManager):
             assert len(rows) == 1, f"Expected 1 row for key {i} in test2 after all operations, but got {len(rows)}"
             assert rows[0].v == value, f"Expected value of size {value_size} for key {i} in test2 after all operations, but got {len(rows[0].v)}"
 
+async def test_create_table_with_the_id_of_a_dropped_table(manager: ScyllaClusterManager):
+    """
+    Test that a table that is created again with the id of a dropped table does not see the records
+    of the dropped table, also after the restarts before and after the create. A restore of the
+    schema creates a table with its old id in this way. One shard makes sure that the records of
+    the dropped table are on the shard that recovers the new table.
+    """
+    cmdline = ['--logger-log-level', 'logstor=debug', '--smp', '1']
+    servers = await manager.servers_add(1, cmdline=cmdline)
+    cql = manager.get_cql()
+
+    async def restart():
+        await manager.server_stop_gracefully(servers[0].server_id)
+        await manager.server_start(servers[0].server_id)
+        cql, _ = await manager.get_ready_cql(servers)
+        return cql
+
+    async with new_test_keyspace(manager, "WITH tablets={'initial': 4}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
+        for i in range(20):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES ({i}, 'old_{i}')")
+        rows = await cql.run_async(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'test'")
+        table_id = rows[0].id
+        await cql.run_async(f"DROP TABLE {ks}.test")
+
+        cql = await restart()
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH ID = {table_id} AND storage_engine = 'logstor'")
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (1, 'new_1')")
+
+        cql = await restart()
+        rows = await cql.run_async(f"SELECT pk, v FROM {ks}.test")
+        assert sorted((row.pk, row.v) for row in rows) == [(1, 'new_1')]
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 @pytest.mark.parametrize("operation", ["drop", pytest.param("truncate", marks=pytest.mark.skip_bug(
     link="https://scylladb.atlassian.net/browse/SCYLLADB-5484",
@@ -1370,8 +1403,10 @@ async def test_truncate_survives_restarts(manager: ScyllaClusterManager):
 
     The test writes rows, truncates the table, and writes new rows. One of the new rows has the key
     of a row from before the truncate and an older timestamp, and it must still replace that row.
-    After each of two restarts, the test expects that the table holds only the new rows, that
-    recovery drops no record, and that the node reports an erased range.
+    The test expects that the node reports an erased range after the truncate. After each of two
+    restarts, the test expects that the table holds only the new rows and that recovery drops no
+    record. The test does not check the erased range after a restart, because recovery drops the
+    erased range when no chunk at or below its sequence is left on disk.
     """
     cmdline = ['--logger-log-level', 'logstor=trace', '--smp=1']
     servers = await manager.servers_add(1, cmdline=cmdline)
@@ -1404,6 +1439,8 @@ async def test_truncate_survives_restarts(manager: ScyllaClusterManager):
             assert {row.pk: row.v for row in rows} == expected, f"Wrong table content {when}"
 
         await check("after the truncate")
+        metrics = await manager.metrics.query(servers[0].ip_addr)
+        assert (metrics.get("scylla_logstor_sm_erased_ranges") or 0) >= 1
         server_log = await manager.server_open_log(servers[0].server_id)
         for restart in range(1, 3):
             log_mark = await server_log.mark()
@@ -1412,8 +1449,6 @@ async def test_truncate_survives_restarts(manager: ScyllaClusterManager):
             cql, _ = await manager.get_ready_cql(servers)
             await check(f"after restart {restart}")
             await assert_no_dropped_records(server_log, log_mark)
-            metrics = await manager.metrics.query(servers[0].ip_addr)
-            assert (metrics.get("scylla_logstor_sm_erased_ranges") or 0) >= 1
 
 async def test_truncate_after_tablet_migration(manager: ScyllaClusterManager):
     """
