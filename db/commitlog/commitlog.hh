@@ -118,6 +118,11 @@ public:
         bool warn_about_segments_left_on_disk_after_shutdown = true;
         bool allow_going_over_size_limit = false;
         bool allow_fragmented_entries = false;
+        // The segment files found on disk at start that this shard deletes
+        // (see split_segments_for_delete()) are deleted by replay cleanup:
+        // one delete_segments() call with all of them. Live segments are not
+        // deleted or recycled before them.
+        bool wait_for_replay_cleanup = false;
 
         // The base segment ID to use.
         // The segment IDs of newly allocated segments will be issued sequentially
@@ -310,9 +315,12 @@ public:
 
     /**
      * Delete aforementioned segments, and possible metadata
-     * associated with them. A file that fails to be deleted stays
-     * queued and is retried later, so the call can return with
-     * it still on disk.
+     * associated with them. With wait_for_replay_cleanup, the files must be
+     * exactly the ones found on disk at start that this shard deletes. The
+     * call disposes of them, then of the live segment files that waited for
+     * them, and fails if any of these fails to be disposed of. Without it, a file
+     * that fails to be deleted stays queued and is retried later, so the call
+     * can return with it still on disk.
      */
     future<> delete_segments(std::vector<sstring>) const;
 
