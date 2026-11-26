@@ -3675,13 +3675,20 @@ future<T> storage_proxy::apply_fence_on_ready(future<T> future, fencing_token fe
     if (!fence) {
         return std::move(future);
     }
-    return future.then_wrapped([this, fence, caller_address](seastar::future<T>&& f) {
-        if (f.failed()) {
-            return std::move(f);
-        }
-        auto stale = check_fence(fence, caller_address);
-        return stale ? make_exception_future<T>(std::move(*stale)) : std::move(f);
-    });
+    if (!future.available()) {
+        // Waits in a coroutine, whose frame receives the arguments with stores of their
+        // own size. A then_wrapped() lambda would be moved into the continuation right
+        // after it is built, with loads which store forwarding can't serve.
+        return [] (storage_proxy& sp, seastar::future<T> f, fencing_token fence, locator::host_id caller_address) -> seastar::future<T> {
+            auto ready = co_await coroutine::as_future(std::move(f));
+            co_return co_await coroutine::try_future(sp.apply_fence_on_ready(std::move(ready), fence, caller_address));
+        }(*this, std::move(future), fence, caller_address);
+    }
+    if (future.failed()) {
+        return std::move(future);
+    }
+    auto stale = check_fence(fence, caller_address);
+    return stale ? make_exception_future<T>(std::move(*stale)) : std::move(future);
 }
 
 future<> storage_proxy::apply_fence(std::optional<fencing_token> fence, locator::host_id caller_address) {
