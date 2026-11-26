@@ -10,6 +10,7 @@
 #include "dht/i_partitioner.hh"
 #include <functional>
 #include <limits>
+#include <seastar/core/semaphore.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <optional>
 #include "dht/token.hh"
@@ -202,6 +203,10 @@ class primary_index final {
 
     // The current schema of the table.
     schema_ptr _table_schema;
+    // Serializes the erases of the index with each other and with the removal of the index's groups
+    // from the compaction manager.
+    seastar::semaphore _erase_sem{1};
+
     // Non-owning pointer to the cache tracker, which is null when the cache is not set up.
     cache_tracker* _cache_tracker = nullptr;
     // The caching option of the table, which controls only lookups and populates. Evicts depend
@@ -522,6 +527,10 @@ public:
     // the wait.
     future<> await_read_guards() {
         return _reads_phaser.advance_and_await();
+    }
+
+    seastar::semaphore& erase_semaphore() noexcept {
+        return _erase_sem;
     }
 
     bool has_keys_in(const dht::token_range& tr) const {

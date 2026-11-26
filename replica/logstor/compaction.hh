@@ -531,8 +531,9 @@ public:
 
     virtual void add(logstor_group&) = 0;
     virtual future<> remove(logstor_group&) = 0;
-    // Returns true from the add() call of the group until its remove() call starts. A group that
-    // was removed does not register again.
+    // Returns true from the add() call of the group until its remove() call takes the group out of
+    // the registry, which waits for the erase semaphore of the index of the group. A group that was
+    // removed does not register again.
     virtual bool is_registered(logstor_group&) const noexcept = 0;
 
     virtual void submit(logstor_group&) = 0;

@@ -1585,11 +1585,17 @@ future<> segment_manager_impl::erase(primary_index& index, dht::token_range rang
     // buffers of the groups here, so that every record of the range is in a segment of a group.
     // The flush comes before compaction is disabled, because a flush needs a free segment for each
     // group and compaction frees segments.
+    // The flush runs before the erase takes the erase semaphore, because the flush can wait for a
+    // free segment, and the removal of a group of the index must not wait for that. Compaction runs
+    // during the flush and frees segments, so the wait ends unless the disk is full of live
+    // records.
     // remove() closed the separator of a stopped group, so the flush skips it.
     const auto flushed_groups = list_groups();
     co_await coroutine::parallel_for_each(flushed_groups, [] (logstor_group* group) {
         return group->flush_separator();
     });
+
+    auto units = co_await get_units(index.erase_semaphore(), 1);
 
     // A tablet split can add groups during the wait for a compaction. When that compaction is a split
     // compaction, it can still move a segment to such a group. So the erase lists the groups again
@@ -1618,10 +1624,12 @@ future<> segment_manager_impl::erase(primary_index& index, dht::token_range rang
         groups = list_groups();
     }
 
-    // A group that is not registered is a stopped group. A removed group does not register again,
-    // so a stopped group stays stopped until the erase ends.
-    // remove() closed the separator of a stopped group and ended its compaction, so the erase only
-    // frees its segments.
+    // remove() holds the erase semaphore from before it takes a group out of the registry until
+    // the separator of the group is closed and the compaction of the group ended. So while the
+    // erase holds the semaphore, each group stays in one of these states:
+    // - A registered group stays registered, so the erase can disable its compaction.
+    // - A group that is not registered is a stopped group, and its remove() call ended. Nothing
+    //   adds a segment to the group or takes one out of it, so the erase only frees its segments.
     const auto stopped_groups = std::ranges::partition(groups, [this] (logstor_group* group) {
         return _compaction_mgr.is_registered(*group);
     });
@@ -1812,6 +1820,13 @@ future<> compaction_manager_impl::stop_ongoing_compactions(logstor_group& cg) {
 }
 
 future<> compaction_manager_impl::remove(logstor_group& cg) {
+    // A running erase of the group's index can have the group in its list. The removal waits for
+    // the erase semaphore of the index, so the group does not leave the registry while an erase
+    // uses the compaction state of the group.
+    // The removal keeps the semaphore until the separator of the group is closed and the compaction
+    // of the group ended. An erase that finds the group out of the registry frees the segments of
+    // the group, so no separator flush and no compaction of the group can run at that time.
+    auto erase_units = co_await get_units(cg.logstor_index().erase_semaphore(), 1);
     auto it = _groups.find(&cg);
     if (it == _groups.end()) {
         co_return;
