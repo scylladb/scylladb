@@ -3609,8 +3609,11 @@ storage_proxy::mutate_locally(const schema_ptr& s, const frozen_mutation& m, tra
         if (shard == this_shard_id()) {
             shard_rate_limit = adjust_rate_limit_for_local_operation(shard_rate_limit);
         }
+        // Scalar captures sit between captures with non-trivial move constructors, so
+        // moving the lambda copies each with a load of its own size, which store
+        // forwarding can serve.
         return _db.invoke_on(shard, {smp_grp, timeout},
-                [&m, erm, gs = global_schema_ptr(s), gtr = tracing::global_trace_state_ptr(std::move(tr_state)), timeout, sync, shard_rate_limit, skip_large_data_guardrails] (replica::database& db) mutable -> future<db::large_data_violation_type> {
+                [&m, erm, timeout, gs = global_schema_ptr(s), shard_rate_limit, gtr = tracing::global_trace_state_ptr(std::move(tr_state)), sync, skip_large_data_guardrails] (replica::database& db) mutable -> future<db::large_data_violation_type> {
             return gs.get(timeout).then([&db, &m, &gtr, timeout, sync, shard_rate_limit, skip_large_data_guardrails] (schema_ptr schema) {
                 return db.apply(std::move(schema), m, gtr.get(), sync, timeout, shard_rate_limit, skip_large_data_guardrails);
             });
@@ -6427,7 +6430,10 @@ storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, sc
     if (auto shard_opt = dht::is_single_shard(erm->get_sharder(*query_schema), *query_schema, pr)) {
         auto shard = *shard_opt;
         get_stats().replica_cross_shard_ops += shard != this_shard_id();
-        return _db.invoke_on(shard, _read_smp_service_group, [gs = global_schema_ptr(query_schema), prv = dht::partition_range_vector({pr}) /* FIXME: pr is copied */, cmd, opts, timeout, gt = tracing::global_trace_state_ptr(std::move(trace_state)), rate_limit_info] (replica::database& db) mutable
+        // Scalar captures sit between captures with non-trivial move constructors, so
+        // moving the lambda copies each with a load of its own size, which store
+        // forwarding can serve.
+        return _db.invoke_on(shard, _read_smp_service_group, [gs = global_schema_ptr(query_schema), opts, prv = dht::partition_range_vector({pr}) /* FIXME: pr is copied */, timeout, cmd, gt = tracing::global_trace_state_ptr(std::move(trace_state)), rate_limit_info] (replica::database& db) mutable
                 -> future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> {
             auto trace_state = gt.get();
             tracing::trace(trace_state, "Start querying singular range {}", prv.front());
