@@ -383,6 +383,9 @@ public:
     // or renamed. Whether that change is durable is not known, so no file is
     // disposed of any more.
     std::exception_ptr _dispose_error;
+    // The error of the last disposal round, null if it disposed of every file
+    // that no older one held back.
+    std::exception_ptr _last_round_error;
 
     void account_memory_usage(size_t size) noexcept {
         _request_controller.consume(size);
@@ -535,7 +538,7 @@ public:
     void discard_completed_segments(const cf_id_type&, const rp_set&) noexcept;
     
     future<> force_new_active_segment() noexcept;
-    future<> wait_for_pending_deletes() noexcept;
+    future<> wait_for_pending_deletes();
 
     void on_timer();
     void sync();
@@ -2775,14 +2778,24 @@ future<> db::commitlog::segment_manager::force_new_active_segment() noexcept {
     }
 }
 
-future<> db::commitlog::segment_manager::wait_for_pending_deletes() noexcept {
-    if (_pending_deletes.available()) {
+future<> db::commitlog::segment_manager::wait_for_pending_deletes() {
+    if (_gate.is_closed()) {
+        // Shut down: the files are disposed of by the rounds that are queued.
+        promise<> p;
+        auto f = std::exchange(_pending_deletes, p.get_future());
+        co_await std::move(f);
+        p.set_value();
+        if (auto ep = _dispose_error ? _dispose_error : _last_round_error) {
+            co_await coroutine::return_exception_ptr(std::move(ep));
+        }
         co_return;
     }
-    promise<> p;
-    auto f = std::exchange(_pending_deletes, p.get_future());
-    co_await std::move(f);
-    p.set_value();
+    // A round of its own, so that the files released before this call are
+    // disposed of, not just the ones a queued round has already seen.
+    auto holder = _gate.hold();
+    if (auto ep = co_await dispose_files()) {
+        co_await coroutine::return_exception_ptr(std::move(ep));
+    }
 }
 
 namespace db {
@@ -3225,6 +3238,8 @@ future<std::exception_ptr> db::commitlog::segment_manager::dispose_files() {
         if (recycle_error && _recycled_segments.empty()) {
             abort_recycled_list(recycle_error);
         }
+        // Set before the round is done, for the waiters on it.
+        _last_round_error = delete_error;
     }
 
     co_return delete_error;
@@ -3595,7 +3610,7 @@ future<> db::commitlog::force_new_active_segment() noexcept {
     co_await _segment_manager->force_new_active_segment();
 }
 
-future<> db::commitlog::wait_for_pending_deletes() noexcept {
+future<> db::commitlog::wait_for_pending_deletes() {
     co_await _segment_manager->wait_for_pending_deletes();
 }
 

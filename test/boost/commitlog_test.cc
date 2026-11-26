@@ -17,6 +17,7 @@
 #include <unordered_set>
 #include <set>
 #include <deque>
+#include <limits>
 
 #include <fmt/ranges.h>
 
@@ -422,6 +423,30 @@ future<> delete_segments_fails_on_failed_delete(commitlog& log, record_deletes_e
     BOOST_REQUIRE(ex.deleted.empty());
 }
 
+future<> wait_for_pending_deletes_fails_on_failed_delete(commitlog& log, record_deletes_extension& ex) {
+    ex.fail = std::numeric_limits<int>::max();
+    auto names = co_await release_segments(log, 3);
+    auto f = co_await coroutine::as_future(log.wait_for_pending_deletes());
+    BOOST_REQUIRE(f.failed());
+    f.ignore_ready_future();
+    BOOST_REQUIRE(ex.deleted.empty());
+
+    ex.fail = 0;
+    co_await log.wait_for_pending_deletes();
+    BOOST_REQUIRE_EQUAL(ex.deleted.size(), names.size());
+    BOOST_REQUIRE(std::ranges::is_sorted(segment_ids(ex.deleted)));
+
+    // After shutdown it waits for the queued rounds, and fails if they did.
+    ex.fail = std::numeric_limits<int>::max();
+    co_await release_segments(log, 3);
+    co_await log.shutdown();
+    f = co_await coroutine::as_future(log.wait_for_pending_deletes());
+    BOOST_REQUIRE(f.failed());
+    f.ignore_ready_future();
+    BOOST_REQUIRE_EQUAL(ex.deleted.size(), names.size());
+    ex.fail = 0;
+}
+
 future<> delete_replayed_segments_in_order(commitlog& log, record_deletes_extension& ex) {
     // Ids below those of the live segments.
     auto files = co_await create_fake_segments(log.active_config().commit_log_location, {1005, 1003, 1009, 1001, 1007});
@@ -616,6 +641,22 @@ SEASTAR_TEST_CASE(test_commitlog_split_segments_for_delete) {
         BOOST_REQUIRE_EQUAL(total, paths.size());
     }
     co_return;
+}
+
+// wait_for_pending_deletes() fails while a released segment cannot be deleted.
+SEASTAR_TEST_CASE(test_commitlog_wait_for_pending_deletes_fails_on_failed_delete) {
+    auto ep = std::make_unique<record_deletes_extension>();
+    auto& ex = *ep;
+    db::extensions myexts;
+    myexts.add_commitlog_file_extension("record_deletes", std::move(ep));
+
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.extensions = &myexts;
+
+    co_await cl_test(cfg, [&ex] (commitlog& log) {
+        return wait_for_pending_deletes_fails_on_failed_delete(log, ex);
+    });
 }
 
 // Replayed segments passed to delete_segments() must be deleted in id order.
