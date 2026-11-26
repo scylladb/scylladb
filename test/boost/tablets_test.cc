@@ -4460,6 +4460,10 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_works_with_in_progress_transitions)
     topo.start_new_rack();
     auto host2 = topo.add_node(node_state::normal, 1);
     auto host3 = topo.add_node(node_state::normal, 1);
+    // Room for 100 tablets per shard, so that no node is above 100% utilization.
+    topo.get_shared_load_stats().set_capacity(host1, 200 * default_target_tablet_size);
+    topo.get_shared_load_stats().set_capacity(host2, 100 * default_target_tablet_size);
+    topo.get_shared_load_stats().set_capacity(host3, 100 * default_target_tablet_size);
 
     auto ks_name = add_keyspace(e, {{topo.dc(), 2}}, 4);
     auto table1 = add_table(e, ks_name).get();
@@ -4571,6 +4575,10 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_two_empty_nodes) {
     auto host2 = topo.add_node(node_state::normal, shard_count, rack2);
     auto host3 = topo.add_node(node_state::normal, shard_count, rack1);
     auto host4 = topo.add_node(node_state::normal, shard_count, rack2);
+    // Room for 100 tablets per shard, so that no node is above 100% utilization.
+    for (auto h : {host1, host2, host3, host4}) {
+        topo.get_shared_load_stats().set_capacity(h, 100 * shard_count * default_target_tablet_size);
+    }
 
     auto ks_name = add_keyspace(e, {{topo.dc(), 2}}, 16);
     auto table1 = add_table(e, ks_name).get();
@@ -5868,14 +5876,17 @@ SEASTAR_THREAD_TEST_CASE(test_balancing_heterogeneous_cluster) {
             BOOST_REQUIRE_LT(u2, initial_utilization[hosts[2]]);
             initial_utilization[hosts[2]] = u2;
 
-            // Check that utilization difference is < 1%
+            // Check that utilization difference is < 1%, or within the tolerance of the
+            // pressure engine, which does not balance bytes inside it.
+            const auto& cfg = e.local_db().get_config();
+            const double max_diff = cfg.tablet_load_balancer_algorithm() == "pressure" ? cfg.tablet_load_balancer_disk_high() : 0.01;
             min_max_tracker<double> node_utilization;
             for (auto h: hosts) {
                 auto u = load.get_allocated_utilization(h);
                 BOOST_REQUIRE(u);
                 node_utilization.update(*u);
             }
-            BOOST_REQUIRE_LT(node_utilization.max() - node_utilization.min(), 0.01);
+            BOOST_REQUIRE_LT(node_utilization.max() - node_utilization.min(), max_diff);
         }
     }).get();
 }
@@ -8149,8 +8160,15 @@ SEASTAR_THREAD_TEST_CASE(test_no_intranode_migration_for_skipped_internode_migra
         auto& topology = e.get_topology_state_machine().local()._topology;
         auto& sys_ks = e.get_system_keyspace().local();
         auto plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks, load_stats.get()).get();
+        // The pressure engine balances the shards of a node by the tablet count of each table,
+        // not by bytes, so it spreads table x, which is on one shard of host1, over both. It
+        // does not plan a migration which has no streaming capacity, so it has no load to undo.
+        const bool pressure = e.local_db().get_config().tablet_load_balancer_algorithm() == "pressure";
         for (auto&& mig : plan.migrations()) {
             testlog.info("planned migration: {}", mig);
+            if (pressure && mig.tablet.table == table_x && mig.src == tablet_replica{host1, 0}) {
+                continue;
+            }
             BOOST_REQUIRE_MESSAGE(mig.kind != tablet_transition_kind::intranode_migration,
                 fmt::format("Unexpected intranode migration: {}", mig));
         }
