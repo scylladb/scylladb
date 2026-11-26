@@ -5,21 +5,26 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 """
-A strict resumable-upload validator that sits in front of fake-gcs-server.
+A strict resumable-upload validator that sits in front of the test
+environment's GCS server, and through which tests inject upload faults (see
+handler._control).
 
-fake-gcs-server does not check resumable-upload Content-Range headers at all:
-it stores whatever body arrives and derives the object size from it.  Sending
-"bytes 500-999/1000" with a 3 byte body stores a 3 byte object and returns 200,
-and "bytes 0-0/0" -- a range naming a byte that cannot exist in an object
-declared to be empty -- is likewise accepted.  Real GCS rejects both with 400.
+It was written for fake-gcs-server, which does not check resumable-upload
+Content-Range headers at all: it stores whatever body arrives and derives the
+object size from it.  Sending "bytes 500-999/1000" with a 3 byte body stores a
+3 byte object and returns 200, and "bytes 0-0/0" -- a range naming a byte that
+cannot exist in an object declared to be empty -- is likewise accepted.  Real
+GCS rejects both with 400.
 
 That blind spot hid SCYLLADB-3889, where every object storage sstable failed to
 write its zero length refs/nodes/<host_id>/<gen> marker against real GCS while
-the whole *_gcs test suite stayed green.
+the whole *_gcs test suite stayed green. The server behind it now checks the
+ranges itself, so the checks here are a second opinion, and the faults are
+what keeps the validator in place.
 
 This proxy tracks the state of each upload session and computes what the next
 Content-Range must be, rejecting anything inconsistent with 400 before it
-reaches the mock.  Everything else is forwarded untouched, so tests observe the
+reaches the server.  Everything else is forwarded untouched, so tests observe the
 same behaviour they always did apart from the added checks.
 
 A chunk is validated from its Content-Length before any payload is read, so
@@ -695,7 +700,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--upstream-host", default="127.0.0.1")
     ap.add_argument("--upstream-port", type=int, required=True,
-                    help="port of the fake-gcs-server to forward to")
+                    help="port of the GCS server to forward to")
     ap.add_argument("--bind-host", default="127.0.0.1",
                     help="address to listen on")
     ap.add_argument("--port", type=int, default=0,
