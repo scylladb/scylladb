@@ -1022,9 +1022,14 @@ select_statement::execute_without_checking_exception_message_non_aggregate_unpag
         }));
     } else {
         return qp.proxy().query_result(_query_schema, cmd, std::move(partition_ranges), options.get_consistency(), {timeout, state.get_permit(), state.get_client_state(), state.get_trace_state(), {}, options.get_specific_options().node_local_only}, std::move(cas_shard))
-            .then(wrap_result_to_error_message([this, &options, now, cmd] (service::storage_proxy::coordinator_query_result qr) {
-                return this->process_results(std::move(qr.query_result), cmd, options, now);
-            }));
+            .then([this, &options, now, cmd] (coordinator_result<service::storage_proxy::coordinator_query_result> qr) {
+                // Wrapping this lambda with wrap_result_to_error_message() would move it right
+                // after it is built, with loads which store forwarding can't serve.
+                if (!qr) {
+                    return make_ready_future<shared_ptr<cql_transport::messages::result_message>>(failed_result_to_result_message(std::move(qr)));
+                }
+                return this->process_results(std::move(qr).value().query_result, cmd, options, now);
+            });
     }
 }
 
