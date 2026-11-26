@@ -338,6 +338,11 @@ void serialize(Output& out, const unknown_variant_type& v);
 template<typename Input>
 unknown_variant_type deserialize(Input& in, std::type_identity<unknown_variant_type>);
 
+// Reads the rest of a variant with an unrecognized index, whose frame size and index
+// the caller has already read.
+template<typename Input>
+unknown_variant_type read_unknown_variant(Input& in, size_type size, size_type index);
+
 template <typename T>
 struct normalize {
     using type = T;

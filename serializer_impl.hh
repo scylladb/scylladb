@@ -838,14 +838,18 @@ void serialize(Output& out, const unknown_variant_type& v) {
     out.write(v.data.begin(), v.data.size());
 }
 template<typename Input>
+unknown_variant_type read_unknown_variant(Input& in, size_type size, size_type index) {
+    auto sz = size - sizeof(size_type) * 2;
+    sstring v = uninitialized_string(sz);
+    in.read(v.data(), sz);
+    return unknown_variant_type{ index, std::move(v) };
+}
+template<typename Input>
 unknown_variant_type deserialize(Input& in, std::type_identity<unknown_variant_type>) {
     return seastar::with_serialized_stream(in, [] (auto& in) {
         auto size = deserialize(in, std::type_identity<size_type>());
         auto index = deserialize(in, std::type_identity<size_type>());
-        auto sz = size - sizeof(size_type) * 2;
-        sstring v = uninitialized_string(sz);
-        in.read(v.data(), sz);
-        return unknown_variant_type{ index, std::move(v) };
+        return read_unknown_variant(in, size, index);
     });
 }
 
