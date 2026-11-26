@@ -180,6 +180,25 @@ future<> logstor::do_flush_to_separator() {
     co_await _segment_manager.await_pending_writes();
 }
 
+future<> logstor::erase(primary_index& index, dht::token_range range, erase_group_lister list_groups) {
+    auto gate_holder = _async_gate.hold();
+    if (!raw_token_bounds::of(range)) {
+        // The range holds no token, so the erase has nothing to do. The early return also skips the
+        // flush below, which seals the mixed buffer of the shard.
+        co_return;
+    }
+    // The flush puts every write that entered the write buffer before the erase into a separator
+    // buffer.
+    // The flush seals the mixed buffer of the whole shard, so the erase skips it when no group is
+    // registered. The stop of a group removes the group only after its gate closed, and the gate
+    // closed only after each write to the group and its separator task were done.
+    const auto& compaction_mgr = get_compaction_manager();
+    if (std::ranges::any_of(list_groups(), [&] (logstor_group* group) { return compaction_mgr.is_registered(*group); })) {
+        co_await flush_to_separator();
+    }
+    co_await _segment_manager.erase(index, std::move(range), std::move(list_groups));
+}
+
 future<> logstor::write(const mutation& m, write_target target, db::timeout_clock::time_point timeout) noexcept {
     try {
         return do_write(*m.schema(), m.decorated_key(), record_timestamp(m), encode_record_value(m),

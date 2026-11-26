@@ -460,4 +460,20 @@ inline void require_equal_indexes(const replica::logstor::primary_index& expecte
             describe(expected_entries, actual_entries, "expected"), describe(actual_entries, expected_entries, "actual")));
 }
 
+// Returns a lister that gives the same `groups` to an erase at each call.
+inline replica::logstor::erase_group_lister list_of(utils::chunked_vector<replica::logstor::logstor_group*> groups) {
+    return [groups = std::move(groups)] {
+        return groups;
+    };
+}
+
+// Requires that the index that recovery rebuilds from disk for the table of `schema` holds the
+// entries of the `live` index.
+// The same rules as for rebuild_index_from_disk() apply, so nothing may write, separate or compact
+// while it runs.
+inline void require_recovery_matches(replica::logstor::logstor& ls, schema_ptr schema, const replica::logstor::primary_index& live) {
+    null_space_accounting accounting;
+    require_equal_indexes(live, *rebuild_index_from_disk(ls, std::move(schema), accounting));
+}
+
 } // namespace tests::logstor

@@ -25,6 +25,7 @@
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/record_stream.hh"
 #include "replica/logstor/segment_manager.hh"
+#include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "test/lib/logstor_test_utils.hh"
@@ -32,6 +33,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <new>
 #include <ranges>
 #include <string_view>
 #include <vector>
@@ -303,7 +305,7 @@ future<> check_make_record_sources_tries_a_failed_step_again(std::string_view fa
     });
 }
 
-// The flush of a table serves the truncate, the drop and the API flush.
+// The flush of a table serves the API flush.
 future<> check_table_flush_tries_a_failed_step_again(std::string_view failure) {
     return check_flush_tries_a_failed_step_again(failure, [] (cql_test_env&, replica::database&, replica::table& table) {
         table.flush().get();
@@ -326,6 +328,29 @@ SEASTAR_TEST_CASE(test_make_record_sources_tries_a_failed_wait_for_the_writes_ag
 
 SEASTAR_TEST_CASE(test_table_flush_tries_a_failed_wait_for_the_writes_again) {
     return check_table_flush_tries_a_failed_step_again(writes_wait_failure);
+}
+
+// Checks that a truncate whose wait for the writes fails erases nothing, and that a second truncate
+// then erases the table.
+SEASTAR_TEST_CASE(test_table_truncate_with_a_failed_wait_for_the_writes_erases_nothing) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        const auto shard = create_one_tablet_table(env).get();
+        env.execute_cql("INSERT INTO test_ks.tbl (pk, v) VALUES (1, 1)").get();
+        run_on_shard(env, shard, [] (replica::database& db) {
+            auto& injector = utils::get_local_injector();
+            auto disable = seastar::defer([&injector] noexcept { injector.disable(writes_wait_failure); });
+            injector.enable(writes_wait_failure, true);
+
+            BOOST_REQUIRE_THROW(db.find_column_family("test_ks", "tbl").truncate_logstor().get(), std::bad_alloc);
+        });
+        assert_that(env.execute_cql("SELECT * FROM test_ks.tbl").get()).is_rows().with_size(1);
+
+        run_on_shard(env, shard, [] (replica::database& db) {
+            db.find_column_family("test_ks", "tbl").truncate_logstor().get();
+            BOOST_REQUIRE_EQUAL(tests::logstor::read_segment_manager_metric("kept_segments"), 0);
+        });
+        assert_that(env.execute_cql("SELECT * FROM test_ks.tbl").get()).is_rows().is_empty();
+    }, logstor_test_config());
 }
 
 // Checks that the drop of a table waits for a separator flush that keeps failing. The drop

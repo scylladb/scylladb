@@ -406,8 +406,6 @@ public:
         _repair_sstable_classifier = std::move(repair_sstable_classifier);
     }
 
-    future<> discard_logstor_segments();
-
     logstor::segment_set& logstor_segments() noexcept;
     const logstor::segment_set& logstor_segments() const noexcept;
 

@@ -1358,11 +1358,6 @@ future<> compaction_group::split(compaction::compaction_type_options::split opt,
     }
 }
 
-future<> compaction_group::discard_logstor_segments() {
-    auto& sm = get_logstor_segment_manager();
-    co_await sm.discard_segments(as_logstor_group());
-}
-
 class compaction_group_logstor_state final : public logstor::logstor_group {
     compaction_group* _cg;
 public:
@@ -5616,15 +5611,34 @@ future<db::replay_position> table::discard_sstables(db_clock::time_point truncat
     co_return rp;
 }
 
-future<> table::discard_logstor_segments() {
-    if (!uses_logstor()) {
-        co_return;
-    }
+future<> table::truncate_logstor() {
+    auto permit = co_await get_sstable_list_permit();
+    // The walk takes also the storage groups and the compaction groups with a closed gate, because
+    // a stopped group can still hold segments. For example, a tablet merge stops a group before it
+    // moves the segments of the group to the main group.
+    auto list_cgs = [this] {
+        utils::chunked_vector<compaction_group_ptr> cgs;
+        for (const auto& [id, sg] : _sg_manager->storage_groups()) {
+            sg->for_each_compaction_group([&cgs] (const compaction_group_ptr& cg) {
+                cgs.push_back(cg);
+            });
+        }
+        return cgs;
+    };
+    co_await erase_logstor(permit, dht::token_range(), std::move(list_cgs));
+}
 
-    co_await _logstor_index->clear();
-
-    co_await parallel_foreach_compaction_group([] (compaction_group& cg) {
-        return cg.discard_logstor_segments();
+future<> table::erase_logstor(const sstable_list_permit&, dht::token_range range,
+        noncopyable_function<utils::chunked_vector<compaction_group_ptr>()> list_cgs) {
+    // Keeps the groups of every list alive until the end of the erase.
+    utils::chunked_vector<compaction_group_ptr> listed_cgs;
+    co_await _logstor->erase(*_logstor_index, std::move(range), [&listed_cgs, &list_cgs] {
+        utils::chunked_vector<logstor::logstor_group*> groups;
+        for (auto& cg : list_cgs()) {
+            groups.push_back(&cg->as_logstor_group());
+            listed_cgs.push_back(cg);
+        }
+        return groups;
     });
 }
 
@@ -6726,11 +6740,6 @@ future<> compaction_group::cleanup() {
     _t._cache.refresh_snapshot();
     _t.rebuild_statistics();
 
-    if (uses_logstor()) {
-        co_await _t.logstor_index().erase(token_range());
-        co_await discard_logstor_segments();
-    }
-
     if (!_sstables_compacted_but_not_deleted.empty()) {
         auto deletion = _t.make_atomic_deletion(_sstables_compacted_but_not_deleted);
         co_await deletion.commit();
@@ -6782,6 +6791,14 @@ future<> table::stop_compaction_groups(storage_group& sg) {
 }
 
 future<> table::cleanup_compaction_groups(db::system_keyspace& sys_ks, locator::tablet_id tid, storage_group& sg) {
+    if (uses_logstor()) {
+        // The range of the main group covers the split-ready groups and the merging groups, so one
+        // erase takes every group of the storage group.
+        auto permit = co_await get_sstable_list_permit();
+        co_await erase_logstor(permit, sg.token_range(), [&sg] {
+            return sg.compaction_groups_immediate() | std::ranges::to<utils::chunked_vector<compaction_group_ptr>>();
+        });
+    }
     for (auto& cg_ptr : sg.compaction_groups_immediate()) {
         co_await cg_ptr->cleanup();
         // The record makes commitlog replay skip what this shard's commitlog holds for the

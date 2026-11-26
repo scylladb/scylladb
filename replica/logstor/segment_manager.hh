@@ -19,7 +19,9 @@
 #include <seastar/core/queue.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/util/bool_class.hh>
+#include <seastar/util/noncopyable_function.hh>
 #include "bytes_fwd.hh"
+#include "dht/i_partitioner_fwd.hh"
 #include "mutation_writer/token_group_based_splitting_writer.hh"
 #include "replica/logstor/column_mapping_registry.hh"
 #include "replica/logstor/segment_scanner.hh"
@@ -27,6 +29,7 @@
 #include "replica/logstor/compaction.hh"
 #include "replica/logstor/segment_stats.hh"
 #include "types.hh"
+#include "utils/chunked_vector.hh"
 #include "utils/phased_barrier.hh"
 #include "utils/updateable_value.hh"
 
@@ -136,6 +139,9 @@ struct segment_manager_usage {
 class segment_manager_impl;
 class log_index;
 
+// Returns the groups of a table that an erase works on, see segment_manager::erase().
+using erase_group_lister = noncopyable_function<utils::chunked_vector<logstor_group*>()>;
+
 class segment_manager : public space_accounting_subscriber {
     std::unique_ptr<segment_manager_impl> _impl;
 private:
@@ -224,10 +230,15 @@ public:
     // be called on the shard owning the segment.
     sstring get_segment_file_path(log_segment_id) const;
 
-    // Removes all the segments of the group and frees them. Waits for an ongoing compaction of
-    // the group and keeps compaction disabled while discarding, so the caller doesn't have to.
-    // The index must be cleared first, so that no record of the group is reachable.
-    future<> discard_segments(logstor_group&);
+    // Erases all the records of the table of `index` in `range`, so that reads do not find them.
+    // `list_groups` returns the groups of the table that hold a record of the range at the time of
+    // the call: the registered groups that overlap the range, and the stopped groups that still
+    // hold segments. The erase can call it more than one time.
+    // The caller must keep each group that `list_groups` returned alive, and must merge no group of
+    // the table, until the erase ends.
+    // The caller must allow no write to the range until the erase ends, and must drain the write
+    // path first.
+    future<> erase(primary_index&, dht::token_range, erase_group_lister list_groups);
 
     segment_manager_usage get_usage() const noexcept;
 

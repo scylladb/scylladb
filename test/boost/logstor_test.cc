@@ -4544,8 +4544,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_drop_table_state_erases_the_column_mapping
     const auto other_estimate = estimates.schema_table_size_estimate(other->id());
     BOOST_REQUIRE_GT(other_estimate, 0u);
 
-    // The table is dropped as a table is: its index is cleared, its segments are discarded and its
-    // group is removed before the state of the table is dropped.
+    // The table is dropped as a table is: its whole range is erased and its group is removed before
+    // the state of the table is dropped.
     {
         test_logstor_group cg(schema, ls);
         auto guard = ls.get_compaction_manager().disable_compaction(cg).get();
@@ -4555,8 +4555,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_drop_table_state_erases_the_column_mapping
         };
         write_and_flush_segment(ls, cg, two_versions);
         BOOST_REQUIRE_GT(estimates.schema_table_size_estimate(schema->id()), 0u);
-        cg.logstor_index().clear().get();
-        ls.get_segment_manager().discard_segments(cg).get();
+        ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg})).get();
     }
     BOOST_REQUIRE_EQUAL(mappings.size(), 3u);
 
@@ -6035,6 +6034,10 @@ public:
     logstor& ls() noexcept {
         return _ls;
     }
+
+    const std::filesystem::path& dir() const noexcept {
+        return _dir.path();
+    }
 };
 
 // Returns the value of the metric `name` of the store on this shard.
@@ -6470,3 +6473,58 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_tied_write_holds_its_target_until_it_ends)
 }
 
 #endif // SCYLLA_ENABLE_ERROR_INJECTION
+
+// A range that holds no token has nothing to erase, so the erase returns before it drains anything
+// and leaves the index as it was.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_of_an_empty_range_does_nothing) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    ls.write(make_kv_mutation(schema, "pk0", "v0"), cg.target(), db::no_timeout).get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+
+    const auto token = dht::token::from_int64(10);
+    for (const auto& range : {
+            dht::token_range::make({token, false}, {dht::token::from_int64(11), false}),
+            dht::token_range::make({token, true}, {dht::token::from_int64(9), true}),
+            dht::token_range::make_starting_with({dht::token::from_int64(std::numeric_limits<int64_t>::max()), false})}) {
+        ls.erase(cg.logstor_index(), range, list_of({&cg})).get();
+    }
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+    ls.flush_to_separator().get();
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+
+// The caller of an erase gives the groups of the range. A group that the compaction manager no
+// longer has is a stopped group, and one erase frees the segments of a registered group and of a
+// stopped group.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_frees_the_segments_of_a_stopped_group) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group stopped_cg(schema, ls, cg.logstor_index());
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0"));
+    write_and_flush_segment(ls, stopped_cg, make_kv_mutation(schema, "pk1", "v1"));
+    ls.get_compaction_manager().remove(stopped_cg).get();
+    BOOST_REQUIRE(ls.get_compaction_manager().is_registered(cg));
+    BOOST_REQUIRE(!ls.get_compaction_manager().is_registered(stopped_cg));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 1u);
+    BOOST_REQUIRE_EQUAL(stopped_cg.logstor_segments().segment_count(), 1u);
+    const auto segments_freed = read_segment_manager_metric("segments_freed");
+
+    ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg, &stopped_cg})).get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("segments_freed"), segments_freed + 2);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+    BOOST_REQUIRE(stopped_cg.logstor_segments().empty());
+}

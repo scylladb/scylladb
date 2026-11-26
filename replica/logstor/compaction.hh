@@ -531,6 +531,9 @@ public:
 
     virtual void add(logstor_group&) = 0;
     virtual future<> remove(logstor_group&) = 0;
+    // Returns true from the add() call of the group until its remove() call starts. A group that
+    // was removed does not register again.
+    virtual bool is_registered(logstor_group&) const noexcept = 0;
 
     virtual void submit(logstor_group&) = 0;
     virtual void on_automatic_compaction_enabled() noexcept = 0;

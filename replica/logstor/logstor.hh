@@ -169,6 +169,16 @@ public:
     // since the cache entry may be evicted before the source is read from.
     std::map<sstring, mutation_source> make_mutation_sources_for_dump(schema_ptr, const primary_index&, const dht::decorated_key&, reader_permit);
 
+    // Erases every record of the table of `index` in `range` that is written before the call.
+    // `list_groups` returns the groups of the table that hold a record of the range at the time of
+    // the call: the registered groups that overlap the range, and the stopped groups that still
+    // hold segments. The erase can call it more than one time.
+    // The caller must keep each group that `list_groups` returned alive, and must merge no group of
+    // the table, until the erase ends.
+    // The caller must allow no write to the range until the erase ends.
+    // Erases nothing when the wait for the writes in flight fails.
+    future<> erase(primary_index& index, dht::token_range range, erase_group_lister list_groups);
+
 private:
     future<> do_flush_to_separator();
 
