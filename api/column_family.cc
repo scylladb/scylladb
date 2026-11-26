@@ -242,6 +242,9 @@ future<json::json_return_type> get_cf_unleveled_sstables(sharded<replica::databa
 // no partition of the table, so that the shard does not change the minimum of the reduce.
 int64_t min_partition_size(replica::column_family& cf) {
     int64_t res = INT64_MAX;
+    if (auto logstor_sizes = cf.logstor_record_size_histogram(); logstor_sizes.count() > 0) {
+        res = logstor_sizes.min();
+    }
     for (auto sstables = cf.get_sstables(); auto& i : *sstables) {
         res = std::min(res, i->get_stats_metadata().estimated_partition_size.min());
     }
@@ -255,7 +258,7 @@ json::json_return_type min_partition_size_json(int64_t res) {
 }
 
 int64_t max_partition_size(replica::column_family& cf) {
-    int64_t res = 0;
+    int64_t res = cf.logstor_record_size_histogram().max();
     for (auto sstables = cf.get_sstables(); auto& i : *sstables) {
         res = std::max(i->get_stats_metadata().estimated_partition_size.max(), res);
     }
@@ -753,6 +756,10 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
     // FIXME: this refers to partitions, not rows.
     cf::get_estimated_row_size_histogram.set(r, [&db] (std::unique_ptr<http::request> req) {
         return map_reduce_cf(db, req->get_path_param("name"), utils::estimated_histogram(0), [](replica::column_family& cf) {
+            // A logstor table has no sstables.
+            if (cf.uses_logstor()) {
+                return cf.logstor_record_size_histogram();
+            }
             utils::estimated_histogram res(0);
             for (auto sstables = cf.get_sstables(); auto& i : *sstables) {
                 res.merge(i->get_stats_metadata().estimated_partition_size);

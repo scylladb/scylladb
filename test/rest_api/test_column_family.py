@@ -9,7 +9,7 @@ import requests
 import threading
 import time
 
-from ..cqlpy.util import new_test_table, new_test_keyspace
+from ..cqlpy.util import new_test_table, new_test_keyspace, StorageEngine, storage_engines
 from test.rest_api.rest_util import scylla_inject_error
 
 def do_test_column_family_attribute_api_table(cql, this_dc, rest_api, api_name):
@@ -160,8 +160,9 @@ def test_column_family_compaction_strategy(cql, this_dc, rest_api):
 # shows, is the minimum of the shards that hold partitions of the table.
 # The table has one partition, so only one shard holds a partition of the
 # table, and a shard that holds no partition must not make the minimum 0.
-def test_column_family_min_row_size(cql, test_keyspace, rest_api):
-    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int") as t:
+@pytest.mark.parametrize("storage_engine", storage_engines(StorageEngine.NORMAL, StorageEngine.LOGSTOR), indirect=True)
+def test_column_family_min_row_size(cql, test_keyspace, rest_api, storage_engine):
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int", storage_engine.table_options) as t:
         test_table = t.split('.')[1]
         cql.execute(f"INSERT INTO {t} (pk, v) VALUES (1, 1)")
         resp = rest_api.send("POST", f"storage_service/keyspace_flush/{test_keyspace}", params={"cf": test_table})
