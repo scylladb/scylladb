@@ -292,7 +292,7 @@ void fsm::reset_election_timeout() {
 
 void fsm::become_leader() {
     SCYLLA_ASSERT(!std::holds_alternative<leader>(_state));
-    _output.state_changed = true;
+    mark_state_changed();
     _state.emplace<leader>(_config.max_log_size, *this);
 
     // The semaphore is not used on the follower, so the limit could
@@ -350,7 +350,7 @@ void fsm::become_follower(server_id leader) {
         on_internal_error(logger, "fsm cannot become a follower of itself");
     }
     if (!std::holds_alternative<follower>(_state)) {
-        _output.state_changed = true;
+        mark_state_changed();
     }
     // Note that current state should be destroyed only after the new one is
     // assigned. The exchange here guarantis that.
@@ -371,7 +371,7 @@ void fsm::become_candidate(bool is_prevote, bool is_leadership_transfer) {
     }
 
     if (!std::holds_alternative<candidate>(_state)) {
-        _output.state_changed = true;
+        mark_state_changed();
     }
     // When starting a campaign we need to reset current leader otherwise
     // disruptive server prevention will stall an election if quorum of nodes

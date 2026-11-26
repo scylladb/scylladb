@@ -576,6 +576,49 @@ SEASTAR_THREAD_TEST_CASE(test_log_limiter_stats_during_stepdown) {
     BOOST_CHECK_EQUAL(cluster.get_server(0).get_status().log_limiter_waiters, 0u);
 }
 
+// A leader which loses its quorum during a stepdown becomes a follower. When it declines
+// the leadership, it starts no election afterwards, so the change of its role is the only
+// output it has. The stepdown must resolve all the same.
+//
+// Reproducer of SCYLLADB-6685.
+SEASTAR_THREAD_TEST_CASE(test_stepdown_resolves_when_a_declining_leader_loses_its_quorum) {
+    auto cluster = get_default_cluster(test_case{ .nodes = 3 });
+    cluster.start_all().get();
+    auto stop = defer([&cluster] noexcept { cluster.stop_all().get(); });
+    // The test ticks the leader by hand, so it decides when the leader loses its quorum.
+    cluster.pause_tickers();
+
+    // The followers decline as well, so that none of them takes the leadership over.
+    for (size_t i = 0; i < 3; ++i) {
+        cluster.get_server(i).decline_leadership();
+    }
+    auto& leader = cluster.get_server(0);
+    // The stepdown times out after 2 * ELECTION_TIMEOUT ticks. The test ticks less
+    // than that, so the stepdown can't time out.
+    //
+    // If a check below fails, nobody waits for the stepdown any more. stop_all()
+    // then fails it with stopped_error, and seastar reports that as one more error.
+    // Ignore stopped_error to avoid that noise.
+    auto stepdown = leader.stepdown(2 * raft::ELECTION_TIMEOUT)
+            .handle_exception_type([] (const raft::stopped_error&) {});
+    cluster.disconnect(0);
+
+    for (int i = 1; i < raft::ELECTION_TIMEOUT.count(); ++i) {
+        leader.tick();
+    }
+    // A leader's tick may wake up the io fiber, e.g. to resend timeout_now. Let the
+    // fiber finish and wait again. Otherwise it would notice the role change below
+    // even if the change itself didn't wake it up.
+    seastar::sleep(tick_delay).get();
+    BOOST_REQUIRE(leader.is_leader());
+
+    // With no quorum for ELECTION_TIMEOUT ticks, the leader becomes a follower.
+    leader.tick();
+    BOOST_REQUIRE(!leader.is_leader());
+    BOOST_REQUIRE(eventually_true([&stepdown] { return stepdown.available(); }));
+    stepdown.get();
+}
+
 // A simple test verifying the most basic properties of `wait_for_state_change`:
 // * Triggering the passed abort_source will abort the operation.
 //   The future will be resolved.
