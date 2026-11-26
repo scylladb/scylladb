@@ -17,6 +17,7 @@
 #include <boost/variant/variant.hpp>
 #include "bytes_ostream.hh"
 #include "utils/fragment_range.hh"
+#include "utils/input_stream.hh"
 #include <variant>
 
 #include <type_traits>
@@ -38,6 +39,15 @@ inline seastar::simple_memory_input_stream copy_stream(const seastar::simple_mem
     auto n = s.size();
     asm ("" : "+r"(p), "+r"(n));
     return seastar::simple_memory_input_stream(p, n);
+}
+
+// Copies the stream held by s, so a simple stream goes through the overload above.
+// The copy constructor of utils::input_stream copies the whole union, with loads
+// wider than the simple stream's fields.
+inline utils::input_stream copy_stream(const utils::input_stream& s) {
+    return seastar::with_serialized_stream(s, [] (auto& s) {
+        return utils::input_stream(copy_stream(s));
+    });
 }
 
 /// A fragmented view of an opaque buffer in a stream of serialised data
