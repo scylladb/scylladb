@@ -2251,13 +2251,17 @@ future<> server_impl::abort(sstring reason) {
     _aborted = std::move(reason);
     logger.trace("[{}]: abort() called", _tag);
 
+    // Break _events before stopping the fsm. Stopping it changes the role,
+    // which signals _events. An idle io fiber would then wake up and run
+    // one more, redundant pass during abort().
+    _events.broken();
+
     try {
         _fsm->stop();
     } catch (...) {
         note_error(std::current_exception(), "stopping fsm");
     }
 
-    _events.broken();
     _snapshot_desc_idx_changed.broken();
     // Fail the callers waiting for admission like every other waiter below.
     _add_entry_admission.broken(stopped_error(*_aborted));
