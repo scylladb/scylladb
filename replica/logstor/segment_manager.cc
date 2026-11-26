@@ -1626,8 +1626,8 @@ future<> segment_manager_impl::erase(table_id table, primary_index& index, dht::
     // A failed erase can have taken effect, as a failed write can. After a failure in step 4 or 5,
     // the erased range is durable, but the index can still hold entries of the range. Compaction
     // runs again below, and it can copy the records of these entries above S, where the erased
-    // range does not cover them. So only a retry completes the erase, and the retry saves a second
-    // erased range, which covers the first one.
+    // range does not cover them. So only a retry completes the erase, and the retry saves the
+    // erased range again at a higher sequence, which replaces the sequence of the first try.
     const auto seq = segment_sequence(_next_segment_seq.value - 1);
     auto erased = co_await coroutine::as_future(save_erased_range(table, range, seq));
     if (!erased.failed()) {
