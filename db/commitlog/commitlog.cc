@@ -567,7 +567,7 @@ public:
     void discard_completed_segments(const cf_id_type&, const rp_set&) noexcept;
     
     future<> force_new_active_segment() noexcept;
-    future<> wait_for_pending_deletes() noexcept;
+    future<> wait_for_pending_deletes();
 
     void on_timer();
     void sync();
@@ -2835,14 +2835,18 @@ future<> db::commitlog::segment_manager::force_new_active_segment() noexcept {
     }
 }
 
-future<> db::commitlog::segment_manager::wait_for_pending_deletes() noexcept {
-    if (_pending_deletes.available()) {
-        co_return;
+future<> db::commitlog::segment_manager::wait_for_pending_deletes() {
+    // A round of its own, so that the files released before this call are
+    // disposed of, not just the ones a queued round has already seen. The
+    // caller waits for it, so it needs no gate, and runs after shutdown too.
+    if (auto ep = co_await dispose_files()) {
+        // Isolates the node on an I/O error, as a background round does.
+        try {
+            commit_error_handler(ep);
+        } catch (...) {
+        }
+        co_await coroutine::return_exception_ptr(std::move(ep));
     }
-    promise<> p;
-    auto f = std::exchange(_pending_deletes, p.get_future());
-    co_await std::move(f);
-    p.set_value();
 }
 
 namespace db {
@@ -3727,7 +3731,7 @@ future<> db::commitlog::force_new_active_segment() noexcept {
     co_await _segment_manager->force_new_active_segment();
 }
 
-future<> db::commitlog::wait_for_pending_deletes() noexcept {
+future<> db::commitlog::wait_for_pending_deletes() {
     co_await _segment_manager->wait_for_pending_deletes();
 }
 
