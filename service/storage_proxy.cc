@@ -4892,13 +4892,25 @@ void storage_proxy::send_to_live_endpoints(storage_proxy::response_id_type respo
     auto my_address = my_host_id(*handler._effective_replication_map_ptr);
 
     // lambda for applying mutation locally
-    auto lmutate = [handler_ptr, response_id, this, my_address, timeout] () mutable {
-        return handler_ptr->apply_locally(timeout, handler_ptr->get_trace_state())
-                .then([response_id, this, my_address, h = std::move(handler_ptr), p = shared_from_this()] (db::large_data_violation_type violations) {
+    auto lmutate = [handler_ptr, response_id, this, my_address, timeout] () mutable -> future<> {
+        auto f = handler_ptr->apply_locally(timeout, handler_ptr->get_trace_state());
+        if (f.available()) {
+            if (f.failed()) {
+                return make_exception_future<>(f.get_exception());
+            }
+            got_response(response_id, my_address, get_view_update_backlog(), f.get());
+            return make_ready_future<>();
+        }
+        // Waits in a coroutine, whose frame receives the arguments with stores of their
+        // own size. A then() lambda would be moved into the continuation right after it
+        // is built, with loads which store forwarding can't serve.
+        return [] (storage_proxy& sp, future<db::large_data_violation_type> f, response_id_type response_id, locator::host_id my_address,
+                decltype(handler_ptr) h, shared_ptr<storage_proxy> p) -> future<> {
             // make mutation alive until it is processed locally, otherwise it
             // may disappear if write timeouts before this future is ready
-            got_response(response_id, my_address, get_view_update_backlog(), violations);
-        });
+            auto violations = co_await coroutine::try_future(std::move(f));
+            sp.got_response(response_id, my_address, sp.get_view_update_backlog(), violations);
+        }(*this, std::move(f), response_id, my_address, std::move(handler_ptr), shared_from_this());
     };
 
     // lambda for applying mutation remotely
