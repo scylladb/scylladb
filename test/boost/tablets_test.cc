@@ -4082,6 +4082,8 @@ SEASTAR_THREAD_TEST_CASE(test_merge_does_not_overload_racks) {
     // Because of that, we cannot enable `rf_rack_valid_keyspaces` in this test because we won't
     // be able to create a keyspace.
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    // SCYLLA_TABLET_LB_ALGORITHM=pressure turns on enforce_rack_list, which this test cannot run with.
+    cfg.db_config->enforce_rack_list.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
         topology_builder topo(e);
@@ -4471,6 +4473,8 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_skipped_on_two_drained_nodes_is_scheduled_o
     cql_test_config cfg{};
     // Keeps all nodes in one rack, so that both drained nodes are in the same plan.
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    // SCYLLA_TABLET_LB_ALGORITHM=pressure turns on enforce_rack_list, which this test cannot run with.
+    cfg.db_config->enforce_rack_list.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
         topology_builder topo(e);
@@ -4859,6 +4863,10 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_works_with_in_progress_transitions)
     topo.start_new_rack();
     auto host2 = topo.add_node(node_state::normal, 1);
     auto host3 = topo.add_node(node_state::normal, 1);
+    // Room for 100 tablets per shard, so that no node is above 100% utilization.
+    topo.get_shared_load_stats().set_capacity(host1, 200 * default_target_tablet_size);
+    topo.get_shared_load_stats().set_capacity(host2, 100 * default_target_tablet_size);
+    topo.get_shared_load_stats().set_capacity(host3, 100 * default_target_tablet_size);
 
     auto ks_name = add_keyspace(e, {{topo.dc(), 2}}, 4);
     auto table1 = add_table(e, ks_name).get();
@@ -4920,6 +4928,10 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_counts_restore_as_streaming_load) {
     topo.start_new_rack();
     auto host2 = topo.add_node(node_state::normal, 1);
     auto host3 = topo.add_node(node_state::normal, 1);
+    // Room for 100 tablets per shard, so that no node is above 100% utilization.
+    for (auto h : {host1, host2, host3}) {
+        topo.get_shared_load_stats().set_capacity(h, 100 * default_target_tablet_size);
+    }
 
     // host2 holds 4 tablets of the migrated table and host3 holds 2 of the restored one,
     // so balancing the second rack moves migrated tablets to host3.
@@ -5028,6 +5040,10 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_two_empty_nodes) {
     auto host2 = topo.add_node(node_state::normal, shard_count, rack2);
     auto host3 = topo.add_node(node_state::normal, shard_count, rack1);
     auto host4 = topo.add_node(node_state::normal, shard_count, rack2);
+    // Room for 100 tablets per shard, so that no node is above 100% utilization.
+    for (auto h : {host1, host2, host3, host4}) {
+        topo.get_shared_load_stats().set_capacity(h, 100 * shard_count * default_target_tablet_size);
+    }
 
     auto ks_name = add_keyspace(e, {{topo.dc(), 2}}, 16);
     auto table1 = add_table(e, ks_name).get();
@@ -7033,6 +7049,11 @@ SEASTAR_THREAD_TEST_CASE(test_engine_balances_bytes_past_shards_whose_tablets_ma
     BOOST_REQUIRE_LT(r.util(0), before);
 }
 
+// Whether the pressure engine plans the balancing: it is selected and enforce_rack_list is on.
+static bool pressure_engine_in_use(const db::config& cfg) {
+    return cfg.tablet_load_balancer_algorithm() == "pressure" && cfg.enforce_rack_list();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_balancing_heterogeneous_cluster) {
     // 3 racks, RF=3. 1 table with 90% space.
     // We start with 1 i4i_2xlarge per rack, then add i4i_large to each rack.
@@ -7113,14 +7134,17 @@ SEASTAR_THREAD_TEST_CASE(test_balancing_heterogeneous_cluster) {
             BOOST_REQUIRE_LT(u2, initial_utilization[hosts[2]]);
             initial_utilization[hosts[2]] = u2;
 
-            // Check that utilization difference is < 1%
+            // Check that utilization difference is < 1%, or within the tolerance of the
+            // pressure engine, which does not balance bytes inside it.
+            const auto& cfg = e.local_db().get_config();
+            const double max_diff = pressure_engine_in_use(cfg) ? cfg.tablet_load_balancer_utilization_tolerance() : 0.01;
             min_max_tracker<double> node_utilization;
             for (auto h: hosts) {
                 auto u = load.get_allocated_utilization(h);
                 BOOST_REQUIRE(u);
                 node_utilization.update(*u);
             }
-            BOOST_REQUIRE_LT(node_utilization.max() - node_utilization.min(), 0.01);
+            BOOST_REQUIRE_LT(node_utilization.max() - node_utilization.min(), max_diff);
         }
     }).get();
 }
@@ -8930,6 +8954,8 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_merge_colocation_with_single_rack) 
     // the `rf_rack_valid_keyspaces` configuration option because we won't be able to create
     // a keyspace with RF > 1.
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    // SCYLLA_TABLET_LB_ALGORITHM=pressure turns on enforce_rack_list, which this test cannot run with.
+    cfg.db_config->enforce_rack_list.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
         const int rf = 2;
@@ -9016,6 +9042,8 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_merge_colocation_with_decomission) 
     // do that until we've implemented scylladb/scylladb#23737. Besides, the test seems to rely on
     // using just one rack, which makes it incompatible with `rf_rack_valid_keyspaces: true` anyway.
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    // SCYLLA_TABLET_LB_ALGORITHM=pressure turns on enforce_rack_list, which this test cannot run with.
+    cfg.db_config->enforce_rack_list.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
         const int rf = 3;
@@ -9273,8 +9301,9 @@ SEASTAR_THREAD_TEST_CASE(test_drain_node_without_capacity) {
 // a tablet to migrate because all migrations would go against convergence.
 SEASTAR_THREAD_TEST_CASE(test_intranode_balance_threshold) {
     auto cfg = tablet_cql_test_config();
-    // Set the balance threshold explicitly
+    // Set the balance threshold explicitly. It belongs to the size-based planner.
     cfg.db_config->size_based_balance_threshold_percentage.set(1.0);
+    cfg.db_config->tablet_load_balancer_algorithm.set(sstring("size-based"));
     do_with_cql_env_thread([] (auto& e) {
         scoped_logger_level lb_log("load_balancer", seastar::log_level::debug);
 
@@ -9390,6 +9419,8 @@ SEASTAR_THREAD_TEST_CASE(test_intranode_balance_threshold) {
 // plan must not act as if that migration took the tablet's load off the shard.
 SEASTAR_THREAD_TEST_CASE(test_no_intranode_migration_for_skipped_internode_migration) {
     auto cfg = tablet_cql_test_config();
+    // The regression is in the size-based planner's intra-node plan.
+    cfg.db_config->tablet_load_balancer_algorithm.set(sstring("size-based"));
     cfg.db_config->tablet_streaming_read_concurrency_per_shard.set(1);
     cfg.db_config->tablet_streaming_write_concurrency_per_shard.set(1);
     do_with_cql_env_thread([] (auto& e) {
@@ -9524,6 +9555,9 @@ static void place_tablets(cql_test_env& e, table_id table, size_t tablet_count,
 SEASTAR_THREAD_TEST_CASE(test_balancing_keeps_replicas_in_different_racks) {
     auto cfg = tablet_cql_test_config();
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    // SCYLLA_TABLET_LB_ALGORITHM=pressure turns on enforce_rack_list, which plans per rack, so
+    // the planner would never see the DC as a whole.
+    cfg.db_config->enforce_rack_list.set(false);
     do_with_cql_env_thread([] (auto& e) {
         topology_builder topo(e);
         auto rack1 = topo.rack();
@@ -9557,6 +9591,8 @@ SEASTAR_THREAD_TEST_CASE(test_balancing_keeps_replicas_in_different_racks) {
 SEASTAR_THREAD_TEST_CASE(test_balancing_does_not_put_two_replicas_on_a_node) {
     auto cfg = tablet_cql_test_config();
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    // SCYLLA_TABLET_LB_ALGORITHM=pressure turns on enforce_rack_list, which this test cannot run with.
+    cfg.db_config->enforce_rack_list.set(false);
     do_with_cql_env_thread([] (auto& e) {
         topology_builder topo(e);
         auto host1 = topo.add_node(node_state::normal, 1);
@@ -9805,6 +9841,9 @@ SEASTAR_THREAD_TEST_CASE(test_balancing_spreads_empty_tablets) {
 // Nodes whose load differs by less than size_based_balance_threshold_percentage are
 // left alone.
 SEASTAR_THREAD_TEST_CASE(test_balancing_leaves_nodes_within_the_balance_threshold) {
+    auto cfg = tablet_cql_test_config();
+    // The threshold belongs to the size-based planner.
+    cfg.db_config->tablet_load_balancer_algorithm.set(sstring("size-based"));
     do_with_cql_env_thread([] (auto& e) {
         topology_builder topo(e);
         auto host1 = topo.add_node(node_state::normal, 1);
@@ -9828,7 +9867,7 @@ SEASTAR_THREAD_TEST_CASE(test_balancing_leaves_nodes_within_the_balance_threshol
         auto& sys_ks = e.get_system_keyspace().local();
         auto plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks, load_stats.get()).get();
         BOOST_REQUIRE_EQUAL(plan.migrations().size(), 0);
-    }, tablet_cql_test_config()).get();
+    }, std::move(cfg)).get();
 }
 
 // While a node is drained, tablets only leave that node: the other nodes are not
