@@ -934,8 +934,10 @@ public:
             clogger.debug("Segment {} is no longer active and will submitted for delete now", *this);
             ++_segment_manager->totals.segments_destroyed;
             mode = dispose_mode::Delete;
-        } else if (_segment_manager->cfg.warn_about_segments_left_on_disk_after_shutdown) {
-            clogger.warn("Segment {} is dirty and is left on disk.", *this);
+        } else {
+            if (_segment_manager->cfg.warn_about_segments_left_on_disk_after_shutdown) {
+                clogger.warn("Segment {} is dirty and is left on disk.", *this);
+            }
             for (auto& [rp, h] : _extended_segments) {
                 h.release(); // do not clear out sequential seqments either.
             }
