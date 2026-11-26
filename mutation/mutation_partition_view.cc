@@ -148,7 +148,7 @@ row_marker read_row_marker(const boost::variant<ser::live_marker_view, ser::expi
 template<typename Visitor>
 requires MutationViewVisitor<Visitor>
 void mutation_partition_view::do_accept(const column_mapping& cm, Visitor& visitor) const {
-    auto in = _in;
+    auto in = ser::copy_stream(_in);
     auto mpv = ser::deserialize(in, std::type_identity<ser::mutation_partition_view>());
 
     visitor.accept_partition_tombstone(mpv.tomb());
@@ -191,7 +191,7 @@ void mutation_partition_view::do_accept(const column_mapping& cm, Visitor& visit
 template<typename Visitor>
 requires (MutationViewVisitor<Visitor> && !AsyncMutationViewVisitor<Visitor>)
 future<> mutation_partition_view::do_accept_gently(const column_mapping& cm, Visitor& visitor) const {
-    auto in = _in;
+    auto in = ser::copy_stream(_in);
     auto mpv = ser::deserialize(in, std::type_identity<ser::mutation_partition_view>());
 
     visitor.accept_partition_tombstone(mpv.tomb());
@@ -237,7 +237,7 @@ future<> mutation_partition_view::do_accept_gently(const column_mapping& cm, Vis
 template<typename AsyncVisitor>
 requires AsyncMutationViewVisitor<AsyncVisitor>
 future<> mutation_partition_view::do_accept_gently(const column_mapping& cm, AsyncVisitor& visitor) const {
-    auto in = _in;
+    auto in = ser::copy_stream(_in);
     auto mpv = ser::deserialize(in, std::type_identity<ser::mutation_partition_view>());
 
     visitor.accept_partition_tombstone(mpv.tomb());
@@ -283,7 +283,7 @@ future<> mutation_partition_view::do_accept_gently(const column_mapping& cm, Asy
 
 template <bool is_preemptible>
 mutation_partition_view::accept_ordered_result mutation_partition_view::do_accept_ordered(const schema& s, mutation_partition_view_virtual_visitor& visitor, accept_ordered_cookie cookie) const {
-    auto in = _in;
+    auto in = ser::copy_stream(_in);
     auto mpv = ser::deserialize(in, std::type_identity<ser::mutation_partition_view>());
     const column_mapping& cm = s.get_column_mapping();
 
@@ -431,7 +431,7 @@ future<> mutation_partition_view::accept_gently_ordered(const schema& s, mutatio
 
 std::optional<clustering_key> mutation_partition_view::last_row_key() const
 {
-    auto in = _in;
+    auto in = ser::copy_stream(_in);
     auto mpv = ser::deserialize(in, std::type_identity<ser::mutation_partition_view>());
     auto rows = mpv.rows();
     if (rows.empty()) {
@@ -444,6 +444,10 @@ std::optional<clustering_key> mutation_partition_view::last_row_key() const
     }
     return (*it).key();
 }
+
+mutation_partition_view::mutation_partition_view(const utils::input_stream& v)
+    : _in(ser::copy_stream(v))
+{ }
 
 mutation_partition_view mutation_partition_view::from_view(ser::mutation_partition_view v)
 {

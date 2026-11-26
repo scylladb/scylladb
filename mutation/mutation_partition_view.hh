@@ -67,9 +67,7 @@ public:
 class mutation_partition_view {
     utils::input_stream _in;
 private:
-    mutation_partition_view(utils::input_stream v)
-        : _in(v)
-    { }
+    mutation_partition_view(const utils::input_stream& v);
 
     template<typename Visitor>
     requires MutationViewVisitor<Visitor>
