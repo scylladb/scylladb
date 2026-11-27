@@ -107,8 +107,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                      help="Save test log output on success and skip cleanup before the run.")
     parser.addoption('--coverage', action='store_true', default=False,
                      help="When running code instrumented with coverage support"
-                          "Will route the profiles to `tmpdir`/mode/coverage/`suite` and post process them in order to generate "
-                          "lcov file per suite, lcov file per mode, and an lcov file for the entire run, "
+                          "Will route the profiles to `tmpdir`/mode/coverage and post process them in order to generate "
+                          "an lcov file per mode and an lcov file for the entire run, "
                           "The lcov files can eventually be used for generating coverage reports")
     parser.addoption("--coverage-mode", action='append', type=str, dest="coverage_modes",
                      help="Collect and process coverage only for the modes specified. implies: --coverage, default: All built modes")
@@ -329,7 +329,7 @@ def coverage_env(request: pytest.FixtureRequest, build_mode: str, suite_log_dir:
         # this way is that the storage will not be bloated with coverage files (each can weigh 10s of MBs so for several
         # thousands of tests it can easily reach 10 of GBs)
         # ref: https://clang.llvm.org/docs/SourceBasedCodeCoverage.html#running-the-instrumented-program
-        return {"LLVM_PROFILE_FILE": str(coverage_dir(suite_log_dir) / suite_config.name / "%m.profraw")}
+        return {"LLVM_PROFILE_FILE": str(coverage_dir(suite_log_dir) / "%m.profraw")}
     return {}
 
 
@@ -470,9 +470,13 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
     # Run stuff just once for the main pytest process (not in xdist workers).
     if not is_xdist_worker:
+        modes = get_modes_to_run(session.config)
+        options = session.config.option
         prepare_environment(
             tempdir_base=temp_dir,
-            modes=get_modes_to_run(session.config),
+            modes=modes,
+            # The modes test.py processes the coverage of after the run.
+            coverage_modes=[mode for mode in modes if options.coverage and (not options.coverage_modes or mode in options.coverage_modes)],
             gather_metrics=gather_metrics,
             save_log_on_success=session.config.getoption("--save-log-on-success"),
             toxiproxy_byte_limit= session.config.getoption("--byte-limit"),
@@ -945,9 +949,14 @@ def prepare_dir(dirname: pathlib.Path, pattern: str, save_log_on_success: bool) 
 def prepare_dirs(tempdir_base: pathlib.Path,
                  modes: list[str],
                  gather_metrics: bool,
+                 coverage_modes: list[str],
                  save_log_on_success: bool = False) -> None:
     setup_cgroup(gather_metrics)
     prepare_dir(tempdir_base, "*.log", save_log_on_success)
+    if coverage_modes:
+        # Even with --save-log-on-success: a run that produces no coverage would leave an earlier run's reports in place.
+        for report in tempdir_base.glob("test_coverage*"):
+            report.unlink()
     prepare_dir(tempdir_base/ PYTEST_TESTS_LOGS_FOLDER, "*.log", save_log_on_success)
     for directory in ['report', 'ldap_instances']:
         full_path_directory = tempdir_base / directory
@@ -956,6 +965,11 @@ def prepare_dirs(tempdir_base: pathlib.Path,
         prepare_dir(tempdir_base / mode, "*.log", save_log_on_success)
         prepare_dir(tempdir_base / mode, "*.reject", save_log_on_success)
         prepare_dir(tempdir_base / mode / FAILED_TEST_DIR, "*", save_log_on_success)
+    for mode in coverage_modes:
+        # Even with --save-log-on-success: a binary would merge its counters into a profile left by an earlier run.
+        # Without --coverage, the profiles are left to accumulate, e.g. for scripts/coverage.py.
+        for profile in coverage_dir(tempdir_base / mode).glob("*.profraw"):
+            profile.unlink()
 
 
 def _make_service_logger(logger_name: str, log_file: pathlib.Path) -> logging.Logger:
@@ -1025,10 +1039,11 @@ async def start_3rd_party_services(tempdir_base: pathlib.Path, toxiproxy_byte_li
 
 def prepare_environment(tempdir_base: pathlib.Path,
                         modes: list[str],
+                        coverage_modes: list[str],
                         gather_metrics: bool,
                         save_log_on_success: bool,
                         toxiproxy_byte_limit: int) -> None:
-    prepare_dirs(tempdir_base, modes, gather_metrics, save_log_on_success=save_log_on_success)
+    prepare_dirs(tempdir_base, modes, gather_metrics, coverage_modes, save_log_on_success=save_log_on_success)
     start_3rd_party_services(tempdir_base=tempdir_base, toxiproxy_byte_limit=toxiproxy_byte_limit)
 
 

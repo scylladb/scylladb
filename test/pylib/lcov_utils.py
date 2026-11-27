@@ -17,7 +17,8 @@ from typing import (
     Optional,
     Mapping,
 )
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 import unidiff.patch
 from unidiff import PatchSet, PatchedFile
@@ -579,6 +580,44 @@ class LcovRecord(metaclass = MakeLcovRouter):
         fields = [parts[1].strip()] if type_str == "SF" else [field.strip() for field in parts[1].split(",")]
         return type_str, fields
 
+    @classmethod
+    def parse(cls, text: str) -> Self:
+        """Parse one record given without its end_of_record line.
+
+        Same result as `add_line` per line, but the per-line tags skip the generic router:
+        parsing is most of the cost of merging traces.
+        """
+        record = cls()
+        line_hits = record.line_hits
+        branch_hits = record.branch_hits
+        function_hits = record.function_hits
+        functions_to_lines = record.functions_to_lines
+        for line in text.splitlines():
+            tag, _, value = line.partition(":")
+            if tag == "DA":
+                number, hits = value.split(",")
+                line_hits.setdefault(int(number), int(hits))
+            elif tag == "BRDA":
+                number, block, branch, count = value.split(",")
+                count = count.strip()
+                branch_hits.setdefault((int(number), int(block), int(branch)),
+                                       None if count == "-" else int(count))
+            elif tag == "FNDA":
+                hits, name = value.split(",")
+                name = name.strip()
+                function_hits[(functions_to_lines[name], name)] = int(hits)
+            elif tag == "FN":
+                number, name = value.split(",")
+                name = name.strip()
+                number = int(number)
+                assert name not in functions_to_lines
+                functions_to_lines[name] = number
+                function_hits.setdefault((number, name), 0)
+            elif line.strip():
+                record.add_line(line)
+        record.add_line("end_of_record")
+        return record
+
     def add_line(self, line: str) -> bool:
         type_str, fields = self.get_type_and_fields(line)
         return self.add(type_str, fields)
@@ -639,26 +678,7 @@ class LcovFile:
             return False
 
     def load(self, coverage_file: Path):
-        with open(coverage_file, "r") as f:
-            current_record = None
-            while l := f.readline():
-                if not l.strip():
-                    continue
-                if current_record is None:
-                    current_record = LcovRecord()
-                try:
-                    if current_record.add_line(l):
-                        if (
-                            current_record.source_file
-                            != LcovFile.EMPTY_LCOV_PSEUDO_FILE
-                        ):
-                            self._add_record(current_record)
-                        current_record = None
-                except AssertionError as e:
-                    raise RuntimeError(
-                        f"assertion in loading {coverage_file}, {current_record.source_file}",
-                        e,
-                    )
+        self.load_union([coverage_file])
         if self.filter_by_tags:
             self.filter_by_source_tags(
                 self.LCOV_EXCL_LINE,
@@ -668,6 +688,34 @@ class LcovFile:
                 self.LCOV_EXCL_BR_START,
                 self.LCOV_EXCL_BR_STOP,
             )
+        return self
+
+    def load_union(self, coverage_files: Iterable[Path]) -> Self:
+        """Union `coverage_files` into this file, like loading each one and calling `union`.
+
+        Per-binary traces repeat most records byte for byte (every binary links the same
+        sources), so each distinct record is parsed once and its hits scaled by its count.
+        """
+        coverage_files = list(coverage_files)
+        record_counts = Counter()
+        for coverage_file in coverage_files:
+            with open(coverage_file, "r") as f:
+                text = f.read()
+                # Split only at whole end_of_record lines, as `load` does: a path may contain the word.
+                # The piece after the last one is blank, or an unterminated record `load` always dropped.
+                if not text.endswith("\n"):
+                    text += "\n"
+                record_counts.update(r.lstrip("\n") for r in ("\n" + text).split("\nend_of_record\n")[:-1])
+        for text, count in record_counts.items():
+            try:
+                record = LcovRecord.parse(text)
+            except AssertionError as e:
+                raise RuntimeError(f"assertion in loading a record from {', '.join(map(str, coverage_files))}:\n{text[:500]}") from e
+            if record.source_file == LcovFile.EMPTY_LCOV_PSEUDO_FILE:
+                continue
+            if count > 1:
+                record.transform_hitrates(lambda hits: None if hits is None else hits * count)
+            self._add_record(record)
         return self
 
     # This copy of the function is to avoid deep copy
