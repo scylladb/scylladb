@@ -118,6 +118,8 @@ inline shared_sstable load_resource_sstable(test_env& env, schema_ptr s, const s
     cfg.parquet_row_group_size = 1;
     cfg.parquet_page_set_size = 1;
     cfg.parquet_min_page_size = 1;
+    // Attribute the write to a shard owning some of the data.
+    cfg.shard = write_schema->get_sharder().shard_of(source->get_first_decorated_key().token());
     auto rewritten = env.make_sstable(write_schema, variant.version);
     rewritten->write_components(source->make_full_scan_reader(write_schema, env.make_reader_permit()), source->get_estimated_key_count(),
             write_schema, cfg, source->get_encoding_stats_for_compaction()).get();
