@@ -195,6 +195,9 @@ public:
     std::optional<google_credentials> creds;
 
     std::vector<std::string> objects_to_delete;
+    // Testing against the test environment's server, not a GCS that
+    // GCP_STORAGE_* describe.
+    bool test_server;
     std::string endpoint;
     std::string project;
     std::string bucket; 
@@ -214,16 +217,33 @@ public:
     seastar::future<> teardown();
 };
 
-gcs_fixture::impl::impl()  
-    : endpoint(getenv_or_default({"GCP_STORAGE_ENDPOINT"sv, "GS_SERVER_ADDRESS_FOR_TEST"sv}))
-    , project(getenv_or_default("GCP_STORAGE_PROJECT"))
-    , bucket(getenv_or_default({"GCP_STORAGE_BUCKET"sv, "GS_BUCKET_FOR_TEST"sv}))
-    , user_1_creds(getenv_or_default({"GCP_STORAGE_USER_1_CREDENTIALS"sv, "GS_CREDENTIALS_FILE"sv}))
+// Whether a GCS to test against is described with GCP_STORAGE_*. If it is,
+// the test environment's GS_* (which test.py exports) are not looked at, so
+// that what GCP_STORAGE_* leave out gets its default, not the test server's
+// value.
+static bool gcp_storage_configured() {
+    for (auto name : {"GCP_STORAGE_ENDPOINT"sv, "GCP_STORAGE_PROJECT"sv, "GCP_STORAGE_BUCKET"sv,
+                      "GCP_STORAGE_USER_1_CREDENTIALS"sv, "GCP_STORAGE_USER_2_CREDENTIALS"sv}) {
+        if (!getenv_or_default(name).empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+gcs_fixture::impl::impl()
+    : test_server(!gcp_storage_configured())
+    , endpoint(getenv_or_default(test_server ? "GS_SERVER_ADDRESS_FOR_TEST"sv : "GCP_STORAGE_ENDPOINT"sv))
+    // The test server may want a project to create buckets in, as GCS does;
+    // any one will do.
+    , project(test_server ? "testproject" : getenv_or_default("GCP_STORAGE_PROJECT"))
+    , bucket(getenv_or_default(test_server ? "GS_BUCKET_FOR_TEST"sv : "GCP_STORAGE_BUCKET"sv))
+    , user_1_creds(getenv_or_default(test_server ? "GS_CREDENTIALS_FILE"sv : "GCP_STORAGE_USER_1_CREDENTIALS"sv))
     , user_2_creds(getenv_or_default("GCP_STORAGE_USER_2_CREDENTIALS"))
 {}
 
 seastar::future<> gcs_fixture::impl::setup() {
-    if (!bucket.empty() && endpoint.empty()) {
+    if (endpoint.empty() && !test_server) {
         endpoint = storage::client::DEFAULT_ENDPOINT;
     }
     if (endpoint.empty()) {
