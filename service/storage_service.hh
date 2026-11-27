@@ -255,6 +255,11 @@ public:
 
     // If a hint is provided, only the changed parts of the tablet metadata will be (re)loaded.
     future<> load_tablet_metadata(const locator::tablet_metadata_change_hint& hint);
+    // Clones the storage of local tablets in the streaming stage of an intra-node migration
+    // from the leaving shard into the pending one.
+    // Must be called on startup, after the sstables were loaded and the commitlog was replayed.
+    future<> clone_tablets_in_intranode_migration();
+
     void start_tablet_split_monitor();
 private:
     using acquire_merge_lock = bool_class<class acquire_merge_lock_tag>;
