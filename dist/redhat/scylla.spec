@@ -177,6 +177,7 @@ ln -sfT /etc/scylla /var/lib/scylla/conf
 %ghost %config /etc/systemd/system/var-lib-systemd-coredump.mount
 %ghost /etc/systemd/system/scylla-cpupower.service
 %ghost %config /etc/systemd/system/var-lib-scylla.mount
+%ghost /etc/default/grub.d/99-scylla-kho.cfg
 %{_sysconfdir}/bash_completion.d/nodetool-completion
 
 %package conf
