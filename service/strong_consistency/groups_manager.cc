@@ -723,7 +723,7 @@ future<std::unordered_map<raft::group_id, api::timestamp_type>> groups_manager::
     std::unordered_map<host_id, tablet_per_group> host_groups;
     for (auto& [gid, state] : _raft_groups) {
         const auto& tablet = state.tablet;
-        if (!state.has_tablet || !state.leader_info) {
+        if (!state.has_tablet || !state.leader_info || !state.storage || state.storage->seals().empty()) {
             continue;
         }
         // Only the groups the tablet map names: the children of a resize are promoted once the
@@ -1120,18 +1120,26 @@ future<> groups_manager::seal_proposer::stop() {
 }
 
 future<> groups_manager::seal_proposer::run() {
+    // Kept across the wake-ups for a due seal, so that they do not put the promotion off.
+    lowres_clock::time_point next_promotion = lowres_clock::now() + seal_proposer_tick;
     while (true) {
         try {
-            co_await _seal_due.wait(lowres_clock::now() + seal_proposer_tick);
+            co_await _seal_due.wait(next_promotion);
         } catch (const condition_variable_timed_out&) {
         } catch (const broken_condition_variable&) {
             co_return;
         }
         try {
+            std::unordered_map<raft::group_id, api::timestamp_type> applied_seals;
+            if (lowres_clock::now() >= next_promotion) {
+                next_promotion = lowres_clock::now() + seal_proposer_tick;
+                applied_seals = co_await _gm.min_applied_seals();
+            }
             for (auto& [gid, state] : _gm._raft_groups) {
                 if (state.leader_info && !state.seal_command_in_flight) {
+                    const auto it = applied_seals.find(gid);
                     // In the background, so that a stuck group does not hold the others back.
-                    (void)seal_group(gid, state);
+                    (void)promote_and_seal(gid, state, it != applied_seals.end() ? std::optional(it->second) : std::nullopt);
                 }
             }
         } catch (...) {
@@ -1143,7 +1151,8 @@ future<> groups_manager::seal_proposer::run() {
     }
 }
 
-future<> groups_manager::seal_proposer::seal_group(raft::group_id gid, raft_group_state& state) {
+future<> groups_manager::seal_proposer::promote_and_seal(raft::group_id gid, raft_group_state& state,
+        std::optional<api::timestamp_type> applied_seal) {
     const auto holder = _gate.hold();
     // Keeps `state` alive.
     const auto srv = try_acquire_server(state);
@@ -1152,6 +1161,9 @@ future<> groups_manager::seal_proposer::seal_group(raft::group_id gid, raft_grou
     }
     state.seal_command_in_flight = true;
     const auto clear = defer([&state] () noexcept { state.seal_command_in_flight = false; });
+    if (applied_seal) {
+        co_await maybe_promote(gid, state, *applied_seal);
+    }
     co_await maybe_seal(gid, state);
 }
 
@@ -1197,6 +1209,22 @@ future<> groups_manager::seal_proposer::append(raft_server& srv, raft::group_id 
     } catch (...) {
         logger.debug("seal_proposer: group {}: the command was not applied: {:t}", gid, std::current_exception());
     }
+}
+
+future<> groups_manager::seal_proposer::maybe_promote(raft::group_id gid, raft_group_state& state, api::timestamp_type applied_seal) {
+    auto srv = try_acquire_server(state);
+    if (!srv || !state.storage) {
+        co_return;
+    }
+    const auto& seals = state.storage->seals();
+    const auto seal = std::ranges::find_if(seals | std::views::reverse, [&] (const raft_seal& s) { return s.ts <= applied_seal; });
+    if (seal == seals.rend()) {
+        co_return;
+    }
+    co_await append(*srv, gid, [gid, idx = seal->idx] (api::timestamp_type, raft::term_t term) {
+        logger.debug("seal_proposer: group {}: promoting the seal at {}, term {}", gid, idx, term);
+        return raft_command{.change = promote_command{.seal_idx = idx}};
+    });
 }
 
 // The raft group configuration implied by a tablet's replica set and the stage its
