@@ -34,7 +34,7 @@ INTERNODE_PORT = 7000
 
 
 class WrongAddress(Exception):
-    """A node used the wrong address. The xfail markers expect only this exception, so a harness
+    """A node used the wrong address. The xfail marker expects only this exception, so a harness
     timeout, which raises AssertionError, does not count as the known bug."""
 
 
@@ -170,7 +170,6 @@ async def test_address_columns_and_replace(manager: ScyllaClusterManager, build_
         assert row.v == 1
 
 
-@pytest.mark.xfail(reason="SCYLLADB-6286", raises=WrongAddress, strict=True)
 async def test_prefer_local_dials_listen_address(manager: ScyllaClusterManager) -> None:
     """With prefer_local, a node dials a same-DC peer at its INTERNAL_IP, which is the listen address.
 
@@ -209,13 +208,11 @@ async def test_prefer_local_dials_listen_address(manager: ScyllaClusterManager) 
         required = {(broadcast[i], listen[j] if dcs[i] == dcs[j] else broadcast[j])
                     for i in range(3) for j in range(3) if i != j}
         forbidden = {(broadcast[i], listen[j]) for i in range(3) for j in range(3) if dcs[i] != dcs[j]}
-        same_dc_listen = required - {(broadcast[i], broadcast[j]) for i in range(3) for j in range(3)}
 
         node_of = {str(a): i for i in range(3) for a in (listen[i], broadcast[i])}
 
-        async def wait_for_preferred_ips(when: str) -> tuple[bool, str] | None:
-            """Returns None if the connections become as expected, else whether only same-DC dials
-            to the listen address are missing, which is SCYLLADB-6286, and what the connections were."""
+        async def wait_for_preferred_ips(when: str) -> str | None:
+            """Returns None if the connections become as expected, else what the connections were."""
             last: set[tuple[str, str]] | None = None
             async def connected_as_expected():
                 nonlocal last
@@ -234,8 +231,7 @@ async def test_prefer_local_dials_listen_address(manager: ScyllaClusterManager) 
                 if last is None:
                     raise  # The last write failed, so the connections were not checked.
                 missing = required - last
-                return (missing <= same_dc_listen and not forbidden & last,
-                        f"{when}: internode connections {sorted(last)}, missing {sorted(missing)}, "
+                return (f"{when}: internode connections {sorted(last)}, missing {sorted(missing)}, "
                         f"forbidden {sorted(forbidden & last)}; {e}")
 
         cql = manager.get_cql()
@@ -250,14 +246,9 @@ async def test_prefer_local_dials_listen_address(manager: ScyllaClusterManager) 
             await manager.server_start(s.server_id, seeds=[broadcast[0]])
         await manager.driver_connect()
         await manager.get_ready_cql(servers)
-        # SCYLLADB-6286 breaks only the fresh cluster, so a failure here is a separate bug.
         after_restart = await wait_for_preferred_ips("after restart")
-        if after_restart:
-            pytest.fail("\n".join(message for _, message in filter(None, [fresh, after_restart])))
-        if fresh:
-            known, message = fresh
-            assert known, message
-            raise WrongAddress(message)
+        if fresh or after_restart:
+            pytest.fail("\n".join(filter(None, [fresh, after_restart])))
 
 
 @pytest.mark.xfail(reason="SCYLLADB-6285", raises=WrongAddress, strict=True)
