@@ -3716,6 +3716,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         // Execute a barrier to make sure the nodes we are performing truncate on see the session
         // and are able to create a topology_guard using the frozen_guard we are sending over RPC
         // TODO: Exclude nodes which don't contain replicas of the table we are truncating
+        // or of its views
         guard = co_await global_tablet_token_metadata_barrier(std::move(guard));
 
         const utils::UUID& global_request_id = _topo_sm._topology.global_request_id.value();
@@ -3851,7 +3852,14 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
                     rtlogger.info("Performing TRUNCATE TABLE for {}.{}", ks_name, cf_name);
 
-                    return std::unordered_set<table_id>({ id });
+                    // A replica truncates the table's views along with the table, but a view which
+                    // is not co-located with the table has a tablet map of its own, and its replicas
+                    // can be on nodes without a replica of the table. Send the truncate to those too.
+                    std::unordered_set<table_id> tables({ id });
+                    for (const view_ptr& view : table->views()) {
+                        tables.insert(view->id());
+                    }
+                    return tables;
                 }
                 throw std::invalid_argument(fmt::format("Cannot TRUNCATE table with UUID {} because it does not exist.", id));
             }
