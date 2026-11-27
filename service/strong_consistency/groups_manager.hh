@@ -219,9 +219,10 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
     tablet_group_leader_cache _leader_cache;
 
-    // Seals the data of the groups this shard leads: a seal is appended to a group's log once
-    // enough has been written since the last one, or the oldest unsealed write is old enough,
-    // while fewer than max_pending_seals wait for their promotion.
+    // Seals the data of the groups this shard leads, and promotes the seals: a seal is appended
+    // to a group's log once enough has been written since the last one, or the oldest unsealed
+    // write is old enough, while fewer than max_pending_seals wait for their promotion. The
+    // newest seal every replica has applied is promoted.
     class seal_proposer {
         groups_manager& _gm;
         future<> _fiber = make_ready_future<>();
@@ -229,6 +230,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         future<> run();
         future<> round();
         future<> maybe_seal(raft::group_id gid, raft_group_state& state);
+        // `applied_seal` is the newest seal every replica of the group has applied.
+        future<> maybe_promote(raft::group_id gid, raft_group_state& state, api::timestamp_type applied_seal);
         // Appends the command with a timeout, and logs a failure instead of throwing,
         // so that one group does not hold back the round.
         future<> append(raft_server& srv, raft::group_id gid,
@@ -287,8 +290,9 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // that does not run here is left out.
     future<applied_seal_per_group> get_applied_seals(const tablet_per_group& groups) const;
 
-    // For every group this shard leads, the newest seal all of its members have applied: the
-    // newest one which may be promoted. Groups a member did not answer for are left out.
+    // For every group this shard leads with a seal to promote, the newest seal all of its
+    // members have applied: the newest one which may be promoted. Groups a member did not
+    // answer for are left out.
     future<std::unordered_map<raft::group_id, api::timestamp_type>> min_applied_seals();
 
     // A table keeps its metrics until it is dropped, even once its last tablet
