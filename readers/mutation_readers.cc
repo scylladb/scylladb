@@ -1457,6 +1457,17 @@ public: // Needed for CompactedFragmentsConsumer concept
         push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, std::move(rtc)));
         return stop_iteration::no;
     }
+    // FragmentReusingConsumer: mf holds the compacted row, so push it as is.
+    stop_iteration consume(mutation_fragment_v2&& mf, static_row&&, tombstone, bool) {
+        maybe_push_partition_start();
+        push_mutation_fragment(std::move(mf));
+        return stop_iteration::no;
+    }
+    stop_iteration consume(mutation_fragment_v2&& mf, clustering_row&&, row_tombstone, bool) {
+        maybe_push_partition_start();
+        push_mutation_fragment(std::move(mf));
+        return stop_iteration::no;
+    }
     stop_iteration consume_end_of_partition() {
         maybe_push_partition_start();
         push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, partition_end{}));
@@ -1503,10 +1514,8 @@ public:
                     _last_uncompacted_kind = mf.mutation_fragment_kind();
                     switch (mf.mutation_fragment_kind()) {
                     case mutation_fragment_v2::kind::static_row:
-                        _compactor.consume(std::move(mf).as_static_row(), *this, _gc_consumer);
-                        break;
                     case mutation_fragment_v2::kind::clustering_row:
-                        _compactor.consume(std::move(mf).as_clustering_row(), *this, _gc_consumer);
+                        _compactor.consume(std::move(mf), *this, _gc_consumer);
                         break;
                     case mutation_fragment_v2::kind::range_tombstone_change:
                         _compactor.consume(std::move(mf).as_range_tombstone_change(), *this, _gc_consumer);
