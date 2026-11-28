@@ -7460,7 +7460,10 @@ future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std:
     const replica::keyspace& ks = local_db().find_keyspace(keyspace);
     if (ks.get_replication_strategy().is_local()) {
         co_await replica::database::truncate_table_on_all_shards(_db, remote().system_keyspace().container(), keyspace, cfname);
-    } else if (ks.uses_tablets() && features().truncate_as_topology_operation) {
+    } else if ((ks.uses_tablets() || get_token_metadata_ptr()->tablets().has_tablet_map(local_db().find_uuid(keyspace, cfname)))
+               && features().truncate_as_topology_operation) {
+        // A table being migrated to tablets has a map already, and the topology
+        // coordinator orders its truncation with the migration's finalization.
         co_await remote().truncate_with_tablets(std::move(keyspace), std::move(cfname), timeout_in_ms);
     } else {
         co_await remote().send_truncate_blocking(std::move(keyspace), std::move(cfname), timeout_in_ms);
