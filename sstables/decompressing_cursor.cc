@@ -83,7 +83,7 @@ public:
                     "sequential_chunk_source can't read backwards: chunk_start={}, input_pos={}", chunk_start, _input_pos));
         }
         if (!_input) {
-            _input = input_stream<char>(co_await _open_source());
+            _input.emplace(co_await _open_source());
         }
         if (_input_pos != chunk_start) {
             co_await _input->skip(chunk_start - _input_pos);
