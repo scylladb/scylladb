@@ -14,7 +14,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from test.pylib.skip_types import skip_bug, skip_env
-from .util import new_test_table, random_string, full_query, unique_table_name, is_aws, client_no_transform, multiset, scylla_config_read, scylla_inject_error, wait_for_injection_enter, message_injection
+from .util import new_test_table, random_string, full_query, unique_table_name, is_aws, client_no_transform, multiset, scylla_config_read, scylla_inject_error, wait_for_injection_enter, message_injection, metrics, get_metrics
 
 # The following fixture is to ensure that Alternator TTL is being tested with both vnodes and tablets.
 # This fixture will run automatically for every test in the module.
@@ -901,6 +901,37 @@ def test_ttl_update_set_during_expiration(dynamodb, rest_api, waits_for_expirati
         while 'Item' in table.get_item(Key=key, ConsistentRead=True):
             assert time.time() < deadline, 'the item was not deleted'
             time.sleep(0.1)
+
+# The number of passes over all tables which the expiration service of each
+# shard has completed.
+def expiration_scan_passes(metrics):
+    passes = {}
+    for m in re.finditer(r'^scylla_expiration_scan_passes{.*shard="([0-9]+)".*} (\S+)$', get_metrics(metrics), re.MULTILINE):
+        passes[m.group(1)] = float(m.group(2))
+    assert passes
+    return passes
+
+# An expired item must be deleted also when it comes after many unexpired
+# items in its partition - more than the expiration service reads in its
+# first page of a token range. The item must be deleted by the second pass
+# of the expiration service which completes after the item was written: the
+# first may have already scanned the item's token range before the write.
+def test_ttl_expiration_after_many_items(dynamodb, metrics, waits_for_expiration):
+    with new_ttl_table(dynamodb) as table:
+        p = random_string()
+        n = 150
+        with table.batch_writer() as batch:
+            for c in range(n):
+                batch.put_item(Item={'p': p, 'c': c})
+        key = {'p': p, 'c': n}
+        table.put_item(Item={**key, 'expiration': int(time.time()) - 60})
+        before = expiration_scan_passes(metrics)
+        deadline = time.time() + 120
+        while any(passes < before[shard] + 2 for shard, passes in expiration_scan_passes(metrics).items()):
+            assert time.time() < deadline, 'the expiration service did not complete two passes'
+            time.sleep(0.1)
+        # Check that the expired item was deleted.
+        assert 'Item' not in table.get_item(Key=key, ConsistentRead=True)
 
 # Alternator uses a tag "system:ttl_attribute" to store the TTL attribute
 # chosen by UpdateTimeToLive. However, this tag is not supposed to be
