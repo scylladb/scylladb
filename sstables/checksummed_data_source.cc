@@ -101,7 +101,7 @@ public:
         }
 
         if (!_input_stream) {
-            _input_stream = co_await _stream_creator();
+            _input_stream.emplace(co_await _stream_creator());
         }
         // Read the next chunk. We need to skip part of the first
         // chunk, but then continue to read from beginning of chunks.
@@ -178,7 +178,7 @@ public:
         _beg_pos = _pos;
         _underlying_pos += underlying_n;
         if (!_input_stream) {
-            _input_stream = co_await _stream_creator();
+            _input_stream.emplace(co_await _stream_creator());
         }
         co_await _input_stream->skip(underlying_n);
         co_return temporary_buffer<char>();

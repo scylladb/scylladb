@@ -320,7 +320,7 @@ future<> stream_blob_handler(replica::database& db,
 
         auto [f, out] = co_await create_output(db, meta);
         finish = std::move(f);
-        fstream = std::move(out);
+        fstream.emplace(std::move(out));
 
         bool got_end_of_stream = false;
         for (;;) {
@@ -635,7 +635,7 @@ tablet_stream_files(netw::messaging_service& ms, std::list<stream_blob_info> sou
             meta.filename = info.filename;
             meta.sstable_state = info.sstable_state;
             meta.sstable_meta = info.sstable_meta;
-            fstream = co_await info.source(stream_options);
+            fstream.emplace(co_await info.source(stream_options));
         } catch (...) {
             blogger.warn("fstream[{}] Master failed sources={} targets={} error={}",
                 ops_id, sources, targets, std::current_exception());

@@ -679,7 +679,7 @@ public:
         }
 
         if (!_input_stream) {
-            _input_stream = co_await _stream_creator();
+            _input_stream.emplace(co_await _stream_creator());
         }
         auto addr = _compression_metadata->locate(_pos, _offsets);
         // Uncompress the next chunk. We need to skip part of the first
