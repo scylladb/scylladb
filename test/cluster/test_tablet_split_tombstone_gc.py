@@ -21,7 +21,6 @@ logger = logging.getLogger(__name__)
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-@pytest.mark.xfail(reason='https://github.com/scylladb/scylladb/issues/33567', strict=True)
 async def test_tombstone_gc_during_split_considers_memtable_of_split_ready_group(manager: ScyllaClusterManager):
     """
     Reproducer for https://github.com/scylladb/scylladb/issues/33567
