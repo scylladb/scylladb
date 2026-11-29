@@ -5860,8 +5860,9 @@ def test_inline_filter_is_approximately_prefilter(dynamodb, needs_vector_store):
 # By keeping the value as a decimal string the comparison is exact.
 # This test is scylla_only because DynamoDB now compares Number values in
 # SearchConditionExpression as 64-bit doubles (documented since 2026-11-20),
-# and returns c_drop here. Whether Alternator should do the same is open, see
-# SCYLLADB-6702.
+# and returns c_drop here (see test_number_compared_as_double in
+# test_search_condition_expression.py). Whether Alternator should do the same is
+# open, see SCYLLADB-6702.
 def test_inline_filter_number_big_decimal(dynamodb, needs_vector_store, scylla_only):
     with new_test_table(dynamodb,
             KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'},
