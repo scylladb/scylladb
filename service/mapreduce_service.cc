@@ -823,11 +823,11 @@ future<query::mapreduce_result> mapreduce_service::dispatch(query::mapreduce_req
 void mapreduce_service::register_metrics() {
     namespace sm = seastar::metrics;
     _metrics.add_group("mapreduce_service", {
-        sm::make_total_operations("requests_dispatched_to_other_nodes", _stats.requests_dispatched_to_other_nodes,
+        sm::make_counter("requests_dispatched_to_other_nodes", _stats.requests_dispatched_to_other_nodes,
              sm::description("how many mapreduce requests were dispatched to other nodes"), {}),
-        sm::make_total_operations("requests_dispatched_to_own_shards", _stats.requests_dispatched_to_own_shards,
+        sm::make_counter("requests_dispatched_to_own_shards", _stats.requests_dispatched_to_own_shards,
              sm::description("how many mapreduce requests were dispatched to local shards"), {}),
-        sm::make_total_operations("requests_executed", _stats.requests_executed,
+        sm::make_counter("requests_executed", _stats.requests_executed,
              sm::description("how many mapreduce requests were executed"), {}),
     });
 }

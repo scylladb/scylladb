@@ -3047,15 +3047,15 @@ void storage_proxy_stats::write_stats::register_stats() {
                     {storage_proxy_stats::current_scheduling_group_label(), basic_level},
                     [this]{return to_metrics_histogram(write.histogram());}).aggregate({seastar::metrics::shard_label}).set_skip_when_empty(),
 
-            sm::make_queue_length("foreground_writes", [this] { return writes - background_writes; },
+            sm::make_gauge("foreground_writes", [this] { return writes - background_writes; },
                            sm::description("number of currently pending foreground write requests"),
                            {storage_proxy_stats::current_scheduling_group_label(), basic_level}),
 
-            sm::make_queue_length("background_writes", background_writes,
+            sm::make_gauge("background_writes", background_writes,
                            sm::description("number of currently pending background write requests"),
                            {storage_proxy_stats::current_scheduling_group_label(), basic_level}),
 
-            sm::make_queue_length("current_throttled_base_writes", throttled_base_writes,
+            sm::make_gauge("current_throttled_base_writes", throttled_base_writes,
                            sm::description("number of currently throttled base replica write requests"),
                            {storage_proxy_stats::current_scheduling_group_label()}),
 
@@ -3071,39 +3071,39 @@ void storage_proxy_stats::write_stats::register_stats() {
                                           sm::description("total delay (in microseconds) added for MV flow control, to delay the response sent to finished writes, divide this by throttled_base_writes_total to find the average delay"),
                                           {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-            sm::make_total_operations("throttled_writes", throttled_writes,
-                                      sm::description("number of throttled write requests"),
-                                      {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
+            sm::make_counter("throttled_writes", throttled_writes,
+                             sm::description("number of throttled write requests"),
+                             {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-            sm::make_total_operations("write_timeouts", [this]{return write_timeouts.count();},
+            sm::make_counter("write_timeouts", [this]{return write_timeouts.count();},
                            sm::description("number of write request failed due to a timeout"),
                            {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
-            sm::make_total_operations("write_unavailable", [this]{return write_unavailables.count();},
+            sm::make_counter("write_unavailable", [this]{return write_unavailables.count();},
                            sm::description("number write requests failed due to an \"unavailable\" error"),
                            {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
-            sm::make_total_operations("write_rate_limited", [this]{return write_rate_limited_by_replicas.count();},
+            sm::make_counter("write_rate_limited", [this]{return write_rate_limited_by_replicas.count();},
                            sm::description("number of write requests which were rejected because rate limit for the partition was reached. rejected_by_coordinator indicates if it was rejected by the coordinator or the replica"),
                            {storage_proxy_stats::current_scheduling_group_label(), storage_proxy_stats::rejected_by_coordinator_label(false)}).set_skip_when_empty(),
 
-            sm::make_total_operations("write_rate_limited", [this]{return write_rate_limited_by_coordinator.count();},
+            sm::make_counter("write_rate_limited", [this]{return write_rate_limited_by_coordinator.count();},
                            sm::description("number of write requests which were rejected because rate limit for the partition was reached. rejected_by_coordinator indicates if it was rejected by the coordinator or the replica"),
                            {storage_proxy_stats::current_scheduling_group_label(),storage_proxy_stats::rejected_by_coordinator_label(true)}).set_skip_when_empty(),
 
-            sm::make_total_operations("background_writes_failed", background_writes_failed,
+            sm::make_counter("background_writes_failed", background_writes_failed,
                            sm::description("number of write requests that failed after CL was reached"),
                            {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-            sm::make_total_operations("writes_coordinator_outside_replica_set", writes_coordinator_outside_replica_set,
+            sm::make_counter("writes_coordinator_outside_replica_set", writes_coordinator_outside_replica_set,
                     sm::description("number of CQL write requests which arrived to a non-replica and had to be forwarded to a replica"),
                     {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-            sm::make_total_operations("reads_coordinator_outside_replica_set", reads_coordinator_outside_replica_set,
+            sm::make_counter("reads_coordinator_outside_replica_set", reads_coordinator_outside_replica_set,
                     sm::description("number of CQL read requests which arrived to a non-replica and had to be forwarded to a replica"),
                     {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-            sm::make_total_operations("writes_failed_due_to_too_many_in_flight_hints", writes_failed_due_to_too_many_in_flight_hints,
+            sm::make_counter("writes_failed_due_to_too_many_in_flight_hints", writes_failed_due_to_too_many_in_flight_hints,
                     sm::description("number of CQL write requests which failed because the hinted handoff mechanism is overloaded "
                     "and cannot store any more in-flight hints"),
                     {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
@@ -3150,63 +3150,63 @@ void storage_proxy_stats::stats::register_stats() {
                 {storage_proxy_stats::current_scheduling_group_label(), basic_level},
                 [this]{ return to_metrics_histogram(read.histogram());}).aggregate({seastar::metrics::shard_label}).set_skip_when_empty(),
 
-        sm::make_queue_length("foreground_reads", foreground_reads,
+        sm::make_gauge("foreground_reads", foreground_reads,
                 sm::description("number of currently pending foreground read requests"),
                 {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
-        sm::make_queue_length("background_reads", [this] { return reads - foreground_reads; },
+        sm::make_gauge("background_reads", [this] { return reads - foreground_reads; },
                        sm::description("number of currently pending background read requests"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("read_retries", read_retries,
+        sm::make_counter("read_retries", read_retries,
                        sm::description("number of read retry attempts"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("canceled_read_repairs", global_read_repairs_canceled_due_to_concurrent_write,
+        sm::make_counter("canceled_read_repairs", global_read_repairs_canceled_due_to_concurrent_write,
                        sm::description("number of global read repairs canceled due to a concurrent write"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("foreground_read_repairs", read_repair_repaired_blocking,
+        sm::make_counter("foreground_read_repairs", read_repair_repaired_blocking,
                       sm::description("number of foreground read repairs"),
                       {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("background_read_repairs", read_repair_repaired_background,
+        sm::make_counter("background_read_repairs", read_repair_repaired_background,
                        sm::description("deprecated, always 0: background read repairs are no longer performed"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("read_repairs_diff_found_total", read_repair_diff_found,
+        sm::make_counter("read_repairs_diff_found_total", read_repair_diff_found,
                        sm::description("number of read repairs in which the full-data reconciliation found actual differences between replicas and repair mutations were sent"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("read_timeouts", [this]{return read_timeouts.count(); },
+        sm::make_counter("read_timeouts", [this]{return read_timeouts.count(); },
                        sm::description("number of read request failed due to a timeout"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
-        sm::make_total_operations("read_unavailable", [this]{return read_unavailables.count(); },
+        sm::make_counter("read_unavailable", [this]{return read_unavailables.count(); },
                        sm::description("number read requests failed due to an \"unavailable\" error"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
-        sm::make_total_operations("read_rate_limited", [this]{return read_rate_limited_by_replicas.count(); },
+        sm::make_counter("read_rate_limited", [this]{return read_rate_limited_by_replicas.count(); },
                        sm::description("number of read requests which were rejected because rate limit for the partition was reached. rejected_by_coordinator indicates if it was rejected by the coordinator or the replica"),
                        {storage_proxy_stats::current_scheduling_group_label(), storage_proxy_stats::rejected_by_coordinator_label(false)}).set_skip_when_empty(),
 
-        sm::make_total_operations("read_rate_limited", [this]{return read_rate_limited_by_coordinator.count(); },
+        sm::make_counter("read_rate_limited", [this]{return read_rate_limited_by_coordinator.count(); },
                        sm::description("number of read requests which were rejected because rate limit for the partition was reached. rejected_by_coordinator indicates if it was rejected by the coordinator or the replica"),
                        {storage_proxy_stats::current_scheduling_group_label(), storage_proxy_stats::rejected_by_coordinator_label(true)}).set_skip_when_empty(),
 
-        sm::make_total_operations("range_timeouts", [this]{return range_slice_timeouts.count(); },
+        sm::make_counter("range_timeouts", [this]{return range_slice_timeouts.count(); },
                        sm::description("number of range read operations failed due to a timeout"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
-        sm::make_total_operations("range_unavailable", [this]{return range_slice_unavailables.count(); },
+        sm::make_counter("range_unavailable", [this]{return range_slice_unavailables.count(); },
                        sm::description("number of range read operations failed due to an \"unavailable\" error"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
-        sm::make_total_operations("speculative_digest_reads", speculative_digest_reads,
+        sm::make_counter("speculative_digest_reads", speculative_digest_reads,
                        sm::description("number of speculative digest read requests that were sent"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
-        sm::make_total_operations("speculative_data_reads", speculative_data_reads,
+        sm::make_counter("speculative_data_reads", speculative_data_reads,
                        sm::description("number of speculative data read requests that were sent"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
@@ -3221,40 +3221,40 @@ void storage_proxy_stats::stats::register_stats() {
                 {storage_proxy_stats::current_scheduling_group_label(), cas_label},
                 [this]{return to_metrics_histogram(cas_write.histogram());}).aggregate({seastar::metrics::shard_label}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_write_timeouts", [this]{return cas_write_timeouts.count(); },
+        sm::make_counter("cas_write_timeouts", [this]{return cas_write_timeouts.count(); },
                        sm::description("number of transactional write request failed due to a timeout"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_write_unavailable", [this]{return cas_write_unavailables.count(); },
+        sm::make_counter("cas_write_unavailable", [this]{return cas_write_unavailables.count(); },
                        sm::description("number of transactional write requests failed due to an \"unavailable\" error"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_read_timeouts", [this]{return cas_read_timeouts.count(); },
+        sm::make_counter("cas_read_timeouts", [this]{return cas_read_timeouts.count(); },
                        sm::description("number of transactional read request failed due to a timeout"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_read_unavailable", [this]{return cas_read_unavailables.count(); },
+        sm::make_counter("cas_read_unavailable", [this]{return cas_read_unavailables.count(); },
                        sm::description("number of transactional read requests failed due to an \"unavailable\" error"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
 
-        sm::make_total_operations("cas_read_unfinished_commit", cas_read_unfinished_commit,
+        sm::make_counter("cas_read_unfinished_commit", cas_read_unfinished_commit,
                        sm::description("number of transaction commit attempts that occurred on read"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_write_unfinished_commit", cas_write_unfinished_commit,
+        sm::make_counter("cas_write_unfinished_commit", cas_write_unfinished_commit,
                        sm::description("number of transaction commit attempts that occurred on write"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_write_condition_not_met", cas_write_condition_not_met,
+        sm::make_counter("cas_write_condition_not_met", cas_write_condition_not_met,
                        sm::description("number of transaction preconditions that did not match current values"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_write_timeout_due_to_uncertainty", cas_write_timeout_due_to_uncertainty,
+        sm::make_counter("cas_write_timeout_due_to_uncertainty", cas_write_timeout_due_to_uncertainty,
                        sm::description("how many times write timeout was reported because of uncertainty in the result"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_failed_read_round_optimization", cas_failed_read_round_optimization,
+        sm::make_counter("cas_failed_read_round_optimization", cas_failed_read_round_optimization,
                        sm::description("CAS read rounds issued only if previous value is missing on some replica"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
@@ -3266,15 +3266,15 @@ void storage_proxy_stats::stats::register_stats() {
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label},
                        [this]{ return to_metrics_histogram(cas_write_contention);}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_prune", cas_prune,
+        sm::make_counter("cas_prune", cas_prune,
                        sm::description("how many times paxos prune was done after successful cas operation"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level}),
 
-        sm::make_total_operations("cas_dropped_prune", cas_coordinator_dropped_prune,
+        sm::make_counter("cas_dropped_prune", cas_coordinator_dropped_prune,
                        sm::description("how many times a coordinator did not perform prune after cas"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_total_operations", cas_total_operations,
+        sm::make_counter("cas_total_operations", cas_total_operations,
                        sm::description("number of total paxos operations executed (reads and writes)"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level, cas_label}).set_skip_when_empty(),
 
@@ -3288,43 +3288,43 @@ void storage_proxy_stats::stats::register_stats() {
     });
 
     new_metrics.add_group(REPLICA_STATS_CATEGORY, {
-        sm::make_total_operations("received_counter_updates", received_counter_updates,
+        sm::make_counter("received_counter_updates", received_counter_updates,
                        sm::description("number of counter updates received by this node acting as an update leader"),
                        {storage_proxy_stats::current_scheduling_group_label(), basic_level}).set_skip_when_empty(),
 
-        sm::make_total_operations("received_mutations", received_mutations,
+        sm::make_counter("received_mutations", received_mutations,
                        sm::description("number of mutations received by a replica Node"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("forwarded_mutations", forwarded_mutations,
+        sm::make_counter("forwarded_mutations", forwarded_mutations,
                        sm::description("number of mutations forwarded to other replica Nodes"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("forwarding_errors", forwarding_errors,
+        sm::make_counter("forwarding_errors", forwarding_errors,
                        sm::description("number of errors during forwarding mutations to other replica Nodes"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("reads", replica_data_reads,
+        sm::make_counter("reads", replica_data_reads,
                        sm::description("number of remote reads this Node received. op_type label could be data, mutation_data or digest"),
                        {storage_proxy_stats::current_scheduling_group_label(), storage_proxy_stats::op_type_label("data")}).set_skip_when_empty(),
 
-        sm::make_total_operations("reads", replica_mutation_data_reads,
+        sm::make_counter("reads", replica_mutation_data_reads,
                        sm::description("number of remote reads this Node received. op_type label could be data, mutation_data or digest"),
                        {storage_proxy_stats::current_scheduling_group_label(), storage_proxy_stats::op_type_label("mutation_data")}).set_skip_when_empty(),
 
-        sm::make_total_operations("reads", replica_digest_reads,
+        sm::make_counter("reads", replica_digest_reads,
                        sm::description("number of remote reads this Node received. op_type label could be data, mutation_data or digest"),
                        {storage_proxy_stats::current_scheduling_group_label(), storage_proxy_stats::op_type_label("digest")}).set_skip_when_empty(),
 
-        sm::make_total_operations("cross_shard_ops", replica_cross_shard_ops,
+        sm::make_counter("cross_shard_ops", replica_cross_shard_ops,
                        sm::description("number of operations that crossed a shard boundary"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("fenced_out_requests", replica_fenced_out_requests,
+        sm::make_counter("fenced_out_requests", replica_fenced_out_requests,
                        sm::description("number of requests that resulted in a stale_topology_exception"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
-        sm::make_total_operations("cas_dropped_prune", cas_replica_dropped_prune,
+        sm::make_counter("cas_dropped_prune", cas_replica_dropped_prune,
                        sm::description("how many times a coordinator did not perform prune after cas"),
                        {storage_proxy_stats::current_scheduling_group_label()}).set_skip_when_empty(),
 
@@ -3385,11 +3385,11 @@ void storage_proxy_stats::global_write_stats::register_stats() {
     namespace sm = seastar::metrics;
     auto new_metrics = sm::metric_groups();
     new_metrics.add_group(COORDINATOR_STATS_CATEGORY, {
-            sm::make_current_bytes("queued_write_bytes", queued_write_bytes,
+            sm::make_gauge("queued_write_bytes", queued_write_bytes,
                            sm::description("number of bytes in pending write requests"),
                            {storage_proxy_stats::current_scheduling_group_label()}),
 
-            sm::make_current_bytes("background_write_bytes", background_write_bytes,
+            sm::make_gauge("background_write_bytes", background_write_bytes,
                            sm::description("number of bytes in pending background write requests"),
                            {storage_proxy_stats::current_scheduling_group_label()}),
         });
@@ -3469,11 +3469,11 @@ storage_proxy::storage_proxy(sharded<replica::database>& db, storage_proxy::conf
 {
     namespace sm = seastar::metrics;
     _metrics.add_group(storage_proxy_stats::COORDINATOR_STATS_CATEGORY, {
-        sm::make_queue_length("current_throttled_writes", [this] { return _throttled_writes.size(); },
+        sm::make_gauge("current_throttled_writes", [this] { return _throttled_writes.size(); },
                        sm::description("number of currently throttled write requests"))(basic_level),
     });
     _metrics.add_group(storage_proxy_stats::REPLICA_STATS_CATEGORY, {
-        sm::make_current_bytes("view_update_backlog", [this] { return _max_view_update_backlog.fetch_shard(this_shard_id()).get_current_bytes(); },
+        sm::make_gauge("view_update_backlog", [this] { return _max_view_update_backlog.fetch_shard(this_shard_id()).get_current_bytes(); },
                        sm::description("Tracks the size of scylla_database_view_update_backlog and is used instead of that one to calculate the "
                                         "max backlog across all shards, which is then used by other nodes to calculate appropriate throttling delays "
                                         "if it grows too large. If it's notably different from scylla_database_view_update_backlog, it means "

@@ -710,7 +710,7 @@ database::setup_metrics() {
         sm::make_counter("total_reads_rate_limited", _stats->total_reads_rate_limited,
                        sm::description("Counts read operations which were rejected on the replica side because the per-partition limit was reached.")),
 
-        sm::make_current_bytes("view_update_backlog", [this] { return get_view_update_backlog().get_current_bytes(); },
+        sm::make_gauge("view_update_backlog", [this] { return get_view_update_backlog().get_current_bytes(); },
                        sm::description("Holds the current size in bytes of the pending view updates for all tables"))(basic_level),
 
         sm::make_counter("querier_cache_lookups", _querier_cache.get_stats().lookups,
@@ -762,10 +762,10 @@ database::setup_metrics() {
         sm::make_counter("multishard_query_failed_reader_saves", _stats->multishard_query_failed_reader_saves,
                        sm::description("The number of times the saving of a shard reader failed.")).set_skip_when_empty(),
 
-        sm::make_total_operations("counter_cell_lock_acquisition", _cl_stats->lock_acquisitions,
+        sm::make_counter("counter_cell_lock_acquisition", _cl_stats->lock_acquisitions,
                                  sm::description("The number of acquired counter cell locks.")),
 
-        sm::make_queue_length("counter_cell_lock_pending", _cl_stats->operations_waiting_for_lock,
+        sm::make_gauge("counter_cell_lock_pending", _cl_stats->operations_waiting_for_lock,
                              sm::description("The number of counter updates waiting for a lock.")),
 
         sm::make_counter("large_partition_exceeding_threshold", [this] { return _large_data_handler->stats().partitions_bigger_than_threshold; },
@@ -784,25 +784,25 @@ database::setup_metrics() {
             sm::description("Number of large collections exceeding compaction_collection_elements_count_warning_threshold. "
                 "Large collections have performance impact and should be avoided, check the documentation for details.")),
 
-        sm::make_total_operations("total_view_updates_pushed_local", _cf_stats.total_view_updates_pushed_local,
+        sm::make_counter("total_view_updates_pushed_local", _cf_stats.total_view_updates_pushed_local,
                 sm::description("Total number of view updates generated for tables and applied locally."))(basic_level),
 
-        sm::make_total_operations("total_view_updates_pushed_remote", _cf_stats.total_view_updates_pushed_remote,
+        sm::make_counter("total_view_updates_pushed_remote", _cf_stats.total_view_updates_pushed_remote,
                 sm::description("Total number of view updates generated for tables and sent to remote replicas."))(basic_level),
 
-        sm::make_total_operations("total_view_updates_failed_local", _cf_stats.total_view_updates_failed_local,
+        sm::make_counter("total_view_updates_failed_local", _cf_stats.total_view_updates_failed_local,
                 sm::description("Total number of view updates generated for tables and failed to be applied locally.")),
 
-        sm::make_total_operations("total_view_updates_failed_remote", _cf_stats.total_view_updates_failed_remote,
+        sm::make_counter("total_view_updates_failed_remote", _cf_stats.total_view_updates_failed_remote,
                 sm::description("Total number of view updates generated for tables and failed to be sent to remote replicas.")),
 
-        sm::make_total_operations("total_view_updates_on_wrong_node", _cf_stats.total_view_updates_on_wrong_node,
+        sm::make_counter("total_view_updates_on_wrong_node", _cf_stats.total_view_updates_on_wrong_node,
                 sm::description("Total number of view updates which are computed on the wrong node.")).set_skip_when_empty(),
 
-        sm::make_total_operations("total_view_updates_failed_pairing", _cf_stats.total_view_updates_failed_pairing,
+        sm::make_counter("total_view_updates_failed_pairing", _cf_stats.total_view_updates_failed_pairing,
                 sm::description("Total number of view updates for which we failed base/view pairing.")).set_skip_when_empty(),
 
-        sm::make_total_operations("total_view_updates_due_to_replica_count_mismatch", _cf_stats.total_view_updates_due_to_replica_count_mismatch,
+        sm::make_counter("total_view_updates_due_to_replica_count_mismatch", _cf_stats.total_view_updates_due_to_replica_count_mismatch,
                 sm::description("Total number of view updates for which there were more view replicas than base replicas "
                     "and we had to generate an extra view update because the additional view replica wouldn't get paired with any base replica."
                     "Should only increase during RF change. Should stop increasing shortly after finishing the RF change.")).set_skip_when_empty(),
