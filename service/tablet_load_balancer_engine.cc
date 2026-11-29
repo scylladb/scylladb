@@ -146,6 +146,7 @@ class engine {
         uint32_t shard;
         uint32_t count;
         int64_t size;
+        bool no_intranode_moves = false;
         bool alive = true;
         utils::small_vector<locator::global_tablet_id, 2> tablets;
     };
@@ -368,7 +369,8 @@ private:
                             entries_bucket(gid)[gid].push_back(idx);
                         }
                         _pool.push_back(cand_entry{.handle = c.handle, .table = t, .shard = s, .count = c.count,
-                                                   .size = int64_t(c.size), .tablets = std::move(c.tablets)});
+                                                   .size = int64_t(c.size), .no_intranode_moves = tc.no_intranode_moves,
+                                                   .tablets = std::move(c.tablets)});
                         list.push_back(idx);
                     }
                 }
@@ -732,13 +734,17 @@ private:
         return {total < -_cfg.gamma * n, deltas{total, 0, 0}};
     }
 
-    // Hard filters: streaming slots, the critical utilization of the destination, and
-    // the replication constraints.
+    // Hard filters: tablets which cannot change shard within their node, streaming
+    // slots, the critical utilization of the destination, and the replication
+    // constraints.
     bool ok(const leg& m) {
         const auto& c = _pool[m.cand];
         const size_t w = c.count;
         const auto& src = _shards[m.src];
         const auto& dst = _shards[m.dst];
+        if (c.no_intranode_moves && src.node == dst.node) {
+            return false;
+        }
         if (src.read_load > 0 && src.read_load + w > _cfg.max_read_streaming_load) {
             return false;
         }
@@ -831,8 +837,13 @@ private:
 
     // ----------------------------------------------------------- candidates
 
-    // Whether candidate `cand` may move to shard `dst`: the replication constraints hold.
+    // Whether candidate `cand` may move to shard `dst`: a strongly consistent tablet stays
+    // on its node's shard, and the replication constraints hold.
     bool acceptable(uint32_t cand, uint32_t dst) {
+        const auto& c = _pool[cand];
+        if (c.no_intranode_moves && _shards[c.shard].node == _shards[dst].node) {
+            return false;
+        }
         return feasible(cand, dst);
     }
 
