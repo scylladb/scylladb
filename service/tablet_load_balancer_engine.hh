@@ -1,0 +1,77 @@
+/*
+ * Copyright (C) 2026-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include <seastar/core/future.hh>
+#include <seastar/util/noncopyable_function.hh>
+
+#include "locator/tablets.hh"
+#include "schema/schema_fwd.hh"
+#include "utils/chunked_vector.hh"
+#include "utils/small_vector.hh"
+
+// The "pressure" tablet balancing engine. It plans the inter-node and intra-node
+// balancing of one rack. The caller describes the nodes, shards, per-table counts and
+// movable candidates, and gets back moves. See tablet_load_balancer_engine.cc for the
+// objective.
+
+namespace service::sblb {
+
+// Tunables of the engine.
+struct engine_config {
+};
+
+// A movable unit on one shard: a tablet replica, or the co-located replicas of two
+// sibling tablets which must move together.
+struct candidate {
+    uint32_t handle;  // opaque to the engine, returned in planned_move
+    uint64_t size;    // bytes moved
+    uint32_t count;   // tablets in it (1 or 2)
+    utils::small_vector<locator::global_tablet_id, 2> tablets;
+};
+
+struct table_candidates {
+    table_id table;
+    utils::chunked_vector<candidate> candidates;
+};
+
+struct shard_input {
+    uint64_t used = 0;
+    std::vector<std::pair<table_id, uint64_t>> tablet_count_per_table;
+    std::vector<table_candidates> candidates;
+};
+
+struct node_input {
+    locator::host_id id;
+    uint64_t capacity = 0;
+    uint64_t used = 0;
+    std::vector<shard_input> shards; // indexed by shard id
+};
+
+struct planned_move {
+    uint32_t handle;
+    locator::tablet_replica src;
+    locator::tablet_replica dst;
+};
+
+// Returns true if moving the candidate with the given handle from src to dst does not
+// violate the replication constraints (no two replicas of a tablet on one node).
+// Only called for moves between different nodes.
+using constraint_check = noncopyable_function<bool(uint32_t handle, locator::tablet_replica src, locator::tablet_replica dst)>;
+
+// Plans at most one move per shard of the largest node in scope, plus one if the last
+// pick is a swap.
+future<std::vector<planned_move>> make_plan(const engine_config& cfg, std::vector<node_input> nodes,
+        constraint_check constraints);
+
+} // namespace service::sblb
