@@ -5681,19 +5681,15 @@ def test_searchconditionexpression_only_eq(dynamodb, needs_vector_store, scylla_
 # Alternator's alternator_vector_search_extra_operators configuration option
 # lifts the equality-only restriction checked by the test above, and lets
 # SearchConditionExpression use <, <=, >, >=, IN and BETWEEN on the vector
-# index's INLINE_FILTER attributes. DynamoDB doesn't support these operators,
-# but one document https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/VectorSearchWorkingWith.html
-# suggests it may be added in the future, and just not *yet* available:
-#    "The equality operator (=) is supported in SearchConditionExpression for
-#     both vector index partition key and inline filter attributes. Comparison,
-#     range, and set-membership operators (<>, <, <=, >, >=, IN) are not yet
-#     available."
-# So this Alternator-only test enables that configration option, and check
-# that these comparison operators work as expected.
-# The SearchSchema's HASH attribute stays equality-only even with the option
-# enabled, because it partitions the vector index.
-def test_searchconditionexpression_extra_operators(dynamodb, needs_vector_store, scylla_only):
-    with scylla_config_temporary(dynamodb, 'alternator_vector_search_extra_operators', 'true'), \
+# index's INLINE_FILTER attributes.
+# new_extra_operators_table() enables that option (on Alternator only) and
+# creates a table whose vector index has a HASH attribute h and two
+# INLINE_FILTER attributes: x (S) and n (N). It yields the table and a
+# search(expression, values) function which runs the given
+# SearchConditionExpression and returns the set of n values found.
+@contextmanager
+def new_extra_operators_table(dynamodb):
+    with scylla_config_temporary(dynamodb, 'alternator_vector_search_extra_operators', 'true', nop=is_aws(dynamodb)), \
             new_test_table(dynamodb,
             KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
             AttributeDefinitions=[
@@ -5713,6 +5709,7 @@ def test_searchconditionexpression_extra_operators(dynamodb, needs_vector_store,
                     {'AttributeName': 'n', 'SearchSchemaElementType': 'INLINE_FILTER'},
                 ],
             }]) as table:
+        wait_for_vector_index_active(table, 'vind')
         client = table.meta.client
         h = random_string()
         # The n=3 and n=4 items are the nearest to the query vector [0, 0, 1],
@@ -5728,32 +5725,59 @@ def test_searchconditionexpression_extra_operators(dynamodb, needs_vector_store,
         # Wait for the items to be indexed, using an equality-only filter
         # which works regardless of this option.
         wait_for_search_vectors(client,
-            condition=lambda result: got_n(result) == {3, 4},
+            condition=lambda result: got_n(result) == {1, 2, 3, 4},
             message='Timed out waiting for items to be indexed',
-            TableName=table.name, IndexName='vind', SearchVector=query_vector, TopK=2,
+            TableName=table.name, IndexName='vind', SearchVector=query_vector, TopK=4,
             SearchConditionExpression='h = :h',
             ExpressionAttributeValues={':h': h})
+        def search(expression, values):
+            return got_n(client.search_vectors(TableName=table.name, IndexName='vind',
+                SearchVector=query_vector, TopK=2,
+                SearchConditionExpression=expression,
+                ExpressionAttributeValues={':h': h} | values))
+        yield table, search
+
+# The operators DynamoDB supports on INLINE_FILTER attributes since
+# 2026-11-20: range operators and BETWEEN on Number attributes, and IN on
+# any type. See
+# https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/VectorSearchFilterReference.html
+# This test passes on both DynamoDB and Alternator with
+# alternator_vector_search_extra_operators enabled, so enabling this option
+# doesn't break DynamoDB-compatible requests.
+# The SearchSchema's HASH attribute stays equality-only, because it
+# partitions the vector index.
+def test_searchconditionexpression_extra_operators(dynamodb, needs_vector_store):
+    with new_extra_operators_table(dynamodb) as (table, search):
         for expression, values, expected in [
                 ('h = :h AND n BETWEEN :lo AND :hi', {':lo': 1, ':hi': 2}, {1, 2}),
                 ('h = :h AND x IN (:x1, :x2)', {':x1': 'a', ':x2': 'b'}, {1, 2}),
+                ('h = :h AND n <= :n', {':n': 2}, {1, 2}),
+                # n=3 and n=4 are the two items nearest to the query vector,
+                # so a search with TopK=2 returns them even without a filter.
+                # So these ranges keep just n=4, to check that they are
+                # applied:
+                ('h = :h AND n >= :n', {':n': 4}, {4}),
+                ('h = :h AND n > :n', {':n': 3}, {4}),
+                # the same, with the constant on the left-hand side. DynamoDB
+                # accepts this too, although its documentation only shows
+                # comparisons with the attribute on the left:
+                ('h = :h AND :n < n', {':n': 3}, {4}),
+                ]:
+            assert search(expression, values) == expected, expression
+        with pytest.raises(ClientError, match='ValidationException.*HASH'):
+            search('h < :h', {})
+
+# Range operators on String attributes remain an Alternator-only extension:
+# DynamoDB allows them only on Number attributes. This test also checks
+# Alternator's own error messages for malformed comparisons.
+def test_searchconditionexpression_extra_operators_scylla_only(dynamodb, needs_vector_store, scylla_only):
+    with new_extra_operators_table(dynamodb) as (table, search):
+        for expression, values, expected in [
                 ('h = :h AND x < :x', {':x': 'c'}, {1, 2}),
                 # the same, with the constant on the left-hand side:
                 ('h = :h AND :x > x', {':x': 'c'}, {1, 2}),
-                ('h = :h AND n <= :n', {':n': 2}, {1, 2}),
-                ('h = :h AND n >= :n', {':n': 3}, {3, 4}),
-                ('h = :h AND n > :n', {':n': 2}, {3, 4}),
                 ]:
-            result = client.search_vectors(TableName=table.name, IndexName='vind',
-                SearchVector=query_vector, TopK=2,
-                SearchConditionExpression=expression,
-                ExpressionAttributeValues={':h': h} | values)
-            assert got_n(result) == expected, expression
-        # But the SearchSchema's HASH attribute remains equality-only:
-        with pytest.raises(ClientError, match='ValidationException.*HASH'):
-            client.search_vectors(TableName=table.name, IndexName='vind',
-                SearchVector=query_vector, TopK=2,
-                SearchConditionExpression='h < :h',
-                ExpressionAttributeValues={':h': h})
+            assert search(expression, values) == expected, expression
         # A comparison must have an attribute on one side and a constant
         # on the other, IN's first operand must be the attribute rather
         # than a value, and BETWEEN's two bounds must both be constants:
@@ -5769,10 +5793,7 @@ def test_searchconditionexpression_extra_operators(dynamodb, needs_vector_store,
                  'BETWEEN must have an attribute'),
                 ]:
             with pytest.raises(ClientError, match=f'ValidationException.*{expected_error}'):
-                client.search_vectors(TableName=table.name, IndexName='vind',
-                    SearchVector=query_vector, TopK=2,
-                    SearchConditionExpression=expression,
-                    ExpressionAttributeValues={':h': h} | values)
+                search(expression, values)
 
 # Check that SearchConditionExpression's INLINE_FILTER is, approximately (and
 # accurately for small tables such as this), "pre-filtering": The filter
