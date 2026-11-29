@@ -305,4 +305,35 @@ def test_cast_nan_and_infinity_to_decimal(cql, table3, column, cassandra_bug):
         with pytest.raises(InvalidRequest, match='cannot be cast to decimal'):
             cql.execute(f'SELECT CAST({column} AS decimal) FROM {table3} WHERE p={p}')
 
+# The driver names UTF8Type "varchar", its alias; call it "text" like CQL does.
+def column_types(rs):
+    return ['text' if t.cql_parameterized_type() == 'varchar' else t.cql_parameterized_type() for t in rs.column_types]
+
+# avg() of a cast column must be computed in, and return, the cast's type.
+@pytest.mark.parametrize('col_type,cast_type', [('int', 'double'), ('bigint', 'double'), ('float', 'float'), ('double', 'double')])
+def test_cast_in_avg(cql, test_keyspace, col_type, cast_type):
+    with new_test_table(cql, test_keyspace, f'sensor_id text, time timestamp, co_ppm {col_type}, PRIMARY KEY (sensor_id, time)') as table:
+        values = [('07:01:00', 17), ('07:01:01', 18), ('07:01:02', 19), ('07:01:03', 20), ('07:01:04', 30), ('07:01:05', 31), ('07:01:10', 20)]
+        inserts = ''.join(f"INSERT INTO {table}(sensor_id, time, co_ppm) VALUES ('my_home', '2016-08-30 {t}', {v});\n" for t, v in values)
+        cql.execute(f'BEGIN UNLOGGED BATCH\n{inserts}APPLY BATCH')
+        rs = cql.execute(f'SELECT avg(CAST(co_ppm AS {cast_type})) FROM {table}')
+        assert column_types(rs) == [cast_type]
+        expected = 155 / 7
+        if cast_type == 'float':
+            # float32 division of 155 by 7, as Scylla does it
+            expected = c_float(expected).value
+        assert list(rs) == [(expected,)]
+
+# avg() over integers cast to decimal gives scale 1 (1.5). Cassandra rounds
+# to the operands' scale 0 (1.5 -> 2), so this is scylla_only.
+def test_cast_integers_to_decimal_in_avg(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'a tinyint PRIMARY KEY, b smallint, c int, d bigint, h varint') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, c, d, h) VALUES (1, 2, 3, 4, 8)')
+        cql.execute(f'INSERT INTO {table} (a, b, c, d, h) VALUES (2, 3, 4, 5, 9)')
+        rs = cql.execute(f'SELECT CAST(avg(CAST(a AS decimal)) AS text), CAST(avg(CAST(b AS decimal)) AS text), '
+                         f'CAST(avg(CAST(c AS decimal)) AS text), CAST(avg(CAST(d AS decimal)) AS text), '
+                         f'CAST(avg(CAST(h AS decimal)) AS text) FROM {table}')
+        assert column_types(rs) == ['text'] * 5
+        assert list(rs) == [('1.5', '2.5', '3.5', '4.5', '8.5')]
+
 # TODO: test casts from more types.

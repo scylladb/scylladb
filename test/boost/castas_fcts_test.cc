@@ -23,68 +23,6 @@
 
 BOOST_AUTO_TEST_SUITE(castas_fcts_test)
 
-namespace {
-
-template<typename T>
-struct cql_type_name {
-};
-template<>
-struct cql_type_name<int> {
-    static constexpr char value[] = "int";
-};
-constexpr char cql_type_name<int>::value[];
-template<>
-struct cql_type_name<long> {
-    static constexpr char value[] = "bigint";
-};
-constexpr char cql_type_name<long>::value[];
-template<>
-struct cql_type_name<float> {
-    static constexpr char value[] = "float";
-};
-constexpr char cql_type_name<float>::value[];
-template<>
-struct cql_type_name<double> {
-    static constexpr char value[] = "double";
-};
-constexpr char cql_type_name<double>::value[];
-
-template<typename RetType, typename Type>
-auto test_explicit_type_casting_in_avg_function() {
-    return do_with_cql_env_thread([] (auto& e) {
-        e.execute_cql(format("CREATE TABLE air_quality_data (sensor_id text, time timestamp, co_ppm {}, PRIMARY KEY (sensor_id, time));", cql_type_name<Type>::value)).get();
-        e.execute_cql(
-            "begin unlogged batch \n"
-            "  INSERT INTO air_quality_data(sensor_id, time, co_ppm) VALUES ('my_home', '2016-08-30 07:01:00', 17); \n"
-            "  INSERT INTO air_quality_data(sensor_id, time, co_ppm) VALUES ('my_home', '2016-08-30 07:01:01', 18); \n"
-            "  INSERT INTO air_quality_data(sensor_id, time, co_ppm) VALUES ('my_home', '2016-08-30 07:01:02', 19); \n"
-            "  INSERT INTO air_quality_data(sensor_id, time, co_ppm) VALUES ('my_home', '2016-08-30 07:01:03', 20); \n"
-            "  INSERT INTO air_quality_data(sensor_id, time, co_ppm) VALUES ('my_home', '2016-08-30 07:01:04', 30); \n"
-            "  INSERT INTO air_quality_data(sensor_id, time, co_ppm) VALUES ('my_home', '2016-08-30 07:01:05', 31); \n"
-            "  INSERT INTO air_quality_data(sensor_id, time, co_ppm) VALUES ('my_home', '2016-08-30 07:01:10', 20); \n"
-            "apply batch;").get();
-            auto msg = e.execute_cql(format("select avg(CAST(co_ppm AS {})) from air_quality_data;", cql_type_name<RetType>::value)).get();
-            assert_that(msg).is_rows().with_size(1).with_row({{data_type_for<RetType>()->decompose( RetType(17 + 18 + 19 + 20 + 30 + 31 + 20) / RetType(7) )}});
-    });
-}
-
-} /* anonymous namespace */
-
-SEASTAR_TEST_CASE(test_explicit_type_casting_in_avg_function_int) {
-    return test_explicit_type_casting_in_avg_function<double, int>();
-}
-SEASTAR_TEST_CASE(test_explicit_type_casting_in_avg_function_long) {
-    return test_explicit_type_casting_in_avg_function<double, long>();
-}
-
-SEASTAR_TEST_CASE(test_explicit_type_casting_in_avg_function_float) {
-    return test_explicit_type_casting_in_avg_function<float, float>();
-}
-
-SEASTAR_TEST_CASE(test_explicit_type_casting_in_avg_function_double) {
-    return test_explicit_type_casting_in_avg_function<double, double>();
-}
-
 SEASTAR_TEST_CASE(test_unsupported_conversions) {
     return do_with_cql_env_thread([&] (auto& e) {
         using ire = exceptions::invalid_request_exception;
@@ -449,29 +387,6 @@ SEASTAR_TEST_CASE(test_integers_to_decimal_casts_in_selection_clause) {
         cmp(2, 3);
         cmp(3, 4);
         cmp(4, 8);
-    });
-}
-
-SEASTAR_TEST_CASE(test_integers_to_decimal_casts_with_avg_in_selection_clause) {
-    return do_with_cql_env_thread([&] (auto& e) {
-        e.execute_cql("CREATE TABLE test (a tinyint primary key,"
-                      " b smallint,"
-                      " c int,"
-                      " d bigint,"
-                      " h varint)").get();
-
-        e.execute_cql("INSERT INTO test (a, b, c, d, h) VALUES (1, 2, 3, 4, 8)").get();
-        e.execute_cql("INSERT INTO test (a, b, c, d, h) VALUES (2, 3, 4, 5, 9)").get();
-        auto msg = e.execute_cql("SELECT CAST(avg(CAST(a AS decimal)) AS text), "
-                                 "CAST(avg(CAST(b AS decimal)) AS text), "
-                                 "CAST(avg(CAST(c AS decimal)) AS text), "
-                                 "CAST(avg(CAST(d AS decimal)) AS text), "
-                                 "CAST(avg(CAST(h AS decimal)) AS text) FROM test").get();
-            assert_that(msg).is_rows().with_size(1).with_row({{utf8_type->decompose("1.5")},
-                                                              {utf8_type->decompose("2.5")},
-                                                              {utf8_type->decompose("3.5")},
-                                                              {utf8_type->decompose("4.5")},
-                                                              {utf8_type->decompose("8.5")}});
     });
 }
 
