@@ -163,6 +163,7 @@ class engine {
         uint32_t shard;
         uint32_t count;
         int64_t size;
+        bool no_intranode_moves = false;
         bool alive = true;
         utils::small_vector<locator::global_tablet_id, 2> tablets;
     };
@@ -389,7 +390,8 @@ private:
                             entries_bucket(gid)[gid].push_back(idx);
                         }
                         _pool.push_back(cand_entry{.handle = c.handle, .table = t, .shard = s, .count = c.count,
-                                                   .size = int64_t(c.size), .tablets = std::move(c.tablets)});
+                                                   .size = int64_t(c.size), .no_intranode_moves = tc.no_intranode_moves,
+                                                   .tablets = std::move(c.tablets)});
                         list.push_back(idx);
                     }
                 }
@@ -763,7 +765,7 @@ private:
         if (_shards[m.src].node != _shards[m.dst].node && _nodes[_shards[m.dst].node].cap <= 0) {
             return false;
         }
-        return feasible(m.cand, m.dst);
+        return acceptable(m.cand, m.dst);
     }
 
     // The replication constraints alone. They depend only on the tablet and the
@@ -865,10 +867,12 @@ private:
         return graded{k, cost(mv), mv, d};
     }
 
-    // ----------------------------------------------------------- candidates
-
-    // Whether candidate `cand` may move to shard `dst`: the replication constraints hold.
+    // Whether candidate `cand` may ever move to shard `dst`, whatever the load.
     bool acceptable(uint32_t cand, uint32_t dst) {
+        const auto& c = _pool[cand];
+        if (c.no_intranode_moves && _shards[c.shard].node == _shards[dst].node) {
+            return false;
+        }
         return feasible(cand, dst);
     }
 
