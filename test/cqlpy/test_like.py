@@ -18,7 +18,7 @@
 # both.
 #
 # Except test_like_common_patterns, these tests were translated from
-# scylla-dtest's like_operator_test.py.
+# scylla-dtest's like_operator_test.py or test/boost/cql_query_like_test.cc.
 #############################################################################
 
 import pytest
@@ -285,11 +285,18 @@ def test_like_unsupported_and_supported_types(cql, test_keyspace, scylla_only):
             values = ', '.join(v[i + 1] for v in UNSUPPORTED_TYPES_AND_VALUES.values())
             cql.execute(f"INSERT INTO {table} (pk, cl_text, {columns}) VALUES ('text_{i}', 'text%{i}', {values})")
         for t in types:
-            for where in [f"cl_{t} LIKE '%'", f"cl_{t} LIKE '_'", f"cl_{t} LIKE '_' AND cl_text LIKE '%1%'"]:
+            for where in [f"cl_{t} LIKE '%'", f"cl_{t} LIKE '_'", f"cl_{t} LIKE '_' AND cl_text LIKE '%1%'", f"cl_{t} LIKE 123"]:
                 with pytest.raises(InvalidRequest, match='LIKE is allowed only on string types'):
                     select(cql, table, where)
         assert select(cql, table, "cl_text LIKE '%1%'", 'pk') == [('text_1',)]
         assert sorted(select(cql, table, "pk LIKE 'text%'", 'cl_text')) == [('text%0',), ('text%1',)]
+
+# Test that LIKE is rejected on a counter column. Counters can't be mixed
+# with other non-key columns, so this needs its own table.
+def test_like_counter(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, k counter') as table:
+        with pytest.raises(InvalidRequest, match='only on string types'):
+            select(cql, table, 'k LIKE 123')
 
 # Test LIKE on a static column, including escaped wildcards which must match
 # the "_" or "%" character itself.
