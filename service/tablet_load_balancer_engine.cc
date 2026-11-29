@@ -110,6 +110,11 @@ struct move_sig {
     }
 };
 
+// The safety threshold is capped so that the safety term stays finite, and its knee,
+// where the term turns linear, lies this far from the threshold towards 100%.
+constexpr double max_u_high = 0.99;
+constexpr double knee_fraction = 0.7;
+
 // Shard capacity weights are quantized to this step.
 constexpr double share_step = 0.25;
 constexpr double share_eps = 1e-9;
@@ -133,6 +138,8 @@ double clean(double x, double scale) {
 }
 
 class engine {
+    using node_terms = std::array<double, 1>; // safety
+
     struct cand_entry {
         uint32_t handle;
         uint32_t table;
@@ -161,6 +168,12 @@ class engine {
         uint32_t group = 0; // capacity share group
         // table -> candidate pool indices, in tablet id order
         std::map<uint32_t, std::vector<uint32_t>> cands;
+    };
+
+    struct tcache_entry {
+        bool valid = false;
+        uint64_t ver = 0;
+        node_terms terms{};
     };
 
     struct dcache_entry {
@@ -202,6 +215,7 @@ class engine {
     deltas _p{};
     deltas _scale{};
 
+    std::vector<tcache_entry> _tcache;
     absl::flat_hash_map<move_sig, dcache_entry> _dcache;
     // The constraint check of each (candidate, destination node): unknown, no, yes.
     utils::chunked_vector<uint8_t> _constraint_cache;
@@ -356,6 +370,7 @@ private:
             }
             _nodes.push_back(std::move(ns));
         }
+        _tcache.resize(_nodes.size());
     }
 
     // ------------------------------------------------------------------ state
@@ -448,6 +463,22 @@ private:
         return ns.cap > 0 ? double(ns.used) / double(ns.cap) : 1.0;
     }
 
+    double t_safety(uint32_t n) const {
+        double u = util(n);
+        const double k = _cfg.kappa;
+        const double s = std::min(_cfg.u_high, max_u_high);
+        const double knee = s + knee_fraction * (1.0 - s);
+        if (u <= s) {
+            return 0.0;
+        }
+        if (u <= knee) {
+            return k * std::pow((u - s) / (1.0 - u), 2);
+        }
+        // Past the knee: the tangent, so the term keeps a gradient however full.
+        double slope = 2.0 * k * (knee - s) * (1.0 - s) / std::pow(1.0 - knee, 3);
+        return k * std::pow((knee - s) / (1.0 - knee), 2) + slope * (u - knee);
+    }
+
     double t_excess(uint32_t t, int64_t e) const {
         return double(e) * double(e) / _m[t];
     }
@@ -488,8 +519,24 @@ private:
         return a + b;
     }
 
+    node_terms terms(uint32_t n) const {
+        return {t_safety(n)};
+    }
+
+    const node_terms& current_terms(uint32_t n) {
+        auto& e = _tcache[n];
+        if (!e.valid || e.ver != _nodes[n].ver) {
+            e = tcache_entry{true, _nodes[n].ver, terms(n)};
+        }
+        return e.terms;
+    }
+
     future<deltas> phi() const {
         deltas p{};
+        for (uint32_t n = 0; n < _nodes.size(); ++n) {
+            auto x = terms(n);
+            p[0] += x[0];
+        }
         double tab = 0;
         for (uint32_t t = 0; t < _tables.size(); ++t) {
             for (uint32_t s = 0; s < nr_shards(); ++s) {
@@ -570,12 +617,20 @@ private:
         auto sdups = std::ranges::unique(tks);
         tks.erase(sdups.begin(), sdups.end());
 
+        utils::small_vector<node_terms, 4> before;
+        for (auto n : nids) {
+            before.push_back(current_terms(n));
+        }
         double before_t = 0;
         for (auto [t, s] : tk) {
             before_t += t_table(t, s);
         }
         before_t += t_totals(tks, nids);
         mutate(mv, +1);
+        utils::small_vector<node_terms, 4> after;
+        for (auto n : nids) {
+            after.push_back(terms(n));
+        }
         double after_t = 0;
         for (auto [t, s] : tk) {
             after_t += t_table(t, s);
@@ -584,6 +639,9 @@ private:
         mutate(mv, -1);
 
         deltas d{};
+        for (size_t i = 0; i < nids.size(); ++i) {
+            d[0] += after[i][0] - before[i][0];
+        }
         d[1] = after_t - before_t;
         return d;
     }
@@ -614,19 +672,39 @@ private:
 
     // (improves?, key); a lower key is better.
     std::pair<bool, deltas> key(const deltas& d, size_t nr_moves) const {
-        double sum = 0;
-        double scale = 0;
-        for (size_t i = 0; i < nr_measures; ++i) {
-            sum += d[i];
-            scale += _scale[i];
+        // Safety is not traded for the other measures.
+        if (clean(d[0], _scale[0]) > 0) {
+            return {false, deltas{}};
         }
-        double total = clean(sum, scale);
+        double rest_sum = 0;
+        double rest_scale = 0;
+        for (size_t i = 1; i < nr_measures; ++i) {
+            rest_sum += d[i];
+            rest_scale += _scale[i];
+        }
+        double rest = clean(rest_sum, rest_scale);
+        double total_scale = 0;
+        for (size_t i = 0; i < nr_measures; ++i) {
+            total_scale += _scale[i];
+        }
+        double total = clean(d[0] + rest, total_scale);
         const double n = double(std::max<size_t>(1, nr_moves));
         return {total < -_cfg.gamma * n, deltas{total, 0, 0}};
     }
 
-    // Hard filters: the replication constraints.
+    // Hard filters: the critical utilization of the destination and the replication
+    // constraints.
     bool ok(const leg& m) {
+        const auto& c = _pool[m.cand];
+        const auto& src = _shards[m.src];
+        const auto& dst = _shards[m.dst];
+        if (src.node == dst.node) {
+            return true;
+        }
+        const auto& dn = _nodes[dst.node];
+        if (dn.cap <= 0 || double(dn.used + c.size) / double(dn.cap) > _cfg.critical) {
+            return false;
+        }
         return feasible(m.cand, m.dst);
     }
 
@@ -648,11 +726,53 @@ private:
         return known == 2;
     }
 
+    // A node may end above the safety threshold, and fuller than it was, only if the
+    // candidate takes bytes off a node which was fuller. The safety measure alone does
+    // not ensure this between nodes of different capacity: a byte counts less on the
+    // bigger node.
+    bool safe(const moves& mv) const {
+        utils::small_vector<std::pair<uint32_t, int64_t>, 4> net; // (node, bytes gained)
+        auto add = [&] (uint32_t n, int64_t b) {
+            for (auto& [node, bytes] : net) {
+                if (node == n) {
+                    bytes += b;
+                    return;
+                }
+            }
+            net.emplace_back(n, b);
+        };
+        for (const auto& m : mv) {
+            const auto src = _shards[m.src].node;
+            const auto dst = _shards[m.dst].node;
+            if (src != dst) {
+                add(src, -_pool[m.cand].size);
+                add(dst, _pool[m.cand].size);
+            }
+        }
+        const double s = std::min(_cfg.u_high, max_u_high);
+        for (const auto& [n, gained] : net) {
+            const auto& ns = _nodes[n];
+            if (gained <= 0 || ns.cap <= 0 || double(ns.used + gained) / double(ns.cap) <= s) {
+                continue;
+            }
+            const bool relieves_fuller = std::ranges::any_of(net, [&] (const auto& x) {
+                return x.second < 0 && util(x.first) > util(n);
+            });
+            if (!relieves_fuller) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     std::optional<graded> grade(const moves& mv) {
         for (const auto& m : mv) {
             if (m.src == m.dst || !ok(m)) {
                 return std::nullopt;
             }
+        }
+        if (!safe(mv)) {
+            return std::nullopt;
         }
         auto d = delta(mv);
         auto [improves, k] = key(d, mv.size());
@@ -667,6 +787,23 @@ private:
     // Whether candidate `cand` may move to shard `dst`: the replication constraints hold.
     bool acceptable(uint32_t cand, uint32_t dst) {
         return feasible(cand, dst);
+    }
+
+    // Whether shard `dst` can take a tablet from shard `src` at all: its node has
+    // capacity and is below the safety threshold, or less full than the node of `src`.
+    // The generators leave out pairs which fail this, so that they do not use up the
+    // shortlists.
+    bool open_for(uint32_t src, uint32_t dst) const {
+        const auto& dh = _shards[dst];
+        const auto sn = _shards[src].node;
+        if (sn == dh.node) {
+            return true;
+        }
+        if (_nodes[dh.node].cap <= 0) {
+            return false;
+        }
+        const double ud = util(dh.node);
+        return ud < std::min(_cfg.u_high, max_u_high) || util(sn) > ud;
     }
 
     // The candidates of the list which may move to `dst`.
@@ -706,10 +843,129 @@ private:
         return best;
     }
 
+    // The first candidate of the list whose size minus `offset` is closest to `want`.
+    uint32_t closest(const std::vector<uint32_t>& ids, double offset, double want) const {
+        uint32_t best = ids.front();
+        double best_d = std::abs(double(_pool[best].size) - offset - want);
+        for (auto i : ids) {
+            double d = std::abs(double(_pool[i].size) - offset - want);
+            if (d < best_d) {
+                best = i;
+                best_d = d;
+            }
+        }
+        return best;
+    }
+
     static moves one(uint32_t cand, uint32_t t, uint32_t src, uint32_t dst) {
         moves mv;
         mv.push_back(leg{cand, t, src, dst});
         return mv;
+    }
+
+    // Both pools are ordered best-first. For each table on the source pool, the first
+    // k_disk sources above the table's floor are paired with the first k_disk
+    // destinations below its ceiling; without such shards, with the first k_disk of the
+    // pool. Only destinations which some candidate of the source may go to are taken,
+    // and a source without one does not take a place.
+    template <typename Consider>
+    future<> pair_candidates(std::vector<uint32_t> src_pool, std::vector<uint32_t> dst_pool, double want,
+                             Consider& consider) {
+        std::vector<uint8_t> has_table(_tables.size(), 0);
+        for (auto s : src_pool) {
+            for (const auto& [t, ids] : _shards[s].cands) {
+                if (!ids.empty()) {
+                    has_table[t] = 1;
+                }
+            }
+            co_await coroutine::maybe_yield();
+        }
+
+        const size_t k_disk = _cfg.k_disk;
+        std::vector<uint32_t> dsts;
+        std::vector<uint32_t> fwd;
+        std::vector<uint32_t> rev;
+        std::vector<int8_t> node_ok; // per node: unknown, no, yes
+        // The destinations of `src` for table `t`.
+        auto pick_dsts = [&] (uint32_t t, uint32_t src, bool below_ceiling) {
+            const auto& ids = cands(src, t);
+            node_ok.assign(_nodes.size(), -1);
+            for (auto dst : dst_pool) {
+                if (dsts.size() >= k_disk) {
+                    break;
+                }
+                if (dst == src || (below_ceiling && count_of(t, dst) >= hi(t, dst)) || !open_for(src, dst)) {
+                    continue;
+                }
+                auto& known = node_ok[_shards[dst].node];
+                if (known < 0) {
+                    known = any_acceptable(ids, dst);
+                }
+                if (known) {
+                    dsts.push_back(dst);
+                }
+            }
+        };
+        for (uint32_t t = 0; t < _tables.size(); ++t) {
+            if (!has_table[t]) {
+                continue;
+            }
+            co_await coroutine::maybe_yield();
+            size_t used = 0;
+            // Sources above the table's floor first; without a usable one, any source.
+            for (bool above_floor : {true, false}) {
+                for (auto src : src_pool) {
+                    if (used >= k_disk) {
+                        break;
+                    }
+                    const auto& ids = cands(src, t);
+                    if (ids.empty() || (above_floor && count_of(t, src) <= lo(t, src))) {
+                        continue;
+                    }
+                    dsts.clear();
+                    pick_dsts(t, src, true);
+                    if (dsts.empty()) {
+                        pick_dsts(t, src, false);
+                    }
+                    if (dsts.empty()) {
+                        continue;
+                    }
+                    ++used;
+                    for (auto dst : dsts) {
+                        const auto& to = acceptable_to(ids, dst, fwd);
+                        if (to.empty()) {
+                            continue;
+                        }
+                        const auto small = smallest(to);
+                        const auto fit = closest(to, 0.0, want);
+                        consider(one(small, t, src, dst));
+                        if (fit != small) {
+                            consider(one(fit, t, src, dst));
+                        }
+                    }
+                    // Same-table swap: moves bytes without changing any count, so it passes
+                    // the table measure where a single move off a balanced table cannot.
+                    for (auto dst : dsts) {
+                        const auto& back = acceptable_to(cands(dst, t), src, rev);
+                        const auto& to = acceptable_to(ids, dst, fwd);
+                        if (back.empty() || to.empty()) {
+                            continue;
+                        }
+                        const auto b = smallest(back);
+                        const auto a = closest(to, double(_pool[b].size), want);
+                        if (_pool[a].size > _pool[b].size && _pool[a].count == _pool[b].count) {
+                            moves mv;
+                            mv.push_back(leg{a, t, src, dst});
+                            mv.push_back(leg{b, t, dst, src});
+                            consider(mv);
+                        }
+                    }
+                }
+                if (used) {
+                    break;
+                }
+            }
+        }
     }
 
     future<std::optional<graded>> find_best() {
@@ -772,7 +1028,7 @@ private:
                 std::optional<dst_key> same;
                 node_ok.assign(_nodes.size(), -1);
                 for (uint32_t s = 0; s < S; ++s) {
-                    if (s == src || count_of(t, s) >= hi(t, s)) {
+                    if (s == src || count_of(t, s) >= hi(t, s) || !open_for(src, s)) {
                         continue;
                     }
                     // Skip destinations no candidate may go to, so that they do not take
@@ -852,7 +1108,7 @@ private:
                 std::optional<uint32_t> src;
                 std::tuple<int64_t, bool, double, uint32_t> src_key;
                 for (auto s : donors) {
-                    if (!any_acceptable(cands(s, t), dst)) {
+                    if (!open_for(s, dst) || !any_acceptable(cands(s, t), dst)) {
                         continue;
                     }
                     const auto node = _shards[s].node;
@@ -952,7 +1208,7 @@ private:
                     co_await coroutine::maybe_yield();
                     const auto src_node = _shards[src].node;
                     for (auto dst : dsts) {
-                        if (dst == src) {
+                        if (dst == src || !open_for(src, dst)) {
                             continue;
                         }
                         const auto dst_node = _shards[dst].node;
@@ -1007,6 +1263,54 @@ private:
                         }
                     }
                 }
+            }
+        }
+
+        // (b) safety: from nodes above the mean to nodes below it, fullest and emptiest
+        // first.
+        if (_p[0] > 0) {
+            std::vector<uint32_t> above;
+            std::vector<uint32_t> below;
+            for (uint32_t n = 0; n < _nodes.size(); ++n) {
+                if (u[n] > _umean) {
+                    above.push_back(n);
+                } else if (u[n] < _umean) {
+                    below.push_back(n);
+                }
+            }
+            std::ranges::sort(above, std::less<>(), [&] (uint32_t n) { return std::make_pair(-u[n], n); });
+            std::ranges::sort(below, std::less<>(), [&] (uint32_t n) { return std::make_pair(u[n], n); });
+            // A node above the safety threshold is also relieved to a node above the mean,
+            // if that one is below the threshold: it may be the only node which the
+            // replication constraints leave. Such nodes come last.
+            const double s = std::min(_cfg.u_high, max_u_high);
+            const auto first = below.size();
+            for (uint32_t n = 0; n < _nodes.size(); ++n) {
+                if (u[n] >= _umean && u[n] < s) {
+                    below.push_back(n);
+                }
+            }
+            std::ranges::sort(below.begin() + first, below.end(), std::less<>(), [&] (uint32_t n) { return std::make_pair(u[n], n); });
+            if (!above.empty() && !below.empty()) {
+                const auto full = above.front();
+                const auto empty = below.front();
+                double want = std::min((u[full] - _umean) * double(_nodes[full].cap),
+                                       (_umean - u[empty]) * double(_nodes[empty].cap));
+                auto shards_of = [&] (const std::vector<uint32_t>& nodes, bool biggest_first) {
+                    std::vector<uint32_t> out;
+                    for (auto n : nodes) {
+                        const auto& ns = _nodes[n];
+                        auto first = out.size();
+                        for (uint32_t s = ns.first_shard; s < ns.first_shard + ns.nr_shards; ++s) {
+                            out.push_back(s);
+                        }
+                        std::ranges::sort(out.begin() + first, out.end(), std::less<>(), [&] (uint32_t s) {
+                            return std::make_pair(biggest_first ? -_shards[s].bytes : _shards[s].bytes, s);
+                        });
+                    }
+                    return out;
+                };
+                co_await pair_candidates(shards_of(above, true), shards_of(below, false), std::max(want, 0.0), consider);
             }
         }
 

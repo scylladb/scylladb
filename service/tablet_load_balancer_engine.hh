@@ -33,12 +33,15 @@
 namespace service::sblb {
 
 struct engine_config {
+    double u_high = 0.90;      // safety threshold: the safety term counts above it (at most 0.99)
+    double critical = 0.98;    // hard filter: no destination node may end above it
     double inter_factor = 4.0; // an inter-node byte costs this many intra-node bytes in the tie-break
     size_t k_dst = 4;          // shortlist length of the per-table generators
     size_t k_disk = 6;         // shortlist length of the pair and totals generators
     double tot_weight = 0.2;   // a tablet of total excess counts this much of a table-cell tablet
 
     double gamma = 0.02;       // minimal relief per move for a candidate to be accepted
+    double kappa = 25.0;       // scale of the safety term
 };
 
 // A movable unit on one shard: a tablet replica, or the co-located replicas of two
