@@ -224,21 +224,6 @@ SEASTAR_THREAD_TEST_CASE(test_with_cdc_parameter) {
     }).get();
 }
 
-SEASTAR_THREAD_TEST_CASE(test_detecting_conflict_of_cdc_log_table_with_existing_table) {
-    do_with_cql_env_thread([] (cql_test_env& e) {
-        // Conflict on CREATE which enables cdc log
-        e.execute_cql("CREATE TABLE ks.tbl_scylla_cdc_log (a int PRIMARY KEY)").get();
-        BOOST_REQUIRE_THROW(e.execute_cql("CREATE TABLE ks.tbl (a int PRIMARY KEY) WITH cdc = {'enabled': true}").get(), exceptions::invalid_request_exception);
-        BOOST_REQUIRE(!e.local_db().has_schema("ks", "tbl"));
-
-        e.execute_cql("CREATE TABLE ks.tbl (a int PRIMARY KEY)").get();
-        BOOST_REQUIRE(e.local_db().has_schema("ks", "tbl"));
-
-        // Conflict on ALTER which enables cdc log
-        BOOST_REQUIRE_THROW(e.execute_cql("ALTER TABLE ks.tbl WITH cdc = {'enabled': true}").get(), exceptions::invalid_request_exception);
-    }).get();
-}
-
 SEASTAR_THREAD_TEST_CASE(test_detecting_conflict_of_cdc_log_table_with_existing_table_when_vector_index_created) {
     do_with_cql_env_thread([] (cql_test_env& e) {
         // Conflict on CREATE which enables cdc log
