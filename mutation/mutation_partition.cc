@@ -1574,6 +1574,16 @@ void row::apply_monotonically(const schema& s, column_kind kind, row&& other, db
     if (other.empty()) {
         return;
     }
+    // Merging a cell reads the timestamp of the existing cell, which lives in
+    // external storage and is usually cold. Prefetch all of them first, so
+    // that their misses overlap.
+    if (!empty() && other.size() > 1) {
+        other.for_each_cell([this] (column_id id, const cell_and_hash&) {
+            if (const cell_and_hash* cah = _cells.get(id)) {
+                cah->cell.prefetch();
+            }
+        });
+    }
     other.consume_with([&] (column_id id, cell_and_hash& c_a_h) {
         apply_monotonically(s.column_at(kind, id), std::move(c_a_h.cell), std::move(c_a_h.hash), tracker);
     });
