@@ -3691,6 +3691,29 @@ SEASTAR_TEST_CASE(test_dirty_memory_threshold_follows_reserved_memory) {
     });
 }
 
+// The logstor separator adds the shares it needs to the shares of the memtable backlog, and gives
+// the controller the backlog of the sum. Checks that this backlog makes the controller give the sum,
+// and that a sum above the controller's maximum makes it give the maximum.
+SEASTAR_TEST_CASE(test_memtable_controller_gives_sum_of_shares) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        database_test_wrapper t(e.local_db());
+        auto& mc = t.get_memtable_controller();
+        const float max_shares = mc.shares_of_backlog(1.0f);
+        const float separator_shares = 300;
+
+        for (float backlog : {0.0f, 0.3f, 0.66f, 0.8f, 0.85f}) {
+            const float sum = mc.shares_of_backlog(backlog) + separator_shares;
+            BOOST_REQUIRE_LT(sum, max_shares);
+            BOOST_REQUIRE_CLOSE(mc.shares_of_backlog(mc.backlog_of_shares(sum)), sum, 0.1);
+        }
+
+        const float sum_above_max = mc.shares_of_backlog(0.95f) + separator_shares;
+        BOOST_REQUIRE_GT(sum_above_max, max_shares);
+        BOOST_REQUIRE_GT(mc.backlog_of_shares(sum_above_max), 1.0f);
+        BOOST_REQUIRE_EQUAL(mc.shares_of_backlog(mc.backlog_of_shares(sum_above_max)), max_shares);
+    });
+}
+
 // The flush controller drives the memtable scheduling group from the backlog, which is the dirty
 // memory measured against the throttle threshold. Since the threshold moves with the reserved
 // memory, the backlog has to be measured against the current one: against the threshold the

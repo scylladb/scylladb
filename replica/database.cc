@@ -435,6 +435,16 @@ database::database(const db::config& cfg, database_config dbcfg, service::migrat
         if (_dirty_memory_manager.has_extraneous_flushes_requested()) {
             backlog = std::max(backlog, _memtable_controller.backlog_of_shares(200));
         }
+        // The logstor separator runs in the memtable group but has no memtable backlog, so it
+        // reports the shares it needs instead - none while it is idle.
+        // The separator and the memtable flushes are two consumers in one group, so the group gets
+        // the sum of their shares. A sum above the controller's maximum maps to a backlog above 1,
+        // and the controller gives its maximum for that backlog.
+        if (_logstor) {
+            if (auto separator_shares = _logstor->get_segment_manager().separator_wanted_shares(); separator_shares > 0) {
+                backlog = _memtable_controller.backlog_of_shares(_memtable_controller.shares_of_backlog(backlog) + separator_shares);
+            }
+        }
         return backlog;
     }))
     // No timeouts or queue length limits - a failure here can kill an entire repair.
