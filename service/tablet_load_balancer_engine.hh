@@ -46,6 +46,10 @@ struct engine_config {
     double gamma = 0.02;       // minimal relief per move for a candidate to be accepted
     double kappa = 25.0;       // scale of the safety term
     double node_unit = 0.02;   // utilization deviation counted as one unit of pressure
+
+    // Streaming limits per shard, as in load_balancer::can_accept_load().
+    size_t max_read_streaming_load = 2;
+    size_t max_write_streaming_load = 2;
 };
 
 // State which survives between plan-making rounds, one per scope (DC or DC/rack).
@@ -73,6 +77,8 @@ struct shard_input {
     uint64_t tablet_count = 0;
     std::vector<std::pair<table_id, uint64_t>> tablet_count_per_table;
     std::vector<table_candidates> candidates;
+    size_t streaming_read_load = 0;
+    size_t streaming_write_load = 0;
 };
 
 struct node_input {
