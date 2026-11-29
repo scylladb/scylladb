@@ -115,6 +115,11 @@ constexpr double max_u_high = 0.99;
 // The safety term turns linear at this fraction of the way from the threshold to 100%.
 constexpr double knee_fraction = 0.7;
 
+// Whether a shard with `load` streams in flight can take `w` more.
+bool slot_free(size_t load, size_t w, size_t limit) {
+    return load == 0 || load + w <= limit;
+}
+
 // Shard capacity weights are quantized to this step.
 constexpr double share_step = 0.25;
 constexpr double share_eps = 1e-9;
@@ -180,6 +185,8 @@ class engine {
         unsigned id = 0;
         int64_t bytes = 0;
         int64_t count = 0;
+        size_t read_load = 0;
+        size_t write_load = 0;
         uint32_t group = 0; // capacity share group
         // table -> candidate pool indices, in tablet id order
         std::map<uint32_t, std::vector<uint32_t>> cands;
@@ -362,7 +369,8 @@ private:
             for (unsigned sid = 0; sid < n.shards.size(); ++sid) {
                 auto& si = n.shards[sid];
                 const auto s = uint32_t(_shards.size());
-                shard_state ss{.node = nid, .id = sid, .bytes = int64_t(si.used), .count = int64_t(si.tablet_count)};
+                shard_state ss{.node = nid, .id = sid, .bytes = int64_t(si.used), .count = int64_t(si.tablet_count),
+                               .read_load = si.streaming_read_load, .write_load = si.streaming_write_load};
                 ns.sn += ss.count;
                 for (const auto& [tid, c] : si.tablet_count_per_table) {
                     auto t = table_index(tid);
@@ -746,17 +754,13 @@ private:
         return {total < -_cfg.gamma * n, total};
     }
 
-    // Hard filters: the critical utilization of the destination and the replication
-    // constraints.
+    // The hard filters of one leg.
     bool ok(const leg& m) {
-        const auto& c = _pool[m.cand];
-        const auto& src = _shards[m.src];
-        const auto& dst = _shards[m.dst];
-        if (src.node == dst.node) {
-            return true;
+        const size_t w = _pool[m.cand].count;
+        if (!can_send(m.src, w) || !can_receive(m.dst, w)) {
+            return false;
         }
-        const auto& dn = _nodes[dst.node];
-        if (dn.cap <= 0 || double(dn.used + c.size) / double(dn.cap) > _cfg.critical) {
+        if (_shards[m.src].node != _shards[m.dst].node && _nodes[_shards[m.dst].node].cap <= 0) {
             return false;
         }
         return feasible(m.cand, m.dst);
@@ -868,12 +872,23 @@ private:
         return feasible(cand, dst);
     }
 
-    // Whether shard `dst` can take a tablet from shard `src` at all: its node has
-    // capacity and is below the safety threshold, or less full than the node of `src`.
-    // The generators leave out pairs which fail this, so that they do not use up the
-    // shortlists.
+    // Whether shard `src` has streaming slots left to send `w` tablets.
+    bool can_send(uint32_t src, size_t w = 1) const {
+        return slot_free(_shards[src].read_load, w, _cfg.max_read_streaming_load);
+    }
+
+    // Whether shard `dst` has streaming slots left to receive `w` tablets.
+    bool can_receive(uint32_t dst, size_t w = 1) const {
+        return slot_free(_shards[dst].write_load, w, _cfg.max_write_streaming_load);
+    }
+
+    // A cheap pre-filter of ok() and safe() for the generators, so that pairs which cannot
+    // pass do not take shortlist places.
     bool open_for(uint32_t src, uint32_t dst) const {
         const auto& dh = _shards[dst];
+        if (!can_receive(dst)) {
+            return false;
+        }
         const auto sn = _shards[src].node;
         if (sn == dh.node) {
             return true;
@@ -987,7 +1002,7 @@ private:
                     }
                     co_await coroutine::maybe_yield();
                     const auto& ids = cands(src, t);
-                    if (ids.empty() || (above_floor && count_of(t, src) <= lo(t, src))) {
+                    if (ids.empty() || (above_floor && count_of(t, src) <= lo(t, src)) || !can_send(src)) {
                         continue;
                     }
                     dsts.clear();
@@ -1086,7 +1101,7 @@ private:
             for (const auto& [neg_e, neg_s] : srcs_by_excess) {
                 const auto src = uint32_t(-neg_s);
                 const auto& ids = cands(src, t);
-                if (ids.empty()) {
+                if (ids.empty() || !can_send(src)) {
                     continue;
                 }
                 co_await coroutine::maybe_yield();
@@ -1173,7 +1188,7 @@ private:
                 std::optional<uint32_t> src;
                 std::tuple<int64_t, bool, double, uint32_t> src_key;
                 for (auto s : donors) {
-                    if (!open_for(s, dst) || !any_acceptable(cands(s, t), dst)) {
+                    if (!can_send(s) || !open_for(s, dst) || !any_acceptable(cands(s, t), dst)) {
                         continue;
                     }
                     const auto node = _shards[s].node;
@@ -1273,7 +1288,7 @@ private:
                     co_await coroutine::maybe_yield();
                     const auto src_node = _shards[src].node;
                     for (auto dst : dsts) {
-                        if (dst == src || !open_for(src, dst)) {
+                        if (dst == src || !can_send(src) || !open_for(src, dst)) {
                             continue;
                         }
                         const auto dst_node = _shards[dst].node;
@@ -1411,6 +1426,9 @@ private:
 
     void commit(const graded& g) {
         for (const auto& m : g.mv) {
+            const size_t w = _pool[m.cand].count;
+            _shards[m.src].read_load += w;
+            _shards[m.dst].write_load += w;
             if (keeps_copy(m)) {
                 _nodes[_shards[m.src].node].sent += _pool[m.cand].size;
             }
