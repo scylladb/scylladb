@@ -1070,7 +1070,10 @@ struct hash<interval<T>> {
     using argument_type = interval<T>;
     using result_type = decltype(std::hash<T>()(std::declval<T>()));
     result_type operator()(argument_type const& s) const {
-        return hash<wrapping_interval<T>>()(s);
+        auto hash = std::hash<T>();
+        auto left = s.start() ? hash(s.start()->value()) : 0;
+        auto right = s.end() ? hash(s.end()->value()) : 0;
+        return 31 * left + right;
     }
 };
 
