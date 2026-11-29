@@ -29,6 +29,7 @@ namespace service::sblb {
 
 struct engine_config {
     double inter_factor = 4.0; // an inter-node byte costs this many intra-node bytes in the tie-break
+    size_t k_dst = 4;          // shortlist length of the per-table generators
 
     double gamma = 0.02;       // minimal relief per move for a candidate to be accepted
 };
