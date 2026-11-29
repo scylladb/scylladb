@@ -147,10 +147,12 @@ void chunk_records::iterator::read_next() {
     } catch (const std::runtime_error&) {
         std::throw_with_nested(std::runtime_error(fmt::format("Cannot read the record at offset {} of {}", record_offset, segment_id)));
     }
+    // The record frames of a chunk fill the part of its body before the schema table, and the body
+    // CRC matches, so a record frame that does not fit in the rest of that part means a bug in the
+    // writer. A scan that stopped there would lose the records after the frame without notice.
     if (!record) {
-        logstor_logger.warn("Skipped the rest of a chunk of {}: the record frame at offset {} does not fit in the chunk body, which matches its CRC. "
-                "The segment is corrupt; the records from this offset to the end of the chunk are lost.", segment_id, record_offset);
-        return;
+        throw std::runtime_error(fmt::format("Cannot read the record at offset {} of {}, because its record frame does not fit in the record frames of the chunk",
+                record_offset, segment_id));
     }
 
     // Compaction and the separator take the mapping of the record's version from the registry, which
