@@ -1340,7 +1340,29 @@ public:
     friend in_memory_config_type;
 
     service::session_id being_repaired;
+    // In-memory state of an sstable received by tablet file streaming.
+    // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
+    enum class stream_state : uint8_t {
+        // Not received by file streaming.
+        none,
+        // The streaming of the sstable's tablet is in progress. Compaction of any kind must
+        // leave the sstable alone.
+        pending_completion,
+        // The streaming completed. The sstable is still not off-strategy's to reshape.
+        completed,
+    };
+private:
+    stream_state _stream_state = stream_state::none;
 public:
+    bool is_pending_stream_completion() const noexcept {
+        return _stream_state == stream_state::pending_completion;
+    }
+    bool is_file_streamed() const noexcept {
+        return _stream_state != stream_state::none;
+    }
+    void set_stream_state(stream_state state) noexcept {
+        _stream_state = state;
+    }
     void mark_as_being_repaired(const service::session_id& id);
     int64_t update_repaired_at(int64_t repaired_at);
     future<> copy_components(const sstable& src);

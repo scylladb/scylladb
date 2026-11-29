@@ -254,6 +254,10 @@ public:
     // another. If this fails, nothing is changed.
     future<> set_run_identifier(std::vector<sstables::shared_sstable> sstables, sstables::run_id run_identifier);
 
+    // Moves the sstables pending stream completion from the maintenance set into the main set,
+    // atomically, and clears their mark. Returns true if any sstable was moved.
+    future<bool> integrate_streamed_sstables();
+
     // Merges all sstables from another group into this one.
     future<> merge_sstables_from(compaction_group& group);
 
