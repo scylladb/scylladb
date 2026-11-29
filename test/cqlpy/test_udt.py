@@ -11,14 +11,18 @@
 # have a few tests that didn't fit elsewhere.
 #############################################################################
 
+import re
+import struct
 import time
+from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
 import pytest
-from cassandra.protocol import InvalidRequest
-from .util import new_test_keyspace, new_test_table, unique_key_int, unique_name, new_type
+from cassandra.cqltypes import BytesType, UserType
+from cassandra.protocol import InvalidRequest, ResultMessage
+from .util import new_test_keyspace, new_test_table, unique_key_int, unique_name, new_type, new_cql, new_function, is_scylla, config_value_context
 from . import nodetool
 
 # In test_select_collection_element.py we test that we can select
@@ -313,3 +317,385 @@ def test_udt_complex_data_types(cql, test_keyspace):
         assert select('named_sinks') == {'namedsink1': expected_sink1, 'namedsink2': expected_sink2, 'namedsink3': expected_sink3}
         cql.execute(f"UPDATE {table} SET mylist = ['nine', 'ten', 'eleven'] WHERE key1 = 'row1'")
         assert select('mylist') == ['nine', 'ten', 'eleven']
+
+#############################################################################
+# The following tests check UDT values byte-for-byte, e.g., that a frozen UDT
+# written before ALTER TYPE ADD keeps its original (shorter) serialization.
+#############################################################################
+
+# Makes the driver treat every UDT, in results and bind markers, as a blob,
+# so tests can check and send exact serialized values.
+@pytest.fixture
+def udt_as_blob(monkeypatch):
+    read_type = ResultMessage.read_type
+    def blob_read_type(cls, f, user_type_map):
+        t = read_type(f, user_type_map)
+        return BytesType if isinstance(t, type) and issubclass(t, UserType) else t
+    monkeypatch.setattr(ResultMessage, 'read_type', classmethod(blob_read_type))
+
+def i32(x):
+    return struct.pack('>i', x)
+
+def i64(x):
+    return struct.pack('>q', x)
+
+def txt(s):
+    return s.encode()
+
+# Serializes a UDT (or tuple) value from its already serialized fields;
+# None is a null field.
+def udt_blob(*fields):
+    return b''.join(struct.pack('>i', -1) if f is None else struct.pack('>i', len(f)) + f for f in fields)
+
+def assert_rows_ignore_order(result, expected):
+    assert Counter(map(tuple, result)) == Counter(expected)
+
+# Runs check() before and after flushing the table to sstables.
+def before_and_after_flush(cql, table, check):
+    check()
+    nodetool.flush(cql, table)
+    check()
+
+# On Scylla, also checks the exact error message.
+def assert_invalid_message(cql, stmt, msg, **kwargs):
+    with pytest.raises(InvalidRequest) as excinfo:
+        cql.execute(stmt, **kwargs)
+    if is_scylla(cql):
+        assert str(excinfo.value).endswith(f'message="{msg}"')
+
+def test_user_type_nested(cql, test_keyspace):
+    with new_type(cql, test_keyspace, '(f1 int)') as ut1:
+        with new_type(cql, test_keyspace, f'(f2 frozen<{ut1}>)'):
+            pass
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_user_type_reversed(cql, test_keyspace):
+    with new_type(cql, test_keyspace, '(a int)') as typ:
+        with new_test_table(cql, test_keyspace, f'a int, b frozen<{typ}>, primary key ((a), b)', ' with clustering order by (b desc)') as table:
+            cql.execute(f'insert into {table} (a, b) values (1, (2))')
+            assert list(cql.execute(f'select a, b.a from {table}')) == [(1, 2)]
+
+# Cassandra 5.0 fails a tuple literal for a UDT column with ClassCastException.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_user_type(cql, test_keyspace, udt_as_blob, cassandra_bug):
+    with new_type(cql, test_keyspace, '(my_int int, my_bigint bigint, my_text text)') as ut1:
+        with new_test_table(cql, test_keyspace, f'id int primary key, t frozen<{ut1}>') as table:
+            cql.execute(f"insert into {table} (id, t) values (1, (1001, 2001, 'abc1'))")
+            assert list(cql.execute(f'select t.my_int, t.my_bigint, t.my_text from {table} where id = 1')) == [(1001, 2001, 'abc1')]
+            cql.execute(f"update {table} set t = {{ my_int: 1002, my_bigint: 2002, my_text: 'abc2' }} where id = 1")
+            assert list(cql.execute(f'select t.my_int, t.my_bigint, t.my_text from {table} where id = 1')) == [(1002, 2002, 'abc2')]
+            cql.execute(f"insert into {table} (id, t) values (2, (frozen<{ut1}>)(2001, 3001, 'abc4'))")
+            assert list(cql.execute(f'select t from {table} where id = 2')) == [(udt_blob(i32(2001), i64(3001), txt('abc4')),)]
+
+def test_invalid_user_type_statements(cql, test_keyspace):
+    ks = test_keyspace
+    def bad_table():
+        return f'{ks}.{unique_name()}'
+    with new_type(cql, ks, '(a int)') as ut1:
+        _, ut1_name = ut1.split('.')
+        # non-frozen UDTs can't be part of primary key
+        assert_invalid_message(cql, f'create table {bad_table()} (a {ut1} primary key, b int)',
+            'Invalid non-frozen user-defined type for PRIMARY KEY component a')
+        assert_invalid_message(cql, f'create table {bad_table()} (a int, b {ut1}, c int, primary key (a, b))',
+            'Invalid non-frozen user-defined type for PRIMARY KEY component b')
+
+        # non-frozen UDTs can't be inside collections, in create table statements...
+        assert_invalid_message(cql, f'create table {bad_table()} (a int primary key, b list<{ut1}>)',
+            f'Non-frozen user types or collections are not allowed inside collections: list<{ut1}>')
+        assert_invalid_message(cql, f'create table {bad_table()} (a int primary key, b set<{ut1}>)',
+            f'Non-frozen user types or collections are not allowed inside collections: set<{ut1}>')
+        assert_invalid_message(cql, f'create table {bad_table()} (a int primary key, b map<int, {ut1}>)',
+            f'Non-frozen user types or collections are not allowed inside collections: map<int, {ut1}>')
+        assert_invalid_message(cql, f'create table {bad_table()} (a int primary key, b map<{ut1}, int>)',
+            f'Non-frozen user types or collections are not allowed inside collections: map<{ut1}, int>')
+        # ... and in user type definitions
+        assert_invalid_message(cql, f'create type {bad_table()} (a int, b list<{ut1}>)',
+            f'Non-frozen user types or collections are not allowed inside collections: list<{ut1}>')
+
+        # non-frozen UDTs can't be inside UDTs
+        assert_invalid_message(cql, f'create type {bad_table()} (a int, b {ut1})',
+            'A user type cannot contain non-frozen user type fields')
+
+        # table cannot refer to UDT in another keyspace
+        with new_test_keyspace(cql, "with replication={'class':'NetworkTopologyStrategy','replication_factor':1}") as ks2:
+            with new_type(cql, ks2, '(a int)') as ks2_ut2:
+                msg = (f'Statement on keyspace {ks} cannot refer to a user type in keyspace {ks2}; '
+                       'user types can only be used in the keyspace they are defined in')
+                assert_invalid_message(cql, f'create table {bad_table()} (a int primary key, b {ks2_ut2})', msg)
+                assert_invalid_message(cql, f'create table {bad_table()} (a int primary key, b frozen<{ks2_ut2}>)', msg)
+
+        # can't reference non-existing UDT
+        ut2 = unique_name()
+        assert_invalid_message(cql, f'create table {bad_table()} (a int primary key, b {ut2})', f'Unknown type {ks}.{ut2}')
+        assert_invalid_message(cql, f'create type {bad_table()} (a int, b list<{ut2}>)', f'Unknown type {ks}.{ut2}')
+
+        # can't delete fields of frozen UDT or non-UDT columns
+        with new_test_table(cql, ks, f'a int primary key, b frozen<{ut1}>, c int') as cf1:
+            assert_invalid_message(cql, f'delete b.a from {cf1} where a = 0',
+                'Frozen UDT column b does not support field deletions')
+            assert_invalid_message(cql, f'delete c.a from {cf1} where a = 0',
+                'Invalid deletion operation for non-UDT column c')
+
+            # can't update fields of frozen UDT or non-UDT columns
+            assert_invalid_message(cql, f'update {cf1} set b.a = 0 where a = 0',
+                'Invalid operation (b.a = 0) for frozen UDT column b')
+            assert_invalid_message(cql, f'update {cf1} set c.a = 0 where a = 0',
+                'Invalid operation (c.a = 0) for non-UDT column c')
+
+        with new_test_table(cql, ks, f'a int primary key, b {ut1}, c int') as cf2:
+            # can't delete or update non-existing fields of UDT columns
+            assert_invalid_message(cql, f'delete b.foo from {cf2} where a = 0',
+                'UDT column b does not have a field named foo')
+            assert_invalid_message(cql, f'update {cf2} set b.foo = 0 where a = 0',
+                'UDT column b does not have a field named foo')
+
+            # can't insert UDT with non-existing fields
+            assert_invalid_message(cql, f'insert into {cf2} (a, b, c) VALUES (0, {{a:0,foo:0}}, 0)',
+                f"Unknown field 'foo' in value of user defined type {ut1_name}")
+            assert_invalid_message(cql, f'insert into {cf2} (a, b, c) VALUES (0, (0, 0), 0)',
+                f'Invalid tuple literal for b: too many elements. Type {ut1_name} expects 1 but got 2')
+
+    # non-frozen UDTs can't contain non-frozen collections
+    with new_type(cql, ks, '(a int, b list<int>)') as ut3:
+        assert_invalid_message(cql, f'create table {bad_table()} (a int primary key, b {ut3})',
+            'Non-frozen UDTs with nested non-frozen collections are not supported')
+
+    # Scylla's own limit on the number of fields, Cassandra has none.
+    if is_scylla(cql):
+        # Huge schema changes are slow in debug builds.
+        with config_value_context(cql, 'group0_raft_op_timeout_in_ms', '600000'):
+            n = (1 << 15) - 1
+            assert_invalid_message(cql, f"create type {bad_table()} ({', '.join(f'a{i} int' for i in range(n + 1))})",
+                f'A user type cannot have more than {n} fields', timeout=600)
+            ut4 = f'{ks}.{unique_name()}'
+            cql.execute(f"create type {ut4} ({', '.join(f'a{i} int' for i in range(1, n + 1))})", timeout=600)
+            try:
+                assert_invalid_message(cql, f'alter type {ut4} add b int',
+                    f'Cannot add new field to type {ut4}: maximum number of fields reached', timeout=600)
+            finally:
+                cql.execute(f'drop type {ut4}', timeout=600)
+
+    # can't drop a type used by a table or by another type
+    with new_type(cql, ks, '(a int)') as ut5:
+        with new_test_table(cql, ks, f'a int primary key, b {ut5}') as cf3:
+            assert_invalid_message(cql, f'drop type {ut5}', f'Cannot drop user type {ut5} as it is still used by table {cf3}')
+    with new_type(cql, ks, '(a int)') as ut6:
+        with new_type(cql, ks, f'(b frozen<{ut6}>)') as ut7:
+            _, ut7_name = ut7.split('.')
+            assert_invalid_message(cql, f'drop type {ut6}', f'Cannot drop user type {ut6} as it is still used by user type {ut7_name}')
+
+    # cannot add duration field to UDT used in clustering keys (issue #12913);
+    # Cassandra allows it.
+    if not is_scylla(cql):
+        return
+    with new_type(cql, ks, '(a int, b int)') as ut8:
+        with new_test_table(cql, ks, f'pk int, ck frozen<{ut8}>, primary key(pk, ck)') as cf4:
+            assert_invalid_message(cql, f'alter type {ut8} add d duration',
+                f'Cannot add new field to type {ut8} because it is used in the clustering key column ck of table {cf4} where durations are not allowed')
+
+# Lua UDFs are Scylla-only.
+def test_drop_user_type_used_in_udf(cql, test_keyspace, scylla_only):
+    with new_type(cql, test_keyspace, '(a int)') as ut:
+        _, ut_name = ut.split('.')
+        with new_function(cql, test_keyspace, f"(a int) called on null input returns {ut_name} language lua as 'return {{a = 42}}'") as f1:
+            assert_invalid_message(cql, f'drop type {ut}', f'Cannot drop user type {ut} as it is still used by function {test_keyspace}.{f1}')
+        with new_function(cql, test_keyspace, f"(a {ut_name}) called on null input returns int language lua as 'return 42'") as f2:
+            assert_invalid_message(cql, f'drop type {ut}', f'Cannot drop user type {ut} as it is still used by function {test_keyspace}.{f2}')
+
+# Cassandra 5.0 fails a tuple literal for a UDT column with ClassCastException.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+@pytest.mark.parametrize('frozen', [True, False])
+def test_alter_user_type(cql, test_keyspace, frozen, udt_as_blob, cassandra_bug):
+    with new_type(cql, test_keyspace, '(b text)') as ut:
+        with new_test_table(cql, test_keyspace, f"a int primary key, b {f'frozen<{ut}>' if frozen else ut}") as table:
+            cql.execute(f"insert into {table} (a, b) values (1, {{b:'1'}})")
+            assert_rows_ignore_order(cql.execute(f'select b.b from {table}'), [('1',)])
+
+            cql.execute(f'alter type {ut} add a int')
+            cql.execute(f"insert into {table} (a, b) values (2, {{a:2,b:'22'}})")
+            # A frozen value keeps the fields it was written with.
+            row1 = udt_blob(txt('1')) if frozen else udt_blob(txt('1'), None)
+            assert_rows_ignore_order(cql.execute(f'select * from {table}'), [
+                (1, row1),
+                (2, udt_blob(txt('22'), i32(2))),
+            ])
+            # Cassandra can't filter on a non-frozen UDT.
+            if frozen or is_scylla(cql):
+                assert_rows_ignore_order(cql.execute(f"select * from {table} where b={{b:'1'}} allow filtering"), [(1, row1)])
+            assert_rows_ignore_order(cql.execute(f'select b.a from {table}'), [(None,), (2,)])
+
+            nodetool.flush(cql, table)
+            cql.execute(f'alter type {ut} add c int')
+            row1 = udt_blob(txt('1')) if frozen else udt_blob(txt('1'), None, None)
+            row2 = udt_blob(txt('22'), i32(2)) if frozen else udt_blob(txt('22'), i32(2), None)
+            assert_rows_ignore_order(cql.execute(f'select * from {table}'), [(1, row1), (2, row2)])
+
+            cql.execute(f'alter type {ut} rename b to foo')
+            cql.execute(f"insert into {table} (a, b) values (3, ('333', 3, 3))")
+            cql.execute(f"insert into {table} (a, b) values (4, {{foo:'4444',c:4}})")
+            def check():
+                assert_rows_ignore_order(cql.execute(f'select * from {table}'), [
+                    (1, row1),
+                    (2, row2),
+                    (3, udt_blob(txt('333'), i32(3), i32(3))),
+                    (4, udt_blob(txt('4444'), None, i32(4))),
+                ])
+                assert_rows_ignore_order(cql.execute(f'select b.foo from {table}'), [('1',), ('22',), ('333',), ('4444',)])
+            before_and_after_flush(cql, table, check)
+
+# Cassandra 5.0 fails a tuple literal for a UDT column with ClassCastException.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+@pytest.mark.parametrize('frozen', [True, False])
+def test_user_type_insert_delete(cql, test_keyspace, frozen, udt_as_blob, cassandra_bug):
+    with new_type(cql, test_keyspace, '(a int, b text, c bigint)') as ut:
+        with new_test_table(cql, test_keyspace, f"a int primary key, b {f'frozen<{ut}>' if frozen else ut}") as table:
+            cql.execute(f"insert into {table} (a, b) values (1, {{a:1, b:'text1', c:1}})")
+            cql.execute(f"insert into {table} (a, b) values (2, {{a:2, c:2}})")
+            cql.execute(f"insert into {table} (a, b) values (3, {{b:'text3', c:3}})")
+            cql.execute(f"insert into {table} (a, b) values (4, {{a:4, b:'text4'}})")
+            cql.execute(f"insert into {table} (a, b) values (5, null)")
+            cql.execute(f"insert into {table} (a, b) values (6, {{a:null}})")
+            cql.execute(f"insert into {table} (a, b) values (7, (7))")
+            cql.execute(f"insert into {table} (a, b) values (8, (8, null, 8))")
+            cql.execute(f"insert into {table} (a, b) values (9, (9, 'text9'))")
+
+            # A frozen tuple literal keeps only the fields it was given, and a
+            # non-frozen UDT with all fields null is null.
+            def check():
+                assert_rows_ignore_order(cql.execute(f'select * from {table}'), [
+                    (1, udt_blob(i32(1), txt('text1'), i64(1))),
+                    (2, udt_blob(i32(2), None, i64(2))),
+                    (3, udt_blob(None, txt('text3'), i64(3))),
+                    (4, udt_blob(i32(4), txt('text4'), None)),
+                    (5, None),
+                    (6, udt_blob(None, None, None) if frozen else None),
+                    (7, udt_blob(i32(7)) if frozen else udt_blob(i32(7), None, None)),
+                    (8, udt_blob(i32(8), None, i64(8))),
+                    (9, udt_blob(i32(9), txt('text9')) if frozen else udt_blob(i32(9), txt('text9'), None)),
+                ])
+                assert_rows_ignore_order(cql.execute(f'select b.b from {table}'),
+                    [('text1',), (None,), ('text3',), ('text4',), (None,), (None,), (None,), (None,), ('text9',)])
+            before_and_after_flush(cql, table, check)
+
+            cql.execute(f'delete b from {table} where a in (1,2,3,4,5,6,7,8,9)')
+            before_and_after_flush(cql, table, lambda: assert_rows_ignore_order(cql.execute(f'select b.b from {table}'), [(None,)] * 9))
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_nonfrozen_user_type_set_field(cql, test_keyspace, udt_as_blob):
+    with new_type(cql, test_keyspace, '(a int, b int)') as ut_inner, \
+         new_type(cql, test_keyspace, '(a int, b text, c bigint)') as ut, \
+         new_test_table(cql, test_keyspace, f'a int primary key, b {ut}') as table:
+        def check(where, expected):
+            before_and_after_flush(cql, table, lambda: assert_rows_ignore_order(cql.execute(f'select * from {table} {where}'), expected))
+
+        cql.execute(f"insert into {table} (a, b) values (1, {{a:1, b:'text1', c:1}})")
+        cql.execute(f"insert into {table} (a, b) values (2, null)")
+        cql.execute(f"insert into {table} (a, b) values (3, {{a:null}})")
+        check('where a = 2', [(2, None)])
+
+        cql.execute(f'update {table} set b.b = null where a in (2,3)')
+        check('where a in (2, 3)', [(2, None), (3, None)])
+
+        cql.execute(f"update {table} set b.b = 'text' where a = 1")
+        cql.execute(f'update {table} set b.a = 2 where a = 2')
+        cql.execute(f'update {table} set b.c = 2 where a = 2')
+        cql.execute(f'update {table} set b.c = 3 where a = 3')
+        check('', [
+            (1, udt_blob(i32(1), txt('text'), i64(1))),
+            (2, udt_blob(i32(2), None, i64(2))),
+            (3, udt_blob(None, None, i64(3))),
+        ])
+
+        cql.execute(f'update {table} set b.a = null where a = 1')
+        check('where a = 1', [(1, udt_blob(None, txt('text'), i64(1)))])
+
+        cql.execute(f'delete b.c from {table} where a in (1,2,3)')
+        check('', [
+            (1, udt_blob(None, txt('text'), None)),
+            (2, udt_blob(i32(2), None, None)),
+            (3, None),
+        ])
+
+        cql.execute(f'delete b.b, b.a from {table} where a in (1,2)')
+        check('', [(1, None), (2, None), (3, None)])
+
+        cql.execute(f'alter type {ut} rename a to foo')
+        cql.execute(f'alter type {ut} add d frozen<{ut_inner}>')
+        assert_rows_ignore_order(cql.execute(f'select * from {table}'), [(1, None), (2, None), (3, None)])
+
+        cql.execute(f'update {table} set b.foo = 1 where a = 1')
+        cql.execute(f'update {table} set b.d = {{a:1, b:2}} where a = 2')
+        check('', [
+            (1, udt_blob(i32(1), None, None, None)),
+            (2, udt_blob(None, None, None, udt_blob(i32(1), i32(2)))),
+            (3, None),
+        ])
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_nonfrozen_user_types_prepared(cql, test_keyspace, udt_as_blob):
+    with new_type(cql, test_keyspace, '(a int, b text, c bigint)') as ut, \
+         new_test_table(cql, test_keyspace, f'a int primary key, b {ut}') as table:
+        insert = cql.prepare(f'insert into {table} (a, b) values (?, ?)')
+        cql.execute(insert, [1, udt_blob(i32(1), txt('text1'), None)])
+        cql.execute(insert, [2, udt_blob(i32(2), None, i64(2))])
+        # A value with no fields at all.
+        cql.execute(insert, [3, udt_blob()])
+        assert_rows_ignore_order(cql.execute(f'select * from {table}'), [
+            (1, udt_blob(i32(1), txt('text1'), None)),
+            (2, udt_blob(i32(2), None, i64(2))),
+            (3, None),
+        ])
+
+        # Cassandra can't filter on a non-frozen UDT.
+        if is_scylla(cql):
+            select_in = cql.prepare(f'select * from {table} where b in ? allow filtering')
+            assert_rows_ignore_order(cql.execute(select_in, [[udt_blob(i32(1), txt('text1'), None), udt_blob()]]),
+                [(1, udt_blob(i32(1), txt('text1'), None))])
+
+        # A tuple<int, text, bigint> value is serialized like the UDT.
+        cql.execute(insert, [4, udt_blob(i32(4), txt('text4'), i64(4))])
+        assert_rows_ignore_order(cql.execute(f'select * from {table} where a = 4'), [(4, udt_blob(i32(4), txt('text4'), i64(4)))])
+
+# Cassandra 5.0 fails a bound UDT value with too many fields with a server
+# error (MarshalException) instead of InvalidRequest.
+def test_nonfrozen_user_type_prepared_too_many_fields(cql, test_keyspace, udt_as_blob, cassandra_bug):
+    with new_type(cql, test_keyspace, '(a int, b text, c bigint)') as ut, \
+         new_test_table(cql, test_keyspace, f'a int primary key, b {ut}') as table:
+        insert = cql.prepare(f'insert into {table} (a, b) values (?, ?)')
+        with pytest.raises(InvalidRequest, match=re.escape('contained too many fields (expected 3, got 4)')):
+            cql.execute(insert, [4, udt_blob(i32(4), txt('text4'), i64(4), i32(5))])
+
+# Same as Cassandra's sandwichBetweenUDTs (ported to cassandra_tests/), which
+# needs a driver supporting vectors of variable-width types.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_vector_between_user_types(cql, test_keyspace, udt_as_blob):
+    with new_type(cql, test_keyspace, '(y int)') as b, \
+         new_type(cql, test_keyspace, f'(z vector<frozen<{b}>, 2>)') as a, \
+         new_test_table(cql, test_keyspace, f'pk int primary key, value {a}') as table:
+        # Each variable-size vector element is prefixed by its unsigned vint length.
+        vector = b''.join(bytes([len(e)]) + e for e in (udt_blob(i32(1)), udt_blob(i32(2))))
+        cql.execute(cql.prepare(f'insert into {table} (pk, value) values (0, ?)'), [udt_blob(vector)])
+        assert list(cql.execute(f'select * from {table}')) == [(0, udt_blob(vector))]
+
+# Reproduces issue #5544: CREATE TABLE failed with "Unknown type" for a quoted
+# (case-sensitive) type name.
+def test_user_type_quoted(cql, test_keyspace):
+    with new_type(cql, test_keyspace, '(country_code int, number text)', name='"PHone"'):
+        # Unqualified, as in the issue: resolved via the table's keyspace.
+        for pn in ('"PHone"', 'frozen<"PHone">', 'frozen<list<"PHone">>'):
+            with new_test_table(cql, test_keyspace, f'pk blob, pn {pn}, PRIMARY KEY (pk)'):
+                pass
+
+# CREATE, ALTER and DROP TYPE without a keyspace name use the session's keyspace.
+def test_user_type_unqualified(cql, test_keyspace):
+    ut = unique_name()
+    fields = f"SELECT field_names FROM system_schema.types WHERE keyspace_name = '{test_keyspace}' AND type_name = '{ut}'"
+    with new_cql(cql) as ncql:
+        ncql.execute(f'USE {test_keyspace}')
+        ncql.execute(f'CREATE TYPE {ut} (a int)')
+        try:
+            ncql.execute(f'ALTER TYPE {ut} ADD b int')
+            assert list(cql.execute(fields).one().field_names) == ['a', 'b']
+        finally:
+            ncql.execute(f'DROP TYPE {ut}')
+    assert not list(cql.execute(fields))
