@@ -11,6 +11,10 @@
 #include <seastar/core/bitops.hh>
 #include <seastar/core/byteorder.hh>
 
+#include <algorithm>
+#include <bit>
+#include <cstdint>
+
 namespace utils {
 
 /*
@@ -94,7 +98,7 @@ inline void uleb64_express_encode(char*& pos, uint32_t val, size_t encoded_size,
 
 template <typename Poison, typename Unpoison>
 requires std::is_invocable<Poison, const char*, size_t>::value && std::is_invocable<Unpoison, const char*, size_t>::value
-inline uint32_t uleb64_decode_forwards(const char*& pos, Poison&& poison, Unpoison&& unpoison) noexcept {
+inline uint32_t uleb64_decode_forwards_bytewise(const char*& pos, Poison&& poison, Unpoison&& unpoison) noexcept {
     uint32_t n = 0;
     unsigned shift = 0;
     auto p = pos; // avoid aliasing; p++ doesn't touch memory
@@ -115,7 +119,7 @@ inline uint32_t uleb64_decode_forwards(const char*& pos, Poison&& poison, Unpois
 
 template <typename Poison, typename Unpoison>
 requires std::is_invocable<Poison, const char*, size_t>::value && std::is_invocable<Unpoison, const char*, size_t>::value
-inline uint32_t uleb64_decode_bacwards(const char*& pos, Poison&& poison, Unpoison&& unpoison) noexcept {
+inline uint32_t uleb64_decode_backwards_bytewise(const char*& pos, Poison&& poison, Unpoison&& unpoison) noexcept {
     uint32_t n = 0;
     uint8_t b;
     auto p = pos; // avoid aliasing; --p doesn't touch memory
@@ -128,6 +132,87 @@ inline uint32_t uleb64_decode_bacwards(const char*& pos, Poison&& poison, Unpois
     poison(p, pos - p);
     pos = p;
     return n;
+}
+
+// Collects the 6-bit payload groups of up to 8 encoded bytes, held
+// little-endian in `w` with the first byte of the encoding in the least
+// significant byte, into the decoded value. Payload bits beyond the
+// 32nd are discarded, matching the bytewise decoders.
+inline uint32_t uleb64_gather_payload(uint64_t w) noexcept {
+    w &= 0x3f3f3f3f3f3f3f3f;
+    // pairs of 6-bit groups -> 12-bit groups in 16-bit lanes
+    w = (w & 0x003f003f003f003f) | ((w & 0x3f003f003f003f00) >> 2);
+    // pairs of 12-bit groups -> 24-bit groups in 32-bit lanes
+    w = (w & 0x00000fff00000fff) | ((w & 0x0fff00000fff0000) >> 4);
+    // pair of 24-bit groups -> 48 bits
+    w = (w & 0x0000000000ffffff) | ((w & 0x00ffffff00000000) >> 8);
+    return uint32_t(w);
+}
+
+// Decodes the value starting at `pos` and advances `pos` past it.
+//
+// The encoding must lie within [pos, readable_end), and memory in
+// [min(pos, readable_end - 8), readable_end) must be readable.
+//
+// Outside ASAN builds, encodings of up to 8 bytes are decoded without
+// data-dependent branches, by reading the 8-byte window that starts at
+// `pos` (or that ends at `readable_end`, if it is closer). Longer
+// (padded) encodings fall back to a bytewise loop. ASAN builds always
+// use the bytewise loop, since the window may cover poisoned memory.
+template <typename Poison, typename Unpoison>
+requires std::is_invocable<Poison, const char*, size_t>::value && std::is_invocable<Unpoison, const char*, size_t>::value
+inline uint32_t uleb64_decode_forwards(const char*& pos, const char* readable_end, Poison&& poison, Unpoison&& unpoison) noexcept {
+#ifndef SEASTAR_ASAN_ENABLED
+    auto window_start = std::min(reinterpret_cast<uintptr_t>(pos), reinterpret_cast<uintptr_t>(readable_end) - sizeof(uint64_t));
+    auto skipped_bytes = reinterpret_cast<uintptr_t>(pos) - window_start;
+    // Bytes past readable_end are shifted in as zeros, so they contain no terminator.
+    uint64_t w = seastar::read_le<uint64_t>(reinterpret_cast<const char*>(window_start)) >> (skipped_bytes * 8);
+    uint64_t terminators = w & 0x8080808080808080;
+    if (!terminators) [[unlikely]] {
+        return uleb64_decode_forwards_bytewise(pos, poison, unpoison);
+    }
+    auto terminator_bit = std::countr_zero(terminators);
+    // All bits up to and including the first terminator, i.e. the encoding's bytes
+    uint64_t encoding_mask = terminators ^ (terminators - 1);
+    pos += terminator_bit / 8 + 1;
+    return uleb64_gather_payload(w & encoding_mask);
+#else
+    return uleb64_decode_forwards_bytewise(pos, poison, unpoison);
+#endif
+}
+
+// Decodes the value ending just before `pos` and moves `pos` back to its
+// start.
+//
+// The encoding must lie within [readable_start, pos), and memory in
+// [readable_start, max(pos, readable_start + 8)) must be readable.
+//
+// Outside ASAN builds, encodings of up to 8 bytes are decoded without
+// data-dependent branches, by reading the 8-byte window that ends at
+// `pos` (or that starts at `readable_start`, if it is closer). Longer
+// (padded) encodings fall back to a bytewise loop. ASAN builds always
+// use the bytewise loop, since the window may cover poisoned memory.
+template <typename Poison, typename Unpoison>
+requires std::is_invocable<Poison, const char*, size_t>::value && std::is_invocable<Unpoison, const char*, size_t>::value
+inline uint32_t uleb64_decode_bacwards(const char*& pos, const char* readable_start, Poison&& poison, Unpoison&& unpoison) noexcept {
+#ifndef SEASTAR_ASAN_ENABLED
+    auto window_start = std::max(reinterpret_cast<uintptr_t>(pos) - sizeof(uint64_t), reinterpret_cast<uintptr_t>(readable_start));
+    auto window_bytes = reinterpret_cast<uintptr_t>(pos) - window_start;
+    // Align the byte before pos with the most significant byte; bytes from
+    // pos onwards fall off, and zeros (with no start marker) are shifted in.
+    uint64_t w = seastar::read_le<uint64_t>(reinterpret_cast<const char*>(window_start)) << ((sizeof(uint64_t) - window_bytes) * 8);
+    uint64_t start_markers = w & 0x4040404040404040;
+    if (!start_markers) [[unlikely]] {
+        return uleb64_decode_backwards_bytewise(pos, poison, unpoison);
+    }
+    // The last start marker before pos begins the encoding; earlier
+    // markers belong to whatever precedes it.
+    auto start_byte = (63 - std::countl_zero(start_markers)) / 8;
+    pos -= sizeof(uint64_t) - start_byte;
+    return uleb64_gather_payload(w >> (start_byte * 8));
+#else
+    return uleb64_decode_backwards_bytewise(pos, poison, unpoison);
+#endif
 }
 
 } // namespace utils

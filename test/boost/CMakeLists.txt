@@ -338,6 +338,8 @@ add_scylla_test(vint_serialization_test
    LIBRARIES
      scylla-main
      utils)
+add_scylla_test(vle_test
+  KIND BOOST)
 add_scylla_test(virtual_table_mutation_source_test
   KIND SEASTAR)
 add_scylla_test(wasm_alloc_test
