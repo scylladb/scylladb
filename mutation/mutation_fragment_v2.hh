@@ -121,12 +121,17 @@ public:
         partition_end,
     };
 private:
+    // Allocated with only as much room for the union as its active member
+    // needs (see allocate_data()), so small fragments (e.g. partition_end)
+    // don't pay for the largest member.
     struct data {
-        data(reader_permit permit, kind _kind) :  _memory(permit.consume_memory()), _kind(_kind) { }
+        data(reader_permit permit, kind _kind, uint16_t allocation_size)
+            : _memory(permit.consume_memory()), _kind(_kind), _allocation_size(allocation_size) { }
         ~data() { }
 
         reader_permit::resource_units _memory;
         kind _kind;
+        uint16_t _allocation_size;
         union {
             static_row _static_row;
             clustering_row _clustering_row;
@@ -135,8 +140,19 @@ private:
             partition_end _partition_end;
         };
     };
+    struct data_deleter {
+        void operator()(data* d) const noexcept {
+            const auto size = d->_allocation_size;
+            d->~data();
+            // Sized deallocation: the allocation is not sizeof(data) bytes.
+            ::operator delete(static_cast<void*>(d), size);
+        }
+    };
+    using data_ptr = std::unique_ptr<data, data_deleter>;
+    static size_t allocation_size(kind k) noexcept;
+    static data_ptr allocate_data(reader_permit permit, kind k);
 private:
-    std::unique_ptr<data> _data;
+    data_ptr _data;
 
     mutation_fragment_v2() = default;
     explicit operator bool() const noexcept { return bool(_data); }
@@ -150,7 +166,7 @@ public:
 
     template<typename... Args>
     mutation_fragment_v2(clustering_row_tag_t, const schema& s, reader_permit permit, Args&&... args)
-        : _data(std::make_unique<data>(std::move(permit), kind::clustering_row))
+        : _data(allocate_data(std::move(permit), kind::clustering_row))
     {
         new (&_data->_clustering_row) clustering_row(std::forward<Args>(args)...);
         _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
@@ -163,7 +179,7 @@ public:
     mutation_fragment_v2(const schema& s, reader_permit permit, partition_end&& r);
 
     mutation_fragment_v2(const schema& s, reader_permit permit, const mutation_fragment_v2& o)
-        : _data(std::make_unique<data>(std::move(permit), o._data->_kind)) {
+        : _data(allocate_data(std::move(permit), o._data->_kind)) {
         switch (o._data->_kind) {
             case kind::static_row:
                 new (&_data->_static_row) static_row(s, o._data->_static_row);
@@ -342,7 +358,7 @@ public:
 
 private:
     size_t calculate_memory_usage(const schema& s) const {
-        return sizeof(data) + visit([&s] (auto& mf) -> size_t { return mf.external_memory_usage(s); });
+        return _data->_allocation_size + visit([&s] (auto& mf) -> size_t { return mf.external_memory_usage(s); });
     }
 };
 
