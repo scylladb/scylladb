@@ -281,3 +281,35 @@ def test_hash_only_equality_number_and_binary(dynamodb, need_vector_search_in_bo
 def test_number_compared_as_double(search):
     assert 'n0.3' not in search('n > :v', {':v': Decimal('0.29999999999999999')})
     assert 'n0.3' in search('n >= :v', {':v': Decimal('0.30000000000000001')})
+
+# The tests below are for operators which DynamoDB supports on INLINE_FILTER
+# attributes since 2026-11-20, but Alternator doesn't implement yet.
+
+# "<>" can be used on an INLINE_FILTER attribute of any type. Unlike "=",
+# it also matches an item which doesn't have the attribute at all ('none').
+@pytest.mark.xfail(reason='SCYLLADB-6702: Alternator does not support <>')
+def test_not_equal(search):
+    assert search('n <> :v', {':v': Decimal(1)}) == {'n2', 'n3', 'n0.3', 'none'}
+    assert search('s <> :v', {':v': 'a'}) == {'n2', 'n3', 'n0.3', 'none'}
+    assert search('b <> :v', {':v': b'\x01'}) == {'n2', 'n3', 'n0.3', 'none'}
+
+# OR can combine conditions on INLINE_FILTER attributes (but not a condition
+# on the HASH attribute, see test_hash_only_equality). The HASH condition is
+# ANDed with the OR group, as search() puts it in parentheses.
+@pytest.mark.xfail(reason='SCYLLADB-6702: Alternator does not support OR')
+def test_or(search):
+    assert search('n = :a OR s = :b', {':a': Decimal(1), ':b': 'c'}) == {'n1', 'n3'}
+
+# NOT negates a condition on an INLINE_FILTER attribute. Since "=" doesn't
+# match an item without the attribute, its negation does match it ('none').
+@pytest.mark.xfail(reason='SCYLLADB-6702: Alternator does not support NOT')
+def test_not(search):
+    assert search('NOT n = :v', {':v': Decimal(1)}) == {'n2', 'n3', 'n0.3', 'none'}
+
+# attribute_exists() and attribute_not_exists() are the only functions
+# allowed in a SearchConditionExpression, and check whether an item has the
+# given INLINE_FILTER attribute.
+@pytest.mark.xfail(reason='SCYLLADB-6702: Alternator does not support attribute_exists')
+def test_attribute_exists(search):
+    assert search('attribute_exists(n)') == {'n1', 'n2', 'n3', 'n0.3'}
+    assert search('attribute_not_exists(s)') == {'n0.3', 'none'}
