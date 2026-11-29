@@ -617,3 +617,9 @@ def test_like_bind_marker(cql, test_keyspace, scylla_only):
         assert list(cql.execute(stmt, ['_b_'])) == [('abc',)]
         assert list(cql.execute(stmt, ['%g'])) == []
         assert list(cql.execute(stmt, ['%c'])) == [('abc',)]
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_like_on_token(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 's text PRIMARY KEY') as table:
+        with pytest.raises(InvalidRequest, match='LIKE cannot be used with the token function'):
+            select(cql, table, "token(s) LIKE 'abc'")
