@@ -87,12 +87,11 @@ using schema_table_entries = utils::small_vector<ondisk::schema_table_entry, 2>;
 
 class scanned_chunk;
 
-// The records of a chunk body, in order. The range ends at the end of the body, or at the first
-// record frame that does not fit in the rest of the body, which only a corrupt chunk whose CRC
-// matches can hold. The iterator logs a warning at such a frame.
-// An increment of the iterator throws std::runtime_error at a record with an unknown flag, as
-// parse_record_frame() does, or at a record whose schema version the chunk does not list for the
-// record's table.
+// The records of a chunk body, in order. The range ends at the end of the record frames, before the
+// schema table.
+// An increment of the iterator throws std::runtime_error at a record frame that does not fit in the
+// rest of the record frames, at a record with an unknown flag, as parse_record_frame() does, and at
+// a record whose schema version the chunk does not list for the record's table.
 class chunk_records {
 public:
     class iterator {
