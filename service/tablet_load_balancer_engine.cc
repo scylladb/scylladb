@@ -150,7 +150,7 @@ void sort_unique(V& v) {
 }
 
 class engine {
-    using node_terms = std::array<double, 1>; // safety
+    using node_terms = std::array<double, 2>; // safety, node disk
 
     struct cand_entry {
         uint32_t handle;
@@ -198,6 +198,7 @@ class engine {
 
     const engine_config _cfg;
     const double _u_high; // _cfg.u_high, capped
+    persistent_state& _persistent;
     constraint_check _constraints;
     std::vector<node_input> _input; // consumed by build()
 
@@ -227,6 +228,8 @@ class engine {
     std::vector<double> _mn;                        // per node
 
     double _umean = 0;
+    double _band = 0;
+    bool _active = false;
     deltas _p{};
     deltas _scale{};
 
@@ -238,9 +241,10 @@ class engine {
     static const std::vector<uint32_t> _no_cands;
 
 public:
-    engine(const engine_config& cfg, std::vector<node_input> input, constraint_check constraints)
+    engine(const engine_config& cfg, persistent_state& st, std::vector<node_input> input, constraint_check constraints)
         : _cfg(cfg)
         , _u_high(std::min(cfg.u_high, max_u_high))
+        , _persistent(st)
         , _constraints(std::move(constraints))
         , _input(std::move(input))
     {
@@ -260,8 +264,8 @@ public:
         for (const auto& n : _nodes) {
             batch = std::max<size_t>(batch, n.nr_shards);
         }
-        elogger.debug("engine: {} nodes, {} shards, {} tables, {} candidates, P={}",
-                      _nodes.size(), _shards.size(), _tables.size(), _pool.size(), _p);
+        elogger.debug("engine: {} nodes, {} shards, {} tables, {} candidates, trigger={}, P={}",
+                      _nodes.size(), _shards.size(), _tables.size(), _pool.size(), _active, _p);
         while (out.size() < batch) {
             co_await coroutine::maybe_yield();
             auto best = co_await find_best();
@@ -471,6 +475,25 @@ private:
             _mn.push_back(std::max(double(_grand) * nfrac, 1.0));
         }
 
+        // Node-disk band and its Schmitt trigger. The measure always uses the inner band;
+        // the trigger only decides whether disk improvements count (see gate()).
+        double f = 1.0 - 0.75 * std::min(1.0, std::max(0.0, (_umean - 0.5) / 0.4));
+        double dev = 0;
+        for (uint32_t n = 0; n < _nodes.size(); ++n) {
+            if (_nodes[n].cap > 0) {
+                dev = std::max(dev, std::abs(util(n) - _umean));
+            }
+        }
+        _active = _persistent.disk_trigger_active;
+        const double disk_low = _cfg.disk_high * _cfg.disk_low_ratio;
+        if (_active && dev <= disk_low * f) {
+            _active = false;
+        } else if (!_active && dev > _cfg.disk_high * f) {
+            _active = true;
+        }
+        _persistent.disk_trigger_active = _active;
+        _band = disk_low * f;
+
         _p = co_await phi();
         for (size_t i = 0; i < nr_measures; ++i) {
             _scale[i] = std::max(1.0, std::abs(_p[i]));
@@ -502,6 +525,14 @@ private:
         // Past the knee: the tangent, so the term keeps a gradient however full.
         double slope = 2.0 * k * (knee - s) * (1.0 - s) / std::pow(1.0 - knee, 3);
         return k * std::pow((knee - s) / (1.0 - knee), 2) + slope * (u - knee);
+    }
+
+    double t_node(uint32_t n) const {
+        if (_nodes[n].cap <= 0) {
+            return 0.0;
+        }
+        double x = std::max(0.0, std::abs(util(n) - _umean) - _band);
+        return std::pow(x / _cfg.node_unit, 2);
     }
 
     double t_excess(uint32_t t, int64_t e) const {
@@ -544,7 +575,7 @@ private:
     }
 
     node_terms terms(uint32_t n) const {
-        return {t_safety(n)};
+        return {t_safety(n), t_node(n)};
     }
 
     const node_terms& current_terms(uint32_t n) {
@@ -560,6 +591,7 @@ private:
         for (uint32_t n = 0; n < _nodes.size(); ++n) {
             auto x = terms(n);
             p[0] += x[0];
+            p[2] += x[1];
         }
         double tab = 0;
         for (uint32_t t = 0; t < _tables.size(); ++t) {
@@ -653,6 +685,7 @@ private:
         deltas d{};
         for (size_t i = 0; i < nids.size(); ++i) {
             d[0] += after[i][0] - before[i][0];
+            d[2] += after[i][1] - before[i][1];
         }
         d[1] = after_t - before_t;
         return d;
@@ -680,6 +713,15 @@ private:
             c += double(_pool[m.cand].size) * (_shards[m.src].node != _shards[m.dst].node ? _cfg.inter_factor : 1.0);
         }
         return c;
+    }
+
+    // While the node-disk trigger is off, disk improvements do not count, but pushing a
+    // node further out of the band is still charged.
+    deltas gate(deltas d) const {
+        if (!_active && d[2] < 0) {
+            d[2] = 0.0;
+        }
+        return d;
     }
 
     // (improves?, key); a lower key is better.
@@ -812,7 +854,7 @@ private:
             return std::nullopt;
         }
         auto d = delta(mv);
-        auto [improves, k] = key(d, mv.size());
+        auto [improves, k] = key(gate(d), mv.size());
         if (!improves) {
             return std::nullopt;
         }
@@ -1289,9 +1331,9 @@ private:
             }
         }
 
-        // (b) safety: from nodes above the mean to nodes below it, fullest and emptiest
-        // first.
-        if (_p[0] > 0) {
+        // Node utilization and safety: from nodes above the mean to nodes below it, fullest
+        // and emptiest first. Nodes without capacity take no part.
+        if (_p[0] > 0 || (_active && _p[2] > 0)) {
             std::vector<uint32_t> above;
             std::vector<uint32_t> below;
             for (uint32_t n = 0; n < _nodes.size(); ++n) {
@@ -1306,17 +1348,18 @@ private:
             }
             std::ranges::sort(above, std::less<>(), [&] (uint32_t n) { return std::make_pair(-u[n], n); });
             std::ranges::sort(below, std::less<>(), [&] (uint32_t n) { return std::make_pair(u[n], n); });
-            // A node above the safety threshold is also relieved to a node above the mean,
-            // if that one is below the threshold: it may be the only node which the
-            // replication constraints leave. Such nodes come last.
-            const double s = std::min(_cfg.u_high, max_u_high);
-            const auto first = below.size();
-            for (uint32_t n = 0; n < _nodes.size(); ++n) {
-                if (u[n] >= _umean && u[n] < s) {
-                    below.push_back(n);
+            if (_p[0] > 0) {
+                // A node above the safety threshold is also relieved to a node above the
+                // mean, if that one is below the threshold: it may be the only node which
+                // the replication constraints leave. Such nodes come last.
+                const auto first = below.size();
+                for (uint32_t n = 0; n < _nodes.size(); ++n) {
+                    if (_nodes[n].cap > 0 && u[n] >= _umean && u[n] < _u_high) {
+                        below.push_back(n);
+                    }
                 }
+                std::ranges::sort(below.begin() + first, below.end(), std::less<>(), [&] (uint32_t n) { return std::make_pair(u[n], n); });
             }
-            std::ranges::sort(below.begin() + first, below.end(), std::less<>(), [&] (uint32_t n) { return std::make_pair(u[n], n); });
             if (!above.empty() && !below.empty()) {
                 const auto full = above.front();
                 const auto empty = below.front();
@@ -1387,9 +1430,9 @@ const std::vector<uint32_t> engine::_no_cands;
 
 } // anonymous namespace
 
-future<std::vector<planned_move>> make_plan(const engine_config& cfg, std::vector<node_input> nodes,
-        constraint_check constraints) {
-    engine e(cfg, std::move(nodes), std::move(constraints));
+future<std::vector<planned_move>> make_plan(const engine_config& cfg, persistent_state& state,
+        std::vector<node_input> nodes, constraint_check constraints) {
+    engine e(cfg, state, std::move(nodes), std::move(constraints));
     co_return co_await e.plan();
 }
 
