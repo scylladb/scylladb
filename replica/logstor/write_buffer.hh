@@ -245,6 +245,11 @@ public:
     bytes_view seal(segment_sequence segment_seq);
     bytes_view seal(segment_sequence segment_seq, table_id table);
 
+    // Returns the size of the chunk header, the record frames and the schema table, without the zero
+    // padding that finish() adds. A record stream sends a chunk in this size.
+    // The caller must call finish() first.
+    size_t unpadded_size() const;
+
     // Returns true when the record of `writer` fits, together with the schema table entry that the
     // record adds when its schema version is not in the chunk yet.
     template <log_record_writer_concept Writer>
