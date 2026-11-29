@@ -5,7 +5,7 @@
 #
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.util import wait_for_cql_and_get_hosts
+from test.pylib.util import wait_for_cql_and_get_hosts, scale_timeout_by_mode
 from test.cluster.util import check_token_ring_and_group0_consistency, reconnect_driver, \
         wait_for_token_ring_and_group0_consistency
 from test.cluster.test_topology_ops import check_node_log_for_failed_mutations, start_writes
@@ -19,17 +19,20 @@ import logging
 logger = logging.getLogger(__name__)
 
 @pytest.mark.parametrize("tablets_enabled", [True, False])
-async def test_topology_ops_encrypted(request, manager: ScyllaClusterManager, tablets_enabled: bool, tmp_path):
+async def test_topology_ops_encrypted(request, manager: ScyllaClusterManager, tablets_enabled: bool, tmp_path, build_mode):
     """Test basic topology operations using the topology coordinator. But encrypted."""
     d = tmp_path / "keys"
     d.mkdir()
     k = d / "system_key"
     k.write_text('AES/CBC/PKCS5Padding:128:ApvJEoFpQmogvam18bb54g==')
-    rf_rack_cfg = {'rf_rack_valid_keyspaces': False}
+    # A background write to a node that stops pins the old topology until it times out,
+    # stalling the next topology operation for the whole write timeout.
+    common_cfg = {'rf_rack_valid_keyspaces': False,
+                  'write_request_timeout_in_ms': scale_timeout_by_mode(build_mode, 5000)}
     cfg = {'tablets_mode_for_new_keyspaces': 'enabled' if tablets_enabled else 'disabled',
            'user_info_encryption': {'enabled': True, 'key_provider': 'LocalFileSystemKeyProviderFactory'},
            'system_key_directory': d.as_posix()}
-    cfg = cfg | rf_rack_cfg
+    cfg = cfg | common_cfg
     rf = 3
     num_nodes = rf
     if tablets_enabled:
@@ -69,7 +72,7 @@ async def test_topology_ops_encrypted(request, manager: ScyllaClusterManager, ta
 
     logger.info(f"Replacing node {servers[0]}")
     replace_cfg = ReplaceConfig(replaced_id = servers[0].server_id, reuse_ip_addr = False, use_host_id = False)
-    servers = servers[1:] + [await manager.server_add(replace_cfg, config=rf_rack_cfg)]
+    servers = servers[1:] + [await manager.server_add(replace_cfg, config=common_cfg)]
     await check_token_ring_and_group0_consistency(manager)
 
     logger.info(f"Stopping node {servers[0]}")
