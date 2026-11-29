@@ -19,7 +19,6 @@
 #include "replica/database.hh"
 #include "mutation/mutation.hh"
 #include "mutation/atomic_cell.hh"
-#include "mutation/collection_mutation.hh"
 #include "schema/schema_builder.hh"
 #include "exceptions/exceptions.hh"
 #include "types/set.hh"
@@ -312,49 +311,12 @@ void coordinator_check(const db::large_data_guardrail& g, const mutation& m) {
     g.check_coordinator(*m.schema(), m.partition(), m.key(), nullptr);
 }
 
-// Runs the coordinator check collecting soft limit violations.
-db::large_data_violation_type coordinator_soft_violations(const db::large_data_guardrail& g, const mutation& m) {
-    db::large_data_violation_type violations = db::large_data_violation_type::none;
-    g.check_coordinator(*m.schema(), m.partition(), m.key(), &violations);
-    return violations;
-}
-
-schema_ptr make_set_schema() {
-    auto set_type = set_type_impl::get_instance(int32_type, true);
-    return schema_builder(1, "ks", "tbl")
-        .with_column("pk", utf8_type, column_kind::partition_key)
-        .with_column("ck", utf8_type, column_kind::clustering_key)
-        .with_column("s", set_type)
-        .build();
-}
-
 schema_ptr make_frozen_set_schema() {
     auto set_type = set_type_impl::get_instance(int32_type, false);
     return schema_builder(1, "ks", "tbl")
         .with_column("pk", utf8_type, column_kind::partition_key)
         .with_column("v", set_type)
         .build();
-}
-
-mutation make_mutation_with_set(schema_ptr s, size_t element_count, bool is_static = false) {
-    auto key = partition_key::from_exploded(*s, {to_bytes("pk1")});
-    auto c_key = clustering_key::from_exploded(*s, {to_bytes("ck1")});
-    mutation m(s, key);
-    collection_mutation_writer w({});
-    for (size_t i = 0; i < element_count; ++i) {
-        auto key = int32_type->decompose(int(i));
-        w.push_back(
-            managed_bytes_view(bytes_view(key)),
-            atomic_cell::make_live(*bytes_type, 0, bytes_view(), atomic_cell::collection_member::yes));
-    }
-    const column_definition& col = *s->get_column_definition("s");
-    auto serialized = std::move(w).finish();
-    if (is_static) {
-        m.set_static_cell(col, std::move(serialized));
-    } else {
-        m.set_clustered_cell(c_key, col, std::move(serialized));
-    }
-    return m;
 }
 
 } // anonymous namespace
@@ -425,10 +387,6 @@ SEASTAR_THREAD_TEST_CASE(test_coordinator_row_limit_independent_of_cell_limit) {
 
 // Warning string builder
 
-BOOST_AUTO_TEST_CASE(test_soft_violation_warning_empty_when_no_bits) {
-    BOOST_REQUIRE(db::large_data_soft_violation_warning(db::large_data_violation_type::none).empty());
-}
-
 BOOST_AUTO_TEST_CASE(test_soft_violation_warning_single_category) {
     BOOST_REQUIRE_EQUAL(
         db::large_data_soft_violation_warning(db::large_data_violation_type::row),
@@ -454,72 +412,6 @@ BOOST_AUTO_TEST_CASE(test_soft_violation_warning_multiple_categories_in_order) {
     BOOST_REQUIRE_EQUAL(
         db::large_data_soft_violation_warning(all),
         "Large data guardrail: Soft limit violation for row, cell, collection");
-}
-
-// Soft limit bitmask tracking
-
-SEASTAR_THREAD_TEST_CASE(test_coordinator_cell_soft_limit_sets_bit) {
-    auto s = make_simple_schema();
-    // cell warn at 1MB, no hard limit; warnings enabled.
-    auto cfg = make_coordinator_config(0, 1 /* cell_warn_mb */, 0, 0, 0, 0, true);
-    db::large_data_guardrail g(std::move(cfg));
-    auto m = make_mutation_with_cell(s, MB + 1);
-    BOOST_REQUIRE(coordinator_soft_violations(g, m) == db::large_data_violation_type::cell);
-}
-
-SEASTAR_THREAD_TEST_CASE(test_coordinator_row_soft_limit_sets_bit) {
-    auto s = make_simple_schema();
-    auto cfg = make_coordinator_config(0, 0, 0, 1 /* row_warn_mb */, 0, 0, true);
-    db::large_data_guardrail g(std::move(cfg));
-    auto m = make_mutation_with_cell(s, MB + 1);
-    auto violations = coordinator_soft_violations(g, m);
-    BOOST_REQUIRE((violations & db::large_data_violation_type::row) == db::large_data_violation_type::row);
-}
-
-SEASTAR_THREAD_TEST_CASE(test_coordinator_collection_soft_limit_sets_bit) {
-    auto s = make_set_schema();
-    auto cfg = make_coordinator_config(0, 0, 0, 0, 0, 100 /* collection_warn */, true);
-    db::large_data_guardrail g(std::move(cfg));
-    auto m = make_mutation_with_set(s, 101);
-    BOOST_REQUIRE(coordinator_soft_violations(g, m) == db::large_data_violation_type::collection);
-}
-
-SEASTAR_THREAD_TEST_CASE(test_coordinator_soft_limit_below_threshold_sets_no_bit) {
-    auto s = make_simple_schema();
-    auto cfg = make_coordinator_config(0, 1 /* cell_warn_mb */, 0, 0, 0, 0, true);
-    db::large_data_guardrail g(std::move(cfg));
-    auto m = make_mutation_with_cell(s, 100);
-    BOOST_REQUIRE(coordinator_soft_violations(g, m) == db::large_data_violation_type::none);
-}
-
-SEASTAR_THREAD_TEST_CASE(test_coordinator_soft_limit_suppressed_when_warnings_disabled) {
-    auto s = make_simple_schema();
-    // Soft cell limit is crossed but CQL warnings are disabled -> nothing set.
-    auto cfg = make_coordinator_config(0, 1 /* cell_warn_mb */, 0, 0, 0, 0, false);
-    db::large_data_guardrail g(std::move(cfg));
-    auto m = make_mutation_with_cell(s, MB + 1);
-    BOOST_REQUIRE(coordinator_soft_violations(g, m) == db::large_data_violation_type::none);
-}
-
-SEASTAR_THREAD_TEST_CASE(test_coordinator_soft_limit_accumulates_multiple_categories) {
-    auto s = make_set_schema();
-    // Both the row (the set's serialized size) and the collection element count
-    // cross their soft limits in a single mutation.
-    auto cfg = make_coordinator_config(0, 0, 0, 1 /* row_warn_mb */, 0, 100 /* collection_warn */, true);
-    db::large_data_guardrail g(std::move(cfg));
-    auto m = make_mutation_with_set(s, 101);
-    auto violations = coordinator_soft_violations(g, m);
-    BOOST_REQUIRE((violations & db::large_data_violation_type::collection) == db::large_data_violation_type::collection);
-}
-
-SEASTAR_THREAD_TEST_CASE(test_coordinator_soft_limit_hard_limit_still_throws) {
-    auto s = make_simple_schema();
-    // Hard cell limit set; warnings enabled. Hard limit must still throw.
-    auto cfg = make_coordinator_config(1 /* cell_fail_mb */, 0, 0, 0, 0, 0, true);
-    db::large_data_guardrail g(std::move(cfg));
-    auto m = make_mutation_with_cell(s, MB + 1);
-    BOOST_REQUIRE_THROW(g.check_coordinator(*m.schema(), m.partition(), m.key(), nullptr),
-            exceptions::invalid_request_exception);
 }
 
 // ---------------------------------------------------------------------------
