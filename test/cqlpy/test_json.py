@@ -14,10 +14,11 @@
 from .util import unique_name, unique_key_int, new_test_table, is_scylla, new_type
 
 from cassandra.protocol import FunctionFailure, InvalidRequest
-from cassandra.util import Date, Time
+from cassandra.util import Date, Duration, Time
 
 import pytest
 import json
+import struct
 from decimal import Decimal
 from datetime import datetime
 from uuid import UUID
@@ -931,3 +932,84 @@ def test_select_json_collections(cql, test_keyspace, scylla_only):
             cql.execute(f"SELECT toJson(a, b) FROM {table} WHERE a = 'key'")
         with pytest.raises(InvalidRequest):
             cql.execute(f"SELECT toJson() FROM {table} WHERE a = 'key'")
+
+# The driver returns a float column as the double nearest to its float32 value.
+def f32(x):
+    return struct.unpack('f', struct.pack('f', x))[0]
+
+def test_insert_json_types(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'a ascii PRIMARY KEY, b bigint, c blob, d boolean, e double, f float, '
+            '"G" inet, "H" int, "I" text, j timestamp, k timeuuid, l uuid, m varchar, n varint, o decimal, '
+            'p tinyint, q smallint, r date, s time, u duration') as table:
+        cql.execute(f"""INSERT INTO {table} JSON '{{"a": "ascii", "b": 123456789, "c": "0xdeadbeef", "d": true,
+            "e": 3.14, "f": "3.14", "\\"G\\"": "127.0.0.1", "\\"H\\"": 3, "\\"I\\"": "zażółć gęślą jaźń",
+            "j": "2001-10-18T14:15:55.134+0000", "k": "d2177dd0-eaa2-11de-a572-001b779c76e3",
+            "l": "d2177dd0-eaa2-11de-a572-001b779c76e3", "m": "varchar", "n": 123, "o": 1.23, "p": "3", "q": 3,
+            "r": "1970-01-02", "s": "00:00:00.000000001", "u": "1y2mo25d5h6m7s8ms9us10ns"}}'""")
+        uuid = UUID('d2177dd0-eaa2-11de-a572-001b779c76e3')
+        # Regular columns are ordered by name, so uppercase "G", "H", "I" come first.
+        rows = list(cql.execute(f"SELECT * FROM {table} WHERE a = 'ascii'"))
+        assert [tuple(r) for r in rows] == [(
+            'ascii', '127.0.0.1', 3, 'zażółć gęślą jaźń', 123456789, b'\xde\xad\xbe\xef', True, 3.14, f32(3.14),
+            datetime(2001, 10, 18, 14, 15, 55, 134000), uuid, uuid, 'varchar', 123, Decimal('1.23'), 3, 3,
+            Date(1), Time(1), Duration(14, 25, 18367008009010))]
+        assert rows[0].o.as_tuple() == Decimal('1.23').as_tuple()
+
+        cql.execute(f"""UPDATE {table} SET b = fromJson('42') WHERE a = fromJson('"ascii"')""")
+        cql.execute(f"""UPDATE {table} SET "I" = fromJson('"zażółć gęślą jaźń"') WHERE a = fromJson('"ascii"')""")
+        cql.execute(f"""UPDATE {table} SET n = fromJson('"2147483648"') WHERE a = fromJson('"ascii"')""")
+        cql.execute(f"""UPDATE {table} SET o = fromJson('"3.45"') WHERE a = fromJson('"ascii"')""")
+        rows = list(cql.execute(f"""SELECT a, b, "I", n, o FROM {table} WHERE a = 'ascii'"""))
+        assert rows == [('ascii', 42, 'zażółć gęślą jaźń', 2147483648, Decimal('3.45'))]
+        assert str(rows[0].o) == '3.45'
+
+        for bad in ['"c": "6"', '"c": "0392fa"', '"\\"G\\"": 87654321', '"k": 123456', '"k": "3157"',
+                    '"r": 12.34', '"s": 1234']:
+            with pytest.raises(InvalidRequest):
+                cql.execute(f"""INSERT INTO {table} JSON '{{"a": "abc", {bad}}}'""")
+
+    with new_test_table(cql, test_keyspace, 'p1 int, p2 int, p3 int, c1 int, c2 int, v int, '
+            'PRIMARY KEY((p1, p2, p3), c1, c2)') as table:
+        cql.execute(f"""INSERT INTO {table} JSON '{{"p1": 1, "p2": 2, "p3": 3, "c1": 4, "c2": 5, "v": 6}}'""")
+        assert list(cql.execute(f"SELECT * FROM {table}")) == [(1, 2, 3, 4, 5, 6)]
+
+# A collection missing from INSERT JSON is set to null.
+# scylla_only: Scylla prints a whole float as 0, Cassandra as 0.0.
+def test_insert_json_collections(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'a text PRIMARY KEY, b map<int, text>, c set<float>, '
+            'd list<frozen<list<tinyint>>>') as table:
+        cql.execute(f"""INSERT INTO {table} JSON '{{"a": "key", "b": {{"1": "abc", "2": "!", "3": "de"}},
+            "c": [0, 1.125, 2.25, 4.5], "d": [[3, 1, 4, 1, 5, 9], [], [1, 1, 2]]}}'""")
+        assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE a = 'key'")) == [(
+            '{"a": "key", '
+            '"b": {"1": "abc", "2": "!", "3": "de"}, '
+            '"c": [0, 1.125, 2.25, 4.5], '
+            '"d": [[3, 1, 4, 1, 5, 9], [], [1, 1, 2]]}',)]
+        cql.execute(f"""INSERT INTO {table} JSON '{{"a": "key2"}}'""")
+        assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE a = 'key2'")) == [(
+            '{"a": "key2", "b": null, "c": null, "d": null}',)]
+
+# Frozen collections and UDTs, missing or explicitly null, read back as null.
+def test_insert_json_null_frozen_collections(cql, test_keyspace):
+    with new_type(cql, test_keyspace, '(a int, b int)') as ut:
+        with new_test_table(cql, test_keyspace, f'k int primary key, l frozen<list<int>>, m frozen<map<int, int>>, '
+                f's frozen<set<int>>, u frozen<{ut}>') as table:
+            cql.execute(f"""INSERT INTO {table} JSON '{{"k": 0}}'""")
+            cql.execute(f"""INSERT INTO {table} JSON '{{"k": 1, "m": null, "s": null, "l": null, "u": null}}'""")
+            for k in [0, 1]:
+                assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE k = {k}")) == [(
+                    f'{{"k": {k}, "l": null, "m": null, "s": null, "u": null}}',)]
+
+# An int column takes whole numbers in fraction/exponent form, not 12.34/Inf/NaN.
+# Cassandra rejects all non-integer notations, which we consider a bug (#10100).
+def test_insert_json_integer_in_scientific_notation(cql, test_keyspace, cassandra_bug):
+    with new_test_table(cql, test_keyspace, 'pk int primary key, v bigint') as table:
+        # 9.007199254740991E+15 is 2^53-1, the largest integer a double holds exactly.
+        good = {1: ('150.0', 150), 2: ('234', 234), 3: ('1E+6', 1000000), 4: ('9.007199254740991E+15', 9007199254740991),
+                5: ('0.0e3', 0), 6: ('-0.0e1', 0), 7: ('-1.234E+3', -1234)}
+        for pk, (v, _) in good.items():
+            cql.execute(f"""INSERT INTO {table} JSON '{{"pk": {pk}, "v": {v}}}'""")
+        assert sorted(cql.execute(f"SELECT pk, v FROM {table}")) == [(pk, expected) for pk, (_, expected) in good.items()]
+        for pk, v in [(8, '12.34'), (9, '1e-1'), (10, '+Inf'), (11, '-inf'), (12, 'NaN')]:
+            with pytest.raises(InvalidRequest):
+                cql.execute(f"""INSERT INTO {table} JSON '{{"pk": {pk}, "v": {v}}}'""")
