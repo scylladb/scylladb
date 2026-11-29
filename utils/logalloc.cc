@@ -1698,12 +1698,16 @@ class region_impl final : public basic_region_impl {
             utils::uleb64_express_encode(pos, _n, encoded_size, size, poison<char>, unpoison);
         }
 
+        // pos must point into a segment; the descriptor cannot extend past its end
         static object_descriptor decode_forwards(const char*& pos) noexcept {
-            return object_descriptor(utils::uleb64_decode_forwards(pos, poison<char>, unpoison));
+            auto segment_end = align_down(pos, segment::size) + segment::size;
+            return object_descriptor(utils::uleb64_decode_forwards(pos, segment_end, poison<char>, unpoison));
         }
 
+        // pos must point to an object in a segment; its descriptor precedes it in the same segment
         static object_descriptor decode_backwards(const char*& pos) noexcept {
-            return object_descriptor(utils::uleb64_decode_bacwards(pos, poison<char>, unpoison));
+            auto segment_start = align_down(pos - 1, segment::size);
+            return object_descriptor(utils::uleb64_decode_bacwards(pos, segment_start, poison<char>, unpoison));
         }
 
         friend std::ostream& operator<<(std::ostream& out, const object_descriptor& desc) {

@@ -693,6 +693,7 @@ scylla_tests = set([
     'test/boost/types_test',
     'test/boost/utf8_test',
     'test/boost/vint_serialization_test',
+    'test/boost/vle_test',
     'test/boost/virtual_table_mutation_source_test',
     'test/boost/wasm_alloc_test',
     'test/boost/wasm_test',
@@ -1713,6 +1714,7 @@ pure_boost_tests = set([
     'test/boost/sstable_position_test',
     'test/boost/top_k_test',
     'test/boost/vint_serialization_test',
+    'test/boost/vle_test',
     'test/boost/utf8_test',
     'test/boost/string_format_test',
     'test/manual/streaming_histogram_test',
@@ -1907,6 +1909,7 @@ deps['test/boost/reusable_buffer_test'] = [
 deps['test/boost/utf8_test'] = ['utils/utf8.cc', 'test/boost/utf8_test.cc']
 deps['test/boost/small_vector_test'] = ['test/boost/small_vector_test.cc']
 deps['test/boost/vint_serialization_test'] = ['test/boost/vint_serialization_test.cc', 'vint-serialization.cc', 'bytes.cc']
+deps['test/boost/vle_test'] = ['test/boost/vle_test.cc']
 deps['test/boost/linearizing_input_stream_test'] = [
     "test/boost/linearizing_input_stream_test.cc",
     "test/lib/log.cc",
