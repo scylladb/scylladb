@@ -6503,12 +6503,14 @@ void storage_proxy::handle_read_error(std::variant<exceptions::coordinator_excep
     }));
 }
 
-future<result<storage_proxy::coordinator_query_result>>
-storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
-        dht::partition_range_vector&& partition_ranges,
+[[gnu::noinline]]
+result<> storage_proxy::make_singular_read_executors(singular_read_executors& exec,
+        const lw_shared_ptr<query::read_command>& cmd,
+        dht::partition_range_vector& partition_ranges,
         db::consistency_level cl,
-        storage_proxy::coordinator_query_options query_options) {
-    utils::small_vector<std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>, 1> exec;
+        const coordinator_query_options& query_options) {
+    // Out of line, so that the temporaries of get_read_executor() live on the
+    // stack and not in the coroutine frame of query_singular().
     exec.reserve(partition_ranges.size());
 
     schema_ptr schema = local_schema_registry().get(cmd->schema_version);
@@ -6522,7 +6524,7 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
 
     for (auto&& pr: partition_ranges) {
         if (!pr.is_singular()) {
-            co_await coroutine::return_exception(std::runtime_error("mixed singular and non singular range are not supported"));
+            throw std::runtime_error("mixed singular and non singular range are not supported");
         }
 
         auto token_range = dht::token_range::make_singular(pr.start()->value().token());
@@ -6535,13 +6537,25 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
                                                  query_options.permit,
                                                  query_options.node_local_only);
         if (!r_read_executor) {
-            co_return std::move(r_read_executor).as_failure();
+            return std::move(r_read_executor).as_failure();
         }
 
         exec.emplace_back(r_read_executor.value(), std::move(token_range));
     }
     if (is_read_non_local) {
         get_stats().reads_coordinator_outside_replica_set++;
+    }
+    return bo::success();
+}
+
+future<result<storage_proxy::coordinator_query_result>>
+storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
+        dht::partition_range_vector&& partition_ranges,
+        db::consistency_level cl,
+        storage_proxy::coordinator_query_options query_options) {
+    singular_read_executors exec;
+    if (auto r = make_singular_read_executors(exec, cmd, partition_ranges, cl, query_options); !r) {
+        co_return std::move(r).as_failure();
     }
 
     replicas_per_token_range used_replicas;

@@ -360,10 +360,17 @@ private:
     std::map<locator::token_metadata::version_t, lw_shared_ptr<gate>> _pending_fenceable_writes;
     shared_future<> _stale_pending_writes{make_ready_future<>()};
 private:
+    using singular_read_executors = utils::small_vector<std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>, 1>;
     future<result<coordinator_query_result>> query_singular(lw_shared_ptr<query::read_command> cmd,
             dht::partition_range_vector&& partition_ranges,
             db::consistency_level cl,
             coordinator_query_options optional_params);
+    // Appends to exec a read executor for each range in partition_ranges, which must all be singular.
+    result<> make_singular_read_executors(singular_read_executors& exec,
+            const lw_shared_ptr<query::read_command>& cmd,
+            dht::partition_range_vector& partition_ranges,
+            db::consistency_level cl,
+            const coordinator_query_options& query_options);
     response_id_type register_response_handler(shared_ptr<abstract_write_response_handler>&& h);
     void remove_response_handler(response_id_type id);
     void remove_response_handler_entry(response_handlers_map::iterator entry);
