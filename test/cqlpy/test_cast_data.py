@@ -20,6 +20,7 @@
 
 import pytest
 import math
+from decimal import Decimal
 from .util import new_test_table, unique_key_int
 from cassandra.protocol import InvalidRequest
 from ctypes import c_float
@@ -312,5 +313,113 @@ def test_cast_integers_to_decimal_in_avg(cql, test_keyspace, scylla_only):
                          f'CAST(avg(CAST(h AS decimal)) AS text) FROM {table}')
         assert column_types(rs) == ['text'] * 5
         assert list(rs) == [('1.5', '2.5', '3.5', '4.5', '8.5')]
+
+# Casting a decimal to bigint drops the fraction and wraps around like varint.
+def test_cast_decimal_to_bigint(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'key text PRIMARY KEY, value decimal') as table:
+        cases = {
+            'k1': ('9223372036854775807', 2**63 - 1),
+            'k2': ('9223372036854775808', -2**63),
+            'k3': ('18446744073709551615', -1),
+            'k4': ('18446744073709551616', 0),
+            'k5': ('18446744073709551617', 1),
+            'k6': ('18446744073709551617.1', 1),
+            'k7': ('18446744073709551617.9', 1),
+            'k8': ('-1', -1),
+            'k9': ('-9223372036854775808', -2**63),
+            'k10': ('-9223372036854775809', 2**63 - 1),
+        }
+        for k, (v, _) in cases.items():
+            cql.execute(f"INSERT INTO {table} (key, value) VALUES ('{k}', {v})")
+        rs = cql.execute(f'SELECT key, CAST(value AS bigint) FROM {table}')
+        assert column_types(rs) == ['text', 'bigint']
+        assert sorted(rs) == sorted((k, r) for k, (_, r) in cases.items())
+
+def test_cast_decimal_to_float(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'key text PRIMARY KEY, value decimal') as table:
+        cases = {'k1': ('10', 10.0), 'k2': ('1e1', 10.0), 'k3': ('100e-1', 10.0), 'k4': ('-1e1', -10.0)}
+        for k, (v, _) in cases.items():
+            cql.execute(f"INSERT INTO {table} (key, value) VALUES ('{k}', {v})")
+        rs = cql.execute(f'SELECT key, CAST(value AS float) FROM {table}')
+        assert column_types(rs) == ['text', 'float']
+        assert sorted(rs) == sorted((k, r) for k, (_, r) in cases.items())
+
+# Casting a varint to a narrower integer keeps its low bits (wraps around).
+@pytest.mark.parametrize('cast_type,bits', [('bigint', 64), ('int', 32)])
+def test_cast_varint_to_integer(cql, test_keyspace, cast_type, bits):
+    m = 2**(bits - 1)
+    cases = {
+        'k1': (m - 1, m - 1),
+        'k2': (m, -m),
+        'k3': (2 * m - 1, -1),
+        'k4': (2 * m, 0),
+        'k5': (2 * m + 1, 1),
+        'k6': (-1, -1),
+        'k7': (-m, -m),
+        'k8': (-m - 1, m - 1),
+    }
+    with new_test_table(cql, test_keyspace, 'key text PRIMARY KEY, value varint') as table:
+        for k, (v, _) in cases.items():
+            cql.execute(f"INSERT INTO {table} (key, value) VALUES ('{k}', {v})")
+        rs = cql.execute(f'SELECT key, CAST(value AS {cast_type}) FROM {table}')
+        assert column_types(rs) == ['text', cast_type]
+        assert sorted(rs) == sorted((k, r) for k, (_, r) in cases.items())
+
+@pytest.fixture(scope="module")
+def numeric_table(cql, test_keyspace):
+    # i is left null, to check that a null stays null after a cast.
+    with new_test_table(cql, test_keyspace, 'a tinyint PRIMARY KEY, b smallint, c int, d bigint, e float, f double, g decimal, h varint, i int') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, c, d, e, f, g, h) VALUES (1, 2, 3, 4, 5.2, 6.3, 7.3, 8)')
+        yield table
+
+def select_casts(cql, table, cols, cast_type):
+    return cql.execute('SELECT ' + ', '.join(f'CAST({c} AS {cast_type})' for c in cols) + f' FROM {table}')
+
+# Casting any numeric type to an integer type truncates toward zero.
+@pytest.mark.parametrize('cast_type', ['tinyint', 'smallint', 'int', 'bigint'])
+def test_cast_numeric_to_integer(cql, numeric_table, cast_type):
+    rs = select_casts(cql, numeric_table, 'abcdefghi', cast_type)
+    assert column_types(rs) == [cast_type] * 9
+    assert list(rs) == [(1, 2, 3, 4, 5, 6, 7, 8, None)]
+
+# rel=1e-6 is the 1e-4 percent tolerance the boost test used with BOOST_CHECK_CLOSE.
+@pytest.mark.parametrize('cast_type', ['float', 'double', 'decimal'])
+def test_cast_numeric_to_floating(cql, numeric_table, cast_type):
+    rs = select_casts(cql, numeric_table, 'abcdefghi', cast_type)
+    assert column_types(rs) == [cast_type] * 9
+    row = rs.one()
+    assert row[8] is None
+    for val, expected in zip(row[:8], [1, 2, 3, 4, 5.2, 6.3, 7.3, 8]):
+        if cast_type == 'float':
+            # The driver widens float32 to a Python float; it must round-trip.
+            assert c_float(val).value == val
+            expected = c_float(expected).value
+        assert float(val) == pytest.approx(expected, rel=1e-6)
+
+@pytest.mark.parametrize('cast_type', ['ascii', 'text'])
+def test_cast_numeric_to_string(cql, numeric_table, cast_type):
+    rs = select_casts(cql, numeric_table, 'abcdefghi', cast_type)
+    assert column_types(rs) == [cast_type] * 9
+    assert list(rs) == [('1', '2', '3', '4', '5.2', '6.3', '7.3', '8', None)]
+
+# Casting an integer to decimal gives scale 1 (e.g., 1.0), not scale 0.
+# Cassandra gives scale 0, so this is scylla_only.
+def test_cast_integers_to_decimal(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'a tinyint PRIMARY KEY, b smallint, c int, d bigint, h varint') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, c, d, h) VALUES (1, 2, 3, 4, 8)')
+        rs = select_casts(cql, table, 'abcdh', 'decimal')
+        assert column_types(rs) == ['decimal'] * 5
+        assert [d.as_tuple() for d in rs.one()] == [Decimal(f'{x}.0').as_tuple() for x in [1, 2, 3, 4, 8]]
+
+# Casts of a reversed (DESC) clustering column must use the underlying type.
+# Cassandra 5.0 finds no cast_as_* overload for the reversed type.
+def test_cast_reversed_clustering_column(cql, test_keyspace, cassandra_bug):
+    with new_test_table(cql, test_keyspace, 'a int, b smallint, c double, PRIMARY KEY (a, b)', 'WITH CLUSTERING ORDER BY (b DESC)') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, c) VALUES (1, 2, 6.3)')
+        for cast_type, expected in [('tinyint', (1, 2, 6)), ('smallint', (1, 2, 6)), ('double', (1.0, 2.0, 6.3)),
+                                    ('text', ('1', '2', '6.3')), ('ascii', ('1', '2', '6.3'))]:
+            rs = select_casts(cql, table, 'abc', cast_type)
+            assert column_types(rs) == [cast_type] * 3
+            assert list(rs) == [expected]
 
 # TODO: test casts from more types.
