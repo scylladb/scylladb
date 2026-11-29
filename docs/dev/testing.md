@@ -127,7 +127,7 @@ If you want to run a specific test file:
 
 If you want to run a specific test case within a file:
 
-    $ ./test.py test/boost/aggregate_fcts_test.cc::test_aggregate_avg
+    $ ./test.py test/boost/bytes_ostream_test.cc::test_appended_data_is_retained
 
 You can also use `-k` for expression-based filtering by test name:
 
@@ -243,7 +243,7 @@ Unit tests are run by the executable they are built into, which has to be
 built beforehand. `--build` builds it as part of the run, so that a change
 can be tested with a single command:
 
-    $ ./tools/toolchain/dbuild uv run --project test --locked -- pytest test/boost/aggregate_fcts_test.cc --mode=dev --build
+    $ ./tools/toolchain/dbuild uv run --project test --locked -- pytest test/boost/bytes_ostream_test.cc --mode=dev --build
 
 Note that tests which have no executable of their own are built into
 `test/boost/combined_tests`, so `--build` can build a lot more than the test
@@ -253,14 +253,14 @@ selected.
 
 If a test fails, its log can be found in
 `testlog/{mode}/{suitename}.{testname}.{casename}_stdout.{run_id}.log`
-(e.g. `testlog/dev/boost.aggregate_fcts_test.test_aggregate_avg_stdout.1.log`).
+(e.g. `testlog/dev/boost.bytes_ostream_test.test_appended_data_is_retained_stdout.1.log`).
 When a single test case is run, the path of its log is printed at the end of
 the run. The log of a test which passed is deleted, unless
 `--save-log-on-success` (`-s` for `test.py`) is passed.
 
 A single test case can be run under gdb with `--gdb`:
 
-    $ ./tools/toolchain/dbuild -i -- uv run --project test --locked -- pytest test/boost/aggregate_fcts_test.cc::test_aggregate_avg --mode=dev --gdb
+    $ ./tools/toolchain/dbuild -i -- uv run --project test --locked -- pytest test/boost/bytes_ostream_test.cc::test_appended_data_is_retained --mode=dev --gdb
 
 Note the `-i`: `dbuild` gives the container a terminal, but it does not pass
 input on to it unless asked to, and gdb sits at a prompt nothing can be typed
@@ -276,7 +276,7 @@ Note that the `dev` mode is compiled without debug info in both build systems,
 so a test can only be usefully debugged in another mode, `debug` and `release`
 among them:
 
-    $ ./tools/toolchain/dbuild -i -- uv run --project test --locked -- pytest test/boost/aggregate_fcts_test.cc::test_aggregate_avg --mode=debug --build --gdb
+    $ ./tools/toolchain/dbuild -i -- uv run --project test --locked -- pytest test/boost/bytes_ostream_test.cc::test_appended_data_is_retained --mode=debug --build --gdb
 
 The other half of the problem is that the tests are linked stripped by
 default, their debug info being huge and there being hundreds of them. The
@@ -285,7 +285,7 @@ configure.py build emits an unstripped re-link of every test binary under a
 above needs nothing else. `--gdb` debugs the `_g` variant whenever it is
 present, so it can equally well be linked by hand beforehand:
 
-    $ ./tools/toolchain/dbuild ninja build/debug/test/boost/aggregate_fcts_test_g
+    $ ./tools/toolchain/dbuild ninja build/debug/test/boost/bytes_ostream_test_g
 
 The cmake build has no `_g` target, so there the tests have to be linked
 unstripped to begin with, by configuring with `-DScylla_WITH_DEBUG_INFO=ON`.
