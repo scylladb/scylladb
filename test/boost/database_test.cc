@@ -39,6 +39,7 @@
 #include "test/lib/cql_assertions.hh"
 
 #include "replica/database.hh"
+#include "replica/logstor/segment_manager.hh"
 #include "utils/assert.hh"
 #include "utils/signed_size.hh"
 #include "utils/lister.hh"
@@ -3704,6 +3705,75 @@ SEASTAR_TEST_CASE(test_shares_of_backlog) {
         BOOST_REQUIRE_GT(backlog_above_max, 1.0f);
         BOOST_REQUIRE_EQUAL(mc.shares_of_backlog(backlog_above_max), max_shares);
     });
+}
+
+// Checks that the memtable flush controller gives the memtable group the shares of the memtable
+// backlog while the logstor separator is idle, and adds the shares that the separator needs while
+// it is active.
+SEASTAR_TEST_CASE(test_memtable_controller_adds_separator_shares) {
+    auto db_cfg = make_shared<db::config>();
+    db_cfg->experimental_features({db::experimental_features_t::feature::LOGSTOR});
+    db_cfg->logstor_disk_size_in_mb(20);
+    db_cfg->logstor_file_size_in_mb(1);
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("create table t (pk int primary key, v text)").get();
+        for (int i = 0; i < 100; ++i) {
+            e.execute_cql(format("insert into t (pk, v) values ({}, '{}')", i, sstring(1024, 'x'))).get();
+        }
+        e.execute_cql("create keyspace logstor_ks "
+                "with replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "and tablets = {'enabled': true}").get();
+        e.execute_cql("create table logstor_ks.t (pk int primary key, v int) with storage_engine = 'logstor'").get();
+
+        // A backlog of 0.8 is halfway between the soft limit and the hard limit, where the
+        // controller gives 200 shares.
+        constexpr float memtable_backlog = 0.8;
+        constexpr float memtable_shares = 200;
+
+        struct shares {
+            float separator;
+            float group;
+        };
+        // Returns, for each shard, the shares that the separator needs and the shares that the
+        // controller gives the group when the memtable backlog is `memtable_backlog`.
+        auto get_shares = [&e] {
+            // The function does not yield, so the dirty memory and the shares of the separator do
+            // not change between the reads, and the lower threshold does not start a flush.
+            return e.db().map([] (replica::database& db) {
+                database_test_wrapper t(db);
+                auto& dmm = t.get_dirty_memory_manager();
+                auto& mc = t.get_memtable_controller();
+                // The memtable backlog is measured against half of this threshold.
+                dmm.update_threshold(size_t(2 * dmm.unspooled_dirty_memory() / memtable_backlog));
+                const shares result{
+                    .separator = db.find_column_family("logstor_ks", "t").get_logstor_segment_manager().separator_wanted_shares(),
+                    .group = mc.shares_of_backlog(mc.current_backlog()),
+                };
+                db.update_dirty_memory_threshold(db.get_logstor_memory_usage());
+                return result;
+            }).get();
+        };
+
+        for (const auto& s : get_shares()) {
+            BOOST_REQUIRE_EQUAL(s.separator, 0.0f);
+            BOOST_REQUIRE_CLOSE(s.group, memtable_shares, 1.0);
+        }
+
+        // The separator is active only on the shard that owns the tablet of the key, and only for
+        // a short time after a write, so write until a shard has an active separator.
+        int pk = 0;
+        std::optional<shares> active;
+        BOOST_REQUIRE(eventually_true([&] {
+            e.execute_cql(format("insert into logstor_ks.t (pk, v) values ({}, 0)", pk++)).get();
+            for (const auto& s : get_shares()) {
+                if (s.separator > 0) {
+                    active = s;
+                }
+            }
+            return active.has_value();
+        }));
+        BOOST_REQUIRE_CLOSE(active->group, memtable_shares + active->separator, 1.0);
+    }, db_cfg);
 }
 
 // The flush controller drives the memtable scheduling group from the backlog, which is the dirty
