@@ -2681,6 +2681,29 @@ def test_desc_udf_permissions_uppercase(cql, scylla_only):
         desc_iter = extract_create_statements(desc_elements)
         assert set(desc_iter) == stmts
 
+# GRANT prints UDF UDT/frozen-collection args without frozen<>; nested frozen UDTs keep it.
+# Scylla-only: auth in DESCRIBE SCHEMA, Lua.
+def test_desc_udf_permissions_frozen_args(cql, scylla_only):
+    ks = unique_name()
+    with AuthSLContext(cql, ks=ks):
+        role = unique_name()
+        cql.execute(f"CREATE ROLE {role}")
+        cql.execute(f"CREATE TYPE {ks}.ut1 (my_int int)")
+        cql.execute(f"CREATE TYPE {ks}.wrapped_type (field_name frozen<ut1>)")
+        assert "field_name frozen<ut1>" in cql.execute(f"DESC TYPE {ks}.wrapped_type").one().create_statement
+
+        args = "ut1, frozen<set<frozen<ut1>>>, frozen<map<int, frozen<ut1>>>, frozen<list<frozen<ut1>>>"
+        cql.execute(f"""CREATE FUNCTION {ks}.f(a ut1, b frozen<set<frozen<ut1>>>, c frozen<map<int, frozen<ut1>>>, d frozen<list<frozen<ut1>>>)
+                        CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 42'""")
+        cql.execute(f"GRANT EXECUTE ON FUNCTION {ks}.f({args}) TO {role}")
+
+        desc_iter = cql.execute("DESC SCHEMA WITH INTERNALS")
+        desc_iter = filter_grant_permissions(desc_iter)
+        desc_iter = filter_non_default_user(desc_iter)
+        assert set(extract_create_statements(desc_iter)) == {
+            f"GRANT EXECUTE ON FUNCTION {ks}.f(ut1, set<frozen<ut1>>, map<int, frozen<ut1>>, list<frozen<ut1>>) TO {role};"
+        }
+
 # Marked as `scylla_only` because we verify that the output of `DESCRIBE SCHEMA`
 # contains information about auth. That's not the case in Cassandra.
 def test_desc_udf_permissions_unicode(cql, scylla_only):
