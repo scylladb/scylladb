@@ -1013,3 +1013,50 @@ def test_insert_json_integer_in_scientific_notation(cql, test_keyspace, cassandr
         for pk, v in [(8, '12.34'), (9, '1e-1'), (10, '+Inf'), (11, '-inf'), (12, 'NaN')]:
             with pytest.raises(InvalidRequest):
                 cql.execute(f"""INSERT INTO {table} JSON '{{"pk": {pk}, "v": {v}}}'""")
+
+# A prepared BATCH of INSERT JSON statements, mixing named and positional markers.
+# scylla_only: Scylla prints a whole float as 1, Cassandra as 1.0.
+def test_prepared_json(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'a text PRIMARY KEY, b map<int, text>, c decimal, d list<float>') as table:
+        stmt = cql.prepare(f"""BEGIN BATCH
+            INSERT INTO {table} JSON :named_bound0;
+            INSERT INTO {table} JSON ?;
+            INSERT INTO {table} JSON :named_bound1;
+            INSERT INTO {table} JSON ?;
+            APPLY BATCH""")
+        cql.execute(stmt, [
+            '{"a": "a1", "b": {"3": "three", "6": "six", "0": "zero"}, "c": 1.23, "d": [1.25, 3.75, 2.5]}',
+            '{"a": "a2", "b": {"6": "six", "0": "zero"}, "c": 1.23, "d": [3.75, 2.5]}',
+            '{"a": "a3", "b": {"3": "three", "0": "zero"}, "c": 1.23, "d": [1.25, 2.5]}',
+            '{"a": "a4", "b": {"1": "one"}, "c": 1.23, "d": [1]}'])
+        expected = {
+            'a1': '{"a": "a1", "b": {"0": "zero", "3": "three", "6": "six"}, "c": 1.23, "d": [1.25, 3.75, 2.5]}',
+            'a2': '{"a": "a2", "b": {"0": "zero", "6": "six"}, "c": 1.23, "d": [3.75, 2.5]}',
+            'a3': '{"a": "a3", "b": {"0": "zero", "3": "three"}, "c": 1.23, "d": [1.25, 2.5]}',
+            'a4': '{"a": "a4", "b": {"1": "one"}, "c": 1.23, "d": [1]}',
+        }
+        for a, j in expected.items():
+            assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE a = '{a}'")) == [(j,)]
+
+# DEFAULT UNSET keeps a column missing from the JSON value; the default,
+# DEFAULT NULL, deletes it. Here with a clustering key.
+def test_json_default_unset(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'a text, b int, c int, d int, PRIMARY KEY (a, b)') as table:
+        cql.execute(f"""INSERT INTO {table} JSON '{{"a": "abc", "b": 2, "c": 1}}'""")
+        assert list(cql.execute(f"SELECT * FROM {table} WHERE a = 'abc'")) == [('abc', 2, 1, None)]
+        cql.execute(f"""INSERT INTO {table} JSON '{{"a": "abc", "b": 2, "d": 5}}' DEFAULT UNSET""")
+        assert list(cql.execute(f"SELECT * FROM {table} WHERE a = 'abc'")) == [('abc', 2, 1, 5)]
+        cql.execute(f"""INSERT INTO {table} JSON '{{"a": "abc", "b": 2, "d": 4}}' DEFAULT NULL""")
+        assert list(cql.execute(f"SELECT * FROM {table} WHERE a = 'abc'")) == [('abc', 2, None, 4)]
+
+# An explicit null regular column is fine, but every primary key column,
+# partition and clustering, must be present.
+def test_json_insert_null(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'myid text, mytext text, mytext1 text, mytext2 text, '
+            'PRIMARY KEY (myid, mytext)') as table:
+        cql.execute(f"""INSERT INTO {table} JSON '{{"myid" : "id2", "mytext" : "text234", "mytext1" : "text235", "mytext2" : null}}'""")
+        assert list(cql.execute(f"SELECT * FROM {table}")) == [('id2', 'text234', 'text235', None)]
+        for bad in ['{}', '{"mytext" : "text234", "mytext1" : "text235", "mytext2" : null}',
+                    '{"myid" : "id2", "mytext1" : "text235", "mytext2" : null}']:
+            with pytest.raises(InvalidRequest):
+                cql.execute(f"INSERT INTO {table} JSON '{bad}'")
