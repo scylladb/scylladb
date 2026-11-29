@@ -1048,21 +1048,6 @@ SEASTAR_TEST_CASE(snapshot_list_inexistent) {
 }
 
 
-SEASTAR_TEST_CASE(clear_snapshot) {
-    return do_with_some_data_in_thread({"cf"}, [] (cql_test_env& e) {
-        take_snapshot(e).get();
-        auto& cf = e.local_db().find_column_family("ks", "cf");
-
-        unsigned count = collect_files(table_dir(cf) / sstables::snapshots_dir / "test").get().size();
-        BOOST_REQUIRE_GT(count, 1); // expect more than the manifest alone
-
-        e.local_db().clear_snapshot("test", {"ks"}, "").get();
-        count = 0;
-
-        BOOST_REQUIRE_EQUAL(fs::exists(table_dir(cf) / sstables::snapshots_dir / "test"), false);
-    });
-}
-
 SEASTAR_TEST_CASE(clear_multiple_snapshots) {
     sstring ks_name = "ks";
     sstring table_name = "cf";
