@@ -6448,7 +6448,10 @@ storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, sc
     cmd->slice.options.set_if<query::partition_slice::option::with_digest>(opts.request != query::result_request::only_result);
     if (auto shard_opt = dht::is_single_shard(erm->get_sharder(*query_schema), *query_schema, pr)) {
         auto shard = *shard_opt;
-        get_stats().replica_cross_shard_ops += shard != this_shard_id();
+        if (shard == this_shard_id()) {
+            return query_result_on_this_shard(std::move(query_schema), std::move(cmd), pr, opts, std::move(trace_state), timeout, rate_limit_info);
+        }
+        get_stats().replica_cross_shard_ops++;
         // Scalar captures sit between captures with non-trivial move constructors, so
         // moving the lambda copies each with a load of its own size, which store
         // forwarding can serve.
@@ -6471,6 +6474,18 @@ storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, sc
             return make_ready_future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>(rpc::tuple(std::move(r), ht));
         });
     }
+}
+
+future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>
+storage_proxy::query_result_on_this_shard(schema_ptr s, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, query::result_options opts,
+                                          tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, db::per_partition_rate_limit::info rate_limit_info) {
+    // Calls the database directly: invoke_on() of this shard would allocate a
+    // copy of its lambda and a continuation which keeps the copy alive.
+    tracing::trace(trace_state, "Start querying singular range {}", pr);
+    const dht::partition_range_vector prv({pr});
+    auto [f, ht] = co_await coroutine::try_future(_db.local().query(std::move(s), *cmd, opts, prv, trace_state, timeout, rate_limit_info));
+    tracing::trace(trace_state, "Querying is done");
+    co_return rpc::tuple(make_foreign(std::move(f)), ht);
 }
 
 void storage_proxy::handle_read_error(std::variant<exceptions::coordinator_exception_container, std::exception_ptr> failure, bool range) {
