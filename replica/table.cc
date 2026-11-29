@@ -1347,6 +1347,13 @@ future<> storage_group::split(compaction::compaction_type_options::split opt, ta
         if (cg->async_gate().is_closed()) {
             continue;
         }
+        // Sstables pending stream completion can't be split, so the group can't become
+        // split-ready until streaming completes. The split monitor retries.
+        if (cg->has_sstables_pending_stream_completion()) {
+            tlogger.debug("Not splitting group {} of {}.{} yet: it holds sstables of a tablet which is still being streamed",
+                    cg->group_id(), cg->schema()->ks_name(), cg->schema()->cf_name());
+            continue;
+        }
         auto holder = cg->async_gate().hold();
         co_await cg->flush();
         co_await cg->split(opt, tablet_split_task_info);
@@ -2843,6 +2850,10 @@ compaction_group::integrate_streamed_sstables() {
     tlogger.debug("Integrated {} streamed sstables into the main set of group {} of {}.{}",
             streamed.size(), group_id(), schema()->ks_name(), schema()->cf_name());
     co_return true;
+}
+
+bool compaction_group::has_sstables_pending_stream_completion() const {
+    return std::ranges::any_of(*_maintenance_sstables->all(), std::mem_fn(&sstables::sstable::is_pending_stream_completion));
 }
 
 future<> table::integrate_streamed_sstables(dht::token_range tr) {

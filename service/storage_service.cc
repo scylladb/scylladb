@@ -4672,7 +4672,15 @@ future<> storage_service::process_tablet_split_candidate(table_id table) noexcep
             } else {
                 release_guard(std::move(guard));
                 co_await split_all_compaction_groups();
+                // Don't spin on groups which can't be split yet, e.g. while they hold
+                // sstables pending stream completion.
+                if (!co_await all_compaction_groups_split()) {
+                    co_await sleep_abortable(std::chrono::seconds(1), _group0_as);
+                }
             }
+        } catch (const seastar::sleep_aborted& ex) {
+            slogger.warn("Failed to complete splitting of table {} due to {:t}", table, ex);
+            break;
         } catch (const locator::no_such_tablet_map& ex) {
             slogger.warn("Failed to complete splitting of table {} due to {:t}", table, ex);
             break;

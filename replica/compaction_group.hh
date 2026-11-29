@@ -257,6 +257,8 @@ public:
     // Moves the sstables pending stream completion from the maintenance set into the main set,
     // atomically, and clears their mark. Returns true if any sstable was moved.
     future<bool> integrate_streamed_sstables();
+    // True if the group holds sstables which are marked as pending stream completion.
+    bool has_sstables_pending_stream_completion() const;
 
     // Merges all sstables from another group into this one.
     future<> merge_sstables_from(compaction_group& group);
