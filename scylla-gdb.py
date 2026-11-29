@@ -4022,8 +4022,20 @@ class scylla_task_queues(gdb.Command):
             return '*'
         return ' '
 
+    @staticmethod
+    def _current_sg():
+        # A C++ lookup of the function-local static expands every CU inlining it (>12GB);
+        # asm language resolves the mangled ELF symbol directly.
+        lang = gdb.parameter('language')
+        gdb.execute('set language asm', to_string=True)
+        try:
+            sg = gdb.parse_and_eval('&_ZZN7seastar8internal28current_scheduling_group_ptrEvE2sg')
+        finally:
+            gdb.execute(f'set language {lang}', to_string=True)
+        return sg.cast(gdb.lookup_type('seastar::scheduling_group').pointer()).dereference()
+
     def invoke(self, arg, for_tty):
-        current_sg = gdb.parse_and_eval('(seastar::scheduling_group) \'seastar::internal::current_scheduling_group_ptr()::sg\'')
+        current_sg = self._current_sg()
         gdb.write('   {:2} {:32} {:7} {}\n'.format("id", "name", "shares", "tasks"))
         for tq in get_local_task_queues():
             gdb.write('{}{} {:02} {:32} {:>7.2f} {}\n'.format(
