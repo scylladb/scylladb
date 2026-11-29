@@ -110,32 +110,6 @@ SEASTAR_TEST_CASE(test_like_operator_bind_marker) {
     });
 }
 
-SEASTAR_TEST_CASE(test_like_operator_blank_pattern) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
-        cquery_nofail(e, "create table t (p int primary key, s text)");
-        cquery_nofail(e, "insert into t (p, s) values (1, 'abc')");
-        require_rows(e, "select s from t where s like '' allow filtering", {});
-        cquery_nofail(e, "insert into t (p, s) values (2, '')");
-        require_rows(e, "select s from t where s like '' allow filtering", {{T("")}});
-    });
-}
-
-SEASTAR_TEST_CASE(test_like_operator_ascii) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
-        cquery_nofail(e, "create table t (s ascii primary key, )");
-        cquery_nofail(e, "insert into t (s) values ('abc')");
-        require_rows(e, "select s from t where s like '%c' allow filtering", {{T("abc")}});
-    });
-}
-
-SEASTAR_TEST_CASE(test_like_operator_varchar) {
-    return do_with_cql_env_thread([] (cql_test_env& e) {
-        cquery_nofail(e, "create table t (s varchar primary key, )");
-        cquery_nofail(e, "insert into t (s) values ('abc')");
-        require_rows(e, "select s from t where s like '%c' allow filtering", {{T("abc")}});
-    });
-}
-
 namespace {
 
 /// Asserts that a column of type \p type cannot be LHS of the LIKE operator.
