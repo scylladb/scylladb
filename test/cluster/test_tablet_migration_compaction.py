@@ -12,12 +12,14 @@ compacts is rewritten again when the rest arrives.
 import asyncio
 import logging
 import time
+from datetime import datetime
 
 import pytest
 
 from test.pylib.internal_types import HostID, ServerInfo
+from test.pylib.rest_client import HTTPError
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.tablets import get_tablet_replica
+from test.pylib.tablets import get_tablet_count, get_tablet_replica
 from test.pylib.util import wait_for
 from test.cluster.util import FeatureConfig, new_test_keyspace
 
@@ -101,10 +103,10 @@ async def assert_all_rows(manager: ScyllaClusterManager, ks: str, expected: int 
     assert rows[0].count == expected
 
 
-async def start_cluster(manager: ScyllaClusterManager, storage_config: FeatureConfig = FeatureConfig()) -> list[ServerInfo]:
+async def start_cluster(manager: ScyllaClusterManager, storage_config: FeatureConfig = FeatureConfig(), nodes: int = 2) -> list[ServerInfo]:
     # The compaction log level makes each compaction log when it starts, which the tests look for.
     # The short refresh interval lets the coordinator learn quickly that a split is ready.
-    servers = await manager.servers_add(2, cmdline=['--smp', '1', '--logger-log-level', 'compaction=debug:compaction_manager=debug:table=debug'],
+    servers = await manager.servers_add(nodes, cmdline=['--smp', '1', '--logger-log-level', 'compaction=debug:compaction_manager=debug:table=debug'],
                                         config=storage_config.get_cluster_cfg({'tablet_load_stats_refresh_interval_in_seconds': 1}))
     await manager.disable_tablet_balancing()
     return servers
@@ -113,7 +115,6 @@ async def start_cluster(manager: ScyllaClusterManager, storage_config: FeatureCo
 KEYSPACE_OPTS = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}"
 
 
-@pytest.mark.xfail(reason="SCYLLADB-6143")
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_streamed_sstables_are_compacted_only_when_streaming_completes(manager: ScyllaClusterManager, storage_config: FeatureConfig):
     """
@@ -146,7 +147,155 @@ async def test_streamed_sstables_are_compacted_only_when_streaming_completes(man
         await assert_all_rows(manager, ks)
 
 
-@pytest.mark.xfail(reason="SCYLLADB-6143")
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_sstables_of_failed_streaming_attempt_are_released_by_the_retry(manager: ScyllaClusterManager):
+    """
+    When streaming a tablet fails and the coordinator retries it, the sstables which the failed
+    attempt left on the pending replica stay held back from compaction, like the ones of the
+    retry, and are handed over to compaction with them once the retry completes, rather than
+    being stranded outside of the main set.
+    """
+    servers = await start_cluster(manager)
+    async with new_test_keyspace(manager, KEYSPACE_OPTS) as ks:
+        src, dst, replica, dst_host_id = await prepare_tablet_with_similar_sstables(manager, servers, ks)
+
+        log = await manager.server_open_log(dst.server_id)
+        mark = await log.mark()
+        await manager.api.enable_injection(dst.ip_addr, STREAMING_DONE_INJECTION, one_shot=True, parameters={'keyspace': ks, 'table': 'test'})
+        await manager.api.enable_injection(dst.ip_addr, "stream_tablet_fail_after_streaming", one_shot=True)
+        move = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, 'test', replica[0], replica[1], dst_host_id, 0, 0))
+
+        # The first attempt streams everything and then fails.
+        await log.wait_for(f'{STREAMING_DONE_INJECTION}: waiting for message', from_mark=mark)
+        await assert_streamed_sstables_are_untouched(manager, dst, ks, log, mark, SSTABLE_COUNT)
+        await manager.api.message_injection(dst.ip_addr, STREAMING_DONE_INJECTION)
+        await log.wait_for('stream_tablet failed after streaming due to error injection', from_mark=mark)
+
+        # The retry streams everything again, on top of what the first attempt left behind.
+        await move
+
+        # The sstables of both attempts were handed over to compaction: had the ones of the
+        # first attempt stayed behind in the maintenance set, they would never be compacted.
+        await log.wait_for(f'Integrated {2 * SSTABLE_COUNT} streamed sstables', from_mark=mark)
+        await wait_for_sstable_count(manager, dst, ks, 1)
+        await assert_all_rows(manager, ks)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_failed_streaming_attempt_waits_for_sstables_being_added(manager: ScyllaClusterManager):
+    """
+    A streaming attempt which fails while the pending replica is still adding one of its
+    sstables must not end before that sstable is added. Otherwise the retry could complete
+    first, and the late sstable would stay held back from compaction with nothing left to
+    hand it over.
+    """
+    # The third node keeps the group 0 quorum while the source node is down.
+    servers = await start_cluster(manager, nodes=3)
+    async with new_test_keyspace(manager, KEYSPACE_OPTS) as ks:
+        src, dst, replica, dst_host_id = await prepare_tablet_with_similar_sstables(manager, servers, ks)
+
+        log = await manager.server_open_log(dst.server_id)
+        mark = await log.mark()
+        pause = "stream_sstables_pause_before_adding_sstable"
+        await manager.api.enable_injection(dst.ip_addr, pause, one_shot=True)
+        move = asyncio.create_task(manager.api.move_tablet(dst.ip_addr, ks, 'test', replica[0], replica[1], dst_host_id, 0, 0))
+        await log.wait_for(f'{pause}: waiting for message', from_mark=mark)
+
+        # Fails the attempt while the sstable is being added.
+        await manager.server_stop(src.server_id, convict=True)
+        await manager.api.message_injection(dst.ip_addr, pause)
+
+        failed = 'Streaming for tablet migration of .* failed'
+        await log.wait_for(failed, from_mark=mark)
+
+        def log_time(line: str) -> datetime:
+            return datetime.strptime(line.split()[1] + ' ' + line.split()[2], '%Y-%m-%d %H:%M:%S,%f')
+        added = log_time((await log.grep('Loaded sstable .* successfully', from_mark=mark))[0][0])
+        ended = log_time((await log.grep(failed, from_mark=mark))[0][0])
+        assert ended >= added, f"the attempt ended at {ended}, before its sstable was added at {added}"
+
+        await manager.server_start(src.server_id)
+        await move
+
+        # Whatever the failed attempt added was handed over to compaction by the retry.
+        await manager.api.keyspace_compaction(dst.ip_addr, ks, 'test')
+        assert await get_sstable_count(manager, dst, ks) == 1
+        await assert_all_rows(manager, ks)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_streamed_sstables_are_deleted_when_migration_is_rolled_back(manager: ScyllaClusterManager):
+    """
+    When streaming a tablet fails and the migration is rolled back, the sstables which were
+    streamed to the pending replica, and are still held back from compaction there, are
+    deleted by the cleanup of the pending replica.
+    """
+    servers = await start_cluster(manager)
+    async with new_test_keyspace(manager, KEYSPACE_OPTS) as ks:
+        src, dst, replica, dst_host_id = await prepare_tablet_with_similar_sstables(manager, servers, ks)
+
+        log = await manager.server_open_log(dst.server_id)
+        mark = await log.mark()
+        await manager.api.enable_injection(dst.ip_addr, STREAMING_DONE_INJECTION, one_shot=True, parameters={'keyspace': ks, 'table': 'test'})
+        await manager.api.enable_injection(dst.ip_addr, "stream_tablet_fail_after_streaming", one_shot=True)
+        move = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, 'test', replica[0], replica[1], dst_host_id, 0, 0))
+
+        await log.wait_for(f'{STREAMING_DONE_INJECTION}: waiting for message', from_mark=mark)
+        await assert_streamed_sstables_are_untouched(manager, dst, ks, log, mark, SSTABLE_COUNT)
+
+        # Make the coordinator, whichever node it is, roll the migration back when streaming fails.
+        for s in servers:
+            await manager.api.enable_injection(s.ip_addr, "stream_tablet_move_to_cleanup", one_shot=False)
+        await manager.api.message_injection(dst.ip_addr, STREAMING_DONE_INJECTION)
+        # move_tablet() returns when the transition ends, also when it ends in a rollback.
+        await move
+        for s in servers:
+            await manager.api.disable_injection(s.ip_addr, "stream_tablet_move_to_cleanup")
+
+        assert await get_tablet_replica(manager, servers[0], ks, 'test', 0) == replica
+        await wait_for_sstable_count(manager, dst, ks, 0)
+        assert await get_sstable_count(manager, src, ks) == SSTABLE_COUNT
+        await assert_all_rows(manager, ks)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_split_waits_for_streaming_to_complete(manager: ScyllaClusterManager):
+    """
+    When a split of the table is requested while one of its tablets is being streamed in, the
+    pending replica can't split the sstables it holds back from compaction. It must neither
+    hand them over to compaction early, nor spin on trying to split the tablet, and once
+    streaming completes the split goes through.
+    """
+    servers = await start_cluster(manager)
+    async with new_test_keyspace(manager, KEYSPACE_OPTS) as ks:
+        src, dst, replica, dst_host_id = await prepare_tablet_with_similar_sstables(manager, servers, ks)
+
+        log = await manager.server_open_log(dst.server_id)
+        mark = await log.mark()
+        await manager.api.enable_injection(dst.ip_addr, STREAMING_DONE_INJECTION, one_shot=True, parameters={'keyspace': ks, 'table': 'test'})
+        move = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, 'test', replica[0], replica[1], dst_host_id, 0, 0))
+        await log.wait_for(f'{STREAMING_DONE_INJECTION}: waiting for message', from_mark=mark)
+
+        await manager.get_cql().run_async(f"ALTER TABLE {ks}.test WITH tablets = {{'min_tablet_count': 2}}")
+        await manager.enable_tablet_balancing()
+        # The split monitor retries, but doesn't spin: its attempts are a second apart.
+        attempt = 'Not splitting group 0 of .* yet'
+        for _ in range(3):
+            await log.wait_for(attempt, from_mark=await log.mark())
+        times = [datetime.strptime(line.split()[1] + ' ' + line.split()[2], '%Y-%m-%d %H:%M:%S,%f')
+                 for line, _ in (await log.grep(attempt, from_mark=mark))[:3]]
+        assert (times[2] - times[0]).total_seconds() >= 1, f"the split monitor retried without waiting: {times}"
+        await assert_streamed_sstables_are_untouched(manager, dst, ks, log, mark, SSTABLE_COUNT)
+
+        await manager.api.message_injection(dst.ip_addr, STREAMING_DONE_INJECTION)
+        await move
+
+        async def split_done():
+            return True if await get_tablet_count(manager, servers[0], ks, 'test') == 2 else None
+        await wait_for(split_done, time.time() + 120, label="tablet_split")
+        await assert_all_rows(manager, ks)
+
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_fragments_of_sstable_runs_are_not_compacted_while_streamed(manager: ScyllaClusterManager):
     """
@@ -200,3 +349,39 @@ async def test_fragments_of_sstable_runs_are_not_compacted_while_streamed(manage
         assert await get_data_sizes(manager, dst, ks) == sizes
         assert await log.grep(rf'\[Compact {ks}\.test ', from_mark=mark) == []
         await assert_all_rows(manager, ks, 1750)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_table_dropped_while_streamed_sstables_are_held_back(manager: ScyllaClusterManager):
+    """
+    The table is dropped once all of the tablet's sstables were streamed, while the pending
+    replica still holds them back from compaction. Streaming then finds no table to hand them
+    over to. That must fail the migration cleanly and leave the topology coordinator able to
+    migrate other tablets.
+    """
+    servers = await start_cluster(manager)
+    async with new_test_keyspace(manager, KEYSPACE_OPTS) as ks:
+        src, dst, replica, dst_host_id = await prepare_tablet_with_similar_sstables(manager, servers, ks)
+        cql = manager.get_cql()
+        await cql.run_async(f"CREATE TABLE {ks}.other (pk int PRIMARY KEY, c int)")
+        await cql.run_async(f"INSERT INTO {ks}.other (pk, c) VALUES (1, 1)")
+
+        log = await manager.server_open_log(dst.server_id)
+        mark = await log.mark()
+        await manager.api.enable_injection(dst.ip_addr, STREAMING_DONE_INJECTION, one_shot=True, parameters={'keyspace': ks, 'table': 'test'})
+        move = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, 'test', replica[0], replica[1], dst_host_id, 0, 0))
+        await log.wait_for(f'{STREAMING_DONE_INJECTION}: waiting for message', from_mark=mark)
+        await assert_streamed_sstables_are_untouched(manager, dst, ks, log, mark, SSTABLE_COUNT)
+
+        await cql.run_async(f"DROP TABLE {ks}.test")
+        await manager.api.message_injection(dst.ip_addr, STREAMING_DONE_INJECTION)
+        with pytest.raises(HTTPError):
+            await move
+
+        other_replica = await get_tablet_replica(manager, servers[0], ks, 'other', 0)
+        host_ids = [await manager.get_host_id(s.server_id) for s in servers]
+        other_dst = next(h for h in host_ids if h != other_replica[0])
+        await manager.api.move_tablet(servers[0].ip_addr, ks, 'other', other_replica[0], other_replica[1], other_dst, 0, 0)
+        assert (await get_tablet_replica(manager, servers[0], ks, 'other', 0))[0] == other_dst
+        rows = await cql.run_async(f"SELECT c FROM {ks}.other WHERE pk = 1")
+        assert rows[0].c == 1

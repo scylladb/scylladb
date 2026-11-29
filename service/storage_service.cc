@@ -5728,6 +5728,16 @@ future<> storage_service::stream_tablet(locator::global_tablet_id tablet) {
             }
         });
 
+        utils::get_local_injector().inject("stream_tablet_fail_after_streaming", [] {
+            throw std::runtime_error("stream_tablet failed after streaming due to error injection");
+        });
+
+        // All the sstables arrived, from all the source replicas. Not reached if streaming
+        // fails: the sstables then wait for the retry, or for cleanup to delete them.
+        co_await _db.invoke_on(pending_replica->shard, [table_id = tablet.table, range] (replica::database& db) {
+            return db.find_column_family(table_id).integrate_streamed_sstables(range);
+        });
+
         // After streaming completes, sync column mapping history from the source replicas
         // to the destination. This ensures that if the migrated $paxos tablet contains
         // proposals tagged with an old schema version V, the destination also holds

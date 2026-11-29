@@ -580,6 +580,64 @@ the entry. The compacted data is not lost because compaction has already
 incorporated it into new SSTables; any in-progress migration retries against
 the current (post-compaction) SSTable set.
 
+### Compaction of streamed SSTables
+
+The SSTables of a tablet arrive at the destination one at a time, so until the
+last one arrives the destination holds only some of them, and only some of the
+fragments of the tablet's SSTable runs. Compaction must not work on such a
+partial view: it would pick fewer SSTables than a size tier really has and
+compact its own output again when the rest arrives, or merge fragments of
+different runs.
+
+So the destination holds the streamed SSTables back from compaction until the
+streaming of the tablet completes:
+
+- Each streamed SSTable is added to the maintenance set of its compaction
+  group, with an in-memory mark (`sstable::stream_state::pending_completion`).
+  Reads see it right away, as they do any SSTable of the maintenance set.
+- Marked SSTables are not eligible for compaction
+  (`compaction::is_eligible_for_compaction()`), and off-strategy compaction,
+  which works on the maintenance set, skips file-streamed SSTables altogether,
+  before and after they are integrated. It runs also on behalf of tablet split
+  and major compaction, which therefore leave them alone too.
+- When `stream_tablet()` has received everything, from all the source
+  replicas, `table::integrate_streamed_sstables()` moves the marked SSTables of
+  the tablet into the main set, atomically, clears their mark and triggers
+  compaction. They are not reshaped: the source replica's compaction strategy
+  laid them out, and regular compaction continues from there.
+
+SSTables which the destination writes meanwhile, for the writes it receives as
+a pending replica, go to the main set and are compacted as usual.
+
+Staging SSTables are not held back. Compaction skips them anyway until their
+view updates are generated, and they go to the main set as before.
+
+The mark is not persisted. After a restart the SSTables are loaded into the
+main set like any other.
+
+If streaming fails, the marked SSTables stay in the maintenance set. When the
+coordinator retries the streaming, they are integrated together with the
+SSTables of the attempt which succeeds. When it rolls the migration back, the
+cleanup of the destination replica deletes them, as it clears both sets.
+A stream operation ends only after the requests which are adding its SSTables
+are done, and a request which comes to add an SSTable later is refused, as its
+stream operation is not registered anymore. So no SSTable is marked after the
+SSTables of its tablet were integrated.
+
+A compaction group which holds marked SSTables can't become split-ready, since
+split compaction doesn't touch them either. `storage_group::split()` skips
+such a group, and the split monitor retries, once a second, until streaming
+completes. The tablet can't be split while it is migrating anyway.
+
+Scrub is the exception: it works on all the SSTables of the table, the
+maintenance set included, and writes its output to the main set. Scrubbing a
+table while one of its tablets is being streamed in exposes the SSTables which
+were rewritten to compaction early.
+
+Mutation-based streaming, the fallback when file streaming is disabled, is
+not affected: the destination writes its own SSTables from the merged stream
+of the source's, so there are no partial runs.
+
 ## Strongly-consistent tablets
 
 For tablets belonging to a strongly-consistent table, the migration also changes the tablet's raft group
