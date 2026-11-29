@@ -6563,6 +6563,40 @@ result<> storage_proxy::make_singular_read_executors(singular_read_executors& ex
     return bo::success();
 }
 
+using singular_read = std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>;
+
+// Records a successful singular read: its latency, and its replicas in
+// used_replicas, if not null.
+[[gnu::noinline]]
+static void on_singular_read_success(singular_read& read, replicas_per_token_range* used_replicas) {
+    auto& [rex, token_range] = read;
+    if (used_replicas) {
+        used_replicas->emplace(std::move(token_range), rex->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
+    }
+    auto latency = rex->max_request_latency();
+    if (latency) {
+        rex->get_cf()->add_coordinator_read_latency(*latency);
+    }
+}
+
+// Executes several singular reads and merges their results.
+[[gnu::noinline]]
+static future<::result<foreign_ptr<lw_shared_ptr<query::result>>>>
+execute_singular_reads(std::span<singular_read> reads, const query::read_command& cmd,
+        storage_proxy::clock_type::time_point timeout, replicas_per_token_range* used_replicas) {
+    auto mapper = [&] (singular_read& read) -> future<::result<foreign_ptr<lw_shared_ptr<query::result>>>> {
+        auto result = co_await read.first->execute(timeout);
+        // Handle success here. Failure is handled (only once) by the caller.
+        if (result) {
+            on_singular_read_success(read, used_replicas);
+        }
+        co_return std::move(result);
+    };
+    query::result_merger merger(cmd.get_row_limit(), cmd.partition_limit);
+    merger.reserve(reads.size());
+    co_return co_await utils::result_map_reduce(reads.begin(), reads.end(), std::move(mapper), std::move(merger));
+}
+
 future<result<storage_proxy::coordinator_query_result>>
 storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         dht::partition_range_vector&& partition_ranges,
@@ -6587,36 +6621,16 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
 
     try {
         auto timeout = query_options.timeout(*this);
-        auto handle_completion = [&] (std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>& executor_and_token_range) {
-                auto& [rex, token_range] = executor_and_token_range;
-                if (query_options.need_last_replicas) {
-                    used_replicas.emplace(std::move(token_range), rex->used_targets() | std::ranges::to<std::vector<locator::host_id>>());
-                }
-                auto latency = rex->max_request_latency();
-                if (latency) {
-                    rex->get_cf()->add_coordinator_read_latency(*latency);
-                }
-        };
+        auto* used_replicas_ptr = query_options.need_last_replicas ? &used_replicas : nullptr;
 
         if (exec.size() == 1) [[likely]] {
             result = co_await exec[0].first->execute(timeout);
             // Handle success here. Failure is handled just outside the try..catch.
             if (result) {
-                handle_completion(exec[0]);
+                on_singular_read_success(exec[0], used_replicas_ptr);
             }
         } else {
-            auto mapper = [&] (
-                    std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>& executor_and_token_range) -> future<::result<foreign_ptr<lw_shared_ptr<query::result>>>> {
-                auto result = co_await executor_and_token_range.first->execute(timeout);
-                // Handle success here. Failure is handled (only once) just outside the try..catch.
-                if (result) {
-                    handle_completion(executor_and_token_range);
-                }
-                co_return std::move(result);
-            };
-            query::result_merger merger(cmd->get_row_limit(), cmd->partition_limit);
-            merger.reserve(exec.size());
-            result = co_await utils::result_map_reduce(exec.begin(), exec.end(), std::move(mapper), std::move(merger));
+            result = co_await execute_singular_reads(exec, *cmd, timeout, used_replicas_ptr);
         }
     } catch(...) {
         handle_read_error(std::current_exception(), false);
