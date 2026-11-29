@@ -27,8 +27,10 @@
 
 namespace service::sblb {
 
-// Tunables of the engine.
 struct engine_config {
+    double inter_factor = 4.0; // an inter-node byte costs this many intra-node bytes in the tie-break
+
+    double gamma = 0.02;       // minimal relief per move for a candidate to be accepted
 };
 
 // A movable unit on one shard: a tablet replica, or the co-located replicas of two

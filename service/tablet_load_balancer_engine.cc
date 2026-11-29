@@ -44,17 +44,65 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <ranges>
 #include <set>
 
+#include <absl/container/flat_hash_map.h>
+#include <fmt/ranges.h>
 #include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 
 #include "utils/chunked_vector.hh"
+#include "utils/log.hh"
 
 namespace service::sblb {
 
+static logging::logger elogger("tablet_balancer_engine");
+
 namespace {
+
+// Indexed by measure: safety, table, node disk.
+constexpr size_t nr_measures = 3;
+using deltas = std::array<double, nr_measures>;
+
+// One leg of a candidate: a candidate (index into the engine's pool) from shard src to
+// shard dst. Shards are dense indices ordered by (host_id, shard id).
+struct leg {
+    uint32_t cand;
+    uint32_t table;
+    uint32_t src;
+    uint32_t dst;
+};
+
+using moves = utils::small_vector<leg, 2>;
+
+struct graded {
+    double key;
+    double cost;
+    moves mv;
+    deltas delta;
+};
+
+struct move_sig {
+    std::array<uint32_t, 4> v{};
+    uint32_t n = 0;
+
+    explicit move_sig(const moves& mv) {
+        for (const auto& m : mv) {
+            v[2 * n] = m.cand;
+            v[2 * n + 1] = m.dst;
+            ++n;
+        }
+    }
+
+    bool operator==(const move_sig&) const = default;
+
+    template <typename H>
+    friend H AbslHashValue(H h, const move_sig& s) {
+        return H::combine(std::move(h), s.v, s.n);
+    }
+};
 
 // Shard capacity weights are quantized to this step.
 constexpr double share_step = 0.25;
@@ -67,6 +115,25 @@ std::pair<int64_t, int64_t> share_bounds(int64_t total, double fraction) {
 
 // The count matrix is allocated in steps of this many cells.
 constexpr size_t cells_per_step = size_t(1) << 18;
+
+// A delta on a 1e-9 grid of its measure's scale, so that candidates which change the
+// same terms by the same amounts tie exactly, whatever the order of summation.
+double clean(double x, double scale) {
+    double q = 1e-9 * scale;
+    return std::nearbyint(x / q) * q;
+}
+
+// How far count c is outside [l, h].
+int64_t outside(int64_t c, int64_t l, int64_t h) {
+    return std::max<int64_t>(0, c - h) + std::max<int64_t>(0, l - c);
+}
+
+template <typename V>
+void sort_unique(V& v) {
+    std::ranges::sort(v);
+    auto dups = std::ranges::unique(v);
+    v.erase(dups.begin(), dups.end());
+}
 
 class engine {
     struct cand_entry {
@@ -83,6 +150,7 @@ class engine {
         int64_t used = 0;
         uint32_t first_shard = 0;
         uint32_t nr_shards = 0;
+        uint64_t ver = 0; // bumped whenever a pick touches the node
     };
 
     struct shard_state {
@@ -94,6 +162,13 @@ class engine {
         std::map<uint32_t, std::vector<uint32_t>> cands;
     };
 
+    struct dcache_entry {
+        std::array<uint64_t, 4> vers{};
+        deltas delta{};
+    };
+
+    const engine_config _cfg;
+    constraint_check _constraints;
     std::vector<node_input> _input; // consumed by build()
 
     std::vector<node_state> _nodes;   // by host_id
@@ -106,10 +181,22 @@ class engine {
     std::vector<int64_t> _totals;                          // per table, replicas in scope
     std::vector<double> _group_fraction;                   // per capacity share group
     std::vector<std::vector<std::pair<int64_t, int64_t>>> _bounds; // [table][group] -> (floor, ceil)
+    std::vector<uint32_t> _above;                          // per table, shards above ceil
+    std::vector<uint32_t> _below;                          // per table, shards below floor
+    std::vector<double> _m;                                // per table, max(total / S, 1)
+
+    deltas _p{};
+    deltas _scale{};
+
+    absl::flat_hash_map<move_sig, dcache_entry> _dcache;
+    // The constraint check of each (candidate, destination node): unknown, no, yes.
+    utils::chunked_vector<uint8_t> _constraint_cache;
 
 public:
-    explicit engine(std::vector<node_input> input)
-        : _input(std::move(input))
+    engine(const engine_config& cfg, std::vector<node_input> input, constraint_check constraints)
+        : _cfg(cfg)
+        , _constraints(std::move(constraints))
+        , _input(std::move(input))
     {
     }
 
@@ -120,12 +207,34 @@ public:
             co_return out;
         }
         co_await setup();
+        elogger.debug("engine: {} nodes, {} shards, {} tables, {} candidates, P={}",
+                      _nodes.size(), _shards.size(), _tables.size(), _pool.size(), _p);
         co_return out;
     }
 
 private:
+    locator::tablet_replica replica(uint32_t s) const {
+        return locator::tablet_replica{_nodes[_shards[s].node].id, _shards[s].id};
+    }
+
     size_t nr_shards() const {
         return _shards.size();
+    }
+
+    int32_t& count_of(uint32_t t, uint32_t s) {
+        return _c[size_t(t) * nr_shards() + s];
+    }
+
+    int32_t count_of(uint32_t t, uint32_t s) const {
+        return _c[size_t(t) * nr_shards() + s];
+    }
+
+    int64_t lo(uint32_t t, uint32_t s) const {
+        return _bounds[t][_shards[s].group].first;
+    }
+
+    int64_t hi(uint32_t t, uint32_t s) const {
+        return _bounds[t][_shards[s].group].second;
     }
 
     uint32_t table_index(table_id id) const {
@@ -195,6 +304,11 @@ private:
             }
             _nodes.push_back(std::move(ns));
         }
+        const size_t constraint_cells = _pool.size() * _nodes.size();
+        while (_constraint_cache.size() < constraint_cells) {
+            _constraint_cache.resize(std::min(constraint_cells, _constraint_cache.size() + cells_per_step));
+            co_await coroutine::maybe_yield();
+        }
     }
 
     future<> setup() {
@@ -232,12 +346,182 @@ private:
 
         const size_t T = _tables.size();
         _bounds.resize(T);
+        _above.assign(T, 0);
+        _below.assign(T, 0);
+        _m.assign(T, 1.0);
         for (uint32_t t = 0; t < T; ++t) {
             for (double f : _group_fraction) {
                 _bounds[t].push_back(share_bounds(_totals[t], f));
             }
+            for (uint32_t s = 0; s < S; ++s) {
+                auto c = count_of(t, s);
+                _above[t] += c > hi(t, s);
+                _below[t] += c < lo(t, s);
+            }
+            _m[t] = std::max(double(_totals[t]) / double(S), 1.0);
             co_await coroutine::maybe_yield();
         }
+
+        _p = co_await phi();
+        for (size_t i = 0; i < nr_measures; ++i) {
+            _scale[i] = std::max(1.0, std::abs(_p[i]));
+        }
+    }
+
+    double t_excess(uint32_t t, int64_t e) const {
+        return double(e) * double(e) / _m[t];
+    }
+
+    double t_table(uint32_t t, uint32_t s) const {
+        int64_t c = count_of(t, s);
+        return t_excess(t, outside(c, lo(t, s), hi(t, s)));
+    }
+
+    future<deltas> phi() const {
+        deltas p{};
+        double tab = 0;
+        for (uint32_t t = 0; t < _tables.size(); ++t) {
+            for (uint32_t s = 0; s < nr_shards(); ++s) {
+                tab += t_table(t, s);
+            }
+            co_await coroutine::maybe_yield();
+        }
+        p[1] = tab;
+        co_return p;
+    }
+
+    void update_count(uint32_t t, uint32_t s, int64_t d) {
+        auto& c = count_of(t, s);
+        const int64_t old = c;
+        const int64_t nc = old + d;
+        const int64_t l = lo(t, s);
+        const int64_t h = hi(t, s);
+        _above[t] += int(nc > h) - int(old > h);
+        _below[t] += int(nc < l) - int(old < l);
+        c = int32_t(nc);
+    }
+
+    void mutate(const moves& mv, int sign) {
+        for (const auto& m : mv) {
+            const auto& c = _pool[m.cand];
+            const int64_t b = c.size * sign;
+            auto& src = _shards[m.src];
+            auto& dst = _shards[m.dst];
+            src.bytes -= b;
+            dst.bytes += b;
+            _nodes[src.node].used -= b;
+            _nodes[dst.node].used += b;
+            update_count(m.table, m.src, -int64_t(c.count) * sign);
+            update_count(m.table, m.dst, int64_t(c.count) * sign);
+        }
+    }
+
+    // Touched nodes, sorted and unique.
+    utils::small_vector<uint32_t, 4> touched_nodes(const moves& mv) const {
+        utils::small_vector<uint32_t, 4> nids;
+        for (const auto& m : mv) {
+            nids.push_back(_shards[m.src].node);
+            nids.push_back(_shards[m.dst].node);
+        }
+        sort_unique(nids);
+        return nids;
+    }
+
+    // Change in each measure if the moves were applied: applies them, measures the
+    // touched terms, reverts.
+    deltas compute_delta(const moves& mv) {
+        utils::small_vector<std::pair<uint32_t, uint32_t>, 4> tk;
+        for (const auto& m : mv) {
+            tk.emplace_back(m.table, m.src);
+            tk.emplace_back(m.table, m.dst);
+        }
+        sort_unique(tk);
+
+        double before_t = 0;
+        for (auto [t, s] : tk) {
+            before_t += t_table(t, s);
+        }
+        mutate(mv, +1);
+        double after_t = 0;
+        for (auto [t, s] : tk) {
+            after_t += t_table(t, s);
+        }
+        mutate(mv, -1);
+
+        deltas d{};
+        d[1] = after_t - before_t;
+        return d;
+    }
+
+    deltas delta(const moves& mv) {
+        auto nids = touched_nodes(mv);
+        std::array<uint64_t, 4> vers{};
+        for (size_t i = 0; i < nids.size(); ++i) {
+            vers[i] = _nodes[nids[i]].ver;
+        }
+        move_sig sig(mv);
+        auto it = _dcache.find(sig);
+        if (it != _dcache.end() && it->second.vers == vers) {
+            return it->second.delta;
+        }
+        auto d = compute_delta(mv);
+        _dcache.insert_or_assign(sig, dcache_entry{vers, d});
+        return d;
+    }
+
+    double cost(const moves& mv) const {
+        double c = 0;
+        for (const auto& m : mv) {
+            c += double(_pool[m.cand].size) * (_shards[m.src].node != _shards[m.dst].node ? _cfg.inter_factor : 1.0);
+        }
+        return c;
+    }
+
+    // (improves?, key); a lower key is better.
+    std::pair<bool, double> key(const deltas& d, size_t nr_moves) const {
+        double sum = 0;
+        double scale = 0;
+        for (size_t i = 0; i < nr_measures; ++i) {
+            sum += d[i];
+            scale += _scale[i];
+        }
+        double total = clean(sum, scale);
+        const double n = double(std::max<size_t>(1, nr_moves));
+        return {total < -_cfg.gamma * n, total};
+    }
+
+    // Hard filters: the replication constraints.
+    bool ok(const leg& m) {
+        return feasible(m.cand, m.dst);
+    }
+
+    // The replication constraints alone. They depend only on the tablet and the
+    // destination node, and tablet replicas do not change within a round.
+    bool feasible(uint32_t cand, uint32_t dst) {
+        const auto& c = _pool[cand];
+        const auto dst_node = _shards[dst].node;
+        if (_shards[c.shard].node == dst_node) {
+            return true;
+        }
+        auto& known = _constraint_cache[size_t(cand) * _nodes.size() + dst_node];
+        if (!known) {
+            known = _constraints(c.handle, replica(c.shard), replica(dst)) ? 2 : 1;
+        }
+        return known == 2;
+    }
+
+    std::optional<graded> grade(const moves& mv) {
+        for (const auto& m : mv) {
+            if (m.src == m.dst || !ok(m)) {
+                return std::nullopt;
+            }
+        }
+        auto d = delta(mv);
+        auto [improves, k] = key(d, mv.size());
+        if (!improves) {
+            return std::nullopt;
+        }
+        return graded{k, cost(mv), mv, d};
     }
 };
 
@@ -245,8 +529,7 @@ private:
 
 future<std::vector<planned_move>> make_plan(const engine_config& cfg, std::vector<node_input> nodes,
         constraint_check constraints) {
-    // Nothing is planned yet: the engine only builds its model of the scope.
-    engine e(std::move(nodes));
+    engine e(cfg, std::move(nodes), std::move(constraints));
     co_return co_await e.plan();
 }
 
