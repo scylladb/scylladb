@@ -161,6 +161,7 @@ class engine {
         int64_t used = 0;
         uint32_t first_shard = 0;
         uint32_t nr_shards = 0;
+        int64_t sn = 0;  // sum of the shards' tablet counts
         uint64_t ver = 0; // bumped whenever a pick touches the node
     };
 
@@ -168,6 +169,7 @@ class engine {
         uint32_t node = 0;
         unsigned id = 0;
         int64_t bytes = 0;
+        int64_t count = 0;
         uint32_t group = 0; // capacity share group
         // table -> candidate pool indices, in tablet id order
         std::map<uint32_t, std::vector<uint32_t>> cands;
@@ -199,7 +201,15 @@ class engine {
     std::vector<uint32_t> _above;                          // per table, shards above ceil
     std::vector<uint32_t> _below;                          // per table, shards below floor
     std::vector<double> _m;                                // per table, max(total / S, 1)
+    // The scope's tablet total, its [floor, ceil] per share group (for the shards) and
+    // per node, and the ideal totals, the unit of their excess.
+    int64_t _grand = 0;
+    std::vector<std::pair<int64_t, int64_t>> _sbnd; // per group
+    std::vector<std::pair<int64_t, int64_t>> _nbnd; // per node
+    double _ms = 1.0;
+    std::vector<double> _mn;                        // per node
 
+    double _umean = 0;
     deltas _p{};
     deltas _scale{};
 
@@ -329,7 +339,8 @@ private:
             for (unsigned sid = 0; sid < n.shards.size(); ++sid) {
                 auto& si = n.shards[sid];
                 const auto s = uint32_t(_shards.size());
-                shard_state ss{.node = nid, .id = sid, .bytes = int64_t(si.used)};
+                shard_state ss{.node = nid, .id = sid, .bytes = int64_t(si.used), .count = int64_t(si.tablet_count)};
+                ns.sn += ss.count;
                 for (const auto& [tid, c] : si.tablet_count_per_table) {
                     auto t = table_index(tid);
                     _c[size_t(t) * total_shards + s] += int32_t(c);
@@ -365,6 +376,17 @@ private:
 
     future<> setup() {
         const size_t S = nr_shards();
+        int64_t total_used = 0;
+        int64_t total_cap = 0;
+        // A node without capacity has no place in the mean.
+        for (const auto& n : _nodes) {
+            if (n.cap > 0) {
+                total_used += n.used;
+                total_cap += n.cap;
+            }
+        }
+        _umean = total_cap ? double(total_used) / double(total_cap) : 0.0;
+
         // Fair share: shard capacities relative to the smallest shard, quantized to
         // quarters, so that capacity jitter does not move the count targets.
         std::vector<double> shard_cap(S);
@@ -413,6 +435,21 @@ private:
             _m[t] = std::max(double(_totals[t]) / double(S), 1.0);
             co_await coroutine::maybe_yield();
         }
+        for (auto x : _totals) {
+            _grand += x;
+        }
+        for (double f : _group_fraction) {
+            _sbnd.push_back(share_bounds(_grand, f));
+        }
+        _ms = S ? std::max(double(_grand) / double(S), 1.0) : 1.0;
+        for (const auto& ns : _nodes) {
+            double nfrac = 0;
+            for (uint32_t s = ns.first_shard; s < ns.first_shard + ns.nr_shards; ++s) {
+                nfrac += _group_fraction[_shards[s].group];
+            }
+            _nbnd.push_back(share_bounds(_grand, nfrac));
+            _mn.push_back(std::max(double(_grand) * nfrac, 1.0));
+        }
 
         _p = co_await phi();
         for (size_t i = 0; i < nr_measures; ++i) {
@@ -435,6 +472,36 @@ private:
         return t_excess(t, outside(c, lo(t, s), hi(t, s)));
     }
 
+    // The term of a shard or node total which is e outside its bounds; m is the ideal total.
+    double t_excess_total(int64_t e, double m) const {
+        return _cfg.tot_weight * double(e) * double(e) / m;
+    }
+
+    double t_shard_total(uint32_t s) const {
+        const int64_t c = _shards[s].count;
+        const auto [l, h] = _sbnd[_shards[s].group];
+        return t_excess_total(outside(c, l, h), _ms);
+    }
+
+    double t_node_total(uint32_t n) const {
+        const int64_t c = _nodes[n].sn;
+        const auto [l, h] = _nbnd[n];
+        return t_excess_total(outside(c, l, h), _mn[n]);
+    }
+
+    template <typename Shards, typename Nodes>
+    double t_totals(const Shards& shards, const Nodes& nodes) const {
+        double a = 0;
+        for (auto s : shards) {
+            a += t_shard_total(s);
+        }
+        double b = 0;
+        for (auto n : nodes) {
+            b += t_node_total(n);
+        }
+        return a + b;
+    }
+
     future<deltas> phi() const {
         deltas p{};
         double tab = 0;
@@ -444,7 +511,9 @@ private:
             }
             co_await coroutine::maybe_yield();
         }
-        p[1] = tab;
+        const double tot = t_totals(std::views::iota(uint32_t(0), uint32_t(nr_shards())),
+                                    std::views::iota(uint32_t(0), uint32_t(_nodes.size())));
+        p[1] = tab + tot;
         co_return p;
     }
 
@@ -457,6 +526,10 @@ private:
         _above[t] += int(nc > h) - int(old > h);
         _below[t] += int(nc < l) - int(old < l);
         c = int32_t(nc);
+
+        auto& sh = _shards[s];
+        sh.count += d;
+        _nodes[sh.node].sn += d;
     }
 
     void mutate(const moves& mv, int sign) {
@@ -487,23 +560,29 @@ private:
 
     // Change in each measure if the moves were applied: applies them, measures the
     // touched terms, reverts.
-    deltas compute_delta(const moves& mv) {
-        utils::small_vector<std::pair<uint32_t, uint32_t>, 4> tk;
+    deltas compute_delta(const moves& mv, const utils::small_vector<uint32_t, 4>& nids) {
+        utils::small_vector<std::pair<uint32_t, uint32_t>, 4> tk; // touched (table, shard)
+        utils::small_vector<uint32_t, 4> tks;                      // touched shards
         for (const auto& m : mv) {
             tk.emplace_back(m.table, m.src);
             tk.emplace_back(m.table, m.dst);
+            tks.push_back(m.src);
+            tks.push_back(m.dst);
         }
         sort_unique(tk);
+        sort_unique(tks);
 
         double before_t = 0;
         for (auto [t, s] : tk) {
             before_t += t_table(t, s);
         }
+        before_t += t_totals(tks, nids);
         mutate(mv, +1);
         double after_t = 0;
         for (auto [t, s] : tk) {
             after_t += t_table(t, s);
         }
+        after_t += t_totals(tks, nids);
         mutate(mv, -1);
 
         deltas d{};
@@ -522,7 +601,7 @@ private:
         if (it != _dcache.end() && it->second.vers == vers) {
             return it->second.delta;
         }
-        auto d = compute_delta(mv);
+        auto d = compute_delta(mv, nids);
         _dcache.insert_or_assign(sig, dcache_entry{vers, d});
         return d;
     }
@@ -773,6 +852,145 @@ private:
                 const auto& to = acceptable_to(cands(*src, t), dst, buf);
                 consider(one(smallest(to), t, *src, dst));
                 consider(one(largest(to), t, *src, dst));
+            }
+        }
+
+        // Totals: from shards and nodes above their total bounds to those below. Per pair,
+        // grade the smallest candidate and the one closest to the bytes the destination
+        // lacks, preferring tables whose own bounds the move keeps. At most 2 k_disk^2
+        // candidates.
+        {
+            auto slo = [&] (uint32_t s) { return _sbnd[_shards[s].group].first; };
+            auto shi = [&] (uint32_t s) { return _sbnd[_shards[s].group].second; };
+            std::vector<uint8_t> in_src(S, 0);
+            std::vector<uint8_t> in_dst(S, 0);
+            std::vector<uint32_t> srcs;
+            std::vector<uint32_t> dsts;
+            bool any = false;
+            for (uint32_t s = 0; s < S; ++s) {
+                if (_shards[s].count > shi(s)) {
+                    srcs.push_back(s);
+                    in_src[s] = 1;
+                }
+                if (_shards[s].count < slo(s)) {
+                    dsts.push_back(s);
+                    in_dst[s] = 1;
+                }
+            }
+            any = !srcs.empty() || !dsts.empty();
+            for (uint32_t n = 0; n < _nodes.size(); ++n) {
+                const auto& ns = _nodes[n];
+                if (ns.sn > _nbnd[n].second) {
+                    any = true;
+                    for (uint32_t s = ns.first_shard; s < ns.first_shard + ns.nr_shards; ++s) {
+                        if (!in_src[s] && _shards[s].count > slo(s)) {
+                            srcs.push_back(s);
+                            in_src[s] = 1;
+                        }
+                    }
+                }
+                if (ns.sn < _nbnd[n].first) {
+                    any = true;
+                    for (uint32_t s = ns.first_shard; s < ns.first_shard + ns.nr_shards; ++s) {
+                        if (!in_dst[s] && _shards[s].count < shi(s)) {
+                            dsts.push_back(s);
+                            in_dst[s] = 1;
+                        }
+                    }
+                }
+            }
+            if (any) {
+                // Only deficits: any shard above its floor may give.
+                if (srcs.empty()) {
+                    for (uint32_t s = 0; s < S; ++s) {
+                        if (!in_dst[s] && _shards[s].count > slo(s)) {
+                            srcs.push_back(s);
+                            in_src[s] = 1;
+                        }
+                    }
+                }
+                // Only excesses: any shard below its ceiling may take.
+                if (dsts.empty()) {
+                    for (uint32_t s = 0; s < S; ++s) {
+                        if (!in_src[s] && _shards[s].count < shi(s)) {
+                            dsts.push_back(s);
+                        }
+                    }
+                }
+                // Sources: most above its ceiling, fullest node, biggest first.
+                // Destinations: most below its floor, emptiest node, smallest first.
+                const size_t k_disk = _cfg.k_disk;
+                const size_t ns_ = std::min(k_disk, srcs.size());
+                std::ranges::partial_sort(srcs, srcs.begin() + ns_, std::less<>(), [&] (uint32_t s) {
+                    return std::make_tuple(shi(s) - _shards[s].count, -u[_shards[s].node], -_shards[s].bytes, s);
+                });
+                srcs.resize(ns_);
+                const size_t nd_ = std::min(k_disk, dsts.size());
+                std::ranges::partial_sort(dsts, dsts.begin() + nd_, std::less<>(), [&] (uint32_t s) {
+                    return std::make_tuple(_shards[s].count - slo(s), u[_shards[s].node], _shards[s].bytes, s);
+                });
+                dsts.resize(nd_);
+                std::vector<uint32_t> room;
+                std::vector<uint32_t> every;
+                for (auto src : srcs) {
+                    co_await coroutine::maybe_yield();
+                    const auto src_node = _shards[src].node;
+                    for (auto dst : dsts) {
+                        if (dst == src) {
+                            continue;
+                        }
+                        const auto dst_node = _shards[dst].node;
+                        double want = 0.0;
+                        if (src_node != dst_node) {
+                            want = std::max(0.0, std::min((u[src_node] - _umean) * double(_nodes[src_node].cap),
+                                                          (_umean - u[dst_node]) * double(_nodes[dst_node].cap)));
+                        }
+                        room.clear();
+                        every.clear();
+                        for (const auto& [t, ids] : _shards[src].cands) {
+                            if (ids.empty()) {
+                                continue;
+                            }
+                            every.push_back(t);
+                            if (count_of(t, src) > lo(t, src) && count_of(t, dst) < hi(t, dst)) {
+                                room.push_back(t);
+                            }
+                        }
+                        const auto& tables = room.empty() ? every : room;
+                        if (tables.empty()) {
+                            continue;
+                        }
+                        // The first candidate with the smallest (size, table), and the first
+                        // with the smallest (|size - want|, table).
+                        std::optional<leg> small;
+                        std::optional<leg> fit;
+                        std::pair<int64_t, uint32_t> small_key;
+                        std::pair<double, uint32_t> fit_key;
+                        for (auto t : tables) {
+                            for (auto i : cands(src, t)) {
+                                if (!acceptable(i, dst)) {
+                                    continue;
+                                }
+                                const auto sz = _pool[i].size;
+                                if (auto k = std::make_pair(sz, t); !small || k < small_key) {
+                                    small = leg{i, t, src, dst};
+                                    small_key = k;
+                                }
+                                if (auto k = std::make_pair(std::abs(double(sz) - want), t); !fit || k < fit_key) {
+                                    fit = leg{i, t, src, dst};
+                                    fit_key = k;
+                                }
+                            }
+                        }
+                        if (!small) {
+                            continue;
+                        }
+                        consider(one(small->cand, small->table, src, dst));
+                        if (want > 0 && fit->cand != small->cand) {
+                            consider(one(fit->cand, fit->table, src, dst));
+                        }
+                    }
+                }
             }
         }
 
