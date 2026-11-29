@@ -7944,6 +7944,367 @@ SEASTAR_THREAD_TEST_CASE(test_no_intranode_migration_for_skipped_internode_migra
     }, cfg).get();
 }
 
+// The number of replicas of a table on a host, or on one of its shards.
+static size_t count_replicas_on(cql_test_env& e, table_id table, host_id host, std::optional<shard_id> shard = std::nullopt) {
+    auto tm = e.shared_token_metadata().local().get();
+    auto& tmap = tm->tablets().get_tablet_map(table);
+    size_t n = 0;
+    for (auto tid : tmap.tablet_ids()) {
+        for (auto& r : tmap.get_tablet_info(tid).replicas) {
+            n += r.host == host && (!shard || r.shard == *shard);
+        }
+    }
+    return n;
+}
+
+// Puts all tablets of a table where `replicas_of` says, by tablet index.
+static void place_tablets(cql_test_env& e, table_id table, size_t tablet_count,
+        std::function<tablet_replica_set(size_t)> replicas_of) {
+    mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+        tablet_map tmap(tablet_count);
+        size_t i = 0;
+        for (auto tid : tmap.tablet_ids()) {
+            tmap.set_tablet(tid, tablet_info{replicas_of(i++)});
+        }
+        tmeta.set_tablet_map(table, std::move(tmap));
+        co_return;
+    });
+}
+
+// With a numeric replication factor and a DC balanced as a whole, a migration must not
+// put two replicas of a tablet into one rack while another rack would be left without.
+SEASTAR_THREAD_TEST_CASE(test_balancing_keeps_replicas_in_different_racks) {
+    auto cfg = tablet_cql_test_config();
+    cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto rack1 = topo.rack();
+        auto rack2 = topo.start_new_rack();
+        auto host1 = topo.add_node(node_state::normal, 1, rack1);
+        auto host2 = topo.add_node(node_state::normal, 1, rack2);
+        auto host3 = topo.add_node(node_state::normal, 1, rack2);
+        auto& load_stats = topo.get_shared_load_stats();
+        for (auto h : {host1, host2, host3}) {
+            load_stats.set_capacity(h, 100 * default_target_tablet_size);
+        }
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 2}}, 4);
+        auto table = add_table(e, ks_name).get();
+        place_tablets(e, table, 4, [&] (size_t) {
+            return tablet_replica_set{tablet_replica{host1, 0}, tablet_replica{host2, 0}};
+        });
+        load_stats.set_default_tablet_sizes(e.shared_token_metadata().local().get());
+
+        rebalance_tablets(e, &load_stats);
+
+        // host3 can only take replicas from host2, which is in its rack.
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host1), 4);
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host2), 2);
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host3), 2);
+    }, cfg).get();
+}
+
+// A migration must not put a second replica of a tablet on a node, however imbalanced
+// the nodes are.
+SEASTAR_THREAD_TEST_CASE(test_balancing_does_not_put_two_replicas_on_a_node) {
+    auto cfg = tablet_cql_test_config();
+    cfg.db_config->rf_rack_valid_keyspaces.set(false);
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto host2 = topo.add_node(node_state::normal, 1);
+        auto& load_stats = topo.get_shared_load_stats();
+        // host2 is three times bigger, so host1 is three times fuller.
+        load_stats.set_capacity(host1, 100 * default_target_tablet_size);
+        load_stats.set_capacity(host2, 300 * default_target_tablet_size);
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 2}}, 8);
+        auto table = add_table(e, ks_name).get();
+        place_tablets(e, table, 8, [&] (size_t) {
+            return tablet_replica_set{tablet_replica{host1, 0}, tablet_replica{host2, 0}};
+        });
+        auto& stm = e.shared_token_metadata().local();
+        load_stats.set_default_tablet_sizes(stm.get());
+
+        auto& talloc = e.get_tablet_allocator().local();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        auto& sys_ks = e.get_system_keyspace().local();
+        auto plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks, load_stats.get()).get();
+        BOOST_REQUIRE_EQUAL(plan.migrations().size(), 0);
+    }, cfg).get();
+}
+
+// One round plans no more migrations out of a shard than tablet_streaming_read_concurrency_per_shard.
+static void do_test_balancing_respects_streaming_read_limit(unsigned limit) {
+    auto cfg = tablet_cql_test_config();
+    cfg.db_config->tablet_streaming_read_concurrency_per_shard.set(unsigned{limit});
+    do_with_cql_env_thread([limit] (auto& e) {
+        topology_builder topo(e);
+        // All tablets are on one shard, and the other node has room on 8 shards.
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto host2 = topo.add_node(node_state::normal, 8);
+        auto& load_stats = topo.get_shared_load_stats();
+        load_stats.set_capacity(host1, 100 * default_target_tablet_size);
+        load_stats.set_capacity(host2, 800 * default_target_tablet_size);
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 16);
+        auto table = add_table(e, ks_name).get();
+        place_tablets(e, table, 16, [&] (size_t) {
+            return tablet_replica_set{tablet_replica{host1, 0}};
+        });
+        auto& stm = e.shared_token_metadata().local();
+        load_stats.set_default_tablet_sizes(stm.get());
+
+        auto& talloc = e.get_tablet_allocator().local();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        auto& sys_ks = e.get_system_keyspace().local();
+        auto plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks, load_stats.get()).get();
+        BOOST_REQUIRE_EQUAL(plan.migrations().size(), limit);
+        for (auto&& mig : plan.migrations()) {
+            BOOST_REQUIRE(mig.src == (tablet_replica{host1, 0}));
+            BOOST_REQUIRE_EQUAL(mig.dst->host, host2);
+        }
+    }, cfg).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_balancing_respects_streaming_read_limit) {
+    do_test_balancing_respects_streaming_read_limit(2);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_balancing_respects_raised_streaming_read_limit) {
+    do_test_balancing_respects_streaming_read_limit(4);
+}
+
+// Migrations which are already running use up the streaming limits of their shards.
+SEASTAR_THREAD_TEST_CASE(test_balancing_counts_running_migrations_in_streaming_limits) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto host2 = topo.add_node(node_state::normal, 1);
+        auto& load_stats = topo.get_shared_load_stats();
+        for (auto h : {host1, host2}) {
+            load_stats.set_capacity(h, 100 * default_target_tablet_size);
+        }
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 8);
+        auto table = add_table(e, ks_name).get();
+        // All 8 tablets are on host1, and two of them are migrating to host2: as many
+        // as the default limits allow on host1's only shard and on host2's.
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tablet_map tmap(8);
+            size_t i = 0;
+            for (auto tid : tmap.tablet_ids()) {
+                tmap.set_tablet(tid, tablet_info{tablet_replica_set{tablet_replica{host1, 0}}});
+                if (i < 2) {
+                    tmap.set_tablet_transition_info(tid, tablet_transition_info{
+                        tablet_transition_stage::streaming,
+                        tablet_transition_kind::migration,
+                        tablet_replica_set{tablet_replica{host2, 0}},
+                        tablet_replica{host2, 0}
+                    });
+                }
+                ++i;
+            }
+            tmeta.set_tablet_map(table, std::move(tmap));
+            co_return;
+        });
+        auto& stm = e.shared_token_metadata().local();
+        load_stats.set_default_tablet_sizes(stm.get());
+
+        auto& talloc = e.get_tablet_allocator().local();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        auto& sys_ks = e.get_system_keyspace().local();
+        // Counting the running migrations, host1 has 6 tablets and host2 has 2, but
+        // nothing more can start.
+        auto plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks, load_stats.get()).get();
+        BOOST_REQUIRE_EQUAL(plan.migrations().size(), 0);
+
+        // Once they finish, the next one starts.
+        execute_transitions(stm);
+        load_stats.set_default_tablet_sizes(stm.get());
+        plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks, load_stats.get()).get();
+        BOOST_REQUIRE_GE(plan.migrations().size(), 1);
+        for (auto&& mig : plan.migrations()) {
+            BOOST_REQUIRE_EQUAL(mig.src->host, host1);
+            BOOST_REQUIRE_EQUAL(mig.dst->host, host2);
+        }
+    }, tablet_cql_test_config()).get();
+}
+
+// When two tables are on the more loaded node, the tablets of the table which is
+// imbalanced are the ones moved; the table which is already balanced is left alone,
+// although most of the node's tablets are its tablets. Whichever table comes first.
+static void do_test_balancing_moves_tablets_of_the_imbalanced_table(bool imbalanced_table_first) {
+    do_with_cql_env_thread([imbalanced_table_first] (auto& e) {
+        topology_builder topo(e);
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto host2 = topo.add_node(node_state::normal, 1);
+        auto& load_stats = topo.get_shared_load_stats();
+        for (auto h : {host1, host2}) {
+            load_stats.set_capacity(h, 100 * default_target_tablet_size);
+        }
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 4);
+        auto table1 = add_table(e, ks_name).get();
+        auto table2 = add_table(e, ks_name).get();
+        if (!imbalanced_table_first) {
+            std::swap(table1, table2);
+        }
+        place_tablets(e, table1, 4, [&] (size_t) {
+            return tablet_replica_set{tablet_replica{host1, 0}};
+        });
+        place_tablets(e, table2, 32, [&] (size_t i) {
+            return tablet_replica_set{tablet_replica{i < 16 ? host1 : host2, 0}};
+        });
+        auto& stm = e.shared_token_metadata().local();
+        load_stats.set_default_tablet_sizes(stm.get());
+
+        rebalance_tablets(e, &load_stats, {}, [&] (const migration_plan& plan) {
+            for (auto&& mig : plan.migrations()) {
+                BOOST_REQUIRE_EQUAL(mig.tablet.table, table1);
+            }
+            return false;
+        });
+
+        for (auto h : {host1, host2}) {
+            BOOST_REQUIRE_EQUAL(count_replicas_on(e, table1, h), 2);
+            BOOST_REQUIRE_EQUAL(count_replicas_on(e, table2, h), 16);
+        }
+    }, tablet_cql_test_config()).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_balancing_moves_tablets_of_the_imbalanced_table) {
+    do_test_balancing_moves_tablets_of_the_imbalanced_table(true);
+    do_test_balancing_moves_tablets_of_the_imbalanced_table(false);
+}
+
+// A node whose tablet sizes are not all known is left out: it is neither a source nor
+// a destination, and the other nodes are still balanced.
+SEASTAR_THREAD_TEST_CASE(test_balancing_goes_on_around_a_node_with_incomplete_tablet_sizes) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto host2 = topo.add_node(node_state::normal, 1);
+        auto host3 = topo.add_node(node_state::normal, 1);
+        auto& load_stats = topo.get_shared_load_stats();
+        for (auto h : {host1, host2, host3}) {
+            load_stats.set_capacity(h, 100 * default_target_tablet_size);
+        }
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 16);
+        auto table = add_table(e, ks_name).get();
+        place_tablets(e, table, 16, [&] (size_t i) {
+            return tablet_replica_set{tablet_replica{i < 12 ? host1 : host2, 0}};
+        });
+        auto& stm = e.shared_token_metadata().local();
+        load_stats.set_default_tablet_sizes(stm.get());
+        auto& host2_sizes = load_stats.stats.tablet_stats.at(host2).tablet_sizes.at(table);
+        host2_sizes.erase(host2_sizes.begin());
+
+        size_t migrations = 0;
+        rebalance_tablets(e, &load_stats, {}, [&] (const migration_plan& plan) {
+            for (auto&& mig : plan.migrations()) {
+                BOOST_REQUIRE_EQUAL(mig.src->host, host1);
+                BOOST_REQUIRE_EQUAL(mig.dst->host, host3);
+                ++migrations;
+            }
+            return false;
+        });
+
+        BOOST_REQUIRE_EQUAL(migrations, 6);
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host1), 6);
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host2), 4);
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host3), 6);
+    }, tablet_cql_test_config()).get();
+}
+
+// Tablets without data still count as load, so they are spread over the nodes.
+SEASTAR_THREAD_TEST_CASE(test_balancing_spreads_empty_tablets) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto host2 = topo.add_node(node_state::normal, 1);
+        auto& load_stats = topo.get_shared_load_stats();
+        for (auto h : {host1, host2}) {
+            load_stats.set_capacity(h, 100 * default_target_tablet_size);
+        }
+
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 16);
+        auto table = add_table(e, ks_name).get();
+        place_tablets(e, table, 16, [&] (size_t) {
+            return tablet_replica_set{tablet_replica{host1, 0}};
+        });
+        load_stats.set_tablet_sizes(e.shared_token_metadata().local().get(), table, 0);
+
+        rebalance_tablets(e, &load_stats);
+
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host1), 8);
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host2), 8);
+    }, tablet_cql_test_config()).get();
+}
+
+// Nodes whose load differs by less than size_based_balance_threshold_percentage are
+// left alone.
+SEASTAR_THREAD_TEST_CASE(test_balancing_leaves_nodes_within_the_balance_threshold) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto host2 = topo.add_node(node_state::normal, 1);
+        auto& load_stats = topo.get_shared_load_stats();
+        for (auto h : {host1, host2}) {
+            load_stats.set_capacity(h, 1000 * default_target_tablet_size);
+        }
+
+        // 257 tablets against 255: the difference is 0.78% of the bigger load.
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 512);
+        auto table = add_table(e, ks_name).get();
+        place_tablets(e, table, 512, [&] (size_t i) {
+            return tablet_replica_set{tablet_replica{i < 257 ? host1 : host2, 0}};
+        });
+        auto& stm = e.shared_token_metadata().local();
+        load_stats.set_default_tablet_sizes(stm.get());
+
+        auto& talloc = e.get_tablet_allocator().local();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        auto& sys_ks = e.get_system_keyspace().local();
+        auto plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks, load_stats.get()).get();
+        BOOST_REQUIRE_EQUAL(plan.migrations().size(), 0);
+    }, tablet_cql_test_config()).get();
+}
+
+// While a node is drained, tablets only leave that node: the other nodes are not
+// balanced against each other.
+SEASTAR_THREAD_TEST_CASE(test_drain_moves_only_tablets_of_the_drained_node) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto host1 = topo.add_node(node_state::decommissioning, 1);
+        auto host2 = topo.add_node(node_state::normal, 1);
+        auto host3 = topo.add_node(node_state::normal, 1);
+        auto& load_stats = topo.get_shared_load_stats();
+        for (auto h : {host1, host2, host3}) {
+            load_stats.set_capacity(h, 100 * default_target_tablet_size);
+        }
+
+        // host2 is as loaded as the drained host1, and host3 is empty.
+        auto ks_name = add_keyspace(e, {{topo.dc(), 1}}, 16);
+        auto table = add_table(e, ks_name).get();
+        place_tablets(e, table, 16, [&] (size_t i) {
+            return tablet_replica_set{tablet_replica{i < 8 ? host1 : host2, 0}};
+        });
+        load_stats.set_default_tablet_sizes(e.shared_token_metadata().local().get());
+
+        rebalance_tablets(e, &load_stats, {}, [&] (const migration_plan& plan) {
+            for (auto&& mig : plan.migrations()) {
+                BOOST_REQUIRE_EQUAL(mig.src->host, host1);
+            }
+            return false;
+        });
+
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host1), 0);
+        BOOST_REQUIRE_EQUAL(count_replicas_on(e, table, host2) + count_replicas_on(e, table, host3), 16);
+    }, tablet_cql_test_config()).get();
+}
+
 // Without the feature, system.tablets has no column for a tablet's raft group.
 static cql_test_config strongly_consistent_tablet_cql_test_config() {
     cql_test_config cfg = tablet_cql_test_config();
