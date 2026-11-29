@@ -35,6 +35,9 @@ namespace service::sblb {
 struct engine_config {
     double u_high = 0.90;      // safety threshold: the safety term counts above it (at most 0.99)
     double critical = 0.98;    // hard filter: no destination node may end above it
+    double disk_high = 0.05;   // node-disk trigger: start (the tolerance)
+    // Node-disk trigger: stop, and the band of measure 2, as a fraction of disk_high.
+    double disk_low_ratio = 0.4;
     double inter_factor = 4.0; // an inter-node byte costs this many intra-node bytes in the tie-break
     size_t k_dst = 4;          // shortlist length of the per-table generators
     size_t k_disk = 6;         // shortlist length of the pair and totals generators
@@ -42,6 +45,13 @@ struct engine_config {
 
     double gamma = 0.02;       // minimal relief per move for a candidate to be accepted
     double kappa = 25.0;       // scale of the safety term
+    double node_unit = 0.02;   // utilization deviation counted as one unit of pressure
+};
+
+// State which survives between plan-making rounds, one per scope (DC or DC/rack).
+// Owned by the tablet allocator, reset on leadership loss.
+struct persistent_state {
+    bool disk_trigger_active = false; // the node-disk Schmitt trigger
 };
 
 // A movable unit on one shard: a tablet replica, or the co-located replicas of two
@@ -85,7 +95,7 @@ using constraint_check = noncopyable_function<bool(uint32_t handle, locator::tab
 
 // Plans one batch of moves (the largest shard count of a node in scope), or one more
 // when the last pick is a swap.
-future<std::vector<planned_move>> make_plan(const engine_config& cfg, std::vector<node_input> nodes,
-        constraint_check constraints);
+future<std::vector<planned_move>> make_plan(const engine_config& cfg, persistent_state& state,
+        std::vector<node_input> nodes, constraint_check constraints);
 
 } // namespace service::sblb
