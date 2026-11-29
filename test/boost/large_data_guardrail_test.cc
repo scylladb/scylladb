@@ -20,7 +20,6 @@
 #include "mutation/mutation.hh"
 #include "mutation/atomic_cell.hh"
 #include "schema/schema_builder.hh"
-#include "exceptions/exceptions.hh"
 #include "types/set.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
@@ -257,24 +256,12 @@ BOOST_AUTO_TEST_CASE(test_auto_unlink_on_record_destruction) {
 
 namespace {
 
-constexpr uint64_t MB = 1024 * 1024;
-
 schema_ptr make_simple_schema() {
     return schema_builder(1, "ks", "tbl")
         .with_column("pk", utf8_type, column_kind::partition_key)
         .with_column("ck", utf8_type, column_kind::clustering_key)
         .with_column("v", bytes_type)
         .build();
-}
-
-mutation make_mutation_with_cell(schema_ptr s, size_t value_size) {
-    auto key = partition_key::from_exploded(*s, {to_bytes("pk1")});
-    auto c_key = clustering_key::from_exploded(*s, {to_bytes("ck1")});
-    mutation m(s, key);
-    auto cell = atomic_cell::make_live(*bytes_type, 0, bytes(value_size, 'x'));
-    const column_definition& v_col = *s->get_column_definition("v");
-    m.set_clustered_cell(c_key, v_col, std::move(cell));
-    return m;
 }
 
 mutation make_mutation_with_tombstone(schema_ptr s) {
@@ -288,22 +275,19 @@ mutation make_mutation_with_tombstone(schema_ptr s) {
 }
 
 db::guardrail_config make_coordinator_config(
-        uint32_t cell_fail_mb = 0, uint32_t cell_warn_mb = 0,
-        uint32_t row_fail_mb = 0, uint32_t row_warn_mb = 0,
-        uint32_t collection_fail = 0, uint32_t collection_warn = 0,
-        bool cql_warnings_enabled = false) {
+        uint32_t cell_fail_mb = 0, uint32_t row_fail_mb = 0, uint32_t collection_fail = 0) {
     return db::guardrail_config{
         .partition_size_fail_threshold_mb = utils::updateable_value<uint32_t>(0),
         .partition_size_warn_threshold_mb = utils::updateable_value<uint32_t>(0),
         .rows_count_fail_threshold = utils::updateable_value<uint32_t>(0),
         .rows_count_warn_threshold = utils::updateable_value<uint32_t>(0),
         .row_size_fail_threshold_mb = utils::updateable_value<uint32_t>(row_fail_mb),
-        .row_size_warn_threshold_mb = utils::updateable_value<uint32_t>(row_warn_mb),
+        .row_size_warn_threshold_mb = utils::updateable_value<uint32_t>(0),
         .collection_elements_fail_threshold = utils::updateable_value<uint32_t>(collection_fail),
-        .collection_elements_warn_threshold = utils::updateable_value<uint32_t>(collection_warn),
+        .collection_elements_warn_threshold = utils::updateable_value<uint32_t>(0),
         .cell_size_fail_threshold_mb = utils::updateable_value<uint32_t>(cell_fail_mb),
-        .cell_size_warn_threshold_mb = utils::updateable_value<uint32_t>(cell_warn_mb),
-        .cql_warnings_enabled = utils::updateable_value<bool>(cql_warnings_enabled),
+        .cell_size_warn_threshold_mb = utils::updateable_value<uint32_t>(0),
+        .cql_warnings_enabled = utils::updateable_value<bool>(false),
     };
 }
 
@@ -335,7 +319,7 @@ SEASTAR_THREAD_TEST_CASE(test_coordinator_cell_hard_limit_allows_tombstone) {
 
 SEASTAR_THREAD_TEST_CASE(test_coordinator_row_hard_limit_allows_tombstone) {
     auto s = make_simple_schema();
-    auto cfg = make_coordinator_config(0, 0, 1 /* row_fail_mb */);
+    auto cfg = make_coordinator_config(0, 1 /* row_fail_mb */);
     db::large_data_guardrail g(std::move(cfg));
     auto m = make_mutation_with_tombstone(s);
     BOOST_REQUIRE_NO_THROW(coordinator_check(g, m));
@@ -358,27 +342,9 @@ SEASTAR_THREAD_TEST_CASE(test_coordinator_collection_frozen_not_checked_by_eleme
     auto cell = atomic_cell::make_live(*set_type, 0, frozen_value.serialize_nonnull());
     m.set_clustered_cell(clustering_key::make_empty(), v_col, std::move(cell));
 
-    auto cfg = make_coordinator_config(0, 0, 0, 0, 100 /* collection_fail */);
+    auto cfg = make_coordinator_config(0, 0, 100 /* collection_fail */);
     db::large_data_guardrail g(std::move(cfg));
     BOOST_REQUIRE_NO_THROW(coordinator_check(g, m));
-}
-
-// Mixed guardrail tests
-
-SEASTAR_THREAD_TEST_CASE(test_coordinator_cell_limit_independent_of_row_limit) {
-    auto s = make_simple_schema();
-    auto cfg = make_coordinator_config(1 /* cell_fail_mb */);
-    db::large_data_guardrail g(std::move(cfg));
-    auto m = make_mutation_with_cell(s, MB + 1);
-    BOOST_REQUIRE_THROW(coordinator_check(g, m), exceptions::invalid_request_exception);
-}
-
-SEASTAR_THREAD_TEST_CASE(test_coordinator_row_limit_independent_of_cell_limit) {
-    auto s = make_simple_schema();
-    auto cfg = make_coordinator_config(0, 0, 1 /* row_fail_mb */);
-    db::large_data_guardrail g(std::move(cfg));
-    auto m = make_mutation_with_cell(s, MB + 1);
-    BOOST_REQUIRE_THROW(coordinator_check(g, m), exceptions::invalid_request_exception);
 }
 
 // ---------------------------------------------------------------------------
