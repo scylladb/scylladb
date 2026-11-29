@@ -34,7 +34,7 @@ static void register_metrics_with_optional_table(seastar::metrics::metric_groups
     }
     metrics.add_group(group_name, {
 #define OPERATION(name, CamelCaseName) \
-                seastar::metrics::make_total_operations("operation", stats.api_operations.name, \
+                seastar::metrics::make_counter("operation", stats.api_operations.name, \
                         seastar::metrics::description("number of operations via Alternator API"), labels)(basic_level)(op(CamelCaseName)).aggregate(aggregate_labels).set_skip_when_empty(),
 #define OPERATION_LATENCY(name, CamelCaseName) \
 		metrics.add_group(group_name, { \
@@ -110,29 +110,29 @@ static void register_metrics_with_optional_table(seastar::metrics::metric_groups
         });
     }
     metrics.add_group(group_name, {
-            seastar::metrics::make_total_operations("unsupported_operations", stats.unsupported_operations,
+            seastar::metrics::make_counter("unsupported_operations", stats.unsupported_operations,
                     seastar::metrics::description("number of unsupported operations via Alternator API"), labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("total_operations", stats.total_operations,
+            seastar::metrics::make_counter("total_operations", stats.total_operations,
                     seastar::metrics::description("number of total operations via Alternator API"), labels)(basic_level).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("reads_before_write", stats.reads_before_write,
+            seastar::metrics::make_counter("reads_before_write", stats.reads_before_write,
                     seastar::metrics::description("number of performed read-before-write operations"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("write_using_lwt", stats.write_using_lwt,
+            seastar::metrics::make_counter("write_using_lwt", stats.write_using_lwt,
                     seastar::metrics::description("number of writes that used LWT"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("shard_bounce_for_lwt", stats.shard_bounce_for_lwt,
+            seastar::metrics::make_counter("shard_bounce_for_lwt", stats.shard_bounce_for_lwt,
                     seastar::metrics::description("number writes that had to be bounced from this shard because of LWT requirements"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("requests_blocked_memory", stats.requests_blocked_memory,
+            seastar::metrics::make_counter("requests_blocked_memory", stats.requests_blocked_memory,
                     seastar::metrics::description("Counts a number of requests blocked due to memory pressure."), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("requests_shed", stats.requests_shed,
+            seastar::metrics::make_counter("requests_shed", stats.requests_shed,
                     seastar::metrics::description("Counts a number of requests shed due to overload."), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("conditional_check_failed", stats.conditional_check_failed,
+            seastar::metrics::make_counter("conditional_check_failed", stats.conditional_check_failed,
                     seastar::metrics::description("number of conditional requests whose condition was false (ConditionalCheckFailedException)"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("returned_items", stats.returned_items,
+            seastar::metrics::make_counter("returned_items", stats.returned_items,
                     seastar::metrics::description("number of items returned by Query, Scan and SearchVectors operations (not other operations)"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("returned_records", stats.returned_records,
+            seastar::metrics::make_counter("returned_records", stats.returned_records,
                     seastar::metrics::description("number of stream records returned by GetRecords operations"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("filtered_rows_read_total", stats.cql_stats.filtered_rows_read_total,
+            seastar::metrics::make_counter("filtered_rows_read_total", stats.cql_stats.filtered_rows_read_total,
                     seastar::metrics::description("number of rows read during filtering operations"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("filtered_rows_matched_total", stats.cql_stats.filtered_rows_matched_total,
+            seastar::metrics::make_counter("filtered_rows_matched_total", stats.cql_stats.filtered_rows_matched_total,
                     seastar::metrics::description("number of rows read and matched during filtering operations"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
             seastar::metrics::make_counter("rcu_total", [&stats]{return 0.5 * stats.rcu_half_units_total;},
                     seastar::metrics::description("total number of consumed read units"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
@@ -144,7 +144,7 @@ static void register_metrics_with_optional_table(seastar::metrics::metric_groups
                     seastar::metrics::description("total number of consumed write units"), labels)(op("UpdateItem")).aggregate(aggregate_labels).set_skip_when_empty(),
             seastar::metrics::make_counter("wcu_total", stats.wcu_total[stats::wcu_types::INDEX],
                     seastar::metrics::description("total number of consumed write units"), labels)(op("Index")).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("filtered_rows_dropped_total", [&stats] { return stats.cql_stats.filtered_rows_read_total - stats.cql_stats.filtered_rows_matched_total; },
+            seastar::metrics::make_counter("filtered_rows_dropped_total", [&stats] { return stats.cql_stats.filtered_rows_read_total - stats.cql_stats.filtered_rows_matched_total; },
                     seastar::metrics::description("number of rows read and dropped during filtering operations"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
             seastar::metrics::make_counter("batch_item_count", seastar::metrics::description("The total number of items processed across all batches"), labels,
                     stats.api_operations.batch_write_item_batch_total)(op("BatchWriteItem")).aggregate(aggregate_labels).set_skip_when_empty(),
@@ -174,32 +174,32 @@ static void register_metrics_with_optional_table(seastar::metrics::metric_groups
 
     seastar::metrics::label expression_label("expression");
     metrics.add_group(group_name, {
-            seastar::metrics::make_total_operations("expression_cache_evictions", stats.expression_cache.evictions,
+            seastar::metrics::make_counter("expression_cache_evictions", stats.expression_cache.evictions,
                     seastar::metrics::description("Counts number of entries evicted from expressions cache"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
 
-            seastar::metrics::make_total_operations("expression_cache_hits", stats.expression_cache.requests[stats::expression_types::UPDATE_EXPRESSION].hits,
+            seastar::metrics::make_counter("expression_cache_hits", stats.expression_cache.requests[stats::expression_types::UPDATE_EXPRESSION].hits,
                     seastar::metrics::description("Counts number of hits of cached expressions"), labels)(expression_label("UpdateExpression")).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("expression_cache_misses", stats.expression_cache.requests[stats::expression_types::UPDATE_EXPRESSION].misses,
+            seastar::metrics::make_counter("expression_cache_misses", stats.expression_cache.requests[stats::expression_types::UPDATE_EXPRESSION].misses,
                     seastar::metrics::description("Counts number of misses of cached expressions"), labels)(expression_label("UpdateExpression")).aggregate(aggregate_labels).set_skip_when_empty(),
             
-            seastar::metrics::make_total_operations("expression_cache_hits", stats.expression_cache.requests[stats::expression_types::CONDITION_EXPRESSION].hits,
+            seastar::metrics::make_counter("expression_cache_hits", stats.expression_cache.requests[stats::expression_types::CONDITION_EXPRESSION].hits,
                     seastar::metrics::description("Counts number of hits of cached expressions"), labels)(expression_label("ConditionExpression")).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("expression_cache_misses", stats.expression_cache.requests[stats::expression_types::CONDITION_EXPRESSION].misses,
+            seastar::metrics::make_counter("expression_cache_misses", stats.expression_cache.requests[stats::expression_types::CONDITION_EXPRESSION].misses,
                     seastar::metrics::description("Counts number of misses of cached expressions"), labels)(expression_label("ConditionExpression")).aggregate(aggregate_labels).set_skip_when_empty(),
 
-            seastar::metrics::make_total_operations("expression_cache_hits", stats.expression_cache.requests[stats::expression_types::PROJECTION_EXPRESSION].hits,
+            seastar::metrics::make_counter("expression_cache_hits", stats.expression_cache.requests[stats::expression_types::PROJECTION_EXPRESSION].hits,
                     seastar::metrics::description("Counts number of hits of cached expressions"), labels)(expression_label("ProjectionExpression")).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("expression_cache_misses", stats.expression_cache.requests[stats::expression_types::PROJECTION_EXPRESSION].misses,
+            seastar::metrics::make_counter("expression_cache_misses", stats.expression_cache.requests[stats::expression_types::PROJECTION_EXPRESSION].misses,
                     seastar::metrics::description("Counts number of misses of cached expressions"), labels)(expression_label("ProjectionExpression")).aggregate(aggregate_labels).set_skip_when_empty()
     });
 
     // Vector search metrics
     metrics.add_group(group_name, {
-            seastar::metrics::make_total_operations("vector_search_returned_items", stats.vector_search.returned_items,
+            seastar::metrics::make_counter("vector_search_returned_items", stats.vector_search.returned_items,
                     seastar::metrics::description("total number of items returned by vector search operations"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("vector_search_items_from_vs", stats.vector_search.items_from_vs,
+            seastar::metrics::make_counter("vector_search_items_from_vs", stats.vector_search.items_from_vs,
                     seastar::metrics::description("total number of nearest neighbors found by the vector store (some may be post-filtered and not returned)"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("vector_search_items_from_base_table", stats.vector_search.items_from_base_table,
+            seastar::metrics::make_counter("vector_search_items_from_base_table", stats.vector_search.items_from_base_table,
                     seastar::metrics::description("total number of items read from the base table by vector search operations"), labels).aggregate(aggregate_labels).set_skip_when_empty(),
     });
 
@@ -210,9 +210,9 @@ static void register_metrics_with_optional_table(seastar::metrics::metric_groups
                 seastar::metrics::description("total number of authentication failures"), labels).aggregate({seastar::metrics::shard_label}).set_skip_when_empty(),
             seastar::metrics::make_counter("authorization_failures", stats.authorization_failures,
                 seastar::metrics::description("total number of authorization failures"), labels).aggregate({seastar::metrics::shard_label}).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("user_errors", stats.user_errors,
+            seastar::metrics::make_counter("user_errors", stats.user_errors,
                     seastar::metrics::description("number of HTTP 400 client error responses, excluding ConditionalCheckFailedException"), labels).aggregate({seastar::metrics::shard_label}).set_skip_when_empty(),
-            seastar::metrics::make_total_operations("system_errors", stats.system_errors,
+            seastar::metrics::make_counter("system_errors", stats.system_errors,
                     seastar::metrics::description("number of HTTP 500 internal server error responses"), labels).aggregate({seastar::metrics::shard_label}).set_skip_when_empty(),
         });
     }

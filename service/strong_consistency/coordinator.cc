@@ -78,7 +78,7 @@ void stats::register_stats() {
             {sg_label}, [this] { return to_metrics_histogram(write.histogram()); })
             .aggregate({seastar::metrics::shard_label}).set_skip_when_empty(),
 
-        sm::make_queue_length("foreground_writes", foreground_writes,
+        sm::make_gauge("foreground_writes", foreground_writes,
             sm::description("number of strong consistency write requests being executed on this shard, "
                 "a request forwarded to another node is counted there"), {sg_label}),
 
@@ -153,7 +153,7 @@ void stats::register_stats() {
             .aggregate({seastar::metrics::shard_label})(read_type_label("non_linearizable"))
             .set_skip_when_empty(),
 
-        sm::make_queue_length("foreground_reads", foreground_reads,
+        sm::make_gauge("foreground_reads", foreground_reads,
             sm::description("number of strong consistency read requests being executed on this shard, "
                 "a request forwarded to another node is counted there"), {sg_label}),
 
