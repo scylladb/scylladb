@@ -35,6 +35,8 @@ namespace service::sblb {
 struct engine_config {
     double inter_factor = 4.0; // an inter-node byte costs this many intra-node bytes in the tie-break
     size_t k_dst = 4;          // shortlist length of the per-table generators
+    size_t k_disk = 6;         // shortlist length of the pair and totals generators
+    double tot_weight = 0.2;   // a tablet of total excess counts this much of a table-cell tablet
 
     double gamma = 0.02;       // minimal relief per move for a candidate to be accepted
 };
@@ -55,6 +57,7 @@ struct table_candidates {
 
 struct shard_input {
     uint64_t used = 0;
+    uint64_t tablet_count = 0;
     std::vector<std::pair<table_id, uint64_t>> tablet_count_per_table;
     std::vector<table_candidates> candidates;
 };
