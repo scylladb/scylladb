@@ -601,8 +601,10 @@ std::map<sstring, sstring> options_from_compression(const compression& c) {
 
 } // namespace sstables
 
-// The maximum amount of decompressed data the compressed data source returns in one read.
-static constexpr size_t max_coalesced_output_size = 32 * 1024;
+// The most decompressed data one read returns: to finish a value the parser asked for,
+// and speculatively, for the ramp.
+static constexpr size_t max_coalesced_output_size = 128 * 1024;
+static constexpr size_t max_ramp_output_size = 32 * 1024;
 
 // For SSTables 2.x (formats 'ka' and 'la'), the full checksum is a combination of checksums of compressed chunks.
 // For SSTables 3.x (format 'mc'), however, it is supposed to contain the full checksum of the file written so
@@ -629,8 +631,11 @@ class compressed_file_data_source_impl : public data_source_impl {
     uint64_t _end_pos;
     // options.buffer_size, which caps the coalesced output.
     size_t _buffer_size = 0;
-    // Chunks get() may coalesce next: 1 after a fresh read or skip, doubling during a sequential run.
+    // Chunks get() may speculatively coalesce next: 1 after a fresh read or skip,
+    // doubling while values are large and halving otherwise.
     uint64_t _coalesce_chunks = 1;
+    // Bytes the parser still needs for the value it is reading, if it said so.
+    lw_shared_ptr<sstables::read_demand> _demand;
 
     // Counts the current chunk plus the whole chunks in the `avail` bytes buffered
     // after it. Exact, unlike an estimate based on one chunk's size.
@@ -678,11 +683,12 @@ public:
     compressed_file_data_source_impl(sstables::stream_creator_fn stream_creator, sstables::compression* cm,
                 sstables::sstable_version_types version,
                 sstables::disk_read_range range, file_input_stream_options options,
-                reader_permit permit, std::optional<uint32_t> digest)
+                reader_permit permit, std::optional<uint32_t> digest, lw_shared_ptr<sstables::read_demand> demand)
             : _compression_metadata(cm)
             , _offsets(_compression_metadata->offsets.get_accessor())
             , _codec(version, cm->uncompressed_chunk_length())
             , _permit(std::move(permit))
+            , _demand(std::move(demand))
     {
         // This class is not supposed to be used with sstables indexed by physical position.
         // They are handled elsewhere.
@@ -741,13 +747,25 @@ public:
         const auto uncompressed_chunk_len = _compression_metadata->uncompressed_chunk_length();
         const uint64_t chunk_base = _pos - _pos % uncompressed_chunk_len;
         const uint64_t remaining_chunks = (_end_pos - chunk_base + uncompressed_chunk_len - 1) / uncompressed_chunk_len;
-        // Cap the coalesced output, never exceeding the caller's buffer_size.
         const uint64_t max_coalesce_chunks = std::max<uint64_t>(1,
                 std::min(max_coalesced_output_size, _buffer_size) / uncompressed_chunk_len);
-        // Start with one chunk after a fresh read or skip and double on each call of a sequential run,
-        // so early-stopping and point reads don't decompress what they never look at.
-        const uint64_t coalesce_ceiling_chunks = std::min(_coalesce_chunks, max_coalesce_chunks);
-        _coalesce_chunks = coalesce_ceiling_chunks * 2;
+        const uint64_t max_ramp_chunks = std::max<uint64_t>(1,
+                std::min(max_ramp_output_size, _buffer_size) / uncompressed_chunk_len);
+        // Bytes the parser still needs to finish the value it stopped in, if it told us.
+        const uint64_t demand = _demand ? std::exchange(_demand->bytes, 0) : 0;
+        // Decode the chunks wholly inside that value. The partial last one comes with the next read, so data
+        // after the value (e.g. a partition end a stopped reader keeps) doesn't pin a large buffer.
+        const uint64_t demand_chunks = std::min(max_coalesce_chunks,
+                (_pos % uncompressed_chunk_len + demand) / uncompressed_chunk_len);
+        // Speculate further only while values are large: the ramp starts at one chunk after a seek, doubles when
+        // a value of 1/4 chunk or more is pending and halves otherwise, so small rows never over-decode.
+        const uint64_t ramp_chunks = std::min(_coalesce_chunks, max_ramp_chunks);
+        if (!_demand || demand * 4 >= uncompressed_chunk_len) {
+            _coalesce_chunks = ramp_chunks * 2;
+        } else {
+            _coalesce_chunks = std::max<uint64_t>(1, ramp_chunks / 2);
+        }
+        const uint64_t coalesce_ceiling_chunks = std::max(ramp_chunks, demand_chunks);
         temporary_buffer<char> out;
         std::optional<reader_permit::resource_units> res_units_holder;
         size_t produced = 0;
@@ -898,6 +916,9 @@ public:
         _underlying_pos = addr.chunk_start;
         _beg_pos = _pos;
         _coalesce_chunks = 1;
+        if (_demand) {
+            _demand->bytes = 0; // a skip abandons the value the demand was for
+        }
         if (!_input_stream) {
             _input_stream = co_await _stream_creator();
         }
@@ -1041,9 +1062,9 @@ class compressed_file_data_source : public data_source {
 public:
     compressed_file_data_source(sstables::stream_creator_fn stream_creator, sstables::compression* cm,
             sstables::sstable_version_types version, sstables::disk_read_range range, file_input_stream_options options, reader_permit permit,
-            std::optional<uint32_t> digest)
+            std::optional<uint32_t> digest, lw_shared_ptr<sstables::read_demand> demand)
         : data_source(std::make_unique<compressed_file_data_source_impl<ChecksumType, check_digest, mode>>(
-                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest))
+                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand)))
         {}
 };
 
@@ -1051,14 +1072,14 @@ template <ChecksumUtils ChecksumType, compressed_checksum_mode mode>
 inline input_stream<char> make_compressed_file_input_stream(sstables::stream_creator_fn stream_creator, sstables::compression *cm,
         sstables::sstable_version_types version, sstables::disk_read_range range,
         file_input_stream_options options, reader_permit permit,
-        std::optional<uint32_t> digest)
+        std::optional<uint32_t> digest, lw_shared_ptr<sstables::read_demand> demand)
 {
     if (digest) [[unlikely]] {
         return input_stream<char>(compressed_file_data_source<ChecksumType, true, mode>(
-                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest));
+                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand)));
     }
     return input_stream<char>(compressed_file_data_source<ChecksumType, false, mode>(
-            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest));
+            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand)));
 }
 
 // compressed_file_data_sink_impl works as a filter for a file output stream,
@@ -1222,18 +1243,18 @@ inline output_stream<char> make_compressed_file_output_stream(output_stream<char
 input_stream<char> sstables::make_compressed_file_k_l_format_input_stream(stream_creator_fn stream_creator,
         sstables::compression* cm, sstable_version_types version, disk_read_range range,
         class file_input_stream_options options, reader_permit permit,
-        std::optional<uint32_t> digest)
+        std::optional<uint32_t> digest, lw_shared_ptr<read_demand> demand)
 {
     return make_compressed_file_input_stream<adler32_utils, compressed_checksum_mode::checksum_chunks_only>(
-            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest);
+            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand));
 }
 
 input_stream<char> sstables::make_compressed_file_m_format_input_stream(stream_creator_fn stream_creator,
         sstables::compression *cm, sstable_version_types version, disk_read_range range,
         class file_input_stream_options options, reader_permit permit,
-        std::optional<uint32_t> digest) {
+        std::optional<uint32_t> digest, lw_shared_ptr<read_demand> demand) {
     return make_compressed_file_input_stream<crc32_utils, compressed_checksum_mode::checksum_all>(
-            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest);
+            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(demand));
 }
 
 output_stream<char> sstables::make_compressed_file_m_format_output_stream(output_stream<char> out,

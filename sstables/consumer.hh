@@ -20,6 +20,7 @@
 #include "reader_permit.hh"
 #include "utils/fragmented_temporary_buffer.hh"
 #include "exceptions.hh"
+#include "sstables/read_demand.hh"
 
 #include <variant>
 
@@ -511,6 +512,14 @@ public:
     bool active() const {
         return _prestate != prestate::NONE;
     }
+
+    // Bytes still needed to finish the value being read across buffers, or 0.
+    uint64_t pending_value_bytes() const {
+        if (_prestate == prestate::READING_BYTES || _prestate == prestate::READING_BYTES_CONTIGUOUS) {
+            return _read_bytes_len - _pos;
+        }
+        return 0;
+    }
 };
 
 using primitive_consumer = primitive_consumer_impl<temporary_buffer<char>>;
@@ -550,6 +559,9 @@ public:
         return _position_tracker;
     }
 
+    // Tells the source the parser needs `n` more bytes to finish a value. A hint only.
+    virtual void set_read_demand(uint64_t n) noexcept {}
+
     // Feeds buffers to `consumer`, like seastar::input_stream::consume().
     // continue_consuming asks for the next buffer. skip_bytes skips forward,
     // and then asks for the next buffer. stop_consuming returns, and the
@@ -568,11 +580,19 @@ class continuous_data_consumer_seastar_input_stream final : public continuous_da
     input_stream<char> _input;
     // This stream is always logical. init_stream_position() sets the start.
     sstables::reader_position_tracker _stream_position{.position = sstables::sstable_position::from_logical(0)};
+    lw_shared_ptr<sstables::read_demand> _demand;
 public:
-    explicit continuous_data_consumer_seastar_input_stream(input_stream<char> input)
+    explicit continuous_data_consumer_seastar_input_stream(input_stream<char> input, lw_shared_ptr<sstables::read_demand> demand = {})
         : continuous_data_consumer_input_stream(_stream_position)
         , _input(std::move(input))
+        , _demand(std::move(demand))
     {}
+
+    void set_read_demand(uint64_t n) noexcept override {
+        if (_demand) {
+            _demand->bytes = n;
+        }
+    }
 
     future<> skip_to(sstables::sstable_position target) override {
         auto current = _stream_position.position;
@@ -734,6 +754,7 @@ public:
             }
             if (ret == proceed::yes) {
                 mark_blocked();
+                _input->set_read_demand(primitive_consumer::pending_value_bytes());
                 return continue_consuming{};
             }
             return stop_consuming<char>{std::move(data)};

@@ -943,13 +943,13 @@ static future<> check_compressed_stream_coalescing(size_t chunk_len, size_t nchu
         out.close().get();
         c.update(seastar::file_size(file_path).get());
 
-        auto make_is = [&] (std::optional<uint32_t> digest = std::nullopt) {
+        auto make_is = [&] (std::optional<uint32_t> digest = std::nullopt, lw_shared_ptr<sstables::read_demand> demand = {}) {
             f = open_file_dma(file_path, open_flags::ro).get();
             auto stream_creator = [f](uint64_t pos, uint64_t len, file_input_stream_options options)->future<input_stream<char>> {
                 co_return input_stream<char>(make_file_data_source(std::move(f), pos, len, std::move(options)));
             };
             return make_compressed_file_m_format_input_stream(stream_creator, &c, sstables::sstable_version_types::me,
-                    sstables::disk_read_range(sstables::sstable_position::from_logical(0), sstables::sstable_position::from_logical(data.size())), opts, semaphore.make_permit(), digest);
+                    sstables::disk_read_range(sstables::sstable_position::from_logical(0), sstables::sstable_position::from_logical(data.size())), opts, semaphore.make_permit(), digest, demand);
         };
 
         size_t largest = 0;
@@ -989,6 +989,36 @@ static future<> check_compressed_stream_coalescing(size_t chunk_len, size_t nchu
             BOOST_REQUIRE_EQUAL(in.read().get().size(), chunk_len);
             in.skip(10 * chunk_len + 100).get();
             BOOST_REQUIRE_EQUAL(in.read().get().size(), chunk_len - 100);
+            in.close().get();
+        }
+
+        if (expect_coalescing) {
+            // With a demand channel, reads stay at one chunk unless the parser asks for the rest of a large value.
+            auto demand = make_lw_shared<sstables::read_demand>();
+            auto in = make_is(std::nullopt, demand);
+            bytes got;
+            auto read_one = [&] {
+                // A read stops at one chunk once preemption is due: yield first, so a pending preemption
+                // is taken before the read rather than during it and the exact sizes below hold.
+                seastar::thread::yield();
+                auto b = in.read().get();
+                got.append(reinterpret_cast<const bytes::value_type*>(b.get()), b.size());
+                return b.size();
+            };
+            BOOST_REQUIRE_EQUAL(read_one(), chunk_len);
+            BOOST_REQUIRE_EQUAL(read_one(), chunk_len); // no demand: no ramp
+            demand->bytes = 100;
+            BOOST_REQUIRE_EQUAL(read_one(), chunk_len); // a small value fits in the next chunk
+            BOOST_REQUIRE_EQUAL(read_one(), chunk_len);
+            demand->bytes = 3 * chunk_len + 10;
+            BOOST_REQUIRE_EQUAL(read_one(), 3 * chunk_len); // the value's whole chunks; its partial last one comes next
+            BOOST_REQUIRE_EQUAL(demand->bytes, 0);
+            BOOST_REQUIRE_EQUAL(read_one(), 2 * chunk_len); // the large value grew the ramp
+            demand->bytes = 3 * chunk_len;
+            in.skip(chunk_len + 100).get();
+            BOOST_REQUIRE_EQUAL(demand->bytes, 0); // a skip drops the demand and the ramp
+            BOOST_REQUIRE_EQUAL(in.read().get().size(), chunk_len - 100);
+            BOOST_REQUIRE(bytes_view(got) == bytes_view(data).substr(0, got.size()));
             in.close().get();
         }
 
