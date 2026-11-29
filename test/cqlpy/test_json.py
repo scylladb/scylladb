@@ -867,3 +867,67 @@ def test_json_udt_duplicate_field(cql, test_keyspace, scylla_only):
                     cql.execute(insert_json, ['{"p": %d, "v": %s}' % (p, v)])
                 with pytest.raises(FunctionFailure, match='Duplicate field'):
                     cql.execute(insert_fromjson, [p, v])
+
+# The following tests were ported from test/boost/json_cql_query_test.cc.
+
+# Exact SELECT JSON/toJson() text per native type, incl. quoted names and null.
+# scylla_only: Cassandra 5 dropped unixtimestampof().
+def test_select_json_types(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'a ascii PRIMARY KEY, b bigint, c blob, d boolean, e double, f float, '
+            '"G" inet, "H" int, "I" text, j timestamp, k timeuuid, l uuid, m varchar, n varint, o decimal, '
+            'p tinyint, q smallint, r date, s time, u duration, w int') as table:
+        cql.execute(f"""INSERT INTO {table} (a, b, c, d, e, f, "G", "H", "I", j, k, l, m, n, o, p, q, r, s, u) VALUES (
+            'ascii', 123456789, 0xdeadbeef, true, 3.14, 3.14, '127.0.0.1', 3, 'zażółć gęślą jaźń',
+            '2001-10-18 14:15:55.134+0000', d2177dd0-eaa2-11de-a572-001b779c76e3, d2177dd0-eaa2-11de-a572-001b779c76e3,
+            'varchar', 123, 1.23, 3, 3, '1970-01-02', '00:00:00.000000001', 1y2mo3w4d5h6m7s8ms9us10ns)""")
+        assert list(cql.execute(f"""SELECT JSON a, b, c, d, e, f, "G", "H", "I", j, k, l, m, n, o, p, q, r, s, u, w,
+            unixtimestampof(k) FROM {table} WHERE a = 'ascii'""")) == [(
+                '{"a": "ascii", '
+                '"b": 123456789, '
+                '"c": "0xdeadbeef", '
+                '"d": true, '
+                '"e": 3.14, '
+                '"f": 3.14, '
+                '"\\"G\\"": "127.0.0.1", '
+                '"\\"H\\"": 3, '
+                '"\\"I\\"": "zażółć gęślą jaźń", '
+                '"j": "2001-10-18 14:15:55.134Z", '
+                '"k": "d2177dd0-eaa2-11de-a572-001b779c76e3", '
+                '"l": "d2177dd0-eaa2-11de-a572-001b779c76e3", '
+                '"m": "varchar", '
+                '"n": 123, '
+                '"o": 1.23, '
+                '"p": 3, '
+                '"q": 3, '
+                '"r": "1970-01-02", '
+                '"s": "00:00:00.000000001", '
+                '"u": "1y2mo25d5h6m7s8ms9us10ns", '
+                '"w": null, '
+                '"system.unixtimestampof(k)": 1261009589805}',)]
+        assert list(cql.execute(f"""SELECT toJson(a), toJson(b), toJson(c), toJson(d), toJson(e), toJson(f),
+            toJson("G"), toJson("H"), toJson("I"), toJson(j), toJson(k), toJson(l), toJson(m), toJson(n),
+            toJson(o), toJson(p), toJson(q), toJson(r), toJson(s), toJson(u), toJson(w),
+            toJson(unixtimestampof(k)), toJson(toJson(toJson(p))) FROM {table} WHERE a = 'ascii'""")) == [(
+                '"ascii"', '123456789', '"0xdeadbeef"', 'true', '3.14', '3.14', '"127.0.0.1"', '3',
+                '"zażółć gęślą jaźń"', '"2001-10-18 14:15:55.134Z"', '"d2177dd0-eaa2-11de-a572-001b779c76e3"',
+                '"d2177dd0-eaa2-11de-a572-001b779c76e3"', '"varchar"', '123', '1.23', '3', '3', '"1970-01-02"',
+                '"00:00:00.000000001"', '"1y2mo25d5h6m7s8ms9us10ns"', 'null', '1261009589805', '"\\"3\\""')]
+
+# NaN/Infinity print as null; toJson() takes exactly one argument.
+# scylla_only: Scylla prints a whole float as 0, Cassandra as 0.0.
+def test_select_json_collections(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'a text PRIMARY KEY, b map<int, text>, c set<float>, '
+            'd list<frozen<list<tinyint>>>') as table:
+        cql.execute(f"""INSERT INTO {table} (a, b, c, d) VALUES ('key', {{ 1 : 'abc', 3 : 'de', 2 : '!' }},
+            {{ 0.0, 4.5, 2.25, 1.125, NAN, INFINITY }}, [[ 3 , 1, 4, 1, 5, 9 ], [ ], [ 1, 1, 2 ]])""")
+        assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE a = 'key'")) == [(
+            '{"a": "key", '
+            '"b": {"1": "abc", "2": "!", "3": "de"}, '
+            '"c": [0, 1.125, 2.25, 4.5, null, null], '
+            '"d": [[3, 1, 4, 1, 5, 9], [], [1, 1, 2]]}',)]
+        assert list(cql.execute(f"SELECT toJson(a), toJson(b), toJson(c), toJson(d) FROM {table} WHERE a = 'key'")) == [(
+            '"key"', '{"1": "abc", "2": "!", "3": "de"}', '[0, 1.125, 2.25, 4.5, null, null]', '[[3, 1, 4, 1, 5, 9], [], [1, 1, 2]]')]
+        with pytest.raises(InvalidRequest):
+            cql.execute(f"SELECT toJson(a, b) FROM {table} WHERE a = 'key'")
+        with pytest.raises(InvalidRequest):
+            cql.execute(f"SELECT toJson() FROM {table} WHERE a = 'key'")
