@@ -660,6 +660,10 @@ public:
     // none.
     logstor::logstor_group* maybe_get_logstor_group(dht::token token);
     logstor::logstor_group* maybe_get_logstor_group(dht::token first_token, dht::token last_token);
+    // Returns the compaction group of the token on this shard, with the holders of a write to the
+    // group, or a target with no group when no group of this shard owns the token or the group
+    // stops.
+    logstor::write_target logstor_write_target(dht::token token);
 
     // Restricted to new sstables produced by external processes such as repair.
     // The sstable might undergo split if table is in split mode.

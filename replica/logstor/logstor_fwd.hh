@@ -23,6 +23,7 @@ class segment_set;
 struct segment_snapshot;
 class segment_stream_sink;
 class table_catalog;
+struct write_target;
 
 // The default of the logstor_critical_disk_utilization_level option. A shard also uses this level
 // when the configured level is not in (0, 1] at start.
