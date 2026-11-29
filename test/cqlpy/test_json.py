@@ -1060,3 +1060,62 @@ def test_json_insert_null(cql, test_keyspace):
                     '{"myid" : "id2", "mytext1" : "text235", "mytext2" : null}']:
             with pytest.raises(InvalidRequest):
                 cql.execute(f"INSERT INTO {table} JSON '{bad}'")
+
+# A tuple is a JSON list of exactly its element types.
+def test_json_tuple(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'id int PRIMARY KEY, v tuple<int, text, float>') as table:
+        cql.execute(f"""INSERT INTO {table} JSON '{{"id" : 7, "v": [5, "test123", 2.5]}}'""")
+        assert list(cql.execute(f"SELECT * FROM {table}")) == [(7, (5, 'test123', f32(2.5)))]
+        cql.execute(f"INSERT INTO {table} (id, v) VALUES (3, (5, 'test543', 4.5))")
+        assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE id = 3")) == [('{"id": 3, "v": [5, "test543", 4.5]}',)]
+        for bad in ['[5, "test123", 2.5, 3]', '["test123", 5, 2.5]', '{"1": 5}']:
+            with pytest.raises(InvalidRequest):
+                cql.execute(f"""INSERT INTO {table} JSON '{{"id" : 7, "v": {bad}}}'""")
+
+# A vector is a JSON list of exactly its dimension.
+def test_json_vector(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'id int PRIMARY KEY, v vector<int, 3>') as table:
+        cql.execute(f"""INSERT INTO {table} JSON '{{"id" : 7, "v": [5, 123, 25]}}'""")
+        assert list(cql.execute(f"SELECT * FROM {table}")) == [(7, [5, 123, 25])]
+        cql.execute(f"INSERT INTO {table} (id, v) VALUES (3, [5, 543, 45])")
+        assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE id = 3")) == [('{"id": 3, "v": [5, 543, 45]}',)]
+        for bad in ['[5, 123, 25, 3]', '["test123", 5, 25]', '{"1" : 5}']:
+            with pytest.raises(InvalidRequest):
+                cql.execute(f"""INSERT INTO {table} JSON '{{"id" : 7, "v": {bad}}}'""")
+
+# A UDT is a JSON object keyed by field name; a missing field is null.
+# Cassandra 5.0 fails a tuple literal for a UDT with a ClassCastException.
+@pytest.mark.parametrize("frozen", [True, False], ids=["frozen", "nonfrozen"])
+def test_json_udt(cql, test_keyspace, frozen, cassandra_bug):
+    with new_type(cql, test_keyspace, '(first int, second text, third float)') as typ:
+        with new_test_table(cql, test_keyspace, f'id int PRIMARY KEY, v {f"frozen<{typ}>" if frozen else typ}') as table:
+            cql.execute(f"""INSERT INTO {table} JSON '{{"id" : 7, "v": {{"first": 5, "third": 2.5, "second": "test123"}}}}'""")
+            rows = list(cql.execute(f"SELECT * FROM {table}"))
+            assert rows == [(7, (5, 'test123', f32(2.5)))]
+            assert rows[0].v._fields == ('first', 'second', 'third')
+            cql.execute(f"INSERT INTO {table} (id, v) VALUES (3, (5, 'test543', 4.5))")
+            assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE id = 3")) == [(
+                '{"id": 3, "v": {"first": 5, "second": "test543", "third": 4.5}}',)]
+            cql.execute(f'INSERT INTO {table} (id, v) VALUES (3, {{"first": 3, "third": 4.5}})')
+            assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE id = 3")) == [(
+                '{"id": 3, "v": {"first": 3, "second": null, "third": 4.5}}',)]
+            for bad in ['[5, "test123", 2.5, 3, 3]', '{"wrong": 5, "third": 2.5, "second": "test123"}',
+                        '{"first": "hi", "third": 2.5, "second": "test123"}']:
+                with pytest.raises(InvalidRequest):
+                    cql.execute(f"""INSERT INTO {table} JSON '{{"id" : 7, "v": {bad}}}'""")
+    # The CQL name below has a literal backslash-n. SELECT JSON prints a
+    # case-sensitive field name in escaped quotes, so INSERT JSON can read it back.
+    with new_type(cql, test_keyspace, r'("WeirdNameThatNeedsEscaping\n,)" int)') as typ:
+        with new_test_table(cql, test_keyspace, f'id int PRIMARY KEY, v {f"frozen<{typ}>" if frozen else typ}') as table:
+            cql.execute(f"INSERT INTO {table} (id, v) VALUES (1, (7))")
+            assert list(cql.execute(f"SELECT JSON * FROM {table} WHERE id = 1")) == [(
+                r'{"id": 1, "v": {"\"WeirdNameThatNeedsEscaping\\n,)\"": 7}}',)]
+
+# fromJson() of a list of UDTs with decimal and varint fields. Reproduces #4348.
+def test_unpack_decimal(cql, test_keyspace):
+    with new_type(cql, test_keyspace, '(d1 decimal, d2 varint, d3 int)') as typ:
+        with new_test_table(cql, test_keyspace, f'id int PRIMARY KEY, ds list<frozen<{typ}>>') as table:
+            cql.execute(f"""UPDATE {table} SET ds = fromJson('[{{"d1":1,"d2":2,"d3":3}}]') WHERE id = 1""")
+            rows = list(cql.execute(f"SELECT * FROM {table} WHERE id = 1"))
+            assert rows == [(1, [(Decimal('1'), 2, 3)])]
+            assert rows[0].ds[0].d1.as_tuple() == Decimal('1').as_tuple()

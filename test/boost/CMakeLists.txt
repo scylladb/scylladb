@@ -397,7 +397,6 @@ add_scylla_test(combined_tests
     group0_voter_calculator_test.cc
     hints_batchlog_flusher_test.cc
     index_with_paging_test.cc
-    json_cql_query_test.cc
     large_data_guardrail_test.cc
     large_paging_state_test.cc
     largest_k_test.cc
