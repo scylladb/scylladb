@@ -13,6 +13,8 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 from .util import new_test_table, unique_key_int, project, new_type, is_scylla
+import cassandra.protocol
+from cassandra.cqltypes import SetType
 from cassandra.util import Date
 from cassandra.protocol import InvalidRequest, SyntaxException
 from .cassandra_tests.porting import assert_invalid_message
@@ -498,3 +500,31 @@ def test_aggregate_minmax_reversed_type(cql, test_keyspace):
         rs = cql.execute(f'SELECT max(c) FROM {table}')
         assert column_types(rs) == ['timestamp']
         assert list(rs) == [(datetime(1970, 1, 1, 0, 0, 0, 2000),)]
+
+# The driver returns sets re-sorted by Python, hiding the element order that
+# Scylla sent, so return set cells undecoded (needs the pure-Python handler).
+@contextmanager
+def raw_set_cells(cql):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cql, 'client_protocol_handler', cassandra.protocol._ProtocolHandler)
+        mp.setattr(SetType, 'from_binary', classmethod(lambda cls, byts, protocol_version: byts))
+        yield
+
+# min()/max() of a set compare sets lexicographically and return the elements
+# in the set's (signed int, unsigned blob) order. Reproduces #6768.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_minmax_set_bytes(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'id int PRIMARY KEY, s1 set<int>, s2 set<blob>') as table:
+        cql.execute(f'INSERT INTO {table} (id, s1, s2) VALUES (1, {{-1, 1}}, {{0xff, 0x01}})')
+        cql.execute(f'INSERT INTO {table} (id, s1, s2) VALUES (2, {{-2, 2}}, {{0xfe, 0x02}})')
+        with raw_set_cells(cql):
+            rs = cql.execute(f'SELECT max(s1), max(s2) FROM {table}')
+            assert column_types(rs) == ['set<int>', 'set<blob>']
+            # {-1, 1} and {0x02, 0xfe}
+            assert list(rs) == [(bytes.fromhex('00000002' '00000004ffffffff' '0000000400000001'),
+                                 bytes.fromhex('00000002' '0000000102' '00000001fe'))]
+            rs = cql.execute(f'SELECT min(s1), min(s2) FROM {table}')
+            assert column_types(rs) == ['set<int>', 'set<blob>']
+            # {-2, 2} and {0x01, 0xff}
+            assert list(rs) == [(bytes.fromhex('00000002' '00000004fffffffe' '0000000400000002'),
+                                 bytes.fromhex('00000002' '0000000101' '00000001ff'))]
