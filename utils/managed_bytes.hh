@@ -481,6 +481,15 @@ public:
         return _s._inline_size == 0;
     }
 
+    // Prefetches the first chunk of external storage, if any.
+    void prefetch() const noexcept {
+        if (is_multi_chunk()) {
+            __builtin_prefetch(_s._u.multi_chunk_ref.ptr);
+        } else if (is_single_chunk()) {
+            __builtin_prefetch(_s._u.single_chunk_ref.ptr);
+        }
+    }
+
     // Returns the amount of external memory used.
     size_t external_memory_usage() const noexcept {
         if (is_multi_chunk()) {
