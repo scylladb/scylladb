@@ -8,6 +8,7 @@
 
 import pytest
 import math
+from contextlib import contextmanager
 from decimal import Decimal
 from .util import new_test_table, unique_key_int, project, new_type
 from cassandra.util import Date
@@ -376,3 +377,46 @@ def test_aggregates_and_column_together(cql, test_keyspace):
         first = list(cql.execute(f'SELECT a FROM {table} WHERE b > 2 ALLOW FILTERING'))[0].a
         assert list(cql.execute(f'SELECT sum(c), avg(b), min(c), a FROM {table} WHERE b > 2 ALLOW FILTERING')) == [(25, 6, 6, first)]
         assert list(cql.execute(f'SELECT count(c), max(b) FROM {table} WHERE a = 3')) == [(2, 8)]
+
+# A table with one column of each type that avg/sum/min/max accept. g_0 and
+# g_2 are decimals of scale 0 and 2, to check the scale of the result.
+@contextmanager
+def new_types_table(cql, keyspace):
+    with new_test_table(cql, keyspace, 'a tinyint PRIMARY KEY, b smallint, c int, d bigint, e float, f double, g_0 decimal, '
+                        'g_2 decimal, h varint, t text, dt date, tm timestamp, tu timeuuid, bl blob, bo boolean') as table:
+        cql.execute(f"INSERT INTO {table} (a, b, c, d, e, f, g_0, g_2, h, t, dt, tm, tu, bl, bo) VALUES "
+                    "(1, 1, 1, 1, 1, 1, 1, 1.00, 1, 'a', '2017-12-02', '2017-12-02T03:00:00', b650cbe0-f914-11e7-8892-000000000004, 0x0101, false)")
+        cql.execute(f"INSERT INTO {table} (a, b, c, d, e, f, g_0, g_2, h, t, dt, tm, tu, bl, bo) VALUES "
+                    "(2, 2, 2, 2, 2, 2, 2, 2.00, 2, 'b', '2016-12-02', '2016-12-02T06:00:00', D2177dD0-EAa2-11de-a572-001B779C76e3, 0x01, true)")
+        yield table
+
+def column_types(rs):
+    return [t.cql_parameterized_type() for t in rs.column_types]
+
+# avg() keeps an integer column's type (truncating) and a decimal's scale.
+# *AsBlob() checks the exact decimal and varint bytes the driver would hide.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_avg_all_types(cql, test_keyspace):
+    with new_types_table(cql, test_keyspace) as table:
+        rs = cql.execute(f'SELECT avg(a), avg(b), avg(c), avg(d), avg(e), avg(f), avg(g_0), avg(g_2), avg(h), '
+                         f'decimalAsBlob(avg(g_0)), decimalAsBlob(avg(g_2)), varintAsBlob(avg(h)) FROM {table}')
+        assert column_types(rs) == ['tinyint', 'smallint', 'int', 'bigint', 'float', 'double', 'decimal', 'decimal', 'varint',
+                                    'blob', 'blob', 'blob']
+        [row] = rs
+        assert row == (1, 1, 1, 1, 1.5, 1.5, Decimal('2'), Decimal('1.50'), 1,
+                       bytes.fromhex('0000000002'), bytes.fromhex('000000020096'), bytes.fromhex('01'))
+        assert row[6].as_tuple() == Decimal('2').as_tuple()
+        assert row[7].as_tuple() == Decimal('1.50').as_tuple()
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_sum_all_types(cql, test_keyspace):
+    with new_types_table(cql, test_keyspace) as table:
+        rs = cql.execute(f'SELECT sum(a), sum(b), sum(c), sum(d), sum(e), sum(f), sum(g_0), sum(g_2), sum(h), '
+                         f'decimalAsBlob(sum(g_0)), decimalAsBlob(sum(g_2)), varintAsBlob(sum(h)) FROM {table}')
+        assert column_types(rs) == ['tinyint', 'smallint', 'int', 'bigint', 'float', 'double', 'decimal', 'decimal', 'varint',
+                                    'blob', 'blob', 'blob']
+        [row] = rs
+        assert row == (3, 3, 3, 3, 3.0, 3.0, Decimal('3'), Decimal('3.00'), 3,
+                       bytes.fromhex('0000000003'), bytes.fromhex('00000002012c'), bytes.fromhex('03'))
+        assert row[6].as_tuple() == Decimal('3').as_tuple()
+        assert row[7].as_tuple() == Decimal('3.00').as_tuple()

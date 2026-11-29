@@ -47,58 +47,6 @@ void create_table(cql_test_env& e) {
 
 } /* anonymous namespace */
 
-SEASTAR_TEST_CASE(test_aggregate_avg) {
-    return do_with_cql_env_thread([&] (auto& e) {
-        create_table(e);
-
-        auto msg = e.execute_cql("SELECT avg(a), "
-                                 "avg(b), "
-                                 "avg(c), "
-                                 "avg(d), "
-                                 "avg(e), "
-                                 "avg(f), "
-                                 "avg(g_0), "
-                                 "avg(g_2), "
-                                 "avg(h) FROM test").get();
-
-        assert_that(msg).is_rows().with_size(1).with_row({{byte_type->decompose(int8_t(1))},
-                                                          {short_type->decompose(int16_t(1))},
-                                                          {int32_type->decompose(int32_t(1))},
-                                                          {long_type->decompose(int64_t(1))},
-                                                          {float_type->decompose((1.f+2.f)/2L)},
-                                                          {double_type->decompose((1.+2.)/2L)},
-                                                          {to_bytes(decimal_type->from_string("2"))},
-                                                          {to_bytes(decimal_type->from_string("1.50"))},
-                                                          {to_bytes(varint_type->from_string("1"))}});
-    });
-}
-
-SEASTAR_TEST_CASE(test_aggregate_sum) {
-    return do_with_cql_env_thread([&] (auto& e) {
-        create_table(e);
-
-        auto msg = e.execute_cql("SELECT sum(a), "
-                                 "sum(b), "
-                                 "sum(c), "
-                                 "sum(d), "
-                                 "sum(e), "
-                                 "sum(f), "
-                                 "sum(g_0), "
-                                 "sum(g_2), "
-                                 "sum(h) FROM test").get();
-
-        assert_that(msg).is_rows().with_size(1).with_row({{byte_type->decompose(int8_t(3))},
-                                                          {short_type->decompose(int16_t(3))},
-                                                          {int32_type->decompose(int32_t(3))},
-                                                          {long_type->decompose(int64_t(3))},
-                                                          {float_type->decompose(3.f)},
-                                                          {double_type->decompose(3.)},
-                                                          {to_bytes(decimal_type->from_string("3"))},
-                                                          {to_bytes(decimal_type->from_string("3.00"))},
-                                                          {to_bytes(varint_type->from_string("3"))}});
-    });
-}
-
 SEASTAR_TEST_CASE(test_aggregate_max) {
     return do_with_cql_env_thread([&] (auto& e) {
         create_table(e);
