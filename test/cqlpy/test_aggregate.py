@@ -9,6 +9,7 @@
 import pytest
 import math
 from contextlib import contextmanager
+from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 from .util import new_test_table, unique_key_int, project, new_type, is_scylla
@@ -466,3 +467,35 @@ def test_aggregate_min_all_types(cql, test_keyspace):
                        bytes.fromhex('0000000001'), bytes.fromhex('0000000264'), bytes.fromhex('01'))
         assert row[6].as_tuple() == Decimal('1').as_tuple()
         assert row[7].as_tuple() == Decimal('1.00').as_tuple()
+
+# count() of a column counts only its non-null values.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_count_null_values(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'a int PRIMARY KEY, b int, c int, bl blob, bo boolean') as table:
+        cql.execute(f'INSERT INTO {table} (a, b, bl, bo) VALUES (1, 1, 0x01, false)')
+        cql.execute(f'INSERT INTO {table} (a, c, bo) VALUES (2, 2, true)')
+        cql.execute(f'INSERT INTO {table} (a, c, bl) VALUES (3, 3, 0x03)')
+        for what, expected in [('count(*)', [3]), ('count(a)', [3]), ('count(b)', [1]), ('count(c)', [2]), ('count(bo)', [2]),
+                               ('count(a), count(b), count(c), count(bl), count(bo), count(*)', [3, 1, 2, 2, 2, 3])]:
+            rs = cql.execute(f'SELECT {what} FROM {table}')
+            assert column_types(rs) == ['bigint'] * len(expected)
+            assert list(rs) == [tuple(expected)]
+        # LIMIT limits the result rows, not the rows being counted.
+        rs = cql.execute(f'SELECT count(a), count(b), count(c), count(bo), count(*) FROM {table} LIMIT 1')
+        assert column_types(rs) == ['bigint'] * 5
+        assert list(rs) == [(3, 1, 2, 2, 3)]
+
+# min() and max() of a reversed (DESC) clustering column use the column's
+# natural order, and return the non-reversed type.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_minmax_reversed_type(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int, c timestamp, v int, PRIMARY KEY (p, c)',
+                        'WITH CLUSTERING ORDER BY (c DESC)') as table:
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, 1, 1)')
+        cql.execute(f'INSERT INTO {table} (p, c, v) VALUES (1, 2, 1)')
+        rs = cql.execute(f'SELECT min(c) FROM {table}')
+        assert column_types(rs) == ['timestamp']
+        assert list(rs) == [(datetime(1970, 1, 1, 0, 0, 0, 1000),)]
+        rs = cql.execute(f'SELECT max(c) FROM {table}')
+        assert column_types(rs) == ['timestamp']
+        assert list(rs) == [(datetime(1970, 1, 1, 0, 0, 0, 2000),)]
