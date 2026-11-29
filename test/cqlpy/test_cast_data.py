@@ -20,9 +20,12 @@
 
 import pytest
 import math
+import re
+from datetime import datetime
 from decimal import Decimal
-from .util import new_test_table, unique_key_int
+from .util import new_test_table, unique_key_int, is_scylla
 from cassandra.protocol import InvalidRequest
+from cassandra.util import Date
 from ctypes import c_float
 
 @pytest.fixture(scope="module")
@@ -442,5 +445,61 @@ def test_cast_reversed_clustering_column(cql, test_keyspace, cassandra_bug):
             rs = select_casts(cql, table, 'abc', cast_type)
             assert column_types(rs) == [cast_type] * 3
             assert list(rs) == [expected]
+
+# String types can't be cast to numbers; Scylla's error names both types,
+# Cassandra 5 finds no matching cast_as_int overload.
+@pytest.mark.parametrize('col_type,type_name', [('text', 'UTF8Type'), ('ascii', 'AsciiType')])
+def test_cast_string_to_int_unsupported(cql, test_keyspace, col_type, type_name):
+    with new_test_table(cql, test_keyspace, f'sensor_id text, time timestamp, co_ppm {col_type}, PRIMARY KEY (sensor_id, time)') as table:
+        match = re.escape(f'{type_name} cannot be cast to org.apache.cassandra.db.marshal.Int32Type') if is_scylla(cql) else 'none of its type signatures match'
+        with pytest.raises(InvalidRequest, match=match):
+            cql.execute(f'SELECT CAST(co_ppm AS int) FROM {table}')
+
+@pytest.fixture(scope="module")
+def time_table(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'a timeuuid PRIMARY KEY, b timestamp, c date, d time') as table:
+        cql.execute(f"INSERT INTO {table} (a, b, c, d) VALUES (d2177dd0-eaa2-11de-a572-001b779c76e3, '2015-05-21 11:03:02+00', '2015-05-21', '11:03:02')")
+        yield table
+
+# timeuuid, timestamp and date convert through the time point they share.
+def test_cast_between_time_types(cql, time_table):
+    rs = cql.execute(f'SELECT CAST(a AS timestamp), CAST(a AS date), CAST(b AS date), CAST(c AS timestamp) FROM {time_table}')
+    assert column_types(rs) == ['timestamp', 'date', 'date', 'timestamp']
+    assert list(rs) == [(datetime(2009, 12, 17, 0, 26, 29, 805000), Date('2009-12-17'), Date('2015-05-21'), datetime(2015, 5, 21))]
+
+# Time types cast to strings use the ISO-8601 forms Cassandra prints.
+@pytest.mark.parametrize('cast_type', ['text', 'ascii'])
+def test_cast_time_types_to_string(cql, time_table, cast_type):
+    rs = cql.execute(f'SELECT CAST(CAST(a AS timestamp) AS {cast_type}), CAST(CAST(a AS date) AS {cast_type}), '
+                     f'CAST(CAST(b AS date) AS {cast_type}), CAST(CAST(c AS timestamp) AS {cast_type}) FROM {time_table}')
+    assert column_types(rs) == [cast_type] * 4
+    assert list(rs) == [('2009-12-17T00:26:29.805Z', '2009-12-17', '2015-05-21', '2015-05-21T00:00:00.000Z')]
+    rs = cql.execute(f'SELECT CAST(a AS {cast_type}), CAST(b AS {cast_type}), CAST(c AS {cast_type}), CAST(d AS {cast_type}) FROM {time_table}')
+    assert column_types(rs) == [cast_type] * 4
+    assert list(rs) == [('d2177dd0-eaa2-11de-a572-001b779c76e3', '2015-05-21T11:03:02.000Z', '2015-05-21', '11:03:02.000000000')]
+
+# Non-numeric types cast to strings give their CQL literal form.
+@pytest.mark.parametrize('cast_type', ['text', 'ascii'])
+def test_cast_ascii_inet_boolean_to_string(cql, test_keyspace, cast_type):
+    with new_test_table(cql, test_keyspace, 'a ascii PRIMARY KEY, b inet, c boolean') as table:
+        cql.execute(f"INSERT INTO {table} (a, b, c) VALUES ('test', '127.0.0.1', true)")
+        rs = cql.execute(f'SELECT CAST(a AS {cast_type}), CAST(b AS {cast_type}), CAST(c AS {cast_type}) FROM {table}')
+        assert column_types(rs) == [cast_type] * 3
+        assert list(rs) == [('test', '127.0.0.1', 'true')]
+
+# A cast to the column's own type is dropped (see test_ignore_cast_to_the_same_type);
+# check that every type is still accepted.
+def test_identity_casts(cql, table3):
+    p = unique_key_int()
+    values = {'a': ("'val'", 'ascii'), 'bi': ('0', 'bigint'), 'b': ('0x0000000000000003', 'blob'), 'bool': ('true', 'boolean'),
+              'db': ('0.0', 'double'), 'f': ('0.0', 'float'), 'i': ('0', 'int'), 'si': ('0', 'smallint'), 't': ("'val'", 'text'),
+              'ts': ("'2011-02-03 04:05+0000'", 'timestamp'), 'ti': ('0', 'tinyint'), 'u': ('123e4567-e89b-12d3-a456-426655440000', 'uuid'),
+              'tu': ('123e4567-e89b-12d3-a456-426655440000', 'timeuuid'), 'd': ("'2011-02-03'", 'date'), 'tim': ("'08:12:54.123456789'", 'time'),
+              'addr': ("'192.168.1.1'", 'inet'), 'vi': ('0', 'varint'), 'dec': ('0.0', 'decimal'), 'dur': ('5h23m10s', 'duration')}
+    for col, (value, col_type) in values.items():
+        cql.execute(f'INSERT INTO {table3} (p, {col}) VALUES ({p}, {value})')
+        rs = cql.execute(f'SELECT CAST({col} AS {col_type}) FROM {table3} WHERE p = {p}')
+        assert column_types(rs) == [col_type], col
+        assert list(rs) == list(cql.execute(f'SELECT {col} FROM {table3} WHERE p = {p}')), col
 
 # TODO: test casts from more types.
