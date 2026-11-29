@@ -736,17 +736,44 @@ query_processor::do_execute_prepared(
         statements::prepared_statement::checked_weak_ptr prepared,
         cql3::prepared_cache_key_type cache_key,
         bool needs_authorization) {
-    if (needs_authorization) {
-        co_await statement->check_access(*this, query_state.get_client_state());
-        try {
-            co_await _authorized_prepared_cache.insert(*query_state.get_client_state().user(), std::move(cache_key), std::move(prepared));
-        } catch (...) {
-            log.error("failed to cache the entry: {:t}", std::current_exception());
-        }
+    // Not a coroutine, so that executing an authorized statement with audit
+    // off allocates no frame here.
+    if (needs_authorization) [[unlikely]] {
+        return authorize_prepared(query_state, *statement, std::move(prepared), std::move(cache_key)).then(
+                [this, &query_state, &options, statement = std::move(statement), guard = std::move(guard)] () mutable {
+            return audit_and_process_authorized_statement(std::move(statement), query_state, options, std::move(guard));
+        });
     }
+    return audit_and_process_authorized_statement(std::move(statement), query_state, options, std::move(guard));
+}
 
-    co_await audit::inspect(statement, query_state, options, false);
-    co_return co_await process_authorized_statement(std::move(statement), query_state, options, std::move(guard));
+future<>
+query_processor::authorize_prepared(
+        service::query_state& query_state,
+        const cql_statement& statement,
+        statements::prepared_statement::checked_weak_ptr prepared,
+        cql3::prepared_cache_key_type cache_key) {
+    co_await statement.check_access(*this, query_state.get_client_state());
+    try {
+        co_await _authorized_prepared_cache.insert(*query_state.get_client_state().user(), std::move(cache_key), std::move(prepared));
+    } catch (...) {
+        log.error("failed to cache the entry: {:t}", std::current_exception());
+    }
+}
+
+future<::shared_ptr<result_message>>
+query_processor::audit_and_process_authorized_statement(
+        ::shared_ptr<cql_statement> statement,
+        service::query_state& query_state,
+        const query_options& options,
+        std::optional<service::group0_guard> guard) {
+    auto f = futurize_invoke([&] { return audit::inspect(statement, query_state, options, false); });
+    if (f.available() && !f.failed()) [[likely]] {
+        return process_authorized_statement(std::move(statement), query_state, options, std::move(guard));
+    }
+    return f.then([this, &query_state, &options, statement = std::move(statement), guard = std::move(guard)] () mutable {
+        return process_authorized_statement(std::move(statement), query_state, options, std::move(guard));
+    });
 }
 
 future<::shared_ptr<result_message>>
