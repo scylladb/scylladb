@@ -1615,8 +1615,18 @@ def cpus():
     return int(gdb.parse_and_eval("'seastar::smp::count'"))
 
 
+def local_engine():
+    """The selected thread's `seastar::local_engine`: its reactor, or null if it has none.
+
+    Use this instead of evaluating `seastar::local_engine` with `gdb.parse_and_eval()`,
+    which can make gdb expand the debug info of the whole executable while it
+    looks the name up, taking tens of gigabytes of memory on a release build.
+    """
+    return thread_local_var('seastar::local_engine')
+
+
 def current_shard():
-    return int(gdb.parse_and_eval('\'seastar\'::local_engine->_id'))
+    return int(local_engine()['_id'])
 
 
 class sharded:
@@ -1685,12 +1695,12 @@ def lookup_type(type_names):
 def get_text_ranges():
     try:
         vptr_type = gdb.lookup_type('uintptr_t').pointer()
-        reactor_backend = gdb.parse_and_eval('seastar::local_engine->_backend')
+        reactor_backend = local_engine()['_backend']
         # 2019.1 has value member, >=3.0 has std::unique_ptr<>
         if reactor_backend.type.strip_typedefs().name.startswith('std::unique_ptr<'):
             reactor_backend = std_unique_ptr(reactor_backend).get()
         else:
-            reactor_backend = gdb.parse_and_eval('&seastar::local_engine->_backend')
+            reactor_backend = local_engine()['_backend'].address
         known_vptr = int(reactor_backend.reinterpret_cast(vptr_type).dereference())
     except Exception as e:
         gdb.write("get_text_ranges(): Falling back to locating .rodata section because lookup to reactor backend to use as known vptr failed: {}\n".format(e))
@@ -2547,7 +2557,7 @@ class scylla_memory(gdb.Command):
         stats_ptr_type = gdb.lookup_type('service::storage_proxy::stats').pointer()
         key_id = int(sp['_stats_key']['_id'])
         per_sg_stats = {}
-        reactor = gdb.parse_and_eval('seastar::local_engine')
+        reactor = local_engine()
         for tq in get_local_task_queues():
             sched_group_specific = std_array(reactor['_scheduling_group_specific_data']['per_scheduling_group_data'])[int(tq['_id'])]['specific_vals']
             item = std_vector(sched_group_specific)[key_id]
@@ -3446,18 +3456,18 @@ class scylla_timers(gdb.Command):
 
     def invoke(self, arg, from_tty):
         gdb.write('Timers:\n')
-        timer_set = gdb.parse_and_eval('\'seastar\'::local_engine->_timers')
+        timer_set = local_engine()['_timers']
         for timer_list in std_array(timer_set['_buckets']):
             for t in intrusive_list(timer_list, link='_link'):
                 gdb.write('(%s*) %s = %s\n' % (t.type, t.address, t))
-        timer_set = gdb.parse_and_eval('\'seastar\'::local_engine->_lowres_timers')
+        timer_set = local_engine()['_lowres_timers']
         for timer_list in std_array(timer_set['_buckets']):
             for t in intrusive_list(timer_list, link='_link'):
                 gdb.write('(%s*) %s = %s\n' % (t.type, t.address, t))
 
 
 def has_reactor():
-    if gdb.parse_and_eval('\'seastar\'::local_engine'):
+    if local_engine():
         return True
     return False
 
@@ -3475,7 +3485,7 @@ def reactors():
     orig = gdb.selected_thread()
     for t in gdb.selected_inferior().threads():
         t.switch()
-        reactor = gdb.parse_and_eval('\'seastar\'::local_engine')
+        reactor = local_engine()
         if reactor:
             yield reactor.dereference()
     orig.switch()
@@ -3527,7 +3537,7 @@ class scylla_shard(gdb.Command):
         orig = gdb.selected_thread()
         for t in gdb.selected_inferior().threads():
             t.switch()
-            reactor = gdb.parse_and_eval('\'seastar\'::local_engine')
+            reactor = local_engine()
             if reactor and reactor['_id'] == id:
                 gdb.write('Switched to thread %d\n' % t.num)
                 return
@@ -3793,7 +3803,7 @@ class scylla_threads(gdb.Command):
         elif args.shard != -1:
             shards = [args.shard]
         else:
-            shards = [int(gdb.parse_and_eval('seastar::local_engine._id'))]
+            shards = [int(local_engine()['_id'])]
 
         for r in reactors():
             shard = int(r['_id'])
@@ -3893,7 +3903,7 @@ class chunked_vector(object):
 
 def get_local_task_queues():
     """ Return a list of task pointers for the local reactor. """
-    tq = gdb.parse_and_eval('\'seastar\'::local_engine._task_queues')
+    tq = local_engine()['_task_queues']
     try:
         task_queues = std_array(tq)
     except gdb.error:
@@ -3905,7 +3915,7 @@ def get_local_task_queues():
 
 def get_local_io_queues():
     """ Return a list of io queues for the local reactor. """
-    for dev, ioq in unordered_map(gdb.parse_and_eval('\'seastar\'::local_engine._io_queues')):
+    for dev, ioq in unordered_map(local_engine()['_io_queues']):
         try:
             ioq_ptr = seastar_shared_ptr(ioq).get().dereference()
         except gdb.error:
@@ -4477,7 +4487,7 @@ class scylla_fiber(gdb.Command):
                 gdb.write("Not using the seastar allocator, falling back to scanning a fixed-size region of memory\n")
 
             if args.task is None:
-                initial_task_ptr = int(gdb.parse_and_eval('seastar::local_engine')['_current_task'])
+                initial_task_ptr = int(local_engine()['_current_task'])
             else:
                 initial_task_ptr = int(gdb.parse_and_eval(args.task))
 
