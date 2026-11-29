@@ -142,6 +142,22 @@ To skip tests matching a pattern, use `--skip`:
 
     $ ./test.py --skip test_slow
 
+Tests marked `manual` (for example the 50-300 node
+`test/cluster/test_scale.py`) are skipped by default, since `--markers`
+defaults to `not manual`; `--list` hides them too. Run them explicitly with:
+
+    $ ./test.py --markers manual test/cluster/test_scale.py
+
+The default is not applied when a test file is named, so
+`./test.py test/cluster/test_scale.py` runs it; directories still get it.
+A `--markers` expression that does not mention
+`manual` is combined as `(<expr>) and not manual`; one that mentions it
+is used as is. `--markers ''` runs everything. A `-m` given via
+`--pytest-arg` replaces the default and isn't wrapped, but an explicit
+`--markers` takes precedence over a `-m` passed through `--pytest-arg`.
+`--markers non_gating` does not select manual tests such as `test_scale`;
+use `--markers manual`.
+
 Multiple paths and options can be combined freely.
 
 Build artefacts, such as test output and harness output is stored

@@ -78,6 +78,7 @@ import argparse
 import asyncio
 import dataclasses
 import math
+import re
 import shlex
 import textwrap
 from bisect import insort
@@ -226,11 +227,9 @@ def parse_cmd_line() -> argparse.Namespace:
                         "functions containing extra names in their 'extra_keyword_matches' set, as well as functions which have names assigned directly to "
                         "them. The matching is case-insensitive.")
     parser.add_argument('--markers', action='store', metavar='MARKEXPR',
-                        help="Only run tests that match the given mark expression. The syntax is the same "
-                             "as in pytest, for example: --markers 'mark1 and not mark2'. The parameter "
-                             "is only supported by python tests for now, other tests ignore it. "
-                             "By default, the marker filter is not applied and all tests will be run without exception."
-                             "To exclude e.g. slow tests you can write --markers 'not slow'.")
+                        help="Only run tests that match the given pytest mark expression, e.g. 'mark1 and not mark2'. "
+                             "Default is 'not manual'; an expression that doesn't mention 'manual' gets 'and not manual' added; "
+                             "--markers '' runs everything. The default is not applied when a test file is named.")
     parser.add_argument('--coverage', action = 'store_true', default = False,
                         help="When running code instrumented with coverage support"
                              "Will route the profiles to `tmpdir`/mode/coverage/`suite` and post process them in order to generate "
@@ -428,6 +427,10 @@ def run_pytest(options: argparse.Namespace) -> int:
     if options.quiet:
         args.append('--quiet')
         args.extend(['-p','no:sugar'])
+    if options.markers is None and all(pathlib.Path(n.split('::')[0]).is_dir() for n in options.name):
+        # Skipped when a test file is named, so it isn't silently deselected.
+        # Before --pytest-arg: pytest keeps the last -m, so a user -m there wins.
+        args.append('-m=not manual')
     if options.pytest_arg:
         # If pytest_arg is provided, it should be a string with arguments to pass to pytest
         args.extend(shlex.split(options.pytest_arg))
@@ -458,8 +461,13 @@ def run_pytest(options: argparse.Namespace) -> int:
         args.append('--allure-no-capture')
     else:
         args.append('--save-log-on-success')
-    if options.markers:
-        args.append(f'-m={options.markers}')
+    markers = options.markers
+    if markers and not re.search(r'\bmanual\b', markers):
+        markers = f'({markers}) and not manual'
+    if markers is not None:
+        # After --pytest-arg: pytest keeps the last -m, so an explicit --markers (even
+        # '', which runs everything) wins and clears any -m given there.
+        args.append(f'-m={markers}')
     if options.log_level:
         args.append(f'--log-level={options.log_level}')
     args.extend(files_to_run)
@@ -494,8 +502,9 @@ async def main() -> int:
         print(palette.fail(e))
         raise
     if exit_code == 5:
-        print(palette.fail("No tests were collected. Please check the test names and modes you provided, as well as"
-                           "the test markers if you used the '--markers' option."
+        print(palette.fail("No tests were collected. Please check the test names and modes you provided, as well as "
+                           "the test markers if you used the '--markers' option; tests marked 'manual' are skipped "
+                           "by default (the default filter is 'not manual'). "
                            "Alternatively you can check with --list option if there any errors."))
     if options.coverage_report:
         for mode in options.coverage_modes:
