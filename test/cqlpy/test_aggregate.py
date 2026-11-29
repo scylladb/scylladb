@@ -10,7 +10,8 @@ import pytest
 import math
 from contextlib import contextmanager
 from decimal import Decimal
-from .util import new_test_table, unique_key_int, project, new_type
+from uuid import UUID
+from .util import new_test_table, unique_key_int, project, new_type, is_scylla
 from cassandra.util import Date
 from cassandra.protocol import InvalidRequest, SyntaxException
 from .cassandra_tests.porting import assert_invalid_message
@@ -420,3 +421,47 @@ def test_aggregate_sum_all_types(cql, test_keyspace):
                        bytes.fromhex('0000000003'), bytes.fromhex('00000002012c'), bytes.fromhex('03'))
         assert row[6].as_tuple() == Decimal('3').as_tuple()
         assert row[7].as_tuple() == Decimal('3.00').as_tuple()
+
+ALL_TYPES = ['tinyint', 'smallint', 'int', 'bigint', 'float', 'double', 'decimal', 'decimal', 'varint',
+             'varchar', 'date', 'timestamp', 'timeuuid', 'blob', 'boolean', 'blob', 'blob', 'blob']
+
+# Cassandra 5.0 reports max/min(timeuuid) as its internal LegacyTimeUUIDType,
+# which the driver leaves undecoded.
+def minmax_types(cql):
+    return ALL_TYPES if is_scylla(cql) else [
+        "'org.apache.cassandra.db.marshal.LegacyTimeUUIDType'" if t == 'timeuuid' else t for t in ALL_TYPES]
+
+def minmax_row(cql, rs):
+    [row] = rs
+    return row if is_scylla(cql) else (*row[:12], UUID(bytes=row[12]), *row[13:])
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_max_all_types(cql, test_keyspace):
+    with new_types_table(cql, test_keyspace) as table:
+        # A timestamp without a time zone is parsed in Scylla's local time zone.
+        tm = cql.execute(f'SELECT tm FROM {table} WHERE a = 1').one().tm
+        rs = cql.execute(f'SELECT max(a), max(b), max(c), max(d), max(e), max(f), max(g_0), max(g_2), max(h), '
+                         f'max(t), max(dt), max(tm), max(tu), max(bl), max(bo), '
+                         f'decimalAsBlob(max(g_0)), decimalAsBlob(max(g_2)), varintAsBlob(max(h)) FROM {table}')
+        assert column_types(rs) == minmax_types(cql)
+        row = minmax_row(cql, rs)
+        assert row == (2, 2, 2, 2, 2.0, 2.0, Decimal('2'), Decimal('2.00'), 2,
+                       'b', Date('2017-12-02'), tm, UUID('b650cbe0-f914-11e7-8892-000000000004'), b'\x01\x01', True,
+                       bytes.fromhex('0000000002'), bytes.fromhex('0000000200c8'), bytes.fromhex('02'))
+        assert row[6].as_tuple() == Decimal('2').as_tuple()
+        assert row[7].as_tuple() == Decimal('2.00').as_tuple()
+
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_aggregate_min_all_types(cql, test_keyspace):
+    with new_types_table(cql, test_keyspace) as table:
+        tm = cql.execute(f'SELECT tm FROM {table} WHERE a = 2').one().tm
+        rs = cql.execute(f'SELECT min(a), min(b), min(c), min(d), min(e), min(f), min(g_0), min(g_2), min(h), '
+                         f'min(t), min(dt), min(tm), min(tu), min(bl), min(bo), '
+                         f'decimalAsBlob(min(g_0)), decimalAsBlob(min(g_2)), varintAsBlob(min(h)) FROM {table}')
+        assert column_types(rs) == minmax_types(cql)
+        row = minmax_row(cql, rs)
+        assert row == (1, 1, 1, 1, 1.0, 1.0, Decimal('1'), Decimal('1.00'), 1,
+                       'a', Date('2016-12-02'), tm, UUID('d2177dd0-eaa2-11de-a572-001b779c76e3'), b'\x01', False,
+                       bytes.fromhex('0000000001'), bytes.fromhex('0000000264'), bytes.fromhex('01'))
+        assert row[6].as_tuple() == Decimal('1').as_tuple()
+        assert row[7].as_tuple() == Decimal('1.00').as_tuple()
