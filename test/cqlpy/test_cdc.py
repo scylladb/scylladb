@@ -99,6 +99,7 @@ def test_cdc_with_lwt_preimage(scylla_only, cql, test_keyspace):
 # use for its backing view, the CDC code doesn't do that, but creating the
 # table with CDC (or enabling CDC) should fail gracefully with a clear
 # error message, and this test verifies that.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
 def test_cdc_taken_log_name(scylla_only, cql, test_keyspace):
     name = test_keyspace + "." + unique_name()
     cql.execute(f"CREATE TABLE {name}_scylla_cdc_log (p int PRIMARY KEY)")
