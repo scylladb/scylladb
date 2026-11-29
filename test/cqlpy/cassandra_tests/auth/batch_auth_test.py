@@ -120,5 +120,5 @@ def testconditionalStatementAfterUnconditionalRequiresSelect(cql, test_keyspace)
 # Scylla deliberately requires neither: it used to, but this was removed in
 # commit 8393ee2e54 (fixing #5205), because the views must be updated
 # whenever the base table is, and users shouldn't need (or be given) MODIFY
-# permission on views. Scylla's test/boost/cql_auth_query_test.cc tests this
-# (modify_table_with_view and modify_table_with_index).
+# permission on views. test/cqlpy/test_permissions.py tests this
+# (test_modify_table_with_view and test_modify_table_with_index).
