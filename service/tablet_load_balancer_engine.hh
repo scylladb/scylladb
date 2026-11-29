@@ -63,6 +63,9 @@ struct candidate {
 
 struct table_candidates {
     table_id table;
+    // The table's tablets may move to another node, but not to another shard of their
+    // node (strongly consistent tables).
+    bool no_intranode_moves = false;
     utils::chunked_vector<candidate> candidates;
 };
 
