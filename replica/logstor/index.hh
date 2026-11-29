@@ -74,8 +74,10 @@ struct raw_token_bounds {
 // paired with the _slot_link of the cached_partition_entry. When the cache
 // evicts the cached partition, it destroys the cached_partition_entry. This
 // breaks the pair, and _cached_entry becomes empty.
+//
+// The entry keeps only the hash of its key: the token is the key of its bucket in the tree.
 class primary_index_entry {
-    primary_index_key _key;
+    key_hash _hash;
     // The fields of index_entry, stored apart so that the flags fill the gap before the timestamp.
     record_location _location;
     struct {
@@ -93,8 +95,8 @@ class primary_index_entry {
         _timestamp = e.timestamp;
     }
 public:
-    primary_index_entry(primary_index_key key, index_entry e)
-        : _key(std::move(key))
+    primary_index_entry(const key_hash& hash, index_entry e)
+        : _hash(hash)
         , _location(e.location)
         , _timestamp(e.timestamp)
     { }
@@ -106,7 +108,7 @@ public:
     }
 
     primary_index_entry(primary_index_entry&& other) noexcept
-        : _key(std::move(other._key))
+        : _hash(other._hash)
         , _location(other._location)
         , _flags(other._flags)
         , _timestamp(other._timestamp)
@@ -120,7 +122,7 @@ public:
         if (_cached_entry) {
             on_fatal_internal_error(logstor_logger, "primary_index_entry move-assignment overwrote a live cached entry");
         }
-        _key = std::move(other._key);
+        _hash = other._hash;
         _location = other._location;
         _timestamp = other._timestamp;
         _cached_entry = std::move(other._cached_entry);
@@ -135,7 +137,7 @@ public:
     bool with_train() const noexcept { return _flags._train; }
     void set_train(bool v) noexcept { _flags._train = v; }
 
-    const primary_index_key& key() const noexcept { return _key; }
+    const key_hash& hash() const noexcept { return _hash; }
     index_entry entry() const noexcept { return {_location, _timestamp}; }
 
     friend class cache_tracker;
@@ -143,8 +145,10 @@ public:
 };
 
 // The index holds one entry per key, so a byte here is a byte per key.
-static_assert(sizeof(primary_index_entry) == 56);
+static_assert(sizeof(primary_index_entry) == 48);
 
+// The entry overloads ignore the token: the tree compares entries only inside the bucket of one
+// token, so an entry orders by its hash and equals any token.
 struct primary_index_key_cmp {
     std::strong_ordering operator()(const primary_index_key& lhs, const primary_index_key& rhs) const noexcept {
         return lhs <=> rhs;
@@ -156,19 +160,19 @@ struct primary_index_key_cmp {
         return dht::tri_compare_raw(lhs.raw_token().value, rhs);
     }
     std::strong_ordering operator()(const primary_index_entry& lhs, const primary_index_entry& rhs) const noexcept {
-        return lhs.key() <=> rhs.key();
+        return lhs.hash() <=> rhs.hash();
     }
     std::strong_ordering operator()(const primary_index_entry& lhs, const primary_index_key& rhs) const noexcept {
-        return lhs.key() <=> rhs;
+        return lhs.hash() <=> rhs.hash();
     }
     std::strong_ordering operator()(const primary_index_key& lhs, const primary_index_entry& rhs) const noexcept {
-        return lhs <=> rhs.key();
+        return lhs.hash() <=> rhs.hash();
     }
-    std::strong_ordering operator()(const primary_index_entry& lhs, int64_t rhs) const noexcept {
-        return (*this)(lhs.key(), rhs);
+    std::strong_ordering operator()(const primary_index_entry&, int64_t) const noexcept {
+        return std::strong_ordering::equal;
     }
-    std::strong_ordering operator()(int64_t lhs, const primary_index_entry& rhs) const noexcept {
-        return (*this)(lhs, rhs.key());
+    std::strong_ordering operator()(int64_t, const primary_index_entry&) const noexcept {
+        return std::strong_ordering::equal;
     }
 };
 
@@ -370,7 +374,7 @@ public:
                 if (_region.reclaim_counter() != reclaim_counter) {
                     i = _entries.lower_bound(key, primary_index_key_cmp{}, hint);
                 }
-                _entries.emplace_before(i, key.raw_token().value, hint, key, new_entry);
+                _entries.emplace_before(i, key.raw_token().value, hint, key.hash(), new_entry);
             });
         });
         ++_key_count;
@@ -426,7 +430,7 @@ public:
 
                 const bool last_page = page_end == end;
                 if (!last_page) {
-                    next_key = page_end->key();
+                    next_key = key_of(page_end);
                 }
                 _entries.erase_and_dispose(begin, page_end, dispose);
                 return last_page;
@@ -460,7 +464,7 @@ public:
         logalloc::reclaim_lock lock(_region);
         return find_entry(key).transform([&] (const primary_index_entry& e) -> read_lookup_result {
             if (reads_cache() && uses_cache) {
-                if (auto cached = _cache_tracker->read_partition(e, target_schema)) {
+                if (auto cached = _cache_tracker->read_partition(e, key.token(), target_schema)) {
                     return std::move(*cached);
                 }
             }
@@ -482,7 +486,7 @@ public:
         return find_entry(key).transform([&] (const primary_index_entry& e) {
             return dump_lookup_result{
                 .entry = e.entry(),
-                .cached_mutation = _cache_tracker ? _cache_tracker->peek(e, std::move(target_schema)) : std::nullopt,
+                .cached_mutation = _cache_tracker ? _cache_tracker->peek(e, key.token(), std::move(target_schema)) : std::nullopt,
             };
         });
     }
@@ -533,8 +537,9 @@ public:
     class scanned_entry {
         const primary_index& _index;
         const primary_index_entry& _e;
+        dht::raw_token _token;
 
-        scanned_entry(const primary_index& index, const primary_index_entry& e) noexcept : _index(index), _e(e) {}
+        scanned_entry(const primary_index& index, const primary_index_entry& e, dht::raw_token token) noexcept : _index(index), _e(e), _token(token) {}
 
         friend class token_range_scan;
         friend class primary_index;
@@ -542,7 +547,7 @@ public:
         scanned_entry(const scanned_entry&) = delete;
         scanned_entry& operator=(const scanned_entry&) = delete;
 
-        primary_index_key key() const noexcept { return _e.key(); }
+        primary_index_key key() const noexcept { return primary_index_key(_token, _e.hash()); }
         index_entry entry() const noexcept { return _e.entry(); }
 
         // Returns the cached partition of the entry, with its key. Returns nullopt when the cache
@@ -553,7 +558,7 @@ public:
             if (!_index.reads_cache()) {
                 return std::nullopt;
             }
-            return _index._cache_tracker->read_partition(_e, target_schema);
+            return _index._cache_tracker->read_partition(_e, dht::token(_token), target_schema);
         }
     };
 
@@ -628,18 +633,19 @@ public:
                 return std::nullopt;
             }
 
+            const auto first_token = token_of(current);
             batch next{
                 .guard = _index->make_read_guard(),
-                .first_token = current->key().token(),
-                .last_token = current->key().token(),
+                .first_token = first_token,
+                .last_token = first_token,
             };
 
             size_t entry_count = 0;
             while (current != end) {
-                auto token = current->key().token();
+                auto token = token_of(current);
                 auto token_end = current;
                 size_t token_entry_count = 0;
-                while (token_end != end && token_end->key().token() == token) {
+                while (token_end != end && token_of(token_end) == token) {
                     ++token_end;
                     ++token_entry_count;
                 }
@@ -649,7 +655,7 @@ public:
 
                 next.last_token = token;
                 for (; current != token_end; ++current) {
-                    visit(scanned_entry(*_index, *current));
+                    visit(scanned_entry(*_index, *current, dht::raw_token(token)));
                 }
                 entry_count += token_entry_count;
             }
@@ -710,6 +716,14 @@ public:
     }
 
 private:
+    static dht::token token_of(const auto& it) noexcept {
+        return dht::token(dht::raw_token(it.key()));
+    }
+
+    static primary_index_key key_of(const auto& it) noexcept {
+        return primary_index_key(dht::raw_token(it.key()), it->hash());
+    }
+
     void evict_cached_partition(const primary_index_entry& e) noexcept {
         if (e._cached_entry) {
             _cache_tracker->evict(e);

@@ -423,6 +423,57 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_range_erase_and_clear_space_
     BOOST_REQUIRE_EQUAL(std::count(accounting.freed_locations.begin(), accounting.freed_locations.end(), entries[4].loc), 1);
 }
 
+// A range erase resumes after each page from the key that ends it, so a page that ends inside a
+// same-token bucket must resume at the right hash, neither skipping nor repeating an entry.
+SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_range_erase_page_ends_inside_bucket) {
+    auto schema = make_logstor_schema();
+    struct accounting_subscriber : space_accounting_subscriber {
+        std::vector<record_location> freed_locations;
+        void on_add_record(record_location) noexcept override {}
+        void on_free_record(record_location loc) noexcept override { freed_locations.push_back(loc); }
+        void on_move_record(record_location, record_location) noexcept override {}
+    } accounting;
+    primary_index index(accounting, nullptr, false);
+
+    // A bucket is one LSA object and cannot hold a page of keys, so single-key tokens push the page end into it.
+    constexpr size_t singles = 1000;
+    constexpr size_t bucket_size = 100;
+    static_assert(singles < primary_index::default_scan_batch_size);
+    static_assert(singles + bucket_size > primary_index::default_scan_batch_size);
+
+    auto single_location = [] (int64_t token) { return make_index_entry(uint32_t(10'000 + token), 0, 8, 1).location; };
+    auto insert_single = [&] (int64_t token) {
+        auto key = make_fixed_token_key(*schema, token, format("single-{}", token));
+        BOOST_REQUIRE(index.insert(key, index_entry{.location = single_location(token), .timestamp = 1}).inserted());
+        return key;
+    };
+    auto below = insert_single(0);
+    for (int64_t t = 1; t <= int64_t(singles); ++t) {
+        insert_single(t);
+    }
+    insert_same_token_keys(index, *schema, singles + 1, 0, bucket_size);
+    auto above = insert_single(singles + 2);
+
+    dht::token_range range(
+            std::optional(interval_bound(dht::token::from_int64(1), true)),
+            std::optional(interval_bound(dht::token::from_int64(singles + 1), true)));
+    index.erase(range).get();
+
+    BOOST_REQUIRE_EQUAL(index.get_usage().key_count, 2u);
+    BOOST_REQUIRE(index.is_record_live(below, single_location(0)));
+    BOOST_REQUIRE(index.is_record_live(above, single_location(singles + 2)));
+    BOOST_REQUIRE_EQUAL(accounting.freed_locations.size(), singles + bucket_size);
+    auto freed_once = [&] (record_location loc) {
+        return std::ranges::count(accounting.freed_locations, loc) == 1;
+    };
+    for (int64_t t = 1; t <= int64_t(singles); ++t) {
+        BOOST_REQUIRE(freed_once(single_location(t)));
+    }
+    for (size_t i = 0; i < bucket_size; ++i) {
+        BOOST_REQUIRE(freed_once(make_index_entry(500 + i, i * 8, 8, 1).location));
+    }
+}
+
 // The `memory_usage` of an index counts the nodes and entries of the B+tree, and its
 // `entries_memory_usage` counts the entries alone, so the first has to be the larger of the two, and
 // it has to follow the index up and back down. clear() erases element-wise and leaves the root node

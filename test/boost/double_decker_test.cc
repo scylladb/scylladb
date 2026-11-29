@@ -120,6 +120,24 @@ using collection = double_decker<int, test_data, compound_key::less_compare, tes
                     bplus::key_search::both, bplus::with_debug::yes>;
 using oracle = std::set<compound_key, compound_key::less_compare>;
 
+SEASTAR_THREAD_TEST_CASE(test_iterator_key) {
+    collection c(compound_key::less_compare{});
+    test_data::compare cmp;
+
+    c.insert(3, test_data(3, "e"), cmp);
+    c.insert(5, test_data(5, "i"), cmp);
+    c.insert(5, test_data(5, "o"), cmp);
+    c.insert(7, test_data(7, "a"), cmp);
+
+    std::vector<int> keys;
+    for (auto it = c.begin(); it != c.end(); ++it) {
+        keys.push_back(it.key());
+    }
+    BOOST_REQUIRE(keys == std::vector<int>({3, 5, 5, 7}));
+
+    c.clear();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_lower_bound) {
     collection c(compound_key::less_compare{});
     test_data::compare cmp;
