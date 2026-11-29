@@ -100,6 +100,12 @@ protected:
     virtual ~backlog_controller() {}
 public:
     backlog_controller(backlog_controller&&) = default;
+    // Returns the shares that the controller gives for `backlog`, from the control points. The
+    // static shares do not change the result.
+    float shares_of_backlog(float backlog) const;
+    // Returns the backlog for which the controller gives `shares`. When `shares` is above the maximum
+    // shares of the controller, the result is above the last control point, and the controller gives
+    // its maximum for such a backlog.
     float backlog_of_shares(float shares) const;
     float current_backlog() const { return _current_backlog(); }
 };

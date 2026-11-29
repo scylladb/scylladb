@@ -3689,6 +3689,23 @@ SEASTAR_TEST_CASE(test_dirty_memory_threshold_follows_reserved_memory) {
     });
 }
 
+// Checks that shares_of_backlog() is the inverse of backlog_of_shares(), and that shares above the
+// maximum of the controller give a backlog above 1, for which the controller gives its maximum.
+SEASTAR_TEST_CASE(test_shares_of_backlog) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        database_test_wrapper t(e.local_db());
+        auto& mc = t.get_memtable_controller();
+        const float max_shares = 1000;
+
+        for (float shares : {0.0f, 5.0f, 100.0f, 400.0f, 700.0f, max_shares}) {
+            BOOST_REQUIRE_CLOSE(mc.shares_of_backlog(mc.backlog_of_shares(shares)), shares, 0.01);
+        }
+        const float backlog_above_max = mc.backlog_of_shares(max_shares + 100);
+        BOOST_REQUIRE_GT(backlog_above_max, 1.0f);
+        BOOST_REQUIRE_EQUAL(mc.shares_of_backlog(backlog_above_max), max_shares);
+    });
+}
+
 // The flush controller drives the memtable scheduling group from the backlog, which is the dirty
 // memory measured against the throttle threshold. Since the threshold moves with the reserved
 // memory, the backlog has to be measured against the current one: against the threshold the
