@@ -2139,6 +2139,11 @@ future<> segment_manager_impl::recovery::open_found_files() {
 
     // Recovery reads every found segment, so each of them needs a descriptor.
     const uint64_t found_segment_count = found_file_count * _sm._geometry.segments_per_file();
+    // Files left by an earlier, larger configuration can hold more segments than the index can address.
+    if (found_segment_count > max_indexed_segment_count) {
+        throw exceptions::configuration_exception(fmt::format("Found {} segments, more than the {} that the index can address",
+                found_segment_count, max_indexed_segment_count));
+    }
     _summary.found_segments = found_segment_count;
     _sm._segment_descs.resize(std::max(_sm._segment_descs.size(), static_cast<size_t>(found_segment_count)));
 

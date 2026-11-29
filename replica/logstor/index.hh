@@ -78,28 +78,42 @@ struct raw_token_bounds {
 // The entry keeps only the hash of its key: the token is the key of its bucket in the tree.
 class primary_index_entry {
     key_hash _hash;
-    // The fields of index_entry, stored apart so that the flags fill the gap before the timestamp.
-    record_location _location;
+    // The location and the flags of the intrusive array share one word; the segment geometry
+    // (segment_types.hh limits) keeps every location within these widths.
     struct {
-        bool _head : 1;
-        bool _tail : 1;
-        bool _train : 1;
-    } _flags{};
+        uint64_t _segment : indexed_segment_bits;
+        uint64_t _offset : indexed_offset_bits; // in indexed_offset_unit; every record frame starts aligned
+        uint64_t _size : indexed_size_bits;
+        uint64_t _head : 1;
+        uint64_t _tail : 1;
+        uint64_t _train : 1;
+    } _packed{};
     api::timestamp_type _timestamp;
     // Non-owning slot pointing into the shared cache region.
     // Empty when no cached partition exists for this key.
     mutable cached_entry_slot _cached_entry;
 
+    void set_location(const record_location& l) noexcept {
+        _packed._segment = l.segment.value;
+        _packed._offset = l.offset / indexed_offset_unit;
+        _packed._size = l.size;
+    }
+
+    record_location location() const noexcept {
+        return {log_segment_id(uint32_t(_packed._segment)), uint32_t(_packed._offset) * indexed_offset_unit, uint32_t(_packed._size)};
+    }
+
     void set_entry(const index_entry& e) noexcept {
-        _location = e.location;
+        set_location(e.location);
         _timestamp = e.timestamp;
     }
 public:
     primary_index_entry(const key_hash& hash, index_entry e)
         : _hash(hash)
-        , _location(e.location)
         , _timestamp(e.timestamp)
-    { }
+    {
+        set_location(e.location);
+    }
 
     ~primary_index_entry() {
         if (_cached_entry) {
@@ -109,8 +123,7 @@ public:
 
     primary_index_entry(primary_index_entry&& other) noexcept
         : _hash(other._hash)
-        , _location(other._location)
-        , _flags(other._flags)
+        , _packed(other._packed)
         , _timestamp(other._timestamp)
         , _cached_entry(std::move(other._cached_entry))
     {}
@@ -123,29 +136,28 @@ public:
             on_fatal_internal_error(logstor_logger, "primary_index_entry move-assignment overwrote a live cached entry");
         }
         _hash = other._hash;
-        _location = other._location;
         _timestamp = other._timestamp;
         _cached_entry = std::move(other._cached_entry);
-        _flags = other._flags;
+        _packed = other._packed;
         return *this;
     }
 
-    bool is_head() const noexcept { return _flags._head; }
-    void set_head(bool v) noexcept { _flags._head = v; }
-    bool is_tail() const noexcept { return _flags._tail; }
-    void set_tail(bool v) noexcept { _flags._tail = v; }
-    bool with_train() const noexcept { return _flags._train; }
-    void set_train(bool v) noexcept { _flags._train = v; }
+    bool is_head() const noexcept { return _packed._head; }
+    void set_head(bool v) noexcept { _packed._head = v; }
+    bool is_tail() const noexcept { return _packed._tail; }
+    void set_tail(bool v) noexcept { _packed._tail = v; }
+    bool with_train() const noexcept { return _packed._train; }
+    void set_train(bool v) noexcept { _packed._train = v; }
 
     const key_hash& hash() const noexcept { return _hash; }
-    index_entry entry() const noexcept { return {_location, _timestamp}; }
+    index_entry entry() const noexcept { return {location(), _timestamp}; }
 
     friend class cache_tracker;
     friend class primary_index;
 };
 
 // The index holds one entry per key, so a byte here is a byte per key.
-static_assert(sizeof(primary_index_entry) == 48);
+static_assert(sizeof(primary_index_entry) == 40);
 
 // The entry overloads ignore the token: the tree compares entries only inside the bucket of one
 // token, so an entry orders by its hash and equals any token.
@@ -272,7 +284,7 @@ class primary_index final {
     // nullopt. The reference has the same lifetime as the reference that find_entry() returns.
     auto find_entry_at(this auto& self, const primary_index_key& key, record_location location) -> decltype(self.find_entry(key)) {
         auto e = self.find_entry(key);
-        if (!e || e->_location != location) {
+        if (!e || e->location() != location) {
             return std::nullopt;
         }
         return e;
@@ -388,7 +400,7 @@ public:
         if (!e) {
             return false;
         }
-        e->_location = new_location;
+        e->set_location(new_location);
         space_accounting_on_record_moved(old_location, new_location);
         // The cached partition is still valid (same data, new location on
         // disk after compaction moved it) — do not evict the cache here.
@@ -758,7 +770,7 @@ private:
     // accounting.
     void dispose_entry(primary_index_entry* e) noexcept {
         evict_cached_partition(*e);
-        space_accounting_on_record_freed(e->_location);
+        space_accounting_on_record_freed(e->location());
         --_key_count;
     }
 
