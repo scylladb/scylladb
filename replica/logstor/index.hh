@@ -76,19 +76,27 @@ struct raw_token_bounds {
 // breaks the pair, and _cached_entry becomes empty.
 class primary_index_entry {
     primary_index_key _key;
-    index_entry _e;
-    // Non-owning slot pointing into the shared cache region.
-    // Empty when no cached partition exists for this key.
-    mutable cached_entry_slot _cached_entry;
+    // The fields of index_entry, stored apart so that the flags fill the gap before the timestamp.
+    record_location _location;
     struct {
         bool _head : 1;
         bool _tail : 1;
         bool _train : 1;
     } _flags{};
+    api::timestamp_type _timestamp;
+    // Non-owning slot pointing into the shared cache region.
+    // Empty when no cached partition exists for this key.
+    mutable cached_entry_slot _cached_entry;
+
+    void set_entry(const index_entry& e) noexcept {
+        _location = e.location;
+        _timestamp = e.timestamp;
+    }
 public:
     primary_index_entry(primary_index_key key, index_entry e)
         : _key(std::move(key))
-        , _e(std::move(e))
+        , _location(e.location)
+        , _timestamp(e.timestamp)
     { }
 
     ~primary_index_entry() {
@@ -99,9 +107,10 @@ public:
 
     primary_index_entry(primary_index_entry&& other) noexcept
         : _key(std::move(other._key))
-        , _e(std::move(other._e))
-        , _cached_entry(std::move(other._cached_entry))
+        , _location(other._location)
         , _flags(other._flags)
+        , _timestamp(other._timestamp)
+        , _cached_entry(std::move(other._cached_entry))
     {}
 
     primary_index_entry& operator=(primary_index_entry&& other) noexcept {
@@ -112,7 +121,8 @@ public:
             on_fatal_internal_error(logstor_logger, "primary_index_entry move-assignment overwrote a live cached entry");
         }
         _key = std::move(other._key);
-        _e = std::move(other._e);
+        _location = other._location;
+        _timestamp = other._timestamp;
         _cached_entry = std::move(other._cached_entry);
         _flags = other._flags;
         return *this;
@@ -126,11 +136,14 @@ public:
     void set_train(bool v) noexcept { _flags._train = v; }
 
     const primary_index_key& key() const noexcept { return _key; }
-    const index_entry& entry() const noexcept { return _e; }
+    index_entry entry() const noexcept { return {_location, _timestamp}; }
 
     friend class cache_tracker;
     friend class primary_index;
 };
+
+// The index holds one entry per key, so a byte here is a byte per key.
+static_assert(sizeof(primary_index_entry) == 56);
 
 struct primary_index_key_cmp {
     std::strong_ordering operator()(const primary_index_key& lhs, const primary_index_key& rhs) const noexcept {
@@ -255,7 +268,7 @@ class primary_index final {
     // nullopt. The reference has the same lifetime as the reference that find_entry() returns.
     auto find_entry_at(this auto& self, const primary_index_key& key, record_location location) -> decltype(self.find_entry(key)) {
         auto e = self.find_entry(key);
-        if (!e || e->_e.location != location) {
+        if (!e || e->_location != location) {
             return std::nullopt;
         }
         return e;
@@ -337,12 +350,13 @@ public:
             logalloc::reclaim_lock lock(_region);
             i = _entries.lower_bound(key, primary_index_key_cmp{}, hint);
             if (hint.match) {
-                if (cmp(i->_e, new_entry) > 0) {
-                    return {insert_result::superseded, std::make_optional(i->_e)};
+                if (cmp(i->entry(), new_entry) > 0) {
+                    return {insert_result::superseded, std::make_optional(i->entry())};
                 }
                 // Overwriting with newer data: evict the stale cached partition.
                 evict_cached_partition(*i);
-                auto old_entry = std::exchange(i->_e, new_entry);
+                auto old_entry = i->entry();
+                i->set_entry(new_entry);
                 space_accounting_on_record_freed(old_entry.location);
                 space_accounting_on_record_added(new_entry.location);
                 return {insert_result::inserted, std::make_optional(old_entry)};
@@ -370,7 +384,7 @@ public:
         if (!e) {
             return false;
         }
-        e->_e.location = new_location;
+        e->_location = new_location;
         space_accounting_on_record_moved(old_location, new_location);
         // The cached partition is still valid (same data, new location on
         // disk after compaction moved it) — do not evict the cache here.
@@ -730,7 +744,7 @@ private:
     // accounting.
     void dispose_entry(primary_index_entry* e) noexcept {
         evict_cached_partition(*e);
-        space_accounting_on_record_freed(e->_e.location);
+        space_accounting_on_record_freed(e->_location);
         --_key_count;
     }
 
