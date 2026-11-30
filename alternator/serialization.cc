@@ -189,7 +189,7 @@ struct from_json_visitor {
     }
 };
 
-bytes serialize_item(const rjson::value& item) {
+bytes serialize_item(const rjson::value& item, bool sort_map_keys) {
     if (item.IsNull() || item.MemberCount() != 1) {
         throw api_error::validation(format("An item can contain only one attribute definition: {}", item));
     }
@@ -198,6 +198,9 @@ bytes serialize_item(const rjson::value& item) {
 
     if (type_info.atype == alternator_type::NOT_SUPPORTED_YET) {
         slogger.trace("Non-optimal serialization of type {}", it->name);
+        if (sort_map_keys) {
+            return bytes{int8_t(type_info.atype)} + to_bytes(rjson::print_with_sorted_keys(item));
+        }
         return bytes{int8_t(type_info.atype)} + to_bytes(rjson::print(item));
     }
 
