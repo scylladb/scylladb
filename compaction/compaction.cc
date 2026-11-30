@@ -1853,6 +1853,11 @@ private:
                 }
 
                 auto mf = _reader.pop_mutation_fragment();
+                if (mf.is_full_partition()) {
+                    // Scrub validates and fixes partitions in the regular form.
+                    unpop_in_regular_form(_reader, std::move(mf).as_full_partition());
+                    continue;
+                }
                 if (mf.is_partition_start()) {
                     // First check that fragment kind monotonicity stands.
                     // When skipping to another partition the fragment
