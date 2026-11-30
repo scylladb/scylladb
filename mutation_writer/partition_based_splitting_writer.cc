@@ -116,6 +116,10 @@ public:
         return maybe_flush_memtable();
     }
 
+    future<> consume(full_partition fp) {
+        return consume_in_regular_form(*this, std::move(fp));
+    }
+
     future<> consume_end_of_stream() {
         co_await _bucket_writer.consume_end_of_stream();
         if (!_memtable->empty()) {

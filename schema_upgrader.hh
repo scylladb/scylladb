@@ -100,6 +100,14 @@ public:
     mutation_fragment_v2 consume(partition_end&& eop) {
         return mutation_fragment_v2(*_new, std::move(*_permit), std::move(eop));
     }
+    mutation_fragment_v2 consume(full_partition&& fp) {
+        full_partition upgraded(std::move(fp.start()));
+        if (fp.has_clustering_row()) {
+            auto& row = fp.row();
+            upgraded.row_opt().emplace(row.key(), row.tomb(), row.marker(), transform(std::move(row.cells()), column_kind::regular_column));
+        }
+        return mutation_fragment_v2(*_new, std::move(*_permit), std::move(upgraded));
+    }
     mutation_fragment_v2 operator()(mutation_fragment_v2&& mf) {
         _permit = mf.permit();
         return std::move(mf).consume(*this);

@@ -712,17 +712,23 @@ public:
     using filter_type = std::function<bool(const dht::decorated_key&)>;
 private:
     mutation_fragment_v2::kind _last_kind = mutation_fragment_v2::kind::partition_end;
+    mutation_reader& _reader;
     sstable_consumer& _consumer;
     filter_type _filter;
 public:
-    consumer_wrapper(sstable_consumer& consumer, filter_type filter)
-        : _consumer(consumer), _filter(std::move(filter)) {
+    consumer_wrapper(mutation_reader& reader, sstable_consumer& consumer, filter_type filter)
+        : _reader(reader), _consumer(consumer), _filter(std::move(filter)) {
     }
     mutation_fragment_v2::kind last_kind() const {
         return _last_kind;
     }
     future<stop_iteration> operator()(mutation_fragment_v2&& mf) {
         sst_log.trace("consume {}", mf.mutation_fragment_kind());
+        if (mf.is_full_partition()) {
+            // sstable_consumer works with partitions in the regular form.
+            unpop_in_regular_form(_reader, std::move(mf).as_full_partition());
+            return make_ready_future<stop_iteration>(stop_iteration::no);
+        }
         if (mf.is_partition_start() && _filter && !_filter(mf.as_partition_start().key())) {
             return make_ready_future<stop_iteration>(stop_iteration::yes);
         }
@@ -738,6 +744,8 @@ public:
             return _consumer.consume(std::move(mf).as_range_tombstone_change());
         case mutation_fragment_v2::kind::partition_end:
             return _consumer.consume(std::move(mf).as_end_of_partition());
+        case mutation_fragment_v2::kind::full_partition:
+            break; // handled above
         }
         abort();
     }
@@ -1020,7 +1028,7 @@ stop_iteration consume_reader(mutation_reader rd, sstable_consumer& consumer, ss
             return pass;
         };
     }
-    auto wrapper = consumer_wrapper(consumer, filter);
+    auto wrapper = consumer_wrapper(rd, consumer, filter);
     while (!rd.is_end_of_stream()) {
         skip_partition = false;
         rd.consume_pausable(std::ref(wrapper)).get();

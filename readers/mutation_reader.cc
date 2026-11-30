@@ -86,6 +86,15 @@ void mutation_reader::on_close_error(std::unique_ptr<impl> i, std::exception_ptr
             format("Failed to close {} [{}]: permit {}: {}", typeid(*ip).name(), fmt::ptr(ip), ip->_permit.description(), ep));
 }
 
+void unpop_in_regular_form(mutation_reader& reader, full_partition fp) {
+    const auto& s = *reader.schema();
+    reader.unpop_mutation_fragment(mutation_fragment_v2(s, reader.permit(), partition_end{}));
+    if (fp.has_clustering_row()) {
+        reader.unpop_mutation_fragment(mutation_fragment_v2(s, reader.permit(), std::move(fp.row())));
+    }
+    reader.unpop_mutation_fragment(mutation_fragment_v2(s, reader.permit(), std::move(fp.start())));
+}
+
 future<mutation_opt> read_mutation_from_mutation_reader(mutation_reader& r) {
     return r.consume(mutation_rebuilder_v2(r.schema()));
 }

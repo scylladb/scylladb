@@ -37,8 +37,13 @@
 /// The stream of mutation fragments conforms to the following form:
 ///
 ///   stream ::= partition*
-///   partition ::= partition_start static_row? clustered* partition_end
+///   partition ::= partition_start static_row? clustered* partition_end | full_partition
 ///   clustered ::= clustering_row | range_tombstone_change
+///
+/// full_partition is an entire partition of a schema without clustering columns,
+/// equivalent to partition_start clustering_row? partition_end.
+/// Consumers which prefer the regular form can use read_in_regular_form() or
+/// unpop_in_regular_form().
 ///
 /// Deletions of ranges of rows within a given partition are represented with range_tombstone_change fragments.
 /// At any point in the stream there is a single active clustered tombstone.
@@ -289,6 +294,16 @@ public:
                 return futurize_invoke([this] {
                     return _consumer.consume_end_of_partition();
                 });
+            }
+            future<stop_iteration> consume(full_partition&& fp) {
+                // Consume the partition in the regular form.
+                const auto& s = *_reader._schema;
+                _reader.unpop_mutation_fragment(mutation_fragment_v2(s, _reader._permit, partition_end{}));
+                if (fp.has_clustering_row()) {
+                    _reader.unpop_mutation_fragment(mutation_fragment_v2(s, _reader._permit, std::move(fp.row())));
+                }
+                _reader.unpop_mutation_fragment(mutation_fragment_v2(s, _reader._permit, std::move(fp.start())));
+                return make_ready_future<stop_iteration>(stop_iteration::no);
             }
         private:
             future<stop_iteration> handle_result(stop_iteration si) {
@@ -646,6 +661,22 @@ public:
 };
 
 using mutation_reader_opt = optimized_optional<mutation_reader>;
+
+// Puts the partition back to the front of the reader's buffer in the regular
+// form: partition_start, clustering_row (if any), partition_end.
+// For fragment-level consumers which process all partitions in the regular form.
+void unpop_in_regular_form(mutation_reader& reader, full_partition fp);
+
+// Like reader(), but returns partitions in the regular form.
+inline future<mutation_fragment_v2_opt> read_in_regular_form(mutation_reader& reader) {
+    return reader().then([&reader] (mutation_fragment_v2_opt mf) {
+        if (mf && mf->is_full_partition()) [[unlikely]] {
+            unpop_in_regular_form(reader, std::move(*mf).as_full_partition());
+            return make_ready_future<mutation_fragment_v2_opt>(reader.pop_mutation_fragment());
+        }
+        return make_ready_future<mutation_fragment_v2_opt>(std::move(mf));
+    });
+}
 
 template<typename Impl, typename... Args>
 mutation_reader make_mutation_reader(Args &&... args) {

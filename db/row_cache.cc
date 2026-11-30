@@ -850,6 +850,7 @@ mutation_reader row_cache::make_nonpopulating_reader(schema_ptr schema, reader_p
         void operator()(const range_tombstone_change&) {}
         void operator()(const partition_start&) {}
         void operator()(const partition_end&) {}
+        void operator()(const full_partition&) {}
     };
     return _read_section(_tracker.region(), [&] () -> mutation_reader {
         dht::ring_position_comparator cmp(*_schema);

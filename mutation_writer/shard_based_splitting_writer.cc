@@ -60,6 +60,10 @@ public:
         return write_to_shard(mutation_fragment_v2(*_schema, _permit, std::move(pe)));
     }
 
+    future<> consume(full_partition fp) {
+        return consume_in_regular_form(*this, std::move(fp));
+    }
+
     future<> consume_end_of_stream() {
         return parallel_for_each(_shards, [] (auto& shard) {
             if (shard) {

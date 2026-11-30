@@ -150,6 +150,9 @@ public:
     future<> consume(clustering_row&& cr);
     future<> consume(range_tombstone_change&& rt);
     future<> consume(partition_end&& pe);
+    future<> consume(full_partition fp) {
+        return consume_in_regular_form(*this, std::move(fp));
+    }
 
     future<> consume_end_of_stream() {
         return parallel_for_each(_buckets, [] (auto& b) {

@@ -22,6 +22,8 @@
 #include "sstables/sstables.hh"
 #include "utils/hashers.hh"
 
+extern logging::logger mrlog;
+
 namespace replica::mutation_dump {
 
 namespace {
@@ -297,6 +299,9 @@ private:
             case mutation_fragment_v2::kind::partition_end:
                 // No value set.
                 break;
+            case mutation_fragment_v2::kind::full_partition:
+                // The underlying fragments are read in the regular form.
+                on_internal_error(mrlog, "mutation_dump: unexpected full_partition fragment");
         }
 
         if (!ss.view().empty()) {
@@ -383,7 +388,8 @@ private:
                         _ts, streamed_mutation::forwarding::no, mutation_reader::forwarding::no);
             }
 
-            auto mf_opt = co_await (*_underlying_reader)();
+            // The dump shows partitions in the regular form.
+            auto mf_opt = co_await read_in_regular_form(*_underlying_reader);
 
             auto contains_mf_region = [&] (const interval<partition_region>& prr) {
                 return prr.contains(mf_opt->position().region(), std::compare_three_way{});

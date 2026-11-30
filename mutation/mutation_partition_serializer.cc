@@ -14,6 +14,9 @@
 #include "idl/mutation.dist.impl.hh"
 #include "frozen_mutation.hh"
 #include <seastar/coroutine/maybe_yield.hh>
+#include "utils/log.hh"
+
+extern logging::logger mplog;
 
 using namespace db;
 
@@ -307,6 +310,11 @@ frozen_mutation_fragment_v2 freeze(const schema& s, const mutation_fragment_v2& 
         },
         [&] (const partition_end& pe) {
             return std::move(writer).write_fragment_partition_end(pe);
+        },
+        [&] (const full_partition&) -> decltype(std::move(writer).write_fragment_partition_end(partition_end{})) {
+            // The serialization format has no such kind, callers have to
+            // freeze the partition in the regular form.
+            on_internal_error(mplog, "freeze(): cannot freeze a full_partition fragment");
         }
     )).end_mutation_fragment_v2();
     return frozen_mutation_fragment_v2(std::move(out));

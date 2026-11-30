@@ -103,6 +103,7 @@ size_t mutation_fragment_v2::allocation_size(kind k) noexcept {
         case kind::range_tombstone_change: return sizeof(range_tombstone_change);
         case kind::partition_start: return sizeof(partition_start);
         case kind::partition_end: return sizeof(partition_end);
+        case kind::full_partition: return sizeof(full_partition);
         }
         abort();
     };
@@ -162,6 +163,27 @@ mutation_fragment_v2::mutation_fragment_v2(const schema& s, reader_permit permit
     reset_memory(s);
 }
 
+mutation_fragment_v2::mutation_fragment_v2(const schema& s, reader_permit permit, full_partition&& r)
+        : _data(allocate_data(std::move(permit), kind::full_partition))
+{
+    new (&_data->_full_partition) full_partition(std::move(r));
+    reset_memory(s);
+}
+
+std::optional<clustering_row> mutation_fragment_v2::split_full_partition(const schema& s) {
+    auto fp = std::move(_data->_full_partition);
+    _data->_full_partition.~full_partition();
+    _data->_kind = kind::partition_start;
+    new (&_data->_partition_start) partition_start(std::move(fp).take_start());
+    _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
+    return std::move(fp).take_row();
+}
+
+void mutation_fragment_v2::convert_to_full_partition(const schema& s) {
+    // full_partition does not fit into the allocation of a partition_start.
+    *this = mutation_fragment_v2(s, permit(), full_partition(std::move(_data->_partition_start)));
+}
+
 void mutation_fragment_v2::destroy_data() noexcept
 {
     switch (_data->_kind) {
@@ -179,6 +201,9 @@ void mutation_fragment_v2::destroy_data() noexcept
         break;
     case kind::partition_end:
         _data->_partition_end.~partition_end();
+        break;
+    case kind::full_partition:
+        _data->_full_partition.~full_partition();
         break;
     }
 }
@@ -315,6 +340,10 @@ void mutation_fragment_v2::apply(const schema& s, mutation_fragment_v2&& mf)
         // Nothing to do for this guy.
         mf._data->_partition_end.~partition_end();
         break;
+    case mutation_fragment_v2::kind::full_partition:
+        _data->_full_partition.apply(s, std::move(mf._data->_full_partition));
+        mf._data->_full_partition.~full_partition();
+        break;
     default: abort();
     }
     mf._data.reset();
@@ -340,8 +369,19 @@ auto fmt::formatter<mutation_fragment_v2::printer>::format(const mutation_fragme
     out = mf.visit(make_visitor(
         [&] (const clustering_row& cr) { return fmt::format_to(out, "{}", clustering_row::printer(p._schema, cr)); },
         [&] (const static_row& sr) { return fmt::format_to(out, "{}", static_row::printer(p._schema, sr)); },
+        [&] (const full_partition& fp) { return fmt::format_to(out, "{}", full_partition::printer(p._schema, fp)); },
         [&] (const auto& what) { return fmt::format_to(out, "{}", what); }
     ));
+    return fmt::format_to(out, "}}");
+}
+
+auto fmt::formatter<full_partition::printer>::format(const full_partition::printer& p, fmt::format_context& ctx) const
+        -> decltype(ctx.out()) {
+    auto& fp = p._full_partition;
+    auto out = fmt::format_to(ctx.out(), "{{full_partition: {}", fp.start());
+    if (fp.has_clustering_row()) {
+        out = fmt::format_to(out, ", {}", clustering_row::printer(p._schema, fp.row()));
+    }
     return fmt::format_to(out, "}}");
 }
 

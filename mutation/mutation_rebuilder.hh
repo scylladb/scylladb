@@ -92,6 +92,9 @@ public:
     stop_iteration consume(partition_end) {
         return consume_end_of_partition();
     }
+    stop_iteration consume(full_partition fp) {
+        return consume_in_regular_form(*this, std::move(fp));
+    }
     stop_iteration consume(mutation_fragment_v2&& mf) {
         return std::move(mf).consume(*this);
     }

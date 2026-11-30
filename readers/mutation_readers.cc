@@ -75,6 +75,10 @@ public:
                 _p = _ranges_walker.advance_to(mf.position(), _ranges_walker.current_tombstone());
                 _p.contained = true;
                 break;
+            case mutation_fragment_v2::kind::full_partition:
+                // can't happen
+                SCYLLA_ASSERT(false);
+                break;
         }
 
         for (auto&& rt : _p.rts) {
@@ -347,7 +351,8 @@ mutation_reader make_reversing_reader(mutation_reader original, query::max_resul
             bool have_partition = false;
 
             while (!have_partition) {
-                auto mf_opt = co_await _source();
+                // Reversing works on the regular form of partitions.
+                auto mf_opt = co_await read_in_regular_form(_source);
                 if (!mf_opt) {
                     break;
                 }
@@ -373,6 +378,8 @@ mutation_reader make_reversing_reader(mutation_reader original, query::max_resul
                         push_front(std::move(*mf_opt));
                         check_buffer_size(*pk);
                         break;
+                    case mutation_fragment_v2::kind::full_partition:
+                        on_internal_error(mrlog, "partition_reversing_mutation_reader: unexpected full_partition fragment from read_in_regular_form()");
                 }
             }
 
@@ -1523,6 +1530,10 @@ public:
                         break;
                     case mutation_fragment_v2::kind::partition_end:
                         _compactor.consume_end_of_partition(*this, _gc_consumer);
+                        break;
+                    case mutation_fragment_v2::kind::full_partition:
+                        // Compact the partition in the regular form.
+                        unpop_in_regular_form(_reader, std::move(mf).as_full_partition());
                         break;
                     }
                 }

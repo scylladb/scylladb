@@ -415,6 +415,7 @@ public:
     }
     void operator()(const partition_start& ph) {}
     void operator()(const partition_end& eop) {}
+    void operator()(const full_partition&) {} // not pushed through the accounter
 };
 
 class scanning_reader final : public mutation_reader::impl, private iterator_reader {
@@ -599,6 +600,7 @@ public:
     void operator()(const partition_start& ph) {}
 
     void operator()(const partition_end& eop) {}
+    void operator()(const full_partition&) {} // not pushed through the accounter
 
     void operator()(const clustering_row& cr) {
         // Every clustering row is stored in a rows_entry object, and that has some significant

@@ -261,6 +261,10 @@ public:
         }
         return make_ready_future<stop_iteration>(stop_iteration::no);
     }
+
+    future<stop_iteration> consume(full_partition&& fp) {
+        return consume_in_regular_form(*this, std::move(fp));
+    }
 };
 
 future<> fragment_and_freeze(mutation_reader mr, frozen_mutation_consumer_fn c, size_t fragment_size)

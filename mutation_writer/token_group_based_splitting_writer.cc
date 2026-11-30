@@ -94,6 +94,10 @@ public:
         return write(mutation_fragment_v2(*_schema, _permit, std::move(pe)));
     }
 
+    future<> consume(full_partition fp) {
+        return consume_in_regular_form(*this, std::move(fp));
+    }
+
     future<> consume_end_of_stream() {
         if (_current_writer) {
             return _current_writer->consume_end_of_stream();

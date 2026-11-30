@@ -94,6 +94,14 @@ mutation_fragment_stream_validator::operator()(dht::token t) {
 mutation_fragment_stream_validator::validation_result
 mutation_fragment_stream_validator::validate(mutation_fragment_v2::kind kind, std::optional<position_in_partition_view> pos,
     std::optional<tombstone> new_current_tombstone) {
+    if (kind == mutation_fragment_v2::kind::full_partition) {
+        // Validate the partition in the regular form.
+        if (auto res = validate(mutation_fragment_v2::kind::partition_start, pos, new_current_tombstone); !res) {
+            return res;
+        }
+        return validate(mutation_fragment_v2::kind::partition_end, std::nullopt, std::nullopt);
+    }
+
     // Check for unclosed range tombstone on partition end
     if (kind == mutation_fragment_v2::kind::partition_end && _current_tombstone) {
         return validation_result::invalid(format("invalid partition-end, partition {} has an active range tombstone {}",
@@ -115,6 +123,9 @@ mutation_fragment_stream_validator::validate(mutation_fragment_v2::kind kind, st
             break;
         case mutation_fragment_v2::kind::partition_end:
             valid = kind == mutation_fragment_v2::kind::partition_start;
+            break;
+        case mutation_fragment_v2::kind::full_partition:
+            // Validated in the regular form, see above.
             break;
     }
     if (!valid) {
@@ -162,6 +173,9 @@ mutation_fragment_stream_validator::validate(mutation_fragment_v2::kind kind, st
                 break;
             case mutation_fragment_v2::kind::partition_end:
                 _prev_pos = position_in_partition(position_in_partition::end_of_partition_tag_t{});
+                break;
+            case mutation_fragment_v2::kind::full_partition:
+                // Validated in the regular form, see above.
                 break;
         }
     }
