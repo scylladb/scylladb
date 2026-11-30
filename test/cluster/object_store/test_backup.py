@@ -30,6 +30,7 @@ from test.pylib.util import unique_name, wait_all, wait_for_view
 from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_tablet_count
 from cassandra import ReadFailure
 from cassandra.cluster import ConsistencyLevel
+from cassandra.query import SimpleStatement
 from collections import Counter, defaultdict
 from test.pylib.util import wait_for
 from test.pylib.rest_client import HTTPError
@@ -751,7 +752,7 @@ async def check_mutation_replicas(cql, manager, servers, keys, topology, logger,
         for pk, frags in node_frags.items():
             mutations[pk].append(frags)
 
-    for k in random.sample(keys, 10):
+    for k in random.sample(keys, min(10, len(keys))):
         if not str(k) in mutations:
             logger.info(f'Mutations: {mutations}')
             assert False, f"Key '{k}' not found in mutations. {topology=}"
@@ -2349,9 +2350,12 @@ async def do_test_snapshot_on_all_nodes(manager: ScyllaClusterManager,
                                         object_storage = None, 
                                         do_snapshot: bool = True,
                                         do_repair: bool = False,
-                                        topology = None):
+                                        topology = None,
+                                        nr_rows: int = 100,
+                                        replicated_dcs: int = None):
     """
     Helper for tests of topology operation snapshot.
+    The keyspace is replicated to the first replicated_dcs datacenters, or to all of them if not set.
     """
     if topology is None:
         topology = topo(rf = 3, nodes = 3, racks = 3, dcs = 1)
@@ -2360,13 +2364,18 @@ async def do_test_snapshot_on_all_nodes(manager: ScyllaClusterManager,
 
     snapshot_name = unique_name('snap_')
 
-    async with new_test_keyspace(manager, f"WITH REPLICATION = {{ 'replication_factor' : {topology.rf} }} AND tablets = {{'initial': 20 }}") as ks:
+    replication = f"'replication_factor' : {topology.rf}"
+    if replicated_dcs is not None:
+        dcs = sorted({s.datacenter for s in servers})[:replicated_dcs]
+        replication = "'class': 'NetworkTopologyStrategy', " + ', '.join(f"'{dc}': {topology.rf}" for dc in dcs)
+
+    async with new_test_keyspace(manager, f"WITH REPLICATION = {{ {replication} }} AND tablets = {{'initial': 20 }}") as ks:
         async with new_test_table(manager, ks, "pk text primary key, value int", "") as tbl:
             cf = tbl.split('.')[1]
             cql = manager.get_cql()
             insert_stmt = cql.prepare(f"INSERT INTO {ks}.{cf} (pk, value) VALUES (?, ?)")
             insert_stmt.consistency_level = ConsistencyLevel.ALL
-            await asyncio.gather(*(cql.run_async(insert_stmt, (str(i), i)) for i in range(100)))
+            await asyncio.gather(*(cql.run_async(insert_stmt, (str(i), i)) for i in range(nr_rows)))
             if do_repair:
                 await manager.api.repair(servers[0].ip_addr, ks, cf)
             if do_snapshot:
@@ -2384,14 +2393,21 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     cql = manager.get_cql()
     s = servers[0]
 
-    backup_tid = await manager.api.backup_cluster_snapshot(s.ip_addr, ks, snapshot_name, s.datacenter, 
-                                                           object_storage.address, object_storage.bucket_name,
-                                                           prefix, tables = [cf])
+    # one location per datacenter, the manifest checked below is the one of s.datacenter
+    prefixes = {dc: prefix if dc == s.datacenter else f"{prefix}_{dc}" for dc in sorted({ss.datacenter for ss in servers})}
+    locations = [{"datacenter": dc, "endpoint": object_storage.address, "bucket": object_storage.bucket_name, "prefix": dc_prefix}
+                 for dc, dc_prefix in prefixes.items()]
+    backup_tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, locations, tables = [cf])
 
     backup_status = await manager.api.wait_task(s.ip_addr, backup_tid)
     assert backup_status is not None and backup_status.get('state') == 'done', "Cluster backup failed"
 
-    snap = list(cql.execute(f"SELECT * FROM system_distributed.snapshots WHERE name = '{snapshot_name}'"))
+    # system_distributed is not NetworkTopologyStrategy, so the default LOCAL_QUORUM is not
+    # always achievable in a cluster of several datacenters
+    def read(query):
+        return list(cql.execute(SimpleStatement(query, consistency_level=ConsistencyLevel.QUORUM)))
+
+    snap = read(f"SELECT * FROM system_distributed.snapshots WHERE name = '{snapshot_name}'")
     assert len(snap) == 1
 
     table_id = await manager.get_table_or_view_id(ks, cf)
@@ -2403,26 +2419,27 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     manifest_obj = object_storage.get_resource().Bucket(object_storage.bucket_name).Object(f"{prefix}/snapshots/{ks}/{cf}/{snapshot_name}/manifest.json").get()
     manifest = json.load(manifest_obj['Body'])
 
-    manifest_sstables = [sst['toc_name'] for sst in manifest['sstables']]
+    # the manifest of a table with no sstables has no 'sstables' key
+    manifest_sstables = [sst['toc_name'] for sst in manifest.get('sstables', [])]
 
     # every sstable the manifest names must have made it into the bucket
-    missing = [sst for sst in manifest['sstables'] if sst['toc_name'] not in objects]
+    missing = [sst for sst in manifest.get('sstables', []) if sst['toc_name'] not in objects]
     assert not missing, f"manifest references sstables that were not uploaded: {[(sst['node'], sst['toc_name']) for sst in missing]}"
 
     for ss in servers:
-        locations = list(cql.execute(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{snapshot_name}' AND datacenter = '{s.datacenter}'"))
+        locations = read(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{snapshot_name}' AND datacenter = '{ss.datacenter}'")
         assert len(locations) == 1
         assert locations[0].state >= 3
         assert locations[0].endpoint == object_storage.address
         assert locations[0].bucket == object_storage.bucket_name
-        assert locations[0].prefix == prefix
+        assert locations[0].prefix == prefixes[ss.datacenter]
 
-        sstables = list(cql.execute(f"""
+        sstables = read(f"""
                     SELECT * FROM system_distributed.snapshot_sstables WHERE 
                     snapshot_name = '{snapshot_name}' AND \"keyspace\" = '{ks}' AND
                     \"table\" = '{cf}' AND datacenter = '{ss.datacenter}' AND
                     rack = '{ss.rack}'
-                    """))
+                    """)
 
         for sstable in sstables:
             assert (not sstable.toc_name in manifest_sstables) or sstable.state >= 3, \
@@ -2602,12 +2619,14 @@ async def test_cluster_snapshot_backup_several_nodes_per_rack(manager: ScyllaClu
                                         object_storage, True, True, topology)
 
 
-async def run_cluster_backup_clear_and_restore(object_storage, topology, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
+async def run_cluster_backup_clear_and_restore(object_storage, topology, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo],
+                                               nr_rows: int = 100, replicated_dcs: int = None):
     """
     Helper
     """
     prefix = unique_name('kokomo')
     manifest = await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers)
+    assert manifest['table']['tablet_count'] == await get_tablet_count(manager, servers[0], ks, cf)
     # get current row count
     cql = manager.get_cql()
 
@@ -2618,21 +2637,30 @@ async def run_cluster_backup_clear_and_restore(object_storage, topology, manager
     tid = await manager.api.restore_tablets(servers[0].ip_addr, ks, cf, snapshot_name, servers[0].datacenter, object_storage.address, object_storage.bucket_name, manifests)
     status = await manager.api.wait_task(servers[0].ip_addr, tid)
     assert (status is not None) and (status['state'] == 'done'), f"Restore of {cf} via {servers[0].ip_addr} failed: {status}"
-    assert status['progress_total'] > 0
+    assert status['progress_total'] > 0 or nr_rows == 0
     assert status['progress_completed'] == status['progress_total']
 
-    await check_mutation_replicas(cql, manager, servers, range(100), topology, logger, ks, cf)
+    await check_mutation_replicas(cql, manager, servers, range(nr_rows), topology, logger, ks, cf,
+                                  expected_replicas = topology.rf * (replicated_dcs or topology.dcs))
 
 
 @pytest.mark.asyncio
-async def test_cluster_snapshot_backup_and_restore(manager: ScyllaClusterManager, object_storage):
+@pytest.mark.parametrize("topology, nr_rows, replicated_dcs", [
+    pytest.param(topo(rf = 3, nodes = 3, racks = 3, dcs = 1), 100, None, id="default"),
+    # The manifest must record the tablet count of the table when tablets, or the whole table, hold no data,
+    # and when the backup names a datacenter the keyspace is not replicated to (SCYLLADB-6754).
+    pytest.param(topo(rf = 3, nodes = 3, racks = 3, dcs = 1), 3, None, id="tablets_with_no_data"),
+    pytest.param(topo(rf = 3, nodes = 3, racks = 3, dcs = 1), 0, None, id="table_with_no_data"),
+    pytest.param(topo(rf = 1, nodes = 2, racks = 1, dcs = 2), 3, 1, id="unreplicated_dc"),
+])
+async def test_cluster_snapshot_backup_and_restore(manager: ScyllaClusterManager, object_storage, topology, nr_rows, replicated_dcs):
     """
     Tests a cluster snapshot reducing the snapshot sstable set by the current repair set for each tablet
     can be (fully) restored
     """
-    topology = topo(rf = 3, nodes = 3, racks = 3, dcs = 1)
-    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup_clear_and_restore, object_storage, topology)
-                                        , object_storage, True, True, topology)
+    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup_clear_and_restore, object_storage, topology,
+                                                         nr_rows = nr_rows, replicated_dcs = replicated_dcs)
+                                        , object_storage, True, True, topology, nr_rows, replicated_dcs)
 
 
 @pytest.mark.asyncio
