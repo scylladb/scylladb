@@ -629,6 +629,7 @@ future<> db::commitlog::segment_manager::named_file::rename(std::string_view to)
         auto dir = std::filesystem::path(to).parent_path();
         co_await seastar::rename_file(_name, s);
         _name = std::move(s);
+        utils::get_local_injector().inject("commitlog_fail_rename_sync", [] { throw std::runtime_error("injected rename sync failure"); });
         co_await seastar::sync_directory(dir.string());
     } catch (...) {
         commit_error_handler(std::current_exception());
@@ -3217,6 +3218,7 @@ future<std::exception_ptr> db::commitlog::segment_manager::dispose_files() {
                 changed = true;
                 totals.total_size_on_disk -= size;
                 // make the removal durable before disposing of any newer segment.
+                utils::get_local_injector().inject("commitlog_fail_dir_sync", [] { throw std::runtime_error("injected directory sync failure"); });
                 co_await seastar::sync_directory(cfg.commit_log_location);
             } catch (...) {
                 delete_error = std::current_exception();
