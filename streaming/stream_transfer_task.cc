@@ -16,6 +16,7 @@
 #include "streaming/stream_manager.hh"
 #include "streaming/stream_reason.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
+#include "streaming/stream_mutation_fragments_reader.hh"
 #include "service/topology_guard.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "mutation/mutation_fragment_stream_validator.hh"
@@ -63,11 +64,13 @@ struct send_info {
     lw_shared_ptr<replica::table> cf;
     dht::token_range_vector ranges;
     dht::partition_range_vector prs;
-    mutation_fragment_v1_stream reader;
+    stream_mutation_fragments_format format;
+    stream_mutation_fragments_reader reader;
     noncopyable_function<void(size_t)> update;
     send_info(netw::messaging_service& ms_, streaming::plan_id plan_id_, lw_shared_ptr<replica::table> tbl_, reader_permit permit_,
               dht::token_range_vector ranges_, locator::host_id id_,
               uint32_t dst_cpu_id_, stream_reason reason_, service::frozen_topology_guard topo_guard_,
+              stream_mutation_fragments_format format_,
               noncopyable_function<void(size_t)> update_fn)
         : ms(ms_)
         , plan_id(plan_id_)
@@ -79,7 +82,8 @@ struct send_info {
         , cf(tbl_)
         , ranges(std::move(ranges_))
         , prs(dht::to_partition_ranges(ranges))
-        , reader(cf->make_streaming_reader(cf->schema(), std::move(permit_), prs, gc_clock::now()))
+        , format(format_)
+        , reader(cf->make_streaming_reader(cf->schema(), std::move(permit_), prs, gc_clock::now()), format, true)
         , update(std::move(update_fn))
     {
     }
@@ -123,7 +127,7 @@ future<> send_mutation_fragments(lw_shared_ptr<send_info> si) {
   }
   return si->estimate_partitions().then([si] (size_t estimated_partitions) {
     sslog.info("[Stream #{}] Start sending ks={}, cf={}, estimated_partitions={}, with new rpc streaming", si->plan_id, si->cf->schema()->ks_name(), si->cf->schema()->cf_name(), estimated_partitions);
-    return si->ms.make_sink_and_source_for_stream_mutation_fragments(si->reader.schema()->version(), si->plan_id, si->cf_id, estimated_partitions, si->reason, si->topo_guard, si->id, stream_mutation_fragments_format::v1).then_unpack([si] (rpc::sink<frozen_mutation_fragment, stream_mutation_fragments_cmd> sink, rpc::source<stream_mutation_fragments_status> source) mutable {
+    return si->ms.make_sink_and_source_for_stream_mutation_fragments(si->reader.schema()->version(), si->plan_id, si->cf_id, estimated_partitions, si->reason, si->topo_guard, si->id, si->format).then_unpack([si] (rpc::sink<frozen_mutation_fragment, stream_mutation_fragments_cmd> sink, rpc::source<stream_mutation_fragments_status> source) mutable {
         auto got_error_from_peer = make_lw_shared<bool>(false);
         auto table_is_dropped = make_lw_shared<bool>(false);
 
@@ -159,27 +163,18 @@ future<> send_mutation_fragments(lw_shared_ptr<send_info> si) {
         }();
 
         auto sink_op = [sink, si, got_error_from_peer] () mutable -> future<> {
-            mutation_fragment_stream_validator validator(*(si->reader.schema()));
-            return do_with(std::move(sink), std::move(validator), [si, got_error_from_peer] (rpc::sink<frozen_mutation_fragment, stream_mutation_fragments_cmd>& sink, mutation_fragment_stream_validator& validator) {
-                return repeat([&sink, &validator, si, got_error_from_peer] () mutable {
-                    return si->reader().then([&sink, &validator, si, s = si->reader.schema(), got_error_from_peer] (mutation_fragment_opt mf) mutable {
+            return do_with(std::move(sink), [si, got_error_from_peer] (rpc::sink<frozen_mutation_fragment, stream_mutation_fragments_cmd>& sink) {
+                return repeat([&sink, si, got_error_from_peer] () mutable {
+                    // The reader validates the stream.
+                    return si->reader().then([&sink, si, got_error_from_peer] (std::optional<stream_mutation_fragments_reader::frozen_fragment> f) mutable {
                         if (*got_error_from_peer) {
                             return make_exception_future<stop_iteration>(std::runtime_error("Got status error code from peer"));
                         }
-                        if (mf) {
-                            if (!validator(mf->mutation_fragment_kind())) {
-                                return make_exception_future<stop_iteration>(std::runtime_error(format("Stream reader mutation_fragment validator failed, previous={}, current={}",
-                                        validator.previous_mutation_fragment_kind(), mf->mutation_fragment_kind())));
-                            }
-                            frozen_mutation_fragment fmf = freeze(*s, *mf);
-                            auto size = fmf.representation().size();
+                        if (f) {
+                            auto size = f->fragment.representation().size();
                             si->update(size);
-                            return sink(fmf, stream_mutation_fragments_cmd::mutation_fragment_data).then([] { return stop_iteration::no; });
+                            return sink(f->fragment, stream_mutation_fragments_cmd::mutation_fragment_data).then([] { return stop_iteration::no; });
                         } else {
-                            if (!validator.on_end_of_stream()) {
-                                return make_exception_future<stop_iteration>(std::runtime_error(format("Stream reader mutation_fragment validator failed on end_of_stream, previous={}, current=end_of_stream",
-                                        validator.previous_mutation_fragment_kind())));
-                            }
                             return make_ready_future<stop_iteration>(stop_iteration::yes);
                         }
                     });
@@ -221,10 +216,12 @@ future<> stream_transfer_task::execute() {
         sort_and_merge_ranges();
         auto reason = session->get_reason();
         auto topo_guard = session->topo_guard();
-        return sm.container().invoke_on_all([plan_id, cf_id, id, dst_cpu_id, ranges=this->_ranges, reason, topo_guard] (stream_manager& sm) mutable {
+        // Old nodes only understand v1 fragments.
+        const auto fragment_format = sm.db().features().stream_mutation_fragments_v2 ? stream_mutation_fragments_format::v2 : stream_mutation_fragments_format::v1;
+        return sm.container().invoke_on_all([plan_id, cf_id, id, dst_cpu_id, ranges=this->_ranges, reason, topo_guard, fragment_format] (stream_manager& sm) mutable {
             auto tbl = sm.db().find_column_family(cf_id).shared_from_this();
-            return sm.db().obtain_reader_permit(*tbl, "stream-transfer-task", db::no_timeout, {}).then([&sm, tbl, plan_id, cf_id, id, dst_cpu_id, ranges=std::move(ranges), reason, topo_guard] (reader_permit permit) mutable {
-                auto si = make_lw_shared<send_info>(sm.ms(), plan_id, tbl, std::move(permit), std::move(ranges), id, dst_cpu_id, reason, topo_guard, [&sm, plan_id, id] (size_t sz) {
+            return sm.db().obtain_reader_permit(*tbl, "stream-transfer-task", db::no_timeout, {}).then([&sm, tbl, plan_id, cf_id, id, dst_cpu_id, ranges=std::move(ranges), reason, topo_guard, fragment_format] (reader_permit permit) mutable {
+                auto si = make_lw_shared<send_info>(sm.ms(), plan_id, tbl, std::move(permit), std::move(ranges), id, dst_cpu_id, reason, topo_guard, fragment_format, [&sm, plan_id, id] (size_t sz) {
                     sm.update_progress(plan_id, id, streaming::progress_info::direction::OUT, sz);
                 });
                 return si->has_relevant_range_on_this_shard().then([si, plan_id, cf_id] (bool has_relevant_range_on_this_shard) {

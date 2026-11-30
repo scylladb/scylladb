@@ -243,7 +243,7 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
             auto op = table.stream_in_progress();
             auto sharder_ptr = std::make_unique<dht::auto_refreshing_sharder>(table.shared_from_this());
             auto& sharder = *sharder_ptr;
-            auto result_handling_cont = [this, s, plan_id, from, sink, estimated_partitions, log_done, cf_id, sh_ptr = std::move(sharder_ptr)] (future<uint64_t> f) mutable -> future<> {
+            auto result_handling_cont = [this, s, plan_id, from, sink, estimated_partitions, log_done, cf_id, fragment_format, sh_ptr = std::move(sharder_ptr)] (future<uint64_t> f) mutable -> future<> {
                 auto& db = _db;
                 auto& mm = _mm;
                 auto status = stream_mutation_fragments_status::ok;
@@ -290,8 +290,9 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
                     received_partitions = f.get();
                 }
                 if (received_partitions) {
-                    sslog.info("[Stream #{}] Write to sstable for ks={}, cf={}, estimated_partitions={}, received_partitions={}",
-                            plan_id, s->ks_name(), s->cf_name(), estimated_partitions, received_partitions);
+                    sslog.info("[Stream #{}] Write to sstable for ks={}, cf={}, estimated_partitions={}, received_partitions={}, fragment_format={}",
+                            plan_id, s->ks_name(), s->cf_name(), estimated_partitions, received_partitions,
+                            fragment_format == stream_mutation_fragments_format::v2 ? "v2" : "v1");
                 }
                 if (status == stream_mutation_fragments_status::error) {
                     try {
