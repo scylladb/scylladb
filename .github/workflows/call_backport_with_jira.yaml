@@ -33,6 +33,8 @@ jobs:
       copilot_token: ${{ secrets.COPILOT_TOKEN }}
       dockerhub_username: ${{ secrets.DOCKERHUB_USERNAME }}
       dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
+      anthropic_base_url: ${{ secrets.ANTHROPIC_BASE_URL }}
+      anthropic_auth_token: ${{ secrets.ANTHROPIC_AUTH_TOKEN }}
 
   backport-on-label:
     if: github.event_name == 'pull_request_target' && github.event.action == 'labeled'
@@ -50,6 +52,8 @@ jobs:
       copilot_token: ${{ secrets.COPILOT_TOKEN }}
       dockerhub_username: ${{ secrets.DOCKERHUB_USERNAME }}
       dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
+      anthropic_base_url: ${{ secrets.ANTHROPIC_BASE_URL }}
+      anthropic_auth_token: ${{ secrets.ANTHROPIC_AUTH_TOKEN }}
 
   backport-chain:
     if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.pull_request.merged == true
@@ -65,3 +69,5 @@ jobs:
       copilot_token: ${{ secrets.COPILOT_TOKEN }}
       dockerhub_username: ${{ secrets.DOCKERHUB_USERNAME }}
       dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
+      anthropic_base_url: ${{ secrets.ANTHROPIC_BASE_URL }}
+      anthropic_auth_token: ${{ secrets.ANTHROPIC_AUTH_TOKEN }}
