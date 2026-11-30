@@ -248,6 +248,9 @@ public:
                     next_partition().get();
                     continue;
                 }
+                if (mf.is_full_partition() && !filter(mf.as_full_partition().key())) {
+                    continue;
+                }
                 if (!filter(mf)) {
                     continue;
                 }
@@ -296,14 +299,24 @@ public:
                 });
             }
             future<stop_iteration> consume(full_partition&& fp) {
-                // Consume the partition in the regular form.
-                const auto& s = *_reader._schema;
-                _reader.unpop_mutation_fragment(mutation_fragment_v2(s, _reader._permit, partition_end{}));
-                if (fp.has_clustering_row()) {
-                    _reader.unpop_mutation_fragment(mutation_fragment_v2(s, _reader._permit, std::move(fp.row())));
+                _decorated_key.emplace(std::move(fp.key()));
+                _consumer.consume_new_partition(*_decorated_key);
+                if (fp.partition_tombstone()) {
+                    _consumer.consume(fp.partition_tombstone());
                 }
-                _reader.unpop_mutation_fragment(mutation_fragment_v2(s, _reader._permit, std::move(fp.start())));
-                return make_ready_future<stop_iteration>(stop_iteration::no);
+                if (fp.has_clustering_row()) {
+                    if (auto stop = _consumer.consume(std::move(fp.row())); stop) {
+                        // The consumer cut the partition, so it expects the rest of it
+                        // to still be in the stream: on a following page or to be skipped
+                        // by handle_result(). Put it back, so the stream continues as
+                        // it would in the regular form.
+                        _reader.unpop_mutation_fragment(mutation_fragment_v2(*_reader._schema, _reader._permit, partition_end{}));
+                        return handle_result(stop);
+                    }
+                }
+                return futurize_invoke([this] {
+                    return _consumer.consume_end_of_partition();
+                });
             }
         private:
             future<stop_iteration> handle_result(stop_iteration si) {
