@@ -696,3 +696,113 @@ async def test_db_config_option_survives_restart_and_reaches_joining_node(manage
 
     await cql.run_async("ALTER CLUSTER WITH tablets_per_shard_goal = null")
     await wait_for_config_entry(cql, {servers[0]: ("config", "50"), new_server: ("config", "60")}, name)
+
+
+def initial_cluster_config_file(path: Path, statements: str) -> dict[str, str]:
+    """Writes the statements to the file and returns the node config that names it."""
+    path.write_text(statements)
+    return {"initial_cluster_config_file": str(path)}
+
+
+@pytest.mark.asyncio
+async def test_initial_cluster_config_is_applied_by_the_node_that_creates_the_cluster(manager: ScyllaClusterManager, tmp_path: Path) -> None:
+    """The node that creates the cluster stores the config of its initial_cluster_config_file and has
+    it applied when it starts serving CQL. A node that joins, and a node that restarts, ignore theirs."""
+    name = "tablets_per_shard_goal"
+    first_file = tmp_path / "first.cql"
+    first = await manager.server_add(config=initial_cluster_config_file(first_file,
+        "-- settings of the new cluster\nALTER CLUSTER WITH tablets_per_shard_goal = 200;\nALTER CLUSTER WITH auto_repair_enabled = true;\n"))
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([first])
+
+    # No waiting: the config is in place before the node serves clients.
+    assert await get_config_entry(cql, first, name) == ("cluster_config", "200")
+    rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
+    assert dict(rows[0].configs) == {"tablets_per_shard_goal": "200", "auto_repair_enabled": "true"}
+    first_log = await manager.server_open_log(first.server_id)
+    assert await first_log.grep("creating the cluster with the initial cluster config: CLUSTER: tablets_per_shard_goal = 200; CLUSTER: auto_repair_enabled = true")
+
+    second = await manager.server_add(config=initial_cluster_config_file(
+        tmp_path / "second.cql", "ALTER CLUSTER WITH tablets_per_shard_goal = 300"))
+    cql, _ = await manager.get_ready_cql([first, second])
+    assert await get_config_entry(cql, second, name) == ("cluster_config", "200")
+    assert await get_config_entry(cql, first, name) == ("cluster_config", "200")
+    second_log = await manager.server_open_log(second.server_id)
+    assert await second_log.grep("Ignoring the initial cluster config: this node joins an existing cluster")
+    # Its config is not the one the cluster was created with, so it is told that it has no effect.
+    assert await second_log.grep(r"The initial cluster config of this node \[CLUSTER: tablets_per_shard_goal = 300\] differs from the one"
+                                 r" the cluster was created with \[CLUSTER: auto_repair_enabled = true; CLUSTER: tablets_per_shard_goal = 200\]")
+
+    await cql.run_async("ALTER CLUSTER WITH tablets_per_shard_goal = 400")
+    await wait_for_config_entry(cql, {first: ("cluster_config", "400"), second: ("cluster_config", "400")}, name)
+
+    await manager.server_restart(first.server_id)
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([first, second])
+    assert await get_config_entry(cql, first, name) == ("cluster_config", "400")
+    assert await first_log.grep("Ignoring the initial cluster config: this node is already a member of a cluster")
+    # The creating node still has the config the cluster was created with: nothing to warn about.
+    assert not await first_log.grep("differs from the one the cluster was created with")
+
+    # Editing the file after the cluster was created has no effect, and the node says so.
+    first_file.write_text("ALTER CLUSTER WITH tablets_per_shard_goal = 500")
+    await manager.server_restart(first.server_id)
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([first, second])
+    assert await get_config_entry(cql, first, name) == ("cluster_config", "400")
+    assert await first_log.grep(r"The initial cluster config of this node \[CLUSTER: tablets_per_shard_goal = 500\] differs")
+
+
+@pytest.mark.asyncio
+async def test_initial_cluster_config_file_on_the_command_line(manager: ScyllaClusterManager, tmp_path: Path) -> None:
+    """The file can be named on the command line instead of in scylla.yaml, also when its path has a space."""
+    path = tmp_path / "initial config.cql"
+    path.write_text("ALTER CLUSTER WITH tablets_per_shard_goal = 250;\n")
+    first = await manager.server_add(cmdline=["--initial-cluster-config-file", str(path)])
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([first])
+    rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
+    assert dict(rows[0].configs) == {"tablets_per_shard_goal": "250"}
+
+
+@pytest.mark.asyncio
+async def test_unreadable_initial_cluster_config_file_fails_the_start(manager: ScyllaClusterManager, tmp_path: Path) -> None:
+    """The node that would create the cluster does not start when its initial_cluster_config_file does not exist."""
+    path = tmp_path / "missing.cql"
+    await manager.server_add(config={"initial_cluster_config_file": str(path)},
+                             expected_error=f"Invalid initial cluster config: cannot read '{path}'")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("statements, error", [
+    pytest.param("ALTER CLUSTER WITH no_such_option = 1",
+                 "Invalid initial cluster config: Unknown cluster config option 'no_such_option'", id="unknown_option"),
+    pytest.param("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}",
+                 "Invalid initial cluster config: only ALTER CLUSTER, ALTER DATACENTER and ALTER RACK statements are accepted", id="other_statement"),
+])
+async def test_invalid_initial_cluster_config_fails_the_start(manager: ScyllaClusterManager, tmp_path: Path, statements: str, error: str) -> None:
+    """The node that would create the cluster does not start with an invalid initial_cluster_config_file
+    and creates no cluster: it creates one when started again with a valid file."""
+    path = tmp_path / "initial.cql"
+    server = await manager.server_add(config=initial_cluster_config_file(path, statements), expected_error=error)
+    path.write_text("ALTER CLUSTER WITH tablets_per_shard_goal = 200")
+    await manager.server_start(server.server_id)
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([server])
+    rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
+    assert dict(rows[0].configs) == {"tablets_per_shard_goal": "200"}
+
+
+@pytest.mark.asyncio
+async def test_invalid_initial_cluster_config_is_ignored_by_a_joining_node(manager: ScyllaClusterManager, tmp_path: Path) -> None:
+    """A node that joins an existing cluster starts with an invalid initial_cluster_config_file and warns about it."""
+    first = await manager.server_add(config=initial_cluster_config_file(
+        tmp_path / "first.cql", "ALTER CLUSTER WITH tablets_per_shard_goal = 200"))
+    second = await manager.server_add(config=initial_cluster_config_file(
+        tmp_path / "second.cql", "ALTER CLUSTER WITH no_such_option = 1"))
+    cql, _ = await manager.get_ready_cql([first, second])
+    assert await get_config_entry(cql, second, "tablets_per_shard_goal") == ("cluster_config", "200")
+    log = await manager.server_open_log(second.server_id)
+    assert await log.grep(r"Ignoring the initial cluster config, which is invalid \(.*Unknown cluster config option 'no_such_option'.*\):"
+                          r" this node joins an existing cluster")
+

@@ -3071,6 +3071,25 @@ future<system_keyspace::view_builder_version_t> system_keyspace::get_view_builde
     on_internal_error(slogger, fmt::format("unexpected view_builder_version in scylla_local got {}", str));
 }
 
+static constexpr auto INITIAL_CLUSTER_CONFIG_KEY = "initial_cluster_config";
+
+future<std::optional<mutation>> system_keyspace::get_initial_cluster_config_mutation() {
+    return get_scylla_local_mutation(_db, INITIAL_CLUSTER_CONFIG_KEY);
+}
+
+future<mutation> system_keyspace::make_initial_cluster_config_mutation(api::timestamp_type ts, const sstring& fingerprint) {
+    static sstring query = format("INSERT INTO {}.{} (key, value) VALUES (?, ?);", db::system_keyspace::NAME, db::system_keyspace::SCYLLA_LOCAL);
+    auto muts = co_await _qp.get_mutations_internal(query, internal_system_query_state(), ts, {INITIAL_CLUSTER_CONFIG_KEY, fingerprint});
+    if (muts.size() != 1) {
+         on_internal_error(slogger, fmt::format("expected 1 initial_cluster_config mutation got {}", muts.size()));
+    }
+    co_return std::move(muts[0]);
+}
+
+future<std::optional<sstring>> system_keyspace::get_initial_cluster_config() {
+    return get_scylla_local_param(INITIAL_CLUSTER_CONFIG_KEY);
+}
+
 future<std::optional<mutation>> system_keyspace::get_view_builder_version_mutation() {
     return get_scylla_local_mutation(_db, VIEW_BUILDER_VERSION_KEY);
 }
