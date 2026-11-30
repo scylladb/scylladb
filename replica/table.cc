@@ -63,6 +63,7 @@
 #include "gms/feature_service.hh"
 #include "cdc/log.hh"
 #include "db/config.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/commitlog/commitlog.hh"
 #include "utils/lister.hh"
 #include "dht/token.hh"
@@ -3197,6 +3198,33 @@ void compaction_group::set_compaction_strategy_state(compaction::compaction_stra
     _compaction_strategy_state = std::move(compaction_strategy_state);
 }
 
+compaction::compaction_strategy table::create_compaction_strategy(compaction::compaction_strategy_type strategy) const {
+    compaction::strategy_options_defaults defaults {
+        .min_sstable_size = default_min_sstable_size(),
+    };
+    return compaction::make_compaction_strategy(strategy, _schema->compaction_strategy_options(), defaults);
+}
+
+void table::set_default_min_sstable_size(bool for_tablets, uint64_t size) {
+    const auto old_default = default_min_sstable_size();
+    auto& stored = for_tablets ? _tablets_min_sstable_size : _vnodes_min_sstable_size;
+    const auto old_size = std::exchange(stored, size);
+    const auto new_default = default_min_sstable_size();
+    if (new_default == old_default) {
+        return;
+    }
+    try {
+        set_compaction_strategy(_schema->compaction_strategy());
+    } catch (...) {
+        // Keep the stored value in sync with the strategy in use, so that the update
+        // isn't taken for a no-op when it is retried.
+        stored = old_size;
+        throw;
+    }
+    tlogger.info0("Default min_sstable_size for {}.{} set to {}", _schema->ks_name(), _schema->cf_name(), new_default);
+    trigger_compaction();
+}
+
 void table::set_compaction_strategy(compaction::compaction_strategy_type strategy) {
     tlogger.debug("Setting compaction strategy of {}.{} to {}", _schema->ks_name(), _schema->cf_name(), compaction::compaction_strategy::name(strategy));
     // Don't let the switch be silent: a table carrying the deprecated name from
@@ -3208,7 +3236,7 @@ void table::set_compaction_strategy(compaction::compaction_strategy_type strateg
                 compaction::compaction_strategy::name(compaction::compaction_strategy_type::size_tiered),
                 compaction::compaction_strategy::name(compaction::compaction_strategy_type::incremental));
     }
-    auto new_cs = make_compaction_strategy(strategy, _schema->compaction_strategy_options());
+    auto new_cs = create_compaction_strategy(strategy);
 
     struct compaction_group_strategy_updater {
         table& t;
@@ -3795,6 +3823,13 @@ void storage_group::clear_logstor_segments() {
     });
 }
 
+// The default registered for a cluster config option that provides the default of the
+// min_sstable_size compaction option, which the table uses until the cluster config
+// manager delivers the option's effective value for the table.
+static uint64_t registered_default_min_sstable_size(std::string_view option_name) {
+    return db::cluster_config_registry::to_integer(*db::cluster_config_registry::find(option_name), std::nullopt);
+}
+
 table::table(schema_ptr schema, config config, lw_shared_ptr<const storage_options> sopts, compaction::compaction_manager& compaction_manager,
         logstor::logstor* logstor, sstables::sstables_manager& sst_manager, cell_locker_stats& cl_stats, cache_tracker& row_cache_tracker,
         locator::effective_replication_map_ptr erm, const keyspace* ks)
@@ -3807,8 +3842,10 @@ table::table(schema_ptr schema, config config, lw_shared_ptr<const storage_optio
                          keyspace_label(_schema->ks_name()),
                          column_family_label(_schema->cf_name())
                         )
+    , _vnodes_min_sstable_size(registered_default_min_sstable_size(db::cluster_config_registry::option_name::vnodes_min_sstable_size))
+    , _tablets_min_sstable_size(registered_default_min_sstable_size(db::cluster_config_registry::option_name::tablets_min_sstable_size))
     , _compaction_manager(compaction_manager)
-    , _compaction_strategy(make_compaction_strategy(_schema->compaction_strategy(), _schema->compaction_strategy_options()))
+    , _compaction_strategy(create_compaction_strategy(_schema->compaction_strategy()))
     , _logstor(logstor)
     , _logstor_index(_schema->logstor_enabled() ? _logstor->make_primary_index(_config.enable_cache, _schema->caching_options().enabled()) : nullptr)
     , _sg_manager(make_storage_group_manager())

@@ -235,6 +235,22 @@ Available options
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
        those types. A type nested much deeper can crash a node.
+   * - ``vnodes_min_sstable_size``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Default value, in bytes, of the ``min_sstable_size`` :ref:`compaction option <ics-options>`
+       for tables that use vnodes. It applies to a table that does not set ``min_sstable_size``
+       in its compaction options, and is ignored by tables that use tablets. Must be ``0`` or
+       greater. Default: ``52428800`` (50 MiB).
+   * - ``tablets_min_sstable_size``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Default value, in bytes, of the ``min_sstable_size`` :ref:`compaction option <ics-options>`
+       for tables that use tablets. It applies to a table that does not set ``min_sstable_size``
+       in its compaction options, and is ignored by tables that use vnodes. Must be ``0`` or
+       greater. Default: ``4194304`` (4 MiB). It is smaller than the default for tables that use
+       vnodes because every tablet replica has a memtable of its own, which is flushed into
+       smaller SSTables.
 
 .. _cql-cluster-config-yaml-options:
 

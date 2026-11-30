@@ -532,6 +532,18 @@ private:
     lw_shared_ptr<memtable_list> make_memory_only_memtable_list();
     lw_shared_ptr<memtable_list> make_memtable_list(compaction_group& cg);
 
+    // The defaults of the min_sstable_size compaction option for a table that uses vnodes
+    // and for one that uses tablets, as resolved for this table from the cluster config
+    // options vnodes_min_sstable_size and tablets_min_sstable_size. Both are kept, and the
+    // one that fits the table is picked when the compaction strategy is created.
+    uint64_t _vnodes_min_sstable_size;
+    uint64_t _tablets_min_sstable_size;
+
+    // Creates a compaction strategy of the given type, using the compaction options
+    // from the table's schema, and default_min_sstable_size() where the schema doesn't
+    // set min_sstable_size.
+    compaction::compaction_strategy create_compaction_strategy(compaction::compaction_strategy_type strategy) const;
+
     compaction::compaction_manager& _compaction_manager;
     compaction::compaction_strategy _compaction_strategy;
     logstor::logstor* _logstor = nullptr;
@@ -1382,6 +1394,17 @@ public:
     }
 
     void set_scrub_period(std::optional<std::chrono::seconds> period);
+
+    // The value of the min_sstable_size compaction option this table uses when its
+    // schema doesn't set the option.
+    uint64_t default_min_sstable_size() const noexcept {
+        return uses_tablets() ? _tablets_min_sstable_size : _vnodes_min_sstable_size;
+    }
+
+    // Sets the default of min_sstable_size for tables that use tablets, or for tables
+    // that use vnodes. If that changes default_min_sstable_size(), the compaction
+    // strategy is recreated to pick it up.
+    void set_default_min_sstable_size(bool for_tablets, uint64_t size);
 
     utils::phased_barrier::operation write_in_progress() {
         return _pending_writes_phaser.start();

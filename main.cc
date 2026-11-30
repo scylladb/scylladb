@@ -2092,6 +2092,38 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 });
             }).get();
 
+            // The defaults of the min_sstable_size compaction option, one for the tables that
+            // use vnodes and one for those that use tablets. A table is given both, and uses
+            // the one that fits it.
+            static sharded<std::vector<db::cluster_config_manager::config_callback_registration>> min_sstable_size_registrations;
+            min_sstable_size_registrations.start().get();
+            auto stop_min_sstable_size_registrations = defer_verbose_shutdown("min_sstable_size config callbacks", [] {
+                min_sstable_size_registrations.stop().get();
+            });
+
+            cluster_config_manager.invoke_on_all([&db] (db::cluster_config_manager& ccm) {
+                for (bool for_tablets : {false, true}) {
+                    const auto& opt = *db::cluster_config_registry::find(for_tablets
+                            ? db::cluster_config_registry::option_name::tablets_min_sstable_size
+                            : db::cluster_config_registry::option_name::vnodes_min_sstable_size);
+                    min_sstable_size_registrations.local().push_back(ccm.register_config_callback(
+                            sstring(opt.name),
+                            [&db, &opt, for_tablets] (const db::cluster_config_manager::lookup_context& ctx, std::optional<sstring> value) {
+                        const auto& tables = db.local().get_tables_metadata();
+                        auto id = tables.get_table_id_if_exists({*ctx.keyspace_name, *ctx.table_name});
+                        if (!id) {
+                            return make_ready_future<>();
+                        }
+                        auto t = tables.get_table_if_exists(id);
+                        if (!t) {
+                            return make_ready_future<>();
+                        }
+                        t->set_default_min_sstable_size(for_tablets, db::cluster_config_registry::to_integer(opt, value));
+                        return make_ready_future<>();
+                    }));
+                }
+            }).get();
+
             checkpoint(stop_signal, "starting repair service");
             auto max_memory_repair = memory::stats().total_memory() * 0.1;
             auto repair_config = sharded_parameter([&] {

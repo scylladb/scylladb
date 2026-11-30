@@ -195,6 +195,79 @@ async def test_auto_scrub_period_is_reapplied_after_restart(manager: ScyllaClust
 
 
 @pytest.mark.asyncio
+async def test_min_sstable_size_defaults_reach_tables_by_their_kind(manager: ScyllaClusterManager) -> None:
+    """vnodes_min_sstable_size and tablets_min_sstable_size provide the default of the
+    min_sstable_size compaction option. A table follows the option that matches the way its
+    data is distributed, with the usual scope precedence, and ignores the other one."""
+    server = await manager.server_add()
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([server])
+    log = await manager.server_open_log(server.server_id)
+
+    await cql.run_async("CREATE KEYSPACE ks_tablets WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    await cql.run_async("CREATE KEYSPACE ks_vnodes WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                        " AND tablets = {'enabled': false}")
+    await cql.run_async("CREATE TABLE ks_tablets.tbl (pk int PRIMARY KEY)")
+    await cql.run_async("CREATE TABLE ks_vnodes.tbl (pk int PRIMARY KEY)")
+
+    def set_to(table: str, size: int) -> str:
+        return f"Default min_sstable_size for {table} set to {size}\\b"
+
+    async def assert_unchanged(table: str, from_mark: int) -> None:
+        assert not await log.grep(f"Default min_sstable_size for {table} set to", from_mark=from_mark)
+
+    # Each option reaches only the tables of its kind.
+    mark = await log.mark()
+    await cql.run_async("ALTER CLUSTER WITH tablets_min_sstable_size = 1048576")
+    await log.wait_for(set_to("ks_tablets.tbl", 1048576), from_mark=mark)
+    await assert_unchanged("ks_vnodes.tbl", mark)
+    mark = await log.mark()
+    await cql.run_async("ALTER CLUSTER WITH vnodes_min_sstable_size = 16777216")
+    await log.wait_for(set_to("ks_vnodes.tbl", 16777216), from_mark=mark)
+    await assert_unchanged("ks_tablets.tbl", mark)
+
+    # A narrower scope wins, and removing its value falls back to the broader one.
+    mark = await log.mark()
+    await cql.run_async("ALTER KEYSPACE ks_tablets WITH tablets_min_sstable_size = 2097152")
+    await log.wait_for(set_to("ks_tablets.tbl", 2097152), from_mark=mark)
+    mark = await log.mark()
+    await cql.run_async("ALTER TABLE ks_tablets.tbl WITH tablets_min_sstable_size = 0")
+    await log.wait_for(set_to("ks_tablets.tbl", 0), from_mark=mark)
+    mark = await log.mark()
+    await cql.run_async("ALTER TABLE ks_tablets.tbl WITH tablets_min_sstable_size = null")
+    await log.wait_for(set_to("ks_tablets.tbl", 2097152), from_mark=mark)
+
+    # A table created after the values were stored receives them.
+    mark = await log.mark()
+    await cql.run_async("CREATE TABLE ks_vnodes.after (pk int PRIMARY KEY)")
+    await log.wait_for(set_to("ks_vnodes.after", 16777216), from_mark=mark)
+
+    # The defaults live only in memory on replica::table, so a restarted node must rebuild
+    # them from the stored values.
+    mark = await log.mark()
+    await manager.server_restart(server.server_id)
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([server])
+    await log.wait_for(set_to("ks_tablets.tbl", 2097152), from_mark=mark)
+    await log.wait_for(set_to("ks_vnodes.tbl", 16777216), from_mark=mark)
+
+    # Removing every stored value returns the tables to the built-in defaults.
+    mark = await log.mark()
+    await cql.run_async("ALTER KEYSPACE ks_tablets WITH tablets_min_sstable_size = null")
+    await log.wait_for(set_to("ks_tablets.tbl", 1048576), from_mark=mark)
+    mark = await log.mark()
+    await cql.run_async("ALTER CLUSTER WITH tablets_min_sstable_size = null")
+    await log.wait_for(set_to("ks_tablets.tbl", 4 * 1024 * 1024), from_mark=mark)
+    mark = await log.mark()
+    await cql.run_async("ALTER CLUSTER WITH vnodes_min_sstable_size = null")
+    await log.wait_for(set_to("ks_vnodes.tbl", 50 * 1024 * 1024), from_mark=mark)
+
+    for bad in ("-1", "'4MiB'", "1.5"):
+        with pytest.raises((InvalidRequest, ConfigurationException, SyntaxException)):
+            await cql.run_async(f"ALTER TABLE ks_tablets.tbl WITH tablets_min_sstable_size = {bad}")
+
+
+@pytest.mark.asyncio
 async def test_auto_scrub_period_rejects_invalid_values_and_node_scopes(manager: ScyllaClusterManager) -> None:
     server = await manager.server_add(property_file={"dc": "dc1", "rack": "rack1"})
     await manager.driver_connect()
