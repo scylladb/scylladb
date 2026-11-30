@@ -215,3 +215,51 @@ def test_sysconfig_setup_nr_hugepages_zero(sysconfig_setup):
     sysconfig_setup.file('/etc/sysconfig/scylla-server', SYSCONFIG)
     assert sysconfig_setup.run('scylla_sysconfig_setup', '--nr-hugepages', '0') == 0
     assert sysconfig_setup.read('/etc/sysconfig/scylla-server') == sysconfig(NR_HUGEPAGES='0')
+
+
+KHO_RELEASE = '7.0.0-1014-aws'
+
+
+@pytest.fixture
+def kho(prepare, monkeypatch):
+    """A running kernel with Kexec HandOver enabled by default; virtio mode, so prepare otherwise succeeds."""
+    monkeypatch.setattr('platform.release', lambda: KHO_RELEASE)
+    prepare.file(f'/boot/config-{KHO_RELEASE}', 'CONFIG_KEXEC_HANDOVER=y\nCONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y\n')
+    prepare.file('/proc/cmdline', 'BOOT_IMAGE=/vmlinuz ro\n')
+    prepare.file('/etc/sysconfig/scylla-server', sysconfig(NETWORK_MODE='virtio'))
+    return prepare
+
+
+@pytest.mark.parametrize('mem_conf', [None, '--lock-memory=1'], ids=['no-memory-conf', 'lock-memory'])
+def test_prepare_refuses_kexec_handover(kho, capsys, mem_conf):
+    """With KHO enabled, Scylla would be OOM-killed (SCYLLADB-6105), so prepare refuses to start and says how to fix it."""
+    if mem_conf:
+        kho.file('/etc/scylla.d/memory.conf', f'MEM_CONF={mem_conf}\n')
+    assert kho.run('scylla_prepare') == 1
+    out = capsys.readouterr().out
+    assert 'Kexec HandOver is enabled in the running kernel' in out
+    assert 'scylla_kernel_memory_setup' in out
+    assert not kho.cmd.calls
+
+
+@pytest.mark.parametrize('mem_conf,scylla_args', [
+    ('"--lock-memory=1 --reserve-memory=20G"', None),
+    ('--memory=100G', None),
+    ('"-m 100G"', None),
+    (None, '"--log-to-syslog 1 --memory 100G"'),
+], ids=['reserve-memory', 'memory', 'short-m', 'scylla-args'])
+def test_prepare_kexec_handover_explicit_memory(kho, mem_conf, scylla_args):
+    """Memory sized explicitly by the user is left to them: prepare goes on even with KHO enabled."""
+    if mem_conf:
+        kho.file('/etc/scylla.d/memory.conf', f'MEM_CONF={mem_conf}\n')
+    if scylla_args:
+        kho.fs.remove('/etc/sysconfig/scylla-server')
+        kho.file('/etc/sysconfig/scylla-server', sysconfig(NETWORK_MODE='virtio', SCYLLA_ARGS=scylla_args))
+    assert kho.run('scylla_prepare') == 0
+
+
+def test_prepare_kexec_handover_off(kho):
+    """After the reboot that applies kho=off, prepare goes on as usual."""
+    kho.fs.remove('/proc/cmdline')
+    kho.file('/proc/cmdline', 'BOOT_IMAGE=/vmlinuz ro kho=off\n')
+    assert kho.run('scylla_prepare') == 0

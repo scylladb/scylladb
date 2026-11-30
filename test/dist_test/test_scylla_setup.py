@@ -91,15 +91,16 @@ def test_developer_mode(root):
 
 
 @pytest.mark.parametrize('kho,argv,reminder', [(True, [], True), (False, [], False),
-                                               (True, ['--no-kernel-memory-setup'], False)],
+                                               (True, ['--no-kernel-memory-setup'], True)],
                          ids=['kho-enabled', 'kho-disabled', 'step-skipped'])
 def test_kho_reboot_reminder(root, monkeypatch, capsys, kho, argv, reminder):
-    """With KHO enabled in the running kernel, setup ends by asking to check kho=off and reboot, since the step's own output scrolls by."""
+    """With KHO enabled in the running kernel, setup ends by saying ScyllaDB won't start until a reboot with kho=off,
+    also when the step was skipped, since scylla_prepare refuses to start either way."""
     monkeypatch.setattr('platform.release', lambda: '7.0.0')
     root.file('/boot/config-7.0.0', 'CONFIG_KEXEC_HANDOVER=y\nCONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y\n')
     root.file('/proc/cmdline', 'ro\n' if kho else 'ro kho=off\n')
     assert root.run('scylla_setup', '--no-raid-setup', *argv) == 0
-    assert ('Kexec HandOver is enabled in the running kernel. Please make sure kho=off' in capsys.readouterr().out) == reminder
+    assert ('ScyllaDB will not start until the machine is rebooted' in capsys.readouterr().out) == reminder
 
 
 def test_raid_mount_exists(root, capsys):
