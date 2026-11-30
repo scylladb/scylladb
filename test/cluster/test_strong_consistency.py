@@ -5362,3 +5362,63 @@ async def test_leader_leases_write_read_and_leader_change(
 
     await gather_safely(*[manager.server_stop_gracefully(s.server_id)
                           for i, s in enumerate(servers) if i != leader_idx])
+
+
+async def sc_raft_log_entries(manager: ScyllaClusterManager, server: ServerInfo, ks: str, table: str) -> int:
+    metrics = await manager.metrics.query(server.ip_addr)
+    return metrics.get(f'{SC_RAFT_METRICS_PREFIX}in_memory_log_size', {'ks': ks, 'cf': table}) or 0
+
+
+@pytest.mark.asyncio
+async def test_raft_log_drops_replicated_entries(manager: ScyllaClusterManager):
+    """Replicas drop applied log entries once no replica needs them. The leader
+    keeps the entries a stopped replica is missing. When that replica starts
+    again, it catches up from them, with no snapshot transfer."""
+    servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+
+        async def log_entries(servers):
+            entries = [await sc_raft_log_entries(manager, s, ks, 'test') for s in servers]
+            logger.info(f"Raft log entries held in memory: {entries}")
+            return entries
+
+        async def logs_are_drained(servers):
+            # Each replica keeps one entry: the leader the one at the match
+            # index of every replica, a follower the last one it applied.
+            return True if sum(await log_entries(servers)) <= len(servers) else None
+
+        writes = 50
+        for i in range(writes):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({i}, {i})")
+        await wait_for(lambda: logs_are_drained(servers), time.time() + 60)
+
+        # Stop a follower, so that writes do not wait for an election.
+        group_id = await get_table_raft_group_id(manager, ks, 'test')
+        leader_host_id = await wait_for_leader(manager, servers[0], group_id)
+        host_ids = await get_host_ids(manager, servers)
+        leader = next(s for s, host_id in zip(servers, host_ids) if host_id == leader_host_id)
+        down = next(s for s, host_id in zip(servers, host_ids) if host_id != leader_host_id)
+        follower = next(s for s in servers if s not in (leader, down))
+        await manager.server_stop_gracefully(down.server_id)
+
+        cql = await manager.get_cql_exclusive(leader)
+        for i in range(writes, 2 * writes):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({i}, {i})")
+        # The running follower has every entry and keeps only the last. The
+        # leader keeps them for the stopped one.
+        async def follower_log_is_drained():
+            return True if sum(await log_entries([follower])) <= 1 else None
+        await wait_for(follower_log_is_drained, time.time() + 60)
+        assert (await log_entries([leader]))[0] >= writes
+
+        log = await manager.server_open_log(leader.server_id)
+        mark = await log.mark()
+        await manager.server_start(down.server_id)
+        await wait_for(lambda: logs_are_drained(servers), time.time() + 60)
+        assert not await log.grep("Transferring snapshot", from_mark=mark)
+
+        # The restarted replica has applied the writes it missed.
+        await read_barrier(manager.api, down.ip_addr, group_id)
