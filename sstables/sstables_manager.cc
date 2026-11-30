@@ -619,7 +619,7 @@ locator::host_id sstables_manager::get_local_host_id() const {
 }
 
 shared_sstable sstables_manager::make_sstable(schema_ptr schema,
-        const data_dictionary::storage_options& storage,
+        table_storage_handle_ptr storage_handle,
         generation_type generation,
         optimized_optional<sstable_id> sid,
         sstable_state state,
@@ -628,7 +628,10 @@ shared_sstable sstables_manager::make_sstable(schema_ptr schema,
         db_clock::time_point now,
         io_error_handler_gen error_handler_gen,
         size_t buffer_size) {
-    return shared_sstable(new sstable(std::move(schema), storage, generation, sid, state, v, f, get_large_data_handler(), get_corrupt_data_handler(), *this, now, std::move(error_handler_gen), buffer_size));
+    if (!storage_handle) {
+        on_internal_error(smlogger, format("Making an sstable of table {} without a handle to its storage", schema->id()));
+    }
+    return shared_sstable(new sstable(std::move(schema), std::move(storage_handle), generation, sid, state, v, f, get_large_data_handler(), get_corrupt_data_handler(), *this, now, std::move(error_handler_gen), buffer_size));
 }
 
 sstable_writer_config sstables_manager::configure_writer(sstring origin) const {
@@ -860,14 +863,19 @@ future<> sstables_manager::init_keyspace_storage(const data_dictionary::storage_
 }
 
 table_storage_handle::table_storage_handle(table_id id, lw_shared_ptr<const data_dictionary::storage_options> options,
-        table_directories_ref_ptr directories)
+        table_directories_ref_ptr directories, table_storage_handle_ptr parent)
     : _id(id)
     , _options(std::move(options))
     , _directories(std::move(directories))
+    , _parent(std::move(parent))
 {
 }
 
 table_storage_handle::~table_storage_handle() = default;
+
+table_storage_handle_ptr table_storage_handle::with_options(lw_shared_ptr<const data_dictionary::storage_options> options) {
+    return make_lw_shared<table_storage_handle>(_id, std::move(options), nullptr, _parent ? _parent : shared_from_this());
+}
 
 future<table_storage_handle_ptr> sstables_manager::open_table_storage(const schema& s, const data_dictionary::storage_options& keyspace_so) {
     auto id = s.id();
@@ -891,6 +899,10 @@ future<table_storage_handle_ptr> sstables_manager::open_table_storage(const sche
 
 table_storage_handle_ptr sstables_manager::attach_table_storage(const schema& s, lw_shared_ptr<const data_dictionary::storage_options> so) {
     return make_lw_shared<table_storage_handle>(s.id(), std::move(so), nullptr);
+}
+
+table_storage_handle_ptr sstables_manager::attach_table_storage(const schema& s, data_dictionary::storage_options so) {
+    return attach_table_storage(s, make_lw_shared<const data_dictionary::storage_options>(std::move(so)));
 }
 
 future<> sstables_manager::drop_table_directories(table_id id, const data_dictionary::storage_options& table_so) {

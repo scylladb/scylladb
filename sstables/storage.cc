@@ -523,7 +523,6 @@ future<entry_descriptor> filesystem_storage::clone_from(sstable& remote, generat
         swap(*scylla_it, *std::next(components.begin()));
     }
 
-    auto dst_opts = data_dictionary::make_local_options(_base_dir.path());
     auto files = co_await remote.readable_file_for_all_components();
     for (auto it = components.cbegin(); it != components.cend(); ++it) {
         try {
@@ -532,7 +531,7 @@ future<entry_descriptor> filesystem_storage::clone_from(sstable& remote, generat
             auto sstable_sink =
                 sstables::create_stream_sink(cfg.schema,
                                              remote.manager(),
-                                             dst_opts,
+                                             cfg.table_storage_handle,
                                              sstables::sstable_state::normal,
                                              descriptor,
                                              sstables::sstable_stream_sink_cfg{.last_component = std::next(it) == components.cend(), .leave_unsealed = true});
