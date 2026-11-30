@@ -141,5 +141,5 @@ async def space_limited_servers(manager: ScyllaClusterManager, volumes_factory: 
                                                 **server_args) for id, volume in enumerate(volumes)]
             yield servers
         finally:
-            # Stop servers to be able to unmount volumes
+            # Stop the servers before the volumes are copied and dropped
             await gather_safely(*(manager.server_stop(server.server_id, convict=False) for server in servers))
