@@ -72,10 +72,11 @@ def volumes_factory(pytestconfig, build_mode, request):
             # holder says it is ready they can be entered.
             holder = subprocess.Popen(["unshare", "--user", "--map-root-user", "--mount", "--propagation", "private",
                                        "sh", "-c", "echo ready; exec cat > /dev/null"],
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if holder.stdout.readline().strip() != "ready":
-                raise RuntimeError("Cannot create a user namespace for tmpfs volumes "
-                                   "(are user namespaces enabled in this container?)")
+                _, error = holder.communicate()
+                raise RuntimeError(f"Cannot create a user namespace for tmpfs volumes, which need unprivileged "
+                                   f"user namespaces (dbuild provides them): {error.strip()}")
             for id, size in enumerate(sizes):
                 mountpoint = base / f".volume-{id}"
                 mountpoint.mkdir(parents=True)
@@ -83,8 +84,7 @@ def volumes_factory(pytestconfig, build_mode, request):
                                          "mount", "-t", "tmpfs", "-o", f"size={size}", "tmpfs", mountpoint],
                                         capture_output=True, text=True)
                 if result.returncode != 0:
-                    raise RuntimeError(f"Cannot mount a tmpfs volume in a user namespace (are user namespaces "
-                                       f"enabled in this container?): {result.stderr.strip()}")
+                    raise RuntimeError(f"Cannot mount a tmpfs volume in the user namespace: {result.stderr.strip()}")
                 mount = pathlib.Path(f"/proc/{holder.pid}/root{mountpoint}")
                 workdir = base / f"scylla-{id}"
                 workdir.symlink_to(mount)
@@ -116,6 +116,7 @@ def volumes_factory(pytestconfig, build_mode, request):
             holder.wait()
             holder.stdin.close()
             holder.stdout.close()
+            holder.stderr.close()
         # Without the holder the symlinks dangle, and the mount points are empty
         # directories. Server logs keep base in place: the manager fixture, torn
         # down after this one, still reads them.
