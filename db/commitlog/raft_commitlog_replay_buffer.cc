@@ -221,7 +221,7 @@ future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db
     if (auto* marker = std::get_if<sc::resize_marker>(&cmd.change)) {
         // Goes to the group's row, not the tablet, so a truncate above it drops nothing of it.
         logger.debug("group {}: replaying the {} marker", group_id, marker->kind);
-        auto m = sc::make_resize_marker_mutation(group_id, this_shard_id(), *marker);
+        auto m = sc::make_resize_marker_mutation(group_id, this_shard_id(), *marker, group.ledger.next_row_timestamp());
         co_await db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
         co_return;
     }

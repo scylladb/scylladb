@@ -276,18 +276,14 @@ public:
     // and after it returns because they are at or below the position of the cleanup
     // record which the tablet's storage cleanup writes (see table::cleanup_tablet()).
     //
-    // The raft_groups row is deleted above this node's clock, the row's own writes, and the highest
-    // timestamp of the resize markers in that row (`max_marker_timestamp`). The markers are stamped
-    // by the leader's clock, and the row's writes by a counter, so either may be ahead of this
-    // node's clock. A later bootstrap of the group on this shard writes above the tombstone, but
-    // a resize marker of the returning group, stamped by its leader's clock, may still fall below
-    // it until this node's clock catches up.
-    static future<> erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
-            api::timestamp_type max_marker_timestamp = api::min_timestamp);
+    // The raft_groups row is deleted above this node's clock and the row's own writes, which a
+    // counter stamps and so may be ahead of the clock. Every later write to the row on this shard,
+    // a bootstrap of the group or anything it applies, starts its counter above the tombstone.
+    static future<> erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
 
     // What groups_manager::start() needs of a group `shard` persists a row for: the timestamps of
-    // the resize markers the group applied, if any. A marker's cell carries the marker's
-    // timestamp as its write time.
+    // the resize markers the group applied, if any. A marker's cell holds the marker's
+    // timestamp.
     struct group_boot_state {
         raft::group_id group_id;
         std::optional<api::timestamp_type> start_resize_timestamp;

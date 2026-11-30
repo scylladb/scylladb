@@ -31,15 +31,15 @@ namespace service::strong_consistency {
 
 static logging::logger logger("sc_state_machine");
 
-mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker) {
+mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker, api::timestamp_type ts) {
     auto s = db::system_keyspace::raft_groups();
     auto pk = partition_key::from_exploded(*s, {
         short_type->decompose(int16_t(shard)),
         timeuuid_type->decompose(gid.id),
     });
     mutation m(s, std::move(pk));
-    m.set_clustered_cell(clustering_key::make_empty(), to_bytes(fmt::to_string(marker.kind)), data_value(true),
-            marker.timestamp);
+    m.set_clustered_cell(clustering_key::make_empty(), to_bytes(fmt::to_string(marker.kind)),
+            data_value(int64_t(marker.timestamp)), ts);
     return m;
 }
 
@@ -131,7 +131,7 @@ public:
                 if (const auto* marker = std::get_if<resize_marker>(&cmd.change)) {
                     logger.log(log_level::trace, rate_limit, "apply(): applying the {} marker of group {}",
                         marker->kind, _group_id);
-                    auto m = make_resize_marker_mutation(_group_id, this_shard_id(), *marker);
+                    auto m = make_resize_marker_mutation(_group_id, this_shard_id(), *marker, _persistence.next_row_timestamp());
                     // We pin the segment under system.raft_groups, which the marker's row goes to.
                     co_await _db.apply_in_memory(m, m.schema()->table(),
                             _persistence.pin_raft_groups_for_apply(command[i]->idx), db::no_timeout);

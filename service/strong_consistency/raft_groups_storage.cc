@@ -32,7 +32,6 @@
 #include <seastar/core/coroutine.hh>
 
 #include <ranges>
-#include <unordered_set>
 
 namespace service::strong_consistency {
 
@@ -141,8 +140,8 @@ mutation make_seals_mutation(raft::group_id gid, shard_id shard, collection_muta
     return m;
 }
 
-// The newest write to the columns written at this node's clock, or the newest erase of
-// the row, so that a write after a restart with the clock stepped back still beats them.
+// The newest write to the row, or its newest erase, all at this node's clock, so that a
+// write after a restart with the clock stepped back still beats them.
 // Read as a mutation, since CQL cannot tell the write time of the seals' elements.
 future<api::timestamp_type> load_row_timestamp(cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     auto s = db::system_keyspace::raft_groups();
@@ -152,9 +151,6 @@ future<api::timestamp_type> load_row_timestamp(cql3::query_processor& qp, raft::
     })));
     auto result = co_await db::system_keyspace::query_mutations(qp.proxy().get_db(),
             db::system_keyspace::NAME, db::system_keyspace::RAFT_GROUPS, range);
-    static const std::unordered_set<std::string_view> columns{
-            "vote_term", "vote", "snapshot_idx", "snapshot_term", "snapshot_config", "truncations",
-            "truncated_at", "last_truncate_request_id", "truncate_index", "seals", "promoted_seal"};
     auto ret = api::min_timestamp;
     for (const auto& p : result->partitions()) {
         const auto m = p.mut().unfreeze(s);
@@ -165,9 +161,6 @@ future<api::timestamp_type> load_row_timestamp(cql3::query_processor& qp, raft::
         }
         row->for_each_cell([&] (column_id id, const atomic_cell_or_collection& cell) {
             const auto& def = s->regular_column_at(id);
-            if (!columns.contains(def.name_as_text())) {
-                return;
-            }
             ret = std::max(ret, def.is_atomic()
                     ? cell.as_atomic_cell(def).timestamp()
                     : cell.as_collection_mutation().last_update(*def.type));
@@ -333,8 +326,7 @@ future<std::optional<raft::index_t>> raft_groups_storage::load_commit_idx_if_per
     co_return raft::index_t(rs->one().get_or<int64_t>("snapshot_idx", raft::index_t{}.value()));
 }
 
-future<> raft_groups_storage::erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
-        api::timestamp_type max_marker_timestamp) {
+future<> raft_groups_storage::erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     // One row holds everything this shard persists about the group, so the erase is one
     // statement and cannot be left half done. Afterwards the group reads as never
     // bootstrapped, so start_raft_group() bootstraps it afresh if this shard ever hosts
@@ -342,7 +334,7 @@ future<> raft_groups_storage::erase_persisted_state(cql3::query_processor& qp, r
     static const auto delete_group_cql = format("DELETE FROM system.{} USING TIMESTAMP ? WHERE shard = ? AND group_id = ?",
         db::system_keyspace::RAFT_GROUPS);
     const auto row_timestamp = co_await load_row_timestamp(qp, gid, shard);
-    const auto group_timestamp = std::max({api::new_timestamp(), max_marker_timestamp + 1, row_timestamp + 1});
+    const auto group_timestamp = std::max(api::new_timestamp(), row_timestamp + 1);
     co_await qp.execute_internal(delete_group_cql, {group_timestamp, int16_t(shard), gid.id}, cql3::query_processor::cache_internal::yes);
 
     rgslog.info("erase_persisted_state: erased the persisted raft state of group {} on shard {}", gid, shard);
@@ -350,8 +342,7 @@ future<> raft_groups_storage::erase_persisted_state(cql3::query_processor& qp, r
 
 future<utils::chunked_vector<raft_groups_storage::group_boot_state>> raft_groups_storage::load_group_boot_states(
         cql3::query_processor& qp, shard_id shard) {
-    static const auto load_cql = format("SELECT group_id, WRITETIME(start_resize) AS start_ts, WRITETIME(end_resize) AS end_ts "
-            "FROM system.{} WHERE shard = ? ALLOW FILTERING",
+    static const auto load_cql = format("SELECT group_id, start_resize, end_resize FROM system.{} WHERE shard = ? ALLOW FILTERING",
             db::system_keyspace::RAFT_GROUPS);
     const auto rows = co_await qp.execute_internal(load_cql, {int16_t(shard)}, cql3::query_processor::cache_internal::yes);
     utils::chunked_vector<group_boot_state> ret;
@@ -359,8 +350,8 @@ future<utils::chunked_vector<raft_groups_storage::group_boot_state>> raft_groups
     for (const auto& row : *rows) {
         ret.push_back(group_boot_state{
             .group_id = raft::group_id{row.get_as<utils::UUID>("group_id")},
-            .start_resize_timestamp = row.get_opt<api::timestamp_type>("start_ts"),
-            .end_resize_timestamp = row.get_opt<api::timestamp_type>("end_ts"),
+            .start_resize_timestamp = row.get_opt<api::timestamp_type>("start_resize"),
+            .end_resize_timestamp = row.get_opt<api::timestamp_type>("end_resize"),
         });
     }
     co_return ret;
