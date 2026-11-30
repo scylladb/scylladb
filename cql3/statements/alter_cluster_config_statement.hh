@@ -15,6 +15,10 @@
 #include "cql3/statements/schema_altering_statement.hh"
 #include "utils/UUID.hh"
 
+namespace db::cluster_config_registry {
+struct option;
+}
+
 namespace cql3 {
 
 class query_processor;
@@ -46,6 +50,21 @@ public:
     static std::unique_ptr<alter_cluster_config_statement> for_rack(sstring dc_name, sstring rack_name, sstring config_name, std::optional<sstring> value);
     // `node_uuid` is the text of the grammar's UUID token, so it always parses.
     static std::unique_ptr<alter_cluster_config_statement> for_node(const sstring& node_uuid, sstring config_name, std::optional<sstring> value);
+
+    scope get_scope() const noexcept { return _scope; }
+    const std::optional<sstring>& dc_name() const noexcept { return _dc_name; }
+    const std::optional<sstring>& rack_name() const noexcept { return _rack_name; }
+    const sstring& config_name() const noexcept { return _config_name; }
+    const std::optional<sstring>& value() const noexcept { return _value; }
+
+    // Checks that `config_name` is a registered option that can be set at `s` and that
+    // `value`, when present, is valid for it. Throws exceptions::invalid_request_exception.
+    // Does not look at the cluster: neither at its features nor at whether the target exists.
+    static const db::cluster_config_registry::option& validate_option(scope s, std::string_view config_name, const std::optional<sstring>& value);
+
+    // The mutations that store this statement's change, written at `timestamp`. Does not
+    // validate: the option must have passed validate_option().
+    future<utils::chunked_vector<mutation>> make_mutations(query_processor& qp, service::query_state& state, api::timestamp_type timestamp) const;
 
     future<> check_access(query_processor& qp, const service::client_state& state) const override;
     void validate(query_processor& qp, const service::client_state& state) const override;
