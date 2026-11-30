@@ -12,7 +12,7 @@ import subprocess
 import uuid
 
 from typing import Callable
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 
 from test.cluster.conftest import PHASE_REPORT_KEY
@@ -116,9 +116,15 @@ def volumes_factory(pytestconfig, build_mode, request):
             holder.wait()
             holder.stdin.close()
             holder.stdout.close()
-        # Without the holder the symlinks dangle.
+        # Without the holder the symlinks dangle, and the mount points are empty
+        # directories. Server logs keep base in place: the manager fixture, torn
+        # down after this one, still reads them.
         for volume in volumes:
             volume.workdir.unlink(missing_ok=True)
+        for mountpoint in base.glob(".volume-*"):
+            mountpoint.rmdir()
+        with suppress(OSError):
+            base.rmdir()
 
 
 @asynccontextmanager
