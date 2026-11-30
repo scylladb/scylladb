@@ -1406,7 +1406,9 @@ async def create_and_populate_table(manager: ManagerClient, rf: int = 3, initial
     cql = manager.get_cql()
     try:
         ks = await create_new_test_keyspace(cql, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {rf}}} AND tablets = {{'initial': {initial_tablets}}}")
-        await cql.run_async(f"CREATE TABLE {ks}.{table} (pk int PRIMARY KEY, c int)")
+        # Use CREATE TABLE IF NOT EXISTS as a workaround for
+        # https://github.com/scylladb/python-driver/issues/317
+        await cql.run_async(f"CREATE TABLE IF NOT EXISTS {ks}.{table} (pk int PRIMARY KEY, c int)")
         await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.{table} (pk, c) VALUES ({k}, 1);") for k in range(num_keys)])
         yield Context(ks, table, rf, initial_tablets, num_keys)
     finally:
