@@ -2360,7 +2360,6 @@ future<> system_keyspace::make(
         replica::database& db) {
     for (auto&& table : system_keyspace::all_tables(db.get_config())) {
         co_await db.create_local_system_table(table, maybe_write_in_user_memory(table, db), erm_factory);
-        co_await db.find_column_family(table).init_storage();
     }
 
     replica::tablet_add_repair_scheduler_user_types(NAME, db);
