@@ -59,7 +59,11 @@ def volumes_factory(pytestconfig, build_mode, request):
     # are started through the volume's launcher. Entering a mount namespace resets
     # the working directory, which the server relies on, so the launcher sets it.
     # Anything else running Scylla on a volume (e.g. `scylla sstable`) has to run
-    # inside the namespace as well.
+    # inside the namespace as well. The exception is test_commitlog_enospc: it puts
+    # only the commitlog on a volume and starts Scylla outside the namespace, on the
+    # /proc/<holder>/root/... path. That works only because the commitlog does not
+    # canonicalize its paths; it does not show that sstables can be put on a volume
+    # that way.
     @contextmanager
     def wrapper(sizes: list[str]):
         nonlocal holder
