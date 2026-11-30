@@ -832,15 +832,6 @@ def assert_same_result(cql, tables, query, **kwargs):
     assert select(cql, query, sc_table, **kwargs) == expected
 
 
-# Filtering is done by the coordinator after the replica has applied the row
-# limit, which is why the regular path pages internally through a filtering
-# query rather than passing its LIMIT down to the replica. The strongly
-# consistent path passes it down, so the replica returns the first LIMIT rows
-# of the partition and the filter drops the ones that don't match.
-limit_before_filter = pytest.mark.xfail(strict=True, raises=AssertionError,
-    reason="SCYLLADB-5429: strongly consistent read applies LIMIT on the replica, before ALLOW FILTERING drops rows")
-
-
 @pytest.mark.parametrize("query", [
     # Clustering slices.
     "SELECT * FROM {table} WHERE pk = 1",
@@ -870,15 +861,42 @@ limit_before_filter = pytest.mark.xfail(strict=True, raises=AssertionError,
     "SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 ALLOW FILTERING",
     "SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 ORDER BY ck DESC ALLOW FILTERING",
     "SELECT count(*) FROM {table} WHERE pk = 1 AND v = 3 ALLOW FILTERING",
-    pytest.param("SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 LIMIT 2 ALLOW FILTERING",
-                 marks=limit_before_filter),
-    pytest.param("SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 PER PARTITION LIMIT 2 ALLOW FILTERING",
-                 marks=limit_before_filter),
-    pytest.param("SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 ORDER BY ck DESC LIMIT 2 ALLOW FILTERING",
-                 marks=limit_before_filter),
+    # The limits apply to the rows that match the filter, not to the rows read.
+    # Reproduces SCYLLADB-5429.
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 LIMIT 2 ALLOW FILTERING",
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 PER PARTITION LIMIT 2 ALLOW FILTERING",
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 ORDER BY ck DESC LIMIT 2 ALLOW FILTERING",
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 PER PARTITION LIMIT 3 LIMIT 2 ALLOW FILTERING",
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND v = 3 PER PARTITION LIMIT 2 LIMIT 3 ALLOW FILTERING",
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND ck > 3 AND v = 3 LIMIT 1 ALLOW FILTERING",
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND ck > 3 AND v = 3 ORDER BY ck DESC LIMIT 1 ALLOW FILTERING",
+    # The same range in the multi-column form, (ck) > (3).
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND (ck) > (3) AND v = 3 LIMIT 1 ALLOW FILTERING",
+    # A filter on the clustering key that the slice can't apply.
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND ck NOT IN (0, 1) LIMIT 2 ALLOW FILTERING",
+    # Also with a filter on the static column next to the filter on v.
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND s = 7 AND v = 3 LIMIT 2 ALLOW FILTERING",
+    # A filter on the static column alone keeps or drops the whole partition,
+    # so the read keeps the limits.
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND s = 7 PER PARTITION LIMIT 2 LIMIT 3 ALLOW FILTERING",
+    "SELECT ck, v FROM {table} WHERE pk = 1 AND s = 8 LIMIT 2 ALLOW FILTERING",
+    # LIMIT applies to the aggregated row, not to the rows the aggregate counts.
+    "SELECT count(*) FROM {table} WHERE pk = 1 AND v = 3 LIMIT 1 ALLOW FILTERING",
 ])
 def test_select(cql, tables, query):
     assert_same_result(cql, tables, query)
+
+
+# A filter on a clustering column that follows an unrestricted one, with no
+# regular column involved. Reproduces SCYLLADB-5429.
+def test_clustering_column_filter_with_limit(cql, sc_keyspace):
+    with new_test_table(cql, sc_keyspace, "pk int, c1 int, c2 int, PRIMARY KEY (pk, c1, c2)") as table:
+        # 3 values of c1, each with c2 = 0, 1, 2.
+        insert = cql.prepare(f"INSERT INTO {table} (pk, c1, c2) VALUES (1, ?, ?)")
+        execute_concurrent_with_args(cql, insert, [(c1, c2) for c1 in range(3) for c2 in range(3)], raise_on_first_error=True)
+
+        rows = list(cql.execute(f"SELECT c1, c2 FROM {table} WHERE pk = 1 AND c2 = 1 LIMIT 2 ALLOW FILTERING"))
+        assert [(row.c1, row.c2) for row in rows] == [(0, 1), (1, 1)]
 
 
 # The strongly consistent path reads the whole result at once, whatever the
@@ -940,6 +958,44 @@ def test_result_size_limit_is_configurable(cql, large_partition_tables, order):
         with pytest.raises(NoHostAvailable, match=f"exceeds hard limit of {limit}"):
             cql.execute(SimpleStatement(query, fetch_size=10))
     assert len(list(cql.execute(SimpleStatement(query, fetch_size=10)))) == 80
+
+
+# The replica can't filter, so a read with a filter on a regular column and
+# LIMIT takes every row of the partition (~1.5 MB), even though the first 2
+# rows match. Like a read without LIMIT, it fails over the 512 KB hard limit.
+def test_filter_with_limit_on_large_partition(cql, large_partition_tables):
+    sc_table, _ = large_partition_tables
+    limit = str(512 * 1024)
+    # Every row matches v > 0x.
+    query = f"SELECT ck, v FROM {sc_table} WHERE pk = 1 AND v > 0x LIMIT 2 ALLOW FILTERING"
+    with config_value_context(cql, 'max_memory_for_unlimited_query_soft_limit', limit), \
+            config_value_context(cql, 'max_memory_for_unlimited_query_hard_limit', limit):
+        with pytest.raises(NoHostAvailable, match=f"exceeds hard limit of {limit}"):
+            cql.execute(query)
+
+
+# A filter on a static column keeps or drops the whole partition, so the
+# replica applies LIMIT and reads 2 rows (~20 KB), under the 512 KB hard limit.
+def test_static_column_filter_with_limit_on_large_partition(cql, sc_keyspace):
+    limit = str(512 * 1024)
+    with new_test_table(cql, sc_keyspace, "pk int, ck int, s int static, v blob, PRIMARY KEY (pk, ck)") as table:
+        cql.execute(f"INSERT INTO {table} (pk, s) VALUES (1, 7)")
+        insert = cql.prepare(f"INSERT INTO {table} (pk, ck, v) VALUES (1, ?, ?)")
+        execute_concurrent_with_args(cql, insert, [(ck, LARGE_VALUE) for ck in range(LARGE_ROWS)], raise_on_first_error=True)
+
+        with config_value_context(cql, 'max_memory_for_unlimited_query_soft_limit', limit), \
+                config_value_context(cql, 'max_memory_for_unlimited_query_hard_limit', limit):
+            # The filter on s alone.
+            rows = list(cql.execute(f"SELECT ck, v FROM {table} WHERE pk = 1 AND s = 7 LIMIT 2 ALLOW FILTERING"))
+            assert [row.ck for row in rows] == [0, 1]
+
+            # The same next to a restriction on ck, which the slice applies.
+            rows = list(cql.execute(f"SELECT ck, v FROM {table} WHERE pk = 1 AND ck > -1 AND s = 7 LIMIT 2 ALLOW FILTERING"))
+            assert [row.ck for row in rows] == [0, 1]
+
+            # The same next to (ck) > (-1), the multi-column form of ck > -1, which the slice applies.
+            rows = list(cql.execute(f"SELECT ck, v FROM {table} WHERE pk = 1 AND (ck) > (-1) AND s = 7 LIMIT 2 ALLOW FILTERING"))
+            assert [row.ck for row in rows] == [0, 1]
 
 
 #############################################################################
