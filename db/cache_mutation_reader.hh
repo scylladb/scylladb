@@ -139,6 +139,7 @@ class cache_mutation_reader final : public mutation_reader::impl {
     void maybe_drop_last_entry(tombstone) noexcept;
     void add_to_buffer(const partition_snapshot_row_cursor&);
     void add_clustering_row_to_buffer(mutation_fragment_v2&&);
+    void add_clustering_row_to_buffer(clustering_row&&);
     void add_to_buffer(range_tombstone_change&&);
     void offer_from_underlying(mutation_fragment_v2&&);
     future<> read_from_underlying();
@@ -1024,7 +1025,7 @@ void cache_mutation_reader::add_to_buffer(const partition_snapshot_row_cursor& r
         if (_read_context.digest_requested()) {
             row.latest_row_prepare_hash();
         }
-        add_clustering_row_to_buffer(mutation_fragment_v2(*_schema, _permit, row.row()));
+        add_clustering_row_to_buffer(row.row());
     } else {
         if (less(_lower_bound, row.position())) {
             _lower_bound = row.position();
@@ -1044,6 +1045,20 @@ void cache_mutation_reader::add_clustering_row_to_buffer(mutation_fragment_v2&& 
     push_mutation_fragment(std::move(mf));
     _lower_bound = std::move(new_lower_bound);
     if (row.tomb()) {
+        _read_context.cache()._tracker.on_row_tombstone_read();
+    }
+}
+
+// Like the above, but lets push_mutation_fragment() construct the fragment,
+// so it can be absorbed into a full_partition fragment instead.
+inline
+void cache_mutation_reader::add_clustering_row_to_buffer(clustering_row&& row) {
+    clogger.trace("csm {}: add_clustering_row_to_buffer({})", fmt::ptr(this), clustering_row::printer(*_schema, row));
+    auto new_lower_bound = position_in_partition::after_key(*_schema, row.key());
+    const bool has_row_tombstone = bool(row.tomb());
+    push_mutation_fragment(*_schema, _permit, std::move(row));
+    _lower_bound = std::move(new_lower_bound);
+    if (has_row_tombstone) {
         _read_context.cache()._tracker.on_row_tombstone_read();
     }
 }

@@ -1466,7 +1466,7 @@ private:
 
     void maybe_push_partition_start() {
         if (_has_compacted_partition_start) {
-            push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, std::move(_last_uncompacted_partition_start)));
+            push_mutation_fragment(*_schema, _permit, std::move(_last_uncompacted_partition_start));
             _has_compacted_partition_start = false;
         }
     }
@@ -1489,7 +1489,7 @@ public: // Needed for CompactedFragmentsConsumer concept
     }
     stop_iteration consume(clustering_row&& cr, row_tombstone, bool) {
         maybe_push_partition_start();
-        push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, std::move(cr)));
+        push_mutation_fragment(*_schema, _permit, std::move(cr));
         return stop_iteration::no;
     }
     stop_iteration consume(range_tombstone_change&& rtc) {
@@ -1499,7 +1499,7 @@ public: // Needed for CompactedFragmentsConsumer concept
     }
     stop_iteration consume_end_of_partition() {
         maybe_push_partition_start();
-        push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, partition_end{}));
+        push_mutation_fragment(*_schema, _permit, partition_end{});
         return stop_iteration::no;
     }
     void consume_end_of_stream() {
