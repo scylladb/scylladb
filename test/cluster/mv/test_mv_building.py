@@ -434,6 +434,11 @@ async def test_do_not_finish_view_builder_with_nodes_down(manager: ScyllaCluster
     servers = await manager.servers_add(node_count, config={
         "hinted_handoff_enabled": False,
         "shadow_round_ms": 1000,
+        # Nodes 2 and 3 are killed shortly after the base table is populated.
+        # In the default periodic mode, acked writes still sitting in the
+        # commitlog buffer would be lost, leaving the replicas inconsistent
+        # (hints are disabled and nothing repairs them).
+        "commitlog_sync": "batch",
     }, property_file=[
         {"dc": "dc1", "rack": "r1"},
         {"dc": "dc1", "rack": "r2"},
@@ -447,9 +452,11 @@ async def test_do_not_finish_view_builder_with_nodes_down(manager: ScyllaCluster
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'enabled': false}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.tab (key int, c int, v text, PRIMARY KEY (key, c))")
 
-        n_partitions = 1000
-        for i in range(n_partitions):
-            await cql.run_async(f"INSERT INTO {ks}.tab (key, c, v) VALUES ({i}, {i}, '{i}')")
+        # The injection below pauses the view builder at the end of the first
+        # partition on every shard, so the build stays in progress regardless
+        # of the amount of data. A few partitions per shard are enough.
+        n_partitions = 10
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.tab (key, c, v) VALUES ({i}, {i}, '{i}')") for i in range(n_partitions)])
 
         # Pause the view builder using the vnode-specific injection point.
         # view_builder_consume_end_of_partition_delay pauses processing at the end of each partition.
