@@ -60,10 +60,10 @@ enum class resize_marker_kind : uint8_t {
 // keyed by the shard hosting the group, which differs between replicas.
 struct resize_marker {
     resize_marker_kind kind;
-    // The timestamp of the marker's cell, taken from the clock of the leader which appended the
-    // entry - the clock every write of the group is stamped by - so that the marker sorts after
-    // every write appended ahead of it. Carried in the entry rather than taken on apply so that
-    // every replica, and every replay, writes the same cell.
+    // Taken from the clock of the leader which appended the entry - the clock every write of the
+    // group is stamped by - so that the marker sorts after every write appended ahead of it.
+    // Carried in the entry rather than taken on apply so that every replica, and every replay,
+    // records the same value.
     api::timestamp_type timestamp;
 };
 
@@ -88,7 +88,7 @@ struct raft_command {
 
 // Builds the mutation which records `marker` in the system.raft_groups row of the group `gid`
 // hosted on `shard`.
-mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker);
+mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker, api::timestamp_type ts);
 
 // `range` is the token range the group is responsible for. Unlike the tablet id, it stays
 // valid when a resize replaces the tablet map.
