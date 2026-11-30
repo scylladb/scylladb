@@ -299,11 +299,6 @@ inline int max_expression_nesting = 12;
     typedef CqlLexerTraits CqlParserTraits;
 }
 
-@lexer::header {
-#pragma GCC diagnostic ignored "-Wunused-variable"
-#pragma GCC diagnostic ignored "-Wunused-function"
-}
-
 @lexer::context {
     using collector_type = cql3::error_collector<ComponentType, ExceptionBaseType::TokenType, ExceptionBaseType>;
     using listener_type = cql3::error_listener<ComponentType, ExceptionBaseType>;
