@@ -1863,6 +1863,29 @@ SEASTAR_TEST_CASE(test_a_parsed_statement_gets_only_the_markers_of_its_text) {
     });
 }
 
+// Text with no statement is rejected by parse_statements() unless allow_empty is set.
+SEASTAR_THREAD_TEST_CASE(test_parse_statements_with_no_statement) {
+    for (std::string_view text : {"", " \n\t", "-- SELECT * FROM ks.tbl;\n", "/* SELECT * FROM ks.tbl; */", ";", " ; ;; "}) {
+        BOOST_TEST_INFO("text: '" << text << "'");
+        BOOST_REQUIRE_EXCEPTION(cql3::query_processor::parse_statements(text, cql3::internal_dialect()),
+                exceptions::syntax_exception, [] (const exceptions::syntax_exception& e) {
+            return std::string_view(e.what()).find("no statement found") != std::string_view::npos;
+        });
+        BOOST_REQUIRE(cql3::query_processor::parse_statements(text, cql3::internal_dialect(), true).empty());
+    }
+    // Empty statements before, between and after statements add nothing.
+    for (auto [text, count] : std::initializer_list<std::pair<std::string_view, size_t>>{
+            {";SELECT * FROM ks.tbl", 1}, {"SELECT * FROM ks.tbl;;", 1}, {";;SELECT * FROM ks.tbl;;\n-- c\n;SELECT * FROM ks.tbl;", 2}}) {
+        BOOST_TEST_INFO("text: '" << text << "'");
+        BOOST_REQUIRE_EQUAL(cql3::query_processor::parse_statements(text, cql3::internal_dialect()).size(), count);
+    }
+    // Two statements need a semicolon between them.
+    BOOST_REQUIRE_THROW(cql3::query_processor::parse_statements("SELECT * FROM ks.tbl SELECT * FROM ks.tbl", cql3::internal_dialect()),
+            exceptions::syntax_exception);
+    // Text that is not a statement is a syntax error either way.
+    BOOST_REQUIRE_THROW(cql3::query_processor::parse_statements("SELECT", cql3::internal_dialect(), true), exceptions::syntax_exception);
+}
+
 // The test environment computes the id of a prepared statement itself, and
 // it has to use the same keyspace the query processor keyed the cache with,
 // which is the one selected with USE, not the default one.

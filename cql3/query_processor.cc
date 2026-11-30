@@ -881,11 +881,11 @@ query_processor::parse_statement(utils::chunked_string_view query, dialect d) {
 }
 
 std::vector<std::unique_ptr<raw::parsed_statement>>
-query_processor::parse_statements(utils::chunked_string_view queries, dialect d) {
+query_processor::parse_statements(utils::chunked_string_view queries, dialect d, bool allow_empty) {
     try {
         auto statements = util::do_with_parser(queries, d, std::mem_fn(&cql3_parser::CqlParser::queries));
-        if (statements.empty()) {
-            throw exceptions::syntax_exception("Parsing failed");
+        if (statements.empty() && !allow_empty) {
+            throw exceptions::syntax_exception("no statement found");
         }
         return statements;
     } catch (const exceptions::recognition_exception& e) {
