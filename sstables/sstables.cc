@@ -1147,7 +1147,10 @@ future<std::unordered_map<component_type, file>> sstable::readable_file_for_all_
 }
 
 future<entry_descriptor> sstable::clone(generation_type new_generation, bool leave_unsealed, bool may_use_reference_sharing) {
-    return _storage->clone(*this, new_generation, leave_unsealed, may_use_reference_sharing);
+    return _storage->clone(*this, new_generation, {
+        .leave_unsealed = leave_unsealed,
+        .may_use_reference_sharing = may_use_reference_sharing,
+    });
 }
 
 future<std::unique_ptr<scylla_metadata>> sstable::copy_scylla_metadata() {

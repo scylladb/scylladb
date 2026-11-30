@@ -117,6 +117,15 @@ struct clone_from_cfg {
     schema_ptr schema = {};
 };
 
+// The parameters of storage::clone().
+struct clone_cfg {
+    // Leave the clone unsealed, the caller seals it.
+    bool leave_unsealed = false;
+    // Tells only if the cluster allows reference sharing. The implementation decides
+    // if the components of the source can be shared.
+    bool may_use_reference_sharing = false;
+};
+
 class storage {
     friend class test;
 
@@ -143,9 +152,11 @@ public:
     virtual future<> seal(const sstable& sst) = 0;
     virtual future<> snapshot(const sstable& sst, sstring tag, incremental_backup incremental) const = 0;
     virtual future<> finalize_snapshot(const sstable& sst, sstring tag) const = 0;
-    // `may_use_reference_sharing` is a hint: storage backends may ignore it
+    // Clones `sst` to a new generation in this storage, which is the storage of `sst`,
+    // by linking, copying or sharing its components.
+    // `cfg.may_use_reference_sharing` is a hint: storage backends may ignore it
     // and use their natural clone method.
-    virtual future<entry_descriptor> clone(sstable& sst, generation_type gen, bool leave_unsealed, bool may_use_reference_sharing = false) const = 0;
+    virtual future<entry_descriptor> clone(sstable& sst, generation_type gen, clone_cfg cfg) const = 0;
     // Clones the backup sstable `src` into this storage. clone() works inside one
     // storage, clone_from() takes the components of `src` from the storage of `src`,
     // so `src` can live in another bucket and use another layout.

@@ -95,7 +95,7 @@ public:
     virtual future<> seal(const sstable& sst) override;
     virtual future<> snapshot(const sstable& sst, sstring tag, incremental_backup incremental) const override;
     virtual future<> finalize_snapshot(const sstable& sst, sstring tag) const override;
-    virtual future<entry_descriptor> clone(sstable& sst, generation_type gen, bool leave_unsealed, bool may_use_reference_sharing = false) const override;
+    virtual future<entry_descriptor> clone(sstable& sst, generation_type gen, clone_cfg cfg) const override;
     virtual future<entry_descriptor> clone_from(sstable& remote, generation_type gen, clone_from_cfg cfg) const override;
     virtual future<> change_state(const sstable& sst, sstable_state state, generation_type generation, delayed_commit_changes* delay) override;
     // runs in async context
@@ -472,9 +472,9 @@ future<> filesystem_storage::finalize_snapshot(const sstable& sst, sstring tag) 
     return make_ready_future<>();
 }
 
-future<entry_descriptor> filesystem_storage::clone(sstable& sst, generation_type gen, bool leave_unsealed, bool) const {
-    sstlog.debug("Cloning {} dir={} generation={} leave_unsealed={}", sst.get_filename(), _dir.path().native(), gen, leave_unsealed);
-    co_await create_links_common(sst, _dir.path().native(), gen, leave_unsealed ? link_mode::leave_unsealed : link_mode::default_mode);
+future<entry_descriptor> filesystem_storage::clone(sstable& sst, generation_type gen, clone_cfg cfg) const {
+    sstlog.debug("Cloning {} dir={} generation={} leave_unsealed={}", sst.get_filename(), _dir.path().native(), gen, cfg.leave_unsealed);
+    co_await create_links_common(sst, _dir.path().native(), gen, cfg.leave_unsealed ? link_mode::leave_unsealed : link_mode::default_mode);
     auto desc = sst.get_descriptor(component_type::TOC);
     desc.generation = gen;
     desc.state = sst.state();
@@ -833,7 +833,7 @@ public:
     future<> seal(const sstable& sst) override;
     future<> snapshot(const sstable& sst, sstring tag, incremental_backup incremental) const override;
     future<> finalize_snapshot(const sstable& sst, sstring tag) const override;
-    future<entry_descriptor> clone(sstable& sst, generation_type gen, bool leave_unsealed, bool may_use_reference_sharing = false) const override;
+    future<entry_descriptor> clone(sstable& sst, generation_type gen, clone_cfg cfg) const override;
     future<entry_descriptor> clone_from(sstable& src, generation_type gen, clone_from_cfg cfg) const override;
     future<> change_state(const sstable& sst, sstable_state state, generation_type generation, delayed_commit_changes* delay) override;
     // runs in async context
@@ -1448,12 +1448,12 @@ future<> object_storage_base::link_with_excluded_components(const sstable& sst, 
     co_await copy_components(sst, sid, excluded_components);
 }
 
-future<entry_descriptor> object_storage_base::clone(sstable& sst, generation_type gen, bool leave_unsealed, bool may_use_reference_sharing) const {
+future<entry_descriptor> object_storage_base::clone(sstable& sst, generation_type gen, clone_cfg cfg) const {
     sstlog.debug("Cloning {} sstable_id={} generation={}: new_generation={} leave_unsealed={} may_use_reference_sharing={}",
             sst.get_filename(), sst.sstable_identifier(), sst.generation(),
-            gen, leave_unsealed, may_use_reference_sharing);
+            gen, cfg.leave_unsealed, cfg.may_use_reference_sharing);
 
-    auto sid = may_use_reference_sharing ? get_sstable_identifier(sst) : sstable_id(gen.as_uuid());
+    auto sid = cfg.may_use_reference_sharing ? get_sstable_identifier(sst) : sstable_id(gen.as_uuid());
     entry_descriptor desc(gen, sid, sst.get_version(), sst.get_format(), component_type::TOC);
     desc.state = sst.state();
     auto node_owner = sst.manager().get_local_host_id();
@@ -1461,7 +1461,7 @@ future<entry_descriptor> object_storage_base::clone(sstable& sst, generation_typ
 
     co_await create_reference(sid, gen, node_owner);
 
-    if (!may_use_reference_sharing) {
+    if (!cfg.may_use_reference_sharing) {
         co_await copy_components(sst, sid, {component_type::Scylla});
         auto scylla_metadata = co_await sst.copy_scylla_metadata();
         scylla_metadata->set_sstable_identifier(sid);
@@ -1469,7 +1469,7 @@ future<entry_descriptor> object_storage_base::clone(sstable& sst, generation_typ
         co_await put_object(object_name(_bucket, prefix(), sid, sstable_version_constants::get_component_map(sst.get_version()).at(component_type::Scylla)), std::move(*scylla_metadata_bufs), object_storage_attributes{});
     }
 
-    if (!leave_unsealed) {
+    if (!cfg.leave_unsealed) {
         // Mark the cloned sstable as sealed in the registry
         co_await sst.manager().sstables_registry().update_entry_status(owner(), node_owner, gen, status_sealed);
     }
