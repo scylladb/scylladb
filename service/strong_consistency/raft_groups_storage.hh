@@ -131,6 +131,8 @@ public:
     const std::optional<raft_seal>& promoted_seal() const noexcept {
         return _promoted_seal;
     }
+    // The newest seal below `idx`, pending or promoted; 0 when there is none.
+    raft::index_t newest_seal_before(raft::index_t idx) const;
 };
 
 // Raft persistence for strongly consistent tablet groups: the raft log is stored
