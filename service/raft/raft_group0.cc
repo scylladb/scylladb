@@ -29,6 +29,7 @@
 #include "gms/gossiper.hh"
 #include "gms/feature_service.hh"
 #include "db/config.hh"
+#include "db/initial_cluster_config.hh"
 #include "db/system_keyspace.hh"
 #include "replica/database.hh"
 #include "service/topology_mutation.hh"
@@ -538,6 +539,23 @@ future<> raft_group0::join_group0(std::vector<gms::inet_address> seeds, shared_p
         co_return;
     }
 
+    // A mistake in the initial config fails the start only on the node that creates the
+    // cluster, before it writes anything. A node that joins ignores the config, so there
+    // a mistake is only logged.
+    // Not loaded in the recovery procedure, where every node gets here but the cluster
+    // exists.
+    db::initial_cluster_config initial_config;
+    std::exception_ptr initial_config_error;
+    if (!qp.db().get_config().recovery_leader.is_set()) {
+        try {
+            initial_config = co_await db::initial_cluster_config::load(qp.db().get_config());
+        } catch (...) {
+            initial_config_error = std::current_exception();
+        }
+    } else if (db::initial_cluster_config::is_set(qp.db().get_config())) {
+        group0_log.info("Ignoring the initial cluster config: the recovery procedure keeps the cluster's configuration.");
+    }
+
     raft::server* server = nullptr;
     auto my_id = load_my_id();
     group0_log.info("server {} found no local group 0. Discovering...", my_id);
@@ -575,7 +593,10 @@ future<> raft_group0::join_group0(std::vector<gms::inet_address> seeds, shared_p
                 // when it creates the new group 0. Also, it joins the new group 0 using legacy_handshaker, so there is
                 // no need to create a join request.
                 if (!qp.db().get_config().recovery_leader.is_set()) {
-                    co_await ss.raft_initialize_discovery_leader(params);
+                    if (initial_config_error) {
+                        std::rethrow_exception(initial_config_error);
+                    }
+                    co_await ss.raft_initialize_discovery_leader(params, initial_config);
                 }
 
                 // Force snapshot transfer from us to subsequently joining servers.
@@ -587,6 +608,13 @@ future<> raft_group0::join_group0(std::vector<gms::inet_address> seeds, shared_p
                 nontrivial_snapshot = true;
             } else {
                 starting_server_as_follower = true;
+                if (initial_config_error) {
+                    group0_log.warn("Ignoring the initial cluster config, which is invalid ({}): this node joins an existing cluster,"
+                            " created by {}. Use CQL to change the cluster's configuration.", initial_config_error, g0_info.id);
+                } else if (!initial_config.empty()) {
+                    group0_log.info("Ignoring the initial cluster config: this node joins an existing cluster, created by {}."
+                            " Use CQL to change the cluster's configuration.", g0_info.id);
+                }
                 co_await handshaker->pre_server_start(g0_info);
             }
 
@@ -707,6 +735,10 @@ future<> raft_group0::setup_group0_if_exist(db::system_keyspace& sys_ks, service
     if (group0_id) {
         // Group 0 ID is present => we've already joined group 0 earlier.
         group0_log.info("setup_group0: group 0 ID present. Starting existing Raft server.");
+        if (db::initial_cluster_config::is_set(qp.db().get_config())) {
+            group0_log.info("Ignoring the initial cluster config: this node is already a member of a cluster."
+                    " Use CQL to change the cluster's configuration.");
+        }
         co_await start_server_for_group0(group0_id, ss, qp, mm, false);
 
         // Start group 0 leadership monitor fiber.
