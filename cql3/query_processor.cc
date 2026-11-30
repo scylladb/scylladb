@@ -25,6 +25,7 @@
 #include "service/storage_service.hh"
 #include "service/strong_consistency/coordinator.hh"
 #include "cql3/CqlParser.hpp"
+#include "cql3/parser.hh"
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/eventual_consistency/modification_executor.hh"

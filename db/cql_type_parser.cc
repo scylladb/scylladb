@@ -11,6 +11,7 @@
 
 #include "replica/database.hh"
 #include "cql3/CqlParser.hpp"
+#include "cql3/parser.hh"
 #include "cql3/util.hh"
 #include "cql_type_parser.hh"
 #include "types/types.hh"

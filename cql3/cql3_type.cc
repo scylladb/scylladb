@@ -11,6 +11,8 @@
 #include <boost/regex.hpp>
 
 #include "cql3_type.hh"
+#include "cql3/CqlParser.hpp"
+#include "cql3/parser.hh"
 #include "cql3/util.hh"
 #include "exceptions/exceptions.hh"
 #include "ut_name.hh"

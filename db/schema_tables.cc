@@ -81,6 +81,7 @@
 #include "cql3/functions/user_aggregate.hh"
 
 #include "cql3/CqlParser.hpp"
+#include "cql3/parser.hh"
 #include "cql3/expr/expression.hh"
 #include "cql3/column_identifier.hh"
 #include "cql3/column_specification.hh"
