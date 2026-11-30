@@ -341,6 +341,41 @@ BOOST_AUTO_TEST_CASE(test_log_last_conf_idx) {
     BOOST_CHECK_EQUAL(log.last_conf_idx(), log.last_idx());
 }
 
+BOOST_AUTO_TEST_CASE(test_log_drop_trailing) {
+    server_id id1 = id();
+    raft::configuration cfg = config_from_ids({id1});
+    raft::log log{raft::snapshot_descriptor{.config = cfg}};
+    for (int i = 0; i < 5; ++i) {
+        add_entry(log, create_command(i));
+    }
+    // A snapshot at 4 keeping every entry: 1..4 trailing, 5 above it.
+    log.apply_snapshot(log_snapshot(log, index_t{4}), 10, std::numeric_limits<size_t>::max());
+    BOOST_CHECK_EQUAL(log.in_memory_size(), 5);
+    // The log starts at index 1, so a member with no entries can get them all.
+    BOOST_CHECK(log.term_for(index_t{0}) == term_t{0});
+    const auto full_usage = log.memory_usage();
+
+    // Index 0 is before the first entry: nothing to drop.
+    BOOST_CHECK_EQUAL(log.drop_trailing(index_t{0}), 0);
+    BOOST_CHECK_EQUAL(log.in_memory_size(), 5);
+
+    BOOST_CHECK_GT(log.drop_trailing(index_t{2}), 0);
+    BOOST_CHECK_EQUAL(log.in_memory_size(), 3);
+    BOOST_CHECK(!log.term_for(index_t{1}));
+    BOOST_CHECK(log.term_for(index_t{3}));
+    BOOST_CHECK_LT(log.memory_usage(), full_usage);
+
+    // The index is limited to the snapshot index, so the entry above it stays.
+    log.drop_trailing(index_t{10});
+    BOOST_CHECK_EQUAL(log.in_memory_size(), 1);
+    BOOST_CHECK(log.term_for(log.get_snapshot().idx));
+    BOOST_CHECK_EQUAL(log.last_idx(), index_t{5});
+
+    // Nothing left to drop.
+    BOOST_CHECK_EQUAL(log.drop_trailing(index_t{10}), 0);
+    BOOST_CHECK_EQUAL(log.next_idx(), index_t{6});
+}
+
 void test_election_single_node_helper(raft::fsm_config fcfg) {
 
     server_id id1 = id();
