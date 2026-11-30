@@ -2179,31 +2179,31 @@ batch_message::read_with_textual_entries() {
     // A schema change could leave two entries on different versions of one
     // table, so none runs until all entries are read.
     co_await coroutine::try_future(_qp.local().db().with_tables_metadata_read_lock([&] () -> future<> {
-    // A schema change may have run after the entries before the first
-    // textual one were read. Read all entries again.
-    restart();
-    for (auto& [statement, allocated_in_parse] : parsed) {
-        // The prepared entries before this textual one.
+        // A schema change may have run after the entries before the first
+        // textual one were read. Read all entries again.
+        restart();
+        for (auto& [statement, allocated_in_parse] : parsed) {
+            // The prepared entries before this textual one.
+            auto status = read_prepared_entries();
+            if (!status) {
+                co_await coroutine::return_exception_ptr(std::move(status).assume_error());
+            }
+            utils::result_with_exception_ptr<utils::chunked_string> query = _in.read_long_chunked_string();
+            if (!query) {
+                co_await coroutine::return_exception_ptr(std::move(query).assume_error());
+            }
+            auto prepared = co_await coroutine::try_future(_qp.local().prepare_batch_message_statement(
+                    std::move(statement), allocated_in_parse, std::move(query).assume_value(), client_state));
+            auto added = add_statement(prepared->checked_weak_from_this(), nullptr, true);
+            if (!added) {
+                co_await coroutine::return_exception_ptr(std::move(added).assume_error());
+            }
+        }
+        // The prepared entries after the last textual one.
         auto status = read_prepared_entries();
         if (!status) {
             co_await coroutine::return_exception_ptr(std::move(status).assume_error());
         }
-        utils::result_with_exception_ptr<utils::chunked_string> query = _in.read_long_chunked_string();
-        if (!query) {
-            co_await coroutine::return_exception_ptr(std::move(query).assume_error());
-        }
-        auto prepared = co_await coroutine::try_future(_qp.local().prepare_batch_message_statement(
-                std::move(statement), allocated_in_parse, std::move(query).assume_value(), client_state));
-        auto added = add_statement(prepared->checked_weak_from_this(), nullptr, true);
-        if (!added) {
-            co_await coroutine::return_exception_ptr(std::move(added).assume_error());
-        }
-    }
-    // The prepared entries after the last textual one.
-    auto status = read_prepared_entries();
-    if (!status) {
-        co_await coroutine::return_exception_ptr(std::move(status).assume_error());
-    }
     }));
 }
 
