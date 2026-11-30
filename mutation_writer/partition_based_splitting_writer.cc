@@ -117,7 +117,16 @@ public:
     }
 
     future<> consume(full_partition fp) {
-        return consume_in_regular_form(*this, std::move(fp));
+        // Fast path: in-order partitions go directly to the output sstable
+        if (!_last_bucket_key || dht::ring_position_tri_compare(*_schema, *_last_bucket_key, fp.key()) < 0) {
+            _last_bucket_key = fp.key();
+            co_return co_await _bucket_writer.consume(mutation_fragment_v2(*_schema, _permit, std::move(fp)));
+        }
+        init_current_mut(fp.key(), fp.partition_tombstone());
+        if (fp.has_clustering_row()) {
+            co_await write(mutation_fragment_v2(*_schema, _permit, std::move(fp.row())));
+        }
+        co_await consume(partition_end{});
     }
 
     future<> consume_end_of_stream() {
