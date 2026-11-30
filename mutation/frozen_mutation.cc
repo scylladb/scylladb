@@ -263,7 +263,16 @@ public:
     }
 
     future<stop_iteration> consume(full_partition&& fp) {
-        return consume_in_regular_form(*this, std::move(fp));
+        _key = std::move(fp.key().key());
+        _fragmented = false;
+        _dirty_size += sizeof(tombstone);
+        _partition_tombstone = fp.partition_tombstone();
+        if (fp.has_clustering_row()) {
+            // A single row, no need to fragment.
+            _dirty_size += fp.row().memory_usage(_schema);
+            _crs.emplace_back(std::move(fp.row()));
+        }
+        return flush();
     }
 };
 
