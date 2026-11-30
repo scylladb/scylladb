@@ -4066,9 +4066,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_single_key_reader_serves_a_hit_from_the_ca
     }
 }
 
-// A hit honors the buffer bound like any other read: with the smallest bound each fill_buffer()
-// delivers one fragment, and the fragments not delivered yet wait for the next call. The row is
-// charged to the permit while it waits, and the charge is released when the row is pushed.
+// A hit honors the buffer bound like any other read. The table has no clustering columns, so the
+// partition is a single full_partition fragment, which is delivered complete even with the
+// smallest bound, and nothing stays charged to the permit after it is consumed.
 SEASTAR_THREAD_TEST_CASE(test_logstor_single_key_reader_hit_honors_max_buffer_size) {
     reader_test_env env(true);
     auto ms = make_token_ordered_mutations(env.schema, 1);
@@ -4091,15 +4091,11 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_single_key_reader_hit_honors_max_buffer_si
         memory.push_back(rd.permit().consumed_resources().memory);
     }
     BOOST_REQUIRE_EQUAL(env.cache_stats().partition_hits, hits + 1);
-    BOOST_REQUIRE_EQUAL(memory.size(), 3);
     const std::vector<mutation_fragment_v2::kind> expected{
-        mutation_fragment_v2::kind::partition_start,
-        mutation_fragment_v2::kind::clustering_row,
-        mutation_fragment_v2::kind::partition_end,
+        mutation_fragment_v2::kind::full_partition,
     };
     BOOST_REQUIRE(kinds == expected);
-    BOOST_REQUIRE_GT(memory[0], memory[1]);
-    BOOST_REQUIRE_EQUAL(memory[1], memory[2]);
+    BOOST_REQUIRE_EQUAL(memory.size(), 1);
 }
 
 // A cached partition that does not carry the key it was looked up by - a hash collision, or a
@@ -4187,8 +4183,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_single_key_reader_hit_survives_allocation_
         unsigned rows = 0;
         while (!rd.is_buffer_empty()) {
             auto mf = rd.pop_mutation_fragment();
-            partition_starts += mf.is_partition_start();
-            rows += mf.is_clustering_row();
+            partition_starts += mf.is_partition_start() || mf.is_full_partition();
+            rows += mf.is_clustering_row() || (mf.is_full_partition() && mf.as_full_partition().has_clustering_row());
         }
         BOOST_REQUIRE_EQUAL(partition_starts, 1);
         BOOST_REQUIRE_EQUAL(rows, 1);

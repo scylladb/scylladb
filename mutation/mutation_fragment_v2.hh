@@ -93,7 +93,9 @@ struct fmt::formatter<range_tombstone_change> : fmt::formatter<string_view> {
 // one fragment instead of three saves the per-fragment costs of the stream:
 // allocation, memory accounting, buffering and consumer dispatch.
 //
-// Consumers must be prepared to see partitions of such schemas in both forms.
+// Readers of schemas without clustering columns emit their partitions as
+// full_partition fragments, see mutation_reader. Consumers must be prepared to
+// see partitions of such schemas in both forms.
 class full_partition final {
     partition_start _start;
     std::optional<clustering_row> _row;

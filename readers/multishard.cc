@@ -321,6 +321,7 @@ void evictable_reader::update_next_position() {
     if (is_buffer_empty()) {
         return;
     }
+    close_open_full_partition_in_buffer();
 
     auto rbegin = std::reverse_iterator(buffer().end());
     auto rend = std::reverse_iterator(buffer().begin());
@@ -816,6 +817,8 @@ future<> shard_reader::close() noexcept {
             const auto& schema = *reader.schema();
 
             auto unconsumed_fragments = reader.detach_buffer();
+            // The fragments are handed back as complete ones.
+            close_open_full_partition_in_buffer();
             auto rit = std::reverse_iterator(buffer().cend());
             auto rend = std::reverse_iterator(buffer().cbegin());
             for (; rit != rend; ++rit) {
@@ -850,8 +853,8 @@ future<remote_fill_buffer_result> shard_reader::fill_reader_buffer(evictable_rea
 
     auto drain_buffer_and_check_hint = [&] {
         bool reached_stop_token = false;
-        while (!reader.is_buffer_empty()) {
-            auto mf = reader.pop_mutation_fragment();
+        // detach_buffer() leaves a full_partition fragment which is yet to be completed in the reader.
+        for (auto& mf : reader.detach_buffer()) {
             reached_stop_token |= (mf.is_partition_start() && mf.as_partition_start().key().token() >= hint->stop_token)
                     || (mf.is_full_partition() && mf.as_full_partition().key().token() >= hint->stop_token);
             buffer.push_back(std::move(mf));

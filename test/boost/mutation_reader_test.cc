@@ -2111,7 +2111,7 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_streaming_reader_next_partition) {
         auto reader = make_tablet_streaming_reader(env.db(), s, make_reader_permit(env), ranges, gc_clock::now());
         auto close_reader = deferred_close(reader);
         auto skip = [&] (size_t i) {
-            auto mf = reader().get();
+            auto mf = read_in_regular_form(reader).get();
             BOOST_REQUIRE(mf && mf->is_partition_start());
             BOOST_REQUIRE(mf->as_partition_start().key().equal(*s, expected[i]));
             reader.next_partition().get();
@@ -4516,7 +4516,8 @@ SEASTAR_THREAD_TEST_CASE(clustering_combined_reader_mutation_source_test) {
 
             auto mfo = co_await _it->second();
             if (mfo) {
-                if (mfo->is_end_of_partition()) {
+                // A full_partition fragment is the whole partition, including its end.
+                if (mfo->is_end_of_partition() || mfo->is_full_partition()) {
                     ++_it;
                     _inside_partition = false;
                 } else {
@@ -4548,6 +4549,11 @@ SEASTAR_THREAD_TEST_CASE(clustering_combined_reader_mutation_source_test) {
             auto rd = make_mutation_reader_from_mutations(s, semaphore.make_permit(), m);
             auto close_rd = deferred_close(rd);
             rd.consume_pausable([&] (mutation_fragment_v2&& mf) {
+                if (mf.is_full_partition()) {
+                    // Classify the fragments of the partition in the regular form.
+                    unpop_in_regular_form(rd, std::move(mf).as_full_partition());
+                    return stop_iteration::no;
+                }
                 if (mf.is_partition_start()) {
                     if (mf.as_partition_start().partition_tombstone()) {
                         bad.emplace(m.schema());
@@ -5043,6 +5049,237 @@ SEASTAR_TEST_CASE(test_multishard_reader_buffer_hint_small_partitions) {
             BOOST_REQUIRE_EQUAL(shard_semaphore->get_stats().permit_based_evictions, reads_from_shard);
         }
     });
+}
+
+namespace {
+
+schema_ptr make_schema_without_clustering_key() {
+    return schema_builder(this_smp_shard_count(), "ks", "full_partition_test")
+            .with_column("pk", utf8_type, column_kind::partition_key)
+            .with_column("v1", utf8_type)
+            .with_column("v2", utf8_type)
+            .build();
+}
+
+// Partitions of all shapes a schema without clustering key allows.
+utils::chunked_vector<mutation> make_mutations_without_clustering_key(schema_ptr s) {
+    auto keys = tests::generate_partition_keys(5, s);
+    const auto& v1 = *s->get_column_definition("v1");
+    const auto& v2 = *s->get_column_definition("v2");
+    const auto empty_ck = clustering_key::make_empty();
+    utils::chunked_vector<mutation> muts;
+
+    // live row with marker
+    muts.emplace_back(s, keys[0]);
+    muts.back().partition().apply_insert(*s, empty_ck, 1);
+    muts.back().set_clustered_cell(empty_ck, v1, atomic_cell::make_live(*utf8_type, 1, serialized("a")));
+
+    // row without marker, plus partition tombstone
+    muts.emplace_back(s, keys[1]);
+    muts.back().partition().apply(tombstone(1, gc_clock::now()));
+    muts.back().set_clustered_cell(empty_ck, v2, atomic_cell::make_live(*utf8_type, 2, serialized("b")));
+
+    // partition tombstone only
+    muts.emplace_back(s, keys[2]);
+    muts.back().partition().apply(tombstone(3, gc_clock::now()));
+
+    // row tombstone
+    muts.emplace_back(s, keys[3]);
+    muts.back().partition().apply_delete(*s, empty_ck, tombstone(4, gc_clock::now()));
+
+    // two cells
+    muts.emplace_back(s, keys[4]);
+    muts.back().set_clustered_cell(empty_ck, v1, atomic_cell::make_live(*utf8_type, 5, serialized("c")));
+    muts.back().set_clustered_cell(empty_ck, v2, atomic_cell::make_live(*utf8_type, 5, serialized("d")));
+
+    return muts;
+}
+
+// Pops all fragments of the reader, checking that the stream is valid.
+std::vector<mutation_fragment_v2> pop_all_fragments(mutation_reader& rd) {
+    std::vector<mutation_fragment_v2> fragments;
+    mutation_fragment_stream_validator validator(*rd.schema());
+    while (auto mf = rd().get()) {
+        BOOST_REQUIRE(validator(*mf));
+        fragments.push_back(std::move(*mf));
+    }
+    BOOST_REQUIRE(validator.on_end_of_stream());
+    return fragments;
+}
+
+utils::chunked_vector<mutation> rebuild_mutations(schema_ptr s, reader_permit permit, std::vector<mutation_fragment_v2> fragments) {
+    auto rd = make_mutation_reader_from_fragments(s, permit, std::deque<mutation_fragment_v2>(
+            std::make_move_iterator(fragments.begin()), std::make_move_iterator(fragments.end())));
+    auto close_rd = deferred_close(rd);
+    utils::chunked_vector<mutation> muts;
+    while (auto mo = read_mutation_from_mutation_reader(rd).get()) {
+        muts.push_back(std::move(*mo));
+    }
+    return muts;
+}
+
+} // anonymous namespace
+
+SEASTAR_THREAD_TEST_CASE(test_full_partition_fragments_without_clustering_key) {
+    auto s = make_schema_without_clustering_key();
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    auto muts = make_mutations_without_clustering_key(s);
+
+    auto rd = make_mutation_reader_from_mutations(s, permit, muts);
+    auto close_rd = deferred_close(rd);
+    auto fragments = pop_all_fragments(rd);
+    BOOST_REQUIRE_EQUAL(fragments.size(), muts.size());
+    BOOST_REQUIRE(std::ranges::all_of(fragments, std::mem_fn(&mutation_fragment_v2::is_full_partition)));
+
+    auto rebuilt = rebuild_mutations(s, permit, std::move(fragments));
+    BOOST_REQUIRE_EQUAL(rebuilt.size(), muts.size());
+    for (size_t i = 0; i < muts.size(); ++i) {
+        assert_that(rebuilt[i]).is_equal_to(muts[i]);
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_full_partition_fragments_not_used_with_clustering_key) {
+    simple_schema ss;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    mutation m(ss.schema(), ss.make_pkey());
+    ss.add_row(m, ss.make_ckey(0), "v");
+
+    auto rd = make_mutation_reader_from_mutations(ss.schema(), permit, m);
+    auto close_rd = deferred_close(rd);
+    auto fragments = pop_all_fragments(rd);
+    BOOST_REQUIRE(std::ranges::none_of(fragments, std::mem_fn(&mutation_fragment_v2::is_full_partition)));
+}
+
+// A full_partition fragment which is still being built when the producer
+// returns from fill_buffer() is completed before the consumer sees it.
+SEASTAR_THREAD_TEST_CASE(test_full_partition_fragments_completed_at_buffer_boundary) {
+    auto s = make_schema_without_clustering_key();
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    auto muts = make_mutations_without_clustering_key(s);
+
+    auto rd = make_mutation_reader_from_mutations(s, permit, muts);
+    auto close_rd = deferred_close(rd);
+    rd.set_max_buffer_size(1);
+    auto fragments = pop_all_fragments(rd);
+    BOOST_REQUIRE_EQUAL(fragments.size(), muts.size());
+    BOOST_REQUIRE(std::ranges::all_of(fragments, std::mem_fn(&mutation_fragment_v2::is_full_partition)));
+
+    auto rebuilt = rebuild_mutations(s, permit, std::move(fragments));
+    BOOST_REQUIRE_EQUAL(rebuilt.size(), muts.size());
+    for (size_t i = 0; i < muts.size(); ++i) {
+        assert_that(rebuilt[i]).is_equal_to(muts[i]);
+    }
+}
+
+// Fragments received in the regular form (e.g. from another node) are
+// coalesced into full_partition fragments.
+SEASTAR_THREAD_TEST_CASE(test_full_partition_fragments_queue_reader_coalescing) {
+    auto s = make_schema_without_clustering_key();
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    auto muts = make_mutations_without_clustering_key(s);
+
+    auto [rd, handle] = make_queue_reader(s, permit);
+    auto close_rd = deferred_close(rd);
+    {
+        auto source = make_mutation_reader_from_mutations(s, permit, muts);
+        auto close_source = deferred_close(source);
+        while (auto mf = read_in_regular_form(source).get()) {
+            BOOST_REQUIRE(!mf->is_full_partition());
+            handle.push(std::move(*mf)).get();
+        }
+    }
+    handle.push_end_of_stream();
+
+    auto fragments = pop_all_fragments(rd);
+    BOOST_REQUIRE_EQUAL(fragments.size(), muts.size());
+    BOOST_REQUIRE(std::ranges::all_of(fragments, std::mem_fn(&mutation_fragment_v2::is_full_partition)));
+    auto rebuilt = rebuild_mutations(s, permit, std::move(fragments));
+    BOOST_REQUIRE_EQUAL(rebuilt.size(), muts.size());
+    for (size_t i = 0; i < muts.size(); ++i) {
+        assert_that(rebuilt[i]).is_equal_to(muts[i]);
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_full_partition_fragments_compacting_reader) {
+    auto s = make_schema_without_clustering_key();
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    auto muts = make_mutations_without_clustering_key(s);
+
+    auto source = make_mutation_reader_from_mutations(s, permit, muts);
+    auto rd = make_compacting_reader(std::move(source), gc_clock::now(), can_never_purge, tombstone_gc_state::for_tests());
+    auto close_rd = deferred_close(rd);
+    auto fragments = pop_all_fragments(rd);
+    BOOST_REQUIRE(std::ranges::all_of(fragments, std::mem_fn(&mutation_fragment_v2::is_full_partition)));
+
+    auto rebuilt = rebuild_mutations(s, permit, std::move(fragments));
+    BOOST_REQUIRE_EQUAL(rebuilt.size(), muts.size());
+    for (size_t i = 0; i < muts.size(); ++i) {
+        auto expected = muts[i].compacted();
+        assert_that(rebuilt[i]).is_equal_to(expected);
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_full_partition_fragments_combined_reader) {
+    auto s = make_schema_without_clustering_key();
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    auto muts = make_mutations_without_clustering_key(s);
+    const auto& v1 = *s->get_column_definition("v1");
+
+    // The first reader has all partitions, the second only some of them, so
+    // some partitions are passed through and some are merged.
+    utils::chunked_vector<mutation> overlapping;
+    for (size_t i = 0; i < muts.size(); i += 2) {
+        overlapping.emplace_back(s, muts[i].decorated_key());
+        overlapping.back().set_clustered_cell(clustering_key::make_empty(), v1, atomic_cell::make_live(*utf8_type, 10, serialized("x")));
+        if (i % 4 == 0) {
+            overlapping.back().partition().apply(tombstone(5, gc_clock::now()));
+        }
+    }
+    auto expected = muts;
+    for (size_t i = 0; i < muts.size(); i += 2) {
+        expected[i].apply(overlapping[i / 2]);
+    }
+
+    std::vector<mutation_reader> readers;
+    readers.push_back(make_mutation_reader_from_mutations(s, permit, muts));
+    readers.push_back(make_mutation_reader_from_mutations(s, permit, overlapping));
+    auto rd = make_combined_reader(s, permit, std::move(readers), streamed_mutation::forwarding::no, mutation_reader::forwarding::no);
+    auto close_rd = deferred_close(rd);
+    auto fragments = pop_all_fragments(rd);
+    BOOST_REQUIRE_EQUAL(fragments.size(), muts.size());
+    BOOST_REQUIRE(std::ranges::all_of(fragments, std::mem_fn(&mutation_fragment_v2::is_full_partition)));
+
+    auto rebuilt = rebuild_mutations(s, permit, std::move(fragments));
+    BOOST_REQUIRE_EQUAL(rebuilt.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        assert_that(rebuilt[i]).is_equal_to(expected[i]);
+    }
+}
+
+// In forwarding mode partitions are not terminated by partition_end, so they
+// are in the regular form.
+SEASTAR_THREAD_TEST_CASE(test_full_partition_fragments_not_used_in_forwarding_mode) {
+    auto s = make_schema_without_clustering_key();
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    auto muts = make_mutations_without_clustering_key(s);
+
+    auto rd = make_mutation_reader_from_mutations(s, permit, muts, streamed_mutation::forwarding::yes);
+    auto close_rd = deferred_close(rd);
+    auto mf = rd().get();
+    BOOST_REQUIRE(mf);
+    BOOST_REQUIRE(mf->is_partition_start());
+    BOOST_REQUIRE(!rd().get());
+    rd.fast_forward_to(position_range::all_clustered_rows()).get();
+    mf = rd().get();
+    BOOST_REQUIRE(mf);
+    BOOST_REQUIRE(mf->is_clustering_row());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -757,7 +757,7 @@ future<page_consume_result<ResultBuilder>> read_page(
                 cstats.clustering_rows.live,
                 cstats.clustering_rows.dead,
                 cstats.range_tombstones);
-        auto buffer = reader.detach_buffer();
+        auto buffer = reader.detach_whole_buffer();
         co_await reader.close();
         // page_consume_result cannot fail so there's no risk of double-closing reader.
         co_return page_consume_result<ResultBuilder>(std::move(result), std::move(buffer), std::move(compaction_state));

@@ -41,7 +41,11 @@
 ///   clustered ::= clustering_row | range_tombstone_change
 ///
 /// full_partition is an entire partition of a schema without clustering columns,
-/// equivalent to partition_start clustering_row? partition_end.
+/// equivalent to partition_start clustering_row? partition_end. Readers of such
+/// schemas emit their partitions in this form: push_mutation_fragment() coalesces
+/// the regular form into it, and the consumer sees a full_partition fragment only
+/// after the producer completed it. Partitions remain in the regular form in
+/// forwarding mode (see below), where they are not terminated by partition_end.
 /// Consumers which prefer the regular form can use read_in_regular_form() or
 /// unpop_in_regular_form().
 ///
@@ -133,6 +137,14 @@ public:
         tracked_buffer _buffer;
         size_t _buffer_size = 0;
         bool _close_required = false;
+        // Pushed partitions are coalesced into full_partition fragments.
+        // Set when the schema has no clustering key.
+        bool _coalesce_full_partitions = false;
+        // The last fragment in the buffer is a full_partition fragment whose
+        // partition_end was not pushed yet, so it may still absorb the clustering
+        // row of the partition. Such a fragment is not exposed to the consumer
+        // until the producer completes it, see complete_front().
+        bool _full_partition_open = false;
     protected:
         size_t max_buffer_size_in_bytes = default_max_buffer_size_in_bytes();
 
@@ -149,12 +161,16 @@ public:
         template<typename... Args>
         void push_mutation_fragment(Args&&... args) {
             seastar::memory::on_alloc_point(); // for exception safety tests
+            if (_coalesce_full_partitions && coalesce_into_full_partition(args...)) {
+                return;
+            }
             _buffer.emplace_back(std::forward<Args>(args)...);
             _buffer_size += _buffer.back().memory_usage();
         }
         void clear_buffer() {
             _buffer.erase(_buffer.begin(), _buffer.end());
             _buffer_size = 0;
+            _full_partition_open = false;
         }
         void reserve_additional(size_t n) {
             _buffer.reserve(_buffer.size() + n);
@@ -165,21 +181,156 @@ public:
         const tracked_buffer& buffer() const {
             return _buffer;
         }
+        // For readers inspecting their own buffer: splits an open full_partition
+        // fragment at the back of the buffer, so all full_partition fragments
+        // in the buffer are complete.
+        void close_open_full_partition_in_buffer() {
+            maybe_close_open_full_partition();
+        }
+
+    private:
+        void push_to_buffer(mutation_fragment_v2&& mf) {
+            _buffer.emplace_back(std::move(mf));
+            _buffer_size += _buffer.back().memory_usage();
+        }
+        // Splits the open full_partition fragment at the back of the buffer into
+        // the regular form of the partition, except for its partition_end, which
+        // is still to be pushed by the producer.
+        void close_open_full_partition() {
+            _full_partition_open = false;
+            auto& mf = _buffer.back();
+            const auto old_memory_usage = mf.memory_usage();
+            auto row = mf.split_full_partition(*_schema);
+            _buffer_size = _buffer_size - old_memory_usage + mf.memory_usage();
+            if (row) {
+                push_to_buffer(mutation_fragment_v2(*_schema, _permit, std::move(*row)));
+            }
+        }
+        void maybe_close_open_full_partition() {
+            if (_full_partition_open) [[unlikely]] {
+                close_open_full_partition();
+            }
+        }
+        // Absorbs the clustering row into the open full_partition fragment, if possible.
+        bool absorb_into_open_full_partition(clustering_row&& cr) {
+            if (!_full_partition_open || _buffer.back().as_full_partition().has_clustering_row()) {
+                return false;
+            }
+            auto& mf = _buffer.back();
+            const auto old_memory_usage = mf.memory_usage();
+            mf.mutate_as_full_partition(*_schema, [&] (full_partition& fp) {
+                fp.row_opt().emplace(std::move(cr));
+            });
+            _buffer_size = _buffer_size - old_memory_usage + mf.memory_usage();
+            return true;
+        }
+        void open_full_partition(partition_start&& ps) {
+            maybe_close_open_full_partition();
+            push_to_buffer(mutation_fragment_v2(*_schema, _permit, full_partition(std::move(ps))));
+            _full_partition_open = true;
+        }
+        // Called for each pushed fragment when coalescing is enabled.
+        // Returns true if the fragment was consumed by coalescing, false if it
+        // has to be pushed as-is.
+        template<typename... Args>
+        bool coalesce_into_full_partition(Args&... args) {
+            using args_tuple = std::tuple<std::remove_cvref_t<Args>...>;
+            if constexpr (sizeof...(Args) == 3) {
+                using fragment_type = std::tuple_element_t<2, args_tuple>;
+                auto& fragment = std::get<2>(std::tie(args...));
+                if constexpr (std::same_as<fragment_type, partition_start>) {
+                    open_full_partition(std::move(fragment));
+                    return true;
+                } else if constexpr (std::same_as<fragment_type, clustering_row>) {
+                    if (absorb_into_open_full_partition(std::move(fragment))) {
+                        return true;
+                    }
+                } else if constexpr (std::same_as<fragment_type, partition_end>) {
+                    if (_full_partition_open) {
+                        _full_partition_open = false;
+                        return true;
+                    }
+                }
+            } else if constexpr (sizeof...(Args) == 1 && std::same_as<std::tuple_element_t<0, args_tuple>, mutation_fragment_v2>) {
+                auto& mf = std::get<0>(std::tie(args...));
+                switch (mf.mutation_fragment_kind()) {
+                case mutation_fragment_v2::kind::partition_start:
+                    // Reuse the fragment.
+                    maybe_close_open_full_partition();
+                    mf.convert_to_full_partition(*_schema);
+                    push_to_buffer(std::move(mf));
+                    _full_partition_open = true;
+                    return true;
+                case mutation_fragment_v2::kind::clustering_row:
+                    if (absorb_into_open_full_partition(std::move(mf).as_clustering_row())) {
+                        return true;
+                    }
+                    break;
+                case mutation_fragment_v2::kind::partition_end:
+                    if (_full_partition_open) {
+                        _full_partition_open = false;
+                        return true;
+                    }
+                    break;
+                default:
+                    break;
+                }
+            }
+            maybe_close_open_full_partition();
+            return false;
+        }
+        bool only_open_full_partition_in_buffer() const noexcept {
+            return _full_partition_open && _buffer.size() == 1;
+        }
+        // The only fragment left in the buffer is an open full_partition fragment,
+        // which the producer is still to complete: the consumer has to fill the
+        // buffer (see complete_front()) before it can consume it.
+        bool front_awaits_completion() const noexcept {
+            return only_open_full_partition_in_buffer() && !_end_of_stream;
+        }
+        // Lets the producer complete the open full_partition fragment at the
+        // front of the buffer.
+        future<> complete_front() {
+            const auto buffer_size_before = _buffer_size;
+            return fill_buffer().then([this, buffer_size_before] {
+                if (front_awaits_completion() && _buffer_size == buffer_size_before) [[unlikely]] {
+                    // The producer made no progress, e.g. because it does not
+                    // fill a non-empty buffer. Expose the partition in the regular form.
+                    close_open_full_partition();
+                }
+            });
+        }
+        // Makes sure an open full_partition fragment is not exposed to the
+        // consumer as the front of the buffer. This can happen only at the end of
+        // the stream, so only in forwarding mode, where partitions are not
+        // terminated by partition_end, and thus are never full_partition fragments.
+        void prepare_front_for_consumer() {
+            if (only_open_full_partition_in_buffer()) [[unlikely]] {
+                close_open_full_partition();
+            }
+        }
 
     public:
-        impl(schema_ptr s, reader_permit permit) : _buffer(permit), _schema(std::move(s)), _permit(std::move(permit)) { }
+        impl(schema_ptr s, reader_permit permit)
+            : _buffer(permit)
+            , _coalesce_full_partitions(s->clustering_key_size() == 0)
+            , _schema(std::move(s))
+            , _permit(std::move(permit))
+        { }
         virtual ~impl() {}
         virtual future<> fill_buffer() = 0;
         virtual future<> next_partition() = 0;
 
         bool is_end_of_stream() const { return _end_of_stream; }
         bool is_buffer_empty() const { return _buffer.empty(); }
-        bool is_buffer_full() const { return _buffer_size >= max_buffer_size_in_bytes; }
+        // An open full_partition fragment alone does not fill the buffer: the producer has to complete it.
+        bool is_buffer_full() const { return _buffer_size >= max_buffer_size_in_bytes && !only_open_full_partition_in_buffer(); }
         bool is_close_required() const { return _close_required; }
         void set_close_required() { _close_required = true; }
         static constexpr size_t default_max_buffer_size_in_bytes() { return 8 * 1024; }
 
         mutation_fragment_v2 pop_mutation_fragment() {
+            prepare_front_for_consumer();
             auto mf = std::move(_buffer.front());
             _buffer.pop_front();
             _buffer_size -= mf.memory_usage();
@@ -199,6 +350,9 @@ public:
                 }
                 return fill_buffer().then([this] { return operator()(); });
             }
+            if (front_awaits_completion()) [[unlikely]] {
+                return complete_front().then([this] { return operator()(); });
+            }
             return make_ready_future<mutation_fragment_v2_opt>(pop_mutation_fragment());
         }
 
@@ -216,12 +370,17 @@ public:
                         return make_ready_future<stop_iteration>(stop_iteration::no);
                     });
                 }
+                if (front_awaits_completion()) [[unlikely]] {
+                    return complete_front().then([] {
+                        return make_ready_future<stop_iteration>(stop_iteration::no);
+                    });
+                }
 
                 if constexpr (std::is_same_v<future<stop_iteration>, decltype(consumer(pop_mutation_fragment()))>) {
                     return consumer(pop_mutation_fragment());
                 } else {
                     auto result = stop_iteration::no;
-                    while ((result = consumer(pop_mutation_fragment())) != stop_iteration::yes && !is_buffer_empty() && !need_preempt()) {}
+                    while ((result = consumer(pop_mutation_fragment())) != stop_iteration::yes && !is_buffer_empty() && !front_awaits_completion() && !need_preempt()) {}
                     return make_ready_future<stop_iteration>(result);
                 }
             });
@@ -241,6 +400,10 @@ public:
                         return;
                     }
                     fill_buffer().get();
+                    continue;
+                }
+                if (front_awaits_completion()) [[unlikely]] {
+                    complete_front().get();
                     continue;
                 }
                 auto mf = pop_mutation_fragment();
@@ -386,12 +549,43 @@ public:
             return _buffer_size;
         }
 
-        tracked_buffer detach_buffer() noexcept {
+    private:
+        // Takes the open full_partition fragment (if any) out of the buffer, so the
+        // rest of the buffer can be handed over to the consumer. The producer is
+        // still to complete it, so it is put back by restore_open_full_partition().
+        mutation_fragment_v2_opt take_open_full_partition() {
+            if (!_full_partition_open) {
+                return {};
+            }
+            if (_end_of_stream) {
+                // Will not be completed (forwarding mode): hand it over in the regular form.
+                close_open_full_partition();
+                return {};
+            }
+            auto mf = std::move(_buffer.back());
+            _buffer.pop_back();
+            _buffer_size -= mf.memory_usage();
+            return mf;
+        }
+        void restore_open_full_partition(mutation_fragment_v2_opt mf) {
+            if (mf) {
+                push_to_buffer(std::move(*mf));
+            }
+        }
+    public:
+        tracked_buffer detach_buffer() {
+            auto open = take_open_full_partition();
             _buffer_size = 0;
-            return std::exchange(_buffer, tracked_buffer(tracking_allocator<mutation_fragment_v2>(_permit)));
+            auto buffer = std::exchange(_buffer, tracked_buffer(tracking_allocator<mutation_fragment_v2>(_permit)));
+            restore_open_full_partition(std::move(open));
+            return buffer;
         }
 
         void move_buffer_content_to(impl& other) {
+            auto open = take_open_full_partition();
+            // Fragments are appended to other's buffer, so its open full_partition
+            // fragment would not be the last one anymore.
+            other.maybe_close_open_full_partition();
             if (other._buffer.empty()) {
                 std::swap(_buffer, other._buffer);
                 other._buffer_size = std::exchange(_buffer_size, 0);
@@ -402,6 +596,7 @@ public:
                 _buffer.clear();
                 other._buffer_size += std::exchange(_buffer_size, 0);
             }
+            restore_open_full_partition(std::move(open));
         }
 
         std::exception_ptr get_abort_exception() const noexcept {
@@ -536,6 +731,9 @@ public:
 
     future<> fill_buffer() {
         _impl->set_close_required();
+        if (_impl->front_awaits_completion()) [[unlikely]] {
+            return _impl->complete_front();
+        }
         return _impl->fill_buffer();
     }
 
@@ -603,7 +801,9 @@ public:
     // There are no more fragments in the buffer and calling
     // fill_buffer() will not add any.
     bool is_end_of_stream() const { return _impl->is_end_of_stream() && is_buffer_empty(); }
-    bool is_buffer_empty() const { return _impl->is_buffer_empty(); }
+    // A full_partition fragment which the producer is still to complete is
+    // not visible to the consumer yet.
+    bool is_buffer_empty() const { return _impl->is_buffer_empty() || _impl->front_awaits_completion(); }
     bool is_buffer_full() const { return _impl->is_buffer_full(); }
     static constexpr size_t default_max_buffer_size_in_bytes() {
         return impl::default_max_buffer_size_in_bytes();
@@ -623,6 +823,7 @@ public:
     // The returned pointer is invalidated by any other non-const call to this object.
     future<mutation_fragment_v2*> peek() {
         if (!is_buffer_empty()) {
+            _impl->prepare_front_for_consumer();
             return make_ready_future<mutation_fragment_v2*>(&_impl->_buffer.front());
         }
         if (is_end_of_stream()) {
@@ -634,7 +835,10 @@ public:
     }
     // A peek at the next fragment in the buffer.
     // Cannot be called if is_buffer_empty() returns true.
-    const mutation_fragment_v2& peek_buffer() const { return _impl->_buffer.front(); }
+    const mutation_fragment_v2& peek_buffer() const {
+        _impl->prepare_front_for_consumer();
+        return _impl->_buffer.front();
+    }
     // The actual buffer size of the reader.
     // Although we consistently refer to this as buffer size throughout the code
     // we really use "buffer size" as the size of the collective memory
@@ -643,6 +847,7 @@ public:
         return _impl->buffer_size();
     }
     const tracked_buffer& buffer() const {
+        _impl->maybe_close_open_full_partition();
         return _impl->buffer();
     }
     // Detach the internal buffer of the reader.
@@ -650,7 +855,14 @@ public:
     // until is_buffer_empty() returns true.
     // The reader will need to allocate a new buffer on the next fill_buffer()
     // call.
-    tracked_buffer detach_buffer() noexcept {
+    tracked_buffer detach_buffer() {
+        return _impl->detach_buffer();
+    }
+    // Like detach_buffer(), but also detaches a full_partition fragment which
+    // the producer is yet to complete, in the regular form (without its
+    // partition_end). For consumers which discard the reader afterwards.
+    tracked_buffer detach_whole_buffer() {
+        _impl->maybe_close_open_full_partition();
         return _impl->detach_buffer();
     }
     // Moves the buffer content to `other`.

@@ -320,9 +320,10 @@ void test_range_reads(sstables::test_env& env, const dht::token& min, const dht:
         if (!mfopt) {
             break;
         }
-        BOOST_REQUIRE(mfopt->is_partition_start());
+        // The schema has no clustering columns, so partitions come as full_partition fragments.
+        BOOST_REQUIRE(mfopt->is_full_partition());
         BOOST_REQUIRE(count < expected_size);
-        BOOST_REQUIRE(std::vector<bytes>({expected.back()}) == mfopt->as_partition_start().key().key().explode());
+        BOOST_REQUIRE(std::vector<bytes>({expected.back()}) == mfopt->as_full_partition().key().key().explode());
         expected.pop_back();
         count++;
         mutations.next_partition().get();
