@@ -49,7 +49,25 @@ class mutation_reader_assertions {
     bool _exact = false; // Don't ignore irrelevant fragments
     tombstone _rt;
 private:
+    // Consuming the reader with consume() (e.g. in produces(const mutation&))
+    // lets it emit full_partition fragments. The assertions work on the regular
+    // form of partitions, so expand them.
+    void expand_full_partition() {
+        auto next = _reader.peek().get();
+        if (!next || !next->is_full_partition()) {
+            return;
+        }
+        const auto& s = *_reader.schema();
+        auto mf = _reader.pop_mutation_fragment();
+        auto row = mf.split_full_partition(s);
+        _reader.unpop_mutation_fragment(mutation_fragment_v2(s, _reader.permit(), partition_end{}));
+        if (row) {
+            _reader.unpop_mutation_fragment(mutation_fragment_v2(s, _reader.permit(), std::move(*row)));
+        }
+        _reader.unpop_mutation_fragment(std::move(mf));
+    }
     mutation_fragment_v2* peek_next() {
+        expand_full_partition();
         while (auto next = _reader.peek().get()) {
             // There is no difference between an empty row and a row that doesn't exist.
             // While readers that emit spurious empty rows may be wasteful, it is not
@@ -57,6 +75,7 @@ private:
             if (next->is_clustering_row() && next->as_clustering_row().empty()) {
                 testlog.trace("Received empty clustered row: {}", mutation_fragment_v2::printer(*_reader.schema(), *next));
                 _reader().get();
+                expand_full_partition();
                 continue;
             }
             // silently ignore rtcs that don't change anything
@@ -77,6 +96,7 @@ private:
                 rtc_mf.mutate_as_range_tombstone_change(*_reader.schema(), [tomb] (range_tombstone_change& rtc) { rtc.set_tombstone(tomb); });
                 if (tomb == _rt) {
                     testlog.trace("Received spurious rtcs, equivalent to: {}", mutation_fragment_v2::printer(*_reader.schema(), rtc_mf));
+                    expand_full_partition();
                     continue;
                 }
                 _reader.unpop_mutation_fragment(std::move(rtc_mf));
@@ -89,6 +109,8 @@ private:
     mutation_fragment_v2_opt read_next() {
         if (!_exact) {
             peek_next();
+        } else {
+            expand_full_partition();
         }
         auto next = _reader().get();
         if (next) {
