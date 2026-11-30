@@ -260,7 +260,10 @@ private:
                 }
             });
         if (progress) {
-            progress->advance(std::accumulate(downloaded_ssts.cbegin(), downloaded_ssts.cend(), 0., [](float acc, const auto& v) { return acc + v.size(); }));
+            // Count the input, not downloaded_ssts: the attach above moves the per-shard
+            // vectors out, so they are empty by now. Each input sstable is downloaded
+            // to exactly one shard, so the input size is the number attached.
+            progress->advance(sstables.size());
         }
     }
 
