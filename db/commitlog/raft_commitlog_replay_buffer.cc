@@ -27,6 +27,7 @@
 #include "idl/raft_storage.dist.impl.hh"
 
 #include <algorithm>
+#include <limits>
 #include <unordered_map>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/on_internal_error.hh>
@@ -83,7 +84,8 @@ std::unordered_map<raft::group_id, raft_commitlog_replay_buffer::hosted_group> b
             const auto gid = tablet_map.get_tablet_raft_info(tablet_id).group_id;
             result.emplace(gid, raft_commitlog_replay_buffer::hosted_group{
                     .tablet = locator::global_tablet_id{.table = tid, .tablet = tablet_id},
-                    .last_token = tablet_map.get_last_token(tablet_id)});
+                    .last_token = tablet_map.get_last_token(tablet_id),
+                    .range = tablet_map.get_token_range(tablet_id)});
         }
     }
     return result;
@@ -168,6 +170,7 @@ future<> raft_commitlog_replay_buffer::resolve_group(cql3::query_processor& qp, 
                 "system.raft_groups: the row is written before the group's first batch", group_id));
     }
     group.tablet = hosted.tablet;
+    group.range = hosted.range;
     // The truncate record is written once its entry is committed, so its index is a floor
     // too, and it can run ahead of the row's: the descriptor advances only when a segment
     // is released. Entries between the two would otherwise go back to raft as uncommitted
@@ -212,11 +215,21 @@ void raft_commitlog_replay_buffer::note_committed(group_state& group, const raft
     }
 }
 
+void raft_commitlog_replay_buffer::cut_at_seals_before(replica::database& db, group_state& group, raft::index_t idx) {
+    const auto newest_seal = group.ledger.newest_seal_before(idx);
+    // One cut covers all the seals passed since the last one, as no data lies between them.
+    if (newest_seal > group.cut_to) {
+        db.find_column_family(group.tablet.table).rotate_memtables(group.range);
+        group.cut_to = newest_seal;
+    }
+}
+
 future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db::system_keyspace& sys_ks,
         raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry) {
     if (!std::holds_alternative<raft::command>(entry->data)) {
         co_return;
     }
+    cut_at_seals_before(db, group, entry->idx);
     auto cmd = sc::detail::deserialize_raft_command(entry);
     if (auto* marker = std::get_if<sc::resize_marker>(&cmd.change)) {
         // Goes to the group's row, not the tablet, so a truncate above it drops nothing of it.
@@ -240,6 +253,12 @@ future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db
     if (entry->idx <= group.truncate.truncate_index) {
         // Dropped by the recorded truncate. Applying it would bring the data back.
         ++group.dropped_by_truncate;
+        co_return;
+    }
+    if (entry->idx <= group.cut_to) {
+        // A copy of a write applied before the cut at a seal. Applying it again would
+        // put it on the other side of the seal.
+        ++group.dropped_by_cut;
         co_return;
     }
     if (auto* write = std::get_if<sc::write_mutation>(&cmd.change)) {
@@ -365,7 +384,8 @@ future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::qu
 
     for (auto& entry : remaining_entries) {
         if (entry->idx <= group.commit_idx) {
-            // A copy of a committed entry is identical, so re-applying it is a no-op by timestamp.
+            // A copy of a committed entry is identical; apply_committed() keeps it on
+            // its side of the seals.
             note_committed(group, entry);
             co_await apply_committed(db, sys_ks, group_id, group, entry);
             ++group.applied;
@@ -447,6 +467,8 @@ future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3
     }
 
     for (auto& [group_id, group] : _groups) {
+        // The cut at a seal is made by the first entry past it, which the log may lack.
+        cut_at_seals_before(db, group, raft::index_t{std::numeric_limits<uint64_t>::max()});
         // The recovered floor is a real descriptor: every index at or below
         // commit_idx is committed, and commit_term is the term of the entry there.
         co_await service::strong_consistency::raft_groups_storage::store_descriptor(
@@ -480,9 +502,10 @@ future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3
                 group_data.entries.push_back(std::move(entry));
             }
         }
-        logger.debug("group {}: floor=({}, {}), applied={}, dropped_truncated={}, dropped_by_truncate={}, superseded={}, in_log={}",
+        logger.debug("group {}: floor=({}, {}), applied={}, dropped_truncated={}, dropped_by_truncate={}, dropped_by_cut={}, "
+                "superseded={}, in_log={}",
                 group_id, group.commit_idx, group.commit_term, group.applied, group.dropped_truncated, group.dropped_by_truncate,
-                group.superseded, group_data.entries.size());
+                group.dropped_by_cut, group.superseded, group_data.entries.size());
     }
     _groups.clear();
     logger.info("Raft groups commit log replayed data processing complete");

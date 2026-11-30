@@ -130,6 +130,8 @@ public:
     const std::optional<raft_seal>& promoted_seal() const noexcept {
         return _promoted_seal;
     }
+    // The newest seal below `idx`, pending or promoted; 0 when there is none.
+    raft::index_t newest_seal_before(raft::index_t idx) const;
 };
 
 // Ask table `id` to flush, in the background. `pos` only decides whether the
