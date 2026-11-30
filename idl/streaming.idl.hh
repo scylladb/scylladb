@@ -73,6 +73,11 @@ enum class stream_mutation_fragments_cmd : uint8_t {
     abort,
 };
 
+enum class stream_mutation_fragments_format : uint8_t {
+    v1,
+    v2,
+};
+
 enum class stream_mutation_fragments_status : int32_t {
     ok = 0,
     error = -1,
