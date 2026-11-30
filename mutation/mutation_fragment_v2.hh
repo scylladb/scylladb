@@ -14,7 +14,6 @@
 #include <fmt/core.h>
 #include <optional>
 #include <seastar/util/optimized_optional.hh>
-#include <seastar/core/future.hh>
 
 #include "reader_permit.hh"
 
@@ -181,55 +180,6 @@ public:
 template <> struct fmt::formatter<full_partition::printer> : fmt::formatter<string_view> {
     auto format(const full_partition::printer&, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
-
-// Feeds a full_partition fragment to a fragment consumer in the regular form:
-// calls its partition_start, clustering_row (if any) and partition_end
-// callbacks.
-//
-// The callbacks may return void, stop_iteration, future<> or future<stop_iteration>.
-// Consumption stops at the first callback which returns stop_iteration::yes; the
-// rest of the partition is then dropped, so this is only suitable for consumers
-// which don't resume consumption after stopping. Consumers attached to a reader
-// can use unpop_in_regular_form() instead.
-template <typename Consumer>
-auto consume_in_regular_form(Consumer& consumer, full_partition fp) {
-    using result_type = decltype(consumer.consume(std::declval<partition_end>()));
-    auto row = std::move(fp).take_row();
-    if constexpr (std::is_void_v<result_type>) {
-        consumer.consume(std::move(fp).take_start());
-        if (row) {
-            consumer.consume(std::move(*row));
-        }
-        return consumer.consume(partition_end{});
-    } else if constexpr (std::same_as<result_type, stop_iteration>) {
-        if (consumer.consume(std::move(fp).take_start()) == stop_iteration::yes) {
-            return stop_iteration::yes;
-        }
-        if (row && consumer.consume(std::move(*row)) == stop_iteration::yes) {
-            return stop_iteration::yes;
-        }
-        return consumer.consume(partition_end{});
-    } else if constexpr (std::same_as<result_type, seastar::future<>>) {
-        return consumer.consume(std::move(fp).take_start()).then([&consumer, row = std::move(row)] () mutable {
-            return row ? consumer.consume(std::move(*row)) : seastar::make_ready_future<>();
-        }).then([&consumer] {
-            return consumer.consume(partition_end{});
-        });
-    } else {
-        static_assert(std::same_as<result_type, seastar::future<stop_iteration>>);
-        return consumer.consume(std::move(fp).take_start()).then([&consumer, row = std::move(row)] (stop_iteration stop) mutable {
-            if (stop || !row) {
-                return seastar::make_ready_future<stop_iteration>(stop);
-            }
-            return consumer.consume(std::move(*row));
-        }).then([&consumer] (stop_iteration stop) {
-            if (stop) {
-                return seastar::make_ready_future<stop_iteration>(stop);
-            }
-            return consumer.consume(partition_end{});
-        });
-    }
-}
 
 template<typename T, typename ReturnType>
 concept MutationFragmentConsumerV2 =
