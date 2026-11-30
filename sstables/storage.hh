@@ -124,6 +124,13 @@ struct clone_cfg {
     // Tells only if the cluster allows reference sharing. The implementation decides
     // if the components of the source can be shared.
     bool may_use_reference_sharing = false;
+    // The components which the caller writes itself, they are not cloned. The clone
+    // misses them, so the caller must leave it unsealed. Not compatible with sharing.
+    std::unordered_set<component_type> excluded_components = {};
+    // The sstable_id of the clone, object storage only. If not set, a copied clone
+    // gets a new one. Not compatible with sharing: a shared clone keeps the sstable_id
+    // of the source.
+    std::optional<sstable_id> sid = {};
 };
 
 class storage {
@@ -141,10 +148,6 @@ class storage {
     }
 
 public:
-    // Clone an sstable to a new generation, linking or copying all components except those in excluded_components.
-    virtual future<> link_with_excluded_components(const sstable& sst, generation_type new_gen,
-            const std::unordered_set<component_type>& excluded_components,
-            sstable_id new_sid) const = 0;
     virtual ~storage() {}
 
     using sync_dir = bool_class<struct sync_dir_tag>; // meaningful only to filesystem storage
