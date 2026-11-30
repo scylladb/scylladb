@@ -23,7 +23,7 @@ future<> raft_resize_tracker::stop() {
 }
 
 void raft_resize_tracker::set_replacement_groups(raft::group_id parent_gid, const utils::small_vector<raft::group_id, 2>& new_gids) {
-    _resize_states.try_emplace(parent_gid);
+    _resize_states.try_emplace(parent_gid).first->second.replacement_groups = new_gids;
     for (const auto new_gid : new_gids) {
         _child_to_parent[new_gid] = parent_gid;
     }
@@ -130,6 +130,14 @@ std::optional<raft::group_id> raft_resize_tracker::get_parent_group(raft::group_
         return it->second;
     }
     return std::nullopt;
+}
+
+utils::small_vector<raft::group_id, 2> raft_resize_tracker::get_replacement_groups(raft::group_id parent_gid) const {
+    auto it = _resize_states.find(parent_gid);
+    if (it != _resize_states.end()) {
+        return it->second.replacement_groups;
+    }
+    return {};
 }
 
 } // namespace service::strong_consistency
