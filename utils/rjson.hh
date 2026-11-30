@@ -148,6 +148,12 @@ inline rjson::value empty_string() {
 // The representation is dense - without any redundant indentation.
 std::string print(const rjson::value& value, size_t max_nested_level = default_max_nested_level);
 
+// Like print(), but writes the members of every object, at any depth, in the
+// order of their names (compared byte by byte). Members with the same name
+// keep their order. A value whose objects are already in that order is
+// printed exactly as by print().
+std::string print_with_sorted_keys(const rjson::value& value, size_t max_nested_level = default_max_nested_level);
+
 // Writes the JSON value to the output_stream, similar to print() -> string, but
 // directly. Note this has potentially more data copy overhead and should be 
 // reserved for larger values where not creating huge linear strings is useful.
