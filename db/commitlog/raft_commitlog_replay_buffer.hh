@@ -83,6 +83,8 @@ public:
         // The last token of the tablet. Commitlog cleanup records are kept per
         // token range of a table, and the tablet's record covers this token.
         dht::token last_token;
+        // The tablet's token range, which a cut of its memtables covers.
+        dht::token_range range;
     };
 
 private:
@@ -90,6 +92,9 @@ private:
         // Set at the group's first batch, when its row is read.
         bool resolved = false;
         locator::global_tablet_id tablet{table_id{}, locator::tablet_id(0)};
+        dht::token_range range;
+        // The newest seal replay has cut the memtables at; see cut_at_seals_before().
+        raft::index_t cut_to{0};
 
         // The running commit index and the term of the entry at it.
         raft::index_t commit_idx{0};
@@ -114,12 +119,16 @@ private:
         // entries at or below its index and applies the truncate_commands above it.
         service::strong_consistency::truncate_record truncate;
         // The group's seals and the timestamp of its row's writes: the row's, changed by
-        // the entries replay reads, so that replay writes the row the way apply did.
+        // the entries replay reads, so that replay writes the row the way apply did and
+        // cuts the tablet's memtables where apply cut them. A seal's own entry can be
+        // gone while the data before it still has to be replayed, but then its row is
+        // flushed.
         service::strong_consistency::seal_ledger ledger;
 
         uint64_t applied = 0;
         uint64_t dropped_truncated = 0;
         uint64_t dropped_by_truncate = 0;
+        uint64_t dropped_by_cut = 0;
         uint64_t superseded = 0;
     };
 
@@ -144,6 +153,8 @@ private:
     // Apply one committed command entry: a write to its table's memtable, a resize marker
     // or a seal to the group's row in system.raft_groups, a truncate to the tablet. A write
     // the recorded truncate dropped is skipped.
+    // Cuts the tablet's memtables at the newest seal below `idx`, unless already cut there.
+    static void cut_at_seals_before(replica::database& db, group_state& group, raft::index_t idx);
     future<> apply_committed(replica::database& db, db::system_keyspace& sys_ks,
         raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 
