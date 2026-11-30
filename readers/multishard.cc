@@ -324,8 +324,15 @@ void evictable_reader::update_next_position() {
 
     auto rbegin = std::reverse_iterator(buffer().end());
     auto rend = std::reverse_iterator(buffer().begin());
-    if (auto pk_it = std::find_if(rbegin, rend, std::mem_fn(&mutation_fragment_v2::is_partition_start)); pk_it != rend) {
-        _last_pkey = pk_it->as_partition_start().key();
+    auto starts_partition = [] (const mutation_fragment_v2& mf) { return mf.is_partition_start() || mf.is_full_partition(); };
+    if (auto pk_it = std::find_if(rbegin, rend, starts_partition); pk_it != rend) {
+        _last_pkey = pk_it->is_partition_start() ? pk_it->as_partition_start().key() : pk_it->as_full_partition().key();
+    }
+
+    if (buffer().back().is_full_partition()) {
+        // The partition is complete.
+        _next_position_in_partition = position_in_partition::for_partition_start();
+        return;
     }
 
     const auto last_pos = buffer().back().position();
@@ -589,9 +596,10 @@ future<> evictable_reader::fill_buffer() {
                 && _tri_cmp(_next_position_in_partition, position_in_partition::before_all_clustered_rows()) > 0) {
             push_mutation_fragment(*_schema, _permit, range_tombstone_change{position_in_partition_view::before_key(_next_position_in_partition), {}});
         }
-        auto mf1 = co_await coroutine::try_future((*_reader)());
-        auto mf2 = co_await coroutine::try_future((*_reader)());
-        auto mf3 = co_await coroutine::try_future((*_reader)());
+        // Examined in the regular form of partitions.
+        auto mf1 = co_await coroutine::try_future(read_in_regular_form(*_reader));
+        auto mf2 = co_await coroutine::try_future(read_in_regular_form(*_reader));
+        auto mf3 = co_await coroutine::try_future(read_in_regular_form(*_reader));
         examine_first_fragments(mf1, mf2, mf3);
         if (mf3) {
             _reader->unpop_mutation_fragment(std::move(*mf3));
@@ -616,7 +624,7 @@ future<> evictable_reader::fill_buffer() {
     // * buffer().back().position() > _next_position_in_partition;
     // * _reader.peek()->position() > buffer().back().position();
     if (!is_buffer_empty() && buffer().back().is_range_tombstone_change()
-            && std::ranges::none_of(buffer(), std::mem_fn(&mutation_fragment_v2::is_partition_start))) {
+            && std::ranges::none_of(buffer(), [] (const mutation_fragment_v2& mf) { return mf.is_partition_start() || mf.is_full_partition(); })) {
         auto* next_mf = co_await _reader->peek();
 
         // First make sure we've made progress w.r.t. _next_position_in_partition.
@@ -844,7 +852,8 @@ future<remote_fill_buffer_result> shard_reader::fill_reader_buffer(evictable_rea
         bool reached_stop_token = false;
         while (!reader.is_buffer_empty()) {
             auto mf = reader.pop_mutation_fragment();
-            reached_stop_token |= mf.is_partition_start() && mf.as_partition_start().key().token() >= hint->stop_token;
+            reached_stop_token |= (mf.is_partition_start() && mf.as_partition_start().key().token() >= hint->stop_token)
+                    || (mf.is_full_partition() && mf.as_full_partition().key().token() >= hint->stop_token);
             buffer.push_back(std::move(mf));
             buffer_size += buffer.back().memory_usage();
         }
@@ -1192,8 +1201,8 @@ future<> multishard_combining_reader::fill_buffer() {
         }
 
         while (!reader.is_buffer_empty() && !is_buffer_full()) {
-            if (const auto& mf = reader.peek_buffer(); mf.is_partition_start()) {
-                const auto tok = mf.as_partition_start().key().token();
+            if (const auto& mf = reader.peek_buffer(); mf.is_partition_start() || mf.is_full_partition()) {
+                const auto tok = mf.is_partition_start() ? mf.as_partition_start().key().token() : mf.as_full_partition().key().token();
                 if (maybe_move_to_next_shard(&tok)) {
                     return make_ready_future<>();
                 }

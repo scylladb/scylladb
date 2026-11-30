@@ -147,7 +147,7 @@ class read_context : public reader_lifecycle_policy {
         size_t discarded_bytes = 0;
 
         void add(const mutation_fragment_v2& mf) {
-            partitions += unsigned(mf.is_partition_start());
+            partitions += unsigned(mf.is_partition_start() || mf.is_full_partition());
             ++fragments;
             bytes += mf.memory_usage();
         }
@@ -165,7 +165,7 @@ class read_context : public reader_lifecycle_policy {
             bytes += ps.memory_usage(s);
         }
         void add_discarded(const mutation_fragment_v2& mf) {
-            discarded_partitions += unsigned(mf.is_partition_start());
+            discarded_partitions += unsigned(mf.is_partition_start() || mf.is_full_partition());
             ++discarded_fragments;
             discarded_bytes += mf.memory_usage();
         }
@@ -434,8 +434,9 @@ read_context::dismantle_buffer_stats read_context::dismantle_combined_buffer(mut
     auto rit = std::reverse_iterator(combined_buffer.end());
     const auto rend = std::reverse_iterator(combined_buffer.begin());
     for (;rit != rend; ++rit) {
-        if (rit->is_partition_start()) {
-            const auto shard = sharder.shard_for_reads(rit->as_partition_start().key().token());
+        if (rit->is_partition_start() || rit->is_full_partition()) {
+            const auto& key = rit->is_partition_start() ? rit->as_partition_start().key() : rit->as_full_partition().key();
+            const auto shard = sharder.shard_for_reads(key.token());
 
             // It is possible that the reader this partition originates from
             // does not exist anymore. Either because we failed stopping it or
