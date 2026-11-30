@@ -227,18 +227,24 @@ async def test_empty_build_step_after_reshard(manager: ScyllaClusterManager):
 # an empty build step after reshard doesn't crash. This test verifies that a build paused
 # mid-progress (with saved progress token) resumes correctly on a differently-sharded node.
 # Migrated from dtest materialized_views_test.py::TestInterruptBuildProcess::test_interrupt_build_process_with_resharding_*_test
+# The second_view case reproduces SCYLLADB-6542.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-@pytest.mark.parametrize("smp_before,smp_after", [
-    (1, 2),   # increase shards
-    (2, 1),   # decrease shards
+@pytest.mark.parametrize("smp_before,smp_after,second_view", [
+    (1, 2, False),   # increase shards
+    (2, 1, False),   # decrease shards
+    (8, 2, True),    # decrease shards, with a second view that wrapped around the token ring
 ])
 @pytest.mark.parametrize("interrupt_resharding", [False, True])
-async def test_interrupt_build_with_resharding(manager: ManagerClient, smp_before: int, smp_after: int, interrupt_resharding: bool):
+async def test_interrupt_build_with_resharding(manager: ManagerClient, smp_before: int, smp_after: int, second_view: bool,
+                                               interrupt_resharding: bool):
     """Test that an interrupted MV build process resumes correctly after resharding.
 
     Scenarios:
     - interrupt_resharding=False: interrupt build, restart with different shard count, verify build resumes
     - interrupt_resharding=True: interrupt build, start resharding, interrupt resharding too, restart, verify
+    - second_view=True: create a second view after the first build step, so each shard starts it in
+      the middle of the token ring. Interrupt the build when every shard reached the end of the ring,
+      so the second view has next_token = minimum token on every shard.
     """
     cmdline_before = ['--smp', str(smp_before), '--logger-log-level', 'view=debug']
     cmdline_after = ['--smp', str(smp_after)]
@@ -253,7 +259,10 @@ async def test_interrupt_build_with_resharding(manager: ManagerClient, smp_befor
         # first build step saves progress instead of finishing the whole view. A shard
         # that finishes early only records next_token == first_token, which reshard()
         # skips on restart.
-        n_partitions = 128 * smp_before + 1
+        # With second_view, each shard needs between 129 and 256 rows, so that its second
+        # build step reaches the end of the token ring. The keys are fixed, so the count
+        # of rows on each shard is the same in every run.
+        n_partitions = 192 * smp_before if second_view else 128 * smp_before + 1
         await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.tab (key, c, v) VALUES ({i}, {i}, '{i}')") for i in range(n_partitions)])
 
         # Pause the view builder using injection to control build progress
@@ -273,6 +282,36 @@ async def test_interrupt_build_with_resharding(manager: ManagerClient, smp_befor
         # Block further build steps and release the current one
         await manager.api.enable_injection(server.ip_addr, "dont_start_build_step", one_shot=False)
         await manager.api.message_injection(server.ip_addr, "delay_finishing_build_step")
+
+        if second_view:
+            # Each shard registers mv2 at the token where its build step of mv stopped.
+            await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv2 AS SELECT * FROM {ks}.tab "
+                            "WHERE key IS NOT NULL AND c IS NOT NULL AND v IS NOT NULL PRIMARY KEY (c, key, v)")
+
+            async def mv2_rows():
+                return await cql.run_async(
+                    f"SELECT * FROM system.scylla_views_builds_in_progress WHERE keyspace_name = '{ks}' AND view_name = 'mv2' ALLOW FILTERING")
+
+            async def mv2_registered():
+                rows = await mv2_rows()
+                return (len(rows) == smp_before and all(r.first_token is not None for r in rows)) or None
+            await wait_for(mv2_registered, time.time() + 120)
+
+            # Let every shard do one more build step. The step reaches the end of the
+            # token ring, so mv is built and mv2 saves next_token = minimum token.
+            # A new injection is necessary, because the old one has a message already.
+            await manager.api.disable_injection(server.ip_addr, "delay_finishing_build_step")
+            await manager.api.enable_injection(server.ip_addr, "delay_finishing_build_step", one_shot=False)
+            await manager.api.disable_injection(server.ip_addr, "dont_start_build_step")
+
+            min_token = str(-2**63)
+            async def mv2_wrapped_around():
+                rows = await mv2_rows()
+                return (len(rows) == smp_before and all(r.next_token == min_token for r in rows)) or None
+            await wait_for(mv2_wrapped_around, time.time() + 120)
+
+            await manager.api.enable_injection(server.ip_addr, "dont_start_build_step", one_shot=False)
+            await manager.api.message_injection(server.ip_addr, "delay_finishing_build_step")
 
         # Stop the node
         logger.info(f"Stopping node. Resharding {smp_before} -> {smp_after}, interrupt_resharding={interrupt_resharding}")
@@ -306,6 +345,11 @@ async def test_interrupt_build_with_resharding(manager: ManagerClient, smp_befor
         base_rows = set(await cql.run_async(f"SELECT key, c, v FROM {ks}.tab"))
         view_rows = set(await cql.run_async(f"SELECT key, c, v FROM {ks}.mv"))
         assert view_rows == base_rows, f"View has {len(view_rows)} rows, base has {len(base_rows)} rows"
+
+        if second_view:
+            await wait_for_view(cql, 'mv2', 1)
+            view_rows = set(await cql.run_async(f"SELECT key, c, v FROM {ks}.mv2"))
+            assert view_rows == base_rows, f"View mv2 has {len(view_rows)} rows, base has {len(base_rows)} rows"
 
 # It may happen that a node fails to process an RPC request from the coordinator.
 # In that case, we would like to prevent sending more requests to it because
