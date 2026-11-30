@@ -175,6 +175,11 @@ struct fsm_config {
     // armed or the leader ticks, and replaced by fsm::set_priority_members(). Empty =>
     // ordinary Raft.
     std::vector<server_id> priority_members;
+    // Drop applied entries as soon as no member needs them: a follower drops
+    // all it applied but the last, a leader those every member has. A member
+    // that lags behind a new leader needs a snapshot, since followers keep
+    // only one entry.
+    bool drop_replicated_entries = false;
 };
 
 class fsm;
@@ -546,6 +551,10 @@ private:
     void become_leader();
 
     void become_candidate(bool is_prevote, bool is_leadership_transfer = false);
+
+    // With fsm_config::drop_replicated_entries, drop the trailing entries no
+    // member needs. Does nothing otherwise.
+    void drop_replicated_entries();
     // Send ping messages (append_reply rejected) to all peers to solicit
     // a response from the leader. Called from ping_leader() and tick().
     void send_ping_messages();
