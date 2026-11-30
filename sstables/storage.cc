@@ -69,7 +69,8 @@ private:
     future<> check_create_links_replay(const sstable& sst, const sstring& dst_dir, generation_type dst_gen, const std::vector<std::pair<sstables::component_type, sstring>>& comps) const;
     future<> remove_temp_dir();
     virtual future<> create_links(const sstable& sst, const std::filesystem::path& dir) const override;
-    future<> create_links_common(const sstable& sst, sstring dst_dir, generation_type dst_gen, link_mode mode) const;
+    future<> create_links_common(const sstable& sst, sstring dst_dir, generation_type dst_gen, link_mode mode,
+            const std::unordered_set<component_type>& excluded_components = {}) const;
     future<> touch_temp_dir(const sstable& sst);
     future<> move(const sstable& sst, sstring new_dir, generation_type generation, delayed_commit_changes* delay) override;
     future<> rename_new_file(const sstable& sst, sstring from_name, sstring to_name) const;
@@ -390,12 +391,15 @@ future<> filesystem_storage::check_create_links_replay(const sstable& sst, const
 /// \param mode - what will be done after all components were linked
 ///     mark_for_removal - mark the sstable for removal after linking it to the destination dst_dir
 ///     leave_unsealed - leaves the destination sstable unsealed
-future<> filesystem_storage::create_links_common(const sstable& sst, sstring dst_dir, generation_type generation, link_mode mode) const {
+/// \param excluded_components - the components which are not linked
+future<> filesystem_storage::create_links_common(const sstable& sst, sstring dst_dir, generation_type generation, link_mode mode,
+        const std::unordered_set<component_type>& excluded_components) const {
     // They're mutually exclusive, so we can assume only one is set.
     bool mark_for_removal = mode == link_mode::mark_for_removal;
     bool leave_unsealed = mode == link_mode::leave_unsealed;
-    sstlog.trace("create_links: {} -> {} generation={} mark_for_removal={}", sst.get_filename(), dst_dir, generation, mark_for_removal);
+    sstlog.trace("create_links: {} -> {} generation={} mark_for_removal={} excluded={}", sst.get_filename(), dst_dir, generation, mark_for_removal, excluded_components);
     auto comps = sst.all_components();
+    std::erase_if(comps, [&excluded_components] (const auto& p) { return excluded_components.contains(p.first); });
     co_await check_create_links_replay(sst, dst_dir, generation, comps);
     // TemporaryTOC is always first, TOC is always last
     auto dst = filename(sst, dst_dir, generation, component_type::TemporaryTOC);
@@ -437,28 +441,7 @@ future<> filesystem_storage::create_links(const sstable& sst, const std::filesys
 future<> filesystem_storage::link_with_excluded_components(const sstable& sst, generation_type new_gen,
         const std::unordered_set<component_type>& excluded_components,
         sstable_id) const {
-    sstlog.trace("link_with_excluded_components: {} -> generation={} excluded={}",
-            sst.get_filename(), new_gen, excluded_components);
-
-    auto dst_dir = _dir.native();
-    auto comps = sst.all_components();
-
-    auto dst_temp_toc = filename(sst, dst_dir, new_gen, component_type::TemporaryTOC);
-    co_await sst.sstable_write_io_check(idempotent_link_file, fmt::to_string(sst.filename(component_type::TOC)), std::move(dst_temp_toc));
-    co_await _dir.sync(sst._write_error_handler);
-
-    co_await parallel_for_each(comps, [&] (auto& p) {
-        auto& [comp_id, comp_name] = p;
-        if (excluded_components.contains(comp_id) || comp_id == component_type::TOC) {
-            return make_ready_future<>();
-        }
-        auto src = filename(sst, _dir.native(), sst._generation, comp_name);
-        auto dst = filename(sst, dst_dir, new_gen, comp_name);
-        return sst.sstable_write_io_check(idempotent_link_file, std::move(src), std::move(dst));
-    });
-
-    co_await _dir.sync(sst._write_error_handler);
-    sstlog.trace("link_with_excluded_components: {} -> generation={}: done", sst.get_filename(), new_gen);
+    return create_links_common(sst, _dir.native(), new_gen, link_mode::leave_unsealed, excluded_components);
 }
 
 future<> filesystem_storage::snapshot(const sstable& sst, sstring tag, incremental_backup incremental) const {
