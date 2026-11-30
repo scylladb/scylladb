@@ -2725,6 +2725,11 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             }).get();
             stop_signal.ready(false);
 
+            // The node may have learned cluster config while joining. Wait for it to be
+            // applied, so that what starts from here on, the protocol servers in particular,
+            // starts with it.
+            cluster_config_manager.local().refresh().get();
+
             if (should_self_heal_service_levels_version) {
                 checkpoint(stop_signal, "self-healing service levels version");
                 self_heal_service_levels_version(sys_ks.local(), qp.local(), group0_client, gossiper.local(), stop_signal.as_local_abort_source());
