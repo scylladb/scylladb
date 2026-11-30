@@ -32,6 +32,19 @@ static void validate_read_consistency_level(const db::consistency_level& cl) {
     }
 }
 
+// Whether the coordinator filter can drop single rows of the partition. The replica can't
+// filter: it returns the rows of the clustering slice, and process_results() filters them.
+// A restriction on a regular column can drop any row. So can a clustering restriction the
+// slice can't express, such as `c2 = 1` without a restriction on `c1`. The slice applies the
+// other clustering restrictions, `(c1, c2) > (1, 2)` included, so they drop no rows. A
+// restriction on a static column keeps or drops the whole partition.
+bool select_statement::filters_rows(const restrictions::select_restrictions& restrictions) {
+    const bool filters_regular_columns = std::ranges::any_of(restrictions.get_non_pk_restriction() | std::views::keys,
+            [] (const column_definition* col) { return col->is_regular(); });
+    return restrictions.need_filtering()
+            && (filters_regular_columns || restrictions.ck_restrictions_need_filtering());
+}
+
 future<::shared_ptr<result_message>> select_statement::do_execute(query_processor& qp,
         service::query_state& state, 
         const query_options& options) const
@@ -60,9 +73,18 @@ future<::shared_ptr<result_message>> select_statement::do_execute(query_processo
         query_id::create_null_id(),
         query::is_first_page::no,
         options.get_timestamp(state));
+    // With the limits, the replica would return the first rows of the slice rather than the
+    // first rows that pass the filter. When the filter can drop single rows, the replica reads
+    // the whole slice, and process_results() applies the limits after the filter.
+    auto replica_command = read_command;
+    if (_filters_rows) {
+        replica_command = make_lw_shared<query::read_command>(*read_command);
+        replica_command->set_row_limit(query::max_rows);
+        replica_command->slice.set_partition_row_limit(query::max_rows);
+    }
     const auto timeout = request_deadline(options, get_timeout(state.get_client_state(), options));
     auto [coordinator, holder] = qp.acquire_strongly_consistent_coordinator();
-    auto result_or_redirect = co_await coordinator.get().query(_query_schema, *read_command,
+    auto result_or_redirect = co_await coordinator.get().query(_query_schema, *replica_command,
         key_ranges, options.get_consistency(), state.get_trace_state(), timeout, state.get_client_state().get_abort_source(),
         tablet_version_block_for(state, options, may_use_token_aware_routing()));
 

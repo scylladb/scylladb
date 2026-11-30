@@ -16,6 +16,10 @@ namespace cql3::statements::strong_consistency {
 class select_statement : public cql3::statements::select_statement {
     using result_message = cql_transport::messages::result_message;
 
+    static bool filters_rows(const restrictions::select_restrictions& restrictions);
+
+    const bool _filters_rows = filters_rows(*_restrictions);
+
 public:
     using cql3::statements::select_statement::select_statement;
 
