@@ -1845,6 +1845,19 @@ async def mark_logs(manager: ScyllaClusterManager, servers) -> dict:
     return {s.server_id: ((log := await manager.server_open_log(s.server_id)), await log.mark()) for s in servers}
 
 
+async def wait_for_removenode_step(log, log_message: str, mark: int) -> None:
+    """Wait for the coordinator to log the given step of a removenode.
+
+    group0 also makes the stopped node a non-voter by itself, possibly before
+    the removenode starts. Matching that message would kill a node before the
+    removenode request exists, so wait for the removenode's own demotion,
+    which comes after it starts.
+    """
+    if "non-voter" in log_message:
+        mark, _ = await log.wait_for("raft_topology - updating topology state: start removenode", from_mark=mark)
+    await log.wait_for(log_message, from_mark=mark)
+
+
 async def wait_for_removenode(removed_node_id: str, log_marks: dict, timeout: float = 600) -> bool:
     """The dtests' wait_for_removenode(): whether the removenode succeeded,
     or else was rolled back or cancelled, as any node logs."""
@@ -1893,7 +1906,7 @@ async def test_no_garbage_members_left_after_abort_removenode_by_kill_coordinato
     log_marks = await mark_logs(manager, servers)
     removenode = asyncio.create_task(nodetool(manager, coordinator, "removenode", node3_hostid, check=False))
     log, mark = log_marks[coordinator.server_id]
-    await log.wait_for(log_message, from_mark=mark)
+    await wait_for_removenode_step(log, log_message, mark)
     await stop_node(manager, coordinator, gently=False, wait_other_notice=True)
     await start_node(manager, coordinator, wait_other_notice=True)
     await finder.wait_topology_coordinator_elected()
@@ -1937,7 +1950,7 @@ async def test_no_garbage_members_left_after_abort_removenode_by_kill_peer_node(
     log_marks = await mark_logs(manager, servers)
     removenode = asyncio.create_task(nodetool(manager, coordinator, "removenode", node3_hostid, check=False))
     log, mark = log_marks[coordinator.server_id]
-    await log.wait_for(log_message, from_mark=mark)
+    await wait_for_removenode_step(log, log_message, mark)
     await stop_node(manager, peers[0], gently=False, wait_other_notice=True)
     succeeded = await wait_for_removenode(node3_hostid, log_marks)
     await start_node(manager, peers[0], wait_other_notice=True)
