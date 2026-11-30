@@ -16,7 +16,6 @@
 #include "cql3/expr/temporary_allocator.hh"
 #include "schema/schema_fwd.hh"
 #include "query/query-result-reader.hh"
-#include "selector.hh"
 #include "cql3/column_specification.hh"
 #include "cql3/functions/function.hh"
 #include "cql3/values.hh"
@@ -25,11 +24,19 @@
 #include <seastar/core/thread.hh>
 #include <span>
 
+namespace data_dictionary {
+class database;
+}
+
 namespace cql3 {
 
 class result_set;
 class metadata;
 class query_options;
+
+namespace expr {
+class expression;
+}
 
 namespace restrictions {
 class select_restrictions;
@@ -39,6 +46,7 @@ namespace selection {
 
 class raw_selector;
 class result_set_builder;
+struct prepared_selector;
 
 // Supplies external values: read-only per-row input that doesn't come from the
 // base table, such as a BM25 relevance score or an ANN similarity score returned
