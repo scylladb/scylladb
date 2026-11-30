@@ -117,17 +117,21 @@ async def test_cluster_config_auto_repair_table_scope_persistence(manager: Scyll
 
 @pytest.mark.asyncio
 async def test_auto_scrub_period_reaches_existing_and_new_tables(manager: ScyllaClusterManager) -> None:
-    server = await manager.server_add()
+    # The default period is logged at debug level only.
+    server = await manager.server_add(cmdline=['--logger-log-level', 'table=debug'])
     await manager.driver_connect()
     cql, _ = await manager.get_ready_cql([server])
     log = await manager.server_open_log(server.server_id)
 
     await cql.run_async("CREATE KEYSPACE ks_scrub WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    mark = await log.mark()
     await cql.run_async("CREATE TABLE ks_scrub.before (pk int PRIMARY KEY)")
+    await log.wait_for("Automatic scrub period for ks_scrub.before set to 86400s", from_mark=mark)
 
     mark = await log.mark()
-    await cql.run_async("ALTER CLUSTER WITH auto_scrub_period_seconds = 86400")
-    await log.wait_for("Automatic scrub period for ks_scrub.before set to 86400s", from_mark=mark)
+    # Not the 86400 default: the table already has that period, so setting it would log nothing.
+    await cql.run_async("ALTER CLUSTER WITH auto_scrub_period_seconds = 172800")
+    await log.wait_for("Automatic scrub period for ks_scrub.before set to 172800s", from_mark=mark)
 
     # A table created after the value was already stored still receives it: CREATE TABLE
     # writes system_schema.scylla_tables, which is itself a cluster-config table, so the
@@ -135,7 +139,7 @@ async def test_auto_scrub_period_reaches_existing_and_new_tables(manager: Scylla
     # value to compare against.
     mark = await log.mark()
     await cql.run_async("CREATE TABLE ks_scrub.after (pk int PRIMARY KEY)")
-    await log.wait_for("Automatic scrub period for ks_scrub.after set to 86400s", from_mark=mark)
+    await log.wait_for("Automatic scrub period for ks_scrub.after set to 172800s", from_mark=mark)
 
 
 @pytest.mark.asyncio
@@ -153,8 +157,8 @@ async def test_auto_scrub_period_narrower_scope_wins_at_the_consumer(manager: Sc
     await log.wait_for("Automatic scrub period for ks_scrub.tbl set to 604800s", from_mark=mark)
 
     mark = await log.mark()
-    await cql.run_async("ALTER KEYSPACE ks_scrub WITH auto_scrub_period_seconds = 86400")
-    await log.wait_for("Automatic scrub period for ks_scrub.tbl set to 86400s", from_mark=mark)
+    await cql.run_async("ALTER KEYSPACE ks_scrub WITH auto_scrub_period_seconds = 172800")
+    await log.wait_for("Automatic scrub period for ks_scrub.tbl set to 172800s", from_mark=mark)
 
     mark = await log.mark()
     await cql.run_async("ALTER TABLE ks_scrub.tbl WITH auto_scrub_period_seconds = 3600")
@@ -169,7 +173,7 @@ async def test_auto_scrub_period_narrower_scope_wins_at_the_consumer(manager: Sc
     # Removing the table override falls back to the keyspace value.
     mark = await log.mark()
     await cql.run_async("ALTER TABLE ks_scrub.tbl WITH auto_scrub_period_seconds = null")
-    await log.wait_for("Automatic scrub period for ks_scrub.tbl set to 86400s", from_mark=mark)
+    await log.wait_for("Automatic scrub period for ks_scrub.tbl set to 172800s", from_mark=mark)
 
 
 @pytest.mark.asyncio
@@ -186,7 +190,7 @@ async def test_auto_scrub_period_is_reapplied_after_restart(manager: ScyllaClust
     await log.wait_for("Automatic scrub period for ks_scrub.tbl set to 43200s", from_mark=mark)
 
     # The period lives only in memory on replica::table, so a restarted node must rebuild it
-    # from the stored override rather than come back with automatic scrub silently off.
+    # from the stored override rather than come back with the default period.
     mark = await log.mark()
     await manager.server_restart(server.server_id)
     await manager.driver_connect()

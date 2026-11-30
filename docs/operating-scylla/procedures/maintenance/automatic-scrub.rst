@@ -38,8 +38,9 @@ in the sstable during a regular compaction, the malformed input sstable will be 
 
    Sstables without a ``scrub_time`` value are considered not validated. Additionally, if they
    lack component digests, they will be rewritten by scrub in ``ABORT`` mode.
-   Consequently, enabling automatic scrub for the first time may cause a large number of
-   sstable rewrites.
+   Consequently, enabling automatic scrub for the first time, including by upgrading to a
+   version where it is enabled by default, may cause a large number of sstable rewrites.
+   These are paced, see `Pacing`_.
 
 Pacing
 ------
@@ -75,14 +76,15 @@ Setting the scrub period
 ------------------------
 
 Automatic scrub is controlled by the ``auto_scrub_period_seconds``
-:doc:`cluster configuration option </cql/cluster-config>`. To enable it for the whole cluster:
+:doc:`cluster configuration option </cql/cluster-config>`. It is enabled by default, with a
+period of ``86400`` (one day). To change the period for the whole cluster:
 
 .. code-block:: cql
 
-    ALTER CLUSTER WITH auto_scrub_period_seconds = 86400;
+    ALTER CLUSTER WITH auto_scrub_period_seconds = 172800;
 
 The period is given in seconds and must be at least ``3600`` (one hour). To disable it,
-set it to ``0`` (the default). The option can also be set for a single
+set it to ``0``. The option can also be set for a single
 keyspace or table: a value set on a ``TABLE`` overrides the one set on its ``KEYSPACE``,
 which overrides the ``CLUSTER`` value. See :doc:`Cluster configuration </cql/cluster-config>`
 for how scopes are resolved.

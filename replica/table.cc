@@ -63,6 +63,7 @@
 #include "gms/feature_service.hh"
 #include "cdc/log.hh"
 #include "db/config.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/commitlog/commitlog.hh"
 #include "utils/lister.hh"
 #include "dht/token.hh"
@@ -5752,7 +5753,14 @@ void table::set_scrub_period(std::optional<std::chrono::seconds> period) {
         return;
     }
     _scrub_period = period;
-    if (period) {
+    static const std::chrono::seconds default_period(db::cluster_config_registry::to_integer(
+            *db::cluster_config_registry::find(db::cluster_config_registry::option_name::auto_scrub_period_seconds), std::nullopt));
+    if (period && *period == default_period) {
+        // The default reaches every table at boot; logging it at info would flood the log.
+        if (this_shard_id() == 0) {
+            tlogger.debug("Automatic scrub period for {}.{} set to {}", _schema->ks_name(), _schema->cf_name(), *period);
+        }
+    } else if (period) {
         tlogger.info0("Automatic scrub period for {}.{} set to {}", _schema->ks_name(), _schema->cf_name(), *period);
     } else {
         tlogger.info0("Automatic scrub disabled for {}.{}", _schema->ks_name(), _schema->cf_name());

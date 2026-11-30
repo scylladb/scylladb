@@ -93,7 +93,7 @@ constexpr std::array registry_options = {
         .description = "If set to a positive value, every sstable which was written or validated more than this "
                 "many seconds ago will be scheduled for automatic scrub. Set to 0 to disable automatic scrub",
         .scopes = table_oriented_scopes,
-        .default_value = int64_t(0),
+        .default_value = int64_t(86400),
         .custom_parser = parse_auto_scrub_period_seconds,
         .custom_expected_description = "0 or an integer from 3600 to 4294967295",
     },

@@ -215,7 +215,7 @@ Available options
      - integer
      - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
      - Schedule every sstable written or validated more than this many seconds ago for scrub.
-       Accepts ``0`` or ``3600`` to ``4294967295``. Default: ``0``. ``0`` disables automatic scrub
+       Accepts ``0`` or ``3600`` to ``4294967295``. Default: ``86400``. ``0`` disables automatic scrub
        at that scope even if a broader scope enabled it, whereas ``NULL`` removes the value and
        falls back to the broader scope. See
        :doc:`Automatic Scrub </operating-scylla/procedures/maintenance/automatic-scrub>`.
