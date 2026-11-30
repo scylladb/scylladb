@@ -18,6 +18,27 @@
 #include "message/messaging_service.hh"
 #include "utils/bit_cast.hh"
 
+static bool is_valid(partition_region region) {
+    switch (region) {
+    case partition_region::partition_start:
+    case partition_region::static_row:
+    case partition_region::clustered:
+    case partition_region::partition_end:
+        return true;
+    }
+    return false;
+}
+
+static bool is_valid(bound_weight weight) {
+    switch (weight) {
+    case bound_weight::before_all_prefixed:
+    case bound_weight::equal:
+    case bound_weight::after_all_prefixed:
+        return true;
+    }
+    return false;
+}
+
 service::pager::paging_state::paging_state(partition_key pk,
         std::optional<clustering_key> ck,
         uint32_t rem_low_bits,
@@ -74,13 +95,22 @@ lw_shared_ptr<const service::pager::paging_state> service::pager::paging_state::
     // skip 4 bytes that contain format id
     seastar::simple_input_stream in(reinterpret_cast<char*>(data.value().begin() + sizeof(uint32_t)), data.value().size() - sizeof(uint32_t));
 
+    lw_shared_ptr<const paging_state> state;
     try {
-        return make_lw_shared<paging_state>(ser::deserialize(in, std::type_identity<paging_state>()));
+        state = make_lw_shared<paging_state>(ser::deserialize(in, std::type_identity<paging_state>()));
     } catch (...) {
         std::throw_with_nested(
                 exceptions::protocol_exception(
                         "Invalid value for the paging state"));
     }
+
+    // The region and the weight are cast from raw bytes without a range check.
+    auto pos = state->get_position_in_partition();
+    bool key_matches_region = pos.has_key() == (pos.region() == partition_region::clustered);
+    if (!is_valid(pos.region()) || !is_valid(pos.get_bound_weight()) || !key_matches_region) {
+        throw exceptions::protocol_exception("Invalid position in the paging state");
+    }
+    return state;
 }
 
 bytes_opt service::pager::paging_state::serialize() const {
