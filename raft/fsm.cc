@@ -349,7 +349,7 @@ void fsm::become_follower(server_id leader) {
     if (leader == _my_id) {
         on_internal_error(logger, "fsm cannot become a follower of itself");
     }
-    if (!std::holds_alternative<follower>(_state)) {
+    if (!is_follower() || current_leader() != leader) {
         mark_state_changed();
     }
     // Note that current state should be destroyed only after the new one is
