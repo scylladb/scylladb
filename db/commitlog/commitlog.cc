@@ -367,6 +367,9 @@ public:
         // they have to count every file that is still on disk.
         uint64_t active_size = 0;
         uint64_t wasted_size = 0;
+        // Set for a segment that entered _segments. A file from before start
+        // has none: its id can be another shard's (see shard_deleting_segment()).
+        std::optional<segment_id_type> id;
     };
     // Orders the disposal of segment files: only the front file is disposed
     // of, and only once it is set (see dispose_files()). Holds, in id order,
@@ -1643,11 +1646,11 @@ public:
 };
 
 db::replay_position db::commitlog::segment_manager::min_position() const {
-    if (_segments.empty()) {
-        return {_ids, 0};
-    } else {
-        return {_segments.front()->_desc.id, 0};
-    }
+    // A segment's slot outlives its place in _segments and goes only once its
+    // file is removed or renamed and the change is synced. Only files from
+    // before start come before the first slot with an id.
+    auto it = std::ranges::find_if(_slots, [] (const segment_slot& s) { return s.id.has_value(); });
+    return {it == _slots.end() ? _ids : *it->id, 0};
 }
 
 db::replay_position db::commitlog::segment_manager::current_position() const {
@@ -2696,6 +2699,7 @@ future<db::commitlog::segment_manager::sseg_ptr> db::commitlog::segment_manager:
         // The slot comes first: if push_back() throws, ~segment still sets
         // the slot's file.
         s->_slot = &_slots.emplace_back();
+        s->_slot->id = s->_desc.id;
         _segments.push_back(s);
         _segments.back()->reset_sync_time();
     }
