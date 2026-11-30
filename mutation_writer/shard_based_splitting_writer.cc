@@ -36,11 +36,15 @@ public:
         , _shards(this_smp_shard_count())
     {}
 
-    future<> consume(partition_start&& ps) {
-        _current_shard = dht::static_shard_of(*_schema, ps.key().token()); // FIXME: Use table sharder
+    void select_shard(const dht::decorated_key& dk) {
+        _current_shard = dht::static_shard_of(*_schema, dk.token()); // FIXME: Use table sharder
         if (!_shards[_current_shard]) {
             _shards[_current_shard] = shard_writer(_schema, _permit, _consumer);
         }
+    }
+
+    future<> consume(partition_start&& ps) {
+        select_shard(ps.key());
         return write_to_shard(mutation_fragment_v2(*_schema, _permit, std::move(ps)));
     }
 
@@ -60,8 +64,9 @@ public:
         return write_to_shard(mutation_fragment_v2(*_schema, _permit, std::move(pe)));
     }
 
-    future<> consume(full_partition fp) {
-        return consume_in_regular_form(*this, std::move(fp));
+    future<> consume(full_partition&& fp) {
+        select_shard(fp.key());
+        return write_to_shard(mutation_fragment_v2(*_schema, _permit, std::move(fp)));
     }
 
     future<> consume_end_of_stream() {
