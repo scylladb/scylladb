@@ -828,30 +828,41 @@ SEASTAR_TEST_CASE(test_groups_erase_persisted_state_isolation) {
     });
 }
 
-// Test that erase_persisted_state() deletes a resize marker stamped by a clock ahead of this
-// node's once it is given the marker's timestamp, and only then.
-SEASTAR_TEST_CASE(test_groups_erase_persisted_state_above_markers) {
+// A resize marker applied after an erase stamped ahead of this node's clock, as after a
+// backwards clock step, survives it: the marker is written at the row's counter, which is seeded
+// above the erase. It holds the leader's timestamp, and a later erase takes it with the row.
+SEASTAR_TEST_CASE(test_groups_resize_marker_after_erase_ahead) {
     return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
         cql3::query_processor& qp = env.local_qp();
         raft::group_id gid{utils::UUID_gen::get_time_UUID()};
         const auto ahead = api::new_timestamp()
                 + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(1)).count();
-
-        co_await qp.execute_internal(
-                "INSERT INTO system.raft_groups (shard, group_id, end_resize) VALUES (?, ?, true) USING TIMESTAMP ?",
-                {int16_t(test_shard), gid.id, ahead}, cql3::query_processor::cache_internal::no);
-        const auto marker_present = [&] () -> future<bool> {
+        const auto load_marker = [&] () -> future<std::optional<api::timestamp_type>> {
             auto rs = co_await qp.execute_internal(
                     "SELECT end_resize FROM system.raft_groups WHERE shard = ? AND group_id = ?",
                     {int16_t(test_shard), gid.id}, cql3::query_processor::cache_internal::no);
-            co_return !rs->empty() && rs->one().has("end_resize");
+            if (rs->empty() || !rs->one().has("end_resize")) {
+                co_return std::nullopt;
+            }
+            co_return rs->one().get_as<api::timestamp_type>("end_resize");
         };
 
-        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
-        BOOST_CHECK(co_await marker_present());
+        co_await qp.execute_internal(
+                "DELETE FROM system.raft_groups USING TIMESTAMP ? WHERE shard = ? AND group_id = ?",
+                {ahead, int16_t(test_shard), gid.id}, cql3::query_processor::cache_internal::no);
 
-        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard, ahead);
-        BOOST_CHECK(!co_await marker_present());
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                *env.local_db().commitlog(), table_id(utils::UUID_gen::get_time_UUID()), {});
+        co_await storage.load_snapshot_descriptor();
+        const resize_marker marker{.kind = resize_marker_kind::end_resize, .timestamp = ahead};
+        auto m = make_resize_marker_mutation(gid, test_shard, marker, storage.next_row_timestamp());
+        co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        const auto loaded = co_await load_marker();
+        BOOST_REQUIRE(loaded);
+        BOOST_CHECK_EQUAL(*loaded, ahead);
+
+        co_await raft_groups_storage::erase_persisted_state(qp, gid, test_shard);
+        BOOST_CHECK(!co_await load_marker());
     });
 }
 
