@@ -2969,11 +2969,14 @@ future<uint64_t> sstable::validate(reader_permit permit, abort_source& abort,
                 ++errors;
             }
 
-            if (mf.is_partition_start()) {
-                const auto& ps = mf.as_partition_start();
-                if (auto res = validator(ps.key()); !res) {
+            if (mf.is_partition_start() || mf.is_full_partition()) {
+                const auto& key = mf.is_partition_start() ? mf.as_partition_start().key() : mf.as_full_partition().key();
+                if (auto res = validator(key); !res) {
                     error_handler(res.what());
-                    validator.reset(ps.key());
+                    validator.reset(key);
+                    if (mf.is_full_partition()) {
+                        validator.reset(mf);
+                    }
                     ++errors;
                 }
             }
