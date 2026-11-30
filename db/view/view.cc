@@ -90,6 +90,7 @@
 #include "cartesian_product.hh"
 #include "idl/view.dist.hh"
 #include "cql3/query_processor.hh"
+#include "schema/schema_builder.hh"
 
 using namespace std::chrono_literals;
 

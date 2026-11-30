@@ -64,6 +64,7 @@
 #include <atomic>
 #include "utils/assert.hh"
 #include "cql3/query_processor.hh"
+#include "cql3/statements/ks_prop_defs.hh"
 
 namespace service {
 // Test access to the private storage_service::topology_state_load()

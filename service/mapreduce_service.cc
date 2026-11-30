@@ -49,6 +49,7 @@
 #include "cql3/expr/expr-utils.hh"
 #include "service/topology_state_machine.hh"
 #include "locator/tablets.hh"
+#include "cql3/selection/selector.hh"
 
 namespace service {
 

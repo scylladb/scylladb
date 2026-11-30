@@ -33,6 +33,7 @@
 #include "service/migration_manager.hh"
 #include "replica/database.hh"
 #include "cql3/cql_config.hh"
+#include "cql3/selection/raw_selector.hh"
 
 namespace cql3 {
 

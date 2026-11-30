@@ -35,6 +35,8 @@
 #include "cql3/functions/first_function.hh"
 #include "cql3/functions/aggregate_fcts.hh"
 #include "cql3/prepare_context.hh"
+#include "cql3/query_options.hh"
+#include "cql3/expr/unset.hh"
 
 namespace cql3 {
 namespace expr {
