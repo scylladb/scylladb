@@ -727,7 +727,19 @@ public:
             return make_ready_future<stop_iteration>(stop_iteration::yes);
         }
         _last_kind = mf.mutation_fragment_kind();
-        return std::move(mf).consume(_consumer);
+        switch (mf.mutation_fragment_kind()) {
+        case mutation_fragment_v2::kind::partition_start:
+            return _consumer.consume(std::move(mf).as_partition_start());
+        case mutation_fragment_v2::kind::static_row:
+            return _consumer.consume(std::move(mf).as_static_row());
+        case mutation_fragment_v2::kind::clustering_row:
+            return _consumer.consume(std::move(mf).as_clustering_row());
+        case mutation_fragment_v2::kind::range_tombstone_change:
+            return _consumer.consume(std::move(mf).as_range_tombstone_change());
+        case mutation_fragment_v2::kind::partition_end:
+            return _consumer.consume(std::move(mf).as_end_of_partition());
+        }
+        abort();
     }
 };
 
