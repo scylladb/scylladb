@@ -1381,8 +1381,9 @@ future<> view_update_builder::close() noexcept {
 }
 
 future<stop_iteration> view_update_builder::read_both_next_fragments(stop_iteration si) {
-    auto existings_f = _existing_reader ? (*_existing_reader)() : make_ready_future<mutation_fragment_v2_opt>();
-    return when_all(_update_reader(), std::move(existings_f)).then([this, si] (auto&& fragments) mutable {
+    // The builder works on the regular form of partitions.
+    auto existings_f = _existing_reader ? read_in_regular_form(*_existing_reader) : make_ready_future<mutation_fragment_v2_opt>();
+    return when_all(read_in_regular_form(_update_reader), std::move(existings_f)).then([this, si] (auto&& fragments) mutable {
         _update_fragment = std::move(std::get<0>(fragments).get());
         _existing_fragment = std::move(std::get<1>(fragments).get());
         return si;
@@ -1390,7 +1391,7 @@ future<stop_iteration> view_update_builder::read_both_next_fragments(stop_iterat
 }
 
 future<stop_iteration> view_update_builder::read_next_update_fragment(stop_iteration si) {
-    return _update_reader().then([this, si] (auto&& update) mutable {
+    return read_in_regular_form(_update_reader).then([this, si] (auto&& update) mutable {
         _update_fragment = std::move(update);
         return si;
     });
@@ -1400,7 +1401,7 @@ future<stop_iteration> view_update_builder::read_next_existing_fragment(stop_ite
     if (!_existing_reader) {
         return make_ready_future<stop_iteration>(si);
     }
-    return (*_existing_reader)().then([this, si] (auto&& existing) mutable {
+    return read_in_regular_form(*_existing_reader).then([this, si] (auto&& existing) mutable {
         _existing_fragment = std::move(existing);
         return si;
     });
