@@ -137,7 +137,8 @@ def check_enforced(cql, username, permission, resource, function):
     revoke(cql, permission, resource, username)
     eventually_unauthorized(function)
 
-def test_user_displays_as_authenticated(cql):
+# scylla_only: system.clients and its connection_stage column are Scylla's.
+def test_user_displays_as_authenticated(cql, scylla_only):
     with new_session(cql, "cassandra") as user_session_1:
         with new_session(cql, "cassandra") as user_session_2:
             with new_session(cql, "cassandra") as user_session_3:
@@ -230,7 +231,9 @@ def test_udf_permissions_serialization(cql):
                     for permission in permissions:
                         cql.execute(f"GRANT {permission} ON {resource} TO {user}")
 
-                permissions = {row.resource: row.permissions for row in cql.execute(f"SELECT * FROM system.role_permissions")}
+                # Cassandra keeps the same rows in system_auth.
+                perms_table = 'system.role_permissions' if is_scylla(cql) else 'system_auth.role_permissions'
+                permissions = {row.resource: row.permissions for row in cql.execute(f"SELECT * FROM {perms_table} WHERE role = '{user}'")}
                 assert permissions['functions'] == set(['ALTER', 'AUTHORIZE', 'CREATE', 'DROP', 'EXECUTE'])
                 assert permissions[f'functions/{keyspace}'] == set(['ALTER', 'AUTHORIZE', 'CREATE', 'DROP', 'EXECUTE'])
                 assert permissions[f'functions/{keyspace}/{div_fun}[org.apache.cassandra.db.marshal.LongType^org.apache.cassandra.db.marshal.Int32Type]'] == set(['ALTER', 'AUTHORIZE', 'DROP', 'EXECUTE'])
