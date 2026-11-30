@@ -97,7 +97,7 @@ import humanfriendly
 import treelib
 
 from scripts import coverage
-from test import ALL_MODES, HOST_ID, TOP_SRC_DIR, path_to, DEBUG_MODES, SANITIZE_MODE
+from test import ALL_MODES, BUILD_DIR, HOST_ID, TOP_SRC_DIR, path_to, use_traditional_build, DEBUG_MODES, SANITIZE_MODE
 from test.pylib import coverage_utils, lcov_utils
 from test.pylib.runner import drop_disabled_tests
 from test.pylib.util import LogPrefixAdapter, get_configured_modes, palette
@@ -499,9 +499,14 @@ async def main() -> int:
                            "Alternatively you can check with --list option if there any errors."))
     if options.coverage_report:
         for mode in options.coverage_modes:
+            def suite_build_dir(suite: str) -> str:
+                # path_to() takes the path of a file: the cmake build puts the mode
+                # directory between the suite's directory and the file name.
+                return os.path.dirname(path_to(mode, "test", suite, "combined_tests"))
             coverage.generate_coverage_report(
                 str(coverage_utils.coverage_dir(pathlib.Path(options.tmpdir) / mode)),
                 path_to(mode, "test"),
+                suite_build_dir = suite_build_dir,
             )
 
     if options.coverage:
@@ -520,8 +525,12 @@ async def process_coverage(options):
     concurrency = max(int(multiprocessing.cpu_count() * 0.75), 1)
     logger.info(f"Processing coverage information for modes: {modes_for_coverage}, using {concurrency} cpus")
     semaphore = asyncio.Semaphore(concurrency)
-    build_paths = [pathlib.Path(f"build/{mode}") for mode in modes_for_coverage]
-    paths_for_id_search = [bp / p for bp, p in itertools.product(build_paths, ["scylla", "test", "seastar"])]
+    paths_for_id_search = [path_to(mode, p) for mode, p in itertools.product(modes_for_coverage, ["scylla", "seastar"])]
+    for mode in modes_for_coverage:
+        if use_traditional_build():
+            paths_for_id_search.append(path_to(mode, "test"))
+        else: # cmake puts the mode directory below each suite's directory
+            paths_for_id_search.extend(BUILD_DIR.glob(f"test/*/{ALL_MODES[mode]}"))
     logger.info("Getting binary ids for coverage conversion...")
     files_to_ids_map = await coverage_utils.get_binary_ids_map(paths = paths_for_id_search,
                                                                filter = coverage_utils.PROFILED_ELF_TYPES,
