@@ -811,13 +811,16 @@ private:
     futurize_t<std::invoke_result_t<Func&, seastar::input_stream<char>&>>
     with_segment_input_stream(log_segment_id segment_id, size_t buffer_size, Func fn);
 
-    // Returns the ids of the segments of the group that `filter` accepts. The caller must keep
-    // compaction of the group disabled, so that no segment leaves the group and the positions in
-    // the segment set stay valid while the walk yields.
+    // Returns the ids of the segments of the group that `filter` accepts.
+    // The walk reads the segments by their positions in the segment set and yields between them.
+    // Compaction, split compaction, an erase and a merge take segments out of the group, which moves
+    // other segments to new positions. So the caller must keep compaction of the group disabled,
+    // which also stops split compaction, must hold the erase semaphore of the index of the group,
+    // and must not merge the group during the walk.
     template <std::predicate<const segment_descriptor&> Filter>
     future<utils::chunked_vector<log_segment_id>> collect_segment_ids(logstor_group&, Filter filter);
     // Returns the ids of all the segments of the group.
-    // The caller must keep compaction of the group disabled, as for the form with a filter.
+    // The caller has the same duties as for the form with a filter.
     future<utils::chunked_vector<log_segment_id>> collect_segment_ids(logstor_group&);
     // Returns `segment_ids` in the order of the buckets of the free space histogram, the bucket of
     // the least utilized segments first.
@@ -1822,8 +1825,11 @@ future<> segment_manager_impl::free_erased_segments(logstor_group& group, bool s
 
     // Collect the segments before removing any of them, so that this cannot fail with a segment
     // already out of the group but not yet freed, which would leak it.
-    // Compaction is the only thing that removes segments from a group and it is disabled, so the
-    // positions of the first `segment_count` segments stay valid.
+    // Compaction, split compaction, an erase and a merge take segments out of a group, which moves
+    // other segments to new positions. Compaction and split compaction are disabled, and the erase
+    // semaphore stops other erases of the index.
+    // A merge takes segments only out of a stopped group, and the caller of the erase must not
+    // merge a group of the erase. So the positions of the first `segment_count` segments stay valid.
     const auto segment_count = ss.segment_count();
     utils::chunked_vector<log_segment_id> segments;
     segments.reserve(segment_count);
@@ -3113,6 +3119,7 @@ future<> segment_manager_impl::separate_segment_records(log_segment_id seg_id, r
 
 future<utils::chunked_vector<log_segment_id>> segment_manager_impl::segment_ids(logstor_group& group) {
     auto compaction_guard = co_await _compaction_mgr.disable_compaction(group);
+    auto erase_units = co_await get_units(group.logstor_index().erase_semaphore(), 1);
     co_return co_await collect_segment_ids(group);
 }
 
@@ -3129,7 +3136,12 @@ future<> segment_manager_impl::read_chunks(log_segment_id segment_id, noncopyabl
 }
 
 future<std::unique_ptr<record_stream_source>> segment_manager_impl::make_record_stream_source(logstor_group& group) {
+    // This function takes the semaphore after the compaction of the group ends, so that it does not
+    // delay the erases and the group removals of the index while it waits for that compaction.
+    // It holds the semaphore until the source has a reference to each segment, because an erase
+    // frees a segment that has no other reference.
     auto compaction_guard = co_await _compaction_mgr.disable_compaction(group);
+    auto erase_units = co_await get_units(group.logstor_index().erase_semaphore(), 1);
     auto segment_ids = co_await collect_segment_ids(group, &segment_descriptor::has_live_records);
     if (segment_ids.empty()) {
         co_return nullptr;
@@ -3142,6 +3154,7 @@ future<std::unique_ptr<record_stream_source>> segment_manager_impl::make_record_
     for (auto segment_id : segment_ids) {
         segments.push_back(make_listed_segment(segment_id));
         co_await coroutine::maybe_yield();
+        co_await utils::get_local_injector().inject("logstor_make_record_source_after_segment", utils::wait_for_message(std::chrono::seconds{60}));
     }
 
     co_return std::make_unique<record_stream_source>(group.table_id(), group.logstor_index(), _column_mappings, std::move(segments),

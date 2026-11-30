@@ -6654,6 +6654,64 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_erase_leaves_a_referenced_segment_to_its_r
 }
 
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// make_record_stream_source() reads the segments of its group by their positions in the group, and an
+// erase that takes a segment out of the group moves another segment to a new position.
+// An erase that runs while the source lists the segments of the same group must not change the list,
+// so the source gets a reference to each segment of the group, and the erase leaves each of these
+// segments to that reference.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_leaves_a_new_record_source_its_segments) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    auto& sm = ls.get_segment_manager();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    constexpr size_t segment_count = 3;
+    for (size_t i = 0; i < segment_count; ++i) {
+        write_and_flush_segment(ls, cg, make_kv_mutation(schema, seastar::format("pk{}", i), "v0", api::timestamp_type(1)));
+    }
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), segment_count);
+    const auto freed_before = read_segment_manager_metric("segments_freed");
+
+    // The function stops after it has a reference to the first segment of the list.
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_make_record_source_after_segment";
+    injector.enable(hold, true);
+    auto source_future = sm.make_record_stream_source(cg);
+    wait_for_waiter(hold);
+
+    // The erase either ends while the function stops, or waits for the function at the erase
+    // semaphore.
+    // A failed check does not stop the test, because the function and the erase use the group, so
+    // they must end before the test destroys the group.
+    auto erase = ls.erase(cg.logstor_index(), dht::token_range(), list_of({&cg}));
+    BOOST_CHECK_MESSAGE(wait_for([&] { return erase.available() || cg.logstor_index().erase_semaphore().waiters() > 0; }),
+            "Timed out waiting for the erase to end or to wait for the source");
+
+    injector.receive_message(hold);
+    // The test waits for both fibers before it checks their results, so that a failed fiber does not
+    // stop the test while the other fiber still uses the group.
+    auto [source_result, erase_result] = seastar::when_all(std::move(source_future), std::move(erase)).get();
+    auto source = source_result.get();
+    erase_result.get();
+    BOOST_REQUIRE(source);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+
+    // The source holds the last reference to each segment, and releases it after the read of the
+    // segment. The read fails at a segment that holds no chunk of the group. The source sends no
+    // record, because the erase removed the keys.
+    // The erase frees none of the segments, so the source does not free a segment a second time.
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("segments_freed") - freed_before, 0);
+    BOOST_REQUIRE(source->get().get().empty());
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("segments_freed") - freed_before, segment_count);
+    require_recovery_matches(ls, schema, cg.logstor_index());
+}
+#endif
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
 // A switch of the active segment takes the new segment's sequence first and makes the segment
 // active later.
 // An erase that chooses its sequence between the two does not wait for the switch, so the switch
