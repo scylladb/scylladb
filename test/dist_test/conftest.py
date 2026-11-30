@@ -27,6 +27,10 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[2] / 'dist' / 'common' / 'scripts
 sys.path.append(str(SCRIPTS_DIR))  # last, so it can't shadow modules of other suites
 
 import scylla_util  # noqa: E402
+# Scripts import these when exec'd under pyfakefs, which hides site-packages from a first import;
+# load them now so a script's tests don't depend on another test file having imported them first.
+import psutil  # noqa: E402,F401
+import pyudev  # noqa: E402,F401
 
 # Script sources, read while the real filesystem is still visible; pyfakefs hides it.
 SOURCES = {p.name: p.read_text() for p in SCRIPTS_DIR.iterdir() if p.is_file()}
