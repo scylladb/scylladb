@@ -69,6 +69,7 @@
 #include "absl-flat_hash_map.hh"
 #include "utils/cross-shard-barrier.hh"
 #include "sstables/generation_type.hh"
+#include "sstables/table_storage_handle.hh"
 #include "db/rate_limiter.hh"
 #include "db/operation_type.hh"
 #include "locator/tablet_types.hh"
@@ -519,6 +520,9 @@ private:
     config _config;
     locator::effective_replication_map_ptr _erm;
     lw_shared_ptr<const storage_options> _storage_opts;
+    // Keeps the storage of the table in place, from the construction of the
+    // table until stop(). See sstables::table_storage_handle.
+    sstables::table_storage_handle_ptr _storage_handle;
     memtable_table_shared_data _memtable_shared_data;
     mutable table_stats _stats;
     mutable db::view::stats _view_stats;
@@ -918,8 +922,6 @@ private:
 public:
     const storage_options& get_storage_options() const noexcept { return *_storage_opts; }
     lw_shared_ptr<const storage_options> get_storage_options_ptr() const noexcept { return _storage_opts; }
-    future<> init_storage();
-    future<> destroy_storage();
 
     seastar::named_gate& async_gate() { return _async_gate; }
 
@@ -1092,7 +1094,7 @@ public:
 
     logalloc::occupancy_stats occupancy() const;
 public:
-    table(schema_ptr schema, config cfg, lw_shared_ptr<const storage_options> sopts, compaction::compaction_manager& cm,
+    table(schema_ptr schema, config cfg, sstables::table_storage_handle_ptr storage_handle, compaction::compaction_manager& cm,
             logstor::logstor* logstor, sstables::sstables_manager& sm, cell_locker_stats& cl_stats, cache_tracker& row_cache_tracker,
             locator::effective_replication_map_ptr erm, const keyspace* ks = nullptr);
 
@@ -2085,13 +2087,9 @@ public:
     void init_schema_commitlog();
 
     using is_new_cf = bool_class<struct is_new_cf_tag>;
-    // `storage_opts` are the storage options of the table, see
-    // sstables::sstables_manager::make_table_storage_options(). The table has
-    // the path of its directory from the start, so that it can flush as soon
-    // as it accepts writes. The caller creates the directory, see
-    // schema_applier::update() and make_column_family_directory().
-    void add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, lw_shared_ptr<const storage_options> storage_opts, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata = nullptr, std::optional<service::storage_mode> storage_mode = std::nullopt);
-    future<> make_column_family_directory(schema_ptr schema);
+    // `storage_handle` is the handle to the storage of the table on this shard,
+    // see open_table_storage().
+    void add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, sstables::table_storage_handle_ptr storage_handle, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata = nullptr, std::optional<service::storage_mode> storage_mode = std::nullopt);
     future<> add_column_family_and_make_directory(schema_ptr schema, is_new_cf is_new, std::optional<service::storage_mode> storage_mode = std::nullopt);
 
 
@@ -2348,6 +2346,13 @@ public:
     static future<> legacy_drop_table_on_all_shards(sharded<database>& sharded_db, sharded<db::system_keyspace>& sys_ks,
             sstring ks_name, sstring cf_name,
             bool with_snapshot = true);
+    // Waits until the directories of a table have no user on any shard, and
+    // the removal that drop table asked for, if any, is done. For tests.
+    future<> await_table_directories_unused(std::string_view ks_name, table_id id);
+    // Opens the storage of a table that is about to be added on this shard,
+    // see sstables::sstables_manager::open_table_storage(). The table object
+    // takes the returned handle, see add_column_family().
+    future<sstables::table_storage_handle_ptr> open_table_storage(const schema& s, const data_dictionary::storage_options& keyspace_so);
 
     const dirty_memory_manager_logalloc::region_group& dirty_memory_region_group() const {
         return _dirty_memory_manager.region_group();
