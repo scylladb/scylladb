@@ -67,7 +67,7 @@ def run(args, executable=None, distinct_id=None):
         pass # allow process to be shut down with ^C
 
 
-def generate_coverage_report(path="testlog/coverage/coverage", build_path="build/coverage/test", name="tests", input_files=None, verbose=0):
+def generate_coverage_report(path="testlog/coverage/coverage", build_path="build/coverage/test", name="tests", input_files=None, verbose=0, suite_build_dir=None):
     """Generate a html coverage report from the given profiling data
 
     Arguments:
@@ -83,6 +83,9 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
       map a raw profile back to the executable that produced it.
       The BUILD_PATH is typically 'build/coverage/test' when the script is
       ran from the scylla repository root.
+    * SUITE_BUILD_DIR (optional) - a function mapping a suite name to the
+      directory of its test executables, for build trees where it is not
+      BUILD_PATH/<suite> (cmake puts the mode directory below the suite's).
     * NAME - the name of the generated report. This will be the name of the
       directory containing the generated html report, as well as the name of any
       intermediate files generated in the process (with the appropriate
@@ -142,7 +145,7 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
         for suite_dir in suite_dirs:
             if not suite_dir.is_dir():
                 continue
-            build_suite_dir = os.path.join(build_path, suite_dir.name)
+            build_suite_dir = suite_build_dir(suite_dir.name) if suite_build_dir else os.path.join(build_path, suite_dir.name)
             for root, dirs, files in os.walk(suite_dir.path):
                 for file in files:
                     match = re.fullmatch(input_file_re, file)
