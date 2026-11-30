@@ -3596,7 +3596,7 @@ public:
     struct delete_item {};
     struct put_item {};
     put_or_delete_item(const rjson::value& key, schema_ptr schema, delete_item);
-    put_or_delete_item(const rjson::value& item, schema_ptr schema, put_item, const write_item_index_info& index_info);
+    put_or_delete_item(const rjson::value& item, schema_ptr schema, put_item, const write_item_index_info& index_info, bool sort_map_keys);
     // put_or_delete_item doesn't keep a reference to schema (so it can be
     // moved between shards for LWT) so it needs to be given again to build():
     mutation build(schema_ptr schema, api::timestamp_type ts) const;
@@ -3684,6 +3684,16 @@ write_item_index_info::write_item_index_info(service::storage_proxy& proxy, cons
     , vec_attrs(vector_index_attributes(s))
     , search_schema_attrs(search_schema_attributes(s))
 {}
+
+// Whether to serialize attribute values with sort_map_keys. With
+// alternator_streams_increased_compatibility, CDC skips a stream record for
+// a write which doesn't change the item, by comparing the serialized old and
+// new values. Sorting the elements of maps makes equal maps compare equal
+// (#27375). Otherwise nothing compares the serialized values, so the sorting
+// is skipped as needless work.
+static bool sort_map_keys_for_streams(service::storage_proxy& proxy, const schema& s) {
+    return s.cdc_options().enabled() && proxy.data_dictionary().get_config().alternator_streams_increased_compatibility();
+}
 
 // When an attribute is a key (hash or sort) of one of the GSIs or LSIs on a
 // table, DynamoDB refuses an update to that attribute with an unsuitable
@@ -3820,7 +3830,7 @@ static void validate_value_if_search_schema_attribute(
     }
 }
 
-put_or_delete_item::put_or_delete_item(const rjson::value& item, schema_ptr schema, put_item, const write_item_index_info& index_info)
+put_or_delete_item::put_or_delete_item(const rjson::value& item, schema_ptr schema, put_item, const write_item_index_info& index_info, bool sort_map_keys)
         : _pk(pk_from_json(item, schema)), _ck(ck_from_json(item, schema)) {
     _cells = std::vector<cell>();
     _cells->reserve(item.MemberCount());
@@ -3850,12 +3860,12 @@ put_or_delete_item::put_or_delete_item(const rjson::value& item, schema_ptr sche
             if (!search_schema_attrs.empty()) {
                 validate_value_if_search_schema_attribute(search_schema_attrs, column_name, it->value);
             }
-            bytes value = serialize_item(it->value);
+            bytes value = serialize_item(it->value, sort_map_keys);
             if (value.size()) {
                 // ScyllaDB uses one extra byte compared to DynamoDB for the bytes length
                 _length_in_bytes += value.size() - 1;
             }
-            _cells->push_back({std::move(column_name), serialize_item(it->value)});
+            _cells->push_back({std::move(column_name), serialize_item(it->value, sort_map_keys)});
         } else if (!cdef->is_primary_key()) {
             // Fixed-type regular columns were used for LSIs and also (in the
             // slightly more distant past) GSIs, before they were moved to
@@ -4259,7 +4269,7 @@ public:
     put_item_operation(parsed::expression_cache& parsed_expression_cache, service::storage_proxy& proxy, rjson::value&& request)
         : rmw_operation(proxy, std::move(request))
         , _mutation_builder(rjson::get(_request, "Item"), schema(), put_or_delete_item::put_item{},
-            write_item_index_info(proxy, *schema())) {
+            write_item_index_info(proxy, *schema()), sort_map_keys_for_streams(proxy, *schema())) {
         _pk = _mutation_builder.pk();
         _ck = _mutation_builder.ck();
         if (_returnvalues != returnvalues::NONE && _returnvalues != returnvalues::ALL_OLD) {
@@ -4739,6 +4749,7 @@ future<executor::request_return_type> executor::batch_write_item(client_state& c
         // recomputed - and its vector indexes' JSON-encoded options
         // re-parsed - for every item.
         std::optional<write_item_index_info> index_info;
+        const bool sort_map_keys = sort_map_keys_for_streams(_proxy, *schema);
         for (auto& request : it->value.GetArray()) {
             auto& r = get_single_member(request, "RequestItems element");
             const auto r_name = rjson::to_string_view(r.name);
@@ -4749,7 +4760,7 @@ future<executor::request_return_type> executor::batch_write_item(client_state& c
                     index_info.emplace(_proxy, *schema);
                 }
                 auto&& put_item = put_or_delete_item(
-                        item, schema, put_or_delete_item::put_item{}, *index_info);
+                        item, schema, put_or_delete_item::put_item{}, *index_info, sort_map_keys);
                 mutation_builders.emplace_back(schema, std::move(put_item));
                 auto mut_key = std::make_pair(mutation_builders.back().second.pk(), mutation_builders.back().second.ck());
                 if (used_keys.contains(mut_key)) {
@@ -4990,6 +5001,9 @@ public:
     // and validate_value_if_search_schema_attribute() respectively.
     write_item_index_info _index_info;
 
+    // Passed to serialize_item(), see sort_map_keys_for_streams().
+    const bool _sort_map_keys;
+
     parsed::condition_expression _condition_expression;
 
     update_item_operation(parsed::expression_cache& parsed_expression_cache, service::storage_proxy& proxy, rjson::value&& request);
@@ -5011,6 +5025,7 @@ private:
 update_item_operation::update_item_operation(parsed::expression_cache& parsed_expression_cache, service::storage_proxy& proxy, rjson::value&& update_info)
     : rmw_operation(proxy, std::move(update_info))
     , _index_info(proxy, *_schema)
+    , _sort_map_keys(sort_map_keys_for_streams(proxy, *_schema))
 {
     const rjson::value* key = rjson::find(_request, "Key");
     if (!key) {
@@ -5402,7 +5417,7 @@ void update_item_operation::update_attribute(bytes&& column_name, const rjson::v
         if (!_index_info.search_schema_attrs.empty()) {
             validate_value_if_search_schema_attribute(_index_info.search_schema_attrs, column_name, json_value);
         }
-        modified_attrs.put(std::move(column_name), serialize_item(json_value), ts);
+        modified_attrs.put(std::move(column_name), serialize_item(json_value, _sort_map_keys), ts);
     }
 }
 

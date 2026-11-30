@@ -51,7 +51,11 @@ inline constexpr std::string_view scylla_paging_weight(":scylla:paging:weight");
 type_info type_info_from_string(std::string_view type);
 type_representation represent_type(alternator_type atype);
 
-bytes serialize_item(const rjson::value& item);
+// With sort_map_keys, the elements of every map (M) in the value, also ones
+// nested in a list or in another map, are serialized sorted by name, so that
+// equal maps serialize to identical bytes whatever the order of their
+// elements in the request.
+bytes serialize_item(const rjson::value& item, bool sort_map_keys);
 rjson::value deserialize_item(bytes_view bv);
 std::optional<bytes> serialized_value_if_type(bytes_view bv, alternator_type expected_type);
 

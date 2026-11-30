@@ -189,7 +189,7 @@ struct from_json_visitor {
     }
 };
 
-bytes serialize_item(const rjson::value& item) {
+bytes serialize_item(const rjson::value& item, bool sort_map_keys) {
     if (item.IsNull() || item.MemberCount() != 1) {
         throw api_error::validation(format("An item can contain only one attribute definition: {}", item));
     }
@@ -198,6 +198,13 @@ bytes serialize_item(const rjson::value& item) {
 
     if (type_info.atype == alternator_type::NOT_SUPPORTED_YET) {
         slogger.trace("Non-optimal serialization of type {}", it->name);
+        // The elements of a map (M) are unordered: maps with the same
+        // elements are equal even if the request lists them in different
+        // orders. Sorting them by name serializes equal maps to identical
+        // bytes, so that comparing the stored bytes compares the values.
+        if (sort_map_keys) {
+            return bytes{int8_t(type_info.atype)} + to_bytes(rjson::print_with_sorted_keys(item));
+        }
         return bytes{int8_t(type_info.atype)} + to_bytes(rjson::print(item));
     }
 
