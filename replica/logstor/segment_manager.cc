@@ -1711,8 +1711,12 @@ future<> segment_manager_impl::free_erased_segments(logstor_group& group, bool s
 
     // Collect the segments before removing any of them, so that this cannot fail with a segment
     // already out of the group but not yet freed, which would leak it.
-    // Compaction is the only thing that removes segments from a group and it is disabled, so the
-    // positions of the first `segment_count` segments stay valid.
+    // Compaction, split compaction, an erase and a merge take segments out of a group, which moves
+    // other segments to new positions. Compaction and split compaction are disabled, and the erase
+    // semaphore stops other erases of the index.
+    // A merge takes segments only out of a stopped group. The erase gets a stopped group only as
+    // `stopped_group`, and the caller must not merge that group during the erase. So the positions
+    // of the first `segment_count` segments stay valid.
     const auto segment_count = ss.segment_count();
     utils::chunked_vector<log_segment_id> segments;
     segments.reserve(segment_count);
@@ -2741,12 +2745,20 @@ future<> segment_manager_impl::separate_segment_records(recovery_catalog& catalo
 }
 
 future<utils::chunked_vector<segment_snapshot>> segment_manager_impl::make_snapshot(logstor_group& cg) {
+    // The loop below reads the segments by their positions in the group and yields between them.
+    // Compaction, split compaction, an erase and a merge take segments out of the group, which moves
+    // other segments to new positions. So the snapshot disables the compaction of the group, which
+    // also stops split compaction, and holds the erase semaphore of its index during the loop.
+    // The caller must not merge the group during the snapshot.
+    // The snapshot takes the semaphore after the compaction of the group ends, so that it does not
+    // delay the erases and the group removals of the index while it waits for that compaction.
     auto compaction_disable_guard = co_await _compaction_mgr.disable_compaction(cg);
+    auto erase_units = co_await get_units(cg.logstor_index().erase_semaphore(), 1);
 
     auto& segments = cg.logstor_segments();
 
-    // iterate the segment list by index - safe to do with yields.
-    // segments may be added to the end of the list, but not removed since compaction is disabled.
+    // A segment that joins the group during the loop is past `segment_count`, so the snapshot does
+    // not include it.
     const auto segment_count = segments.segment_count();
     utils::chunked_vector<segment_snapshot> snp;
     snp.reserve(segment_count);
@@ -2760,6 +2772,7 @@ future<utils::chunked_vector<segment_snapshot>> segment_manager_impl::make_snaps
             }
         });
         co_await coroutine::maybe_yield();
+        co_await utils::get_local_injector().inject("logstor_make_snapshot_after_segment", utils::wait_for_message(std::chrono::seconds{60}));
     }
 
     co_return std::move(snp);

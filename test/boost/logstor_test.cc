@@ -3754,6 +3754,67 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_erase_leaves_a_referenced_segment_to_its_r
 }
 
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// A snapshot reads the segments of its group by their positions in the group, and an erase that
+// takes a segment out of the group moves another segment to a new position.
+// An erase that runs while a snapshot collects the segments of the same group must not change the
+// segments that the snapshot gets, so the snapshot gets each segment of the group with its records,
+// and the erase leaves each of these segments to the reference of the snapshot.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_during_a_snapshot_leaves_the_snapshot_its_segments) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    auto& sm = ls.get_segment_manager();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    constexpr size_t segment_count = 3;
+    for (size_t i = 0; i < segment_count; ++i) {
+        write_and_flush_segment(ls, cg, make_kv_mutation(schema, seastar::format("pk{}", i), "v0", api::timestamp_type(1)));
+    }
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), segment_count);
+
+    // The snapshot stops after the first segment of the group.
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_make_snapshot_after_segment";
+    injector.enable(hold, true);
+    auto snapshot_future = sm.make_snapshot(cg);
+    wait_for_waiter(hold);
+
+    // The erase either ends while the snapshot stops, or waits for the snapshot at the erase
+    // semaphore.
+    auto erase = ls.erase(schema->id(), cg.logstor_index(), dht::token_range());
+    wait_until([&] { return erase.available() || cg.logstor_index().erase_semaphore().waiters() > 0; },
+            "the erase to end or to wait for the snapshot");
+
+    injector.receive_message(hold);
+    auto snapshot = snapshot_future.get();
+    erase.get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+
+    // Each segment of the snapshot is a different segment, and it still holds the full chunk of the
+    // group, because the erase did not zero or free it.
+    BOOST_REQUIRE_EQUAL(snapshot.size(), segment_count);
+    std::set<log_segment_id> snapshot_segments;
+    for (const auto& seg : snapshot) {
+        BOOST_REQUIRE(snapshot_segments.insert(seg.segment_id).second);
+        auto in = seg.source(seastar::file_input_stream_options{.buffer_size = 4096, .read_ahead = 0}).get();
+        auto close_in = seastar::defer([&in] noexcept { in.close().get(); });
+        auto info = read_chunk_info(in, seg.segment_id).get();
+        BOOST_REQUIRE_MESSAGE(info, fmt::format("{} of the snapshot holds no chunk", seg.segment_id));
+        BOOST_REQUIRE(info->kind() == segment_kind::full);
+    }
+
+    // The release of the snapshot, which holds the last references, frees the segments.
+    const auto in_use_before_release = sm.get_usage().segment_bytes_in_use;
+    snapshot.clear();
+    BOOST_REQUIRE_EQUAL(in_use_before_release - sm.get_usage().segment_bytes_in_use, segment_count * sm.get_segment_size());
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+#endif
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
 // A switch of the active segment takes the new segment's sequence first and makes the segment
 // active later.
 // An erase that chooses its sequence between the two does not wait for the switch, so the switch
