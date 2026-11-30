@@ -1031,16 +1031,23 @@ make_mutation_reader_from_fragments(schema_ptr schema, reader_permit permit, std
         dht::ring_position_comparator _cmp;
 
     private:
+        // The input may contain full_partition fragments.
+        static bool starts_partition(const mutation_fragment_v2& mf) {
+            return mf.is_partition_start() || mf.is_full_partition();
+        }
+        static const dht::decorated_key& partition_key_of(const mutation_fragment_v2& mf) {
+            return mf.is_partition_start() ? mf.as_partition_start().key() : mf.as_full_partition().key();
+        }
         bool end_of_range() const {
             return _fragments.empty() ||
-                (_pr && _fragments.front().is_partition_start() && _pr->after(_fragments.front().as_partition_start().key(), _cmp));
+                (_pr && starts_partition(_fragments.front()) && _pr->after(partition_key_of(_fragments.front()), _cmp));
         }
 
         void do_fast_forward_to(const dht::partition_range& pr) {
             clear_buffer();
             _pr = &pr;
             _fragments.erase(_fragments.begin(), std::find_if(_fragments.begin(), _fragments.end(), [this] (const mutation_fragment_v2& mf) {
-                return mf.is_partition_start() && !_pr->before(mf.as_partition_start().key(), _cmp);
+                return starts_partition(mf) && !_pr->before(partition_key_of(mf), _cmp);
             }));
             _end_of_stream = end_of_range();
         }
@@ -1064,7 +1071,7 @@ make_mutation_reader_from_fragments(schema_ptr schema, reader_permit permit, std
         virtual future<> next_partition() override {
             clear_buffer_to_next_partition();
             if (is_buffer_empty()) {
-                while (!(_end_of_stream = end_of_range()) && !_fragments.front().is_partition_start()) {
+                while (!(_end_of_stream = end_of_range()) && !starts_partition(_fragments.front())) {
                     _fragments.pop_front();
                 }
             }
@@ -1126,9 +1133,30 @@ std::deque<mutation_fragment_v2> reverse_fragments(const schema& schema, reader_
     return reversed_fragments;
 }
 
+static std::deque<mutation_fragment_v2> expand_full_partitions(const schema& schema, reader_permit permit, std::deque<mutation_fragment_v2> fragments) {
+    std::deque<mutation_fragment_v2> expanded;
+    for (auto& mf : fragments) {
+        if (!mf.is_full_partition()) {
+            expanded.push_back(std::move(mf));
+            continue;
+        }
+        auto fp = std::move(mf).as_full_partition();
+        expanded.emplace_back(schema, permit, std::move(fp.start()));
+        if (fp.has_clustering_row()) {
+            expanded.emplace_back(schema, permit, std::move(fp.row()));
+        }
+        expanded.emplace_back(schema, permit, partition_end{});
+    }
+    return expanded;
+}
+
 mutation_reader
 make_mutation_reader_from_fragments(schema_ptr schema, reader_permit permit, std::deque<mutation_fragment_v2> fragments,
         const dht::partition_range& pr, const query::partition_slice& slice) {
+    // Reversing and slicing work on the regular form of partitions.
+    if (std::ranges::any_of(fragments, std::mem_fn(&mutation_fragment_v2::is_full_partition))) {
+        fragments = expand_full_partitions(*schema, permit, std::move(fragments));
+    }
     const auto reversed = slice.is_reversed();
     if (reversed) {
         fragments = reverse_fragments(*schema, permit, std::move(fragments));
@@ -1171,7 +1199,7 @@ mutation_reader make_next_partition_adaptor(mutation_reader&& rd) {
                 co_return;
             }
             auto* next = co_await _underlying.peek();
-            while (next && !next->is_partition_start()) {
+            while (next && !next->is_partition_start() && !next->is_full_partition()) {
                 co_await _underlying();
                 next = co_await _underlying.peek();
             }

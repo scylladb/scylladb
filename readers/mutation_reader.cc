@@ -50,7 +50,7 @@ mutation_reader::~mutation_reader() {
 
 void mutation_reader::impl::clear_buffer_to_next_partition() {
     auto next_partition_start = std::find_if(_buffer.begin(), _buffer.end(), [] (const mutation_fragment_v2& mf) {
-        return mf.is_partition_start();
+        return mf.is_partition_start() || mf.is_full_partition();
     });
     _buffer.erase(_buffer.begin(), next_partition_start);
 
