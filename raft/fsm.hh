@@ -492,6 +492,12 @@ private:
         _sm_events.signal();
     }
 
+    // Records a change of the server's role.
+    void mark_state_changed() {
+        _output.state_changed = true;
+        _sm_events.signal();
+    }
+
     // A helper to update the FSM's current term.
     void update_current_term(term_t current_term);
 
