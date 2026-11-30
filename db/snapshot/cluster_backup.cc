@@ -285,10 +285,6 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
 
         snap_log.info("Generate manifests for {} {}:{}", snapshot_name, keyspace, table);
 
-        // Note: atm, tablet mapping is same across all dcs. If this changes, we need to get this per dc,
-        // each of which can shared dest with others. Thus we also need to change manifest grammar to allow
-        // tablet info per dc.
-        auto tablets = co_await sth.get_snapshot_tablets(*committed_name, keyspace, table, dc_locations.begin()->first);
         auto tables = co_await sth.get_snapshot_tables(*committed_name, keyspace, table);
 
         auto& manager = db.get_sstables_manager(*schema);
@@ -299,6 +295,12 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
             auto& repair_master = repair_masters[dst];
 
             snap_log.info("Generate manifest for {} {}:{} ({}:{}/{})", snapshot_name, keyspace, table, dst.endpoint, dst.bucket, dst.prefix);
+
+            // Note: atm, tablet mapping is same across all dcs. If this changes, we need to get this per dc,
+            // each of which can shared dest with others. Thus we also need to change manifest grammar to allow
+            // tablet info per dc.
+            // Only the nodes of a dc record its tablets, so read them from a dc this destination has nodes in.
+            auto tablets = co_await sth.get_snapshot_tablets(*committed_name, keyspace, table, *info.datacenters.begin());
 
             manifest_json manifest;
 
