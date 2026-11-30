@@ -117,7 +117,8 @@ mutation_reader make_forwardable(mutation_reader m) {
             if (_next) {
                 co_return;
             }
-            _next = co_await _underlying();
+            // Forwarding works on the regular form of partitions.
+            _next = co_await read_in_regular_form(_underlying);
             if (!_next) {
                 maybe_emit_end_tombstone();
                 _end_of_stream = true;
@@ -246,6 +247,10 @@ mutation_reader make_slicing_filtering_reader(mutation_reader rd, const dht::par
                             push_mutation_fragment(std::move(mf));
                             break;
                         }
+                        case mutation_fragment_v2::kind::full_partition:
+                            // Slice the partition in the regular form, it is coalesced again when pushed.
+                            unpop_in_regular_form(_rd, std::move(mf).as_full_partition());
+                            break;
 
                         default:
                             _partition_slicer->apply(std::move(mf));
