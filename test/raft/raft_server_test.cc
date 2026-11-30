@@ -441,6 +441,54 @@ SEASTAR_THREAD_TEST_CASE(test_release_memory_if_add_entry_throws) {
 #endif
 }
 
+// With drop_replicated_entries, a follower keeps only the last applied entry. The leader
+// keeps the entries a member is missing, so a follower that was disconnected
+// catches up from the leader's log, not from a snapshot.
+SEASTAR_THREAD_TEST_CASE(test_drop_replicated_entries) {
+    raft::server::configuration server_config{.drop_replicated_entries = true};
+    auto stats = make_lw_shared<raft::server_stats>();
+    test_case test_config {
+        .nodes = 3,
+        .config = std::vector<raft::server::configuration>(3, server_config),
+        .stats = stats,
+    };
+    auto cluster = raft_cluster<std::chrono::steady_clock>{
+        std::move(test_config),
+        ::apply_changes,
+        100,  // apply_entries
+        0,
+        // Prevoting stops the returning follower from deposing the leader.
+        // A new leader would not have the entries that follower is missing.
+        0, true, tick_delay, rpc_config{}
+    };
+    cluster.start_all().get();
+    auto stop = defer([&cluster] noexcept { cluster.stop_all().get(); });
+
+    auto log_size = [&cluster] (size_t id) {
+        return cluster.get_server(id).get_status().in_memory_log_size;
+    };
+    // The leader keeps the entry at the match index of every member, a
+    // follower the last entry it applied.
+    auto logs_drained = [&] { return log_size(0) == 1 && log_size(1) == 1 && log_size(2) == 1; };
+
+    cluster.add_entries(10, 0).get();
+    cluster.read(read_value{0, 10}).get();
+    BOOST_CHECK(eventually_true(logs_drained));
+
+    // Node 2 misses the next entries: the leader keeps them.
+    cluster.disconnect(2);
+    cluster.add_entries(10, 0).get();
+    cluster.read(read_value{0, 20}).get();
+    BOOST_CHECK(eventually_true([&] { return log_size(1) == 1; }));
+    BOOST_CHECK_GE(log_size(0), 10);
+
+    // After reconnecting, node 2 gets them from the log, and the leader drops them.
+    cluster.connect_all();
+    cluster.read(read_value{2, 20}).get();
+    BOOST_CHECK(eventually_true(logs_drained));
+    BOOST_CHECK_EQUAL(stats->install_snapshot_sent, 0);
+}
+
 // Servers sharing a stats object accumulate their counters into it, so a
 // whole set of servers can be exported as one metric series.
 SEASTAR_THREAD_TEST_CASE(test_shared_stats) {
