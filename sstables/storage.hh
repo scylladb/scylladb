@@ -23,6 +23,7 @@
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"
 #include "sstables/shared_sstable.hh"
+#include "sstables/table_storage_handle.hh"
 #include "sstables/component_type.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/types.hh"
@@ -115,6 +116,9 @@ struct clone_from_cfg {
     // The schema of the destination table. Filesystem storage only: it creates the
     // sstable it streams the components into. Object storage has the schema already.
     schema_ptr schema = {};
+    // The handle to the storage of the destination table. Filesystem storage only:
+    // the sstable it streams the components into holds it.
+    table_storage_handle_ptr table_storage_handle = {};
 };
 
 class storage {

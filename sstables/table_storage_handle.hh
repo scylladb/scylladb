@@ -48,7 +48,15 @@ using table_directories_ref_ptr = seastar::foreign_ptr<std::unique_ptr<table_dir
 // On object storage, the handle is not counted. A table there has no
 // directory to create or to remove: each sstable removes its own objects.
 //
+// The handle is also the only way to tell the sstables manager where an
+// sstable lives: sstables_manager::make_sstable() takes a handle, and the
+// sstable keeps it. So an sstable can't be made in a directory that nothing
+// keeps in place, and its files can be opened by name for as long as the
+// sstable object lives.
+//
 // The table object holds a handle from its construction until it stops.
+// Whoever makes an sstable of the table gets the handle from the table, see
+// replica::table::get_table_storage().
 //
 // sstables_manager::open_table_storage() makes a handle, and creates the
 // directories of the table if needed. A counted handle holds a
@@ -62,9 +70,12 @@ class table_storage_handle : public seastar::enable_lw_shared_from_this<table_st
     // Only the handles to local storage that open_table_storage() makes are
     // counted.
     table_directories_ref_ptr _directories;
+    // The handle that this one was derived from with with_options(). It is
+    // held so that the storage stays in place.
+    table_storage_handle_ptr _parent;
 public:
     table_storage_handle(table_id id, seastar::lw_shared_ptr<const data_dictionary::storage_options> options,
-            table_directories_ref_ptr directories);
+            table_directories_ref_ptr directories, table_storage_handle_ptr parent = nullptr);
     table_storage_handle(const table_storage_handle&) = delete;
     table_storage_handle& operator=(const table_storage_handle&) = delete;
     // Defined where table_directories_ref is complete.
@@ -74,6 +85,11 @@ public:
     // The storage options of the table. For local storage, they name the
     // directory of the table.
     const seastar::lw_shared_ptr<const data_dictionary::storage_options>& options() const noexcept { return _options; }
+    // Returns a handle to the same storage, with other storage options. It
+    // keeps this handle alive. It is for sstables of the table that
+    // live elsewhere than options() say: in the directory of the table in
+    // another data directory, or under another object storage prefix.
+    table_storage_handle_ptr with_options(seastar::lw_shared_ptr<const data_dictionary::storage_options> options);
 };
 
 } // namespace sstables
