@@ -1875,24 +1875,24 @@ process_query_internal(service::client_state& client_state, sharded<cql3::query_
             cql3::query_processor::prepared_for_driver::no,
             cql3::query_processor::pinned_plan_from_paging_state(options.get_paging_state())).then(
             [&qp, &query_state, &options, q_state = std::move(q_state), stream, skip_metadata, version] (std::unique_ptr<cql3::statements::prepared_statement> prepared) mutable {
-    auto& statement = *prepared->statement;
-    auto execute_fut = reclassifying_control_connection_needs_user_service_level(statement, query_state)
-            ? query_state.get_service_level_controller().with_user_service_level(query_state.get_client_state().user(),
-                    [&qp, &query_state, &options, prepared = std::move(prepared)] () mutable {
-                return qp.local().execute_direct_statement_without_checking_exception_message(std::move(prepared), query_state, options);
-            })
-            : qp.local().execute_direct_statement_without_checking_exception_message(std::move(prepared), query_state, options);
-    return std::move(execute_fut).then([q_state = std::move(q_state), stream, skip_metadata, version] (auto msg) {
-        if (msg->as_bounce()) {
-            return cql_server::process_fn_return_type(make_foreign(static_pointer_cast<messages::result_message::bounce>(msg)));
-        } else if (msg->is_exception()) {
-            return cql_server::process_fn_return_type(convert_error_message_to_coordinator_result(msg.get()));
-        } else {
-            tracing::trace(q_state->query_state.get_trace_state(), "Done processing - preparing a result");
+        auto& statement = *prepared->statement;
+        auto execute_fut = reclassifying_control_connection_needs_user_service_level(statement, query_state)
+                ? query_state.get_service_level_controller().with_user_service_level(query_state.get_client_state().user(),
+                        [&qp, &query_state, &options, prepared = std::move(prepared)] () mutable {
+                    return qp.local().execute_direct_statement_without_checking_exception_message(std::move(prepared), query_state, options);
+                })
+                : qp.local().execute_direct_statement_without_checking_exception_message(std::move(prepared), query_state, options);
+        return std::move(execute_fut).then([q_state = std::move(q_state), stream, skip_metadata, version] (auto msg) {
+            if (msg->as_bounce()) {
+                return cql_server::process_fn_return_type(make_foreign(static_pointer_cast<messages::result_message::bounce>(msg)));
+            } else if (msg->is_exception()) {
+                return cql_server::process_fn_return_type(convert_error_message_to_coordinator_result(msg.get()));
+            } else {
+                tracing::trace(q_state->query_state.get_trace_state(), "Done processing - preparing a result");
 
-            return cql_server::process_fn_return_type(make_foreign(make_result(stream, *msg, q_state->query_state.get_trace_state(), version, cql_metadata_id_wrapper{}, skip_metadata)));
-        }
-    });
+                return cql_server::process_fn_return_type(make_foreign(make_result(stream, *msg, q_state->query_state.get_trace_state(), version, cql_metadata_id_wrapper{}, skip_metadata)));
+            }
+        });
     });
 }
 
