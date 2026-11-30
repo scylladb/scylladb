@@ -236,6 +236,17 @@ void seal_ledger::remove_seals(const raft_seal& seal) {
     std::erase_if(_seals, [&] (const raft_seal& s) { return s.idx <= seal.idx; });
 }
 
+raft::index_t seal_ledger::newest_seal_before(raft::index_t idx) const {
+    raft::index_t newest{0};
+    if (const auto it = std::ranges::lower_bound(_seals, idx, {}, &raft_seal::idx); it != _seals.begin()) {
+        newest = std::prev(it)->idx;
+    }
+    if (_promoted_seal && _promoted_seal->idx < idx) {
+        newest = std::max(newest, _promoted_seal->idx);
+    }
+    return newest;
+}
+
 void seal_ledger::promote_seal(raft::index_t idx) {
     const auto it = std::ranges::find(_seals, idx, &raft_seal::idx);
     if (it == _seals.end()) {
