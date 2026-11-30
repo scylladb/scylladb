@@ -1531,10 +1531,19 @@ public:
                     case mutation_fragment_v2::kind::partition_end:
                         _compactor.consume_end_of_partition(*this, _gc_consumer);
                         break;
-                    case mutation_fragment_v2::kind::full_partition:
-                        // Compact the partition in the regular form.
-                        unpop_in_regular_form(_reader, std::move(mf).as_full_partition());
+                    case mutation_fragment_v2::kind::full_partition: {
+                        auto fp = std::move(mf).as_full_partition();
+                        _last_uncompacted_partition_start = std::move(fp.start());
+                        _compactor.consume_new_partition(_last_uncompacted_partition_start.key());
+                        if (_last_uncompacted_partition_start.partition_tombstone()) {
+                            _compactor.consume(_last_uncompacted_partition_start.partition_tombstone(), *this, _gc_consumer);
+                        }
+                        if (fp.has_clustering_row()) {
+                            _compactor.consume(std::move(fp.row()), *this, _gc_consumer);
+                        }
+                        _compactor.consume_end_of_partition(*this, _gc_consumer);
                         break;
+                    }
                     }
                 }
             });
