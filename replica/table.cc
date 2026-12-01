@@ -2325,24 +2325,24 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
 
     std::exception_ptr ex;
     try {
-    co_await with_retry([&] () -> future<> {
-        // Reacquiring the write permit might be needed if retrying flush
-        if (!permit->has_sstable_write_permit()) {
-            tlogger.debug("seal_active_memtable: reacquiring write permit");
-            utils::get_local_injector().inject("table_seal_active_memtable_reacquire_write_permit", []() {
-                throw std::bad_alloc();
-            });
-            permit = co_await std::move(*permit).reacquire_sstable_write_permit();
-        }
-        auto write_permit = permit->release_sstable_write_permit();
+        co_await with_retry([&] () -> future<> {
+            // Reacquiring the write permit might be needed if retrying flush
+            if (!permit->has_sstable_write_permit()) {
+                tlogger.debug("seal_active_memtable: reacquiring write permit");
+                utils::get_local_injector().inject("table_seal_active_memtable_reacquire_write_permit", []() {
+                    throw std::bad_alloc();
+                });
+                permit = co_await std::move(*permit).reacquire_sstable_write_permit();
+            }
+            auto write_permit = permit->release_sstable_write_permit();
 
-        utils::get_local_injector().inject("table_seal_active_memtable_try_flush", []() {
-            throw std::system_error(ENOSPC, std::system_category(), "Injected error");
+            utils::get_local_injector().inject("table_seal_active_memtable_try_flush", []() {
+                throw std::system_error(ENOSPC, std::system_category(), "Injected error");
+            });
+            co_await this->try_flush_memtable_to_sstable(cg, old, std::move(write_permit));
+            // signal a memtable was sealed
+            utils::get_local_injector().receive_message("table_seal_post_flush_waiters");
         });
-        co_await this->try_flush_memtable_to_sstable(cg, old, std::move(write_permit));
-        // signal a memtable was sealed
-        utils::get_local_injector().receive_message("table_seal_post_flush_waiters");
-    });
     } catch (...) {
         ex = std::current_exception();
     }
