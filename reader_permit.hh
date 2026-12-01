@@ -128,7 +128,9 @@ private:
     void signal(reader_resources res);
 
 public:
-    ~reader_permit();
+    // Defined here, so that destroying a copy compiles to an inline reference
+    // count decrement; only the last reference calls out to destroy the impl.
+    ~reader_permit() = default;
 
     reader_permit(const reader_permit&) = default;
     reader_permit(reader_permit&&) = default;

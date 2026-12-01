@@ -604,9 +604,6 @@ reader_permit::reader_permit(reader_concurrency_semaphore& semaphore, schema_ptr
 {
 }
 
-reader_permit::~reader_permit() {
-}
-
 reader_concurrency_semaphore& reader_permit::semaphore() {
     return _impl->semaphore();
 }
