@@ -2012,6 +2012,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         .set_stage(last_token, locator::tablet_transition_stage::restore)
                         .set_new_replicas(last_token, info.replicas)
                         .set_snapshot_name(last_token, snap_name)
+                        // The target's last repair never saw the restored data, so it must
+                        // not let tombstone GC purge the restored tombstones.
+                        .del_repair_time(last_token)
                         .set_transition(last_token, locator::tablet_transition_kind::restore)
                         .set_session(last_token, service::session_id(req_id));
                     return make_ready_future<>();
