@@ -2412,27 +2412,32 @@ def test_everywhere_strategy_name_in_driver_metadata(cql, scylla_only):
 # Test that deleted partitions don't appear as "ghosts" (empty rows) in a
 # full scan - when the partitions and their deletions are in the memtable,
 # in different sstables, and after a compaction which purges the
-# tombstones. This test is scylla_only because it uses the tombstone_gc
-# option, and the clock fixture to make the tombstones purgeable.
+# tombstones. Each scan runs both through the row cache and with BYPASS
+# CACHE. This test is scylla_only because it uses the tombstone_gc option,
+# BYPASS CACHE, and the clock fixture to make the tombstones purgeable.
 # Translated from scylla-dtest's range_ghost_test.py::TestRangeGhosts::test_ghosts,
 # which used 1000 partitions instead of 20, and slept a second instead of
 # moving the clock.
 def test_no_range_ghosts(cql, test_keyspace, clock, scylla_only):
     with new_test_table(cql, test_keyspace, 'key varchar PRIMARY KEY, c text',
-            "WITH tombstone_gc = {'mode': 'immediate'} AND caching = {'enabled': false}") as table:
+            "WITH tombstone_gc = {'mode': 'immediate'}") as table:
+        def scan():
+            rows = sorted(cql.execute(f'SELECT * FROM {table}'))
+            assert sorted(cql.execute(f'SELECT * FROM {table} BYPASS CACHE')) == rows
+            return rows
         rows = 20
         for i in range(rows):
             cql.execute(f"UPDATE {table} SET c = 'value' WHERE key = 'k{i}'")
-        assert len(list(cql.execute(f'SELECT * FROM {table}'))) == rows
+        assert len(scan()) == rows
         nodetool.flush(cql, table)
         for i in range(rows // 2):
             cql.execute(f"DELETE FROM {table} WHERE key = 'k{i}'")
-        assert len(list(cql.execute(f'SELECT * FROM {table}'))) == rows // 2
+        assert len(scan()) == rows // 2
         nodetool.flush(cql, table)
         # Make sure the tombstones are purgeable
         clock.jump(1)
         nodetool.compact(cql, table)
-        assert sorted(cql.execute(f'SELECT * FROM {table}')) == [(f'k{i}', 'value') for i in sorted(range(rows // 2, rows), key=lambda i: f'k{i}')]
+        assert scan() == [(f'k{i}', 'value') for i in sorted(range(rows // 2, rows), key=lambda i: f'k{i}')]
 
 # Test that incompressible (random) data written to a table compressed with
 # DeflateCompressor can be read back from the sstable (CASSANDRA-3370).
