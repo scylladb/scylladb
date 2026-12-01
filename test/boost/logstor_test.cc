@@ -117,7 +117,7 @@ std::optional<segment_info> read_chunk_info_from_bytes(const temporary_buffer<ch
     temporary_buffer<char> copy(buf.size());
     std::copy_n(buf.get(), buf.size(), copy.get_write());
     auto in = seastar::util::as_input_stream(std::move(copy));
-    auto header = read_chunk_info(in, log_segment_id{0}).get();
+    auto header = read_chunk_header(in, log_segment_id{0}).get().transform([] (ondisk::chunk_header&& ch) { return std::move(ch.segment); });
     in.close().get();
     return header;
 }
@@ -1571,7 +1571,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_corrupted_later_mixe
     assert_that(to_mutation(seen_records[1], schema, test_registry())).is_equal_to(expected1);
 }
 
-// Requires that read_chunk_info(), the segment scan and the streamed rewriter all fail with an error
+// Requires that read_chunk_header(), the segment scan and the streamed rewriter all fail with an error
 // that contains `expected` on a segment whose chunk header has `change` applied, because the chunk
 // is from another release and recovery must not free the segment as empty.
 void require_segment_read_fails(std::function<void(ondisk::chunk_header_common&)> change, const sstring& expected) {
