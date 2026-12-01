@@ -58,6 +58,7 @@
 #include "reader_concurrency_semaphore_group.hh"
 #include "db/timeout_clock.hh"
 #include "replica/querier.hh"
+#include "replica/query_state.hh"
 #include "cache_temperature.hh"
 #include <unordered_set>
 #include "utils/error_injection.hh"
@@ -1159,11 +1160,35 @@ public:
                    db::timeout_clock::time_point tmo, shared_ptr<db::large_data_guardrail_base> guardrails, db::large_data_violation_type* violations_out = nullptr);
     future<> apply(const mutation& m, db::rp_handle&& h, db::timeout_clock::time_point tmo);
 
+    // State of a query() call. It must stay at one address until query()
+    // completes: the page consumer refers to qs.builder and to the querier.
+    struct query_frame {
+        schema_ptr schema;
+        reader_permit permit;
+        tracing::trace_state_ptr trace_state;
+        std::optional<querier>* saved_querier;
+        seastar::gate::holder gate_holder;
+        utils::latency_counter lc;
+        std::optional<query_state> qs;
+        std::optional<querier> querier_opt;
+
+        query_frame(schema_ptr schema, reader_permit permit, tracing::trace_state_ptr trace_state,
+                std::optional<querier>* saved_querier, seastar::gate::holder gate_holder) noexcept
+            : schema(std::move(schema))
+            , permit(std::move(permit))
+            , trace_state(std::move(trace_state))
+            , saved_querier(saved_querier)
+            , gate_holder(std::move(gate_holder))
+        { }
+    };
+
     // Returns at most "cmd.limit" rows
     // The saved_querier parameter is an input-output parameter which contains
     // the saved querier from the previous page (if there was one) and after
     // completion it contains the to-be saved querier for the next page (if
     // there is one). Pass nullptr when queriers are not saved.
+    // The query keeps its state in frame, which the caller must keep alive
+    // until the returned future resolves. The query disengages it on completion.
     future<lw_shared_ptr<query::result>>
     query(schema_ptr,
         reader_permit permit,
@@ -1173,7 +1198,17 @@ public:
         tracing::trace_state_ptr trace_state,
         query::result_memory_limiter& memory_limiter,
         db::timeout_clock::time_point timeout,
+        std::optional<query_frame>& frame,
         std::optional<querier>* saved_querier = { });
+private:
+    future<lw_shared_ptr<query::result>> query_start(std::optional<query_frame>& frame, query::result_memory_accounter accounter,
+        const query::read_command& cmd, query::result_options opts, const dht::partition_range_vector& ranges) noexcept;
+    future<lw_shared_ptr<query::result>> query_pages(std::optional<query_frame>& frame, const dht::partition_range* new_querier_range) noexcept;
+    std::optional<future<lw_shared_ptr<query::result>>> query_page_consumed(std::optional<query_frame>& frame, future<> fut) noexcept;
+    future<lw_shared_ptr<query::result>> query_finish(std::optional<query_frame>& frame) noexcept;
+    future<lw_shared_ptr<query::result>> query_build(std::optional<query_frame>& frame, std::optional<full_position> last_pos) noexcept;
+    future<lw_shared_ptr<query::result>> query_failed(std::optional<query_frame>& frame, std::exception_ptr ex) noexcept;
+public:
 
     // Performs a query on given data source returning data in reconcilable form.
     //

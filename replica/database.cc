@@ -1998,6 +1998,7 @@ database::query(schema_ptr query_schema, const query::read_command& cmd, query::
     auto max_result_size = cmd.max_result_size ? *cmd.max_result_size : get_query_max_result_size();
 
     std::optional<querier> querier_opt;
+    std::optional<table::query_frame> query_frame;
     lw_shared_ptr<query::result> result;
     std::exception_ptr ex;
 
@@ -2009,7 +2010,7 @@ database::query(schema_ptr query_schema, const query::read_command& cmd, query::
         reader_permit::need_cpu_guard ncpu_guard{permit};
         permit.set_max_result_size(max_result_size);
         return cf.query(std::move(query_schema), std::move(permit), cmd, opts, ranges, trace_state, get_result_memory_limiter(),
-                timeout, &querier_opt).then([&result, ncpu_guard = std::move(ncpu_guard)] (lw_shared_ptr<query::result> res) {
+                timeout, query_frame, &querier_opt).then([&result, ncpu_guard = std::move(ncpu_guard)] (lw_shared_ptr<query::result> res) {
             result = std::move(res);
         });
     };

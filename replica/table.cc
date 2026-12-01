@@ -5697,78 +5697,224 @@ table::query(schema_ptr query_schema,
         tracing::trace_state_ptr trace_state,
         query::result_memory_limiter& memory_limiter,
         db::timeout_clock::time_point timeout,
+        std::optional<query_frame>& frame,
         std::optional<querier>* saved_querier) {
-    if (cmd.get_row_limit() == 0 || cmd.slice.partition_row_limit() == 0 || cmd.partition_limit == 0) {
-        co_return make_lw_shared<query::result>();
+    // Each step runs inline while the future it waits for is ready. The first
+    // step that has to wait goes on in a continuation, which resumes the
+    // remaining steps. The state lives in frame, so the continuations capture
+    // only references.
+    try {
+        if (cmd.get_row_limit() == 0 || cmd.slice.partition_row_limit() == 0 || cmd.partition_limit == 0) {
+            return make_ready_future<lw_shared_ptr<query::result>>(make_lw_shared<query::result>());
+        }
+        frame.emplace(std::move(query_schema), std::move(permit), std::move(trace_state), saved_querier, _async_gate.hold());
+    } catch (...) {
+        return current_exception_as_future<lw_shared_ptr<query::result>>();
     }
+    try {
+        _stats.reads.set_latency(frame->lc);
 
-    const auto table_async_gate_holder = _async_gate.hold();
-    utils::latency_counter lc;
-    _stats.reads.set_latency(lc);
-
-    auto finally = defer([&] () noexcept {
-        _stats.reads.mark(lc);
-    });
-
-    const auto short_read_allowed = query::short_read(cmd.slice.options.contains<query::partition_slice::option::allow_short_read>());
-    auto accounter = co_await (opts.request == query::result_request::only_digest
-             ? memory_limiter.new_digest_read(permit.max_result_size(), short_read_allowed)
-             : memory_limiter.new_data_read(permit.max_result_size(), short_read_allowed));
-
-    query_state qs(query_schema, cmd, opts, partition_ranges, std::move(accounter));
-
-    std::optional<querier> querier_opt;
-    if (saved_querier) {
-        querier_opt = std::move(*saved_querier);
+        const auto short_read_allowed = query::short_read(cmd.slice.options.contains<query::partition_slice::option::allow_short_read>());
+        auto accounter = opts.request == query::result_request::only_digest
+                ? memory_limiter.new_digest_read(frame->permit.max_result_size(), short_read_allowed)
+                : memory_limiter.new_data_read(frame->permit.max_result_size(), short_read_allowed);
+        if (!accounter.available()) {
+            return std::move(accounter).then_wrapped([this, &frame, &cmd, opts, &partition_ranges] (future<query::result_memory_accounter> f) noexcept {
+                if (f.failed()) {
+                    return query_failed(frame, f.get_exception());
+                }
+                return query_start(frame, f.get(), cmd, opts, partition_ranges);
+            });
+        }
+        if (accounter.failed()) {
+            return query_failed(frame, accounter.get_exception());
+        }
+        return query_start(frame, accounter.get(), cmd, opts, partition_ranges);
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
     }
+}
 
-    co_await utils::get_local_injector().inject("replica_query_wait", [&] (auto& handler) -> future<> {
-        auto table_name = handler.template get<std::string_view>("table");
-        if (table_name && *table_name == _schema->cf_name()) {
-            tlogger.info("replica_query_wait: waiting");
-            co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes(5));
+future<lw_shared_ptr<query::result>>
+table::query_start(std::optional<query_frame>& frame, query::result_memory_accounter accounter,
+        const query::read_command& cmd, query::result_options opts, const dht::partition_range_vector& ranges) noexcept {
+    try {
+        auto& fr = *frame;
+        fr.qs.emplace(fr.schema, cmd, opts, ranges, std::move(accounter));
+        if (fr.saved_querier) {
+            fr.querier_opt = std::move(*fr.saved_querier);
         }
-    });
 
-    while (!qs.done()) {
-        auto&& range = *qs.current_partition_range++;
-
-        if (!querier_opt) {
-            co_await wait_for_tablet_truncate(range);
-            querier_base::querier_config conf(_config.tombstone_warn_threshold);
-            querier_opt.emplace(as_mutation_source(), query_schema, permit, range, qs.cmd.slice, trace_state,
-                    get_tombstone_gc_state().with_commitlog_check_disabled(), conf);
+        auto f = utils::get_local_injector().inject("replica_query_wait", [&] (auto& handler) -> future<> {
+            auto table_name = handler.template get<std::string_view>("table");
+            if (table_name && *table_name == _schema->cf_name()) {
+                tlogger.info("replica_query_wait: waiting");
+                co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes(5));
+            }
+        });
+        if (!f.available()) {
+            return std::move(f).then_wrapped([this, &frame] (future<> f) noexcept {
+                if (f.failed()) {
+                    return query_failed(frame, f.get_exception());
+                }
+                return query_pages(frame, nullptr);
+            });
         }
-        auto& q = *querier_opt;
-
-        future<> fut = co_await coroutine::as_future(q.consume_page(query_result_builder(*query_schema, qs.builder), qs.remaining_rows(), qs.remaining_partitions(), qs.cmd.timestamp, trace_state));
-
-        if (fut.failed() || !qs.done()) {
-            co_await q.close();
-            querier_opt = {};
+        if (f.failed()) {
+            return query_failed(frame, f.get_exception());
         }
-        if (fut.failed()) {
-            co_return coroutine::exception(fut.get_exception());
-        }
+        return query_pages(frame, nullptr);
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
     }
+}
 
-    std::optional<full_position> last_pos;
-    if (querier_opt) {
-        if (querier_opt->current_position()) {
-            last_pos.emplace(*querier_opt->current_position());
-        }
-        if (!saved_querier || (!querier_opt->are_limits_reached() && !qs.builder.is_short_read())) {
-            co_await querier_opt->close();
-            querier_opt = {};
-        }
-    }
-    if (saved_querier) {
-        *saved_querier = std::move(querier_opt);
-    }
+// Consumes pages until the query is done. A non-null new_querier_range is the
+// range whose tablet truncate the previous step waited for; the querier for it
+// is still to be created.
+future<lw_shared_ptr<query::result>>
+table::query_pages(std::optional<query_frame>& frame, const dht::partition_range* new_querier_range) noexcept {
+    try {
+        auto& fr = *frame;
+        auto& qs = *fr.qs;
+        while (new_querier_range || !qs.done()) {
+            if (!new_querier_range) {
+                auto&& range = *qs.current_partition_range++;
+                if (!fr.querier_opt) {
+                    auto f = wait_for_tablet_truncate(range);
+                    if (!f.available()) {
+                        return std::move(f).then_wrapped([this, &frame, &range] (future<> f) noexcept {
+                            if (f.failed()) {
+                                return query_failed(frame, f.get_exception());
+                            }
+                            return query_pages(frame, &range);
+                        });
+                    }
+                    if (f.failed()) {
+                        return query_failed(frame, f.get_exception());
+                    }
+                    new_querier_range = &range;
+                }
+            }
+            if (new_querier_range) {
+                querier_base::querier_config conf(_config.tombstone_warn_threshold);
+                fr.querier_opt.emplace(as_mutation_source(), fr.schema, fr.permit, *new_querier_range, qs.cmd.slice, fr.trace_state,
+                        get_tombstone_gc_state().with_commitlog_check_disabled(), conf);
+                new_querier_range = nullptr;
+            }
 
-    co_return qs.builder.build_with([] (auto&&... args) {
-        return make_lw_shared<query::result>(std::forward<decltype(args)>(args)...);
-    }, std::move(last_pos));
+            auto fut = fr.querier_opt->consume_page(query_result_builder(*fr.schema, qs.builder), qs.remaining_rows(), qs.remaining_partitions(), qs.cmd.timestamp, fr.trace_state);
+            if (!fut.available()) {
+                return std::move(fut).then_wrapped([this, &frame] (future<> fut) noexcept {
+                    if (auto ret = query_page_consumed(frame, std::move(fut))) {
+                        return std::move(*ret);
+                    }
+                    return query_pages(frame, nullptr);
+                });
+            }
+            if (auto ret = query_page_consumed(frame, std::move(fut))) {
+                return std::move(*ret);
+            }
+            if (!qs.done() && need_preempt()) {
+                return seastar::yield().then_wrapped([this, &frame] (future<>) noexcept {
+                    return query_pages(frame, nullptr);
+                });
+            }
+        }
+        return query_finish(frame);
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
+    }
+}
+
+// Ends the page that fut consumed. Returns the future of the query when the
+// query ends or waits here, and nothing when it goes on with the next range.
+std::optional<future<lw_shared_ptr<query::result>>>
+table::query_page_consumed(std::optional<query_frame>& frame, future<> fut) noexcept {
+    auto& fr = *frame;
+    if (fut.failed() || !fr.qs->done()) {
+        auto f = fr.querier_opt->close();
+        if (!f.available()) {
+            return std::move(f).then_wrapped([this, &frame, fut = std::move(fut)] (future<> f) mutable noexcept {
+                if (f.failed()) {
+                    fut.ignore_ready_future();
+                    return query_failed(frame, f.get_exception());
+                }
+                frame->querier_opt = {};
+                if (fut.failed()) {
+                    return query_failed(frame, fut.get_exception());
+                }
+                return query_pages(frame, nullptr);
+            });
+        }
+        if (f.failed()) {
+            fut.ignore_ready_future();
+            return query_failed(frame, f.get_exception());
+        }
+        fr.querier_opt = {};
+    }
+    if (fut.failed()) {
+        return query_failed(frame, fut.get_exception());
+    }
+    return std::nullopt;
+}
+
+future<lw_shared_ptr<query::result>>
+table::query_finish(std::optional<query_frame>& frame) noexcept {
+    try {
+        auto& fr = *frame;
+        std::optional<full_position> last_pos;
+        if (fr.querier_opt) {
+            if (fr.querier_opt->current_position()) {
+                last_pos.emplace(*fr.querier_opt->current_position());
+            }
+            if (!fr.saved_querier || (!fr.querier_opt->are_limits_reached() && !fr.qs->builder.is_short_read())) {
+                auto f = fr.querier_opt->close();
+                if (!f.available()) {
+                    return std::move(f).then_wrapped([this, &frame, last_pos = std::move(last_pos)] (future<> f) mutable noexcept {
+                        if (f.failed()) {
+                            return query_failed(frame, f.get_exception());
+                        }
+                        frame->querier_opt = {};
+                        return query_build(frame, std::move(last_pos));
+                    });
+                }
+                if (f.failed()) {
+                    return query_failed(frame, f.get_exception());
+                }
+                fr.querier_opt = {};
+            }
+        }
+        return query_build(frame, std::move(last_pos));
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
+    }
+}
+
+future<lw_shared_ptr<query::result>>
+table::query_build(std::optional<query_frame>& frame, std::optional<full_position> last_pos) noexcept {
+    try {
+        auto& fr = *frame;
+        if (fr.saved_querier) {
+            *fr.saved_querier = std::move(fr.querier_opt);
+        }
+        auto res = fr.qs->builder.build_with([] (auto&&... args) {
+            return make_lw_shared<query::result>(std::forward<decltype(args)>(args)...);
+        }, std::move(last_pos));
+        _stats.reads.mark(fr.lc);
+        frame.reset();
+        return make_ready_future<lw_shared_ptr<query::result>>(std::move(res));
+    } catch (...) {
+        return query_failed(frame, std::current_exception());
+    }
+}
+
+// Ends a failed query: accounts the read and destroys the query's state.
+future<lw_shared_ptr<query::result>>
+table::query_failed(std::optional<query_frame>& frame, std::exception_ptr ex) noexcept {
+    _stats.reads.mark(frame->lc);
+    frame.reset();
+    return make_exception_future<lw_shared_ptr<query::result>>(std::move(ex));
 }
 
 future<reconcilable_result>
