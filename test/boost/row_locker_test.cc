@@ -319,4 +319,65 @@ SEASTAR_TEST_CASE(test_block_partition_row) {
     });
 }
 
+// Each lock operation is counted once: it is "currently waiting" from the
+// time it starts until it gets the lock or fails, and then adds one sample
+// to the histogram of waiting times.
+SEASTAR_TEST_CASE(test_stats_count_each_operation_once) {
+    return seastar::async([&] {
+        auto s = make_schema();
+        row_locker rl(s);
+        row_locker::stats stats;
+        auto pk = make_pk(s, "pk1");
+        auto ck = make_ck(s, "ck1");
+        const auto no_timeout = db::timeout_clock::time_point::max();
+        auto ignore = [] (auto) { };
+        auto check = [] (const row_locker::single_lock_stats& st, uint64_t acquisitions, uint64_t waiting, uint64_t samples) {
+            BOOST_REQUIRE_EQUAL(st.lock_acquisitions, acquisitions);
+            BOOST_REQUIRE_EQUAL(st.operations_currently_waiting_for_lock, waiting);
+            BOOST_REQUIRE_EQUAL(st.estimated_waiting_for_lock.count(), samples);
+        };
+
+        // A row lock that is granted at once.
+        auto lock = rl.lock_ck(pk, ck, true, no_timeout, stats).get();
+        check(stats.exclusive_row, 1, 0, 1);
+        // A row lock that has to wait.
+        auto flock = rl.lock_ck(pk, ck, true, no_timeout, stats);
+        BOOST_REQUIRE(!flock.available());
+        check(stats.exclusive_row, 1, 1, 1);
+        ignore(std::move(lock));
+        lock = flock.get();
+        check(stats.exclusive_row, 2, 0, 2);
+        // A row lock that times out.
+        flock = rl.lock_ck(pk, ck, true, db::timeout_clock::now() + std::chrono::milliseconds(1), stats);
+        check(stats.exclusive_row, 2, 1, 2);
+        BOOST_REQUIRE_THROW(flock.get(), seastar::timed_out_error);
+        check(stats.exclusive_row, 2, 0, 3);
+        ignore(std::move(lock));
+
+        // The same for partition locks.
+        lock = rl.lock_pk(pk, true, no_timeout, stats).get();
+        check(stats.exclusive_partition, 1, 0, 1);
+        flock = rl.lock_pk(pk, true, no_timeout, stats);
+        BOOST_REQUIRE(!flock.available());
+        check(stats.exclusive_partition, 1, 1, 1);
+        ignore(std::move(lock));
+        lock = flock.get();
+        check(stats.exclusive_partition, 2, 0, 2);
+        flock = rl.lock_pk(pk, true, db::timeout_clock::now() + std::chrono::milliseconds(1), stats);
+        check(stats.exclusive_partition, 2, 1, 2);
+        BOOST_REQUIRE_THROW(flock.get(), seastar::timed_out_error);
+        check(stats.exclusive_partition, 2, 0, 3);
+        ignore(std::move(lock));
+
+        // Shared locks have their own counters, and none of the above touched them.
+        lock = rl.lock_ck(pk, ck, false, no_timeout, stats).get();
+        check(stats.shared_row, 1, 0, 1);
+        ignore(std::move(lock));
+        lock = rl.lock_pk(pk, false, no_timeout, stats).get();
+        check(stats.shared_partition, 1, 0, 1);
+        check(stats.exclusive_row, 2, 0, 3);
+        check(stats.exclusive_partition, 2, 0, 3);
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()
