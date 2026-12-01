@@ -453,3 +453,54 @@ SEASTAR_THREAD_TEST_CASE(compaction_group_rates_ignore_non_regular_compaction_te
         BOOST_REQUIRE_EQUAL(rates().compacted_bytes.amount(), 0);
     }).get();
 }
+
+// A memtable flush stores the group's rates, as they were before the flush, in the
+// sstables it writes, with the time they were taken.
+SEASTAR_TEST_CASE(memtable_flush_writes_rates_metadata_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = make_rates_test_schema("memtable_flush_rates_metadata");
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+        t->disable_auto_compaction().get();
+
+        auto keys = tests::generate_partition_keys(2, s);
+        auto flush = [&] (const dht::decorated_key& key) {
+            auto before = t->get_sstables();
+            t->apply(make_partition(s, key, 100));
+            t->flush().get();
+            for (const auto& sst : *t->get_sstables()) {
+                if (!before->contains(sst)) {
+                    return sst;
+                }
+            }
+            BOOST_FAIL("the flush wrote no sstable");
+            return sstables::shared_sstable();
+        };
+        using enum sstables::rates_metadata_type;
+        auto flushed_bytes = [] (const sstables::shared_sstable& sst) {
+            auto rates = sst->get_rates_metadata();
+            BOOST_REQUIRE(rates);
+            for (auto type : {FlushedSquaredBytes, CompletedInputBytes, CompletedOutputBytes}) {
+                BOOST_REQUIRE(rates->get<utils::units::bytes>(type));
+            }
+            auto flushed = rates->get<utils::units::bytes>(FlushedBytes);
+            BOOST_REQUIRE(flushed);
+            return *flushed;
+        };
+
+        using namespace std::chrono_literals;
+        auto before = db_clock::now().time_since_epoch() / 1ms;
+        auto first = flush(keys[0]);
+        auto after = db_clock::now().time_since_epoch() / 1ms;
+        BOOST_REQUIRE_LE(before, first->get_rates_metadata()->timestamp);
+        BOOST_REQUIRE_LE(first->get_rates_metadata()->timestamp, after);
+        // Nothing was flushed before the first flush.
+        BOOST_REQUIRE_EQUAL(flushed_bytes(first).amount(), 0);
+
+        // The second flush stores the first. The rates are empty while no clock tick passed
+        // since the group was created.
+        auto second = flushed_bytes(flush(keys[1]));
+        BOOST_REQUIRE_EQUAL(second.amount(), second.interval().count() > 0 ? first->data_size() : 0);
+    });
+}

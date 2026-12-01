@@ -22,6 +22,7 @@
 #include "replica/logstor/logstor_fwd.hh"
 #include "replica/logstor/segment_types.hh"
 #include "sstables/sstable_set.hh"
+#include "sstables/types.hh"
 #include "utils/chunked_vector.hh"
 #include "utils/moving_average_rate.hh"
 #include <seastar/core/lowres_clock.hh>
@@ -296,6 +297,8 @@ public:
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override;
     // compaction_backlog_source: the rates of the group
     compaction::rate_stats rates() const override;
+    // The rates this group measures, as of now, to be stored in the sstables it writes.
+    sstables::rates_metadata make_rates_metadata() const;
     sstables::sstable_set make_main_sstable_set() const;
     void set_main_sstables(lw_shared_ptr<sstables::sstable_set> new_main_sstables);
 

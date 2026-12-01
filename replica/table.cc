@@ -2348,12 +2348,16 @@ table::try_flush_memtable_to_sstable(compaction_group& cg, lw_shared_ptr<memtabl
         co_await _compaction_manager.maybe_wait_for_sstable_count_reduction(cg.view_for_unrepaired_data());
     }
 
-    auto consumer = _compaction_strategy.make_interposer_consumer(metadata, [this, old, permit, &newtabs, estimated_partitions, &cg] (mutation_reader reader) mutable -> future<> {
+    // The group's rates before this flush, so they survive a restart, or a move of the
+    // sstables to another node.
+    auto rates = cg.make_rates_metadata();
+    auto consumer = _compaction_strategy.make_interposer_consumer(metadata, [this, old, permit, &newtabs, estimated_partitions, &cg, &rates] (mutation_reader reader) mutable -> future<> {
       std::exception_ptr ex;
       try {
         sstables::sstable_writer_config cfg = get_sstables_manager().configure_writer("memtable");
         // FIXME: incremental backups are deprecated; remove support for them in a future release (SCYLLADB-5498).
         cfg.backup = incremental_backups_enabled();
+        cfg.rates = rates;
 
         auto newtab = make_sstable();
         newtabs.push_back(newtab);
@@ -5020,6 +5024,17 @@ compaction::rate_stats compaction_group::rates() const {
         .completed_input_bytes = _completed_input_bytes.rate(now),
         .completed_output_bytes = _completed_output_bytes.rate(now),
     };
+}
+
+sstables::rates_metadata compaction_group::make_rates_metadata() const {
+    // Read at the same time, the rates sharing a window cover the same interval.
+    auto now = seastar::lowres_clock::now();
+    sstables::rates_metadata m{.timestamp = db_clock::now().time_since_epoch() / 1ms};
+    m.set(sstables::rates_metadata_type::FlushedBytes, _flushed_bytes.rate(now));
+    m.set(sstables::rates_metadata_type::FlushedSquaredBytes, _flushed_squared_bytes.rate(now));
+    m.set(sstables::rates_metadata_type::CompletedInputBytes, _completed_input_bytes.rate(now));
+    m.set(sstables::rates_metadata_type::CompletedOutputBytes, _completed_output_bytes.rate(now));
+    return m;
 }
 
 size_t compaction_group::memtable_count() const noexcept {
