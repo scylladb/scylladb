@@ -178,11 +178,11 @@ async def test_tablet_split_trigger_by_size(manager: ScyllaClusterManager):
 
 async def test_balance_by_live_bytes(manager: ScyllaClusterManager):
     """
-    Two nodes hold the same number of tablets, and churn fills most of the segments of both pools, but
-    one node holds three times the live data of the other. A third node joins, and the balancer must
-    spread the live data over the three nodes. If the balancer saw the occupied segments instead, the
-    two first nodes would look almost the same and it would move tablets mostly by count, which leaves
-    the most loaded node with at least twice the live data of the least loaded one.
+    Two nodes hold the same number of tablets, and churn fills half or more of the segments of both
+    pools, but one node holds three times the live data of the other. A third node joins, and the
+    balancer must spread the live data over the three nodes. If the balancer saw the occupied segments
+    instead, the two first nodes would look almost the same and it would move tablets mostly by count,
+    which leaves the most loaded node with at least twice the live data of the least loaded one.
     """
     value_size = 60 * 1024
     value = 'x' * value_size
@@ -216,21 +216,21 @@ async def test_balance_by_live_bytes(manager: ScyllaClusterManager):
         # is not the same: the heavy node holds about 24 segments of live records and the light node
         # about 8, out of 64. Automatic compaction is off, so a node whose pool is full blocks its
         # writes, and a flush on that node waits for a segment that nothing frees. With the
-        # compaction reserve, the pool is full at 56 segments in use.
+        # compaction reserve of 16 segments, the pool is full at 48 segments in use.
         #
         # The heavy node fills about three times as fast as the light node, so each round overwrites
         # only the keys of the nodes that are not full enough yet. An overwrite of all the keys of the
         # heavy node takes about 25 segments and can fill its pool, so each round overwrites at most
         # `keys_per_round` keys of each node. Such a round takes about 7 segments, so the last round
-        # of a node ends below 48 and leaves room for the flush that follows.
+        # of a node ends below 40 and leaves room for the flush that follows.
         keys_per_round = 12
         keys_of_server = [keys_on[await manager.get_host_id(s.server_id)] for s in servers]
         async def pools_full() -> bool:
             in_use = [await segments_in_use(manager, s) for s in servers]
             logger.info(f"segments in use: {in_use}")
-            if all(n >= 40 for n in in_use):
+            if all(n >= 32 for n in in_use):
                 return True
-            await write(cql, ks, [pk for n, keys in zip(in_use, keys_of_server) if n < 40 for pk in keys[:keys_per_round]], value)
+            await write(cql, ks, [pk for n, keys in zip(in_use, keys_of_server) if n < 32 for pk in keys[:keys_per_round]], value)
         await wait_for(pools_full, time.time() + 120)
 
         await flush_and_refresh(manager, servers)
