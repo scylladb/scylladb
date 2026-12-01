@@ -1077,7 +1077,7 @@ async def test_table_removal_during_logstor_compaction(manager: ScyllaClusterMan
         await manager.api.enable_injection(server.ip_addr, inj, one_shot=True)
         log_mark = await server_log.mark()
 
-        # pause a compaction right before it frees the segments it compacted
+        # pause a compaction right before it frees the last segments it compacted
         await manager.api.logstor_compaction(server.ip_addr)
         await server_log.wait_for(f'{inj}: waiting for message', from_mark=log_mark, timeout=60)
 

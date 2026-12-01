@@ -518,7 +518,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_with_a_smaller_configuration) {
     constexpr size_t segment_size = 128 * 1024;
     // The pool keeps segments back for compaction, so the store needs room for the test's segments
     // beyond those.
-    constexpr size_t segments_per_file = 16;
+    constexpr size_t segments_per_file = 32;
     const logstor_params larger{
         .segment_size = segment_size,
         .file_size = segments_per_file * segment_size,

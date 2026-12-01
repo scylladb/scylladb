@@ -36,6 +36,7 @@
 #include <seastar/core/when_all.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/core/shard_id.hh>
+#include <seastar/core/coroutine.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/exception.hh>
@@ -49,6 +50,7 @@
 #include <seastar/util/memory-data-source.hh>
 #include <seastar/util/lazy.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/defer.hh>
 #include <seastar/core/condition-variable.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/try_future.hh>
@@ -767,6 +769,7 @@ private:
 
     friend class compaction_manager_impl;
     friend struct compaction_buffer;
+    friend class compaction_input_releaser;
     friend class segment_stream_sink_impl;
 };
 
@@ -828,8 +831,21 @@ static file_manager_config make_file_manager_config(const segment_manager_config
     };
 }
 
+// The writes and the separator do not take the last compaction_segment_reserve segments of the
+// segment pool, so on a disk of fewer than min_disk_segment_count segments, the first write could not
+// be copied to its group.
+static segment_geometry checked_geometry(const segment_manager_config& config) {
+    segment_geometry geometry(config.segment_size, config.file_size, config.disk_size);
+    if (geometry.segment_count() < min_disk_segment_count) {
+        throw exceptions::configuration_exception(fmt::format("Disk size {} holds {} segments of size {}, but it must hold at least {}, {} more than logstor reserves for compaction",
+                config.disk_size, geometry.segment_count(), config.segment_size, min_disk_segment_count,
+                min_disk_segment_count - compaction_segment_reserve));
+    }
+    return geometry;
+}
+
 segment_manager_impl::segment_manager_impl(segment_manager_config config)
-    : _geometry(config.segment_size, config.file_size, config.disk_size)
+    : _geometry(checked_geometry(config))
     , _file_mgr(make_file_manager_config(config, _geometry))
     , _compaction_mgr(*this, compaction_manager_impl::compaction_config{
             .compaction_enabled = config.compaction_enabled,
@@ -844,9 +860,7 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config)
         })
     , _cfg(config)
     , _segment_descs(static_cast<size_t>(_geometry.segment_count()))
-    // A compaction job takes one segment from the pool per flush, so the reserve that keeps normal
-    // writes from draining the pool is one segment per concurrent job.
-    , _segment_pool(segment_pool_size, max_compaction_parallelism)
+    , _segment_pool(segment_pool_size, compaction_segment_reserve)
     // Compaction concurrency is limited by buffer availability. Normal compaction
     // uses one buffer; split compaction allocates two buffers. The buffers are built up front and
     // all of them are kept, so that a compaction never waits for memory to build one.
@@ -932,7 +946,7 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config)
         sm::make_counter("compaction_data_bytes_written", _stats.data_bytes_written[static_cast<size_t>(write_source::compaction)],
                        sm::description("Counts number of data bytes written to the disk by compaction.")),
         sm::make_counter("compaction_segments_in", _compaction_mgr.get_stats().segments_in,
-                       sm::description("Counts number of input segments selected for compaction.")),
+                       sm::description("Counts number of input segments compacted.")),
         sm::make_counter("compaction_segments_out", _compaction_mgr.get_stats().segments_out,
                        sm::description("Counts number of output segments written by compaction.")),
         sm::make_gauge("compaction_utilization_threshold", [this] { return _compaction_mgr.driver().rate_controller().utilization_threshold(); },
@@ -1700,19 +1714,6 @@ struct compaction_buffer_stats {
     size_t flush_count{0};
     size_t records_rewritten{0};
     size_t records_skipped{0};
-
-    compaction_buffer_stats& operator+=(const compaction_buffer_stats& o) noexcept {
-        flush_count += o.flush_count;
-        records_rewritten += o.records_rewritten;
-        records_skipped += o.records_skipped;
-        return *this;
-    }
-
-    compaction_buffer_stats operator+(const compaction_buffer_stats& o) const noexcept {
-        auto result = *this;
-        result += o;
-        return result;
-    }
 };
 
 struct compaction_buffer {
@@ -1722,13 +1723,15 @@ struct compaction_buffer {
     abort_source& as;
     std::vector<future<>> pending_updates;
 
-    compaction_buffer_stats stats;
+    // Owned by the compaction, so that it can count what the buffer did also when it fails.
+    compaction_buffer_stats& stats;
 
-    compaction_buffer(segment_manager_impl& sm, owned_write_buffer buf, logstor_group& cg, abort_source& as)
+    compaction_buffer(segment_manager_impl& sm, owned_write_buffer buf, logstor_group& cg, abort_source& as, compaction_buffer_stats& stats)
         : sm(sm)
         , buf(std::move(buf))
         , cg(cg)
         , as(as)
+        , stats(stats)
     {}
 
     compaction_buffer(compaction_buffer&& o) noexcept
@@ -1815,6 +1818,114 @@ struct split_buffer_pair {
     }
 };
 
+// Frees each input segment of a compaction as soon as all its live records are in output segments
+// that are written and in the index.
+//
+// An input segment fits in an empty buffer, so the scan of the first input does not flush the buffer
+// of a normal compaction, and the scan of a later one flushes it at most once. So when the buffer
+// takes an output segment, the inputs it freed make up for all the output segments it took before,
+// and it never holds more than one output segment that its freed inputs do not make up for (a freed
+// input that a read still holds returns to the free segments when the read ends). That is one
+// segment of compaction_segment_reserve for every buffer, also when the writes took all the other
+// free segments. A split compaction frees an input segment only when both of its buffers wrote its
+// records, so it can hold more.
+class compaction_input_releaser {
+    // The flush count of each output buffer of a compaction. A normal compaction uses only the first.
+    using flush_counts = std::array<size_t, split_compaction_buffers>;
+
+    segment_manager_impl& _sm;
+    segment_set& _segments;
+    primary_index& _index;
+    // The dead inputs first, which need no scan, and then the others in the order of their scans.
+    std::vector<log_segment_id> _inputs;
+    size_t _dead_count;
+    // _inputs[0, _freed) are freed.
+    size_t _freed = 0;
+    // For each input from _freed on that is dead or whose scan ended, the flush count of each output
+    // buffer at which the records that the scan put in the buffer are written (zero for a dead
+    // input). A flush updates the index before it returns, and the counts are compared only between
+    // scans, so a count that a flush reached means that its records are in the index too.
+    std::deque<flush_counts> _written_at;
+
+    static bool is_written(const flush_counts& written_at, std::span<const compaction_buffer> bufs) noexcept {
+        for (size_t i = 0; i < bufs.size(); ++i) {
+            if (bufs[i].stats.flush_count < written_at[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Frees _inputs[_freed, end), after the reads that use their old locations.
+    future<> free_up_to(size_t end) {
+        if (end == _freed) {
+            co_return;
+        }
+        co_await _index.await_read_guards();
+        for (; _freed < end; ++_freed) {
+            const auto seg_id = _inputs[_freed];
+            logstor_logger.trace("Free segment {} by compaction", seg_id);
+            auto& desc = _sm.get_segment_descriptor(seg_id);
+            _segments.remove_segment(desc);
+            if (desc.ref_count == 0) {
+                _sm.free_segment(seg_id);
+            }
+        }
+    }
+
+public:
+    compaction_input_releaser(segment_manager_impl& sm, segment_set& segments, primary_index& index, std::vector<log_segment_id> inputs)
+        : _sm(sm), _segments(segments), _index(index), _inputs(std::move(inputs))
+    {
+        auto live = std::ranges::partition(_inputs, [this] (log_segment_id seg_id) {
+            return _sm.get_segment_descriptor(seg_id).record_bytes(_sm.get_segment_size()) == 0;
+        });
+        std::ranges::sort(live);
+        _dead_count = _inputs.size() - live.size();
+        _written_at.resize(_dead_count);
+    }
+
+    // The number of inputs freed so far.
+    size_t freed_count() const noexcept {
+        return _freed;
+    }
+
+    // The inputs that hold live records, in the order to scan them.
+    std::span<const log_segment_id> to_scan() const noexcept {
+        return std::span(_inputs).subspan(_dead_count);
+    }
+
+    // Called when the scan of the next input into `bufs` ended. The records that the scan put in a
+    // buffer that has data are written by its next flush, and the ones in a buffer that has no data
+    // are already written.
+    void on_scanned(std::span<const compaction_buffer> bufs) {
+        if (bufs.size() > split_compaction_buffers) {
+            on_internal_error(logstor_logger, fmt::format("A compaction has {} output buffers", bufs.size()));
+        }
+        auto& written_at = _written_at.emplace_back();
+        for (size_t i = 0; i < bufs.size(); ++i) {
+            written_at[i] = bufs[i].stats.flush_count + (bufs[i].buf->has_data() ? 1 : 0);
+        }
+    }
+
+    // Frees the inputs whose records are written: the dead ones, and the scanned ones whose records
+    // the flushes of `bufs` wrote. Called between scans, so that no flush is in progress.
+    future<> free_written(std::span<const compaction_buffer> bufs) {
+        auto end = _freed;
+        while (!_written_at.empty() && is_written(_written_at.front(), bufs)) {
+            _written_at.pop_front();
+            ++end;
+        }
+        co_await free_up_to(end);
+    }
+
+    // Frees the inputs that are not freed yet. Called when the compaction wrote all its records.
+    future<> free_rest() {
+        _written_at.clear();
+        co_await free_up_to(_inputs.size());
+    }
+};
+
 future<> compaction_manager_impl::do_compaction(logstor_group& cg, compaction_batch_limits limits, abort_source& as) {
     const auto segment_size = _sm.get_segment_size();
     auto batch = select_compaction_batch(cg.logstor_segments(), segment_size, limits);
@@ -1830,59 +1941,47 @@ future<> compaction_manager_impl::do_compaction(logstor_group& cg, compaction_ba
             batch->score.efficiency(segment_size));
 
     auto& index = cg.logstor_index();
-
-    auto nonempty_segments = segments
-            | std::views::filter([this] (log_segment_id seg_id) {
-                auto& desc = _sm.get_segment_descriptor(seg_id);
-                return desc.record_bytes(_sm.get_segment_size()) > 0;
-            })
-            | std::ranges::to<std::vector<log_segment_id>>();
+    const size_t compaction_segments_in = segments.size();
+    compaction_input_releaser releaser(_sm, cg.logstor_segments(), index, std::move(segments));
+    compaction_buffer_stats cb_stats;
+    // The compaction frees input segments and writes output segments as it goes, so it counts them
+    // also when it fails part way through.
+    auto update_stats = defer([this, &releaser, &cb_stats] () noexcept {
+        _stats.segments_in += releaser.freed_count();
+        _stats.segments_out += cb_stats.flush_count;
+        _stats.records_rewritten += cb_stats.records_rewritten;
+        _stats.records_skipped += cb_stats.records_skipped;
+    });
 
     // A batch of dead segments has nothing to copy, so it does not take a buffer.
-    compaction_buffer_stats cb_stats;
-    if (!nonempty_segments.empty()) {
+    if (!releaser.to_scan().empty()) {
         // with_closeable() returns the buffer to the pool on every way out, including the ones that
         // throw - a compaction that fails part way through simply discards what it had buffered.
-        cb_stats = co_await with_closeable(
-                compaction_buffer(_sm, co_await _sm._compaction_buffer_pool.allocate(as), cg, as),
-                [this, &index, &nonempty_segments] (compaction_buffer& cb) -> future<compaction_buffer_stats> {
-            co_await _sm.for_each_record(nonempty_segments, [&index, &cb] (const chunk_record& record) {
-                if (!index.is_record_live(record.header.index_key(), record.location)) {
-                    cb.stats.records_skipped++;
-                    return make_ready_future<>();
-                }
-                return cb.rewrite_record(index, record.location, record.header, record.bytes);
-            });
+        co_await with_closeable(
+                compaction_buffer(_sm, co_await _sm._compaction_buffer_pool.allocate(as), cg, as, cb_stats),
+                coroutine::lambda([this, &index, &releaser] (compaction_buffer& cb) -> future<> {
+            const auto bufs = std::span<const compaction_buffer>(&cb, 1);
+            for (auto seg_id : releaser.to_scan()) {
+                co_await releaser.free_written(bufs);
+                co_await _sm.for_each_record(seg_id, [&index, &cb] (const chunk_record& record) {
+                    if (!index.is_record_live(record.header.index_key(), record.location)) {
+                        cb.stats.records_skipped++;
+                        return make_ready_future<>();
+                    }
+                    return cb.rewrite_record(index, record.location, record.header, record.bytes);
+                });
+                _stats.bytes_read += _sm.get_segment_size();
+                releaser.on_scanned(bufs);
+            }
+            co_await releaser.free_written(bufs);
             co_await cb.flush();
-            co_return cb.stats;
-        });
+        }));
     }
 
-    const size_t compaction_segments_in = segments.size();
-    const size_t compaction_segments_out = cb_stats.flush_count;
+    logstor_logger.debug("Compaction complete: in {} out {}", compaction_segments_in, cb_stats.flush_count);
 
-    logstor_logger.debug("Compaction complete: in {} out {}", compaction_segments_in, compaction_segments_out);
-
-    // wait for read operations that use the old locations
-    co_await index.await_read_guards();
     co_await utils::get_local_injector().inject("logstor_compaction_wait_before_remove_segments", utils::wait_for_message(std::chrono::seconds{60}));
-
-    // Free the compacted segments
-    auto& ss = cg.logstor_segments();
-    for (auto seg_id : segments) {
-        logstor_logger.trace("Free segment {} by compaction", seg_id);
-        auto& desc = _sm.get_segment_descriptor(seg_id);
-        ss.remove_segment(desc);
-        if (desc.ref_count == 0) {
-            _sm.free_segment(seg_id);
-        }
-    }
-
-    _stats.segments_in += compaction_segments_in;
-    _stats.segments_out += compaction_segments_out;
-    _stats.records_rewritten += cb_stats.records_rewritten;
-    _stats.records_skipped += cb_stats.records_skipped;
-    _stats.bytes_read += nonempty_segments.size() * _sm.get_segment_size();
+    co_await releaser.free_rest();
 }
 
 future<> compaction_manager_impl::do_split_compaction(logstor_group& src, mutation_writer::classify_by_token_group classifier, split_target_group target_group, abort_source& as) {
@@ -1942,49 +2041,58 @@ future<> compaction_manager_impl::do_split_compaction(logstor_group& src, mutati
         // (one per target group). Both buffers write back into src; the next outer loop
         // iteration will fast-path the resulting single-group segments to the correct child group.
 
-        auto nonempty_segments = batch
-                | std::views::filter([this] (log_segment_id seg_id) {
-                    auto& desc = _sm.get_segment_descriptor(seg_id);
-                    return desc.record_bytes(_sm.get_segment_size()) > 0;
-                })
-                | std::ranges::to<std::vector<log_segment_id>>();
-
+        const size_t batch_segments = batch.size();
+        compaction_input_releaser releaser(_sm, src_segments, index, std::move(batch));
         auto split_buffers = co_await _sm._compaction_buffer_pool.allocate_many(2, as);
-        auto batch_stats = co_await with_closeable(
+        std::array<compaction_buffer_stats, 2> split_stats;
+        co_await with_closeable(
                 split_buffer_pair{
-                    compaction_buffer(_sm, std::move(split_buffers[0]), src, as),
-                    compaction_buffer(_sm, std::move(split_buffers[1]), src, as),
+                    compaction_buffer(_sm, std::move(split_buffers[0]), src, as, split_stats[0]),
+                    compaction_buffer(_sm, std::move(split_buffers[1]), src, as, split_stats[1]),
                 },
-                [this, &index, &classifier, &nonempty_segments] (split_buffer_pair& bufs) -> future<compaction_buffer_stats> {
-            co_await _sm.for_each_record(nonempty_segments, [&index, &bufs, &classifier] (const chunk_record& record) {
-                if (!index.is_record_live(record.header.index_key(), record.location)) {
-                    return make_ready_future<>();
+                coroutine::lambda([this, &index, &classifier, &releaser] (split_buffer_pair& bufs) -> future<> {
+            const auto out_bufs = std::span<const compaction_buffer>(bufs.bufs);
+            // An input is freed only when both buffers wrote its records. When most of the records
+            // go to one side of the split, the buffer of the other side fills slowly, and the inputs
+            // wait for it while the other buffer takes output segments. When the writes may not take
+            // any more segments, a buffer is therefore flushed part full when the other one flushed
+            // max_split_flush_lead times since its last flush, which frees the inputs that waited
+            // for it. A part-full output segment costs space that the inputs it frees do not always
+            // make up for, so this is not done while segments are free.
+            static constexpr size_t max_split_flush_lead = 3;
+            std::array<size_t, 2> peer_flushes_at_last_flush{};
+            for (auto seg_id : releaser.to_scan()) {
+                co_await releaser.free_written(out_bufs);
+                const std::array flushes_before{bufs.bufs[0].stats.flush_count, bufs.bufs[1].stats.flush_count};
+                co_await _sm.for_each_record(seg_id, [&index, &bufs, &classifier] (const chunk_record& record) {
+                    if (!index.is_record_live(record.header.index_key(), record.location)) {
+                        return make_ready_future<>();
+                    }
+                    auto& cb = bufs.bufs[classifier(record.header.key.token())];
+                    return cb.rewrite_record(index, record.location, record.header, record.bytes);
+                });
+                _stats.bytes_read += _sm.get_segment_size();
+                releaser.on_scanned(out_bufs);
+                for (size_t i = 0; i < bufs.bufs.size(); ++i) {
+                    const auto peer_flushes = bufs.bufs[1 - i].stats.flush_count;
+                    if (bufs.bufs[i].stats.flush_count != flushes_before[i]) {
+                        peer_flushes_at_last_flush[i] = peer_flushes;
+                    } else if (peer_flushes - peer_flushes_at_last_flush[i] >= max_split_flush_lead
+                            && _sm.available_segment_count(write_source::normal_write) == 0) {
+                        co_await bufs.bufs[i].flush();
+                        peer_flushes_at_last_flush[i] = peer_flushes;
+                    }
                 }
-                auto& cb = bufs.bufs[classifier(record.header.key.token())];
-                return cb.rewrite_record(index, record.location, record.header, record.bytes);
-            });
+            }
+            co_await releaser.free_written(out_bufs);
             co_await coroutine::parallel_for_each(bufs.bufs, &compaction_buffer::flush);
-            co_return bufs.bufs[0].stats + bufs.bufs[1].stats;
-        });
+        }));
 
         logstor_logger.debug("Split compaction: flushed {} times from {} segments",
-                             batch_stats.flush_count, batch.size());
-
-        _stats.bytes_read += nonempty_segments.size() * _sm.get_segment_size();
+                             split_stats[0].flush_count + split_stats[1].flush_count, batch_segments);
 
         // All records are safely written to new segments in src.
-        // Wait for the read guards of the old locations before freeing the source segments.
-        co_await index.await_read_guards();
-
-        // Remove and free the source segments of this batch.
-        for (auto seg_id : batch) {
-            logstor_logger.trace("Free segment {} by split", seg_id);
-            auto& desc = _sm.get_segment_descriptor(seg_id);
-            src_segments.remove_segment(desc);
-            if (desc.ref_count == 0) {
-                _sm.free_segment(seg_id);
-            }
-        }
+        co_await releaser.free_rest();
     }
 }
 
