@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <utility>
 #include <seastar/core/condition-variable.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/rwlock.hh>
@@ -136,6 +137,10 @@ class compaction_group : public compaction::compaction_backlog_source {
     // The data regular compactions read and wrote, as each ends.
     utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _completed_input_bytes{completed_window, _rates_start};
     utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _completed_output_bytes{completed_window, _rates_start};
+    // The newest rates stored in the sstables loaded or streamed into the group. Until the
+    // group's own rates cover their whole window, e.g. after a restart or a tablet migration,
+    // they stand in for them.
+    std::optional<sstables::rates_metadata> _stored_rates;
     friend class table;
 private:
     std::unique_ptr<compaction_group_view> make_compacting_view();
@@ -150,6 +155,10 @@ private:
     lw_shared_ptr<sstables::sstable_set>
     do_add_sstable(lw_shared_ptr<sstables::sstable_set> sstables, sstables::shared_sstable sstable,
                    enable_backlog_tracker backlog_tracker);
+    // Keeps the sstable's rates metadata, if it is newer than the stored rates and measured
+    // anything. Sstables loaded or streamed carry the rates measured before, unlike those
+    // the group flushes, which carry its own.
+    void maybe_store_rates_from(const sstables::sstable& sst);
     // Update compaction backlog tracker with the same changes applied to the underlying sstable set.
     void backlog_tracker_adjust_charges(const std::vector<sstables::shared_sstable>& old_sstables, const std::vector<sstables::shared_sstable>& new_sstables);
 
@@ -297,6 +306,17 @@ public:
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override;
     // compaction_backlog_source: the rates of the group
     compaction::rate_stats rates() const override;
+    // A pair of rates measured together, e.g. the bytes flushed and the sum of their squares,
+    // so the ratio of the pair holds.
+    template <typename Unit, typename OtherUnit>
+    using rate_pair = std::pair<utils::rate<Unit>, utils::rate<OtherUnit>>;
+    // The measured pair, or the stored one, from sstables, until the measured one covers its
+    // whole window, e.g. after a restart or a tablet migration. A pair switches together.
+    template <typename Unit, typename OtherUnit>
+    static rate_pair<Unit, OtherUnit> measured_or_stored(const rate_pair<Unit, OtherUnit>& measured, std::chrono::duration<double> window,
+            const rate_pair<Unit, OtherUnit>& stored) {
+        return measured.first.interval() < window ? stored : measured;
+    }
     // The rates this group measures, as of now, to be stored in the sstables it writes.
     sstables::rates_metadata make_rates_metadata() const;
     sstables::sstable_set make_main_sstable_set() const;

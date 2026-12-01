@@ -12,6 +12,7 @@
 #include <seastar/core/future-util.hh>
 #include <seastar/core/aligned_buffer.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/core/manual_clock.hh>
 
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_services.hh"
@@ -550,4 +551,110 @@ SEASTAR_TEST_CASE(compaction_keeps_newest_rates_metadata_test) {
             BOOST_REQUIRE(!sst->get_rates_metadata());
         }
     });
+}
+
+// Until a compaction group's own rates cover their whole window, the newest rates stored in
+// the sstables loaded or streamed into it stand in for them.
+SEASTAR_TEST_CASE(compaction_group_uses_stored_rates_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        using namespace std::chrono_literals;
+        using rate = utils::rate<utils::units::bytes>;
+        using enum sstables::rates_metadata_type;
+        auto s = make_rates_test_schema("compaction_group_uses_stored_rates");
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+        t->disable_auto_compaction().get();
+        auto rates = [&] { return t.as_compaction_backlog_source().rates(); };
+
+        // The group's own rates don't cover their window in this test.
+        auto keys = tests::generate_partition_keys(5, s);
+        auto add_sstable = [&] (const dht::decorated_key& key, int64_t timestamp, double flushed) {
+            sstables::rates_metadata m{.timestamp = timestamp};
+            m.set(FlushedBytes, rate(flushed, 600s));
+            m.set(FlushedSquaredBytes, rate(flushed * 1000, 600s));
+            m.set(CompletedInputBytes, rate(flushed * 2, 600s));
+            m.set(CompletedOutputBytes, rate(flushed, 600s));
+            auto cfg = env.manager().configure_writer();
+            cfg.rates = m;
+            utils::chunked_vector<mutation> muts;
+            muts.push_back(make_partition(s, key, 10));
+            t->add_sstable_and_update_cache(make_sstable_easy(env, make_memtable(s, muts).get(), cfg)).get();
+        };
+
+        // The newest wins, whatever order the sstables come in.
+        add_sstable(keys[0], 2000, 2000);
+        add_sstable(keys[1], 1000, 1000);
+        auto stored = rates();
+        BOOST_REQUIRE_EQUAL(stored.flushed_bytes.amount(), 2000);
+        BOOST_REQUIRE(stored.flushed_bytes.interval() == 600s);
+        BOOST_REQUIRE_CLOSE(stored.mean_flush_size, 1000, 1e-6);
+        BOOST_REQUIRE_EQUAL(stored.completed_input_bytes.amount(), 4000);
+        BOOST_REQUIRE_EQUAL(stored.completed_output_bytes.amount(), 2000);
+        add_sstable(keys[2], 3000, 3000);
+        BOOST_REQUIRE_EQUAL(rates().flushed_bytes.amount(), 3000);
+
+        // Rates taken before anything was flushed or compacted are skipped.
+        add_sstable(keys[3], 4000, 0);
+        BOOST_REQUIRE_EQUAL(rates().flushed_bytes.amount(), 3000);
+
+        // The group's own flush doesn't replace the stored rates, nor do its own rates, which
+        // don't cover their window.
+        t->apply(make_partition(s, keys[4], 10));
+        t->flush().get();
+        BOOST_REQUIRE_EQUAL(rates().flushed_bytes.amount(), 3000);
+    });
+}
+
+// A measured pair of rates takes over from the stored one once it covers its whole window,
+// whatever period the stored one covers, e.g. after the window was made shorter than the one
+// the stored rates were measured over.
+SEASTAR_TEST_CASE(measured_or_stored_rates_test) {
+    using namespace std::chrono_literals;
+    using rate = utils::rate<utils::units::bytes>;
+    using pair = replica::compaction_group::rate_pair<utils::units::bytes, utils::units::bytes>;
+    auto is = [] (const pair& p, double amount, std::chrono::seconds interval) {
+        return p.first.amount() == amount && p.second.amount() == amount / 2
+                && p.first.interval() == interval && p.second.interval() == interval;
+    };
+    const auto stored = pair(rate(3000, 1800s), rate(1500, 1800s));
+    // Not covering the window yet, whether shorter or longer than the stored rates.
+    BOOST_REQUIRE(is(replica::compaction_group::measured_or_stored(pair(rate(100, 60s), rate(50, 60s)), 1800s, stored), 3000, 1800s));
+    BOOST_REQUIRE(is(replica::compaction_group::measured_or_stored(pair(rate(100, 60s), rate(50, 60s)), 3600s, stored), 3000, 1800s));
+    // Covering it, even with a window shorter than the stored rates cover.
+    BOOST_REQUIRE(is(replica::compaction_group::measured_or_stored(pair(rate(100, 600s), rate(50, 600s)), 600s, stored), 100, 600s));
+    BOOST_REQUIRE(is(replica::compaction_group::measured_or_stored(pair(rate(100, 1800s), rate(50, 1800s)), 1800s, stored), 100, 1800s));
+    return make_ready_future<>();
+}
+
+// Moving averages recording what is added take over from the stored rates once they cover
+// their whole window, whether the window is as long as the period of the stored rates, or
+// shorter.
+SEASTAR_TEST_CASE(moving_average_takes_over_from_stored_rates_test) {
+    using namespace std::chrono_literals;
+    using clock = seastar::manual_clock;
+    using average = utils::moving_average_rate<utils::units::bytes, uint64_t, clock>;
+    using rate = utils::rate<utils::units::bytes>;
+    const auto stored = std::pair(rate(3000, 1800s), rate(1500, 1800s));
+    for (auto window : {std::chrono::duration_cast<clock::duration>(30min), std::chrono::duration_cast<clock::duration>(10min)}) {
+        const auto start = clock::time_point();
+        average flushed(window, start);
+        average flushed_squared(window, start);
+        // A flush of 100 bytes every minute.
+        for (auto now = start + 1min; now <= start + 40min; now += 1min) {
+            flushed.add(100, now);
+            flushed_squared.add(100 * 100, now);
+            auto used = replica::compaction_group::measured_or_stored(
+                    std::pair(flushed.rate(now), flushed_squared.rate(now)), flushed.window(), stored);
+            if (now - start < window) {
+                BOOST_REQUIRE_EQUAL(used.first.amount(), 3000);
+                BOOST_REQUIRE_EQUAL(used.second.amount(), 1500);
+            } else {
+                BOOST_REQUIRE_EQUAL(used.first.amount(), flushed.rate(now).amount());
+                BOOST_REQUIRE_EQUAL(used.second.amount(), flushed_squared.rate(now).amount());
+                BOOST_REQUIRE(used.first.interval() == window);
+            }
+        }
+    }
+    return make_ready_future<>();
 }
