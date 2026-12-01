@@ -31,6 +31,9 @@ Building scylla with coverage instrumentation is done by adding the `--coverage`
 
 NOTE: when adding the `--coverage` all build modes that are configured are going to be built with coverage instrumentation.
 
+NOTE: with `--use-cmake`, `--coverage` instruments the CMake build the same way, except that the bundled fmt and abseil
+libraries are instrumented too; `coverage_excludes.txt` keeps them out of the reports.
+
 NOTE: Coverage instrumentation incurs some performance penalty but it is hard to determine exactly
 how much.
 
