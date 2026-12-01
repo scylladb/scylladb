@@ -36,6 +36,7 @@ in individual sections
         | large_data_records
         | scrub_time
         | incompatible_features
+        | rates_metadata
 
 `sharding_metadata` (tag 1): describes what token sub-ranges are included in this
 sstable. This is used, when loading the sstable, to determine which shard(s)
@@ -100,6 +101,9 @@ Scylla versions that don't know this subcomponent skip it, so a writer may set
 bits only in sstable formats that every reader checks this subcomponent for:
 `mu` and later. Writers of these formats always write this subcomponent, even
 when it has no set bits.
+
+`rates_metadata` (tag 16): the rates the compaction group writing the sstable
+measured, and when. See the rates_metadata subcomponent below.
 
 The [scylla sstable dump-scylla-metadata](https://github.com/scylladb/scylladb/blob/master/docs/operating-scylla/admin-tools/scylla-sstable.rst#dump-scylla-metadata) tool
 can be used to dump the scylla metadata in JSON format.
@@ -256,3 +260,26 @@ The elements_count field carries a type-dependent element count:
 
 The range_tombstones and dead_rows fields are meaningful only for
 partition_size records and are zero for all other record types.
+
+## rates_metadata subcomponent
+
+    rates_metadata = timestamp rates
+        timestamp = be64       // when the rates were taken, in milliseconds since
+                               // the epoch of db_clock
+        rates = be32 rate*     // the number of rates, then each
+    rate = type amount interval
+        type = be32            // what the rate measures, see below
+        amount = be64          // IEEE 754 double: the amount counted over the interval
+        interval = be64        // IEEE 754 double: the interval, in seconds
+
+The rate types are:
+
+- 1: bytes flushed from memtables;
+- 2: the sum of the squared sizes of the flushed sstables;
+- 3: bytes regular compactions read, as each ended;
+- 4: bytes regular compactions wrote, as each ended.
+
+A compaction group measures these rates in memory, over a sliding window, to
+pace compaction. Storing them in its sstables lets it start from them after a
+restart, or when it receives sstables from another node, rather than from
+nothing. Readers skip rate types they don't know.

@@ -3169,6 +3169,37 @@ SEASTAR_TEST_CASE(test_disk_rate) {
     return make_ready_future<>();
 }
 
+// The rates metadata given to the writer is stored in the scylla metadata;
+// without it, there is none.
+SEASTAR_TEST_CASE(test_sstable_rates_metadata) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto mut = mutation(s, tests::generate_partition_key(s));
+        ss.add_row(mut, ss.make_ckey(0), "val");
+        auto make_sstable = [&] (std::optional<sstables::rates_metadata> rates) {
+            auto cfg = env.manager().configure_writer();
+            cfg.rates = std::move(rates);
+            return make_sstable_easy(env, make_mutation_reader_from_mutations(s, env.make_reader_permit(), mut), cfg);
+        };
+
+        BOOST_REQUIRE(!make_sstable(std::nullopt)->get_rates_metadata());
+
+        using rate = utils::rate<utils::units::bytes>;
+        sstables::rates_metadata rates{.timestamp = 1'700'000'000'000};
+        rates.set(sstables::rates_metadata_type::FlushedBytes, rate(100 << 20, std::chrono::seconds(1800)));
+        rates.set(sstables::rates_metadata_type::CompletedInputBytes, rate(0, std::chrono::seconds(600)));
+        auto sst = make_sstable(rates);
+        BOOST_REQUIRE(sst->get_rates_metadata());
+        BOOST_REQUIRE(*sst->get_rates_metadata() == rates);
+        auto flushed = sst->get_rates_metadata()->get<utils::units::bytes>(sstables::rates_metadata_type::FlushedBytes);
+        BOOST_REQUIRE(flushed);
+        BOOST_REQUIRE_EQUAL(flushed->amount(), 100 << 20);
+        BOOST_REQUIRE(flushed->interval() == std::chrono::seconds(1800));
+        BOOST_REQUIRE(!sst->get_rates_metadata()->get<utils::units::bytes>(sstables::rates_metadata_type::CompletedOutputBytes));
+    });
+}
+
 SEASTAR_TEST_CASE(compound_sstable_set_basic_test) {
     return test_env::do_with_async([] (test_env& env) {
         auto s = schema_builder(this_smp_shard_count(), some_keyspace, some_column_family).with_column("p1", utf8_type, column_kind::partition_key).build();

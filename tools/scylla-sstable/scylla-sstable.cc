@@ -1713,6 +1713,7 @@ const char* to_string(sstables::scylla_metadata_type t) {
         case sstables::scylla_metadata_type::LargeDataRecords: return "large_data_records";
         case sstables::scylla_metadata_type::ScrubTime: return "scrub_time";
         case sstables::scylla_metadata_type::IncompatibleFeatures: return "incompatible_features";
+        case sstables::scylla_metadata_type::RatesMetadata: return "rates_metadata";
     }
     std::abort();
 }
@@ -1723,6 +1724,16 @@ const char* to_string(sstables::ext_timestamp_stats_type t) {
         case sstables::ext_timestamp_stats_type::min_live_row_marker_timestamp: return "min_live_row_marker_timestamp";
     }
     std::abort();
+}
+
+const char* to_string(sstables::rates_metadata_type t) {
+    switch (t) {
+        case sstables::rates_metadata_type::FlushedBytes: return "flushed_bytes";
+        case sstables::rates_metadata_type::FlushedSquaredBytes: return "flushed_squared_bytes";
+        case sstables::rates_metadata_type::CompletedInputBytes: return "completed_input_bytes";
+        case sstables::rates_metadata_type::CompletedOutputBytes: return "completed_output_bytes";
+    }
+    return "unknown";
 }
 
 class scylla_metadata_visitor {
@@ -1908,6 +1919,25 @@ public:
         _writer.Key("columns");
         (*this)(s.columns);
 
+        _writer.EndObject();
+    }
+
+    void operator()(const sstables::rates_metadata& val) const {
+        _writer.StartObject();
+        _writer.Key("timestamp");
+        _writer.Int64(val.timestamp);
+        _writer.Key("rates");
+        _writer.StartObject();
+        for (const auto& [k, v] : val.rates.map) {
+            _writer.Key(to_string(k));
+            _writer.StartObject();
+            _writer.Key("amount");
+            _writer.Double(v.amount);
+            _writer.Key("interval");
+            _writer.Double(v.interval);
+            _writer.EndObject();
+        }
+        _writer.EndObject();
         _writer.EndObject();
     }
 

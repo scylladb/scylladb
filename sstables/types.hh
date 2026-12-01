@@ -603,6 +603,7 @@ enum class scylla_metadata_type : uint32_t {
     LargeDataRecords = 13,
     ScrubTime = 14,
     IncompatibleFeatures = 15,
+    RatesMetadata = 16,
 };
 
 // UUID is used for uniqueness across nodes, such that an imported sstable
@@ -749,6 +750,45 @@ struct disk_rate {
     auto describe_type(sstable_version_types v, Describer f) { return f(amount, interval); }
 };
 
+// What a rate in rates_metadata measures, in its compaction group.
+enum class rates_metadata_type : uint32_t {
+    // Bytes flushed from memtables.
+    FlushedBytes = 1,
+    // Sum of the squared sizes of the flushed sstables.
+    FlushedSquaredBytes = 2,
+    // Bytes regular compactions read and wrote, as each ended.
+    CompletedInputBytes = 3,
+    CompletedOutputBytes = 4,
+};
+
+// The rates the compaction group writing an sstable measured, and when, by the
+// server's clock, so the newest of a group's sstables can be found.
+struct rates_metadata {
+    // Milliseconds since the epoch of db_clock.
+    int64_t timestamp = 0;
+    disk_hash<uint32_t, rates_metadata_type, disk_rate> rates;
+
+    template <typename Unit>
+    void set(rates_metadata_type type, const utils::rate<Unit>& r) {
+        rates.map[type] = disk_rate::from(r);
+    }
+    template <typename Unit>
+    std::optional<utils::rate<Unit>> get(rates_metadata_type type) const {
+        auto it = rates.map.find(type);
+        if (it == rates.map.end()) {
+            return std::nullopt;
+        }
+        return it->second.template to<Unit>();
+    }
+
+    bool operator==(const rates_metadata& o) const {
+        return timestamp == o.timestamp && rates.map == o.rates.map;
+    }
+
+    template <typename Describer>
+    auto describe_type(sstable_version_types v, Describer f) { return f(timestamp, rates); }
+};
+
 struct scylla_metadata {
     using extension_attributes = disk_hash<uint32_t, disk_string<uint32_t>, disk_string<uint32_t>>;
     using large_data_stats = disk_hash<uint32_t, large_data_type, large_data_stats_entry>;
@@ -776,7 +816,8 @@ struct scylla_metadata {
             disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::ComponentsDigests, components_digests>,
             disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::LargeDataRecords, large_data_records>,
             disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::ScrubTime, scrub_time_type>,
-            disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::IncompatibleFeatures, sstable_incompatible_features>
+            disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::IncompatibleFeatures, sstable_incompatible_features>,
+            disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::RatesMetadata, rates_metadata>
             > data;
     std::optional<uint32_t> digest;
 
@@ -839,6 +880,9 @@ struct scylla_metadata {
     }
     const sstable_incompatible_features* get_incompatible_features() const {
         return data.get<scylla_metadata_type::IncompatibleFeatures, sstable_incompatible_features>();
+    }
+    const struct rates_metadata* get_rates_metadata() const {
+        return data.get<scylla_metadata_type::RatesMetadata, struct rates_metadata>();
     }
 };
 
