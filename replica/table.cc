@@ -5600,7 +5600,7 @@ std::optional<api::timestamp_type> table::get_max_timestamp_for_token_range(dht:
 // and tablet split must not be acked on the strength of an empty main group, which
 // the parked write then lands in (SCYLLADB-4775).
 template <typename Func>
-static future<> run_write_when_memory_available(const schema& s, dirty_memory_manager_logalloc::region_group& rg, Func&& func,
+static futurize_t<std::invoke_result_t<Func>> run_write_when_memory_available(const schema& s, dirty_memory_manager_logalloc::region_group& rg, Func&& func,
         db::timeout_clock::time_point timeout) {
     // Simulates a write waiting for memory, for writes to the table named by the injection's "table" parameter.
     if (utils::get_local_injector().inject_parameter<std::string_view>("table_apply_wait_for_memory", "table") == std::string_view(s.cf_name())) [[unlikely]] {
@@ -5632,10 +5632,23 @@ future<> table::apply(const mutation& m, db::rp_handle&& h, db::timeout_clock::t
 
 template void table::do_apply(compaction_group& cg, db::rp_handle&&, const mutation&, db::large_data_cache_tracker*&&);
 
-future<> table::apply(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
-                      db::timeout_clock::time_point timeout, shared_ptr<db::large_data_guardrail_base> guardrails, db::large_data_violation_type* violations_out) {
+// Converts the future of a write that checks no guardrails.
+static future<db::large_data_violation_type> without_violations(future<> f) noexcept {
+    if (f.available()) {
+        if (f.failed()) {
+            return make_exception_future<db::large_data_violation_type>(f.get_exception());
+        }
+        return make_ready_future<db::large_data_violation_type>(db::large_data_violation_type::none);
+    }
+    return f.then([] {
+        return db::large_data_violation_type::none;
+    });
+}
+
+future<db::large_data_violation_type> table::apply(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
+                      db::timeout_clock::time_point timeout, shared_ptr<db::large_data_guardrail_base> guardrails) {
     if (_virtual_writer) [[unlikely]] {
-        return (*_virtual_writer)(m);
+        return without_violations((*_virtual_writer)(m));
     }
 
     const auto& s = *m_schema;
@@ -5644,11 +5657,13 @@ future<> table::apply(const frozen_mutation& m, schema_ptr m_schema, db::rp_hand
     auto ss_holder = cg.sstable_add_gate().hold();
 
     if (_logstor) [[unlikely]] {
-        return _logstor->write(m, *m_schema, logstor::write_target(&cg.as_logstor_group(), std::move(ss_holder), std::move(holder)), timeout);
+        return without_violations(_logstor->write(m, *m_schema, logstor::write_target(&cg.as_logstor_group(), std::move(ss_holder), std::move(holder)), timeout));
     }
 
-    return run_write_when_memory_available(s, dirty_memory_region_group(), [this, &m, m_schema = std::move(m_schema), h = std::move(h), &cg, holder = std::move(holder), ss_holder = std::move(ss_holder), guardrails = std::move(guardrails), violations_out]() mutable {
-        return do_apply(cg, std::move(h), m, m_schema, *guardrails, _large_data_guardrail->get_memtable_cache_tracker(*m_schema, m.key()), std::move(violations_out));
+    return run_write_when_memory_available(s, dirty_memory_region_group(), [this, &m, m_schema = std::move(m_schema), h = std::move(h), &cg, holder = std::move(holder), ss_holder = std::move(ss_holder), guardrails = std::move(guardrails)]() mutable {
+        auto violations = db::large_data_violation_type::none;
+        do_apply(cg, std::move(h), m, m_schema, *guardrails, _large_data_guardrail->get_memtable_cache_tracker(*m_schema, m.key()), &violations);
+        return violations;
     }, timeout);
 }
 

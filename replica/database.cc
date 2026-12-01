@@ -2329,9 +2329,9 @@ std::vector<replica::shared_memtable> memtable_list::clear_and_add() {
     return clear_and_add(make_replacement());
 }
 
-future<> database::apply_in_memory(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
+future<db::large_data_violation_type> database::apply_in_memory(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
                                      db::timeout_clock::time_point timeout,
-                                     shared_ptr<db::large_data_guardrail_base> guardrails, db::large_data_violation_type* violations_out) {
+                                     shared_ptr<db::large_data_guardrail_base> guardrails) {
     auto& cf = find_column_family(m.column_family_id());
 
     data_listeners().on_write(m_schema, m);
@@ -2341,17 +2341,20 @@ future<> database::apply_in_memory(const frozen_mutation& m, schema_ptr m_schema
         // the already-deserialized mutation before applying.
         auto pk = m.key();
         return unfreeze_gently(m, std::move(m_schema)).then(
-                [&cf, h = std::move(h), timeout, guardrails, pk, violations_out] (auto m) mutable {
-            guardrails->check(*m.schema(), m.partition(), pk, violations_out);
+                [&cf, h = std::move(h), timeout, guardrails, pk] (auto m) mutable {
+            auto violations = db::large_data_violation_type::none;
+            guardrails->check(*m.schema(), m.partition(), pk, &violations);
             return do_with(std::move(m), [&cf, h = std::move(h), timeout] (auto& m) mutable {
                 return cf.apply(m, std::move(h), timeout);
+            }).then([violations] {
+                return violations;
             });
         });
     }
 
     // Small mutation: forward guardrails to memtable::apply which will check
     // after partition_builder deserializes — no redundant unfreeze.
-    return cf.apply(m, std::move(m_schema), std::move(h), timeout, std::move(guardrails), violations_out);
+    return cf.apply(m, std::move(m_schema), std::move(h), timeout, std::move(guardrails));
 }
 
 future<> database::apply_in_memory(const mutation& m, column_family& cf, db::rp_handle&& h, db::timeout_clock::time_point timeout) {
@@ -2649,7 +2652,7 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
         }
     }
     auto f = co_await coroutine::as_future(
-        this->apply_in_memory(m, s, std::move(h), timeout, std::move(guardrails), &violations));
+        this->apply_in_memory(m, s, std::move(h), timeout, std::move(guardrails)));
     if (f.failed()) {
       auto ex = f.get_exception();
       if (try_catch<mutation_reordered_with_truncate_exception>(ex)) {
@@ -2661,6 +2664,7 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
       }
       co_await coroutine::return_exception_ptr(std::move(ex));
     }
+    violations |= f.get();
     // Success, prevent incrementing failure counter
     update_writes_failed.cancel();
     co_return violations;
