@@ -4402,6 +4402,9 @@ future<result<>> storage_proxy::do_mutate(utils::chunked_vector<mutation> mutati
     auto mid = raw_counters ? mutations.begin() : std::ranges::partition(mutations, [] (auto&& m) {
         return m.schema()->is_counter();
     }).begin();
+    if (mid == mutations.begin()) {
+        return mutate_internal(std::ranges::subrange(mid, mutations.end()), cl, std::move(tr_state), std::move(permit), timeout, {}, std::move(cdc_tracker), allow_limit, std::move(options));
+    }
     return seastar::when_all_succeed(
         mutate_counters(std::ranges::subrange(mutations.begin(), mid), cl, tr_state, permit, timeout),
         mutate_internal(std::ranges::subrange(mid, mutations.end()), cl, tr_state, permit, timeout, {}, std::move(cdc_tracker), allow_limit, std::move(options))
