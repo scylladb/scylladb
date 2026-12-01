@@ -121,7 +121,7 @@ bool record_stream_source::in_list(log_segment_id segment_id) const {
 void record_stream_source::add_record(log_segment_id segment_id, const chunk_record& record) {
     // The scan of a chunk fails at a record whose schema version the schema table does not list, and
     // the chunk reader registered the schema table.
-    const auto* mapping = _mappings.find(record.header.table, record.header.schema_version);
+    const auto* mapping = _mappings.find(record.header.schema_version);
     if (!mapping) [[unlikely]] {
         on_internal_error(logstor_logger, fmt::format("Record stream of table {} has a record at {} of schema version {}, which has no column mapping",
                 _table, record.location, record.header.schema_version));
@@ -348,12 +348,10 @@ void record_stream_sink::register_column_mappings(const scanned_chunk& chunk) {
 
 future<> record_stream_sink::write_record(const chunk_record& record) {
     const auto& header = record.header;
-    if (header.table != _table) {
-        throw record_stream_error(fmt::format("Record stream of table {} has a record of table {}", _table, header.table));
-    }
     // The scan of a chunk fails at a record whose schema version the schema table does not list,
-    // and the sink registered the schema table before the records.
-    const auto* mapping = _mappings.find(header.table, header.schema_version);
+    // and the sink registered the schema table before the records. register_column_mappings() fails
+    // at a schema version of another table, so the record is a record of the table of the stream.
+    const auto* mapping = _mappings.find(header.schema_version);
     if (!mapping) [[unlikely]] {
         on_internal_error(logstor_logger, fmt::format("Record stream of table {} has a record of schema version {}, which has no column mapping",
                 _table, header.schema_version));

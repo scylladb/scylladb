@@ -211,21 +211,21 @@ struct record_frame_header : fixed_layout {
 static_assert(max_key_size == std::numeric_limits<decltype(record_frame_header::key_size)>::max(),
         "record_frame_header::key_size must hold every key size up to max_key_size");
 
-// A record header starts with the token, the timestamp, the table id and the schema version, as six
-// little-endian 64-bit words. The partition key follows them, in key_size bytes of its internal
-// representation:
+// A record header starts with the token, the timestamp and the schema version, as four little-endian
+// 64-bit words. The partition key follows them, in key_size bytes of its internal representation:
 //
-//   0         8             16           32                 48                 48 + key_size
-//   +---------+-------------+------------+------------------+-------------------+
-//   |  token  |  timestamp  |  table id  |  schema version  |   partition key   |
-//   +---------+-------------+------------+------------------+-------------------+
+//   0         8             16                 32                 32 + key_size
+//   +---------+-------------+------------------+-------------------+
+//   |  token  |  timestamp  |  schema version  |   partition key   |
+//   +---------+-------------+------------------+-------------------+
 //
 // The fixed fields come first so that they are at constant offsets. The key is the only variable
 // part, and the record_frame_header before the record header holds the key size.
+// The record header does not hold the table of the record, because a schema version belongs to one
+// table, and the schema table of the chunk gives the table of each version.
 struct record_header_fixed : fixed_layout {
     dht::token token;
     api::timestamp_type timestamp;
-    table_id table;
     table_schema_version schema_version;
 };
 
@@ -406,7 +406,6 @@ void write_record_header(Output& out, const record_header& h) {
     ser::serializer<record_header_fixed>::write(out, record_header_fixed {
         .token = h.key.token(),
         .timestamp = h.timestamp,
-        .table = h.table,
         .schema_version = h.schema_version,
     });
     for (bytes_view frag : fragment_range(managed_bytes_view(h.key.key().representation()))) {
@@ -422,7 +421,6 @@ inline record_header read_record_header(bytes_view header) {
     return record_header{
         .key = dht::decorated_key(fixed.token, partition_key::from_bytes(header.substr(record_header_fixed_size))),
         .timestamp = fixed.timestamp,
-        .table = fixed.table,
         .schema_version = fixed.schema_version,
     };
 }
@@ -570,8 +568,9 @@ inline std::optional<parsed_record_frame> try_read_record_frame(seastar::simple_
 // The column mapping is a column_mapping in the IDL serialization of idl/mutation.idl.hh. The
 // table holds `count` entries and no bytes after them.
 //
-// Each record of a chunk has a schema version that the schema table lists, with the table id of the
-// record, and a scan checks that.
+// Each record of a chunk has a schema version that the schema table lists, and a scan fails at a
+// record whose version the schema table does not list.
+// The schema table entry of the version of a record gives the table of the record.
 struct schema_table_entry {
     table_id table;
     table_schema_version schema_version;

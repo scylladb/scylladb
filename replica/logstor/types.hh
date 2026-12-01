@@ -55,7 +55,6 @@ struct index_entry {
 struct record_header {
     dht::decorated_key key;
     api::timestamp_type timestamp;
-    table_id table;
     table_schema_version schema_version;
 
     // The key as the primary index knows it. Compaction and recovery derive it from the header,
@@ -68,7 +67,6 @@ struct record_header {
         return key.token() == other.key.token()
             && key.key().representation() == other.key.key().representation()
             && timestamp == other.timestamp
-            && table == other.table
             && schema_version == other.schema_version;
     }
 };

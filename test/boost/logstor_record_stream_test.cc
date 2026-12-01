@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <set>
 #include <span>
@@ -90,7 +91,6 @@ log_record make_log_record(schema_ptr schema, const test_record& r) {
         .header = {
             .key = m.decorated_key(),
             .timestamp = r.timestamp,
-            .table = schema->id(),
             .schema_version = schema->version(),
         },
         .value = encode_record_value(m),
@@ -182,13 +182,13 @@ void reseal_body_crc(temporary_buffer<char>& chunk) {
     });
 }
 
-// Writes a value_size of 0 into the header of the record frame at `offset` of the chunk at the
-// start of `chunk`, and computes the body CRC again, so that the CRCs of the chunk match, as in a
-// chunk of a writer with a bug.
+// Writes a value_size into the header of the record frame at `offset` of the chunk at the start of
+// `chunk`, and computes the body CRC again, so that the CRCs of the chunk match, as in a chunk of a
+// writer with a bug. The value_size is larger than the chunk, so the record frame does not fit in it.
 void break_record_frame(temporary_buffer<char>& chunk, size_t offset) {
     // value_size is the third field of the frame header, after key_size and flags.
     seastar::simple_memory_output_stream out(chunk.get_write() + offset + 2 * sizeof(uint16_t), sizeof(uint32_t));
-    ser::serialize(out, uint32_t(0));
+    ser::serialize(out, std::numeric_limits<uint32_t>::max());
     reseal_body_crc(chunk);
 }
 
@@ -466,7 +466,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_parse_chunk_gives_the_records_of_a_chunk) 
         BOOST_REQUIRE_LT(i, records.size());
         BOOST_REQUIRE(record.header.index_key() == index_key_of(schema, records[i]));
         BOOST_REQUIRE_EQUAL(record.header.timestamp, records[i].timestamp);
-        BOOST_REQUIRE_EQUAL(record.header.table, schema->id());
+        BOOST_REQUIRE_EQUAL(record.table, schema->id());
         ++i;
     }
     BOOST_REQUIRE_EQUAL(i, records.size());

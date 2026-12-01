@@ -100,9 +100,9 @@ void chunk_builder::validate_append(const Writer& writer) const {
     }
     const auto& header = writer.header();
     const auto& mapping = writer.mapping();
-    if (mapping.schema_version != header.schema_version || mapping.table != header.table) {
-        on_internal_error(logstor_logger, fmt::format("Record of table {} schema version {} appended with the column mapping of table {} schema version {}",
-                header.table, header.schema_version, mapping.table, mapping.schema_version));
+    if (mapping.schema_version != header.schema_version) {
+        on_internal_error(logstor_logger, fmt::format("Record of schema version {} appended with the column mapping of schema version {}",
+                header.schema_version, mapping.schema_version));
     }
     const size_t frame_size = record_frame_size(writer);
     const size_t schema_table_growth = _schema_table.growth(mapping);

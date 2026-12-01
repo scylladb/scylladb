@@ -38,9 +38,10 @@ extern seastar::logger logstor_logger;
 namespace {
 
 // The record value is the partition that the record holds, encoded as a canonical_mutation
-// without the data that the record_header already carries (the table id, the partition key and the
-// schema version) and without the column mapping, which the schema table of the chunk holds. The
-// rest is the IDL-serialized mutation_partition, as mutation_partition_serializer writes it.
+// without the data that the record_header already carries (the partition key and the schema
+// version) and without the table id and the column mapping, which the schema table of the chunk
+// holds. The rest is the IDL-serialized mutation_partition, as mutation_partition_serializer writes
+// it.
 //
 // Both overloads write the same bytes: the first encodes a partition from memory, the second
 // copies one that is already encoded.
@@ -93,11 +94,17 @@ std::optional<api::timestamp_type> marker_timestamp(
 // Returns the column mapping that converts a record written under another schema version than `s`.
 // The registry has the mapping of the version of each live record, so a missing mapping is an
 // internal error.
+// Throws std::runtime_error if the version of the record belongs to another table than `s`. The
+// record header does not hold the table, so only this check finds a record of another table.
 const column_mapping& mapping_for_conversion(const column_mapping_registry& mappings, const record_header& h, const schema& s) {
-    const auto* entry = mappings.find(h.table, h.schema_version);
+    const auto* entry = mappings.find(h.schema_version);
     if (!entry) [[unlikely]] {
-        on_internal_error(logstor_logger, fmt::format("Record of table {} ({}.{}) has schema version {}, which has no column mapping for the table",
-                h.table, s.ks_name(), s.cf_name(), h.schema_version));
+        on_internal_error(logstor_logger, fmt::format("Record read for table {} ({}.{}) has schema version {}, which has no column mapping",
+                s.id(), s.ks_name(), s.cf_name(), h.schema_version));
+    }
+    if (entry->table != s.id()) [[unlikely]] {
+        throw std::runtime_error(fmt::format("Record of table {} decoded with the schema of table {} ({}.{})",
+                entry->table, s.id(), s.ks_name(), s.cf_name()));
     }
     return entry->mapping;
 }
@@ -164,11 +171,6 @@ record_value encode_record_value(const frozen_mutation& m) {
 }
 
 single_row_partition decode_record_value(const record_value& v, const schema& s, const record_header& h, const column_mapping_registry& mappings) {
-    if (s.id() != h.table) {
-        throw std::runtime_error(format("logstor: record of table {} decoded with the schema of table {} ({}.{})",
-                h.table, s.id(), s.ks_name(), s.cf_name()));
-    }
-
     auto in = ser::as_input_stream(v.representation());
     auto partition_view = mutation_partition_view::from_view(read_record_value(in));
 

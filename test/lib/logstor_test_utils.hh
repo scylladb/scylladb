@@ -388,8 +388,8 @@ inline std::unique_ptr<replica::logstor::primary_index> rebuild_index_from_disk(
         null_space_accounting& accounting) {
     const auto table = schema->id();
     auto index = std::make_unique<replica::logstor::primary_index>(std::move(schema), accounting, nullptr, false);
-    ls.get_segment_manager().rebuild_index_from_disk([&] (const replica::logstor::record_header& h) -> replica::logstor::primary_index* {
-        return h.table == table ? index.get() : nullptr;
+    ls.get_segment_manager().rebuild_index_from_disk([&] (::table_id record_table, const replica::logstor::record_header&) -> replica::logstor::primary_index* {
+        return record_table == table ? index.get() : nullptr;
     }).get();
     return index;
 }

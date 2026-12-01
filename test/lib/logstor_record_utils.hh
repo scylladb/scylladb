@@ -76,7 +76,6 @@ inline replica::logstor::log_record make_log_record(schema_ptr schema, sstring p
         .header = {
             .key = m.decorated_key(),
             .timestamp = ts,
-            .table = schema->id(),
             .schema_version = schema->version(),
         },
         .value = replica::logstor::encode_record_value(m),
@@ -149,6 +148,7 @@ inline std::vector<schema_table_entry_copy> read_schema_table(bytes_view chunk, 
 // A record that a scan of a segment found, and its location.
 struct scanned_record {
     replica::logstor::record_location location;
+    ::table_id table;
     replica::logstor::log_record record;
 };
 
@@ -170,7 +170,7 @@ inline std::vector<scanned_record> scan_buffer_records(const temporary_buffer<ch
             }
         }
         for (const auto& record : chunk->records()) {
-            records.push_back(scanned_record{.location = record.location, .record = record.to_log_record()});
+            records.push_back(scanned_record{.location = record.location, .table = record.table, .record = record.to_log_record()});
         }
     }
     in.close().get();

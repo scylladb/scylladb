@@ -41,8 +41,9 @@ api::timestamp_type record_timestamp(const frozen_mutation& m);
 record_value encode_record_value(const mutation& m);
 record_value encode_record_value(const frozen_mutation& m);
 
-// Decodes the value of a record with header h as a partition of the schema s. If the record has
-// another schema version than s, `mappings` gives the column mapping of the record's version.
+// Decodes the value of a record with header `h` as a partition of the schema `s`. If the record has
+// another schema version than `s`, `mappings` gives the column mapping of the record's version.
+// Throws std::runtime_error if the schema version of the record belongs to another table than `s`.
 single_row_partition decode_record_value(const record_value& v, const schema& s, const record_header& h,
         const column_mapping_registry& mappings);
 

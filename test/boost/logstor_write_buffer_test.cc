@@ -41,7 +41,7 @@ namespace {
 
 void assert_log_record_matches(schema_ptr schema, const log_record& actual, const log_record& expected) {
     BOOST_REQUIRE_EQUAL(actual.header.timestamp, expected.header.timestamp);
-    BOOST_REQUIRE_EQUAL(actual.header.table, expected.header.table);
+    BOOST_REQUIRE_EQUAL(actual.header.schema_version, expected.header.schema_version);
     assert_that(to_mutation(actual, schema, test_registry())).is_equal_to(to_mutation(expected, schema, test_registry()));
 }
 
