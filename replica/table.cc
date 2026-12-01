@@ -2218,12 +2218,15 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
     auto old_low = std::exchange(cg._lowest_rp, db::replay_position::max);
     tlogger.debug("Sealing active memtable of {}.{}, partitions: {}, occupancy: {}, low_rp: {}", _schema->ks_name(), _schema->cf_name(), old->partition_count(), old->occupancy(), old_low);
 
+    // Given back before waiting for the earlier flushes: nothing after the write needs it.
+    std::optional<replica::flush_permit> permit = std::move(flush_permit);
+
     if (old->empty()) {
         tlogger.debug("Memtable is empty");
+        permit.reset();
         co_return co_await _flush_barrier.advance_and_await();
     }
 
-    auto permit = std::move(flush_permit);
     auto r = exponential_backoff_retry(100ms, 10s);
     // Try flushing for around half an hour (30 minutes every 10 seconds)
     int default_retries = 30 * 60 / 10;
@@ -2271,7 +2274,6 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
             }
             if (_async_gate.is_closed()) {
                 tlogger.warn("Memtable flush failed due to: {}. Dropped due to shutdown", ex);
-                co_await std::move(previous_flush);
                 co_await coroutine::return_exception_ptr(std::move(ex));
             }
             tlogger.warn("Memtable flush failed due to: {}. Will retry in {}ms", ex, r.sleep_time().count());
@@ -2321,16 +2323,18 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
         _config.cf_stats->pending_memtables_flushes_bytes -= memtable_size;
     }));
 
+    std::exception_ptr ex;
+    try {
     co_await with_retry([&] () -> future<> {
         // Reacquiring the write permit might be needed if retrying flush
-        if (!permit.has_sstable_write_permit()) {
+        if (!permit->has_sstable_write_permit()) {
             tlogger.debug("seal_active_memtable: reacquiring write permit");
             utils::get_local_injector().inject("table_seal_active_memtable_reacquire_write_permit", []() {
                 throw std::bad_alloc();
             });
-            permit = co_await std::move(permit).reacquire_sstable_write_permit();
+            permit = co_await std::move(*permit).reacquire_sstable_write_permit();
         }
-        auto write_permit = permit.release_sstable_write_permit();
+        auto write_permit = permit->release_sstable_write_permit();
 
         utils::get_local_injector().inject("table_seal_active_memtable_try_flush", []() {
             throw std::system_error(ENOSPC, std::system_category(), "Injected error");
@@ -2339,6 +2343,14 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
         // signal a memtable was sealed
         utils::get_local_injector().receive_message("table_seal_post_flush_waiters");
     });
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    permit.reset();
+    if (ex) {
+        co_await std::move(previous_flush);
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
 
     undo_stats.reset();
 
