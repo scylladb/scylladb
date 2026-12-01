@@ -18,6 +18,7 @@ class ScyllaBuildDependencies(ConanFile):
     requires = (
         # TODO: remove the comment when actual library will be used
         # "clock-bound/3.0.0-rc.0",
+        "c-ares/1.34.9",
         "libdeflate/1.25",
         "xxhash/0.8.4",
     )
@@ -25,6 +26,8 @@ class ScyllaBuildDependencies(ConanFile):
     default_options = {
         # TODO: remove the comment when actual library will be used
         # "clock-bound/*:shared": True,
+        "c-ares/*:shared": True,
+        "c-ares/*:tools": False,
         "libdeflate/*:shared": True,
         "xxhash/*:shared": True,
     }
