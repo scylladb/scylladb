@@ -31,6 +31,8 @@
 #include "mutation/mutation.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/async_utils.hh"
+#include "compaction/compaction_garbage_collector.hh"
+#include "tombstone_gc.hh"
 #include "query/query_result_merger.hh"
 #include <seastar/core/do_with.hh>
 #include "message/messaging_service.hh"
@@ -5672,7 +5674,13 @@ public:
 
         // Сalculate differences: iterate over the versions from all the nodes and calculate the difference with the reconciled result.
         for (auto z : std::views::zip(versions, reconciled_partitions)) {
-            const mutation& m = std::get<1>(z).mut;
+            // Diff against the reconciled mutation compacted without tombstone GC,
+            // so that a diff never carries data shadowed by a tombstone in it. Otherwise
+            // a replica holding a tombstone would get the shadowed data without it,
+            // which can outlive the tombstone once the tombstone is purged
+            // (SCYLLADB-6092).
+            mutation m = std::get<1>(z).mut;
+            m.partition().compact_for_compaction(schema, never_gc, m.decorated_key(), cmd.timestamp, tombstone_gc_state::no_gc());
             size_t replica = 0;
             for (const version& v : std::get<0>(z)) {
                 const auto replica_index = replica++;
