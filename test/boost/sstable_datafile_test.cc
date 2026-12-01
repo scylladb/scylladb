@@ -3155,6 +3155,20 @@ SEASTAR_TEST_CASE(test_sstable_origin) {
     });
 }
 
+// A rate converts to its disk form and back unchanged, an empty one included.
+SEASTAR_TEST_CASE(test_disk_rate) {
+    using rate = utils::rate<utils::units::bytes>;
+    for (const auto& r : {rate(), rate(1.5e9, std::chrono::seconds(1800)), rate(1000, std::chrono::milliseconds(250))}) {
+        auto on_disk = sstables::disk_rate::from(r);
+        BOOST_REQUIRE_EQUAL(on_disk.amount, r.amount());
+        BOOST_REQUIRE_EQUAL(on_disk.interval, r.interval().count());
+        auto back = on_disk.to<utils::units::bytes>();
+        BOOST_REQUIRE_EQUAL(back.amount(), r.amount());
+        BOOST_REQUIRE(back.interval() == r.interval());
+    }
+    return make_ready_future<>();
+}
+
 SEASTAR_TEST_CASE(compound_sstable_set_basic_test) {
     return test_env::do_with_async([] (test_env& env) {
         auto s = schema_builder(this_smp_shard_count(), some_keyspace, some_column_family).with_column("p1", utf8_type, column_kind::partition_key).build();

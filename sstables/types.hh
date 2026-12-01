@@ -31,6 +31,7 @@
 #include "encoding_stats.hh"
 #include "types_fwd.hh"
 #include "schema/schema_fwd.hh"
+#include "utils/rate.hh"
 
 // While the sstable code works with char, bytes_view works with int8_t
 // (signed char). Rather than change all the code, let's do a cast.
@@ -725,6 +726,27 @@ struct scrub_time_type {
 
     template <typename Describer>
     auto describe_type(sstable_version_types v, Describer f) { return f(timestamp); }
+};
+
+// A rate as stored on disk: an amount counted over an interval, see utils::rate.
+struct disk_rate {
+    double amount = 0;
+    // In seconds.
+    double interval = 0;
+
+    template <typename Unit>
+    static disk_rate from(const utils::rate<Unit>& r) noexcept {
+        return disk_rate{.amount = r.amount(), .interval = r.interval().count()};
+    }
+    template <typename Unit>
+    utils::rate<Unit> to() const noexcept {
+        return utils::rate<Unit>(amount, typename utils::rate<Unit>::interval_type(interval));
+    }
+
+    bool operator==(const disk_rate&) const = default;
+
+    template <typename Describer>
+    auto describe_type(sstable_version_types v, Describer f) { return f(amount, interval); }
 };
 
 struct scylla_metadata {
