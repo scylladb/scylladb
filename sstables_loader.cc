@@ -23,6 +23,7 @@
 #include "dht/auto_refreshing_sharder.hh"
 #include "replica/distributed_loader.hh"
 #include "replica/database.hh"
+#include "compaction/compaction_manager.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/sstables.hh"
 #include "sstables/storage.hh"
@@ -947,6 +948,13 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
     auto table_name = s->cf_name();
     auto datacenter = topo.get_datacenter();
     auto rack = topo.get_rack();
+
+    // The restore transition cleared the tablets' repair_time, but the in-memory repair
+    // history keeps the highest time it has seen, so drop it as truncate does. Every
+    // tablet of the table is in the transition, so the whole table's history goes.
+    co_await _db.invoke_on_all([table = tid.table] (replica::database& db) {
+        db.get_compaction_manager().get_shared_tombstone_gc_state().drop_repair_history_for_table(table);
+    });
 
     db::snapshot_table_helper sth(_sys_dist_ks.qp());
 

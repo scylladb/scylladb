@@ -45,6 +45,9 @@ gc_clock::time_point tombstone_gc_state::get_gc_before_for_group0(schema_ptr s) 
 }
 
 void shared_tombstone_gc_state::drop_repair_history_for_table(const table_id& id) {
+    if (!_reconcile_history_maps->contains(id)) {
+        return;
+    }
     mutate_repair_history([id] (per_table_history_maps& maps) {
         maps.erase(id);
     });
