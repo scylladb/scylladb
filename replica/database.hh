@@ -2016,6 +2016,12 @@ private:
     auto sum_read_concurrency_sem_stat(std::invocable<reader_concurrency_semaphore::stats&> auto stats_member);
 
     future<db::large_data_violation_type> do_apply(schema_ptr, const frozen_mutation&, tracing::trace_state_ptr tr_state, db::timeout_clock::time_point timeout, db::commitlog_force_sync sync, db::per_partition_rate_limit::info rate_limit_info, bool skip_large_data_guardrails);
+    future<db::large_data_violation_type> do_apply_slow(future<> injected, schema_ptr, const frozen_mutation&, tracing::trace_state_ptr tr_state, db::timeout_clock::time_point timeout, db::commitlog_force_sync sync, db::per_partition_rate_limit::info rate_limit_info, bool skip_large_data_guardrails);
+    future<db::large_data_violation_type> do_apply_wait_for_commitlog(future<db::rp_handle> f_h, schema_ptr, const frozen_mutation&, db::timeout_clock::time_point timeout,
+            shared_ptr<db::large_data_guardrail_base> guardrails, utils::phased_barrier::operation op);
+    future<db::large_data_violation_type> do_apply_wait_for_memtable(future<db::large_data_violation_type> f, utils::phased_barrier::operation op);
+    std::exception_ptr commitlog_add_failed(const schema_ptr& s, const frozen_mutation& m, std::exception_ptr ex);
+    std::exception_ptr apply_in_memory_failed(std::exception_ptr ex);
     // Takes no table write phaser, unlike do_apply(): its callers write only
     // system tables, which drain() does not close.
     future<> do_apply_many(const utils::chunked_vector<frozen_mutation>&, db::timeout_clock::time_point timeout);
