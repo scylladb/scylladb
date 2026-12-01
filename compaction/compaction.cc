@@ -631,6 +631,8 @@ protected:
     // See compaction_descriptor::gc_scope.
     const tombstone_gc_scope _gc_scope = tombstone_gc_scope::all;
     int64_t _output_repaired_at = 0;
+    // The newest rates metadata among the inputs, written to every output.
+    std::optional<sstables::rates_metadata> _output_rates;
 private:
     // Keeps track of monitors for input sstable.
     // If _update_backlog_tracker is set to true, monitors are responsible for adjusting backlog as compaction progresses.
@@ -744,6 +746,7 @@ protected:
         });
         sstables::sstable_writer_config cfg = _table_s.configure_writer(std::move(s));
         cfg.max_sstable_size = _max_sstable_size;
+        cfg.rates = _output_rates;
         cfg.monitor = &sstables::default_write_monitor();
         cfg.run_identifier = run_identifier;
         cfg.replay_position = _rp;
@@ -781,6 +784,7 @@ protected:
         auto monitor = std::make_unique<compaction_write_monitor>(sst, _table_s, maximum_timestamp(), _sstable_level);
         sstables::sstable_writer_config cfg = _table_s.configure_writer("garbage_collection");
         cfg.run_identifier = gc_run;
+        cfg.rates = _output_rates;
         cfg.monitor = monitor.get();
         uint64_t estimated_partitions = std::max(1UL, uint64_t(ceil(partitions_per_sstable() * _estimated_droppable_tombstone_ratio)));
         auto writer = sst->get_writer(*schema(), estimated_partitions, cfg, get_encoding_stats());
@@ -920,6 +924,11 @@ private:
             timestamp_tracker.update(sst_stats.max_timestamp);
 
             _input_sstables_basic_info.emplace_back(sst->generation(), sst->get_origin(), sst->bytes_on_disk());
+            // The outputs keep the newest rates of the inputs, fully expired ones included, so
+            // the group's newest rates outlive the sstables they were written to.
+            if (auto rates = sst->get_rates_metadata(); rates && (!_output_rates || rates->timestamp > _output_rates->timestamp)) {
+                _output_rates = *rates;
+            }
 
             // Compacted sstable keeps track of its ancestors.
             _input_sstable_generations.push_back(sst->generation());

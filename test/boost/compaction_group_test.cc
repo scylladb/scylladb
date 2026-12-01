@@ -504,3 +504,50 @@ SEASTAR_TEST_CASE(memtable_flush_writes_rates_metadata_test) {
         BOOST_REQUIRE_EQUAL(second.amount(), second.interval().count() > 0 ? first->data_size() : 0);
     });
 }
+
+// Compaction writes to every output the newest rates metadata among its inputs, and none
+// if no input has any.
+SEASTAR_TEST_CASE(compaction_keeps_newest_rates_metadata_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = make_rates_test_schema("compaction_rates_metadata");
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+        auto sst_gen = env.make_sst_factory(s);
+
+        auto keys = tests::generate_partition_keys(30, s);
+        auto make_input = [&] (size_t first_key, std::optional<sstables::rates_metadata> rates) {
+            utils::chunked_vector<mutation> muts;
+            for (size_t i = first_key; i < first_key + 10; ++i) {
+                muts.push_back(make_partition(s, keys[i], 10));
+            }
+            auto cfg = env.manager().configure_writer();
+            cfg.rates = std::move(rates);
+            return make_sstable_easy(env, make_memtable(s, muts).get(), cfg);
+        };
+        auto rates_at = [] (int64_t timestamp, double flushed) {
+            sstables::rates_metadata rates{.timestamp = timestamp};
+            rates.set(sstables::rates_metadata_type::FlushedBytes, utils::rate<utils::units::bytes>(flushed, std::chrono::seconds(600)));
+            return rates;
+        };
+        auto newest = rates_at(2000, 200);
+
+        // A small maximum sstable size makes the compaction write several outputs.
+        auto compact = [&] (std::vector<sstables::shared_sstable> input) {
+            constexpr uint64_t max_sstable_bytes = 1;
+            auto desc = compaction::compaction_descriptor(std::move(input), compaction::compaction_descriptor::default_level, max_sstable_bytes);
+            return compact_sstables(env, std::move(desc), t, sst_gen).get().new_sstables;
+        };
+
+        auto output = compact({make_input(0, rates_at(1000, 100)), make_input(10, newest), make_input(20, std::nullopt)});
+        BOOST_REQUIRE_GT(output.size(), 1);
+        for (const auto& sst : output) {
+            BOOST_REQUIRE(sst->get_rates_metadata());
+            BOOST_REQUIRE(*sst->get_rates_metadata() == newest);
+        }
+
+        for (const auto& sst : compact({make_input(20, std::nullopt)})) {
+            BOOST_REQUIRE(!sst->get_rates_metadata());
+        }
+    });
+}
