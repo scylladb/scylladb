@@ -954,6 +954,12 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
         if (row.has("session")) {
             session_id = service::session_id(row.get_as<utils::UUID>("session"));
         }
+        // The restore transition cleared repair_time, but the in-memory history keeps the highest
+        // time it has seen, also on a node that held a tablet of the table before and holds none
+        // now. Drop it on every node, as a tablet that migrates there later would use it.
+        if (transition == tablet_transition_kind::restore && db) {
+            db->get_compaction_manager().get_shared_tombstone_gc_state().insert_pending_repair_history_drop(table);
+        }
         bool cancelled = row.has("cancel") && row.get_as<bool>("cancel");
         map.set_tablet_transition_info(tid, tablet_transition_info{stage, transition,
                 std::move(new_tablet_replicas), pending_replica, session_id, std::move(snapshot_name),
