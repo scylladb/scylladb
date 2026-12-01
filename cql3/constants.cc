@@ -26,6 +26,11 @@ constants::setter::setter(const column_definition& column, expr::expression e)
 
 void
 constants::setter::execute(mutation& m, const clustering_key_prefix& prefix, const update_parameters& params) {
+    // A constant evaluates to a copy of its value; view the stored value directly.
+    if (auto* c = expr::as_if<expr::constant>(&*_e)) {
+        execute(m, prefix, params, column, c->view());
+        return;
+    }
     auto value = _requires_read
         ? params.evaluate_on_prefetched_row(
             *_e,
