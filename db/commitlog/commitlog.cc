@@ -1714,68 +1714,96 @@ size_t db::commitlog::segment_manager::sector_overhead(segment_id_type id, size_
 template<typename T, typename... Args>
 requires std::derived_from<T, db::commitlog::entry_writer> && std::same_as<typename T::result_type, decltype(std::declval<T>().result())>
 future<typename T::result_type> db::commitlog::segment_manager::allocate_when_possible(db::timeout_clock::time_point timeout, Args&&... args) {
-    // Built in the coroutine frame: moving a writer built by the caller would copy it
-    // with loads which store forwarding can't serve.
-    T writer(std::forward<Args>(args)...);
-    auto size = writer.size();
-    // If this is already too big now, we should fall back early. This measurement does not count
-    // overhead into the estimate, i.e. it might be worse.
-    if (size < max_mutation_size) {
-        scope_increment_counter allocating(totals.active_allocations);
+    using write_result = segment::write_result;
+    using result_type = typename T::result_type;
 
-        request_controller_units permit;
-        if (_request_controller.try_wait(size)) {
-            permit = request_controller_units(_request_controller, size);
-        } else {
-            auto fut = get_units(_request_controller, size, timeout);
-            if (_request_controller.waiters()) {
-                totals.requests_blocked_memory++;
+    // Continues the allocation in a coroutine. When first_result is set, permit
+    // holds the units and the entries were offered to s, with that result.
+    auto continue_allocation = [] (segment_manager& sm, db::timeout_clock::time_point timeout, T writer, size_t size,
+            request_controller_units permit, sseg_ptr s, std::optional<write_result> first_result) -> future<result_type> {
+        // If this is already too big now, we should fall back early. This measurement does not count
+        // overhead into the estimate, i.e. it might be worse.
+        if (size < sm.max_mutation_size) {
+            scope_increment_counter allocating(sm.totals.active_allocations);
+
+            if (!first_result) {
+                if (sm._request_controller.try_wait(size)) {
+                    permit = request_controller_units(sm._request_controller, size);
+                } else {
+                    auto fut = get_units(sm._request_controller, size, timeout);
+                    if (sm._request_controller.waiters()) {
+                        sm.totals.requests_blocked_memory++;
+                    }
+                    permit = co_await std::move(fut);
+                }
+
+                if (!sm._segments.empty() && sm._segments.back()->is_still_allocating()) {
+                    s = sm._segments.back();
+                } else {
+                    s = co_await sm.active_segment(timeout);
+                }
             }
-            permit = co_await std::move(fut);
-        }
-        sseg_ptr s;
 
-        if (!_segments.empty() && _segments.back()->is_still_allocating()) {
-            s = _segments.back();
-        } else {
-            s = co_await active_segment(timeout);
-        }
+            bool retry = true;
 
-        bool retry = true;
-
-        while (retry) {
-            using write_result = segment::write_result;
-
-            switch (s->allocate(writer, permit, timeout)) {
-                case write_result::ok:
-                    _last_written_position = s->last_written_position();
-                    co_return writer.result();
-                case write_result::must_sync:
-                    s = co_await with_timeout(timeout, s->sync());
-                    continue;
-                case write_result::no_space:
-                    s = co_await s->finish_and_get_new(timeout);
-                    continue;
-                case write_result::ok_need_batch_sync:
-                    // Before the wait: the entry is in the segment whether or not the
-                    // sync succeeds.
-                    _last_written_position = s->last_written_position();
-                    s = co_await s->batch_cycle(timeout);
-                    co_return writer.result();
-                case write_result::too_large:
-                    retry = false; // retry oversized
-                    break;
+            while (retry) {
+                auto result = first_result ? *std::exchange(first_result, std::nullopt) : s->allocate(writer, permit, timeout);
+                switch (result) {
+                    case write_result::ok:
+                        sm._last_written_position = s->last_written_position();
+                        co_return writer.result();
+                    case write_result::must_sync:
+                        s = co_await with_timeout(timeout, s->sync());
+                        continue;
+                    case write_result::no_space:
+                        s = co_await s->finish_and_get_new(timeout);
+                        continue;
+                    case write_result::ok_need_batch_sync:
+                        // Before the wait: the entry is in the segment whether or not the
+                        // sync succeeds.
+                        sm._last_written_position = s->last_written_position();
+                        s = co_await s->batch_cycle(timeout);
+                        co_return writer.result();
+                    case write_result::too_large:
+                        retry = false; // retry oversized
+                        break;
+                }
             }
         }
-    }
 
-    if (!cfg.allow_fragmented_entries) {
-        throw std::invalid_argument(fmt::format("Mutation of {} bytes is too large for the maximum size of {}", size, max_mutation_size));
-    }
+        if (!sm.cfg.allow_fragmented_entries) {
+            throw std::invalid_argument(fmt::format("Mutation of {} bytes is too large for the maximum size of {}", size, sm.max_mutation_size));
+        }
 
-    // really slow path, trying to fit huge thingamabobs...
-    co_await oversized_allocation(writer, timeout);
-    co_return writer.result();
+        // really slow path, trying to fit huge thingamabobs...
+        co_await sm.oversized_allocation(writer, timeout);
+        co_return writer.result();
+    };
+
+    // Allocates inline when the request controller has units and the active
+    // segment takes the entries at once.
+    try {
+        T writer(std::forward<Args>(args)...);
+        auto size = writer.size();
+        if (size >= max_mutation_size || _segments.empty() || !_segments.back()->is_still_allocating()
+                || !_request_controller.try_wait(size)) {
+            return continue_allocation(*this, timeout, std::move(writer), size, {}, {}, std::nullopt);
+        }
+        request_controller_units permit(_request_controller, size);
+        sseg_ptr s = _segments.back();
+        write_result result;
+        {
+            scope_increment_counter allocating(totals.active_allocations);
+            result = s->allocate(writer, permit, timeout);
+        }
+        if (result == write_result::ok) {
+            _last_written_position = s->last_written_position();
+            return make_ready_future<result_type>(writer.result());
+        }
+        return continue_allocation(*this, timeout, std::move(writer), size, std::move(permit), std::move(s), result);
+    } catch (...) {
+        return current_exception_as_future<result_type>();
+    }
 }
 
 future<> db::commitlog::segment_manager::oversized_allocation(entry_writer& writer, db::timeout_clock::time_point timeout) {
