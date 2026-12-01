@@ -15,7 +15,7 @@ import distro
 import re
 import traceback
 
-from scylla_util import sysconfig_parser, out, get_set_nic_and_disks_config_value, check_sysfs_numa_topology_is_valid, sysconfdir_p, scylla_excepthook, perftune_base_command
+from scylla_util import sysconfig_parser, out, get_set_nic_and_disks_config_value, check_sysfs_numa_topology_is_valid, sysconfdir_p, scylla_excepthook, perftune_base_command, kho_enabled
 from subprocess import run
 
 def get_cur_cpuset():
@@ -143,6 +143,34 @@ def verify_cpu():
                     print('\nIf this is a virtual machine, please update its CPU feature configuration or upgrade to a newer hypervisor.')
                     sys.exit(1)
 
+def refuse_kexec_handover(cfg):
+    """Refuse to start Scylla while Kexec HandOver (KHO) is enabled, unless its memory is sized explicitly.
+
+    KHO keeps "scratch" memory that the kernel can't use for its own
+    allocations, and it comes out of the reserve Scylla leaves to the
+    kernel; on large arm64 machines it is bigger than the whole reserve, so
+    the kernel runs out of memory and the OOM killer kills Scylla.
+    scylla_kernel_memory_setup adds kho=off to the kernel command line, but
+    it only takes effect after a reboot, and a kernel upgrade can enable KHO
+    on a node set up before.  An explicit --memory or --reserve-memory means
+    the user sized the reserve, so it is left to them.
+    """
+    if not kho_enabled():
+        return
+    args = cfg.get('SCYLLA_ARGS') if cfg.has_option('SCYLLA_ARGS') else ''
+    if os.path.exists('/etc/scylla.d/memory.conf'):
+        mem = sysconfig_parser('/etc/scylla.d/memory.conf')
+        if mem.has_option('MEM_CONF'):
+            args += ' ' + mem.get('MEM_CONF')
+    if re.search(r'(^|\s)(-m|--memory(?=[=\s]|$)|--reserve-memory(?=[=\s]|$))', args):
+        return
+    print('ERROR: Kexec HandOver is enabled in the running kernel. It keeps memory the kernel cannot use for its own allocations,')
+    print(' out of the part ScyllaDB leaves to it, and the kernel runs out of memory.')
+    print('Run /opt/scylladb/scripts/scylla_kernel_memory_setup (or add kho=off to the kernel command line), then reboot.')
+    print('To start anyway, size the memory explicitly with --memory or --reserve-memory.')
+    sys.exit(1)
+
+
 if __name__ == '__main__':
     verify_cpu()
 
@@ -150,6 +178,7 @@ if __name__ == '__main__':
         print('Requires root permission.')
         sys.exit(1)
     cfg = sysconfig_parser(sysconfdir_p() / 'scylla-server')
+    refuse_kexec_handover(cfg)
     mode = cfg.get('NETWORK_MODE')
 
     if mode == 'virtio':
