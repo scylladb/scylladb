@@ -221,7 +221,7 @@ SEASTAR_TEST_CASE(test_block_exclusive_twice_row) {
         BOOST_REQUIRE(!flock1.available());
         auto ignore = [] (auto) { };
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
     });
 }
 // Trying to lock the same partition a second time with an exclusive lock should
@@ -236,7 +236,7 @@ SEASTAR_TEST_CASE(test_block_exclusive_twice_partition) {
         BOOST_REQUIRE(!flock1.available());
         auto ignore = [] (auto) { };
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
     });
 }
 // Trying to shared lock together with an exclusive lock (in either order)
@@ -253,13 +253,13 @@ SEASTAR_TEST_CASE(test_block_exclusive_and_shared_row) {
         BOOST_REQUIRE(!flock1.available());
         auto ignore = [] (auto) { };
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
         // exclusive lock first, shared lock second
         lock = rl.lock_ck(pk, ck, true, db::timeout_clock::time_point::max(), row_locker_stats).get();
         flock1 = rl.lock_ck(pk, ck, false, db::timeout_clock::time_point::max(), row_locker_stats);
         BOOST_REQUIRE(!flock1.available());
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
     });
 }
 SEASTAR_TEST_CASE(test_block_exclusive_and_shared_partition) {
@@ -272,12 +272,12 @@ SEASTAR_TEST_CASE(test_block_exclusive_and_shared_partition) {
         BOOST_REQUIRE(!flock1.available());
         auto ignore = [] (auto) { };
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
         lock = rl.lock_pk(pk, true, db::timeout_clock::time_point::max(), row_locker_stats).get();
         flock1 = rl.lock_pk(pk, false, db::timeout_clock::time_point::max(), row_locker_stats);
         BOOST_REQUIRE(!flock1.available());
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
     });
 }
 // Trying to lock the a row either exclusive or shared while its partition
@@ -293,23 +293,23 @@ SEASTAR_TEST_CASE(test_block_partition_row) {
         BOOST_REQUIRE(!flock1.available());
         auto ignore = [] (auto) { };
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
         lock = rl.lock_pk(pk, true, db::timeout_clock::time_point::max(), row_locker_stats).get();
         flock1 = rl.lock_ck(pk, ck, false, db::timeout_clock::time_point::max(), row_locker_stats); // also try shared row lock
         BOOST_REQUIRE(!flock1.available());
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
         // Now try the same in opposite order (the row lock first, then the
         // partition lock).
         lock = rl.lock_ck(pk, ck, true, db::timeout_clock::time_point::max(), row_locker_stats).get();
         flock1 = rl.lock_pk(pk, true, db::timeout_clock::time_point::max(), row_locker_stats);
         BOOST_REQUIRE(!flock1.available());
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
         lock = rl.lock_ck(pk, ck, false, db::timeout_clock::time_point::max(), row_locker_stats).get();
         flock1 = rl.lock_pk(pk, true, db::timeout_clock::time_point::max(), row_locker_stats);
         BOOST_REQUIRE(!flock1.available());
         ignore(std::move(lock));
-        flock1.get();
+        ignore(flock1.get());
     });
 }
