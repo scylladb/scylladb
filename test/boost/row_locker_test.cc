@@ -6,6 +6,9 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <boost/test/unit_test.hpp>
+
+#undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 
 #include <seastar/core/thread.hh>
@@ -13,6 +16,8 @@
 #include "db/view/row_locking.hh"
 #include "schema/schema_builder.hh"
 #include "dht/i_partitioner.hh"
+
+BOOST_AUTO_TEST_SUITE(row_locker_test)
 
 static row_locker::stats row_locker_stats;
 
@@ -26,12 +31,12 @@ static schema_ptr make_schema()
             .build();
 }
 
-dht::decorated_key make_pk(const schema_ptr& s, const sstring& pk) {
+static dht::decorated_key make_pk(const schema_ptr& s, const sstring& pk) {
     return dht::decorate_key(*s,
             partition_key::from_single_value(*s, to_bytes(pk)));
 }
 
-clustering_key_prefix make_ck(const schema_ptr&s, const sstring& ck) {
+static clustering_key_prefix make_ck(const schema_ptr&s, const sstring& ck) {
     return clustering_key::from_single_value(*s, to_bytes(ck));
 }
 
@@ -313,3 +318,5 @@ SEASTAR_TEST_CASE(test_block_partition_row) {
         ignore(flock1.get());
     });
 }
+
+BOOST_AUTO_TEST_SUITE_END()
