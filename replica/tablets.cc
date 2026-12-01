@@ -562,6 +562,13 @@ tablet_mutation_builder::set_repair_time(dht::token last_token, db_clock::time_p
 }
 
 tablet_mutation_builder&
+tablet_mutation_builder::del_repair_time(dht::token last_token) {
+    auto col = _s->get_column_definition("repair_time");
+    _m.set_clustered_cell(get_ck(last_token), *col, atomic_cell::make_dead(_ts, gc_clock::now()));
+    return *this;
+}
+
+tablet_mutation_builder&
 tablet_mutation_builder::set_sstables_repair_at(dht::token last_token, int64_t sstables_repaired_at) {
     _m.set_clustered_cell(get_ck(last_token), "sstables_repaired_at", data_value(sstables_repaired_at), _ts);
     return *this;
