@@ -209,10 +209,15 @@ You can create a keyspace with tablets enabled with the ``tablets = {'enabled': 
 
 .. warning::
 
-    You cannot ALTER a keyspace to enable or disable tablets.
-    The only way to update the tablet support for a keyspace is to DROP it
-    (losing the schema and data) and then recreate it after redefining 
-    the keyspace schema with ``tablets = { 'enabled': false }`` or 
+    You cannot enable or disable tablets with ALTER KEYSPACE.
+
+    To enable tablets on an existing keyspace, follow the
+    :doc:`Migrate a Keyspace from Vnodes to Tablets </operating-scylla/procedures/config-change/migrate-vnodes-to-tablets>`
+    procedure.
+
+    To disable tablets, you must DROP the keyspace (losing its schema and
+    data) and recreate it with ``tablets = { 'enabled': false }``. You can
+    use the same approach to enable tablets by recreating the keyspace with
     ``tablets = { 'enabled': true }``.
 
 .. _keyspace-rf-rack-valid-to-enforce-rack-list:
