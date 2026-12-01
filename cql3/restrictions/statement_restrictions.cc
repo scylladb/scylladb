@@ -11,6 +11,7 @@
 #include <boost/range/algorithm/set_algorithm.hpp>
 #include <functional>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 
 #include "cql3/expr/expression.hh"
@@ -31,6 +32,7 @@
 #include "db/schema_tables.hh"
 #include "types/tuple.hh"
 #include "utils/overloaded_functor.hh"
+#include "utils/small_vector.hh"
 
 namespace {
 struct maybe_column_definition {
@@ -2057,7 +2059,7 @@ dht::partition_range_vector partition_ranges_from_token(const predicate& ex,
 }
 
 /// Turns a partition-key value into a partition_range. \p pk must have elements for all partition columns.
-dht::partition_range range_from_bytes(const schema& schema, const std::vector<managed_bytes>& pk) {
+dht::partition_range range_from_bytes(const schema& schema, std::span<const managed_bytes> pk) {
     auto k = partition_key::from_exploded(pk);
     auto tok = dht::get_token(schema, k);
     return dht::partition_range::make_singular(dht::ring_position(std::move(tok), std::move(k)));
@@ -2111,7 +2113,8 @@ dht::partition_range_vector partition_ranges_from_singles(
 /// the EQ restrictions are not mutually conflicting.  Otherwise, returns an empty vector.
 dht::partition_range_vector partition_ranges_from_EQs(
         const std::vector<predicate>& eq_expressions, const query_options& options, const schema& schema) {
-    std::vector<managed_bytes> pk_value(schema.partition_key_size());
+    utils::small_vector<managed_bytes, 4> pk_value;
+    pk_value.resize(schema.partition_key_size());
     for (const auto& e : eq_expressions) {
         auto vals = std::get<value_list>(solve(e, options));
         if (vals.empty()) { // Case of C=1 AND C=2.
