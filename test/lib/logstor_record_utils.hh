@@ -23,6 +23,7 @@
 #include "replica/logstor/record_value.hh"
 #include "replica/logstor/segment_io.hh"
 #include "replica/logstor/single_row_partition.hh"
+#include "replica/logstor/write_buffer.hh"
 #include "schema/schema_builder.hh"
 
 // This header gives the records for the logstor unit tests: a key-value schema, its mutations and
@@ -49,6 +50,10 @@ inline mutation make_kv_mutation(schema_ptr schema, const partition_key& key, ss
 inline mutation make_kv_mutation(schema_ptr schema, sstring pk, sstring value, api::timestamp_type ts = api::min_timestamp) {
     auto key = partition_key::from_single_value(*schema, serialized(pk));
     return make_kv_mutation(std::move(schema), key, std::move(value), ts);
+}
+
+inline replica::logstor::log_record_writer make_writer(replica::logstor::log_record record) {
+    return replica::logstor::log_record_writer(std::move(record));
 }
 
 inline replica::logstor::log_record make_log_record(schema_ptr schema, sstring pk, sstring value, api::timestamp_type ts = api::min_timestamp) {
