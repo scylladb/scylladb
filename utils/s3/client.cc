@@ -51,6 +51,7 @@
 #include "utils/s3/credentials_providers/instance_profile_credentials_provider.hh"
 #include "utils/s3/credentials_providers/sts_assume_role_credentials_provider.hh"
 #include "utils/div_ceil.hh"
+#include "utils/error_injection.hh"
 #include "utils/http.hh"
 #include "utils/memory_data_sink.hh"
 #include "utils/chunked_vector.hh"
@@ -1292,7 +1293,12 @@ protected:
     future<> start_upload();
     future<> finalize_upload();
     future<> upload_part(memory_data_sink_buffers bufs);
-    future<> upload_part(std::unique_ptr<upload_sink> source);
+    future<> upload_part(std::unique_ptr<upload_sink> source, uint64_t max_copy_part_size);
+    // Copies source_object (only source_range of it, if given) into part
+    // part_number (0-based) of this upload with UploadPartCopy, and stores the
+    // part's ETag. A failed copy is only logged and leaves the ETag empty, so
+    // that finalize_upload() fails the upload.
+    future<> copy_part(sstring source_object, std::optional<s3::range> source_range, unsigned part_number);
     future<> abort_upload();
 
     bool upload_started() const noexcept {
@@ -1378,7 +1384,7 @@ private:
                                              [part_size, source_size, this](auto part_num) -> future<> {
                                                  auto part_offset = part_num * part_size;
                                                  auto actual_part_size = std::min(source_size - part_offset, part_size);
-                                                 co_await copy_part(part_offset, actual_part_size, part_num);
+                                                 co_await copy_part(_source_object, s3::range(part_offset, actual_part_size), part_num);
                                              });
             // Here we are going to finalize the upload and close the _bg_flushes, in case an exception is thrown the
             // gate will be closed and the upload will be aborted. See below.
@@ -1394,36 +1400,6 @@ private:
             co_await abort_upload();
             std::rethrow_exception(ex);
         }
-    }
-
-    future<> copy_part(size_t offset, size_t part_size, size_t part_number) {
-        auto req = http::request::make("PUT", _client->_host, _object_name);
-        req._headers["x-amz-copy-source"] = uri_encode_path(_source_object);
-        auto range = format("bytes={}-{}", offset, offset + part_size - 1);
-        s3l.trace("PUT part {}, Upload range: {}, Upload ID: {}", part_number, range, _upload_id);
-
-        req._headers["x-amz-copy-source-range"] = range;
-        req.set_query_param("partNumber", to_sstring(part_number + 1));
-        req.set_query_param("uploadId", _upload_id);
-
-        co_await _client->make_request(std::move(req),[this, part_number](group_client& gc, const http::reply& reply, input_stream<char>&& in) -> future<> {
-            auto _in = std::move(in);
-            auto body = co_await util::read_entire_stream_contiguous(_in);
-            if (auto possible_error = aws::aws_error::parse(sstring(body))) {
-                throw aws::aws_exception(std::move(possible_error.value()));
-            }
-            auto etag = parse_multipart_copy_upload_etag(body);
-            if (etag.empty()) {
-                throw std::runtime_error("Cannot parse ETag");
-            }
-            s3l.trace("Part {} data -> etag = {} (upload id {})", part_number, etag, _upload_id);
-            _part_etags[part_number] = std::move(etag);
-        },http::reply::status_type::ok, _as)
-        .handle_exception([this, part_number](auto ex) {
-            s3l.warn("Failed to upload part {}, upload id {}. Reason: {}", part_number, _upload_id, ex);
-        });
-
-        co_return;
     }
 
     static constexpr size_t _default_copy_part_size = 5_GiB;
@@ -1607,6 +1583,41 @@ future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
     }).finally([gh = std::move(gh), mpu = std::move(mpu)] {});
 }
 
+future<> client::multipart_upload::copy_part(sstring source_object, std::optional<s3::range> source_range, unsigned part_number) {
+    auto req = http::request::make("PUT", _client->_host, _object_name);
+    req.set_query_param("partNumber", seastar::format("{}", part_number + 1));
+    req.set_query_param("uploadId", _upload_id);
+    req._headers["x-amz-copy-source"] = uri_encode_path(source_object);
+    if (source_range) {
+        req._headers["x-amz-copy-source-range"] = source_range->to_header_string();
+    }
+    s3l.trace("PUT part {} from {} {} (upload id {})", part_number, source_object,
+            source_range ? source_range->to_header_string() : sstring("whole"), _upload_id);
+
+    co_await _client->make_request(std::move(req), [this, part_number] (const http::reply& rep, input_stream<char>&& in_) -> future<> {
+        auto in = std::move(in_);
+        auto body = co_await util::read_entire_stream_contiguous(in);
+        // S3 can report a failed copy in a 200 OK reply with an <Error> body,
+        // which make_request() does not check.
+        if (auto possible_error = aws::aws_error::parse(sstring(body))) {
+            throw aws::aws_exception(std::move(possible_error.value()));
+        }
+        // Fails the copy of the part whose number is the injection's value. The ranges are
+        // copied concurrently, so a test picks the part by its number.
+        if (utils::get_local_injector().inject_parameter<unsigned>("s3_copy_part_fail") == part_number) {
+            co_await coroutine::return_exception(std::runtime_error(seastar::format("injected failure of the copy of part {}", part_number)));
+        }
+        auto etag = parse_multipart_copy_upload_etag(body);
+        if (etag.empty()) {
+            throw std::runtime_error("cannot parse the ETag of a copied part");
+        }
+        s3l.trace("copy-uploaded part {} -> etag = {} (upload id {})", part_number, etag, _upload_id);
+        _part_etags[part_number] = std::move(etag);
+    }, http::reply::status_type::ok, _as).handle_exception([this, part_number] (auto ex) {
+        s3l.warn("couldn't copy-upload part {}: {} (upload id {})", part_number, ex, _upload_id);
+    });
+}
+
 future<> client::multipart_upload::abort_upload() {
     s3l.trace("DELETE upload {}", _upload_id);
     auto req = http::request::make("DELETE", _client->_host, _object_name);
@@ -1732,8 +1743,10 @@ future<> client::upload_sink_base::close() {
 
 class client::upload_sink final : public client::upload_sink_base {
     memory_data_sink_buffers _bufs;
+    uint64_t _size_flushed = 0;
     future<> maybe_flush() {
         if (_bufs.size() >= minimum_part_size) {
+            _size_flushed += _bufs.size();
             co_await upload_part(std::move(_bufs));
         }
     }
@@ -1749,6 +1762,11 @@ public:
         return _bufs.size() == 0 && !upload_started();
     }
 
+    // The number of bytes put into the sink, i.e. the size of the object it produces.
+    uint64_t size() const noexcept {
+        return _size_flushed + _bufs.size();
+    }
+
     virtual future<> put(std::span<temporary_buffer<char>> data) override {
         append_buffers(_bufs, std::move(data));
         return maybe_flush();
@@ -1762,11 +1780,13 @@ public:
             if (!upload_started()) {
                 s3l.trace("Sink fallback to plain PUT for {}", _object_name);
                 _object_produced = true;
+                _size_flushed += _bufs.size();
                 _produced_etag = co_await _client->put_object_and_get_etag(_object_name, std::move(_bufs), std::move(_metadata), _as);
                 co_return;
             }
 
             if (_bufs.size() != 0) {
+                _size_flushed += _bufs.size();
                 co_await upload_part(std::move(_bufs));
             }
         }
@@ -1785,7 +1805,7 @@ public:
     }
 };
 
-future<> client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piece_ptr) {
+future<> client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piece_ptr, uint64_t max_copy_part_size) {
     if (!upload_started()) {
         std::exception_ptr ex;
         try {
@@ -1802,13 +1822,15 @@ future<> client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piec
     }
 
     auto& piece = *piece_ptr;
-    unsigned part_number = _part_etags.size();
-    _part_etags.emplace_back();
-    s3l.trace("PUT part {} from {} (upload id {})", part_number, piece._object_name, _upload_id);
-    auto req = http::request::make("PUT", _client->_host, _object_name);
-    req.set_query_param("partNumber", format("{}", part_number + 1));
-    req.set_query_param("uploadId", _upload_id);
-    req._headers["x-amz-copy-source"] = uri_encode_path(piece._object_name);
+    // One UploadPartCopy copies at most max_copy_part_size, so a larger piece is
+    // copied in ranges, each into a part of its own. The ranges are of equal size,
+    // so that none is below minimum_part_size: only the last part of the upload
+    // may be smaller. The part numbers are taken now, because the next piece takes
+    // the following ones while this piece is copied in the background.
+    const uint64_t piece_size = piece.size();
+    const unsigned parts = static_cast<unsigned>(std::max<uint64_t>(1, div_ceil(piece_size, max_copy_part_size)));
+    const unsigned first_part = _part_etags.size();
+    _part_etags.resize(first_part + parts);
 
     // See comment in upload_part(memory_data_sink_buffers) overload regarding the
     // _bg_flushes usage and _part_etags assignments
@@ -1822,25 +1844,16 @@ future<> client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piec
         // unfinished, and drains its background part uploads before the
         // piece is destroyed below.
         return piece.close();
-    }).then([this, part_number, req = std::move(req)] () mutable {
-        return _client->make_request(std::move(req), [this, part_number] (const http::reply& rep, input_stream<char>&& in_) mutable -> future<> {
-            return do_with(std::move(in_), [this, part_number] (auto& in) mutable {
-                return util::read_entire_stream_contiguous(in).then([this, part_number] (auto body) mutable {
-                    if (auto possible_error = aws::aws_error::parse(sstring(body))) {
-                        return make_exception_future<>(aws::aws_exception(std::move(possible_error.value())));
-                    }
-                    auto etag = parse_multipart_copy_upload_etag(body);
-                    if (etag.empty()) {
-                        return make_exception_future<>(std::runtime_error("cannot copy part upload"));
-                    }
-                    s3l.trace("copy-uploaded {} part data -> etag = {} (upload id {})", part_number, etag, _upload_id);
-                    _part_etags[part_number] = std::move(etag);
-                    return make_ready_future<>();
-                });
-            });
-        }, http::reply::status_type::ok, _as).handle_exception([this, part_number] (auto ex) {
-            // ... the exact exception only remains in logs
-            s3l.warn("couldn't copy-upload part {}: {} (upload id {})", part_number, ex, _upload_id);
+    }).then([this, first_part, parts, piece_size, &piece] {
+        if (parts == 1) {
+            // S3 accepts a range only on a source larger than 5 MB, and the last
+            // piece can be smaller.
+            return copy_part(piece._object_name, std::nullopt, first_part);
+        }
+        const uint64_t part_size = div_ceil(piece_size, parts);
+        return max_concurrent_for_each(std::views::iota(0u, parts), max_client_mpu_in_flight, [this, first_part, part_size, piece_size, &piece] (unsigned i) {
+            const uint64_t offset = i * part_size;
+            return copy_part(piece._object_name, s3::range(offset, std::min(part_size, piece_size - offset)), first_part + i);
         });
     }).then_wrapped([this, &piece] (auto f) {
         if (f.failed()) {
@@ -1856,22 +1869,29 @@ class client::upload_jumbo_sink final : public upload_sink_base {
     static constexpr tag piece_tag = { .key = "kind", .value = "piece" };
 
     const unsigned _maximum_parts_in_piece;
+    const uint64_t _max_copy_part_size;
     std::unique_ptr<upload_sink> _current;
 
     future<> maybe_flush() {
         if (_current->parts_count() >= _maximum_parts_in_piece) {
-            auto next = std::make_unique<upload_sink>(_client, format("{}_{}", _object_name, parts_count() + 1), object_metadata{}, piece_tag, _as);
-            co_await upload_part(std::exchange(_current, std::move(next)));
-            s3l.trace("Initiated {} piece (upload_id {})", parts_count(), _upload_id);
+            auto next_name = format("{}_{}", _object_name, parts_count() + 1);
+            auto next = std::make_unique<upload_sink>(_client, next_name, object_metadata{}, piece_tag, _as);
+            co_await upload_part(std::exchange(_current, std::move(next)), _max_copy_part_size);
+            s3l.trace("Initiated piece {} (upload_id {})", next_name, _upload_id);
         }
     }
 
 public:
-    upload_jumbo_sink(shared_ptr<client> cln, sstring object_name, object_metadata metadata, std::optional<unsigned> max_parts_per_piece, seastar::abort_source* as)
+    upload_jumbo_sink(shared_ptr<client> cln, sstring object_name, object_metadata metadata, std::optional<unsigned> max_parts_per_piece,
+                      std::optional<size_t> max_copy_part_size, seastar::abort_source* as)
         : upload_sink_base(std::move(cln), std::move(object_name), std::move(metadata), std::nullopt, as)
         , _maximum_parts_in_piece(max_parts_per_piece.value_or(maximum_parts_in_piece))
+        , _max_copy_part_size(max_copy_part_size.value_or(maximum_part_size))
         , _current(std::make_unique<upload_sink>(_client, format("{}_{}", _object_name, parts_count()), object_metadata{}, piece_tag, _as))
-    {}
+    {
+        // Below 2 * minimum_part_size, the equal parts of a piece could not all reach minimum_part_size.
+        SCYLLA_ASSERT(_max_copy_part_size >= 2 * minimum_part_size && _max_copy_part_size <= maximum_part_size);
+    }
 
     virtual future<> put(std::span<temporary_buffer<char>> data) override {
         co_await _current->put(std::move(data));
@@ -1887,7 +1907,7 @@ public:
                 // fail with NoSuchKey, leaving the ETag list short. Drop it.
                 co_await piece->close();
             } else {
-                co_await upload_part(std::move(piece));
+                co_await upload_part(std::move(piece), _max_copy_part_size);
             }
         }
         if (upload_started()) {
@@ -1947,13 +1967,14 @@ std::pair<data_sink, future<sstring>> client::make_upload_sink_and_get_etag(sstr
     return {data_sink(std::move(sink)), std::move(etag)};
 }
 
-data_sink client::make_upload_jumbo_sink(sstring object_name, object_metadata metadata, std::optional<unsigned> max_parts_per_piece, seastar::abort_source* as) {
-    return data_sink(std::make_unique<upload_jumbo_sink>(shared_from_this(), std::move(object_name), std::move(metadata), max_parts_per_piece, as));
+data_sink client::make_upload_jumbo_sink(sstring object_name, object_metadata metadata, std::optional<unsigned> max_parts_per_piece,
+                                         std::optional<size_t> max_copy_part_size, seastar::abort_source* as) {
+    return data_sink(std::make_unique<upload_jumbo_sink>(shared_from_this(), std::move(object_name), std::move(metadata), max_parts_per_piece, max_copy_part_size, as));
 }
 
 std::pair<data_sink, future<sstring>> client::make_upload_jumbo_sink_and_get_etag(sstring object_name, object_metadata metadata, std::optional<unsigned> max_parts_per_piece,
-                                                                                   seastar::abort_source* as) {
-    auto sink = std::make_unique<upload_jumbo_sink>(shared_from_this(), std::move(object_name), std::move(metadata), max_parts_per_piece, as);
+                                                                                   std::optional<size_t> max_copy_part_size, seastar::abort_source* as) {
+    auto sink = std::make_unique<upload_jumbo_sink>(shared_from_this(), std::move(object_name), std::move(metadata), max_parts_per_piece, max_copy_part_size, as);
     auto etag = sink->get_etag();
     return {data_sink(std::move(sink)), std::move(etag)};
 }
