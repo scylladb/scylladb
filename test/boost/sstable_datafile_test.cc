@@ -3200,6 +3200,33 @@ SEASTAR_TEST_CASE(test_sstable_rates_metadata) {
     });
 }
 
+// The rates metadata reads back as written, in every writable format, when the
+// sstable is opened anew.
+SEASTAR_TEST_CASE(test_sstable_rates_metadata_round_trip) {
+    return test_env::do_with_async([] (test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        auto mut = mutation(s, tests::generate_partition_key(s));
+        ss.add_row(mut, ss.make_ckey(0), "val");
+
+        using namespace std::chrono_literals;
+        sstables::rates_metadata rates{.timestamp = 1'700'000'123'456};
+        rates.set(sstables::rates_metadata_type::FlushedBytes, utils::rate<utils::units::bytes>(1.5e9, 1800s));
+        rates.set(sstables::rates_metadata_type::FlushedSquaredBytes, utils::rate<utils::units::bytes>(3.25e17, 1800s));
+        rates.set(sstables::rates_metadata_type::CompletedInputBytes, utils::rate<utils::units::bytes>(7e9, 7200s));
+        rates.set(sstables::rates_metadata_type::CompletedOutputBytes, utils::rate<utils::units::bytes>(6.5e9, 7200s));
+
+        for (const auto version : writable_sstable_versions) {
+            auto cfg = env.manager().configure_writer();
+            cfg.rates = rates;
+            auto sst = make_sstable_easy(env, make_mutation_reader_from_mutations(s, env.make_reader_permit(), mut), cfg, version, 0);
+            auto reopened = env.reusable_sst(sst).get();
+            BOOST_REQUIRE(reopened->get_rates_metadata());
+            BOOST_REQUIRE(*reopened->get_rates_metadata() == rates);
+        }
+    });
+}
+
 SEASTAR_TEST_CASE(compound_sstable_set_basic_test) {
     return test_env::do_with_async([] (test_env& env) {
         auto s = schema_builder(this_smp_shard_count(), some_keyspace, some_column_family).with_column("p1", utf8_type, column_kind::partition_key).build();
