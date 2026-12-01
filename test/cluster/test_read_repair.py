@@ -329,6 +329,62 @@ async def test_incremental_read_repair(data_class: DataClass, manager: ScyllaClu
         check_rows(cql, host2, all_rows)
 
 
+async def write_with_others_down(manager: ScyllaClusterManager, nodes: list[ServerInfo], node: ServerInfo, stmts: list[str]) -> None:
+    """Executes stmts at CL=ONE with the other nodes stopped, so that only node applies them"""
+    others = [n for n in nodes if n != node]
+    for other in others:
+        await manager.server_stop_gracefully(other.server_id)
+    await manager.driver_connect(node)
+    cql, _ = await manager.get_ready_cql([node])
+    for stmt in stmts:
+        await cql.run_async(SimpleStatement(stmt, consistency_level=ConsistencyLevel.ONE))
+    for other in others:
+        await manager.server_start(other.server_id)
+    await manager.servers_see_each_other(nodes)
+
+
+async def test_read_repair_does_not_send_shadowed_data(manager: ScyllaClusterManager):
+    """A replica holding a row tombstone must not receive the older row the
+    tombstone shadows, only the replica missing the tombstone gets repaired.
+
+    Otherwise the shadowed row lands in the tombstone holder's memtable, apart
+    from the tombstone, and can outlive it once the tombstone is purged
+    (SCYLLADB-6092).
+    """
+    cmdline = ["--hinted-handoff-enabled", "0"]
+    nodes = await manager.servers_add(2, cmdline=cmdline, auto_rack_dc="dc1")
+    node1, node2 = nodes
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+
+        await write_with_others_down(manager, nodes, node2, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 0, 0) USING TIMESTAMP 1"])
+        await write_with_others_down(manager, nodes, node1, [f"DELETE FROM {ks}.tbl USING TIMESTAMP 2 WHERE pk = 0 AND ck = 0"])
+
+        await manager.driver_connect()
+        cql = manager.get_cql()
+        host1, host2 = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 60)
+
+        rows = cql.execute(SimpleStatement(f"SELECT * FROM {ks}.tbl WHERE pk = 0", consistency_level=ConsistencyLevel.ALL))
+        assert list(rows) == []
+
+        def clustering_rows(host: Host) -> list[tuple[dict, dict]]:
+            return [(json.loads(r.metadata), json.loads(r.value))
+                    for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = 0", host=host)
+                    if r.partition_region == 2]
+
+        node1_rows = clustering_rows(host1)
+        logger.info(f"node1 clustering rows: {node1_rows}")
+        assert node1_rows, "node1 lost its row tombstone"
+        for metadata, value in node1_rows:
+            assert metadata.get("marker") is None and "v" not in value, f"node1 received the shadowed row: {metadata} {value}"
+
+        node2_rows = clustering_rows(host2)
+        logger.info(f"node2 clustering rows: {node2_rows}")
+        assert any((metadata.get("tombstone") or {}).get("timestamp") == 2 for metadata, _ in node2_rows), "node2 did not receive the row tombstone"
+
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_read_repair_with_trace_logging(request, manager):
     logger.info("Creating a new cluster")
