@@ -159,6 +159,8 @@ private:
     using group_compaction_state_map = absl::flat_hash_map<logstor_group*, std::unique_ptr<group_compaction_state>>;
     group_compaction_state_map _groups;
 
+    schema_table_size_estimator _schema_table_sizes;
+
     compaction_driver _driver;
 
 public:
@@ -212,6 +214,15 @@ public:
     // batch with a net gain for a compaction that was asked for explicitly.
     future<> submit_normal_compaction(logstor_group&, compaction_batch_limits limits) override;
     future<> submit_split_compaction(logstor_group&, mutation_writer::classify_by_token_group, split_target_group) override;
+
+    size_t schema_table_size_estimate(table_id table) const noexcept override {
+        return _schema_table_sizes.estimate(table);
+    }
+
+    // Adds the schema table size of a full segment that joins a compaction group of the table.
+    void add_schema_table_size_sample(table_id table, size_t schema_table_size) noexcept {
+        _schema_table_sizes.add_sample(table, schema_table_size);
+    }
 
 private:
     // compaction_driver::host
@@ -1277,6 +1288,7 @@ future<> segment_manager_impl::write_full_segment(full_write_buffer& wb, logstor
     auto& desc = get_segment_descriptor(seg->id());
     cg.add_logstor_segment(desc);
     keep_guard.cancel();
+    _compaction_mgr.add_schema_table_size_sample(cg.table_id(), wb.schema_table_size());
 }
 
 void segment_manager_impl::on_add_record(record_location location) noexcept {
@@ -1756,7 +1768,8 @@ compaction_manager_impl::find_top_compaction_candidates(const compaction_batch_l
             continue;
         }
 
-        auto batch = select_compaction_batch(it->first->logstor_segments(), _sm.get_segment_size(), limits);
+        auto batch = select_compaction_batch(it->first->logstor_segments(), _sm.get_segment_size(), limits,
+                schema_table_size_estimate(it->first->table_id()));
         if (batch) {
             best_candidates.push(compaction_driver::candidate{.group = it->first, .score = batch->score});
         }
@@ -1997,7 +2010,8 @@ public:
 
 future<> compaction_manager_impl::do_compaction(logstor_group& cg, compaction_batch_limits limits, abort_source& as) {
     const auto segment_size = _sm.get_segment_size();
-    auto batch = select_compaction_batch(cg.logstor_segments(), segment_size, limits);
+    auto batch = select_compaction_batch(cg.logstor_segments(), segment_size, limits,
+            schema_table_size_estimate(cg.table_id()));
     if (!batch) {
         co_return;
     }
@@ -2518,6 +2532,9 @@ segment_manager_impl::needs_separation segment_manager_impl::place_recovered_seg
             }
             if (cg) {
                 cg->add_logstor_segment(get_segment_descriptor(seg_id));
+                // A full segment has one chunk, so the schema table of that chunk is the table of
+                // the segment.
+                _compaction_mgr.add_schema_table_size_sample(full.table, first_chunk.schema_table_size);
                 logstor_logger.debug("Added segment {} with tokens [{},{}] to compaction group of table {}", seg_id, full.first_token, full.last_token,
                         seastar::value_of([&] { return catalog.table_name(full.table); }));
                 return needs_separation::no;
