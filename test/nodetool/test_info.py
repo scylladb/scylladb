@@ -62,7 +62,8 @@ def normalize_output(output):
                              False,
                          ]
                          )
-def test_info(nodetool, display_all_tokens):
+@pytest.mark.parametrize("gossip_running", [True, False])
+def test_info(nodetool, display_all_tokens, gossip_running):
     host_id = 'hostid0'
     generation_number = 42
     load = 42424242
@@ -92,13 +93,17 @@ def test_info(nodetool, display_all_tokens):
               '50927788561116407']
 
     expected_requests = [
-        expected_request('GET', '/storage_service/gossiping', response=True),
+        expected_request('GET', '/storage_service/gossiping', response=gossip_running),
         expected_request('GET', '/storage_service/hostid/local', response=host_id),
         expected_request('GET', '/storage_service/rpc_server', response=False),
         expected_request('GET', '/storage_service/native_transport', response=True),
         expected_request('GET', '/storage_service/load', response=load),
-        expected_request('GET', '/storage_service/generation_number', response=generation_number),
     ]
+    # Without gossip, nodetool doesn't ask for the generation number, and
+    # prints 0
+    if gossip_running:
+        expected_requests.append(
+            expected_request('GET', '/storage_service/generation_number', response=generation_number))
 
     expected_requests.append(
         expected_request('GET', '/system/uptime_ms', response=uptime))
@@ -152,11 +157,11 @@ def test_info(nodetool, display_all_tokens):
     off_heap_mem_used_in_mib = off_heap_mem_used / 1024 / 1024
     expected_output = f'''\
 {'ID':<23}: {host_id}
-{'Gossip active':<23}: true
+{'Gossip active':<23}: {str(gossip_running).lower()}
 {'Thrift active':<23}: false
 {'Native Transport active':<23}: true
 {'Load':<23}: {format_size(load)}
-{'Generation No':<23}: {generation_number}
+{'Generation No':<23}: {generation_number if gossip_running else 0}
 {'Uptime (seconds)':<23}: {uptime}
 {'Heap Memory (MiB)':<23}: {mem_used:.2f} / {mem_max:.2f}
 {'Off Heap Memory (MiB)':<23}: {off_heap_mem_used_in_mib:.2f}
