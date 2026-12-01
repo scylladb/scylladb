@@ -17,12 +17,15 @@ class ScyllaBuildDependencies(ConanFile):
     # in configure.py.
     requires = (
         "clock-bound/3.0.0-rc.0",
+        "c-ares/1.34.9",
         "libdeflate/1.25",
         "xxhash/0.8.4",
     )
 
     default_options = {
         "clock-bound/*:shared": True,
+        "c-ares/*:shared": True,
+        "c-ares/*:tools": False,
         "libdeflate/*:shared": True,
         "xxhash/*:shared": True,
     }
