@@ -1080,12 +1080,18 @@ private:
     // replica of the row's token: its own rows when reading from disk, and
     // those received from the followers.
     //
-    // With the small table optimization all token owners participate in the
-    // repair of the whole ring. A node can have data for tokens it doesn't
-    // own, if it lost them in a topology change and wasn't cleaned up since.
-    // Such a node doesn't receive the tombstones written for this data, so
-    // syncing its data to the replicas resurrects deleted data once the
-    // replicas purged the tombstones.
+    // With the small table optimization the whole ring is repaired as a
+    // single range, so nodes participate which don't own all of it: all
+    // token owners in a user-requested repair, the neighbors of all ranges in
+    // a node operation. A node can have data for tokens it doesn't own, if it
+    // lost them in a topology change and wasn't cleaned up since. Such a node
+    // doesn't receive the tombstones written for this data, so syncing its
+    // data to the replicas resurrects deleted data once the replicas purged
+    // the tombstones.
+    //
+    // Ownership is checked in the ring of the repair's erm. For a node
+    // operation, this is the ring before the operation: a leaving node still
+    // owns its data and a joining node doesn't own anything yet.
     locator::effective_replication_map_ptr _source_ownership_erm;
     // The partition being read from disk is not owned by this node and has to
     // be ignored. Used only when _source_ownership_erm is set.
@@ -4351,10 +4357,7 @@ public:
                     repaired_at,
                     _rstate.sched_info.incremental_mode,
                     false,
-                    // Node operations are left alone: there a node can
-                    // legitimately be the source of data it doesn't own in the
-                    // ring the rows are filtered with, e.g. a leaving node.
-                    _small_table_optimization && _rstate.reason() == streaming::stream_reason::repair ? get_erm() : nullptr);
+                    _small_table_optimization ? get_erm() : nullptr);
             auto auto_stop_master = defer([&master] noexcept {
                 try {
                     master.stop().get();
