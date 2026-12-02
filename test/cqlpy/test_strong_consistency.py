@@ -14,7 +14,7 @@ import time
 import uuid
 
 import pytest
-from cassandra.cluster import ConsistencyLevel, NoHostAvailable
+from cassandra.cluster import ConsistencyLevel, NoHostAvailable, Session
 from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
@@ -54,7 +54,7 @@ def test_reject_user_provided_timestamps(cql, sc_keyspace):
             cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?) USING TIMESTAMP ?")
 
 
-def test_protocol_timestamp_ignored_on_sc_table(cql, sc_keyspace, test_keyspace):
+def test_protocol_timestamp_ignored_on_sc_table(cql, sc_keyspace, test_keyspace, monkeypatch):
     """
     The CQL USING TIMESTAMP clause is rejected on a strongly consistent table,
     but the protocol level timestamp - which every driver with client side
@@ -76,6 +76,7 @@ def test_protocol_timestamp_ignored_on_sc_table(cql, sc_keyspace, test_keyspace)
     is applied at all, which the shadowed write on the eventually consistent
     table cannot show.
     """
+    monkeypatch.setattr(Session, 'use_client_timestamp', True)
     def insert_with_client_timestamp(table, v, timestamp):
         # The driver has no per-statement client timestamp, so the generator
         # on the cluster is the only lever - and that cluster is shared with
