@@ -33,8 +33,45 @@ COMPONENT_CODES = {'CRC': 1, 'CompressionInfo': 2, 'Data': 3, 'Digest': 4, 'Filt
 COMPONENT_NAMES = {code: name for name, code in COMPONENT_CODES.items()}
 
 
+# The sstable format of the nodes of a test which doesn't choose one itself:
+# every such test runs with both of the formats which the cache caches
+# differently - `mt`, whose compressed Data component it caches in its
+# compressed chunks, at the positions which its CompressionInfo lists, and
+# `mu`, whose compressed Data component it caches in its compressed chunks
+# too, but which it finds in the component's bytes, because its
+# CompressionInfo keeps only a sample of their positions. Both are chosen
+# explicitly, so the tests keep testing both if the default format changes.
+test_sstable_format = None
+
+
+@pytest.fixture(params=['mt', 'mu'], autouse=True)
+def sstable_format(request):
+    global test_sstable_format
+    test_sstable_format = request.param
+    yield request.param
+    test_sstable_format = None
+
+
+# The object store of each test, by its sstable format: since every test runs
+# with both `mt` and `mu` (see above), pairing each of them with an object
+# store runs every test on both S3 and GCS, without running it more times.
+# The object store matters only below the cache - how the cache reads a range
+# of an object - and the format above it, so a test loses little by not
+# running each format with each object store.
+object_storage_of_format = {'mt': 's3', 'mu': 'gs', 'me': 's3'}
+
+
+@pytest.fixture
+async def object_storage(sstable_format, object_storage_factory):
+    return await object_storage_factory(object_storage_of_format[sstable_format])
+
+
 def page_cache_config(object_storage):
-    return {'object_storage_endpoints': object_storage.create_endpoint_conf()}
+    '''The configuration of a node with the page cache.'''
+    config = {'object_storage_endpoints': object_storage.create_endpoint_conf()}
+    if test_sstable_format:
+        config['sstable_format'] = test_sstable_format
+    return config
 
 
 def storage_options(object_storage, **extra):
@@ -388,7 +425,9 @@ async def test_no_cache_without_disk_cache_option(manager: ScyllaClusterManager,
         assert cached_data_pages(cql) == []
 
 
-async def test_me_format(manager: ScyllaClusterManager, object_storage):
+# A test of the "me" format, which doesn't run with the default formats.
+@pytest.mark.parametrize('sstable_format', ['me'])
+async def test_me_format(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Repeated point reads and scans send no request to the object store, also
     for sstables of the older "me" format, whose index is the Index component
     rather than Partitions and Rows, and is read in different ways.'''
@@ -503,7 +542,8 @@ async def test_large_compression_chunks(manager: ScyllaClusterManager, object_st
             assert max(sizes) > 4096
 
         # Check that the scan cached each sstable's Data whole, in pages which
-        # follow each other.
+        # follow each other - the chunks, which the cache finds, in the "mu"
+        # format, from the start of each chunk to the next one.
         if encryption == 'plain':
             data_pages = {}
             for row in cql.execute(f"SELECT sstable, offset, page FROM system_cache.pagecache WHERE component = {COMPONENT_CODES['Data']} ALLOW FILTERING"):
@@ -772,7 +812,7 @@ async def test_reversed_read(manager: ScyllaClusterManager, object_storage):
         assert cached_pages(cql) == pages
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_reversed_row_reads(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Reversed reads of a few rows of a wide partition - which read whole
     blocks of the partition's row index, rather than from the start of a
@@ -889,9 +929,9 @@ async def test_opening_sstables_does_not_populate_cache(manager: ScyllaClusterMa
         assert scan(cql, ks) == data
 
 
-# Only on S3: the fake GCS server can't delete an object through the S3 API.
-@pytest.mark.parametrize('object_storage', ['s3'], indirect=True)
-async def test_generating_summary_does_not_populate_cache(manager: ScyllaClusterManager, object_storage):
+# A test of the "me" format, which doesn't run with the default formats.
+@pytest.mark.parametrize('sstable_format', ['me'])
+async def test_generating_summary_does_not_populate_cache(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Opening an sstable of the "me" format whose Summary component is
     missing generates the Summary, by reading the whole Index component -
     which, like the rest of opening an sstable, doesn't populate the page
@@ -1014,7 +1054,7 @@ async def test_compaction_keeps_cached_data(manager: ScyllaClusterManager, objec
         assert scan(cql, ks) == data
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_compaction_keeps_cached_index(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Compaction copies to the cache the index pages which a point read of
     cached data needs, as well as its data pages, so after the compaction,
@@ -1156,7 +1196,7 @@ async def compact_and_wait_for_eviction(manager: ScyllaClusterManager, server, k
     await wait_for_eviction(cql, compacted)
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_compaction_resistant_caching(manager: ScyllaClusterManager, object_storage, tmp_path, sstable_format):
     '''Compaction-resistant caching, end to end: rows which were read from two
     sstables are cached, so reading them again sends no request to the object
@@ -1202,7 +1242,7 @@ async def test_compaction_resistant_caching(manager: ScyllaClusterManager, objec
             assert marker_in(stored) == (table == 'uncompressed'), table
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_compaction_resistant_caching_wide_partition(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Rows of a wide partition, which a read finds through the partition's
     row index - in the Index component of "me" sstables, and in the Rows
@@ -1352,7 +1392,7 @@ def copied_and_total_pages(cql, object_storage, sstable, component):
 # copied only a few of the pages.
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_compaction_resistant_caching_many_pages(manager: ScyllaClusterManager, object_storage, tmp_path, sstable_format):
     '''Compaction-resistant caching of a few rows of a table of many small
     partitions, whose Data has hundreds of pages and whose index - the Index
@@ -1417,7 +1457,7 @@ def cached_pages_by_component(cql, sstables):
     return counts
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_compaction_resistant_caching_copies_no_more(manager: ScyllaClusterManager, object_storage, tmp_path, sstable_format):
     '''The opposite of the tests above: compaction doesn't copy to the cache
     data which wasn't cached. A single row is read from a table of many
@@ -1476,7 +1516,7 @@ async def test_compaction_resistant_caching_copies_no_more(manager: ScyllaCluste
         assert cached_sstables(cql) == outputs
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_compaction_resistant_caching_many_index_blocks(manager: ScyllaClusterManager, object_storage, tmp_path, sstable_format):
     '''Compaction-resistant caching of a few rows of a wide partition, whose
     Data has thousands of pages, with many blocks in its row index - the
@@ -1527,7 +1567,7 @@ async def test_compaction_resistant_caching_many_index_blocks(manager: ScyllaClu
             copied, total = copied_and_total_pages(cql, object_storage, output, 'Data')
             assert 0 < copied <= 18, table
             assert total >= 5 * 18, table
-            if sstable_format == 'ms':
+            if sstable_format != 'me':
                 copied, total = copied_and_total_pages(cql, object_storage, output, 'Rows')
                 assert 0 < copied <= 6, table
                 assert total >= 2 * 6, table
@@ -1560,7 +1600,7 @@ async def write_wide_partition(manager: ScyllaClusterManager, server, ks, rows, 
     return data
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 @pytest.mark.parametrize('index_block_kb', [1, 64])
 async def test_compaction_resistant_caching_reversed_reads(manager: ScyllaClusterManager, object_storage, index_block_kb, sstable_format):
     '''Reversed reads of a few rows of a wide partition read whole blocks of
@@ -1587,7 +1627,7 @@ async def test_compaction_resistant_caching_reversed_reads(manager: ScyllaCluste
         await check_no_requests(manager, server, object_storage, read)
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_compaction_resistant_caching_static_columns(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''A read of a row of a wide partition with static columns reads the
     partition's static row, at its start, as well as the row's block, so
@@ -1611,10 +1651,11 @@ async def test_compaction_resistant_caching_static_columns(manager: ScyllaCluste
         read()
         await check_no_requests(manager, server, object_storage, read)
         await compact_and_wait_for_eviction(manager, server, ks)
+        # The read has one reversed read.
         await check_no_requests(manager, server, object_storage, read)
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_compaction_resistant_caching_default_index_blocks(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''With the default blocks of 64 KiB in a wide partition's row index -
     16 pages - compaction copies the blocks which hold the rows which were
@@ -1646,7 +1687,7 @@ async def test_compaction_resistant_caching_default_index_blocks(manager: Scylla
         assert total >= 10 * (cached_before + len(keys) * 18)
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_compaction_resistant_caching_large_rows(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Rows larger than a page (20 KB): rows which were read before a
     compaction are read after it from the cache.'''
@@ -1759,12 +1800,13 @@ async def test_compaction_resistant_caching_large_chunks(manager: ScyllaClusterM
         await check_no_requests(manager, server, object_storage, read)
 
 
-async def test_compaction_resistant_caching_format_change(manager: ScyllaClusterManager, object_storage):
-    '''After the sstable format changes from "me" to BTI ("ms"), compaction
-    rewrites "me" sstables, which have an Index component, as BTI sstables,
-    which have Partitions and Rows components instead: rows which were read
-    from the "me" sstables are read after the compaction from the cache, so
-    it copied the pages of the new kind of index which reading them needs.'''
+async def test_compaction_resistant_caching_format_change(manager: ScyllaClusterManager, object_storage, sstable_format):
+    '''After the sstable format changes from "me" to a BTI format (the test's
+    sstable_format, "mt" or "mu"), compaction rewrites "me" sstables, which
+    have an Index component, as BTI sstables, which have Partitions and Rows
+    components instead: rows which were read from the "me" sstables are read
+    after the compaction from the cache, so it copied the pages of the new
+    kind of index which reading them needs.'''
     server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': 'me'})
     cql = manager.get_cql()
     async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
@@ -1777,7 +1819,7 @@ async def test_compaction_resistant_caching_format_change(manager: ScyllaCluster
         await manager.api.drop_sstable_caches(server.ip_addr)
         read()
         assert 'Index' in {component for _, component, _ in cached_pages(cql)}
-        cql.execute("UPDATE system.config SET value = 'ms' WHERE name = 'sstable_format'")
+        cql.execute(f"UPDATE system.config SET value = '{sstable_format}' WHERE name = 'sstable_format'")
         await compact_and_wait_for_eviction(manager, server, ks)
         # Check that the compaction wrote BTI sstables.
         components = {component for _, component, _ in cached_pages(cql)}
@@ -2213,13 +2255,14 @@ async def test_metrics(manager: ScyllaClusterManager, object_storage):
         # and the requests it sent to the object store.
         await manager.api.drop_sstable_caches(server.ip_addr)
         requests_before = await read_requests(manager, server, object_storage)
+        object_reads_before = await page_cache_metric(manager, server, 'object_reads')
         assert scan(cql, ks) == data
         requests = await read_requests(manager, server, object_storage) - requests_before
         assert await page_cache_metric(manager, server, 'misses', populating) > 0
         # Check that once the cache is used, its counters are exported.
         assert 'scylla_object_storage_page_cache_misses' in await exported_counters()
         assert await page_cache_metric(manager, server, 'hits', populating) == 0
-        assert await page_cache_metric(manager, server, 'object_reads') == requests
+        assert await page_cache_metric(manager, server, 'object_reads') - object_reads_before == requests
         assert await page_cache_metric(manager, server, 'object_read_bytes') > 0
         # Check that the gauge of the cache's bytes shows its size. The cache
         # counts its bytes in memory, which may count a page which was cached
