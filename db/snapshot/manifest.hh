@@ -26,6 +26,11 @@ namespace locator {
 }
 
 namespace db {
+    // Reading the snapshot creation and expiration times requires parsing the
+    // snapshot manifest, so they are read only when the caller is going to
+    // report them, and left disengaged otherwise.
+    enum class with_snapshot_times { no, yes };
+
     struct snapshot_tablet_entry;
     struct snapshot_sstable_entry;
     struct snapshot_node_entry;
