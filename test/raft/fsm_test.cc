@@ -2677,6 +2677,67 @@ BOOST_AUTO_TEST_CASE(test_state_change_notifications) {
     BOOST_CHECK(fsm.is_leader());
 }
 
+// A server which stays a follower is notified when it gets a new leader and when it loses
+// the one it had.
+BOOST_AUTO_TEST_CASE(test_state_change_notifications_on_leader_change) {
+    discrete_failure_detector fd;
+
+    server_id id1 = id(), id2 = id(), id3 = id();
+
+    raft::configuration cfg = config_from_ids({id1, id2, id3});
+    raft::log log{raft::snapshot_descriptor{.config = cfg}};
+
+    auto fsm = create_follower(id1, std::move(log), fd);
+    BOOST_CHECK(fsm.is_follower());
+    BOOST_CHECK(!fsm.current_leader());
+    (void) fsm.get_output();
+
+    // The follower learns its first leader from a request of a later term.
+    fsm.step(id2, raft::append_request{term_t{1}, index_t{0}, term_t{0}});
+    BOOST_CHECK(fsm.is_follower());
+    BOOST_CHECK(fsm.current_leader() == id2);
+    auto output = fsm.get_output();
+    BOOST_CHECK(output.state_changed);
+
+    // Another request from the same leader changes nothing.
+    fsm.step(id2, raft::append_request{term_t{1}, index_t{0}, term_t{0}});
+    output = fsm.get_output();
+    BOOST_CHECK(!output.state_changed);
+
+    // A vote request of a later term makes the follower lose its leader.
+    fsm.step(id3, raft::vote_request{term_t{2}, index_t{0}, term_t{0}});
+    BOOST_CHECK(fsm.is_follower());
+    BOOST_CHECK(!fsm.current_leader());
+    output = fsm.get_output();
+    BOOST_CHECK(output.state_changed);
+
+    // The first request from the leader elected in that term tells the follower who leads.
+    fsm.step(id3, raft::append_request{term_t{2}, index_t{0}, term_t{0}});
+    BOOST_CHECK(fsm.is_follower());
+    BOOST_CHECK(fsm.current_leader() == id3);
+    output = fsm.get_output();
+    BOOST_CHECK(output.state_changed);
+
+    // A request from a leader of a later term replaces the leader.
+    fsm.step(id2, raft::append_request{term_t{3}, index_t{0}, term_t{0}});
+    BOOST_CHECK(fsm.is_follower());
+    BOOST_CHECK(fsm.current_leader() == id2);
+    output = fsm.get_output();
+    BOOST_CHECK(output.state_changed);
+
+    // The follower forgets its leader on request.
+    fsm.forget_leader();
+    BOOST_CHECK(fsm.is_follower());
+    BOOST_CHECK(!fsm.current_leader());
+    output = fsm.get_output();
+    BOOST_CHECK(output.state_changed);
+
+    // Without a leader there is nothing to forget.
+    fsm.forget_leader();
+    output = fsm.get_output();
+    BOOST_CHECK(!output.state_changed);
+}
+
 // Test that ping_leader() sends ping messages immediately (not waiting for
 // the next tick).
 BOOST_AUTO_TEST_CASE(test_ping_leader_sends_immediately) {

@@ -40,6 +40,9 @@ struct raft_resize_state {
     // The highest timestamp of a marker applied here. The markers' cells carry it, and a deletion
     // of the parent's row has to be stamped above it.
     api::timestamp_type max_marker_timestamp = api::min_timestamp;
+
+    // The children which replace the parent.
+    utils::small_vector<raft::group_id, 2> replacement_groups;
 };
 
 // Owns the state of every tablet resize the groups hosted on this shard take part in.
@@ -98,6 +101,9 @@ public:
 
     // Returns the parent of `child_gid`, or nullopt if it is not a child of a resize.
     std::optional<raft::group_id> get_parent_group(raft::group_id child_gid) const;
+
+    // Returns the children which replace `parent_gid`, or none if it is not being resized.
+    utils::small_vector<raft::group_id, 2> get_replacement_groups(raft::group_id parent_gid) const;
 };
 
 } // namespace service::strong_consistency

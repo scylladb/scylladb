@@ -492,7 +492,7 @@ private:
         _sm_events.signal();
     }
 
-    // Records a change of the server's role.
+    // Records a change of the server's role, or of the leader a follower has.
     void mark_state_changed() {
         _output.state_changed = true;
         _sm_events.signal();
@@ -709,8 +709,9 @@ public:
     // was removed from the configuration - but this follower hasn't heard
     // from the new leader yet. Does nothing on a leader or a candidate.
     void forget_leader() {
-        if (is_follower()) {
+        if (is_follower() && current_leader()) {
             follower_state().current_leader = server_id{};
+            mark_state_changed();
         }
     }
 
@@ -1013,6 +1014,7 @@ void fsm::step(server_id from, Message&& msg) {
                 // leader becomes idle.
                 follower_state().current_leader = from;
                 _ping_leader = false;
+                mark_state_changed();
             }
 
             // 3.4. Leader election

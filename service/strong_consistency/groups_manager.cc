@@ -781,6 +781,8 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
             logger.trace("The raft group of tablet {}, group id {}, is in term {} with leader {}.",
                 tablet, gid, current_term, current_leader);
 
+            notify_leader_change(gid);
+
             const bool leading = current_leader == server_id;
             const bool up_to_date = leading
                     ? state.leader_info && state.leader_info->term == current_term
@@ -808,8 +810,11 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
                 continue;
             }
 
-            // Reached once per led term.
-            maybe_reset_priority_members(state, gid);
+            // Reached once per led term. The leader of a child of a resize has to stay on the node
+            // which leads its parent, so we never withdraw the child's priority members.
+            if (!_resize_tracker.get_parent_group(gid)) {
+                maybe_reset_priority_members(state, gid);
+            }
             logger.debug("leader_info_updater({}, group_id={}): current term {}, running read_barrier()",
                 tablet, gid,
                 current_term);
@@ -1344,25 +1349,29 @@ void groups_manager::update(token_metadata_ptr new_tm) {
 
             auto& state = _raft_groups[id];
             state.has_tablet = true;
-            // During a migration within the rack, both the leaving and the pending replica may
-            // be listed; Raft takes whichever is a voter.
-            auto priority_members = preferred_leaders(*preferred_rack,
-                    serving_replicas(tablet_map.get_tablet_info(tid), tablet_map.get_tablet_transition_info(tid)),
-                    new_tm->get_topology());
-            if (const auto host = utils::get_local_injector().inject_parameter<std::string_view>("sc_preferred_leader_override")) {
-                priority_members = {raft::server_id(utils::UUID(*host))};
+            if (!parent_id) {
+                // During a migration within the rack, both the leaving and the pending replica may
+                // be listed; Raft takes whichever is a voter.
+                auto priority_members = preferred_leaders(*preferred_rack,
+                        serving_replicas(tablet_map.get_tablet_info(tid), tablet_map.get_tablet_transition_info(tid)),
+                        new_tm->get_topology());
+                if (const auto host = utils::get_local_injector().inject_parameter<std::string_view>("sc_preferred_leader_override")) {
+                    priority_members = {raft::server_id(utils::UUID(*host))};
+                }
+                set_priority_members(state, id, std::move(priority_members));
+            } else {
+                // The only priority member of a child of a resize is the leader of its parent. We
+                // set it ahead of the child's start below, because a new child elects its first
+                // leader on its priority member.
+                if (!colocate_leader(id)) {
+                    _colocation_pending.insert(id);
+                    _colocation_cond.signal();
+                }
             }
-            const auto old_priority_members = std::exchange(state.priority_members, std::move(priority_members));
             // Start the server, unless it is started or starting already and not being
-            // deleted. A new server gets the list on its start; a started or starting one
-            // gets it after the control operation in flight, if any.
+            // deleted. A new server gets the list on its start.
             if (!state.gate || state.gate->is_closed()) {
                 schedule_raft_group_start(tablet, id, state, new_tm, get_table_metrics(*table->schema()));
-            } else if (old_priority_members != state.priority_members) {
-                chain_control_op(state, id, [&state] {
-                    state.server->set_priority_members(state.effective_priority_members());
-                    return make_ready_future<>();
-                });
             }
         }
     }
@@ -1422,8 +1431,92 @@ future<raft_server> groups_manager::acquire_server(table_id table_id, raft::grou
     });
 }
 
+void groups_manager::set_priority_members(raft_group_state& state, raft::group_id gid, std::vector<raft::server_id> members) {
+    if (members == state.priority_members) {
+        return;
+    }
+    state.priority_members = std::move(members);
+    if (state.gate && !state.gate->is_closed()) {
+        chain_control_op(state, gid, [&state] {
+            state.server->set_priority_members(state.effective_priority_members());
+            return make_ready_future<>();
+        });
+    }
+}
+
+bool groups_manager::colocate_leader(raft::group_id child_gid) {
+    const auto parent_gid = _resize_tracker.get_parent_group(child_gid);
+    const auto child_it = _raft_groups.find(child_gid);
+    if (!parent_gid || child_it == _raft_groups.end()) {
+        // The resize is over on this replica, or the child is gone.
+        return true;
+    }
+    const auto parent_it = _raft_groups.find(*parent_gid);
+    if (parent_it == _raft_groups.end()) {
+        // The parent is gone, so the resize is over as well.
+        return true;
+    }
+    auto& child_state = child_it->second;
+    auto& parent_state = parent_it->second;
+
+    const auto parent = parent_state.gate ? try_acquire_server(parent_state) : std::nullopt;
+    if (!parent) {
+        // We cannot read a server while an operation on it, such as its start, is in progress.
+        return false;
+    }
+    const auto parent_leader = parent->server().current_leader();
+
+    std::vector<raft::server_id> members;
+    if (parent_leader) {
+        members.push_back(parent_leader);
+    }
+    if (members != child_state.priority_members) {
+        logger.debug("colocate_leader: priority members of group {} set to {}, its parent {} is led by {}",
+            child_gid, members, *parent_gid, parent_leader);
+        set_priority_members(child_state, child_gid, std::move(members));
+    }
+    return true;
+}
+
+void groups_manager::notify_leader_change(raft::group_id gid) {
+    const auto children = _resize_tracker.get_replacement_groups(gid);
+    if (children.empty()) {
+        return;
+    }
+    _colocation_pending.insert(children.begin(), children.end());
+    _colocation_cond.signal();
+}
+
+future<> groups_manager::leader_colocator() {
+    try {
+        while (true) {
+            if (_colocation_pending.empty()) {
+                co_await _colocation_cond.wait();
+            } else {
+                // We update the children left in the set again once per raft tick.
+                co_await _colocation_cond.wait(get_tick_interval())
+                        .handle_exception_type([] (const condition_variable_timed_out&) {});
+            }
+
+            // _colocation_pending gains groups while we yield below, so we take what it holds now.
+            const auto children = std::exchange(_colocation_pending, {});
+            for (const auto child_gid : children) {
+                if (!colocate_leader(child_gid)) {
+                    _colocation_pending.insert(child_gid);
+                }
+                co_await coroutine::maybe_yield();
+            }
+        }
+    } catch (const broken_condition_variable&) {
+        logger.debug("leader_colocator(): stopping");
+    } catch (...) {
+        on_internal_error_noexcept(logger, ::format("leader_colocator(): unexpected exception: {}", std::current_exception()));
+    }
+}
+
 void groups_manager::start() {
     _started = true;
+    _leader_colocator = leader_colocator();
 
     // Register the commitlog's flush handler, which tells every group how far the
     // commitlog has closed segments. Gated on the configuration flag: the cluster
@@ -1548,6 +1641,9 @@ future<> groups_manager::stop_shard() {
         co_return;
     }
     logger.info("stop_shard() enter");
+
+    _colocation_cond.broken();
+    co_await std::exchange(_leader_colocator, make_ready_future<>());
 
     // The segments must survive so replay can recover the log.
     schedule_raft_groups_deletion(true, log_disposition::keep);

@@ -705,3 +705,29 @@ first, then the one the list ranks best.
 
 If `stepdown()` is called while a handover is in progress, for example on shutdown, the
 stepdown replaces the handover and uses its own target and timeout.
+
+## The children of a tablet resize
+
+While a resize is in progress, the leaders of the children are kept on the node which leads
+their parent. Requests will be handed off from the parent to its children, and a handed-off
+write will be timestamped by the leader of the child. Its timestamp has to come from the clock
+which timestamped the writes already in the parent's log.
+
+For as long as the resize is in progress, a child therefore has a single preferred leader, which
+is the leader of its parent. A child has no preferred leader while its parent has no leader.
+`groups_manager::colocate_leader()` sets it.
+
+No tablet migration runs during a resize, so a child has the replicas of its parent, and the
+parent's leader can always lead the child.
+
+`groups_manager::update()` sets the preferred leader before it starts a child, because the
+preferred leader of a fresh group starts as a candidate right away. From then on a fiber per
+shard, `groups_manager::leader_colocator()`, sets the preferred leaders of the children of a
+parent whenever the leader of the parent changes. The fiber cannot read the leader of the parent
+while an operation on the Raft server of the parent, such as its start, is in progress. It then
+tries again on every tick until it can.
+
+The guard which withdraws the list of a group whose leadership keeps moving back and forth
+skips the children. The leadership of a child without a preferred leader stays on the replica
+which holds it, and the hand-off of requests to the child will wait until the leaders of the
+child and of the parent are on the same node.

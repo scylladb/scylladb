@@ -321,10 +321,11 @@ public:
     // The function should be called periodically to advance logical clock.
     virtual void tick() = 0;
 
-    // Returned future is resolved when state changes
+    // Returned future is resolved when state changes. A follower which gets a new
+    // leader, or loses the one it had, changes its state too.
     // State changes can be coalesced, so it is not guaranteed that the caller will
     // get notification about each one of them. The state can even be the same after
-    // the call as before, but term should be different.
+    // the call as before, but term or leader should be different.
     //
     // The caller may pass a pointer to an abort_source to make the function abortable.
     // If it passes nullptr, the function is unabortable.
