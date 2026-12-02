@@ -20,3 +20,8 @@ Do NOT load all files at once — read only what applies to your current task.
 Claude Code loads `.github/instructions/` automatically through the `.claude/rules`
 symlink, scoped by each file's `paths:` frontmatter; Copilot and CodeRabbit read it
 natively. Keep shared agent guidance there rather than in agent-specific skills.
+
+A new file in `.github/instructions/` needs both an `applyTo:` key (for Copilot) and a
+matching `paths:` key (for Claude Code) in its frontmatter, as in `cpp.instructions.md`.
+A file without `paths:` is loaded into every Claude Code session; leave it out only when
+that is intended, as it is for `review.instructions.md`.

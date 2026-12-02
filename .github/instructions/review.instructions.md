@@ -42,13 +42,13 @@ Consider at least:
   perf-simple-query run in relevant mode (or other microbenchmark). Prefer insn/op to
   throughput to isolate CPU frequency fluctuations. Note: ignore this for in-progress
   work that does not yet have a cover letter.
-- New tests should come with a declaration of how long they take to run, and something
-  about their stability.
+- New tests should state how long they take to run and the result of a
+  `--repeat 100 --max-failures 1` run.
 - Changes that affect compatibility should explain how mixed-cluster operation and
   downgrades (as part of rolling-upgrade rollback) are supported.
 - The amount of detail in cover letters and patch changelogs should be related to the
   complexity of the patch. A simple fix doesn't need a full page of exposition. Note
-  it's okay and desirable to a one-liner that fixes a complicated problem to have a long
+  it's okay and desirable for a one-liner that fixes a complicated problem to have a long
   explanation, and for a long but boilerplate patch to have a short explanation; it
   needs to be related to complexity not length. This also applies to comments, long
   comments are okay when some subtlety needs to be explained but otherwise avoid
@@ -121,15 +121,18 @@ Consider at least:
   or abortability for such an operation, it should explain why they're not needed, or
   leave a FIXME referencing a Jira issue that tracks the follow-up.
 - New configuration items should use the cluster config facility (docs/cql/cluster-config.rst),
-  not scylla.yaml. The cluster should respond immediately to configuration changes without
-  requiring a restart.
+  not scylla.yaml. Settings tied to the instance the node runs on remain in scylla.yaml;
+  these are typically needed for the node to start, before it joins the cluster and can
+  read the cluster configuration (e.g. directories, addresses). Other settings whose value
+  differs between nodes use the DATACENTER, RACK or NODE scope of cluster config. The
+  cluster should respond immediately to configuration changes without requiring a restart.
 
 ### Observability
 - Major features need observability, as virtual tables, nodetool commands, metrics,
   tasks (for node operations), or virtual tasks (for cluster operations), or a
   combination, depending on whether state evolution or current complex state needs to
-  be presented. Metrics are an expensive resource so need to balance metric
-  count.
+  be presented. Metrics are an expensive resource, especially per-shard ones, so
+  balance the metric count.
 
 ### Build
 - Keep header entanglements to a minimum.
