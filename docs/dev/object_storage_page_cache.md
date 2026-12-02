@@ -136,7 +136,7 @@ it. Reversed reads of such an sstable read its chunks one by one, mostly
 backwards, so they know where a chunk ends, but not where it starts: they look
 up in the cache the chunk which ends there
 (`object_storage_page_cache::read_pages_backwards()`), and read the chunks which
-aren't cached from the object store.
+aren't cached from the object store, in ranges which grow as described below.
 (If the sstable is also encrypted, its pages are the encryption's 4 KiB
 blocks, not its chunks, and its reversed reads read the Data through the
 file described below - see `object_storage_base::file_page_cache()`.)
@@ -162,6 +162,11 @@ continues with the same request, and caches the skipped pages too; after a
 longer skip, the source closes the request, rather than download pages which
 the read doesn't need, and continues from the cache, and with a new request at
 the next page which isn't cached.
+
+A reversed read - of a partition's rows in reverse order - reads the Data
+backwards, in ranges which grow from 4 KiB to at most 128 KiB, and each of
+these ranges which isn't cached costs a request: reading 10 MiB backwards
+takes at least 80 requests, while reading it forwards takes one.
 
 ## Which reads populate the cache
 
