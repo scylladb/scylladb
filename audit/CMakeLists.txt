@@ -6,6 +6,7 @@ target_sources(scylla_audit
     audit.cc
     audit_cf_storage_helper.cc
     audit_composite_storage_helper.cc
+    audit_rfc5424_storage_helper.cc
     audit_rule.cc
     audit_syslog_storage_helper.cc
     preprocessed_audit_rules.cc
