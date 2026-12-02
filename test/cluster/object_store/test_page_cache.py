@@ -845,6 +845,51 @@ async def test_reversed_read(manager: ScyllaClusterManager, object_storage):
         assert cached_pages(cql) == pages
 
 
+@pytest.mark.parametrize('compression', ['compressed', 'uncompressed'])
+async def test_reversed_read_requests(manager: ScyllaClusterManager, object_storage, compression):
+    '''A forward read of a large partition which isn't cached reads it from
+    the object store with a single request - even when the partition is in the
+    middle of the sstable - while a reversed read reads it backwards in ranges
+    of at most 128 KiB, each of which is a request: 10 MiB take at least 80
+    requests - but not one per row.'''
+    server = await manager.server_add(config=page_cache_config(object_storage))
+    cql = manager.get_cql()
+    # One tablet, so that both partitions are in the same sstable.
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
+        table_options = "WITH compression = {'sstable_compression': ''}" if compression == 'uncompressed' else ''
+        await cql.run_async(f'CREATE TABLE {ks}.test (p int, c int, v blob, PRIMARY KEY (p, c)) {table_options}')
+        await manager.api.disable_autocompaction(server.ip_addr, ks)
+        # Two partitions of 10 MiB, of random data, which doesn't compress.
+        rows = 10 * 1024
+        insert = cql.prepare(f'INSERT INTO {ks}.test (p, c, v) VALUES (?, ?, ?)')
+        rand = random.Random(1)
+        for p in [0, 1]:
+            await execute_in_chunks(cql, insert, [[p, c, rand.randbytes(1024)] for c in range(rows)])
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+        # The partitions are in the sstable in the order of their tokens.
+        first, second = (row.p for row in sorted(cql.execute(f'SELECT DISTINCT p, token(p) AS t FROM {ks}.test'), key=lambda row: row.t))
+        # Cache the index of both partitions, which a read of a partition reads
+        # first, so that the requests which are counted below read only their
+        # Data: read the first row of each.
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        for p in [0, 1]:
+            assert len(cql.execute(f'SELECT v FROM {ks}.test WHERE p = {p} AND c = 0').one().v) == 1024
+
+        # Check that a forward read of the second partition, in the middle of
+        # the sstable, sends a single request.
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        requests_before = await read_requests(manager, server, object_storage)
+        assert len(list(cql.execute(f'SELECT c FROM {ks}.test WHERE p = {second}'))) == rows
+        assert await read_requests(manager, server, object_storage) == requests_before + 1
+
+        # Check that a reversed read of the first partition sends a request for
+        # each range of at most 128 KiB - but not a request for each row.
+        requests_before = await read_requests(manager, server, object_storage)
+        assert len(list(cql.execute(f'SELECT c FROM {ks}.test WHERE p = {first} ORDER BY c DESC'))) == rows
+        requests = await read_requests(manager, server, object_storage) - requests_before
+        assert 10 * 1024 // 128 <= requests <= rows // 20
+
+
 
 @pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_reversed_row_reads(manager: ScyllaClusterManager, object_storage, sstable_format):
