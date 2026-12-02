@@ -26,6 +26,10 @@ namespace compaction {
 
 class compaction_backlog_manager;
 
+// Logs what the compaction controller matches compaction to, per compaction group
+// and per shard, at debug level.
+extern logging::logger compaction_rates_logger;
+
 // Rates measured by a compaction group, for the compaction controller. Each covers
 // its window, or the time since the group was created if it is younger. The flushed
 // rates and compacted_bytes_long share a window; compacted_bytes has a shorter one.
