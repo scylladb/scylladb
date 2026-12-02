@@ -11,6 +11,7 @@
 
 #include "utils/assert.hh"
 #include <filesystem>
+#include <unordered_map>
 #include <fmt/format.h>
 
 #include <seastar/core/file.hh>
@@ -214,6 +215,8 @@ public:
 
     // Whether the table has a snapshot with the given tag.
     virtual future<bool> snapshot_exists(sstring tag) const = 0;
+    // The sizes and times of all the table's snapshots, by tag.
+    virtual future<std::unordered_map<sstring, snapshot_details>> get_snapshot_details(db::with_snapshot_times wst) const = 0;
 };
 
 std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);

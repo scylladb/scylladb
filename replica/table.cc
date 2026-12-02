@@ -4880,43 +4880,11 @@ future<bool> table::snapshot_exists(sstring tag) {
 }
 
 future<std::unordered_map<sstring, table::snapshot_details>> table::get_snapshot_details(db::with_snapshot_times wst) {
-    return seastar::async([this, wst] {
-        std::unordered_map<sstring, snapshot_details> all_snapshots;
-        auto* so = std::get_if<storage_options::local>(&_storage_opts->value);
-        if (so == nullptr || so->dir.empty()) {
-            return all_snapshots;
-        }
-
-        auto datadirs = _sstables_manager.get_local_directories(*so);
-        for (auto& datadir : datadirs) {
-            fs::path snapshots_dir = datadir / sstables::snapshots_dir;
-            auto file_exists = io_check([&snapshots_dir] { return seastar::file_exists(snapshots_dir.native()); }).get();
-            if (!file_exists) {
-                continue;
-            }
-
-            auto lister = directory_lister(snapshots_dir, lister::dir_entry_types::of<directory_entry_type::directory>());
-            auto close_lister = deferred_close(lister);
-            while (auto de = lister.get().get()) {
-                auto snapshot_name = de->name;
-                all_snapshots.emplace(snapshot_name, snapshot_details());
-                auto details = sstables::get_snapshot_dir_details(snapshots_dir / fs::path(snapshot_name), datadir, wst).get();
-                auto& sd = all_snapshots.at(snapshot_name);
-                sd.total += details.total;
-                sd.live += details.live;
-                // The snapshot was taken at once across all the data directories,
-                // so the times are the same in each of them.
-                if (!sd.created_at) {
-                    sd.created_at = details.created_at;
-                    sd.expires_at = details.expires_at;
-                }
-                utils::get_local_injector().inject("get_snapshot_details", [] {
-                    throw std::runtime_error("Injected exception in get_snapshot_details");
-                });
-            }
-        }
-        return all_snapshots;
-    });
+    auto storage = sstables::try_make_storage(_sstables_manager, _schema, *_storage_opts, sstables::sstable_state::normal);
+    if (!storage) {
+        co_return std::unordered_map<sstring, snapshot_details>{};
+    }
+    co_return co_await storage->get_snapshot_details(wst);
 }
 
 future<> compaction_group::flush_memtables(std::optional<db::replay_position> pos) noexcept {
