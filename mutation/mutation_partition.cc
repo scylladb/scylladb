@@ -1578,7 +1578,7 @@ void row::apply_monotonically(const schema& s, column_kind kind, row&& other, db
     // external storage and is usually cold. Prefetch all of them first, so
     // that their misses overlap.
     if (!empty() && other.size() > 1) {
-        other.for_each_cell([this] (column_id id, const cell_and_hash&) {
+        other.for_each_cell_unordered([this] (column_id id, const cell_and_hash&) {
             if (const cell_and_hash* cah = _cells.get(id)) {
                 cah->cell.prefetch();
             }
