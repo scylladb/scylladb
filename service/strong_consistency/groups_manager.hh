@@ -386,6 +386,9 @@ public:
     // The raft_server instance is used to submit write commands and perform read_barrier() before reads.
     future<raft_server> acquire_server(table_id table_id, raft::group_id group_id, abort_source& as);
 
+    // Returns whether the group is undergoing a resize and its children should handle its requests.
+    bool should_handoff_requests(raft::group_id group_id) const;
+
     // Called during node boot. Starts all raft::server instances corresponding
     // to the latest group0 state in the background.
     future<> start();
