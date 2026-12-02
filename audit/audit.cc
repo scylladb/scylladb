@@ -20,6 +20,7 @@
 #include "storage_helper.hh"
 #include "audit_cf_storage_helper.hh"
 #include "audit_syslog_storage_helper.hh"
+#include "audit_rfc5424_storage_helper.hh"
 #include "audit_composite_storage_helper.hh"
 #include "audit.hh"
 #include "../db/config.hh"
@@ -80,6 +81,8 @@ static audit_sink_set parse_audit_sinks(const sstring& data) {
                 result.set(audit_sink::table);
             } else if (audit_mode == "syslog") {
                 result.set(audit_sink::syslog);
+            } else if (audit_mode == "rfc5424") {
+                result.set(audit_sink::rfc5424);
             } else {
                 throw audit_exception(fmt::format("Bad configuration: invalid 'audit': {}", audit_mode));
             }
@@ -96,7 +99,8 @@ static void warn_on_sink_mismatch(const std::vector<audit_rule>& rules, audit_si
     for (size_t i = 0; i < rules.size(); ++i) {
         for (const auto& sink_name : rules[i].sinks) {
             bool supported = (sink_name == "table" && enabled_sinks.contains(audit_sink::table))
-                          || (sink_name == "syslog" && enabled_sinks.contains(audit_sink::syslog));
+                          || (sink_name == "syslog" && enabled_sinks.contains(audit_sink::syslog))
+                          || (sink_name == "rfc5424" && enabled_sinks.contains(audit_sink::rfc5424));
             if (!supported) {
                 logger.error("Audit rule {} references sink '{}' but the global 'audit' config does not enable it. "
                              "Events matching this rule will not be written to '{}'.",
@@ -106,7 +110,8 @@ static void warn_on_sink_mismatch(const std::vector<audit_rule>& rules, audit_si
     }
 }
 
-static std::unique_ptr<storage_helper> create_storage_helper(audit_sink_set audit_sinks, cql3::query_processor& qp, service::migration_manager& mm) {
+static std::unique_ptr<storage_helper> create_storage_helper(audit_sink_set audit_sinks, cql3::query_processor& qp, service::migration_manager& mm,
+        seastar::scheduling_group flush_group) {
     SCYLLA_ASSERT(audit_sinks);
 
     std::vector<std::unique_ptr<storage_helper>> helpers;
@@ -115,6 +120,9 @@ static std::unique_ptr<storage_helper> create_storage_helper(audit_sink_set audi
     }
     if (audit_sinks.contains(audit_sink::syslog)) {
         helpers.emplace_back(std::make_unique<audit_syslog_storage_helper>(qp, mm));
+    }
+    if (audit_sinks.contains(audit_sink::rfc5424)) {
+        helpers.emplace_back(std::make_unique<audit_rfc5424_storage_helper>(qp.db().get_config().audit_rfc5424_address(), flush_group));
     }
 
     SCYLLA_ASSERT(!helpers.empty());
@@ -202,7 +210,8 @@ audit::audit(locator::shared_token_metadata& token_metadata,
              audited_tables_t&& audited_tables,
              category_set&& audited_categories,
              std::vector<audit_rule>&& audit_rules,
-             const db::config& cfg)
+             const db::config& cfg,
+             seastar::scheduling_group flush_group)
     : _token_metadata(token_metadata)
     , _audited_keyspaces(std::move(audited_keyspaces))
     , _audited_tables(std::move(audited_tables))
@@ -219,7 +228,7 @@ audit::audit(locator::shared_token_metadata& token_metadata,
     , _rules_rebuild_action([this] { return rebuild_rules(); })
 {
     _cfg_rules_observer.emplace(cfg.audit_rules.observe(_rules_rebuild_action.make_observer()));
-    _storage_helper_ptr = create_storage_helper(audit_sinks, qp, mm);
+    _storage_helper_ptr = create_storage_helper(audit_sinks, qp, mm, flush_group);
 }
 
 audit::~audit() = default;
@@ -232,14 +241,21 @@ future<> audit::rebuild_rules() {
     logger.info("Audit rules updated: {} rules configured.", _preprocessed_rules.rules().size());
 }
 
-future<> audit::start_audit(const db::config& cfg, sharded<locator::shared_token_metadata>& stm, sharded<cql3::query_processor>& qp, sharded<service::migration_manager>& mm) {
+future<> audit::start_audit(const db::config& cfg, sharded<locator::shared_token_metadata>& stm, sharded<cql3::query_processor>& qp, sharded<service::migration_manager>& mm,
+        seastar::scheduling_group flush_group) {
     audit_sink_set audit_sinks = parse_audit_sinks(cfg.audit());
     auto audit_rules = cfg.audit_rules();
 
+    if (audit_sinks.contains(audit_sink::rfc5424)) {
+        // Checked here, since audit storage starts only after the node has joined the cluster.
+        audit_rfc5424_storage_helper::check_address(cfg.audit_rfc5424_address());
+    } else if (!cfg.audit_rfc5424_address().empty()) {
+        logger.warn("audit_rfc5424_address is set, but it is not used, since audit (\"{}\") does not include rfc5424", cfg.audit());
+    }
     if (!audit_sinks) {
         if (!audit_rules.empty()) {
             logger.warn("Audit rules are configured but audit is disabled (audit='none'). "
-                        "Set 'audit' to 'table' or 'syslog' to enable audit rules.");
+                        "Set 'audit' to 'table', 'syslog' or 'rfc5424' to enable audit rules.");
         }
         logger.info("Audit is disabled");
         return make_ready_future<>();
@@ -261,7 +277,8 @@ future<> audit::start_audit(const db::config& cfg, sharded<locator::shared_token
                                   std::move(audited_tables),
                                   std::move(audited_categories),
                                   std::move(audit_rules),
-                                  std::cref(cfg));
+                                  std::cref(cfg),
+                                  flush_group);
 }
 
 future<> audit::start_storage(const db::config& cfg) {
