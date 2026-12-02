@@ -76,6 +76,13 @@ public:
     virtual future<> put_page(sstable_id sst, component_type component,
             uint64_t offset, temporary_buffer<char> data) = 0;
 
+    // Tells the cache that a read which may populate it read a page from the
+    // object store which was already cached, and so didn't cache it again
+    // (see make_page_cached_source()). The cache's estimate of the misses
+    // which it would have at other sizes counts it as a read of the page,
+    // as it counts the pages which put_page() caches.
+    virtual void note_cached_page_read(sstable_id sst, component_type component, uint64_t offset, uint64_t size) noexcept = 0;
+
     // Like put_page(), but for a page which compaction wrote with the data
     // of pages that were cached (see object_storage_page_cache_compaction.hh):
     // the page gets the last hit of those pages, so it is evicted when they
