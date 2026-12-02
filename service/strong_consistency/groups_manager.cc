@@ -393,7 +393,7 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
 }
 
 void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_state& state,
-        log_disposition disposition, bool clean_up) {
+        group_deletion_reason reason) {
     if (state.gate->is_closed()) {
         return;
     }
@@ -413,7 +413,7 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
     auto gate_fut = state.gate->close();
     logger.debug("schedule_raft_group_deletion(): group id {}: gate close initiated, {} holders", id, state.gate->get_count());
 
-    chain_control_op(state, id, [this, &state, id, disposition, clean_up, g = state.gate, gate_fut = std::move(gate_fut)] () mutable -> future<> {
+    chain_control_op(state, id, [this, &state, id, reason, g = state.gate, gate_fut = std::move(gate_fut)] () mutable -> future<> {
         logger.debug("schedule_raft_group_deletion(): group id {}: starting", id);
 
         co_await _raft_gr.abort_server(id);
@@ -427,7 +427,7 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         // handler out of the persistence before the raft::server that owns it
         // destroys it below.
         if (state.storage) {
-            if (disposition == log_disposition::release) {
+            if (reason == group_deletion_reason::tablet_left) {
                 state.storage->release_all();
             }
             state.storage = nullptr;
@@ -449,12 +449,6 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         state.leadership_gains.clear();
         logger.info("schedule_raft_group_deletion(): raft server for group id {} is destroyed", id);
 
-        // We need to erase the raft group state only if we are still the last operation on it.
-        // If another start arrived while we were stopping the raft server, a new gate
-        // would have been assigned, and we should leave the state in the map.
-        if (state.gate.get() != g.get()) {
-            co_return;
-        }
         // The group's part in its resize, if any: a parent's whole state, or a child's mapping.
         const auto marker_timestamp = _resize_tracker.max_marker_timestamp(id);
         _resize_tracker.erase_group(id);
@@ -462,14 +456,11 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         // stop_shard() waits for. A failed erase is fatal, like any failure of a control
         // operation (see chain_control_op()): nothing repeats this erase, and a row left behind
         // would make the group read as bootstrapped.
-        if (clean_up) {
+        if (reason == group_deletion_reason::tablet_left) {
             co_await raft_groups_storage::erase_persisted_state(_qp, id, this_shard_id(), marker_timestamp);
-            // A start may have arrived during the erase, as above.
-            if (state.gate.get() != g.get()) {
-                co_return;
-            }
         }
-        if (_raft_groups.erase(id) != 1) {
+        // A start queued behind us, with a new gate, keeps the entry and bootstraps the group afresh.
+        if (state.gate.get() == g.get() && _raft_groups.erase(id) != 1) {
             on_internal_error(logger, format("raft group {} is already deleted", id));
         }
     });
@@ -549,19 +540,17 @@ void groups_manager::drop_dropped_tables_metrics() {
     });
 }
 
-void groups_manager::schedule_raft_groups_deletion(bool all, log_disposition disposition) {
+void groups_manager::schedule_raft_groups_deletion(group_deletion_reason reason) {
+    const bool shutdown = reason == group_deletion_reason::node_shutdown;
     for (auto it = _raft_groups.begin(); it != _raft_groups.end(); ) {
         const auto next = std::next(it);
         auto& [group_id, group_state] = *it;
-        if (all || !group_state.has_tablet) {
+        if (shutdown || !group_state.has_tablet) {
             if (!group_state.gate->is_closed()) {
                 logger.debug("Deleting raft group {} because {}.", group_id,
-                        all ? "the node is shutting down" : "its tablet left this shard, a resize replaced it, or its table was dropped");
+                        shutdown ? "the node is shutting down" : "its tablet left this shard, a resize replaced it, or its table was dropped");
             }
-            // A resizing parent which the tablet map dropped is gone for good: its resize replaced
-            // it, or its table was dropped. A shutdown keeps what it persisted, which a restart in
-            // the middle of the resize needs.
-            schedule_raft_group_deletion(group_id, group_state, disposition, !all && _resize_tracker.is_resizing(group_id));
+            schedule_raft_group_deletion(group_id, group_state, reason);
         }
         it = next;
     }
@@ -1378,7 +1367,7 @@ void groups_manager::update(token_metadata_ptr new_tm) {
     _leader_cache.end_sweep();
 
     // A group whose tablet left this shard is never replayed, so release its segments.
-    schedule_raft_groups_deletion(false, log_disposition::release);
+    schedule_raft_groups_deletion(group_deletion_reason::tablet_left);
 }
 
 future<raft_server> groups_manager::acquire_server(table_id table_id, raft::group_id group_id, abort_source& as) {
@@ -1646,7 +1635,7 @@ future<> groups_manager::stop_shard() {
     co_await std::exchange(_leader_colocator, make_ready_future<>());
 
     // The segments must survive so replay can recover the log.
-    schedule_raft_groups_deletion(true, log_disposition::keep);
+    schedule_raft_groups_deletion(group_deletion_reason::node_shutdown);
 
     while (!_raft_groups.empty()) {
         co_await _raft_groups.begin()->second.server_control_op.get_future();

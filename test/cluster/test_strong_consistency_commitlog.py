@@ -554,16 +554,16 @@ async def test_truncated_copies_are_dropped_on_replay(manager: ScyllaClusterMana
 async def test_migrated_group_is_not_resurrected_on_replay(manager: ScyllaClusterManager, tablet_returns: bool):
     """A tablet that migrates away leaves its raft batches behind in the commitlog
     of the node that lost it. On the way out the group drops its segment
-    references, so the segments holding those batches can be reclaimed. The tablet
-    cleanup then erases the group's row and writes the tablet's commitlog cleanup
-    record, at the position of the newest entry in the shard's commitlog.
+    references, so the segments holding those batches can be reclaimed, and erases
+    its row. The tablet cleanup then writes the tablet's commitlog cleanup record,
+    at the position of the newest entry in the shard's commitlog.
 
     The node is killed and replays those batches. It must skip them:
 
     - The tablet stays away: the shard does not host the group. Replay checks that
-      before it reads the row, and the test waits for its message. A crash while
-      the row is still there is
-      test_replay_after_a_crash_before_the_cleanup_erased_the_row.
+      before it reads the row, and the test waits for its message. A crash before
+      the cleanup record is written is
+      test_replay_after_a_crash_between_the_teardown_and_the_cleanup.
     - tablet_returns: the tablet migrates back to the same shard before the kill.
       The shard hosts the group again, under the same group id and with a new row,
       so the hosting check passes. The batches of the first stay are at or below
@@ -654,12 +654,12 @@ async def test_migrated_group_is_not_resurrected_on_replay(manager: ScyllaCluste
 
 @pytest.mark.asyncio
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_replay_after_a_crash_before_the_cleanup_erased_the_row(manager: ScyllaClusterManager):
+async def test_replay_after_a_crash_between_the_teardown_and_the_cleanup(manager: ScyllaClusterManager):
     """A migration stops the leaving replica from hosting the group when the cleanup
-    stage is published, and the teardown then drops its segment references. The
-    tablet cleanup erases the group's row, and writes the tablet's commitlog cleanup
-    record, only after that teardown. So a crash in between leaves the row behind,
-    no cleanup record, and segments that can be reclaimed.
+    stage is published, and the teardown then drops its segment references and
+    erases the group's row. The tablet cleanup writes the tablet's commitlog cleanup
+    record only after that teardown. So a crash in between leaves no cleanup record,
+    and segments that can be reclaimed.
 
     Replay on that node must still skip the group's batches. The only thing that
     says so is the hosting rule: a leaving replica stops hosting the group at the
@@ -715,7 +715,7 @@ async def test_replay_after_a_crash_before_the_cleanup_erased_the_row(manager: S
         # The teardown gives up the segment references before it destroys the server.
         await log.wait_for(rf"raft server for group id {group_id} is destroyed", from_mark=mark, timeout=120)
 
-        # Crash the leaving replica as the tablet cleanup starts, before it erases the row.
+        # Crash the leaving replica as the tablet cleanup starts, before it writes the cleanup record.
         # The hold is lifted on src first: the resumed coordinator crashes src, and dst stays up.
         # When src is the coordinator, src can exit before it answers the request that lifts its hold.
         await manager.api.enable_injection(src_server.ip_addr, "cleanup_tablet_crash", one_shot=True)
@@ -730,8 +730,7 @@ async def test_replay_after_a_crash_before_the_cleanup_erased_the_row(manager: S
         # exit before the restart.
         await manager.server_stop(src_server.server_id, convict=False)
         await manager.server_start(src_server.server_id)
-        # The row is still there and no cleanup record was written, so only the hosting
-        # rule keeps replay off the group.
+        # No cleanup record was written, so only the hosting rule keeps replay off the group.
         await log.wait_for(rf"commitlog_replayer - raft batch at .*: group {group_id} is not hosted by this shard",
                            from_mark=mark, timeout=120)
 

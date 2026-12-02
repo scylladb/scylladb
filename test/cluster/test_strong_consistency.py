@@ -3725,8 +3725,8 @@ async def test_no_raft_replay_into_a_tablet_that_moved_away(manager: ScyllaClust
 
             # Replay must have skipped every batch of the group, because this shard does
             # not host the group. It decides that from the tablet metadata, before it reads
-            # the group's row, so the outcome is the same whether or not the tablet cleanup
-            # has erased the row.
+            # the group's row, so the outcome is the same whether or not the row has been
+            # erased.
             skipped = await log.grep(
                 rf"commitlog_replayer - raft batch at .*: group {group_id} is not hosted by this shard",
                 from_mark=mark)

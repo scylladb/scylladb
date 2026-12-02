@@ -472,15 +472,16 @@ is an internal error.
 
 ### Shutdown behavior
 
-On clean shutdown a group is dropped with `log_disposition::keep`, and
+On clean shutdown a group is deleted with `group_deletion_reason::node_shutdown`, and
 `~raft_commitlog()` *detaches* its references: `rp_handle::release()` abandons the
 decrement, so the segments survive the object and the uncommitted entries are still
 there to replay.
 
-`log_disposition::release` is the other case: a group that is genuinely gone, its
+`group_deletion_reason::tablet_left` is the other case: a group that is genuinely gone, its
 tablet migrated away or its table dropped, will never be replayed. `release_all()`
 destroys the handles instead of detaching them, so the use counts drop and the
-segments can be reclaimed (SCYLLADB-3827).
+segments can be reclaimed (SCYLLADB-3827). The same deletion then erases the
+group's row in `system.raft_groups`.
 
 # Failed writes and driver retries
 

@@ -255,18 +255,14 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     future<> wait_for_first_leader(locator::global_tablet_id tablet, raft::group_id group_id,
         raft_group_state& state, gate& g);
 
-    // What becomes of a group's commitlog segment references when its server goes
-    // away: keep at shutdown so replay can recover the log, release for a group
-    // destroyed deliberately.
-    enum class log_disposition { keep, release };
+    // At node_shutdown, keep the group's commitlog segments and its row for the restart. Drop
+    // them at tablet_left: this shard hosts the group again only after a cleanup.
+    enum class group_deletion_reason { tablet_left, node_shutdown };
 
-    // If `clean_up`, also does what cleanup_group() does for a migrated tablet, erasing the
-    // group's persisted raft state, for a group whose tablet has no cleanup stage: a resizing
-    // parent which the tablet map dropped. Only valid with log_disposition::release.
     void schedule_raft_group_deletion(raft::group_id group_id, raft_group_state& group_state,
-        log_disposition disposition, bool clean_up = false);
+        group_deletion_reason reason);
 
-    void schedule_raft_groups_deletion(bool all, log_disposition disposition);
+    void schedule_raft_groups_deletion(group_deletion_reason reason);
 
     // Queues a start or deletion of the group's raft::server behind the
     // previous one; at most one control operation runs per group. `op` is
