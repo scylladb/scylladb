@@ -584,6 +584,11 @@ std::optional<size_t> validate_with_error_position(const uint8_t *data, size_t l
     return validate_naive(data, len);
 }
 
+size_t codepoint_length(const uint8_t* data, size_t len) {
+    auto cs = evaluate_codepoint(data, len);
+    return cs.error || cs.more_bytes_needed ? 0 : cs.bytes_validated;
+}
+
 } // namespace utf8
 
 } // namespace utils
