@@ -119,6 +119,13 @@ downloaded and repairs the tablets.
    A replica that is down cannot restore its tablets, so the restore fails rather than wait for it.
    Bring the node back, or remove it from the cluster, and run the restore again.
 
+.. note::
+
+   The restore records which SSTables it has already attached, so running it again after a failure or an abort
+   downloads only the rest. Truncating or dropping the table clears this record, so the next restore of the same
+   snapshot into a table of that name downloads all the SSTables again. If a restore into a table that was dropped and
+   recreated completes without restoring any data, truncate the table and run the restore again.
+
 .. _restore-object-storage:
 
 ---------------------------
