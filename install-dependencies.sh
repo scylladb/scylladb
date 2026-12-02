@@ -239,23 +239,38 @@ node_exporter_url() {
 
 MINIO_BINARIES_DIR=/usr/local/bin
 
+# MinIO archived its open-source projects and dl.min.io answers 410 Gone,
+# so install the last binaries published on their GitHub releases, pinned
+# by checksum.
+MINIO_VERSION=RELEASE.2025-09-07T16-13-09Z
+MC_VERSION=RELEASE.2025-08-13T08-35-41Z
+declare -A MINIO_CHECKSUM=(
+    ["x86_64"]=7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f
+    ["aarch64"]=5c83cd2cf151717ba0243f73e1c7802ff36e272b67144bdd7f1f7d684fd6f03d
+)
+declare -A MC_CHECKSUM=(
+    ["x86_64"]=01f866e9c5f9b87c2b09116fa5d7c06695b106242d829a8bb32990c00312e891
+    ["aarch64"]=14c8c9616cfce4636add161304353244e8de383b2e2752c0e9dad01d4c27c12c
+)
+
 minio_server_url() {
-    echo "https://dl.minio.io/server/minio/release/linux-$(go_arch)/minio"
+    echo "https://github.com/minio/minio/releases/download/${MINIO_VERSION}/minio.linux-$(go_arch).${MINIO_VERSION}"
 }
 
 minio_client_url() {
-    echo "https://dl.min.io/client/mc/release/linux-$(go_arch)/mc"
+    echo "https://github.com/minio/mc/releases/download/${MC_VERSION}/mc.linux-$(go_arch).${MC_VERSION}"
+}
+
+minio_checksums() {
+    echo "${MINIO_CHECKSUM[$(arch)]}  ${MINIO_BINARIES_DIR}/minio"
+    echo "${MC_CHECKSUM[$(arch)]}  ${MINIO_BINARIES_DIR}/mc"
 }
 
 minio_download_jobs() {
-    cfile=$(mktemp)
-    echo $(curl -sL "$(minio_server_url).sha256sum" | cut -f1 -d' ') "${MINIO_BINARIES_DIR}/minio" > $cfile
-    echo $(curl -sL "$(minio_client_url).sha256sum" | cut -f1 -d' ') "${MINIO_BINARIES_DIR}/mc" >> $cfile
-    sha256sum -c $cfile | grep -F FAILED | sed \
+    minio_checksums | sha256sum -c | grep -F FAILED | sed \
         -e 's/:.*$//g' \
         -e "s#${MINIO_BINARIES_DIR}/minio#$(minio_server_url) -o ${MINIO_BINARIES_DIR}/minio#" \
         -e "s#${MINIO_BINARIES_DIR}/mc#$(minio_client_url) -o ${MINIO_BINARIES_DIR}/mc#"
-    rm -f ${cfile}
 }
 
 print_usage() {
@@ -413,6 +428,11 @@ cargo --config net.git-fetch-with-cli=true install cxxbridge-cmd --version 1.0.8
 CURL_ARGS=$(minio_download_jobs)
 if [ ! -z "${CURL_ARGS}" ]; then
     curl -fSL --remove-on-error --parallel --parallel-immediate ${CURL_ARGS}
+    if ! minio_checksums | sha256sum -c; then
+        echo "Downloaded minio/mc binaries do not match the pinned checksums" 1>&2
+        rm -f "${MINIO_BINARIES_DIR}/minio" "${MINIO_BINARIES_DIR}/mc"
+        exit 1
+    fi
     chmod +x "${MINIO_BINARIES_DIR}/minio"
     chmod +x "${MINIO_BINARIES_DIR}/mc"
 else
