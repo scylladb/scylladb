@@ -5839,6 +5839,13 @@ private:
         return _effective_replication_map_ptr->get_topology();
     }
 
+    void set_hit_rate(locator::host_id ep, cache_temperature rate) {
+        // table::get_hit_rate() never reads the entry for this node.
+        if (!get_topology().is_me(ep)) {
+            _cf->set_hit_rate(ep, rate);
+        }
+    }
+
 public:
     abstract_read_executor(schema_ptr s, lw_shared_ptr<replica::column_family> cf, shared_ptr<storage_proxy> proxy,
             locator::effective_replication_map_ptr ermp,
@@ -5929,7 +5936,7 @@ protected:
                   if (!f.failed()) {
                     auto v = f.get();
                     tracing::trace(_trace_state, "read_mutation_data: got response from /{}", ep);
-                    _cf->set_hit_rate(ep, std::get<1>(v));
+                    set_hit_rate(ep, std::get<1>(v));
                     resolver->add_mutate_data(ep, std::get<0>(std::move(v)));
                     ++_proxy->get_stats().mutation_data_read_completed.get_ep_stat(get_topology(), ep);
                     register_request_latency(latency_clock::now() - start);
@@ -5956,7 +5963,7 @@ protected:
                   if (!f.failed()) {
                     auto v = f.get();
                     tracing::trace(_trace_state, "read_data: got response from /{}", ep);
-                    _cf->set_hit_rate(ep, std::get<1>(v));
+                    set_hit_rate(ep, std::get<1>(v));
                     resolver->add_data(std::get<0>(std::move(v)));
                     ++_proxy->get_stats().data_read_completed.get_ep_stat(get_topology(), ep);
                     _used_targets.push_back(ep);
@@ -5990,7 +5997,7 @@ protected:
                   if (!f.failed()) {
                     auto v = f.get();
                     tracing::trace(_trace_state, "read_digest: got response from /{}", ep);
-                    _cf->set_hit_rate(ep, std::get<2>(v));
+                    set_hit_rate(ep, std::get<2>(v));
                     resolver->add_digest(std::get<0>(v), std::get<1>(v), std::get<3>(std::move(v)));
                     ++_proxy->get_stats().digest_read_completed.get_ep_stat(get_topology(), ep);
                     _used_targets.push_back(ep);
