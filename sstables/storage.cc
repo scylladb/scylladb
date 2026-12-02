@@ -126,6 +126,8 @@ public:
     future<bool> exists(const std::string& component_location) const override {
         return file_exists(component_location);
     }
+
+    future<bool> snapshot_exists(sstring tag) const override;
 };
 
 future<data_sink> filesystem_storage::make_data_or_index_sink(sstable& sst, component_type type) {
@@ -863,6 +865,11 @@ public:
 
     bool is_object_storage() const override { return true; }
 
+    future<bool> snapshot_exists(sstring tag) const override {
+        // FIXME: implement
+        co_return false;
+    }
+
     // The attributes are deliberately not defaulted: every object this class
     // writes either carries the sstable descriptor or knowingly carries nothing,
     // and a component path that silently forgot them would produce an sstable
@@ -1525,6 +1532,24 @@ future<entry_descriptor> object_storage_base::clone_from(sstable& src, generatio
 
     sstlog.debug("clone_from sst: {} new_generation={}: done", src.get_filename(), gen);
     co_return desc;
+}
+
+future<bool> filesystem_storage::snapshot_exists(sstring tag) const {
+    sstring jsondir = (_base_dir.path() / sstables::snapshots_dir / tag).native();
+    bool exists = false;
+    try {
+        future<stat_data> (&file_stat)(std::string_view, follow_symlink) noexcept = seastar::file_stat;
+        auto sd = co_await io_check(file_stat, jsondir, follow_symlink::no);
+        if (sd.type != directory_entry_type::directory) {
+            throw std::error_code(ENOTDIR, std::system_category());
+        }
+        exists = true;
+    } catch (std::system_error& e) {
+        if (e.code() != std::error_code(ENOENT, std::system_category())) {
+            throw;
+        }
+    }
+    co_return exists;
 }
 
 future<snapshot_details> get_snapshot_dir_details(fs::path snapshot_dir, fs::path datadir, db::with_snapshot_times wst) {
