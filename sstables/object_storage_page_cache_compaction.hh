@@ -194,11 +194,18 @@ class page_cache_compaction_input {
     sstable_id _sst;
     schema_ptr _schema;
     // The compression of the sstable's Data component, or null if it isn't
-    // compressed; and whether it is cached in 4 KiB pages even though it is
-    // compressed, because a file I/O extension (encryption) transformed it
-    // (see object_storage_page_cache_geometry.hh).
+    // compressed - or if it is looked up by its stored offsets (the `mu`
+    // format, see page_cache_compaction::add_input()), in which case the
+    // "data offsets" below are stored offsets; and whether it is cached in
+    // 4 KiB pages even though it is compressed, because a file I/O extension
+    // (encryption) transformed it (see object_storage_page_cache_geometry.hh).
+    // A component looked up by its stored offsets is cached in 4 KiB pages,
+    // unless its pages are its compressed chunks (an untransformed `mu`
+    // sstable, see framed_chunk_page_geometry), which are found by their
+    // starts, where its reads start.
     const compression* _compression;
     bool _fixed_size_pages;
+    bool _stored_chunk_pages;
     // The rows of the sstable's Data component in pagecache_hits, which were
     // fetched and not yet passed, and the offset from which to fetch the
     // next ones (nothing if there are no more).
@@ -245,7 +252,7 @@ class page_cache_compaction_input {
     future<> fetch_hits_until(uint64_t stored_end);
 public:
     page_cache_compaction_input(object_storage_page_cache& cache, sstable_id sst, schema_ptr schema,
-            const compression* compression, bool fixed_size_pages);
+            const compression* compression, bool fixed_size_pages, bool stored_chunk_pages = false);
     // For tests.
     size_t hot_fragments_memory() const noexcept {
         return _hot_fragments_memory;
@@ -288,7 +295,8 @@ public:
     }
     // Adds an input sstable, given the arguments of
     // page_cache_compaction_input's constructor.
-    page_cache_compaction_input& add_input(sstable_id sst, const compression* compression, bool fixed_size_pages);
+    page_cache_compaction_input& add_input(sstable_id sst, const compression* compression, bool fixed_size_pages,
+            bool stored_chunk_pages = false);
     // Adds an input sstable, or returns null if it doesn't use the cache.
     page_cache_compaction_input* add_input(const sstable& sst);
     // An output sstable with the given id, which asks the inputs which of
@@ -326,6 +334,15 @@ private:
     // encrypted, compressed Data component is cached in 4 KiB pages of the
     // compressed data, which the sink maps to the chunks they hold.)
     uint64_t _data_page_size = 4096;
+    // For a compressed Data component whose compression doesn't keep the
+    // offsets of all of its chunks (the `mu` format): the stored ranges of its
+    // chunks, which the writer reports as it writes them (see
+    // on_data_chunk()), from the first one which the sink of the Data
+    // component may still need.
+    bool _data_chunks_reported = false;
+    std::deque<std::pair<uint64_t, uint64_t>> _data_chunks;
+    uint64_t _first_data_chunk = 0;
+    bool _data_chunks_stopped = false;
     // The page being written, its hot bytes so far, and their hotness; and
     // the number of the first block (see below) with hot data in the page.
     uint64_t _data_page = 0;
@@ -461,8 +478,33 @@ public:
         return _sst;
     }
     // Called by the writer before it writes, with the compression of the
-    // Data component, or null if it isn't compressed.
-    void set_data_compression(const compression* compression) noexcept;
+    // Data component, or null if it isn't compressed; and whether it reports
+    // the stored range of each chunk with on_data_chunk(), because the
+    // compression doesn't keep their offsets (the `mu` format).
+    void set_data_compression(const compression* compression, bool chunks_reported = false) noexcept;
+    // Called by the writer, if it reports the chunks of the Data component,
+    // with the stored range of each chunk, in order, before writing it.
+    void on_data_chunk(uint64_t stored_start, uint64_t stored_end);
+    // For the sink of the Data component, if the writer reports its chunks:
+    // the number of chunks which were reported, the stored range of one which
+    // wasn't forgotten, and forgetting those before the given one.
+    bool data_chunks_reported() const noexcept {
+        return _data_chunks_reported;
+    }
+    uint64_t data_chunks_end() const noexcept {
+        return _first_data_chunk + _data_chunks.size();
+    }
+    std::pair<uint64_t, uint64_t> data_chunk(uint64_t c) const noexcept {
+        return _data_chunks[c - _first_data_chunk];
+    }
+    void forget_data_chunks_before(uint64_t c) noexcept;
+    // Forgets the chunks, and ignores those reported later: called when the
+    // sink of the Data component stops copying pages, so that the chunks
+    // of the rest of it aren't kept until it is written.
+    void stop_data_chunks() noexcept {
+        _data_chunks_stopped = true;
+        _data_chunks.clear();
+    }
     // Called by the writer for each fragment, before writing it, with its
     // partition, its position, and the data offset - before compression -
     // where it will start.
@@ -533,7 +575,9 @@ lw_shared_ptr<page_cache_compaction> make_page_cache_compaction(const std::vecto
 
 // A data_source which reads the given input stream - the Data component of
 // an input sstable, before compression, from the given data offset - and
-// passes the range of each buffer to input.on_read() before returning it.
+// passes the range of each buffer to input.on_read() before returning it. For
+// an input which is looked up by stored offsets (the `mu` format), the stream
+// is of the stored Data component, before it is decompressed.
 data_source make_page_cache_compaction_source(input_stream<char> in, page_cache_compaction_input& input, uint64_t offset);
 
 // A data_sink which writes an output sstable's component to the given sink,

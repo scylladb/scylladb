@@ -954,6 +954,24 @@ public:
         populate_disk_cache populate = populate_disk_cache::no,
         integrity_error_handler error_handler = throwing_integrity_error_handler);
 
+    // Like data_stream(), but returns the stream of the data as a
+    // seastar::input_stream, for a caller which wraps it. Only for an sstable
+    // which doesn't use physical positions (see uses_physical_positions()):
+    // the data of such an sstable is a stream of logical bytes.
+    future<input_stream<char>> logical_data_stream(disk_read_range range,
+            reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
+            integrity_check integrity = integrity_check::no,
+            populate_disk_cache populate = populate_disk_cache::no,
+            integrity_error_handler error_handler = throwing_integrity_error_handler);
+    // Like data_stream(), but only for an sstable which uses physical
+    // positions, whose decompressing cursor reads its stored Data component
+    // through the source which wrap_source() returns, given the source and
+    // the stored offset where it starts.
+    future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> physical_data_stream(disk_read_range range,
+            reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
+            integrity_check integrity, populate_disk_cache populate,
+            noncopyable_function<data_source(data_source, uint64_t start)> wrap_source);
+
     // Returns the sstable data file streamed as-is, without decompressing
     // (if compressed) and without integrity checking.
     future<input_stream<char>> data_stream_raw(
@@ -995,6 +1013,9 @@ public:
             populate_disk_cache populate = populate_disk_cache::no);
 
 private:
+    future<input_stream<char>> logical_data_stream(disk_read_range range,
+            reader_permit permit, tracing::trace_state_ptr trace_state, file_input_stream_options options,
+            integrity_check integrity, populate_disk_cache populate, integrity_error_handler error_handler);
     // Translates the logical range [begin, end) of the data component to a
     // disk_read_range. Requires begin < end <= data_size(). Must not be called
     // for an sstable that uses physical positions: it doesn't store the chunk

@@ -12,6 +12,7 @@
 #include "sstables/liveness_info.hh"
 #include "sstables/mutation_fragment_filter.hh"
 #include "sstables/m_format_read_helpers.hh"
+#include "sstables/object_storage_page_cache_compaction.hh"
 #include "sstables/sstable_mutation_reader.hh"
 #include "sstables/processing_result_generator.hh"
 #include "utils/value_or_reference.hh"
@@ -74,6 +75,19 @@ public:
     };
     std::vector<cell> _cells;
     std::optional<collection_mutation_writer> _cm;
+
+    // For a compaction's read of an sstable which uses the object storage
+    // page cache, what to tell about each fragment (see
+    // object_storage_page_cache_compaction.hh), or null; and the data offset
+    // where the fragment being parsed starts.
+    page_cache_compaction_input* _page_cache_input = nullptr;
+    uint64_t _fragment_start = 0;
+
+    void page_cache_fragment(position_in_partition_view pos) {
+        if (_page_cache_input && _reader->_current_partition_key) {
+            _page_cache_input->on_fragment(*_reader->_current_partition_key, pos, _fragment_start);
+        }
+    }
 
     data_consumer::proceed consume_range_tombstone_start(clustering_key_prefix ck, bound_kind k, tombstone t) {
         sstlog.trace("mp_row_consumer_m {}: consume_range_tombstone_start(ck={}, k={}, t={})", fmt::ptr(this), ck, k, t);
@@ -297,6 +311,9 @@ public:
         auto pk = key.to_partition_key(*_schema);
         setup_for_partition(pk);
         auto dk = dht::decorate_key(*_schema, pk);
+        if (_page_cache_input) {
+            _page_cache_input->on_fragment(dk, position_in_partition_view::for_partition_start(), _fragment_start);
+        }
 
         auto should_proceed = _reader->on_next_partition(std::move(dk), tombstone(deltime));
         if (should_proceed == data_consumer::proceed::no) {
@@ -313,6 +330,7 @@ public:
         sstlog.trace("mp_row_consumer_m {}: consume_row_start({})", fmt::ptr(this), key);
 
         _in_progress_row.emplace(std::move(key));
+        page_cache_fragment(_in_progress_row->position());
 
         mutation_fragment_filter::clustering_result res = _mf_filter->apply(_in_progress_row->position());
 
@@ -371,6 +389,7 @@ public:
         }
         _inside_static_row = true;
         _in_progress_static_row = static_row();
+        page_cache_fragment(position_in_partition_view::for_static_row());
         return row_processing_result::do_proceed;
     }
 
@@ -479,6 +498,7 @@ public:
                                             tombstone tomb) {
         auto ck = clustering_key_prefix::from_range(ecp | std::views::transform(
             [] (const fragmented_temporary_buffer& b) { return fragmented_temporary_buffer::view(b); }));
+        page_cache_fragment(position_in_partition_view(position_in_partition_view::range_tag_t(), bound_view(ck, kind)));
         if (kind == bound_kind::incl_start || kind == bound_kind::excl_start) {
             return consume_range_tombstone_start(std::move(ck), kind, std::move(tomb));
         } else { // *_end kind
@@ -495,10 +515,12 @@ public:
         switch (kind) {
         case bound_kind_m::incl_end_excl_start: {
             auto pos = position_in_partition(position_in_partition::range_tag_t(), bound_kind::incl_end, std::move(ck));
+            page_cache_fragment(pos);
             return consume_range_tombstone_boundary(std::move(pos), end_tombstone, start_tombstone);
         }
         case bound_kind_m::excl_end_incl_start: {
             auto pos = position_in_partition(position_in_partition::range_tag_t(), bound_kind::excl_end, std::move(ck));
+            page_cache_fragment(pos);
             return consume_range_tombstone_boundary(std::move(pos), end_tombstone, start_tombstone);
         }
         default:
@@ -583,6 +605,7 @@ public:
     // proceed consuming more data.
     data_consumer::proceed consume_partition_end() {
         sstlog.trace("mp_row_consumer_m {}: consume_partition_end()", fmt::ptr(this));
+        page_cache_fragment(position_in_partition_view::after_all_clustered_rows());
         reset_for_new_partition();
 
         if (_fwd == streamed_mutation::forwarding::yes) {
@@ -625,6 +648,22 @@ public:
         // active tombstone, if any, is obtained from the index and will be set using
         // `set_range_tombstone`.
         _stored_tombstone.reset();
+    }
+
+    // For data_consume_rows_context_m and data_consume_rows(): see
+    // _page_cache_input.
+    void on_fragment_start(sstable_position pos) noexcept {
+        if (_page_cache_input) {
+            // The input of an sstable with physical positions (a compressed
+            // sstable of the `mu` format) looks up the cache in the stored
+            // offsets of its Data component, where the chunk which holds the
+            // start of the fragment starts (see
+            // page_cache_compaction::add_input()).
+            _fragment_start = pos.is_physical() ? pos.as_physical().chunk_position : pos.to_logical();
+        }
+    }
+    page_cache_compaction_input* page_cache_input() const noexcept {
+        return _page_cache_input;
     }
 
     position_in_partition_view position() {
@@ -843,11 +882,24 @@ public:
         return _gen.generate();
     }
 private:
+    // Tells the consumer, if it wants to know, the data offset at which the
+    // next fragment (a partition start, a row, a range tombstone change or a
+    // partition end) starts - before any of it is parsed.
+    void notify_fragment_start() {
+        if constexpr (requires (sstable_position pos) { _consumer.on_fragment_start(pos); }) {
+            // Computing the position costs a virtual call, on every read, so
+            // only for a consumer which uses it.
+            if (_consumer.page_cache_input()) {
+                _consumer.on_fragment_start(this->compute_relative_position(-int64_t(_processing_data->size())));
+            }
+        }
+    }
     processing_result_generator do_process_state() {
         if (_state != state::PARTITION_START) {
             goto flags_label;
         }
         partition_start_label: {
+            notify_fragment_start();
             _is_first_unfiltered = true;
             _state = state::DELETION_TIME;
             co_yield this->read_short_length_bytes(*_processing_data, _pk);
@@ -867,6 +919,7 @@ private:
             }
         }
         flags_label:
+            notify_fragment_start();
             _liveness = {};
             _row_tombstone = {};
             _row_shadowable_tombstone = {};
@@ -1318,6 +1371,7 @@ public:
             , _integrity(integrity)
             , _populate(populate) {
         sstlog.trace("mx_sstable_mutation_reader {}: init with _pr={}", fmt::ptr(this), _pr.get());
+        _consumer._page_cache_input = _monitor.page_cache_input();
         if (reversed()) {
             if (!_single_partition_read) {
                 on_internal_error(sstlog, format(
@@ -1960,7 +2014,9 @@ public:
         : mp_row_consumer_reader_mx(std::move(schema), permit, std::move(sst))
         , _consumer(this, _schema, std::move(permit), _schema->full_slice(), std::move(trace_state), streamed_mutation::forwarding::no, _sst)
         , _monitor(mon)
-        , _integrity(integrity) {}
+        , _integrity(integrity) {
+        _consumer._page_cache_input = _monitor.page_cache_input();
+    }
 private:
     bool is_initialized() const {
         return bool(_context);

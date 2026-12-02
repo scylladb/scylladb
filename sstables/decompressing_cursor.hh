@@ -170,14 +170,20 @@ make_decompressing_cursor(decompressing_cursor_source_opener open_source,
         const framed_chunk_codec& codec, uint64_t compressed_file_length,
         reader_permit permit, std::optional<uint32_t> digest = std::nullopt);
 
+// Wraps the source of the stored bytes of Data.db which starts at the given
+// offset (see make_decompressing_cursor()).
+using decompressing_cursor_source_wrapper = noncopyable_function<data_source(data_source, uint64_t start)>;
+
 // Reads `range` of `sst`'s Data.db forward, with the given options - through
 // the object storage page cache, if the sstable uses it, which the read
-// populates only if `populate` (see populate_disk_cache).
+// populates only if `populate` (see populate_disk_cache). If `wrap_source` is
+// given, the cursor reads the stored bytes through the source which it
+// returns.
 std::unique_ptr<decompressing_cursor>
 make_decompressing_cursor(shared_sstable sst, disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state,
         file_input_stream_options options, std::optional<uint32_t> digest = std::nullopt,
-        populate_disk_cache populate = populate_disk_cache::no);
+        populate_disk_cache populate = populate_disk_cache::no, decompressing_cursor_source_wrapper wrap_source = {});
 
 // Reads `range` of `sst`'s Data.db in both directions, through a file_cursor
 // - through the object storage page cache, if the sstable uses it, which the

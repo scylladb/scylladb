@@ -71,12 +71,13 @@ page_cache_hotness page_cache_hot_ranges::hotness(uint64_t from, uint64_t to) {
 }
 
 page_cache_compaction_input::page_cache_compaction_input(object_storage_page_cache& cache, sstable_id sst, schema_ptr schema,
-        const compression* compression, bool fixed_size_pages)
+        const compression* compression, bool fixed_size_pages, bool stored_chunk_pages)
     : _cache(cache)
     , _sst(sst)
     , _schema(std::move(schema))
     , _compression(compression)
     , _fixed_size_pages(fixed_size_pages)
+    , _stored_chunk_pages(stored_chunk_pages)
 {}
 
 template <typename Func>
@@ -121,11 +122,12 @@ future<> page_cache_compaction_input::on_read(uint64_t start, uint64_t end) noex
         if (!_compression) {
             // The data offsets are stored offsets, so the hot data is that of
             // the cached pages which the range overlaps. The first page which
-            // may overlap the range is the 4 KiB page which contains its
-            // start.
+            // may overlap the range starts at its start, if the pages are
+            // chunks, where the reads start - or else, at the 4 KiB page
+            // which contains its start.
             if (!_hits_started) {
                 _hits_started = true;
-                _next_hits = start - start % page_size;
+                _next_hits = _stored_chunk_pages ? start : start - start % page_size;
             }
             co_await fetch_hits_until(end);
             while (!_hits.empty() && _hits.front().offset + _hits.front().size <= start) {
@@ -252,8 +254,10 @@ future<> page_cache_compaction::start(const std::vector<shared_sstable>& inputs)
     return start(std::move(ids));
 }
 
-page_cache_compaction_input& page_cache_compaction::add_input(sstable_id sst, const compression* compression, bool fixed_size_pages) {
-    _inputs.push_back(std::make_unique<page_cache_compaction_input>(_cache, sst, _schema, compression, fixed_size_pages));
+page_cache_compaction_input& page_cache_compaction::add_input(sstable_id sst, const compression* compression, bool fixed_size_pages,
+        bool stored_chunk_pages) {
+    _inputs.push_back(std::make_unique<page_cache_compaction_input>(_cache, sst, _schema, compression, fixed_size_pages,
+            stored_chunk_pages));
     return *_inputs.back();
 }
 
@@ -274,7 +278,16 @@ page_cache_compaction_input* page_cache_compaction::add_input(const sstable& sst
     if (_nothing_cached || !sst.get_storage().caches_pages() || !sst.sstable_identifier()) {
         return nullptr;
     }
-    return &add_input(*sst.sstable_identifier(), sst.get_compression() ? &sst.get_compression() : nullptr, transformed(sst));
+    // A compressed sstable of the `mu` format is looked up by the stored
+    // offsets of its fragments, which its reader knows (see the mx reader's
+    // on_fragment_start()), as if it were uncompressed: its compression
+    // doesn't keep the offsets of all its chunks, which would map data offsets
+    // to stored ones. Its pages are its chunks - or 4 KiB pages, if a file I/O
+    // extension (encryption) transformed it (see
+    // object_storage_page_cache_geometry.hh).
+    bool by_stored_offsets = sst.uses_physical_positions();
+    return &add_input(*sst.sstable_identifier(), sst.get_compression() && !by_stored_offsets ? &sst.get_compression() : nullptr,
+            transformed(sst), by_stored_offsets && !transformed(sst));
 }
 
 shared_ptr<page_cache_compaction_output> page_cache_compaction::make_output(const sstable& sst) {
@@ -332,8 +345,23 @@ shared_ptr<page_cache_compaction_output> page_cache_compaction_output::find(ssta
     return it == page_cache_compaction_outputs.end() ? nullptr : it->second->shared_from_this();
 }
 
-void page_cache_compaction_output::set_data_compression(const compression* compression) noexcept {
+void page_cache_compaction_output::set_data_compression(const compression* compression, bool chunks_reported) noexcept {
     _data_page_size = compression ? compression->uncompressed_chunk_length() : page_size;
+    _data_chunks_reported = compression && chunks_reported;
+}
+
+void page_cache_compaction_output::on_data_chunk(uint64_t stored_start, uint64_t stored_end) {
+    if (_data_chunks_stopped) {
+        return;
+    }
+    _data_chunks.emplace_back(stored_start, stored_end);
+}
+
+void page_cache_compaction_output::forget_data_chunks_before(uint64_t c) noexcept {
+    while (_first_data_chunk < c && !_data_chunks.empty()) {
+        _data_chunks.pop_front();
+        _first_data_chunk++;
+    }
 }
 
 void page_cache_compaction_output::on_data_fragment(const dht::decorated_key& key, position_in_partition_view pos, uint64_t offset) {
@@ -774,12 +802,21 @@ private:
 
     // The stored range of the given compressed chunk. The compressed sink
     // records where each chunk starts before writing it, and the compressed
-    // length after it, so a chunk's range is known once any of its bytes
-    // are written.
+    // length after it - or, if the compression doesn't keep the offsets of
+    // all the chunks (the `mu` format), the writer reports each chunk's range
+    // to the output before writing it - so a chunk's range is known once any
+    // of its bytes are written.
     std::pair<uint64_t, uint64_t> chunk_range(uint64_t c) const {
+        if (_output->data_chunks_reported()) {
+            return _output->data_chunk(c);
+        }
         auto offsets = _compression->offsets.get_accessor();
         uint64_t chunks = _compression->offsets.size();
         return {offsets.at(c), c + 1 < chunks ? offsets.at(c + 1) : _compression->compressed_file_length()};
+    }
+    // The number of chunks whose ranges are known.
+    uint64_t chunk_count() const {
+        return _output->data_chunks_reported() ? _output->data_chunks_end() : _compression->offsets.size();
     }
 
     bool fixed_size_pages() {
@@ -810,7 +847,7 @@ private:
             // The chunks which overlap the page: one, if the pages are the
             // chunks; otherwise, the chunks which overlap its stored range.
             uint64_t chunk_length = _compression->uncompressed_chunk_length();
-            uint64_t chunks = _compression->offsets.size();
+            uint64_t chunks = chunk_count();
             while (_chunk + 1 < chunks && chunk_range(_chunk).second <= _page_start) {
                 _chunk++;
             }
@@ -822,6 +859,10 @@ private:
             data_end = (last + 1) * chunk_length;
             if (!fixed_size_pages()) {
                 _chunk++;
+            }
+            if (_output->data_chunks_reported()) {
+                // The next pages start at or after this chunk.
+                _output->forget_data_chunks_before(_chunk);
             }
         }
         _written.push_back(written_page{_page_start, data_start, data_end, std::exchange(_page_bufs, {})});
@@ -838,6 +879,9 @@ private:
         // Nothing more is copied, so what the rest of the component's pages
         // would need isn't kept.
         _ranges.stop();
+        if (_type == component_type::Data) {
+            _output->stop_data_chunks();
+        }
         _output->cache().get_stats().compaction_errors++;
         sstlog.log(log_level::warn, compaction_error_rate_limit,
                 "Failed to copy pages of the {} component of sstable {}, written by compaction, to the object storage page cache: {}",
@@ -911,7 +955,9 @@ data_sink maybe_make_page_cache_compaction_sink(const sstable& sst, component_ty
     // Data component, and before a file I/O extension transforms the
     // component (which it does on the sink made here), so only whether the
     // sstable is compressed is known here, and whether it is transformed is
-    // asked when its first page is written.
+    // asked when its first page is written. A compressed Data component of the
+    // `mu` format is cached in its chunks too, which its writer reports (see
+    // page_cache_compaction_output::on_data_chunk()).
     auto* compression = type == component_type::Data && sst.has_component(component_type::CompressionInfo)
             ? &sst.get_compression() : nullptr;
     return make_page_cache_compaction_sink(std::move(sink), std::move(output), type, compression,

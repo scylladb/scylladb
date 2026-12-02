@@ -4624,6 +4624,53 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_sink_copies_hot_pages) {
         BOOST_REQUIRE(cache.data_last_hit(0) == hit2);
         BOOST_REQUIRE(cache.data_page(4096) == bytes.substr(4096, 4));
     }
+    {
+        // A compressed component whose compression doesn't keep the offsets
+        // of its chunks (the `mu` format), whose writer reports each chunk's
+        // stored range, cached in 4 KiB pages, because a file I/O extension
+        // (encryption) transformed it.
+        auto c = chunks_of(4096);
+        fake_page_cache cache;
+        auto output = make_lw_shared<sstables::page_cache_compaction>(cache, s)->make_output(test_sstable);
+        output->set_data_compression(&c, true);
+        // Hot data in the second chunk, of the three, which is stored in both
+        // the first and the second page.
+        output->hot_ranges(Data)->add(5000, 5001, hit1);
+        for (auto [start, end] : {std::pair{0, 3000}, std::pair{3000, 5000}, std::pair{5000, 9000}}) {
+            output->on_data_chunk(start, end);
+        }
+        std::vector<temporary_buffer<char>> written;
+        write_and_close(sstables::make_page_cache_compaction_sink(data_sink(std::make_unique<seastar::util::memory_data_sink>(written)),
+                output, Data, &c, [] { return true; }), bytes.substr(0, 9000));
+        // Check that the pages which hold the second chunk were copied, and
+        // the third page, which holds only the third chunk, wasn't.
+        BOOST_REQUIRE(joined(written) == bytes.substr(0, 9000));
+        BOOST_REQUIRE_EQUAL(cache.pages.size(), 2);
+        BOOST_REQUIRE(cache.data_page(0) == bytes.substr(0, 4096));
+        BOOST_REQUIRE(cache.data_last_hit(0) == hit1);
+        BOOST_REQUIRE(cache.data_page(4096) == bytes.substr(4096, 4096));
+        BOOST_REQUIRE(cache.data_last_hit(4096) == hit1);
+    }
+    {
+        // The same component, untransformed, cached in its chunks, at the
+        // stored ranges which its writer reports.
+        auto c = chunks_of(4096);
+        fake_page_cache cache;
+        auto output = make_lw_shared<sstables::page_cache_compaction>(cache, s)->make_output(test_sstable);
+        output->set_data_compression(&c, true);
+        output->hot_ranges(Data)->add(5000, 5001, hit1);
+        for (auto [start, end] : {std::pair{0, 3000}, std::pair{3000, 5000}, std::pair{5000, 9000}}) {
+            output->on_data_chunk(start, end);
+        }
+        std::vector<temporary_buffer<char>> written;
+        write_and_close(sstables::make_page_cache_compaction_sink(data_sink(std::make_unique<seastar::util::memory_data_sink>(written)),
+                output, Data, &c, [] { return false; }), bytes.substr(0, 9000));
+        // Check that exactly the second chunk was copied.
+        BOOST_REQUIRE(joined(written) == bytes.substr(0, 9000));
+        BOOST_REQUIRE_EQUAL(cache.pages.size(), 1);
+        BOOST_REQUIRE(cache.data_page(3000) == bytes.substr(3000, 2000));
+        BOOST_REQUIRE(cache.data_last_hit(3000) == hit1);
+    }
 }
 
 // The storage which writes an output sstable finds its output by the
@@ -4676,9 +4723,12 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_sink_copy_failure) {
     BOOST_REQUIRE(cache.pages.empty());
     BOOST_REQUIRE_EQUAL(cache.get_stats().compaction_errors, 1);
     // Check that the output no longer keeps what only copying the rest of
-    // the component would need: its hot ranges.
+    // the component would need: its hot ranges, and the stored ranges of the
+    // compressed chunks of a Data component.
     output->hot_ranges(Data)->add(20000, 30000, hit1);
     BOOST_REQUIRE(output->hot_ranges(Data)->empty());
+    output->on_data_chunk(0, 100);
+    BOOST_REQUIRE_EQUAL(output->data_chunks_end(), 0);
 }
 
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
