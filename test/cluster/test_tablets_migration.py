@@ -327,6 +327,10 @@ async def test_bootstrap_starts_while_tablet_migration_is_blocked(manager: Scyll
         await wait_for_no_pending_topology_transition(manager, time.time() + scale_timeout(60))
 
 
+# The error of a topology request cancelled because no queued request can proceed.
+removenode_cancelled = "Canceled. Dead nodes"
+
+
 @pytest.mark.parametrize("feature_config", feature_configs(FeatureConfigurations.EVENTUAL_CONSISTENCY,
     FeatureConfigurations.LOGSTOR_EVENTUAL_CONSISTENCY))
 @pytest.mark.parametrize("fail_replica", ["source", "destination"])
@@ -384,8 +388,15 @@ async def test_node_failure_during_tablet_migration(manager: ScyllaClusterManage
             # attempt to remove the 2nd node, to make cleanup_target stage
             # go ahead, will step on the legacy API lock on storage_service,
             # so we need to ask some other node to do it
+            #
+            # If the coordinator sees the 2nd node dead before its removenode
+            # is queued, no queued request can proceed and the removenode of
+            # the 1st node is cancelled. The 1st node stays ignored, so the
+            # 2nd removenode proceeds, and the 1st one is then resubmitted.
             await make_server("r1")
             await make_server("r2")
+            # Logged by the initiator of a cancelled removenode.
+            manager.ignore_log_patterns.append(re.escape(removenode_cancelled))
 
         logger.info(f"Cluster is [{host_ids}]")
 
@@ -447,30 +458,38 @@ async def test_node_failure_during_tablet_migration(manager: ScyllaClusterManage
                     await self.log.wait_for('Crashing tablet cleanup', from_mark=self.mark)
                 elif self.stage == "cleanup_target":
                     await self.stream_fail.wait()
-                    self.stream_stop_task = asyncio.create_task(self.stream_fail.stop())
+                    self.stream_stop_task = asyncio.create_task(self.stream_fail.stop(may_be_cancelled=True))
                     await self.cleanup_fail.wait()
                 elif self.stage == "revert_migration":
                     await self.wbro_fail.wait()
-                    self.wbro_fail_task = asyncio.create_task(self.wbro_fail.stop())
+                    self.wbro_fail_task = asyncio.create_task(self.wbro_fail.stop(may_be_cancelled=True))
                     await self.revert_fail.wait()
                 else:
                     assert False
 
-            async def stop(self, via=0):
-                if self.stage == "cleanup_target":
-                    await self.cleanup_fail.stop(via=4) # removenode of source is happening via node0 already
-                    await self.stream_stop_task
-                    return
-                if self.stage == "revert_migration":
-                    await self.revert_fail.stop(via=4)
-                    await self.wbro_fail_task
+            async def stop(self, via=0, may_be_cancelled=False):
+                if self.stage in ["cleanup_target", "revert_migration"]:
+                    first, first_task, second = (self.stream_fail, self.stream_stop_task, self.cleanup_fail) \
+                        if self.stage == "cleanup_target" else (self.wbro_fail, self.wbro_fail_task, self.revert_fail)
+                    await second.stop(via=4) # removenode of the first node is happening via node0 already
+                    if await first_task:
+                        logger.info(f"Remove {first.replica} {host_ids[first.fail_idx]} again via {host_ids[0]}")
+                        await manager.remove_node(servers[0].server_id, servers[first.fail_idx].server_id)
                     return
 
                 logger.info(f"Stop {self.replica} {host_ids[self.fail_idx]}")
                 await manager.server_stop(servers[self.fail_idx].server_id, convict=True)
                 logger.info(f"Remove {self.replica} {host_ids[self.fail_idx]} via {host_ids[via]}")
-                await manager.remove_node(servers[via].server_id, servers[self.fail_idx].server_id)
+                try:
+                    await manager.remove_node(servers[via].server_id, servers[self.fail_idx].server_id)
+                except RuntimeError as e:
+                    # Only the first of two removenodes can be cancelled, see above.
+                    if not may_be_cancelled or removenode_cancelled not in str(e):
+                        raise
+                    logger.info(f"Removenode of {self.replica} {host_ids[self.fail_idx]} was cancelled")
+                    return True
                 logger.info(f"Done with {self.replica} {host_ids[self.fail_idx]}")
+                return False
 
         # Reuse a bounded set of keys: the writes run until the end of the test, and with a new key
         # for each write they fill the small logstor disk of the logstor configurations.
