@@ -302,6 +302,11 @@ replica_set_view serving_replicas(const locator::tablet_info& tinfo, const locat
 //
 // The selector looks replicas up in the tablet's metadata in place, and owns the
 // effective replication map it was built from, which keeps that metadata alive.
+//
+// The tablet map has no tablet for a child of a resize until the resize is finalized, so the
+// selector of a request handed off to a child is the selector of the parent, switched to the group
+// of the child. A child has the replicas of the tablet it replaces, which is not in transition while
+// it is resized, so the rest of the selector holds for the child as is.
 class coordinator::replica_selector {
     locator::effective_replication_map_ptr _erm;
     const locator::tablet_map& _tablet_map;
@@ -312,6 +317,8 @@ class coordinator::replica_selector {
     const locator::tablet_transition_info* _trinfo;
     // The replicas the request may be served by.
     replica_set_view _serving;
+    // The tablet's own group, or the child the request was handed off to.
+    raft::group_id _group_id;
 
 public:
     replica_selector(locator::effective_replication_map_ptr erm, table_id table, const dht::token& token)
@@ -321,14 +328,28 @@ public:
         , _tablet_info(_tablet_map.get_tablet_info(_tablet_id))
         , _trinfo(_tablet_map.get_tablet_transition_info(_tablet_id))
         , _serving(serving_replicas(_tablet_info, _trinfo))
+        , _group_id(_tablet_map.get_tablet_raft_info(_tablet_id).group_id)
     {}
+
+    // Returns the selector of the child which covers `token`, for a request which the group of this
+    // selector hands off during a split. Called once the group has applied start_resize here, by
+    // which time the tablet map of the selector names the children. The topology coordinator runs a
+    // global token metadata barrier after it records the children in the tablet map and before it
+    // appends start_resize, so a request whose tablet map does not name the children finishes
+    // before start_resize can be applied.
+    replica_selector for_split_child(const dht::token& token) const {
+        const auto [left, right] = _tablet_map.get_raft_split_child_group_ids(_tablet_id);
+        auto child = *this;
+        child._group_id = _tablet_map.get_tablet_range_side(token) == locator::tablet_range_side::left ? left : right;
+        return child;
+    }
 
     locator::tablet_id tablet_id() const {
         return _tablet_id;
     }
 
     raft::group_id group_id() const {
-        return _tablet_map.get_tablet_raft_info(_tablet_id).group_id;
+        return _group_id;
     }
 
     // Formats " at stage X" while the tablet migrates and nothing otherwise, for log
