@@ -138,10 +138,8 @@ distributed_loader::reshape(sharded<sstables::sstable_directory>& dir, sharded<r
 
 // Loads SSTables into the main directory (or staging) and returns how many were loaded
 future<size_t>
-distributed_loader::make_sstables_available(sstables::sstable_directory& dir, sharded<replica::database>& db,
-        sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, db::view::sstable_destination_decision needs_view_update, sstring ks, sstring cf) {
-
-    auto& table = db.local().find_column_family(ks, cf);
+distributed_loader::make_sstables_available(sstables::sstable_directory& dir, replica::table& table,
+        sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, db::view::sstable_destination_decision needs_view_update) {
     auto new_sstables = std::vector<sstables::shared_sstable>();
 
     co_await dir.do_for_each_sstable([&table, needs_view_update, &new_sstables] (sstables::shared_sstable sst) -> future<> {
@@ -229,8 +227,8 @@ distributed_loader::process_upload_dir(sharded<replica::database>& db, sharded<d
         // Move to staging directory to avoid clashes with future uploads. Unique generation number ensures no collisions.
         const auto use_view_update_path = db::view::check_needs_view_update_path(vb.local(), erm->get_token_metadata_ptr(), *global_table, streaming::stream_reason::repair).get();
 
-        size_t loaded = directory.map_reduce0([&db, ks, cf, use_view_update_path, &vb, &vbw] (sstables::sstable_directory& dir) {
-            return make_sstables_available(dir, db, vb, vbw, use_view_update_path, ks, cf);
+        size_t loaded = directory.map_reduce0([&global_table, use_view_update_path, &vb, &vbw] (sstables::sstable_directory& dir) {
+            return make_sstables_available(dir, *global_table, vb, vbw, use_view_update_path);
         }, size_t(0), std::plus<size_t>()).get();
 
         dblog.info("Loaded {} SSTables", loaded);
