@@ -16,6 +16,7 @@
 #include "index_reader.hh"
 #include "sstables/mx/partition_reversing_data_source.hh"
 #include "sstables/sstables.hh"
+#include "sstables/object_storage_page_cache_compaction.hh"
 
 namespace sstables {
 
@@ -128,6 +129,29 @@ inline future<std::unique_ptr<DataConsumeRowsContext>> data_consume_rows(const s
     // This potentially enables read-ahead beyond end, until last_end, which
     // can be beneficial if the user wants to fast_forward_to() on the
     // returned context, and may make small skips.
+    if constexpr (requires { consumer.page_cache_input(); }) {
+        // A compaction's read tells which of the data it reads is cached
+        // (see object_storage_page_cache_compaction.hh): of an sstable with
+        // logical positions, by the data which it reads; of an sstable with
+        // physical positions (a compressed sstable of the `mu` format), by the
+        // stored data which its decompressing cursor reads.
+        if (auto* page_cache_input = consumer.page_cache_input()) {
+            if (!sst->uses_physical_positions()) {
+                auto input = co_await sst->logical_data_stream(sstable::disk_read_range(toread.start, last_end),
+                        consumer.permit(), consumer.trace_state(), sst->_partition_range_history, integrity, populate);
+                co_return std::make_unique<DataConsumeRowsContext>(s, std::move(sst), consumer,
+                        std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(input_stream<char>(
+                                make_page_cache_compaction_source(std::move(input), *page_cache_input, toread.start.to_logical()))),
+                        toread.start, toread.end);
+            }
+            auto input = co_await sst->physical_data_stream(sstable::disk_read_range(toread.start, last_end),
+                    consumer.permit(), consumer.trace_state(), sst->_partition_range_history, integrity, populate,
+                    [page_cache_input] (data_source stored, uint64_t start) {
+                return make_page_cache_compaction_source(input_stream<char>(std::move(stored)), *page_cache_input, start);
+            });
+            co_return std::make_unique<DataConsumeRowsContext>(s, std::move(sst), consumer, std::move(input), toread.start, toread.end);
+        }
+    }
     auto input = co_await sst->data_stream(sstable::disk_read_range(toread.start, last_end),
             consumer.permit(), consumer.trace_state(), sst->_partition_range_history, integrity, populate);
     co_return std::make_unique<DataConsumeRowsContext>(s, std::move(sst), consumer, std::move(input), toread.start, toread.end);

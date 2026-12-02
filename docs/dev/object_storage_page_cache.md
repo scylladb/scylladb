@@ -20,9 +20,11 @@ crash is harmless.
   component is a `tinyint`, a fixed code of the sstable component (see
   `encode_component()`), in this table and in `pagecache_hits`. Each
   component of an sstable has a partition of its own: every lookup reads
-  pages of one component, and the bloom filters keep it from reading the
-  sstables of this table which hold only other components. Dropping the
-  pages of an sstable takes a partition tombstone for each component.
+  pages of one component, and the pages which a compaction copies to the
+  cache are written to an sstable of this table for each component (see
+  "Copies without memtables"), which the bloom filters then keep the
+  lookups of the other components from reading. Dropping the pages of an
+  sstable takes a partition tombstone for each component.
 * `system_cache.pagecache_hits`: a small row for each cached page, with the
   key `((shard, sstable), component, offset)` - all the rows of an sstable
   in one partition, since they are copied and deleted together - recording
@@ -44,7 +46,9 @@ sstable is deleted:
   failure between the two writes leaves a row without a page, which is
   harmless - and the eviction of a page doesn't come between these two
   writes: pages are evicted only when their sstable is deleted, after the
-  reads which cache its pages ended.
+  reads which cache its pages ended. The pages which a compaction copies
+  are added in an sstable after the sstable of their rows (see "Copies
+  without memtables").
 * A crash loses what the memtables hold, and when memtables take too much
   memory, the largest is flushed - almost always `pagecache`'s - so the rows
   of `pagecache_hits` could stay in memory for long, while their pages were
@@ -186,12 +190,15 @@ components read through a file which all the reads of the sstable share,
 which has no timeout, so they wait until there is memory.) A read which
 finds its pages in the cache records their hits in `pagecache_hits`, whose
 writes wait for memory in the same way - they are only memtable writes,
-which are flushed later, in the background.
+which are flushed later, in the background. The pages which compactions copy
+don't use this memory (see "Copies without memtables").
 
 ## Eviction
 
 * When an sstable is deleted, its pages are evicted
-  (`object_storage_base::destroy()`), before its objects are deleted.
+  (`object_storage_base::destroy()`), before its objects are deleted. When
+  compaction deletes the sstables it compacted, the sstables it wrote already
+  hold their cached data (see "Compaction-resistant caching" below).
 * When the node starts, after loading the sstables, each shard evicts the
   pages of sstables which no longer exist on it - for example, after a crash
   between deleting an sstable and evicting its pages, or when an sstable was
@@ -213,6 +220,127 @@ bytes are counted by a scan of `pagecache_hits`, in the background
 (`recount_cache()`), only when the node starts, and after it evicted the
 orphans - and the evictions, which subtract the pages they evict from the
 count, wait for the scan, which may have counted these pages.
+
+## Compaction-resistant caching
+
+Compaction replaces its input sstables with new ones, and deleting the inputs
+evicts their pages. If the new sstables started with nothing cached, every
+compaction would lose the cache of the data it compacts - so a workload which
+writes, and therefore compacts, would keep losing its cache, and a major
+compaction would drop all of it. So while compaction writes an output sstable,
+it copies to the cache the pages of the output which hold data that was cached
+in an input (`object_storage_page_cache_compaction.hh`). When the inputs are
+deleted, the output already has their data cached. Until then, the cache
+holds both - incremental compaction deletes its inputs while it runs, so this
+is temporary and bounded.
+
+Input and output pages don't correspond by their offsets - an output page holds
+the merged data of all the inputs - but by the keys of their data. This must
+be accurate to about a page, because when the cache holds a small part of the
+data, its pages are scattered, so a neighbor of the right page is useless. So
+the mapping isn't by when the pages are read and written - each input is read
+ahead of the merged data which is written, by many pages - but by keys:
+
+* For each input sstable, the reader tells, for each fragment (partition start,
+  row, range tombstone change, partition end), where it starts in the Data
+  component, through compaction's `read_monitor` of the sstable. Whether that
+  position's page is cached is found in the sstable's rows of
+  `pagecache_hits`, which are read alongside the reader, in batches - not from
+  compaction's own reads, which read the cached pages only until the first page
+  which isn't cached, and then read the rest of the sstable from the object
+  store in one request. The rows also tell when the pages were last hit. The
+  input keeps its fragments which were in cached pages ("hot"). The positions
+  are data offsets, which the input maps to the stored offsets of the chunks
+  which hold them, from CompressionInfo - except for a compressed sstable of
+  the `mu` format, whose CompressionInfo doesn't keep the chunks' offsets:
+  its reader tells the stored offset of the chunk where each fragment starts,
+  and the input reads the rows of `pagecache_hits` of the stored bytes which
+  the reader reads, before it decompresses them.
+* For each output sstable, the writer tells the key and the offset of each
+  fragment it writes, through compaction's `write_monitor`, and the fragment is
+  hot if an input had a hot fragment with the same key (partition and position
+  in it). The merged data is written in the order of its keys, and every input
+  is read past a key before the data at that key is written - the merge needs
+  the next fragment of every input to choose which is first - so the inputs and
+  outputs only move forward, and keep little in memory.
+* A page of the output's Data component (a compressed chunk, or 4 KiB of an
+  uncompressed one) is copied if at least a 16th of its data is hot. (When
+  the pages of a compressed component are 4 KiB - of an encrypted sstable -
+  this decides its chunks, and the stored pages which hold a copied chunk are
+  copied. The writer of a `mu` sstable tells the output the stored range of
+  each chunk as it writes it, since its CompressionInfo doesn't keep them.)
+  The cache
+  knows which pages were read, but not which of their rows: a cached page of a
+  large input holds about the same data as a page of the output, which should
+  be copied - with the rows around its rows, such as rows which writes added -
+  but a cached page of a small input, such as an sstable which a memtable
+  flush wrote, whose rows are spread thinly over the keys, holds a range of
+  keys which fills many pages of the output (about as many as the output is
+  larger than the input), each with a few of its rows among many which weren't
+  cached. Copying all of these would turn one cached page into tens or
+  hundreds, for a read which probably needed one of its rows - and we don't
+  know which. A read of a row also reads the data
+  around it: a forward read reads from the start of the row's block in the
+  partition's row index (or from the start of the partition, if it has no
+  row index), a reversed read reads the whole block, and both parse the
+  start of the row after the last one they return. The blocks of the output
+  aren't those of the inputs, so when a page is copied, so are all the
+  blocks with hot data in it, whole, with the start of the row after each.
+* The sink which writes each of the output's components to the object store,
+  below compression and the file I/O extensions, splits it into the pages in
+  which reads cache it, and copies the pages to copy with
+  `object_storage_page_cache::copied_pages_writer` (see "Copies without
+  memtables"). A page which isn't decided
+  yet - because the writer hasn't finished writing its data - waits in the
+  sink until it is. The storage finds the output by the sstable's id, so the
+  sstable needn't know about it.
+
+A copied page gets the latest last hit of the input pages which made it hot,
+so it looks as recently used as they were. If it got no last hit, it would
+look older than every page which was hit, and if it got the current time,
+data which was compacted again and again would always look recently used.
+
+Most compactions compact data of which nothing is cached, so before a
+compaction reads its inputs, it looks up whether any of them has a Data page
+cached - and if none does, it doesn't track its inputs and outputs at all.
+
+A failure to read `pagecache_hits` or to copy a page doesn't fail the
+compaction: it only stops copying pages - and none of the pages of the
+component whose copy failed are cached (see "Copies without memtables").
+Resharding, which writes sstables of other shards, doesn't copy pages, and
+neither does scrub, which may write its outputs interleaved rather than in the
+order of their keys.
+
+## Copies without memtables
+
+The pages which a compaction copies to the cache aren't written through
+memtables, as the pages which reads cache are, but directly to sstables of
+the cache's tables (`object_storage_page_cache::copied_pages_writer`).
+Through memtables, they could deadlock: the cache's tables are written in the
+memory of user writes, in which a write waits when it is full, until flushes
+free some - and a flush may wait for its table's compactions, when the table
+has too many sstables
+(`compaction_manager::maybe_wait_for_sstable_count_reduction()`).
+
+The pages of each component come in offset order - the order of the keys of
+both tables - so the copy of a component writes them, as they come, to two
+sstables of one partition each: one of `pagecache_hits`, with the pages' rows,
+and one of `pagecache`, with the pages (this is why each component has a
+partition of its own in `pagecache`). It holds only the buffers of the two
+sstable writers, whatever the size of the component, and if the local disk is
+slower than the compaction, it slows it down. When the component ends, the
+copy adds the two sstables to their tables, the one of `pagecache_hits`
+first, so that no page is without its row. They are sealed only then, so a
+crash before leaves nothing of them, and a failure deletes them: either way,
+none of the component's pages are cached.
+
+The cache counts the pages' bytes as they are written, and subtracts them if
+they aren't cached after all. A count of the cache's bytes which starts in the
+meantime doesn't read these pages, so it counts the pages which copies in
+progress have written as if they were cached after it started.
+
+Each copy adds two small sstables to the cache's tables for each component,
+which the compactions of these tables merge.
 
 ## Migrating tablets
 
