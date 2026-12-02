@@ -2981,10 +2981,9 @@ db::view::update_backlog storage_proxy::get_backlog_of(locator::host_id ep) cons
     return it->second.backlog;
 }
 
-future<result<>> storage_proxy::response_wait(storage_proxy::response_id_type id, clock_type::time_point timeout) {
-    auto& handler = _response_handlers.find(id)->second;
-    handler->expire_at(timeout);
-    return handler->wait();
+future<result<>> storage_proxy::response_wait(abstract_write_response_handler& handler, clock_type::time_point timeout) {
+    handler.expire_at(timeout);
+    return handler.wait();
 }
 
 ::shared_ptr<abstract_write_response_handler>& storage_proxy::get_write_response_handler(storage_proxy::response_id_type id) {
@@ -4095,8 +4094,7 @@ void storage_proxy::register_cdc_operation_result_tracker(const storage_proxy::u
 }
 
 void
-storage_proxy::hint_to_dead_endpoints(response_id_type id, db::consistency_level cl) {
-    auto& h = *get_write_response_handler(id);
+storage_proxy::hint_to_dead_endpoints(abstract_write_response_handler& h, db::consistency_level cl) {
     size_t hints = hint_to_dead_endpoints(h._mutation_holder, h.get_dead_endpoints(), h._effective_replication_map_ptr,
             h._type, h.get_trace_state());
 
@@ -4145,7 +4143,8 @@ future<result<>> storage_proxy::mutate_begin(unique_response_handler_vector ids,
         // keeps the batch and hint replay keeps the hint. A CL=ANY write may
         // have achieved CL with hints, but its outcome went away with the
         // handler, and a timeout is the safe report.
-        if (!_response_handlers.contains(response_id)) {
+        auto handler_it = _response_handlers.find(response_id);
+        if (handler_it == _response_handlers.end()) {
             protected_response.release(); // Don't try to remove this id again
             slogger.debug("write {} cancelled before it was sent", response_id);
             return make_ready_future<result<>>(mutation_write_timeout_exception(
@@ -4155,12 +4154,14 @@ future<result<>> storage_proxy::mutate_begin(unique_response_handler_vector ids,
         // but request may complete before hint_to_dead_endpoints() is called and
         // response_id handler will be removed, so we will have to do hint with separate
         // frozen_mutation copy, or manage handler live time differently.
-        hint_to_dead_endpoints(response_id, cl);
+        auto& handler = handler_it->second;
+        hint_to_dead_endpoints(*handler, cl);
 
         auto timeout = timeout_opt.value_or(clock_type::now() + std::chrono::milliseconds(_timeout_config.write_timeout_in_ms()));
         // call before send_to_live_endpoints() for the same reason as above
-        auto f = response_wait(response_id, timeout);
-        send_to_live_endpoints(protected_response.release(), timeout); // response is now running and it will either complete or timeout
+        auto f = response_wait(*handler, timeout);
+        protected_response.release();
+        send_to_live_endpoints(handler, timeout); // response is now running and it will either complete or timeout
         return f;
     });
 }
@@ -4850,13 +4851,13 @@ future<> storage_proxy::send_batchlog_replay_to_all_replicas(utils::chunked_vect
  * @throws OverloadedException if the hints cannot be written/enqueued
  */
  // returned future is ready when sent is complete, not when mutation is executed on all (or any) targets!
-void storage_proxy::send_to_live_endpoints(storage_proxy::response_id_type response_id, clock_type::time_point timeout)
+void storage_proxy::send_to_live_endpoints(::shared_ptr<abstract_write_response_handler> handler_ptr, clock_type::time_point timeout)
 {
     // extra-datacenter replicas, grouped by dc
     std::unordered_map<sstring, host_id_vector_replica_set> dc_groups;
     utils::small_vector<host_id_vector_replica_set, 3> local;
 
-    auto handler_ptr = get_write_response_handler(response_id);
+    auto response_id = handler_ptr->id();
     auto& stats = handler_ptr->stats();
     auto& handler = *handler_ptr;
     auto& global_stats = handler._proxy->_global_stats;
