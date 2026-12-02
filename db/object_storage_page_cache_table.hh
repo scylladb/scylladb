@@ -231,6 +231,10 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // this time (see choose_cutoffs()) - none if it is min(), and all of
     // them if it is max().
     db_clock::time_point _cutoff = db_clock::time_point::min();
+    // The pages hit since this time are kept by the last eviction pass, and
+    // older ones may be evicted - nothing before the first pass. See
+    // eviction_age().
+    std::optional<db_clock::time_point> _keeps_hits_since;
 
     // The pages whose hits were recorded since the last eviction pass
     // started. Another hit of such a page isn't recorded, to save writes: a
@@ -679,6 +683,15 @@ public:
     uint64_t cached_bytes() const noexcept {
         return _bytes;
     }
+    // How long a page which isn't hit stays in this shard's cache, now that
+    // it is full: the last eviction pass kept the pages which were hit more
+    // recently than this, and may have evicted older ones - while the pages
+    // which were never hit since they were cached are evicted first,
+    // regardless. Zero before the cache first needed to evict, when it
+    // evicts pages regardless of their hits (see choose_cutoffs()), or when
+    // it evicts only pages which were never hit, and holds no page which
+    // was.
+    db_clock::duration eviction_age() const noexcept;
     // Recounts the bytes in this shard's cache, and rebuilds the histogram of
     // how long ago they were last hit, by scanning all of the shard's rows of
     // pagecache_hits - which may take minutes in a large cache. It also
@@ -699,6 +712,8 @@ public:
     };
     static constexpr int never_hit_age_factor = 4;
     static eviction_cutoffs choose_eviction_cutoffs(const age_histogram& ages, uint64_t to_free);
+    // Sets _keeps_hits_since, when an eviction pass chooses a new _cutoff.
+    void set_keeps_hits_since();
     // The number of buckets of an age_histogram, the start of bucket i, in
     // milliseconds, and the bucket of the given age.
     static constexpr size_t age_buckets = 1 + 4 * 48;

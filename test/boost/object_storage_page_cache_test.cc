@@ -1365,11 +1365,15 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_pages_never_hit) {
             cache.put_page(unhit_sst, Data, i * 4096, make_page('b')).get();
         }
         BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
+        // Check that the eviction age is zero before the first eviction.
+        BOOST_REQUIRE(cache.eviction_age() == db_clock::duration::zero());
 
         compact_and_evict(cache);
         // Check that the cache is now within its limit, a little smaller.
         BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(limit));
         BOOST_REQUIRE_GT(cache.get_stats().capacity_evictions, 0);
+        // Check that all the evicted pages are counted as never hit.
+        BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, cache.get_stats().capacity_evictions);
         // Check that the pages which were hit all stay, while some of the
         // pages which were never hit were evicted.
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_sst), hit_pages);
@@ -1383,7 +1387,7 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_pages_never_hit) {
 
 // The pages which were last hit longest ago are evicted first, even when
 // the eviction pass reads them last, because they are last in the order of
-// keys.
+// keys - and the eviction age is how long ago they were last hit.
 SEASTAR_TEST_CASE(test_page_cache_evicts_least_recently_hit) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), hit_filter_kb());
@@ -1411,6 +1415,15 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_least_recently_hit) {
         BOOST_REQUIRE_EQUAL(first.size(), half);
         auto second = cache.get_pages(sst, Data, half * 4096, pages * 4096, pages, no_hits).get();
         BOOST_REQUIRE_LT(second.size(), pages - half);
+        // Check that no evicted page is counted as never hit: all were hit.
+        BOOST_REQUIRE_GT(cache.get_stats().capacity_evictions, 0);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, 0);
+        // Check that the eviction age is about how long ago the second half
+        // was hit: at least an hour, less the precision of the histogram, and
+        // at most the time since the second half was hit.
+        auto age = cache.eviction_age();
+        BOOST_REQUIRE_GE(age, std::chrono::minutes(50));
+        BOOST_REQUIRE_LE(age, db_clock::now() - start + std::chrono::hours(1));
     });
 }
 
@@ -2249,6 +2262,7 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_by_compaction) {
         BOOST_REQUIRE_EQUAL(row_sizes(env, never_hit).size(), left);
         BOOST_REQUIRE_EQUAL(row_sizes(env, hit).size(), pages / 2);
         BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, total - bytes / 4096);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, total - bytes / 4096);
         // Check that the disk space of the evicted pages was freed.
         uint64_t disk = 0;
         for (const auto& sst : *pagecache_table(env).get_sstables()) {
