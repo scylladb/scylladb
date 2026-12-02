@@ -105,44 +105,48 @@ launch_time = time.monotonic()
 
 class ThreadsCalculator:
     """
-    The ThreadsCalculator class calculates the number of jobs that can be run concurrently based on system
-    memory and CPU constraints. It allows resource reservation and configurable parameters for
-    flexible job scheduling in various modes, such as `debug`.
+    Number of test jobs to run at once.
+
+    CPU: debug jobs are bounded by physical cores (1.2 jobs per core, at most one per logical CPU),
+    other modes get one job per logical CPU.  Memory: MemAvailable minus a reserve of 1/16 of it,
+    clamped to 5-8 GB, divided by the per-job budget (3.5 GB debug, 3 GB otherwise, 1.4x that for
+    sanitize).  The smaller of the two wins, scaled by --threads-multiplier.
     """
 
-    def __init__(self,
-                 modes: list[str],
-                 threads_multiplier: float = 1.0,
-                 min_system_memory_reserve: float = 5e9,
-                 max_system_memory_reserve: float = 8e9,
-                 system_memory_reserve_fraction = 16,
-                 max_test_memory: float = 5e9,
-                 test_memory_fraction: float = 8.0,
-                 debug_cpus_per_test_job=1.7,
-                 non_debug_cpus_per_test_job: float =1.0,
-                 non_debug_max_test_memory: float = 4e9
-                 ):
-        sys_mem = int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
-        system_memory_reserve = int(min(
-            max(sys_mem / system_memory_reserve_fraction, min_system_memory_reserve),
-            max_system_memory_reserve,
-        ))
-        available_mem = max(0, sys_mem - system_memory_reserve)
-        is_debug = set(DEBUG_MODES) & set(modes)
-        test_mem = min(
-            sys_mem / test_memory_fraction,
-            max_test_memory if is_debug else non_debug_max_test_memory,
-        )
-        self.cpus_per_test_job = (
-            debug_cpus_per_test_job if is_debug else non_debug_cpus_per_test_job
-        )
-        self.default_num_jobs_mem = max(1, int(available_mem // test_mem))
-        self.threadt_multiplier = threads_multiplier
+    def __init__(self, modes: list[str], threads_multiplier: float = 1.0):
+        self.is_debug = bool((DEBUG_MODES - {"sanitize"}) & set(modes))
+        self.is_sanitize = "sanitize" in modes
+        self.threads_multiplier = threads_multiplier
 
-    def get_number_of_threads(self, nr_cpus: int) -> int:
-        default_num_jobs_cpu = max(1, math.ceil(nr_cpus / self.cpus_per_test_job))
-        return int(min(self.default_num_jobs_mem, default_num_jobs_cpu) * self.threadt_multiplier)
+    @staticmethod
+    def count_physical_cores(cpus: set[int]) -> int:
+        cores = set()
+        for cpu in cpus:
+            topology = pathlib.Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+            try:
+                cores.add(((topology / "physical_package_id").read_text().strip(),
+                           (topology / "core_id").read_text().strip()))
+            except OSError:
+                return len(cpus)  # no topology (some containers): treat every CPU as a core
+        return len(cores)
 
+    @staticmethod
+    def compute_jobs(logical: int, physical: int, mem_available: float,
+                     is_debug: bool, is_sanitize: bool, threads_multiplier: float = 1.0) -> int:
+        if is_debug:
+            cpu_jobs = min(round(1.2 * physical), logical)
+            per_job = 3.5e9
+        else:
+            cpu_jobs = logical
+            per_job = 3e9 * (1.4 if is_sanitize else 1.0)
+        reserve = min(max(mem_available / 16, 5e9), 8e9)
+        mem_jobs = max(1, int((mem_available - reserve) // per_job))
+        return max(1, int(min(cpu_jobs, mem_jobs) * threads_multiplier))
+
+    def get_number_of_threads(self, cpus: set[int]) -> int:
+        import psutil
+        return self.compute_jobs(len(cpus), self.count_physical_cores(cpus), psutil.virtual_memory().available,
+                                 self.is_debug, self.is_sanitize, self.threads_multiplier)
 
 
 def parse_cmd_line() -> argparse.Namespace:
@@ -283,12 +287,12 @@ def parse_cmd_line() -> argparse.Namespace:
 
     if not args.jobs:
         if not args.cpus:
-            nr_cpus = multiprocessing.cpu_count()
+            cpus = os.sched_getaffinity(0)
         else:
-            nr_cpus = int(subprocess.check_output(
+            cpus = {int(c) for c in subprocess.check_output(
                 ['taskset', '-c', args.cpus, 'python3', '-c',
-                 'import os; print(len(os.sched_getaffinity(0)))']))
-        args.jobs = ThreadsCalculator(args.modes, args.threads_multiplier).get_number_of_threads(nr_cpus)
+                 'import os; print(*os.sched_getaffinity(0))']).split()}
+        args.jobs = ThreadsCalculator(args.modes, args.threads_multiplier).get_number_of_threads(cpus)
 
     if not args.coverage_modes and args.coverage:
         args.coverage_modes = list(args.modes)
