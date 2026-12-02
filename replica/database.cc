@@ -2006,6 +2006,8 @@ database::query(schema_ptr query_schema, const query::read_command& cmd, query::
         querier_opt = _querier_cache.lookup_data_querier(cmd.query_uuid, *query_schema, ranges.front(), cmd.slice, semaphore, trace_state, timeout);
     }
 
+    // Passed to the semaphore by reference: its captures overflow
+    // noncopyable_function's inline storage.
     auto read_func = [&, this] (reader_permit permit) {
         reader_permit::need_cpu_guard ncpu_guard{permit};
         permit.set_max_result_size(max_result_size);
@@ -2021,11 +2023,11 @@ database::query(schema_ptr query_schema, const query::read_command& cmd, query::
         future<> f = make_ready_future<>();
         if (querier_opt) {
             querier_opt->permit().set_trace_state(trace_state);
-            f = co_await coroutine::as_future(semaphore.with_ready_permit(querier_opt->permit(), read_func));
+            f = co_await coroutine::as_future(semaphore.with_ready_permit(querier_opt->permit(), std::ref(read_func)));
         } else {
             reader_permit_opt permit_holder;
             f = co_await coroutine::as_future(semaphore.with_permit(query_schema, "data-query", cf.estimate_read_memory_cost(), timeout,
-                        trace_state, permit_holder, read_func));
+                        trace_state, permit_holder, std::ref(read_func)));
         }
 
         if (!f.failed()) {
