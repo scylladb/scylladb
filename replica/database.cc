@@ -2331,11 +2331,9 @@ std::vector<replica::shared_memtable> memtable_list::clear_and_add() {
     return clear_and_add(make_replacement());
 }
 
-future<db::large_data_violation_type> database::apply_in_memory(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
+future<db::large_data_violation_type> database::apply_in_memory(const frozen_mutation& m, column_family& cf, schema_ptr m_schema, db::rp_handle&& h,
                                      db::timeout_clock::time_point timeout,
                                      shared_ptr<db::large_data_guardrail_base> guardrails) {
-    auto& cf = find_column_family(m.column_family_id());
-
     data_listeners().on_write(m_schema, m);
 
     if (m.representation().size() > 128*1024) {
@@ -2632,7 +2630,7 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
             }
             h = f_h.get();
         }
-        auto f = apply_in_memory(m, std::move(s), std::move(h), timeout, std::move(guardrails));
+        auto f = apply_in_memory(m, cf, std::move(s), std::move(h), timeout, std::move(guardrails));
         if (!f.available()) {
             update_writes_failed.cancel();
             return do_apply_wait_for_memtable(std::move(f), std::move(op));

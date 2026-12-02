@@ -1982,9 +1982,14 @@ public:
     future<> recover_logstor();
     const gms::feature_service& features() const { return _feat; }
     // Resolves to the large data violations the guardrails found in the mutation.
-    future<db::large_data_violation_type> apply_in_memory(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&&,
+    future<db::large_data_violation_type> apply_in_memory(const frozen_mutation& m, column_family& cf, schema_ptr m_schema, db::rp_handle&&,
                                db::timeout_clock::time_point timeout,
                                 shared_ptr<db::large_data_guardrail_base> guardrails);
+    future<db::large_data_violation_type> apply_in_memory(const frozen_mutation& m, schema_ptr m_schema, db::rp_handle&& h,
+                               db::timeout_clock::time_point timeout,
+                                shared_ptr<db::large_data_guardrail_base> guardrails) {
+        return apply_in_memory(m, find_column_family(m.column_family_id()), std::move(m_schema), std::move(h), timeout, std::move(guardrails));
+    }
     future<> apply_in_memory(const mutation& m, column_family& cf, db::rp_handle&&, db::timeout_clock::time_point timeout);
 
     drain_progress get_drain_progress() const noexcept {
