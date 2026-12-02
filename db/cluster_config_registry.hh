@@ -70,6 +70,11 @@ inline constexpr std::string_view repair_hints_batchlog_flush_timeout_in_seconds
 inline constexpr std::string_view max_type_nesting = "max_type_nesting";
 inline constexpr std::string_view compaction_controller = "compaction_controller";
 inline constexpr std::string_view compaction_rate_matching_controller_shadow_mode = "compaction_rate_matching_controller_shadow_mode";
+inline constexpr std::string_view compaction_rate_matching_controller_rate_window_in_seconds = "compaction_rate_matching_controller_rate_window_in_seconds";
+inline constexpr std::string_view compaction_rate_matching_controller_achieved_window_in_seconds = "compaction_rate_matching_controller_achieved_window_in_seconds";
+inline constexpr std::string_view compaction_rate_matching_controller_responsiveness = "compaction_rate_matching_controller_responsiveness";
+inline constexpr std::string_view compaction_rate_matching_controller_max_step = "compaction_rate_matching_controller_max_step";
+inline constexpr std::string_view compaction_normalization_factor = "compaction_normalization_factor";
 
 }
 

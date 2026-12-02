@@ -92,6 +92,7 @@ public:
         float normalization_factor = backlog_proportional_compaction_controller::normalization_factor;
         utils::updateable_value<uint32_t> throughput_mb_per_sec = utils::updateable_value<uint32_t>(0);
         std::chrono::seconds flush_all_tables_before_major = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days(1));
+        rate_matching_compaction_controller::config rate_matching_controller;
     };
 
 public:
@@ -218,6 +219,12 @@ private:
     serialized_action _update_compaction_static_shares_action;
     utils::observer<float> _compaction_static_shares_observer;
     utils::observer<float> _compaction_max_shares_observer;
+    // The responsiveness and the step limit of rate_matching_compaction_controller, which the
+    // controllers it creates read at every update, so they can change at runtime.
+    utils::updateable_value_source<double> _rate_matching_gain{0};
+    utils::updateable_value_source<double> _rate_matching_max_step{0};
+    // Points the controller config at the sources above.
+    void bind_rate_matching_settings();
     uint64_t _validation_errors = 0;
 
     class strategy_control;
@@ -395,6 +402,25 @@ public:
     float disk_utilization() const noexcept {
         return _disk_utilization;
     }
+
+    const rate_matching_compaction_controller::config& rate_matching_controller_config() const noexcept {
+        return _cfg.rate_matching_controller;
+    }
+    // The normalization factor of the backlog controller.
+    float normalization_factor() const noexcept {
+        return _cfg.normalization_factor;
+    }
+
+    // Set by the cluster config options of compaction, see cluster_config_listener. A value out
+    // of range is ignored; the cluster config rejects it anyway.
+    //
+    // The windows of rate_matching_compaction_controller apply to the compaction groups and
+    // tables created after they change.
+    void set_rate_matching_rate_window(std::chrono::seconds window);
+    void set_rate_matching_achieved_window(std::chrono::seconds window);
+    void set_rate_matching_responsiveness(double responsiveness);
+    void set_rate_matching_max_step(double max_step);
+    void set_normalization_factor(float normalization_factor);
 
     // Replace the compaction controller with backlog_proportional_compaction_controller or
     // rate_matching_compaction_controller. The replaced one stops setting the shares at once.

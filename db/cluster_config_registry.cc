@@ -63,6 +63,9 @@ constexpr bool is_single_domain(scope_set scopes) {
 // Declared here so that the automatic scrub period option may take their address.
 config_value parse_auto_scrub_period_seconds(std::string_view value);
 config_value parse_compaction_controller(std::string_view value);
+config_value parse_compaction_rate_matching_controller_responsiveness(std::string_view value);
+config_value parse_compaction_rate_matching_controller_max_step(std::string_view value);
+config_value parse_compaction_normalization_factor(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -129,6 +132,53 @@ constexpr std::array registry_options = {
                 "rate_matching controller only",
         .scopes = node_oriented_scopes,
         .default_value = false,
+    },
+    // Tune the compaction controllers of each node. The windows apply to the compaction groups
+    // and tables created after they change.
+    option{
+        .name = option_name::compaction_rate_matching_controller_rate_window_in_seconds,
+        .description = "The window, in seconds, over which the rate-matching compaction controller averages the flushes and "
+                "compactions its target is based on. A longer window smooths out bursts of flushes, but follows a change in the "
+                "workload more slowly",
+        .scopes = node_oriented_scopes,
+        .default_value = int64_t(1800),
+        .valid_range = integer_range{.min = 60, .max = std::numeric_limits<uint32_t>::max()},
+    },
+    option{
+        .name = option_name::compaction_rate_matching_controller_achieved_window_in_seconds,
+        .description = "The window, in seconds, over which the rate-matching compaction controller averages the rate regular "
+                "compaction runs at, which it compares with its target, and the reads and writes of each table",
+        .scopes = node_oriented_scopes,
+        .default_value = int64_t(300),
+        .valid_range = integer_range{.min = 60, .max = std::numeric_limits<uint32_t>::max()},
+    },
+    option{
+        .name = option_name::compaction_rate_matching_controller_responsiveness,
+        .description = "How strongly each update of the rate-matching compaction controller moves the shares of regular "
+                "compaction toward its target: it scales them by (target rate / achieved rate)^responsiveness. Lower values "
+                "move the shares more gradually",
+        .scopes = node_oriented_scopes,
+        .default_value = 0.3,
+        .custom_parser = parse_compaction_rate_matching_controller_responsiveness,
+        .custom_expected_description = "a number greater than 0 and at most 1",
+    },
+    option{
+        .name = option_name::compaction_rate_matching_controller_max_step,
+        .description = "The most the rate-matching compaction controller can change the shares of regular compaction by in one update, "
+                "as a factor, either way",
+        .scopes = node_oriented_scopes,
+        .default_value = 2.0,
+        .custom_parser = parse_compaction_rate_matching_controller_max_step,
+        .custom_expected_description = "a number greater than 1",
+    },
+    option{
+        .name = option_name::compaction_normalization_factor,
+        .description = "The normalized backlog (backlog divided by the shard's memory) at which the backlog_proportional compaction "
+                "controller reaches the maximum shares. Lower values make compaction more aggressive, favoring reads over writes",
+        .scopes = node_oriented_scopes,
+        .default_value = 30.0,
+        .custom_parser = parse_compaction_normalization_factor,
+        .custom_expected_description = "a number greater than 1.5",
     },
     option{
         .name = option_name::repair_hints_batchlog_flush_timeout_in_seconds,
@@ -286,6 +336,31 @@ config_value parse_compaction_controller(std::string_view value) {
         throw marshal_exception("expected 'backlog_proportional' or 'rate_matching'");
     }
     return value;
+}
+
+config_value parse_compaction_rate_matching_controller_responsiveness(std::string_view value) {
+    auto parsed = parse_floating_point(value);
+    if (!(parsed > 0 && parsed <= 1)) {
+        throw marshal_exception("expected a number greater than 0 and at most 1");
+    }
+    return parsed;
+}
+
+config_value parse_compaction_rate_matching_controller_max_step(std::string_view value) {
+    auto parsed = parse_floating_point(value);
+    if (!(std::isfinite(parsed) && parsed > 1)) {
+        throw marshal_exception("expected a number greater than 1");
+    }
+    return parsed;
+}
+
+// 1.5 is the input of the backlog controller's control point before the last one.
+config_value parse_compaction_normalization_factor(std::string_view value) {
+    auto parsed = parse_floating_point(value);
+    if (!(std::isfinite(parsed) && parsed > 1.5)) {
+        throw marshal_exception("expected a number greater than 1.5");
+    }
+    return parsed;
 }
 
 static std::optional<seastar::sstring> validate_with_custom_parser(const option& opt, std::string_view value) {
