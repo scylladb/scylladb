@@ -549,6 +549,7 @@ int scylla_simple_query_main(int argc, char** argv) {
         ("audit-tables", bpo::value<std::string>(), "value for audit_tables config entry")
         ("audit-categories", bpo::value<std::string>(), "value for audit_categories config entry")
         ("audit-unix-socket-path", bpo::value<std::string>(), "value for audit_unix_socket_path config entry")
+        ("audit-tcp-address", bpo::value<std::string>(), "value for audit_tcp_address config entry")
         ("audit-rules", bpo::value<std::string>(), "JSON value for audit_rules config entry")
         ;
 
@@ -608,6 +609,7 @@ int scylla_simple_query_main(int argc, char** argv) {
             set_from_cli("audit-tables", app, cfg.db_config->audit_tables);
             set_from_cli("audit-categories", app, cfg.db_config->audit_categories);
             set_from_cli("audit-unix-socket-path", app, cfg.db_config->audit_unix_socket_path);
+            set_from_cli("audit-tcp-address", app, cfg.db_config->audit_tcp_address);
             if (app.configuration().contains("audit-rules")) {
                 cfg.db_config->audit_rules(audit::parse_audit_rules_from_json(app.configuration()["audit-rules"].as<std::string>()));
             }
