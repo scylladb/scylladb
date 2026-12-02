@@ -13,7 +13,7 @@ import re
 import uuid
 
 import pytest
-from cassandra.cluster import ConsistencyLevel, NoHostAvailable
+from cassandra.cluster import ConsistencyLevel, NoHostAvailable, Session
 from cassandra.concurrent import execute_concurrent_with_args
 from cassandra.protocol import ConfigurationException, InvalidRequest
 from cassandra.query import BatchStatement, BatchType, SimpleStatement
@@ -51,6 +51,27 @@ def test_reject_user_provided_timestamps(cql, sc_keyspace):
         # the refusal has to land on PREPARE, before there is a batch at all.
         with pytest.raises(InvalidRequest, match=error_msg):
             cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?) USING TIMESTAMP ?")
+
+
+def test_reject_protocol_timestamp(cql, sc_keyspace, monkeypatch):
+    """
+    A strongly consistent write rejects the timestamp a request carries in its
+    protocol frame, like USING TIMESTAMP, instead of silently replacing it with
+    the leader's. The test suite turns client-side timestamps off, so the
+    writes are accepted until they are turned back on.
+    Reproduces SCYLLADB-4215.
+    """
+    with new_test_table(cql, sc_keyspace, "pk int PRIMARY KEY, v int") as table:
+        prepared = cql.prepare(f"INSERT INTO {table} (pk, v) VALUES (?, ?)")
+        batch = BatchStatement()
+        batch.add(prepared, (0, 1))
+        statements = [f"INSERT INTO {table} (pk, v) VALUES (0, 1)", prepared.bind((0, 1)), batch]
+        for statement in statements:
+            cql.execute(statement)
+        monkeypatch.setattr(Session, 'use_client_timestamp', True)
+        for statement in statements:
+            with pytest.raises(InvalidRequest, match="Strongly consistent queries don't support user-provided timestamps"):
+                cql.execute(statement)
 
 
 @pytest.mark.parametrize("batch_mode", ["text", "prepared"], ids=["text", "prepared"])
