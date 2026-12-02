@@ -47,6 +47,8 @@
 #include "query/query-result.hh"
 #include "compaction/compaction_strategy.hh"
 #include "compaction/compaction_descriptor.hh"
+#include "compaction/compaction_backlog_manager.hh"
+#include "utils/moving_average_rate.hh"
 #include "utils/estimated_histogram.hh"
 #include <seastar/core/metrics_registration.hh>
 #include "db/view/view_stats.hh"
@@ -534,6 +536,13 @@ private:
 
     compaction::compaction_manager& _compaction_manager;
     compaction::compaction_strategy _compaction_strategy;
+    // The reads and writes of the table, for the compaction controller, which tells from them
+    // whether the data is only being ingested. Kept per table rather than per compaction
+    // group: the table's groups see the same workload, and together see more of it. Kept over
+    // the window of the compacted rate, so reads starting show within a few minutes.
+    seastar::lowres_clock::time_point _operations_start = seastar::lowres_clock::now();
+    utils::moving_average_rate<utils::units::reads, uint64_t, seastar::lowres_clock> _read_rate;
+    utils::moving_average_rate<utils::units::writes, uint64_t, seastar::lowres_clock> _write_rate;
     logstor::logstor* _logstor = nullptr;
     std::unique_ptr<logstor::primary_index> _logstor_index;
     // The storage_group_manager manages either a single storage_group for vnodes or per-tablet storage_group for tablets.
@@ -1309,6 +1318,9 @@ public:
 
     // Flushes the separator buffers of the table. The table must use logstor.
     future<> flush_separator();
+
+    // The reads and writes of the table at `now`, for the compaction controller.
+    compaction::table_operation_stats operation_stats(seastar::lowres_clock::time_point now) const;
 
     table_stats& get_stats() const {
         return _stats;

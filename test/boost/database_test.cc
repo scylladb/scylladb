@@ -3201,4 +3201,28 @@ SEASTAR_TEST_CASE(compaction_manager_follows_disk_utilization_test) {
     });
 }
 
+
+// A table counts its reads and writes, for the compaction controller.
+SEASTAR_TEST_CASE(table_counts_operations_test) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE TABLE ks.t (pk int PRIMARY KEY, v int)").get();
+        for (int i = 0; i < 3; ++i) {
+            e.execute_cql(format("INSERT INTO ks.t (pk, v) VALUES ({}, {})", i, i)).get();
+        }
+        for (int i = 0; i < 2; ++i) {
+            e.execute_cql(format("SELECT v FROM ks.t WHERE pk = {}", i)).get();
+        }
+        // Summed over the shards owning the keys, a second later, so the operations are
+        // counted whatever the clock says now.
+        auto total = e.db().map_reduce0([] (replica::database& db) {
+            auto ops = db.find_column_family("ks", "t").operation_stats(seastar::lowres_clock::now() + std::chrono::seconds(1));
+            return std::pair(ops.reads.amount(), ops.writes.amount());
+        }, std::pair(0.0, 0.0), [] (std::pair<double, double> a, std::pair<double, double> b) {
+            return std::pair(a.first + b.first, a.second + b.second);
+        }).get();
+        BOOST_REQUIRE_EQUAL(total.first, 2);
+        BOOST_REQUIRE_EQUAL(total.second, 3);
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()

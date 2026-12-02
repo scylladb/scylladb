@@ -20,6 +20,8 @@ namespace utils {
 /// sstables::units::reads.
 namespace units {
 struct bytes;
+struct reads;
+struct writes;
 }
 
 /// An amount counted over an interval of time, e.g. the bytes flushed over the

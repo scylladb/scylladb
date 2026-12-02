@@ -3828,6 +3828,8 @@ table::table(schema_ptr schema, config config, lw_shared_ptr<const storage_optio
                         )
     , _compaction_manager(compaction_manager)
     , _compaction_strategy(make_compaction_strategy(_schema->compaction_strategy(), _schema->compaction_strategy_options()))
+    , _read_rate(compaction_group::achieved_window, _operations_start)
+    , _write_rate(compaction_group::achieved_window, _operations_start)
     , _logstor(logstor)
     , _logstor_index(_schema->logstor_enabled() ? _logstor->make_primary_index(_config.enable_cache, _schema->caching_options().enabled()) : nullptr)
     , _sg_manager(make_storage_group_manager())
@@ -5065,7 +5067,15 @@ compaction::compaction_group_stats compaction_group::stats() const {
             .point_reads = _point_read_amplification->reads(now),
             .sstables_read = _point_read_amplification->sstables_read(now),
         },
+        .table_operations = _t.operation_stats(now),
         .disk_utilization = _t.get_compaction_manager().disk_utilization(),
+    };
+}
+
+compaction::table_operation_stats table::operation_stats(seastar::lowres_clock::time_point now) const {
+    return {
+        .reads = _read_rate.rate(now),
+        .writes = _write_rate.rate(now),
     };
 }
 
@@ -5595,6 +5605,7 @@ void table::do_apply(compaction_group& cg, db::rp_handle&& h, Args&&... args) {
         throw;
     }
     _stats.writes.mark(lc);
+    _write_rate.add(1);
 }
 
 std::optional<api::timestamp_type> table::get_max_timestamp_for_token_range(dht::token_range range) const {
@@ -5726,6 +5737,7 @@ table::query(schema_ptr query_schema,
     auto finally = defer([&] () noexcept {
         _stats.reads.mark(lc);
     });
+    _read_rate.add(1);
 
     const auto short_read_allowed = query::short_read(cmd.slice.options.contains<query::partition_slice::option::allow_short_read>());
     auto accounter = co_await (opts.request == query::result_request::only_digest
