@@ -3706,15 +3706,14 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
         integrity_check integrity,
         populate_disk_cache populate,
         integrity_error_handler error_handler) {
-    std::optional<uint32_t> digest;
-    if (integrity == integrity_check::yes) {
-        digest = get_digest();
-    }
-
     if (uses_physical_positions()) {
         if (!range.start.is_physical() || !range.end.is_physical()) {
             on_internal_error(sstlog, format("data_stream() of {} got the logical range [{}, {}), but the sstable uses physical positions",
                     get_filename(), range.start, range.end));
+        }
+        std::optional<uint32_t> digest;
+        if (integrity == integrity_check::yes) {
+            digest = get_digest();
         }
         // The physical-position compressed format (`mu`) is read through the
         // decompressing cursor, which navigates the data file by chunk
@@ -3724,6 +3723,53 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
         // at end of file) when `digest` is set.
         co_return make_decompressing_cursor(shared_from_this(), range, permit, std::move(trace_state), std::move(options), digest,
                 populate);
+    }
+    // The resulting byte stream is a plain input_stream fed to the parsers
+    // through the seastar-input-stream adapter.
+    co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
+            co_await logical_data_stream(range, std::move(permit), std::move(trace_state), std::move(options), integrity, populate,
+                    std::move(error_handler)));
+}
+
+future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> sstable::physical_data_stream(disk_read_range range,
+        reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
+        integrity_check integrity, populate_disk_cache populate,
+        noncopyable_function<data_source(data_source, uint64_t start)> wrap_source) {
+    if (!uses_physical_positions() || !range.start.is_physical() || !range.end.is_physical()) {
+        on_internal_error(sstlog, format("physical_data_stream() of {}, which {} physical positions, got the range [{}, {})",
+                get_filename(), uses_physical_positions() ? "uses" : "doesn't use", range.start, range.end));
+    }
+    file_input_stream_options options;
+    options.buffer_size = sstable_buffer_size;
+    options.read_ahead = 4;
+    options.dynamic_adjustments = std::move(history);
+    std::optional<uint32_t> digest;
+    if (integrity == integrity_check::yes) {
+        digest = get_digest();
+    }
+    co_return make_decompressing_cursor(shared_from_this(), range, permit, std::move(trace_state), std::move(options), digest,
+            populate, std::move(wrap_source));
+}
+
+future<input_stream<char>> sstable::logical_data_stream(disk_read_range range,
+        reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
+        integrity_check integrity, populate_disk_cache populate, integrity_error_handler error_handler) {
+    file_input_stream_options options;
+    options.buffer_size = sstable_buffer_size;
+    options.read_ahead = 4;
+    options.dynamic_adjustments = std::move(history);
+    return logical_data_stream(range, std::move(permit), std::move(trace_state), std::move(options), integrity, populate, std::move(error_handler));
+}
+
+future<input_stream<char>> sstable::logical_data_stream(disk_read_range range,
+        reader_permit permit, tracing::trace_state_ptr trace_state, file_input_stream_options options,
+        integrity_check integrity, populate_disk_cache populate, integrity_error_handler error_handler) {
+    if (uses_physical_positions()) {
+        on_internal_error(sstlog, format("logical_data_stream() called for {}, which uses physical positions", get_filename()));
+    }
+    std::optional<uint32_t> digest;
+    if (integrity == integrity_check::yes) {
+        digest = get_digest();
     }
 
     file f = make_tracked_file(_data_file, permit);
@@ -3738,17 +3784,13 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
     if (_components->compression) {
         // Logical-position compressed formats (mc..me, ka/la) decompress on the
         // fly using the external compression offsets, verifying per-chunk
-        // checksums (and the whole-file digest when `digest` is set). The
-        // resulting decompressed byte stream is a plain input_stream fed to the
-        // parsers through the seastar-input-stream adapter.
+        // checksums (and the whole-file digest when `digest` is set).
         if (_version >= sstable_version_types::mc) {
-            co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-                make_compressed_file_m_format_input_stream(stream_creator, &_components->compression, _version,
-                    range, std::move(options), permit, digest));
+            co_return make_compressed_file_m_format_input_stream(stream_creator, &_components->compression, _version,
+                    range, std::move(options), permit, digest);
         }
-        co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-            make_compressed_file_k_l_format_input_stream(stream_creator, &_components->compression, _version,
-                range, std::move(options), permit, digest));
+        co_return make_compressed_file_k_l_format_input_stream(stream_creator, &_components->compression, _version,
+                range, std::move(options), permit, digest);
     }
 
     uint64_t pos = range.start.to_logical();
@@ -3758,17 +3800,14 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
         auto checksum = get_checksum();
         auto file_len = data_size();
         if (_version >= sstable_version_types::mc) {
-             co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-                make_checksummed_file_m_format_input_stream(stream_creator, file_len,
-                    *checksum, pos, len, std::move(options), digest, error_handler));
+            co_return make_checksummed_file_m_format_input_stream(stream_creator, file_len,
+                    *checksum, pos, len, std::move(options), digest, error_handler);
         } else {
-            co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-                make_checksummed_file_k_l_format_input_stream(stream_creator, file_len,
-                    *checksum, pos, len, std::move(options), digest, error_handler));
+            co_return make_checksummed_file_k_l_format_input_stream(stream_creator, file_len,
+                    *checksum, pos, len, std::move(options), digest, error_handler);
         }
     }
-    co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-        co_await stream_creator(pos, len, std::move(options)));
+    co_return co_await stream_creator(pos, len, std::move(options));
 }
 
 future<input_stream<char>> sstable::data_stream_raw(
