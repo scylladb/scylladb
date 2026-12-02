@@ -8,11 +8,13 @@
 
 
 #include <boost/test/tools/old/interface.hpp>
+#include <boost/algorithm/string/erase.hpp>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/shard_id.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/core/thread.hh>
 #include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/core/bitops.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/util/file.hh>
@@ -46,6 +48,7 @@
 #include "service/migration_manager.hh"
 #include "sstables/sstables.hh"
 #include "sstables/consumer.hh"
+#include "sstables/sstables_manager.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/sstable_version.hh"
 #include "db/config.hh"
@@ -1002,7 +1005,16 @@ SEASTAR_TEST_CASE(snapshot_list_okay) {
 
 SEASTAR_TEST_CASE(snapshot_list_contains_dropped_tables) {
     return do_with_some_data_in_thread({"cf1", "cf2", "cf3", "cf4"}, [] (cql_test_env& e) {
-        e.execute_cql("DROP TABLE ks.cf1;").get();
+        // The files of the sstables of a dropped table are removed in the
+        // background. Until then, the files of its snapshot are not counted
+        // as live, because the table directory still has them.
+        auto drop_table = [&] (std::string_view cf_name) {
+            auto id = e.local_db().find_schema("ks", sstring(cf_name))->id();
+            e.execute_cql(format("DROP TABLE ks.{};", cf_name)).get();
+            e.local_db().await_table_directories_unused("ks", id).get();
+        };
+
+        drop_table("cf1");
 
         auto details = e.local_db().get_snapshot_details().get();
         BOOST_REQUIRE_EQUAL(details.size(), 1);
@@ -1018,7 +1030,7 @@ SEASTAR_TEST_CASE(snapshot_list_contains_dropped_tables) {
         details = e.local_db().get_snapshot_details().get();
         BOOST_REQUIRE_EQUAL(details.size(), 3);
 
-        e.execute_cql("DROP TABLE ks.cf4;").get();
+        drop_table("cf4");
 
         details = e.local_db().get_snapshot_details().get();
         BOOST_REQUIRE_EQUAL(details.size(), 4);
@@ -1048,6 +1060,31 @@ SEASTAR_TEST_CASE(snapshot_list_inexistent) {
 }
 
 
+// A virtual table has no sstables, so it has no directory. A snapshot of its
+// keyspace must skip it, and must not create a directory for it.
+SEASTAR_TEST_CASE(snapshot_skips_virtual_tables) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& db = e.local_db();
+        auto& virtual_tables = *e.get_system_keyspace().local().get_virtual_tables_registry();
+        BOOST_REQUIRE(!virtual_tables.empty());
+
+        replica::database::snapshot_keyspace_on_all_shards(e.db(), db::system_keyspace::NAME, "test", {}).get();
+
+        for (const auto& [id, vt] : virtual_tables) {
+            auto& cf = db.find_column_family(id);
+            const auto& dir = std::get<data_dictionary::storage_options::local>(cf.get_storage_options().value).dir;
+            BOOST_REQUIRE_MESSAGE(dir.empty(), fmt::format("Virtual table {}.{} has directory {}", cf.schema()->ks_name(), cf.schema()->cf_name(), dir));
+            auto uuid = id.to_sstring();
+            boost::erase_all(uuid, "-");
+            for (const auto& data_dir : db.get_config().data_file_directories()) {
+                auto table_dir = fs::path(data_dir) / cf.schema()->ks_name() / fmt::format("{}-{}", cf.schema()->cf_name(), uuid);
+                BOOST_REQUIRE_MESSAGE(!file_exists(table_dir.native()).get(), fmt::format("The snapshot created {}", table_dir));
+            }
+        }
+        BOOST_REQUIRE(!db.find_column_family(virtual_tables.begin()->first).get_snapshot_details().get().contains("test"));
+    });
+}
+
 SEASTAR_TEST_CASE(clear_snapshot) {
     return do_with_some_data_in_thread({"cf"}, [] (cql_test_env& e) {
         take_snapshot(e).get();
@@ -1075,6 +1112,7 @@ SEASTAR_TEST_CASE(clear_multiple_snapshots) {
     co_await do_with_some_data_in_thread({table_name}, [&] (cql_test_env& e) {
         auto& t = e.local_db().find_column_family(ks_name, table_name);
         auto tdir = table_dir(t);
+        auto id = t.schema()->id();
         auto snapshots_dir = tdir / sstables::snapshots_dir;
 
         for (auto i = 0; i < num_snapshots; i++) {
@@ -1121,6 +1159,10 @@ SEASTAR_TEST_CASE(clear_multiple_snapshots) {
         // clear all tags
         testlog.debug("Clearing all snapshots in {}.{} after it had been dropped", ks_name, table_name);
         e.local_db().clear_snapshot("", {ks_name}, table_name).get();
+        // clear_snapshot() leaves the table directory behind while sstables of
+        // the dropped table are not destroyed yet. The removal of the storage
+        // of the table removes it then.
+        e.local_db().await_table_directories_unused(ks_name, id).get();
 
         SCYLLA_ASSERT(!fs::exists(tdir));
 
@@ -1842,12 +1884,15 @@ static future<> test_drop_table_with_auto_snapshot(bool auto_snapshot) {
     db_cfg_ptr->auto_snapshot(auto_snapshot);
 
     co_await do_with_some_data({table_name}, [&] (cql_test_env& e) -> future<> {
-        auto cf_dir = table_dir(e.local_db().find_column_family(ks_name, table_name)).native();
+        auto& cf = e.local_db().find_column_family(ks_name, table_name);
+        auto cf_dir = table_dir(cf).native();
+        auto id = cf.schema()->id();
 
         // Pass `with_snapshot=true` to drop_table_on_all
         // to allow auto_snapshot (based on the configuration above).
         // The table directory should therefore exist after the table is dropped if auto_snapshot is disabled in the configuration.
         co_await replica::database::legacy_drop_table_on_all_shards(e.db(), e.get_system_keyspace(), ks_name, table_name, true);
+        co_await e.local_db().await_table_directories_unused(ks_name, id);
         auto cf_dir_exists = co_await file_exists(cf_dir);
         BOOST_REQUIRE_EQUAL(cf_dir_exists, auto_snapshot);
         co_return;
@@ -1867,12 +1912,15 @@ SEASTAR_TEST_CASE(drop_table_with_no_snapshot) {
     sstring table_name = "table_with_no_snapshot";
 
     co_await do_with_some_data({table_name}, [&] (cql_test_env& e) -> future<> {
-        auto cf_dir = table_dir(e.local_db().find_column_family(ks_name, table_name)).native();
+        auto& cf = e.local_db().find_column_family(ks_name, table_name);
+        auto cf_dir = table_dir(cf).native();
+        auto id = cf.schema()->id();
 
         // Pass `with_snapshot=false` to drop_table_on_all
         // to disallow auto_snapshot.
         // The table directory should therefore not exist after the table is dropped.
         co_await replica::database::legacy_drop_table_on_all_shards(e.db(), e.get_system_keyspace(), ks_name, table_name, false);
+        co_await e.local_db().await_table_directories_unused(ks_name, id);
         auto cf_dir_exists = co_await file_exists(cf_dir);
         BOOST_REQUIRE_EQUAL(cf_dir_exists, false);
         co_return;
@@ -1886,16 +1934,313 @@ SEASTAR_TEST_CASE(drop_table_with_explicit_snapshot) {
     co_await do_with_some_data({table_name}, [&] (cql_test_env& e) -> future<> {
         auto snapshot_tag = format("test-{}", db_clock::now().time_since_epoch().count());
         co_await take_snapshot(e, ks_name, table_name, snapshot_tag);
-        auto cf_dir = table_dir(e.local_db().find_column_family(ks_name, table_name)).native();
+        auto& cf = e.local_db().find_column_family(ks_name, table_name);
+        auto cf_dir = table_dir(cf).native();
+        auto id = cf.schema()->id();
 
         // With explicit snapshot and with_snapshot=false
         // dir should still be kept, regardless of the
         // with_snapshot parameter and auto_snapshot config.
         co_await replica::database::legacy_drop_table_on_all_shards(e.db(), e.get_system_keyspace(), ks_name, table_name, false);
+        co_await e.local_db().await_table_directories_unused(ks_name, id);
         auto cf_dir_exists = co_await file_exists(cf_dir);
         BOOST_REQUIRE_EQUAL(cf_dir_exists, true);
         co_return;
     });
+}
+
+// Checks that dropping a table keeps the files of its sstables that are still
+// referenced, and removes the table directory once the last of them is
+// released. Truncate deletes the sstables, but the files of each are removed
+// only when the last reference to it is dropped.
+SEASTAR_TEST_CASE(drop_table_with_held_sstables) {
+    sstring ks_name = "ks";
+    sstring table_name = "table_with_held_sstables";
+
+    co_await do_with_some_data({table_name}, [&] (cql_test_env& e) -> future<> {
+        auto& cf = e.local_db().find_column_family(ks_name, table_name);
+        auto cf_dir = table_dir(cf).native();
+        auto id = cf.schema()->id();
+        co_await replica::database::flush_table_on_all_shards(e.db(), ks_name, table_name);
+        using held_sstables = foreign_ptr<lw_shared_ptr<utils::chunked_vector<sstables::shared_sstable>>>;
+        auto held = co_await e.db().map([&] (replica::database& db) -> future<held_sstables> {
+            auto& cf = db.find_column_family(ks_name, table_name);
+            co_return make_foreign(make_lw_shared(co_await cf.take_sstable_set_snapshot()));
+        });
+        BOOST_REQUIRE(std::ranges::any_of(held, [] (const held_sstables& ssts) { return !ssts->empty(); }));
+
+        co_await replica::database::legacy_drop_table_on_all_shards(e.db(), e.get_system_keyspace(), ks_name, table_name, false);
+
+        auto files_exist = co_await map_reduce(held, [] (held_sstables& ssts) {
+            return smp::submit_to(ssts.get_owner_shard(), [&ssts] () -> future<bool> {
+                for (auto& sst : *ssts) {
+                    for (auto component : {sstables::component_type::TemporaryTOC, sstables::component_type::Data}) {
+                        if (!co_await file_exists(fmt::to_string(sst->get_filename(component)))) {
+                            co_return false;
+                        }
+                    }
+                }
+                co_return true;
+            });
+        }, true, std::logical_and<bool>());
+        BOOST_REQUIRE(files_exist);
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+
+        co_await parallel_for_each(held, [] (held_sstables& ssts) {
+            return smp::submit_to(ssts.get_owner_shard(), [&ssts] {
+                ssts->clear();
+            });
+        });
+        co_await e.local_db().await_table_directories_unused(ks_name, id);
+        BOOST_REQUIRE(!co_await file_exists(cf_dir));
+    });
+}
+
+// Checks that creating a table with the ID of a dropped table, as restoring
+// the schema.cql of a snapshot does, doesn't wait for the removal of the
+// storage of the dropped table, which waits until every sstable of the
+// dropped table is released. Both tables use the same directory. The removal
+// finds the table open again, and leaves the directory to the new table. The
+// files of the sstables of the dropped table are removed once they are
+// released.
+SEASTAR_TEST_CASE(recreate_dropped_table_with_held_sstables) {
+    sstring ks_name = "ks";
+    sstring table_name = "recreated_table";
+    tmpdir data_dir;
+    auto cfg = make_shared<db::config>();
+    cfg->data_file_directories({data_dir.path().string()}, db::config::config_source::CommandLine);
+    cfg->auto_snapshot.set(false);
+
+    co_await do_with_some_data({table_name}, [&] (cql_test_env& e) -> future<> {
+        auto& cf = e.local_db().find_column_family(ks_name, table_name);
+        auto cf_dir = table_dir(cf).native();
+        auto id = cf.schema()->id();
+        co_await replica::database::flush_table_on_all_shards(e.db(), ks_name, table_name);
+        using held_sstables = foreign_ptr<lw_shared_ptr<utils::chunked_vector<sstables::shared_sstable>>>;
+        auto held = co_await e.db().map([&] (replica::database& db) -> future<held_sstables> {
+            auto& cf = db.find_column_family(ks_name, table_name);
+            co_return make_foreign(make_lw_shared(co_await cf.take_sstable_set_snapshot()));
+        });
+        BOOST_REQUIRE(std::ranges::any_of(held, [] (const held_sstables& ssts) { return !ssts->empty(); }));
+        std::vector<std::string> held_data_files;
+        for (auto& ssts : held) {
+            auto files = co_await smp::submit_to(ssts.get_owner_shard(), [&ssts] {
+                return *ssts | std::views::transform([] (const sstables::shared_sstable& sst) {
+                    return fmt::to_string(sst->get_filename(sstables::component_type::Data));
+                }) | std::ranges::to<std::vector<std::string>>();
+            });
+            std::ranges::move(files, std::back_inserter(held_data_files));
+        }
+        auto held_data_files_exist = [&] () -> future<size_t> {
+            co_return co_await map_reduce(held_data_files, [] (const std::string& f) { return file_exists(f); }, size_t(0), std::plus<size_t>());
+        };
+
+        co_await e.execute_cql(format("DROP TABLE {}.{}", ks_name, table_name));
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+        BOOST_REQUIRE_EQUAL(co_await held_data_files_exist(), held_data_files.size());
+
+        co_await e.execute_cql(format("CREATE TABLE {}.{} (p int PRIMARY KEY) WITH ID = {}", ks_name, table_name, id));
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+
+        co_await parallel_for_each(held, [] (held_sstables& ssts) {
+            return smp::submit_to(ssts.get_owner_shard(), [&ssts] {
+                ssts->clear();
+            });
+        });
+        // The new table took the storage over, so the last handle of the
+        // dropped table doesn't remove the directory.
+        // The files of the sstables of the dropped table are removed when the
+        // sstables are destroyed, in the background.
+        while (co_await held_data_files_exist()) {
+            co_await seastar::yield();
+        }
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+
+        // The new table can write sstables to its directory.
+        co_await e.execute_cql(format("INSERT INTO {}.{} (p) VALUES (1)", ks_name, table_name));
+        co_await replica::database::flush_table_on_all_shards(e.db(), ks_name, table_name);
+        auto sstables = co_await e.db().map_reduce0([&] (replica::database& db) {
+            return db.find_column_family(ks_name, table_name).sstables_count();
+        }, size_t(0), std::plus<size_t>());
+        BOOST_REQUIRE(sstables > 0);
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+    }, false, cfg);
+}
+
+// Checks that clear_snapshot() leaves the directory of a dropped table while
+// sstables of the table are still referenced, also when the drop failed after
+// truncate, so that no removal of the storage of the table is pending.
+SEASTAR_TEST_CASE(clear_snapshot_of_failed_drop_with_held_sstables) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    co_return;
+#endif
+    sstring ks_name = "ks";
+    sstring table_name = "failed_drop_table";
+    tmpdir data_dir;
+    auto cfg = make_shared<db::config>();
+    cfg->data_file_directories({data_dir.path().string()}, db::config::config_source::CommandLine);
+    cfg->auto_snapshot.set(false);
+
+    co_await do_with_some_data({table_name}, [&] (cql_test_env& e) -> future<> {
+        auto& cf = e.local_db().find_column_family(ks_name, table_name);
+        auto cf_dir = table_dir(cf).native();
+        auto id = cf.schema()->id();
+        co_await replica::database::flush_table_on_all_shards(e.db(), ks_name, table_name);
+        using held_sstables = foreign_ptr<lw_shared_ptr<utils::chunked_vector<sstables::shared_sstable>>>;
+        auto held = co_await e.db().map([&] (replica::database& db) -> future<held_sstables> {
+            auto& cf = db.find_column_family(ks_name, table_name);
+            co_return make_foreign(make_lw_shared(co_await cf.take_sstable_set_snapshot()));
+        });
+        BOOST_REQUIRE(std::ranges::any_of(held, [] (const held_sstables& ssts) { return !ssts->empty(); }));
+
+        utils::get_local_injector().enable("cleanup_drop_table_fail", true);
+        auto dropped = co_await coroutine::as_future(replica::database::legacy_drop_table_on_all_shards(e.db(), e.get_system_keyspace(), ks_name, table_name, false));
+        BOOST_REQUIRE(dropped.failed());
+        dropped.ignore_ready_future();
+
+        co_await e.local_db().clear_snapshot("", {ks_name}, table_name);
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+        // Truncate deleted the held sstables, but their files stay until they
+        // are released.
+        auto files_exist = co_await map_reduce(held, [] (held_sstables& ssts) {
+            return smp::submit_to(ssts.get_owner_shard(), [&ssts] () -> future<bool> {
+                for (auto& sst : *ssts) {
+                    for (auto component : {sstables::component_type::TemporaryTOC, sstables::component_type::Data}) {
+                        if (!co_await file_exists(fmt::to_string(sst->get_filename(component)))) {
+                            co_return false;
+                        }
+                    }
+                }
+                co_return true;
+            });
+        }, true, std::logical_and<bool>());
+        BOOST_REQUIRE(files_exist);
+
+        co_await parallel_for_each(held, [] (held_sstables& ssts) {
+            return smp::submit_to(ssts.get_owner_shard(), [&ssts] {
+                ssts->clear();
+            });
+        });
+        co_await e.local_db().await_table_directories_unused(ks_name, id);
+        // The drop failed, so the storage is not marked as dropped, and its
+        // last user left the directory.
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+        co_await e.local_db().clear_snapshot("", {ks_name}, table_name);
+        BOOST_REQUIRE(!co_await file_exists(cf_dir));
+    }, false, cfg);
+}
+
+// Checks that clear_snapshot() leaves the directory of a table that is
+// dropped but not stopped yet, and that the table can still flush. Drop table
+// removes the table from the metadata before it truncates and stops it, and
+// clear_snapshot() sees the table as dropped from then on.
+SEASTAR_TEST_CASE(clear_snapshot_during_drop_table_cleanup) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    co_return;
+#endif
+    sstring ks_name = "ks";
+    sstring table_name = "dropped_running_table";
+    tmpdir data_dir;
+    auto cfg = make_shared<db::config>();
+    cfg->data_file_directories({data_dir.path().string()}, db::config::config_source::CommandLine);
+    cfg->auto_snapshot.set(false);
+
+    co_await do_with_some_data({table_name}, [&] (cql_test_env& e) -> future<> {
+        auto& cf = e.local_db().find_column_family(ks_name, table_name);
+        auto cf_dir = table_dir(cf).native();
+        auto id = cf.schema()->id();
+        // The table is not found by name once it is dropped, so hold it.
+        auto tables = co_await e.db().map([&] (replica::database& db) {
+            return make_foreign(db.find_column_family(ks_name, table_name).shared_from_this());
+        });
+
+        static constexpr auto injection = "cleanup_drop_table_wait";
+        utils::get_local_injector().enable(injection);
+        auto dropped = replica::database::legacy_drop_table_on_all_shards(e.db(), e.get_system_keyspace(), ks_name, table_name, false);
+        while (utils::get_local_injector().enter_count(injection) == 0) {
+            co_await seastar::yield();
+        }
+        // The table is dropped from the metadata, but still running.
+        BOOST_REQUIRE_THROW(e.local_db().find_column_family(ks_name, table_name), data_dictionary::no_such_column_family);
+        co_await e.local_db().clear_snapshot("", {ks_name}, table_name);
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+
+        // do_with_some_data() wrote rows that are not flushed yet.
+        co_await parallel_for_each(tables, [] (auto& t) {
+            return smp::submit_to(t.get_owner_shard(), [&t] { return t->flush(); });
+        });
+        auto sstables = co_await map_reduce(tables, [] (auto& t) {
+            return smp::submit_to(t.get_owner_shard(), [&t] { return t->sstables_count(); });
+        }, size_t(0), std::plus<size_t>());
+        BOOST_REQUIRE(sstables > 0);
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+
+        utils::get_local_injector().receive_message(injection);
+        co_await std::move(dropped);
+        utils::get_local_injector().disable(injection);
+        tables.clear();
+        co_await e.local_db().await_table_directories_unused(ks_name, id);
+        BOOST_REQUIRE(!co_await file_exists(cf_dir));
+    }, false, cfg);
+}
+
+// Checks that creating a table with the ID of a dropped table, but under
+// another name, creates the directory of the new table, even if sstables of
+// the dropped table are still held. The two tables have different
+// directories, since the name of the directory contains the name of the
+// table. The directory of the dropped table is removed once its sstables are
+// released.
+SEASTAR_TEST_CASE(recreate_dropped_table_under_another_name_with_held_sstables) {
+    sstring ks_name = "ks";
+    sstring old_name = "renamed_table_old";
+    sstring new_name = "renamed_table_new";
+    tmpdir data_dir;
+    auto cfg = make_shared<db::config>();
+    cfg->data_file_directories({data_dir.path().string()}, db::config::config_source::CommandLine);
+    cfg->auto_snapshot.set(false);
+
+    co_await do_with_some_data({old_name}, [&] (cql_test_env& e) -> future<> {
+        auto& cf = e.local_db().find_column_family(ks_name, old_name);
+        auto old_dir = table_dir(cf);
+        auto id = cf.schema()->id();
+        co_await replica::database::flush_table_on_all_shards(e.db(), ks_name, old_name);
+        using held_sstables = foreign_ptr<lw_shared_ptr<utils::chunked_vector<sstables::shared_sstable>>>;
+        auto held = co_await e.db().map([&] (replica::database& db) -> future<held_sstables> {
+            auto& cf = db.find_column_family(ks_name, old_name);
+            co_return make_foreign(make_lw_shared(co_await cf.take_sstable_set_snapshot()));
+        });
+        BOOST_REQUIRE(std::ranges::any_of(held, [] (const held_sstables& ssts) { return !ssts->empty(); }));
+
+        co_await e.execute_cql(format("DROP TABLE {}.{}", ks_name, old_name));
+        BOOST_REQUIRE(co_await file_exists(old_dir.native()));
+
+        co_await e.execute_cql(format("CREATE TABLE {}.{} (p int PRIMARY KEY) WITH ID = {}", ks_name, new_name, id));
+        auto new_dir = table_dir(e.local_db().find_column_family(ks_name, new_name));
+        BOOST_REQUIRE_NE(new_dir, old_dir);
+        BOOST_REQUIRE(co_await file_exists(new_dir.native()));
+
+        // The new table can write sstables to its directory.
+        co_await e.execute_cql(format("INSERT INTO {}.{} (p) VALUES (1)", ks_name, new_name));
+        co_await replica::database::flush_table_on_all_shards(e.db(), ks_name, new_name);
+        auto sstables = co_await e.db().map_reduce0([&] (replica::database& db) {
+            return db.find_column_family(ks_name, new_name).sstables_count();
+        }, size_t(0), std::plus<size_t>());
+        BOOST_REQUIRE(sstables > 0);
+
+        // The last handle of the dropped table removes its directory, in
+        // the background, and leaves the directory of the new table.
+        co_await parallel_for_each(held, [] (held_sstables& ssts) {
+            return smp::submit_to(ssts.get_owner_shard(), [&ssts] {
+                ssts->clear();
+            });
+        });
+        co_await seastar::async([&] {
+            BOOST_REQUIRE(eventually_true([&] { return !file_exists(old_dir.native()).get(); }));
+        });
+        BOOST_REQUIRE(co_await file_exists(new_dir.native()));
+    }, false, cfg);
 }
 
 SEASTAR_TEST_CASE(mutation_dump_generated_schema_deterministic_id_version) {
@@ -1907,6 +2252,76 @@ SEASTAR_TEST_CASE(mutation_dump_generated_schema_deterministic_id_version) {
     BOOST_REQUIRE_EQUAL(os1->version(), os2->version());
 
     return make_ready_future<>();
+}
+
+// Checks that creating a table with the ID of a dropped table waits for a
+// removal of the storage of the dropped table that already found the storage
+// unused. Otherwise the removal could remove the directory of the new table.
+SEASTAR_TEST_CASE(recreate_dropped_table_during_storage_removal) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    co_return;
+#endif
+    sstring ks_name = "ks";
+    sstring table_name = "recreated_during_removal";
+    tmpdir data_dir;
+    auto cfg = make_shared<db::config>();
+    cfg->data_file_directories({data_dir.path().string()}, db::config::config_source::CommandLine);
+    cfg->auto_snapshot.set(false);
+
+    co_await do_with_some_data({table_name}, [&] (cql_test_env& e) -> future<> {
+        auto& cf = e.local_db().find_column_family(ks_name, table_name);
+        auto cf_dir = table_dir(cf).native();
+        auto id = cf.schema()->id();
+        // Held sstables keep the storage in use past the drop, so that their
+        // release removes the directory, in the background.
+        co_await replica::database::flush_table_on_all_shards(e.db(), ks_name, table_name);
+        using held_sstables = foreign_ptr<lw_shared_ptr<utils::chunked_vector<sstables::shared_sstable>>>;
+        auto held = co_await e.db().map([&] (replica::database& db) -> future<held_sstables> {
+            auto& cf = db.find_column_family(ks_name, table_name);
+            co_return make_foreign(make_lw_shared(co_await cf.take_sstable_set_snapshot()));
+        });
+        BOOST_REQUIRE(std::ranges::any_of(held, [] (const held_sstables& ssts) { return !ssts->empty(); }));
+
+        co_await e.execute_cql(format("DROP TABLE {}.{}", ks_name, table_name));
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+
+        static constexpr auto injection = "storage_manager_remove_table_directories_wait";
+        utils::get_local_injector().enable(injection);
+        co_await parallel_for_each(held, [] (held_sstables& ssts) {
+            return smp::submit_to(ssts.get_owner_shard(), [&ssts] {
+                ssts->clear();
+            });
+        });
+        while (utils::get_local_injector().enter_count(injection) == 0) {
+            co_await seastar::yield();
+        }
+
+        // The injection is entered right before the create waits for the
+        // removal.
+        static constexpr auto acquire_injection = "storage_manager_acquire_table_directories";
+        utils::get_local_injector().enable(acquire_injection);
+        auto created = e.execute_cql(format("CREATE TABLE {}.{} (p int PRIMARY KEY) WITH ID = {}", ks_name, table_name, id));
+        while (utils::get_local_injector().enter_count(acquire_injection) == 0) {
+            co_await seastar::yield();
+        }
+        utils::get_local_injector().disable(acquire_injection);
+        BOOST_REQUIRE(!created.available());
+        BOOST_REQUIRE(!co_await e.db().map_reduce0([id] (replica::database& db) { return db.column_family_exists(id); }, false, std::logical_or<bool>()));
+
+        utils::get_local_injector().receive_message(injection);
+        co_await std::move(created);
+        utils::get_local_injector().disable(injection);
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+
+        co_await e.execute_cql(format("INSERT INTO {}.{} (p) VALUES (1)", ks_name, table_name));
+        co_await replica::database::flush_table_on_all_shards(e.db(), ks_name, table_name);
+        auto sstables = co_await e.db().map_reduce0([&] (replica::database& db) {
+            return db.find_column_family(ks_name, table_name).sstables_count();
+        }, size_t(0), std::plus<size_t>());
+        BOOST_REQUIRE(sstables > 0);
+        BOOST_REQUIRE(co_await file_exists(cf_dir));
+    }, false, cfg);
 }
 
 SEASTAR_TEST_CASE(enable_drained_compaction_manager) {

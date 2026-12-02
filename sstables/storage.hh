@@ -23,6 +23,7 @@
 #include "schema/schema_fwd.hh"
 #include "seastarx.hh"
 #include "sstables/shared_sstable.hh"
+#include "sstables/table_storage_handle.hh"
 #include "sstables/component_type.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/types.hh"
@@ -115,6 +116,9 @@ struct clone_from_cfg {
     // The schema of the destination table. Filesystem storage only: it creates the
     // sstable it streams the components into. Object storage has the schema already.
     schema_ptr schema = {};
+    // The handle to the storage of the destination table. Filesystem storage only:
+    // the sstable it streams the components into holds it.
+    table_storage_handle_ptr table_storage_handle = {};
 };
 
 class storage {
@@ -158,6 +162,12 @@ public:
     virtual future<> change_state(const sstable& sst, sstable_state to, generation_type generation, delayed_commit_changes* delay) = 0;
     // runs in async context
     virtual void open(sstable& sst) = 0;
+    // Records durably that the sstable is deleted. sstable::unlink() marks the
+    // sstable for deletion before it calls wipe(). If wipe() leaves all the
+    // files on storage, it keeps the mark, and destroy() deletes them.
+    // Otherwise, it clears the mark.
+    // With `deletion` set, the files must survive until destroy(), because
+    // readers may still hold the sstable.
     // Must never return an exceptional future when `deletion` is null:
     // implementations are expected to catch and log any errors internally.
     // With `deletion` set, a failure that may leave the sstable on storage is
@@ -168,6 +178,8 @@ public:
     virtual future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const = 0;
     virtual future<data_source> make_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt) const = 0;
     virtual future<data_sink> make_component_sink(sstable& sst, component_type type, open_flags oflags, file_output_stream_options options) = 0;
+    // Called when the last reference to the sstable is dropped. Deletes the
+    // files of an sstable that is marked for deletion.
     virtual future<> destroy(const sstable& sst) = 0;
     virtual std::unique_ptr<atomic_deletion_impl> make_atomic_deletion_impl() const = 0;
     virtual bool operator==(const storage&) const noexcept = 0;
@@ -239,8 +251,12 @@ future<> delete_object_storage_components(object_storage_client& client, sstring
         sstring prefix, sstable_id sid, sstable_version_types version,
         seastar::abort_source* as = nullptr, bool log_errors = false);
 
-future<lw_shared_ptr<const data_dictionary::storage_options>> init_table_storage(const sstables_manager&, const schema&, const data_dictionary::storage_options& so);
-future<> destroy_table_storage(const data_dictionary::storage_options& so);
+// Returns the storage options of a table, given the storage options of its
+// keyspace. For local storage, they name the directory of the table.
+lw_shared_ptr<const data_dictionary::storage_options> make_table_storage_options(const sstables_manager&, const schema&, const data_dictionary::storage_options& keyspace_so);
+// Creates the directory of a table in every data directory, see
+// get_local_directories().
+future<> init_table_directories(const std::vector<std::filesystem::path>& dirs);
 future<> init_keyspace_storage(const sstables_manager&, const data_dictionary::storage_options& so, sstring ks_name);
 
 std::vector<std::filesystem::path> get_local_directories(const std::vector<sstring>& data_file_directories, const data_dictionary::storage_options::local& so);

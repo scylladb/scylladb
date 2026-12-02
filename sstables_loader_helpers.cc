@@ -43,6 +43,7 @@ static future<minimal_sst_info> download_sstable(replica::table& table, const ss
         .may_use_reference_sharing = !snapshot_tag.empty() && sst_manager.get_features().sstable_reference_sharing,
         .snapshot_tag = snapshot_tag,
         .schema = table.schema(),
+        .table_storage_handle = table.get_table_storage(),
     });
     logger.debug("SSTable gen={} sid={} restored from sid={}: shard {}", gen, desc.sid, *source_sid, shards.front());
     co_return minimal_sst_info{shards.front(), gen, desc.version, desc.format, desc.sid, *source_sid};
@@ -64,7 +65,7 @@ future<sstables::shared_sstable> attach_downloaded_sstable(replica::table& table
     logger.debug("Adding downloaded SSTable gen={} to the table {}.{} on shard {}", min_info.generation, table.schema()->ks_name(), table.schema()->cf_name(), this_shard_id());
     auto& sst_manager = table.get_sstables_manager();
     auto sst = sst_manager.make_sstable(
-        table.schema(), table.get_storage_options(), min_info.generation, min_info.sid, sstables::sstable_state::normal, min_info.version, min_info.format);
+        table.schema(), table.get_table_storage(), min_info.generation, min_info.sid, sstables::sstable_state::normal, min_info.version, min_info.format);
     sst->set_sstable_level(0);
     auto units = co_await sst_manager.dir_semaphore().get_units(1);
     // The sstable was downloaded for this shard, which is why it was submitted here,

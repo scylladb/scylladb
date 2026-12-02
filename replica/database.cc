@@ -492,7 +492,7 @@ database::database(const db::config& cfg, database_config dbcfg, service::migrat
     , _corrupt_data_handler(std::make_unique<db::system_table_corrupt_data_handler>(db::system_table_corrupt_data_handler::config{.entry_ttl = std::chrono::days(10)}, db::corrupt_data_handler::register_metrics::yes))
     , _nop_corrupt_data_handler(std::make_unique<db::nop_corrupt_data_handler>(db::corrupt_data_handler::register_metrics::no))
     , _user_sstables_manager(std::make_unique<sstables::sstables_manager>("user", *_large_data_handler, *_corrupt_data_handler, configure_sstables_manager(_cfg, dbcfg), feat, _row_cache_tracker, sst_dir_sem, [&stm]{ return stm.get()->get_my_id(); }, scf, abort, _cfg.extensions().sstable_file_io_extensions(), dbcfg.maintenance_scheduling_group, &sstm))
-    , _system_sstables_manager(std::make_unique<sstables::sstables_manager>("system", *_nop_large_data_handler, *_nop_corrupt_data_handler, configure_sstables_manager(_cfg, dbcfg), feat, _row_cache_tracker, sst_dir_sem, [&stm]{ return stm.get()->get_my_id(); }, scf, abort, _cfg.extensions().sstable_file_io_extensions(), dbcfg.maintenance_scheduling_group))
+    , _system_sstables_manager(std::make_unique<sstables::sstables_manager>("system", *_nop_large_data_handler, *_nop_corrupt_data_handler, configure_sstables_manager(_cfg, dbcfg), feat, _row_cache_tracker, sst_dir_sem, [&stm]{ return stm.get()->get_my_id(); }, scf, abort, _cfg.extensions().sstable_file_io_extensions(), dbcfg.maintenance_scheduling_group, &sstm))
     , _result_memory_limiter(dbcfg.available_memory / 10)
     , _data_listeners(std::make_unique<db::data_listeners>())
     , _mnotifier(mn)
@@ -1229,7 +1229,7 @@ std::optional<table_id> database::get_base_table_for_tablet_colocation(const sch
 }
 
 future<> database::create_local_system_table(
-        schema_ptr table, bool write_in_user_memory, locator::effective_replication_map_factory& erm_factory) {
+        schema_ptr table, bool write_in_user_memory, locator::effective_replication_map_factory& erm_factory, bool with_storage) {
     auto ks_name = table->ks_name();
     if (!has_keyspace(ks_name)) {
         bool durable = _cfg.data_file_directories().size() > 0;
@@ -1252,10 +1252,15 @@ future<> database::create_local_system_table(
         cfg.memtable_scheduling_group = default_scheduling_group();
         cfg.memtable_to_cache_scheduling_group = default_scheduling_group();
     }
+    // A table without storage keeps the storage options of its keyspace,
+    // which name no directory. So snapshots skip it.
+    auto storage_handle = with_storage
+            ? co_await open_table_storage(*table, ks.metadata()->get_storage_options())
+            : get_sstables_manager(*table).attach_table_storage(*table, ks.metadata()->get_storage_options_ptr());
     auto lock = co_await get_tables_metadata().hold_write_lock();
     std::exception_ptr ex;
     try {
-        add_column_family(ks, table, std::move(cfg), replica::database::is_new_cf::no);
+        add_column_family(ks, table, std::move(cfg), std::move(storage_handle), replica::database::is_new_cf::no);
     } catch (...) {
         ex = std::current_exception();
     }
@@ -1275,7 +1280,7 @@ db::commitlog* database::commitlog_for(const schema_ptr& schema) {
         : _commitlog.get();
 }
 
-void database::add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata, std::optional<service::storage_mode> storage_mode) {
+void database::add_column_family(keyspace& ks, schema_ptr schema, column_family::config cfg, sstables::table_storage_handle_ptr storage_handle, is_new_cf is_new, locator::token_metadata_ptr not_commited_new_metadata, std::optional<service::storage_mode> storage_mode) {
     schema = local_schema_registry().learn(schema);
     auto&& rs = ks.get_replication_strategy();
     locator::effective_replication_map_ptr erm;
@@ -1310,7 +1315,7 @@ void database::add_column_family(keyspace& ks, schema_ptr schema, column_family:
 
     // avoid self-reporting
     auto& sst_manager = get_sstables_manager(*schema);
-    auto cf = make_lw_shared<column_family>(schema, std::move(cfg), ks.metadata()->get_storage_options_ptr(), _compaction_manager,
+    auto cf = make_lw_shared<column_family>(schema, std::move(cfg), std::move(storage_handle), _compaction_manager,
             schema->logstor_enabled() ? _logstor.get() : nullptr, sst_manager, *_cl_stats, _row_cache_tracker, erm, &ks);
     cf->set_durable_writes(ks.metadata()->durable_writes());
 
@@ -1333,18 +1338,17 @@ void database::add_column_family(keyspace& ks, schema_ptr schema, column_family:
     schema->registry_entry()->mark_synced();
 }
 
-future<> database::make_column_family_directory(schema_ptr schema) {
-    auto& cf = find_column_family(schema);
-    cf.get_index_manager().reload();
-    co_await cf.init_storage();
+future<sstables::table_storage_handle_ptr> database::open_table_storage(const schema& s, const data_dictionary::storage_options& keyspace_so) {
+    return get_sstables_manager(s).open_table_storage(s, keyspace_so);
 }
 
 future<> database::add_column_family_and_make_directory(schema_ptr schema, is_new_cf is_new, std::optional<service::storage_mode> storage_mode) {
+    auto storage_handle = co_await open_table_storage(*schema, find_keyspace(schema->ks_name()).metadata()->get_storage_options());
     auto lock = co_await get_tables_metadata().hold_write_lock();
     auto& ks = find_keyspace(schema->ks_name());
     std::exception_ptr ex;
     try {
-        add_column_family(ks, schema, ks.make_column_family_config(*schema, *this), is_new, nullptr, storage_mode);
+        add_column_family(ks, schema, ks.make_column_family_config(*schema, *this), std::move(storage_handle), is_new, nullptr, storage_mode);
     } catch (...) {
         ex = std::current_exception();
     }
@@ -1356,7 +1360,7 @@ future<> database::add_column_family_and_make_directory(schema_ptr schema, is_ne
     if (ex) {
         co_await coroutine::return_exception_ptr(std::move(ex));
     }
-    co_await make_column_family_directory(schema);
+    find_column_family(schema).get_index_manager().reload();
 }
 
 bool database::update_column_family(schema_ptr new_schema) {
@@ -1483,6 +1487,10 @@ void database::drop_table(sharded<database>& sharded_db,
 
 future<> database::cleanup_drop_table_on_all_shards(sharded<database>& sharded_db, sharded<db::system_keyspace>& sys_ks,
         bool with_snapshot, global_table_ptr& table_shards) {
+    auto id = table_shards->schema()->id();
+    // The table is removed from the metadata, but still running. Lets a test
+    // act on it in this state.
+    co_await utils::get_local_injector().inject("cleanup_drop_table_wait", utils::wait_for_message(60s));
     co_await sharded_db.invoke_on_all([&] (database& db) -> future<> {
         auto& cf = *table_shards;
         auto uuid = cf.schema()->id();
@@ -1514,8 +1522,25 @@ future<> database::cleanup_drop_table_on_all_shards(sharded<database>& sharded_d
         return table_shards->stop();
     });
     f.get(); // re-throw exception from truncate() if any
-    co_await sys_ks.local().remove_truncation_records(table_shards->schema()->id());
-    co_await table_shards->destroy_storage();
+    utils::get_local_injector().inject("cleanup_drop_table_fail", [] {
+        throw std::runtime_error("cleanup_drop_table_fail injection");
+    });
+    co_await sys_ks.local().remove_truncation_records(id);
+    // If a step above fails, the directories of the table are not marked as
+    // dropped, so nothing removes them when their last user releases them.
+    // A later clear_snapshot() can remove them.
+    //
+    // Truncate deletes the sstables of the table, but the files of each are
+    // removed only when the last reference to it is dropped. References can
+    // be held outside of the table, for an unbounded time. So the sstables
+    // manager removes the directories of the table only once they have no
+    // user on any shard: here if they have none, otherwise when the last user
+    // releases them.
+    co_await sharded_db.local().get_sstables_manager(*table_shards->schema()).drop_table_directories(id, table_shards->get_storage_options());
+}
+
+future<> database::await_table_directories_unused(std::string_view ks_name, table_id id) {
+    return get_sstables_manager(ks_name).await_table_directories_unused(id);
 }
 
 future<> database::legacy_drop_table_on_all_shards(sharded<database>& sharded_db, sharded<db::system_keyspace>& sys_ks,
@@ -1786,14 +1811,6 @@ keyspace::make_column_family_config(const schema& s, const database& db) const {
     };
 
     return cfg;
-}
-
-future<> table::init_storage() {
-    _storage_opts = co_await _sstables_manager.init_table_storage(*_schema, *_storage_opts);
-}
-
-future<> table::destroy_storage() {
-    return _sstables_manager.destroy_table_storage(*_storage_opts);
 }
 
 column_family& database::find_column_family(const schema_ptr& schema) {
@@ -3684,14 +3701,31 @@ future<> database::clear_snapshot(sstring tag, std::vector<sstring> keyspace_nam
                         auto id_opt = _tables_metadata.get_table_id_if_exists(std::make_pair(ks_name, cf_name));
                         auto dropped = !id_opt || (cf_uuid != id_opt);
                         if (dropped) {
-                            dblog.info("Removing dropped table dir {}", table_dir);
-                            sstables::remove_table_directory_if_has_no_snapshots(table_dir).get();
+                            remove_dropped_table_dir(ks_name, cf_uuid, table_dir).get();
                         }
                     }
                 }
             }
         });
     });
+}
+
+future<> database::remove_dropped_table_dir(sstring ks_name, table_id id, fs::path table_dir) {
+    // The sstables manager is chosen by the name of the keyspace, as it is
+    // when the table is created and dropped. The choice doesn't change the
+    // result: the users of the directories of every table are tracked in one
+    // place, which every sstables manager asks.
+    auto unused = co_await get_sstables_manager(ks_name).remove_table_directory_if_unused(id, table_dir);
+    if (!unused) {
+        // The table may still be running: drop table removes it from the
+        // metadata before it truncates and stops it. Or callers may still
+        // hold sstables of the table, and need their files. Drop table marks
+        // the directories as dropped once the table is stopped, and the last
+        // user removes the directory then. No other clear_snapshot() is
+        // needed for that. Only if drop table failed, the directory stays
+        // until a later clear_snapshot().
+        dblog.info("Leaving dropped table dir {} behind, because it is in use", table_dir);
+    }
 }
 
 future<> database::flush_non_system_column_families() {
