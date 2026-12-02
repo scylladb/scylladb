@@ -1359,6 +1359,14 @@ async def test_restore_tablets_abort(build_mode: str, manager: ScyllaClusterMana
         await wait_for_no_transitions(manager, cql, ks)
         assert not await repair_requests(manager, cql, servers[0], ks), 'The restore left repair requests behind'
 
+        # A new restore of the same snapshot must not be affected by the aborted one (SCYLLADB-4472).
+        logger.info(f'Restore again via {servers[0].ip_addr}')
+        tid = await manager.api.restore_tablets(servers[0].ip_addr, ks, 'test', snap_name, servers[0].datacenter, object_storage.address, object_storage.bucket_name, manifests)
+        status = await manager.api.wait_task(servers[0].ip_addr, tid)
+        assert status is not None and status['state'] == 'done', f"Restore after an aborted one failed: {status}"
+        restored = {x.pk: x.value for x in await cql.run_async(f"SELECT pk, value FROM {ks}.test;")}
+        assert restored == {str(i): i for i in range(num_keys)}, f'Unexpected contents of {ks}.test after the second restore: {len(restored)} rows'
+
 
 # The tests below cover repairing each tablet after it is restored (SCYLLADB-1997).
 # rf=2 across two racks: a repair needs a second replica to compare against.
