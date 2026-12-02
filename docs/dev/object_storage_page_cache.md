@@ -6,7 +6,32 @@ object store. See the [CQL extensions](../cql/cql-extensions.md) for the
 option, and the [administration guide](../operating-scylla/admin.rst) for its
 configuration and metrics. The code is in the files named
 `*object_storage_page_cache*`, each of which starts with a comment explaining
-its part. This document explains how the parts fit together.
+its part. This document explains how to use the cache, how the parts fit
+together, and what its metrics tell.
+
+## Using the cache
+
+A keyspace on object storage (which must use tablets) uses the cache if it is
+created with it:
+
+```cql
+CREATE KEYSPACE ks
+    WITH REPLICATION = { 'class' : 'NetworkTopologyStrategy', 'replication_factor' : 3 }
+    AND STORAGE = { 'type' : 'S3', 'endpoint' : '...', 'bucket' : '...', 'disk_cache' : 'pages' }
+    AND TABLETS = { 'enabled' : true };
+```
+
+The option can't be added or removed later with `ALTER KEYSPACE`. The cache of
+each node is limited by the cluster config option
+`object_storage_page_cache_size_in_mb` (default 10 GiB), divided equally among
+its shards. Only the user's reads add pages to the cache:
+a `SELECT ... BYPASS CACHE` - say, of a full scan, which would otherwise fill
+the cache with pages which won't be read again - reads the pages which are
+cached but doesn't add any. Memtable flushes cache the sstables they write only
+for the tables for which the cluster config option
+`object_storage_page_cache_populate_on_flush` is true (see "Caching on flush"
+below). The [administration guide](../operating-scylla/admin.rst) describes
+all of these, and how much disk space the cache takes.
 
 ## The tables
 
@@ -491,3 +516,68 @@ full. A read which misses caches the pages it reads before it returns them, so
 the pages are written only if there is memory for them at once: otherwise they
 aren't cached, and the `unwritten_pages` metric counts them. The hits are
 recorded in the background anyway.
+
+## Metrics
+
+The [administration guide](../operating-scylla/admin.rst) lists the cache's
+metrics, named `scylla_object_storage_page_cache_*`. They are per shard, and
+each shard's cache is separate, with its own share of the node's size, so
+summing a metric over the shards gives the node's. The counters are exported
+only once they aren't zero (`set_skip_when_empty()`): every node has a cache,
+and a node without a keyspace with `disk_cache` exports only its gauges. This
+section explains what they tell, together.
+
+### Does the cache help?
+
+* The **hit ratio** of the reads which may populate the cache is
+  `hits / (hits + misses)`, both with `reads="populating"`. These count pages,
+  not requests: a page is a miss if it wasn't cached - or if it followed a
+  page which wasn't cached, in the same read, which fetched the rest of its
+  range from the object store with one request (see "Pages" above).
+* `object_reads` is the requests which the reads through the cache sent to the
+  object store: the requests which the cache didn't save. The object storage
+  client's `scylla_object_storage_total_read_requests` counts all of the
+  node's requests, including those which don't read through the cache, such
+  as the reads of the small components of an sstable when it is opened.
+* `object_read_bytes / object_reads` is the average size of a request: large
+  requests are of scans and reads of large partitions, which read the rest of
+  their range with one request after a miss.
+* The per-table `scylla_column_family_page_cache_*` metrics, when per-table
+  metrics are enabled, show which tables' reads hit or miss.
+
+### Is the cache the right size?
+
+* If `bytes` stays below `capacity_bytes`, the cache isn't full, and a larger
+  cache wouldn't hit more: all the pages which were read are still cached.
+* Likewise, if `evictions{reason="capacity"}` grows slowly, the cache rarely
+  evicts pages to make room, so its size doesn't limit it much.
+* Otherwise, a larger cache would keep more pages, but whether it would hit
+  more depends on whether the evicted pages are read again - which the
+  counters of hits and misses don't tell: a miss of a page which was never
+  read before would miss in a cache of any size.
+
+### What the cache costs
+
+* `compaction_copied_bytes` is the bytes which compactions copied to the cache,
+  because they held data which was cached in their input sstables (see
+  "Compaction-resistant caching"), and `flush_copied_bytes`, the bytes which
+  memtable flushes cached (see "Caching on flush"). The cache writes these to
+  the local disk, besides the pages which reads cache - and its own tables
+  write each byte several times, in their flushes and compactions.
+
+### Is the cache healthy?
+
+* `errors`, by operation, counts the failures of the cache, which don't fail
+  any read but are logged: they should be zero.
+* `unrecorded_hits` counts the hits which weren't recorded because too many
+  recordings were in progress - `hit_writes_in_progress`, at most 1000 on a
+  shard - which makes the choice of pages to evict less accurate. It should be
+  small compared to `hits`.
+* `unwritten_pages` counts the pages which weren't cached because the memory in
+  which the cache's tables are written - that of user writes - was full: a
+  read which misses, a flush or a compaction doesn't wait for memory to cache
+  its pages. It should be small compared to `misses` and the copied pages; if
+  it isn't, writes are faster than memtables are flushed, or the cache's disk
+  is full.
+* `bypasses` counts reads which couldn't use the cache; they are expected to be
+  rare.

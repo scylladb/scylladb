@@ -723,6 +723,9 @@ The object storage page cache reports these metrics, per shard:
      - Hits of pages which weren't recorded, because too many recordings of
        hits were in progress. Unrecorded hits make the choice of pages to evict
        less accurate.
+   * - ``scylla_object_storage_page_cache_hit_writes_in_progress``
+     - Hits of pages which are being recorded, in the background: at most 1000
+       on a shard, beyond which hits aren't recorded (see ``unrecorded_hits``).
    * - ``scylla_object_storage_page_cache_unwritten_pages``
      - Pages which weren't cached, because the memory in which the cache's
        tables are written - the memory of user writes - was full: the cache
