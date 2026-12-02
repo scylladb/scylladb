@@ -117,6 +117,16 @@ struct clone_from_cfg {
     schema_ptr schema = {};
 };
 
+struct snapshot_details {
+    int64_t total;
+    int64_t live;
+    // Taken from the snapshot manifest. Disengaged when the manifest
+    // does not record them, e.g. for snapshots taken by older versions.
+    std::optional<gc_clock::time_point> created_at;
+    // Engaged only for snapshots that were taken with a ttl.
+    std::optional<gc_clock::time_point> expires_at;
+};
+
 class storage {
     friend class test;
 
