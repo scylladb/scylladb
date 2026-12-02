@@ -411,7 +411,13 @@ async def test_tablet_split_merge_with_many_tables(build_mode: str, manager: Scy
         f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {rf}}} AND tablets = {{'initial': 1}}"))
     await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c blob) WITH compression = {{'sstable_compression': ''}} AND tablets = {{'max_tablet_count': 16}};")
     num_tables = 200 if build_mode not in DEBUG_MODES else 5
-    await asyncio.gather(*[cql.run_async(f"CREATE TABLE {ks}.test{i} (pk int PRIMARY KEY, c blob);") for i in range(1, num_tables)])
+    # The driver waits for schema agreement after each CREATE TABLE, one statement at a time, and the
+    # nodes rarely agree while other tables are still being created. With all the statements sent at
+    # once, these waits can pile up past the request timeout on a slow machine, so send them in batches.
+    batch_size = 20
+    for first in range(1, num_tables, batch_size):
+        await asyncio.gather(*[cql.run_async(f"CREATE TABLE {ks}.test{i} (pk int PRIMARY KEY, c blob);")
+                               for i in range(first, min(first + batch_size, num_tables))])
 
     async def check_logs(when):
         for server in servers:
