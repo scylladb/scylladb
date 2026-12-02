@@ -1449,6 +1449,10 @@ future<raft_server> groups_manager::acquire_server(table_id table_id, raft::grou
     });
 }
 
+bool groups_manager::should_handoff_requests(raft::group_id group_id) const {
+    return _resize_tracker.should_handoff_requests(group_id);
+}
+
 void groups_manager::set_priority_members(raft_group_state& state, raft::group_id gid, std::vector<raft::server_id> members) {
     if (members == state.priority_members) {
         return;
