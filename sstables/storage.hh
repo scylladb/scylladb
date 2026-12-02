@@ -34,7 +34,7 @@ namespace data_dictionary {
 class storage_options;
 }
 
-namespace db { class config; }
+namespace db { class config; enum class with_snapshot_times; }
 
 namespace sstables {
 
@@ -257,5 +257,8 @@ future<> destroy_table_storage(const data_dictionary::storage_options& so);
 future<> init_keyspace_storage(const sstables_manager&, const data_dictionary::storage_options& so, sstring ks_name);
 
 std::vector<std::filesystem::path> get_local_directories(const std::vector<sstring>& data_file_directories, const data_dictionary::storage_options::local& so);
+
+// The sizes and times of the snapshot in snapshot_dir of the table stored in datadir.
+future<snapshot_details> get_snapshot_dir_details(std::filesystem::path snapshot_dir, std::filesystem::path datadir, db::with_snapshot_times wst);
 
 } // namespace sstables
