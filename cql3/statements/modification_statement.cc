@@ -187,9 +187,9 @@ utils::chunked_vector<mutation> modification_statement::make_mutations(
 
     utils::chunked_vector<mutation> mutations;
     mutations.reserve(keys.size());
-    for (auto key : keys) {
+    for (const auto& key : keys) {
         // We know key.start() must be defined since we only allow EQ relations on the partition key.
-        mutations.emplace_back(s, std::move(*key.start()->value().key()));
+        mutations.emplace_back(s, *key.start()->value().key());
     }
     return mutations;
 }
