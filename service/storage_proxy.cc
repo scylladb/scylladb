@@ -3610,8 +3610,9 @@ storage_proxy::mutate_locally(const schema_ptr& s, const frozen_mutation& m, tra
             shard_rate_limit = adjust_rate_limit_for_local_operation(shard_rate_limit);
             // Same as invoke_on() on this shard, without moving the lambda to the heap.
             auto f = futurize_invoke([&] {
-                // On its origin shard, global_schema_ptr::get() returns a ready future.
-                auto schema = global_schema_ptr(s).get(timeout).get();
+                // On its origin shard, global_schema_ptr::get() returns a ready future
+                // with s, or with the registry's copy of s if s has no registry entry.
+                auto schema = s->registry_entry() ? s : global_schema_ptr(s).get(timeout).get();
                 return _db.local().apply(std::move(schema), m, tr_state, sync, timeout, shard_rate_limit, skip_large_data_guardrails);
             });
             if (f.available()) {
