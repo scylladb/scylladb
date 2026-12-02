@@ -25,11 +25,15 @@ namespace compaction {
 
 class compaction_backlog_manager;
 
-// Rates measured by a compaction group, for the compaction controller. They all
-// cover the same period: the last few minutes, or the time since the group was
-// created if it is younger.
+// Rates measured by a compaction group, for the compaction controller. Each covers
+// its window, or the time since the group was created if it is younger. The flushed
+// rate and compacted_bytes_long share a window; compacted_bytes has a shorter one.
 struct rate_stats {
     utils::rate<utils::units::bytes> flushed_bytes;
+    // Input bytes of regular compaction, the one the compaction controller drives.
+    utils::rate<utils::units::bytes> compacted_bytes;
+    // The same, over the window of the flush rate.
+    utils::rate<utils::units::bytes> compacted_bytes_long;
 };
 
 // What a backlog tracker needs to know about the data it accounts for: the sstables

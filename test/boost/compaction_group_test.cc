@@ -17,6 +17,7 @@
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/key_utils.hh"
+#include "test/lib/eventually.hh"
 
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
@@ -139,6 +140,7 @@ public:
     virtual tombstone_gc_state get_tombstone_gc_state() const noexcept override { return _tombstone_gc_state; }
     virtual compaction::compaction_backlog_tracker& get_backlog_tracker() override { return _backlog_tracker; }
     virtual const std::string get_group_id() const noexcept override { return "0"; }
+    void add_compacted_bytes(uint64_t) noexcept override {}
     virtual seastar::condition_variable& get_staging_done_condition() noexcept override { return _staging_done_condition; }
     dht::token_range get_token_range_after_split(const dht::token& t) const noexcept override { return dht::token_range(); }
     int64_t get_sstables_repaired_at() const noexcept override { return 0; }
@@ -282,4 +284,76 @@ SEASTAR_TEST_CASE(compactions_dont_cross_group_boundary_test) {
             validate_sstable(sst);
         }
     });
+}
+
+static schema_ptr make_rates_test_schema(const char* name) {
+    return schema_builder(this_smp_shard_count(), "tests", name)
+            .with_column("id", utf8_type, column_kind::partition_key)
+            .with_column("cl", int32_type, column_kind::clustering_key)
+            .with_column("value", int32_type)
+            .build();
+}
+
+static mutation make_partition(schema_ptr s, const dht::decorated_key& key, int rows) {
+    mutation m(s, key);
+    for (int i = 0; i < rows; ++i) {
+        auto c_key = clustering_key::from_exploded(*s, {int32_type->decompose(i)});
+        m.set_clustered_cell(c_key, bytes("value"), data_value(int32_t(i)), api::new_timestamp());
+    }
+    return m;
+}
+
+// The progress monitor counts a compaction's input once: credit_up_to() returns only what
+// wasn't counted yet, whether given the progress while the compaction runs or the input size
+// when it ends.
+SEASTAR_THREAD_TEST_CASE(compaction_progress_monitor_credits_input_once_test) {
+    compaction::compaction_progress_monitor monitor;
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(100), 100);
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(100), 0);
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(250), 150);
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(200), 0);
+    // The rest of the input when the compaction ends.
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(1000), 750);
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(1000), 0);
+}
+
+// The input of a regular compaction is counted in full by the time it ends, and nothing is
+// left to count after that.
+SEASTAR_THREAD_TEST_CASE(compaction_group_credits_regular_compaction_input_once_test) {
+    test_env::do_with_async([] (test_env& env) {
+        auto s = make_rates_test_schema("compaction_group_credits");
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+        t->disable_auto_compaction().get();
+        auto rates = [&] { return t.as_compaction_backlog_source().rates(); };
+
+        // The same partition every time, so compaction rewrites the sstables rather than
+        // splicing them, as their key ranges would be disjoint otherwise.
+        auto key = tests::generate_partition_key(s);
+        for (int i = 0; i < 4; ++i) {
+            t->apply(make_partition(s, key, 1000));
+            t->flush().get();
+        }
+        BOOST_REQUIRE_EQUAL(t->sstables_count(), 4);
+        uint64_t input_data_size = 0;
+        for (const auto& sst : *t->get_sstables()) {
+            input_data_size += sst->data_size();
+        }
+
+        auto& cm = t->get_compaction_manager();
+        t->enable_auto_compaction();
+        t->trigger_compaction();
+        // The compaction may not have started yet when the first wait begins. Bounded, so a
+        // compaction that fails ends the test rather than hanging it.
+        eventually_true([&] {
+            cm.await_ongoing_compactions(nullptr).get();
+            return t->sstables_count() == 1;
+        });
+        BOOST_REQUIRE_EQUAL(t->sstables_count(), 1);
+        BOOST_REQUIRE_EQUAL(rates().compacted_bytes.amount(), input_data_size);
+        // Nothing is left to count after it ended.
+        BOOST_REQUIRE_EQUAL(cm.credit_compaction_progress(), 0);
+        BOOST_REQUIRE_EQUAL(rates().compacted_bytes.amount(), input_data_size);
+    }).get();
 }

@@ -71,6 +71,8 @@ public:
     // new one, which no sstable of the main set has, and the sstables must not overlap one
     // another. If this fails, nothing is changed.
     virtual future<> set_run_identifier(std::vector<sstables::shared_sstable> sstables, sstables::run_id run_identifier) = 0;
+    // Counts bytes regular compaction compacted in the group, for the compaction controller.
+    virtual void add_compacted_bytes(uint64_t bytes) noexcept = 0;
     virtual bool is_auto_compaction_disabled_by_user() const noexcept = 0;
     virtual bool tombstone_gc_enabled() const noexcept = 0;
     virtual tombstone_gc_state get_tombstone_gc_state() const noexcept = 0;
