@@ -167,6 +167,11 @@ static uint64_t unlimited() {
     return 0;
 }
 
+// A size limit of 1 MiB for the node, so each shard's limit is its share.
+static uint64_t one_mib() {
+    return 1;
+}
+
 // For how many pages, at most, each shard's filter of the pages whose hits
 // it recorded is sized - fewer than by default, to save the tests' memory.
 static uint64_t remembered_hits(uint64_t n = 100000) {
@@ -1020,7 +1025,8 @@ SEASTAR_TEST_CASE(test_page_cache_copy_sstable_from_shard) {
 
         smp::submit_to(1, [&env, sst, other_sst, &hits_before] {
             return seastar::async([&env, sst, other_sst, &hits_before] {
-                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited(), remembered_hits());
+                // A limited cache, so that it estimates the misses of other sizes.
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), one_mib(), remembered_hits());
                 cache.copy_sstable_from_shard(sst, 0).get();
                 // Check that shard 1 now has all of the sstable's pages, and
                 // only of that sstable.
@@ -1029,6 +1035,15 @@ SEASTAR_TEST_CASE(test_page_cache_copy_sstable_from_shard) {
                 check_pages(cache.get_pages(other_sst, Data, 0, 4096, 100, no_hits).get(), {});
                 // Check that the hits were copied too.
                 BOOST_REQUIRE(hits(env, sst) == hits_before);
+                // Check that the pages - hit or not - were copied to the
+                // estimate of the misses of other sizes too: their first
+                // reads on this shard aren't estimated to miss.
+                cache.get_pages(sst, Data, 0, 8192, 100, sstables::populate_disk_cache::yes).get();
+                cache.get_pages(sst, Rows, 0, 4096, 100, sstables::populate_disk_cache::yes).get();
+                const auto& estimator = cache.miss_ratio_estimator();
+                for (size_t i = 0; i < estimator.size_ratios().size(); i++) {
+                    BOOST_REQUIRE_EQUAL(estimator.estimated_misses(i), 0);
+                }
             });
         }).get();
 
@@ -1062,11 +1077,6 @@ SEASTAR_TEST_CASE(test_page_cache_bytes) {
         cache.recount_cache().get();
         BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
     }, page_cache_config());
-}
-
-// A size limit of 1 MiB for the node, so each shard's limit is its share.
-static uint64_t one_mib() {
-    return 1;
 }
 
 // When the cache is larger than its limit, it evicts pages until it is a
@@ -1363,6 +1373,35 @@ SEASTAR_TEST_CASE(test_page_cache_flushed_page_last_hit) {
         cache.put_page(sst, Data, 5 * 4096, make_page('c')).get();
         cache.recount_cache().get();
         BOOST_REQUIRE(!cache.flushed_page_last_hit());
+    }, page_cache_config());
+}
+
+// The miss ratio estimator is told of the pages which a flush or a compaction
+// cached as never hit, so their first read, which the cache hits, isn't
+// estimated to miss at every size.
+SEASTAR_TEST_CASE(test_page_cache_estimate_of_pages_copied_as_never_hit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), one_mib(), remembered_hits());
+        cache.recount_cache().get();
+        const auto& estimator = cache.miss_ratio_estimator();
+        const auto sizes = estimator.size_ratios().size();
+        auto sst = new_sstable_id();
+        // Check that a page which a read cached is estimated to miss at
+        // every size: it was read for the first time.
+        cache.put_page(sst, Data, 0, make_page('a')).get();
+        for (size_t i = 0; i < sizes; i++) {
+            BOOST_REQUIRE_EQUAL(estimator.estimated_misses(i), 1);
+        }
+        // Check that reading pages which a flush cached as never hit, as it
+        // does in an empty cache, isn't estimated to miss at any size.
+        for (int i = 1; i <= 4; i++) {
+            cache.put_copied_page(sst, Data, i * 4096, make_page('f'), std::nullopt).get();
+        }
+        BOOST_REQUIRE(!cache.flushed_page_last_hit());
+        BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, 4096, 5 * 4096, 100, sstables::populate_disk_cache::yes).get().size(), 4);
+        for (size_t i = 0; i < sizes; i++) {
+            BOOST_REQUIRE_EQUAL(estimator.estimated_misses(i), 1);
+        }
     }, page_cache_config());
 }
 
@@ -2473,8 +2512,10 @@ public:
     std::map<sstables::sstable_id, std::map<uint64_t, std::optional<db_clock::time_point>>> other_sstables_hits;
     // How many times get_page_hits() was called.
     int reads = 0;
-    // How many pages put_page() cached.
+    // How many pages put_page() cached, and how many pages which were
+    // cached were read from the object store (note_cached_page_read()).
     int puts = 0;
+    int cached_page_reads = 0;
     // How many cursors read_pages() returned, and how many of them weren't
     // closed yet.
     int cursors = 0;
@@ -2507,6 +2548,9 @@ public:
         puts++;
         pages[{component, offset}] = sstring(data.get(), data.size());
         return make_ready_future<>();
+    }
+    virtual void note_cached_page_read(sstables::sstable_id, sstables::component_type, uint64_t, uint64_t) noexcept override {
+        cached_page_reads++;
     }
     virtual future<bool> put_copied_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) override {
@@ -2782,8 +2826,11 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_source_doesnt_cache_cached_pages_again
     // Check that the whole range was read in one request, from the first
     // page, which wasn't cached.
     BOOST_REQUIRE(object.requests == std::vector<request>({{0, size}}));
-    // Check that only the two pages which weren't cached were cached.
+    // Check that only the two pages which weren't cached were cached, and
+    // that the cache was told of the reads of the others, for its estimate
+    // of its misses at other sizes.
     BOOST_REQUIRE_EQUAL(cache.puts, 2);
+    BOOST_REQUIRE_EQUAL(cache.cached_page_reads, pages - 2);
     BOOST_REQUIRE_EQUAL(cache.pages.size(), pages);
     BOOST_REQUIRE_EQUAL(cache.data_page(uncached * 4096), object.bytes(uncached * 4096, 4096));
     // Check that the source learned which pages are cached in three batches.

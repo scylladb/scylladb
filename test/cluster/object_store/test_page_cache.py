@@ -891,6 +891,48 @@ async def test_reversed_read_requests(manager: ScyllaClusterManager, object_stor
 
 
 
+async def test_estimated_misses(manager: ScyllaClusterManager, object_storage):
+    '''The cache estimates how many misses it would have if it were smaller or
+    larger. An LRU cache which is smaller than a table which is scanned again
+    and again misses all of its pages, while a cache which holds it hits all of
+    them - so scanning twice a table of about 1.5 times the cache's size is
+    estimated to miss the second scan's pages with the cache's size and the
+    smaller sizes, but not with the larger ones. The table is small enough
+    that the estimate samples all of its pages, so it is exact.'''
+    sizes = ['0.25x', '0.5x', '1x', '2x', '4x', '8x']
+    # One shard, whose cache is the node's whole cache of 1 MiB.
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
+    cql = manager.get_cql()
+    await set_page_cache_option(manager, [server], 'object_storage_page_cache_size_in_mb', 1)
+    async def estimates():
+        return [await page_cache_metric(manager, server, 'estimated_misses', {'size': size}) for size in sizes]
+    async def reads():
+        return (await page_cache_metric(manager, server, 'hits', {'reads': 'populating'})
+                + await page_cache_metric(manager, server, 'misses', {'reads': 'populating'}))
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
+        # About 1.5 MiB of uncompressed data, in rows of about 1 KiB. The row
+        # cache is disabled, so each scan reads the sstable.
+        data = await create_table(manager, server, ks, rows=1500,
+                table_options="WITH compression = {'sstable_compression': ''} AND caching = {'enabled': 'false'}")
+        await manager.api.disable_autocompaction(server.ip_addr, ks)
+
+        # Check that the first scan's reads of pages are estimated to miss at
+        # every size: it reads each page for the first time.
+        reads_before = await reads()
+        assert scan(cql, ks) == data
+        first_scan = await reads() - reads_before
+        assert first_scan > 0
+        assert await estimates() == [first_scan] * len(sizes)
+
+        # Check that the second scan's reads of pages are estimated to miss
+        # with the cache's size and the smaller sizes, but to hit with the
+        # larger sizes.
+        reads_before = await reads()
+        assert scan(cql, ks) == data
+        second_scan = await reads() - reads_before
+        assert await estimates() == [first_scan + second_scan] * 3 + [first_scan] * 3
+
+
 @pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 async def test_reversed_row_reads(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Reversed reads of a few rows of a wide partition - which read whole
