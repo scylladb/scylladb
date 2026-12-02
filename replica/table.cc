@@ -4832,26 +4832,11 @@ future<std::pair<std::vector<sstables::shared_sstable>, table::sstable_list_perm
 }
 
 future<bool> table::snapshot_exists(sstring tag) {
-    auto* so = std::get_if<storage_options::local>(&_storage_opts->value);
-    if (so == nullptr || so->dir.empty()) {
-        co_return false; // Technically it doesn't as snapshots only work for local storage
+    auto storage = sstables::try_make_storage(_sstables_manager, _schema, *_storage_opts, sstables::sstable_state::normal);
+    if (!storage) {
+        co_return false;
     }
-
-    sstring jsondir = (so->dir / sstables::snapshots_dir / tag).native();
-    bool exists = false;
-    try {
-        future<stat_data> (&file_stat)(std::string_view, follow_symlink) noexcept = seastar::file_stat;
-        auto sd = co_await io_check(file_stat, jsondir, follow_symlink::no);
-        if (sd.type != directory_entry_type::directory) {
-            throw std::error_code(ENOTDIR, std::system_category());
-        }
-        exists = true;
-    } catch (std::system_error& e) {
-        if (e.code() != std::error_code(ENOENT, std::system_category())) {
-            throw;
-        }
-    }
-    co_return exists;
+    co_return co_await storage->snapshot_exists(std::move(tag));
 }
 
 future<std::unordered_map<sstring, table::snapshot_details>> table::get_snapshot_details(db::with_snapshot_times wst) {

@@ -197,6 +197,9 @@ public:
     // Returns true if this storage backend uses object storage (S3/GCS).
     // Used to decide per-SSTable whether to clone or byte-stream during tablet migration.
     virtual bool is_object_storage() const = 0;
+
+    // Whether the table has a snapshot with the given tag.
+    virtual future<bool> snapshot_exists(sstring tag) const = 0;
 };
 
 std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);
