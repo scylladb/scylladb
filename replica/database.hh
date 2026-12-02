@@ -558,6 +558,8 @@ private:
     // TODO: find a better name for this semaphore.
     seastar::named_semaphore _sstable_set_mutation_sem = {1, named_semaphore_exception_factory{"sstable set mutation"}};
     mutable row_cache _cache; // Cache covers only sstables.
+    // Returned by as_mutation_source(); reads through make_mutation_reader().
+    mutation_source _mutation_source;
     sstables::sstable_generation_generator _sstable_generation_generator;
 
     db::replay_position _highest_rp;

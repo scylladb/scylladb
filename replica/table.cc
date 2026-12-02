@@ -3880,6 +3880,15 @@ table::table(schema_ptr schema, config config, lw_shared_ptr<const storage_optio
     , _sstables(make_compound_sstable_set())
     , _sstable_deletion_gate(format("[table {}.{}] sstable_deletion_gate", _schema->ks_name(), _schema->cf_name()))
     , _cache(_schema, sstables_as_snapshot_source(), row_cache_tracker, is_continuous::yes)
+    , _mutation_source([this] (schema_ptr s,
+                               reader_permit permit,
+                               const dht::partition_range& range,
+                               const query::partition_slice& slice,
+                               tracing::trace_state_ptr trace_state,
+                               streamed_mutation::forwarding fwd,
+                               mutation_reader::forwarding fwd_mr) {
+        return this->make_mutation_reader(std::move(s), std::move(permit), range, slice, std::move(trace_state), fwd, fwd_mr);
+    })
     , _commitlog(nullptr)
     , _readonly(true)
     , _durable_writes(true)
@@ -5983,15 +5992,7 @@ table::mutation_query(schema_ptr query_schema,
 
 mutation_source
 table::as_mutation_source() const {
-    return mutation_source([this] (schema_ptr s,
-                                   reader_permit permit,
-                                   const dht::partition_range& range,
-                                   const query::partition_slice& slice,
-                                   tracing::trace_state_ptr trace_state,
-                                   streamed_mutation::forwarding fwd,
-                                   mutation_reader::forwarding fwd_mr) {
-        return this->make_mutation_reader(std::move(s), std::move(permit), range, slice, std::move(trace_state), fwd, fwd_mr);
-    });
+    return _mutation_source;
 }
 
 void table::add_coordinator_read_latency(utils::estimated_histogram::duration latency) {
