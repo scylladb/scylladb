@@ -314,7 +314,7 @@ modification_executor::commit(const modification_statement& stmt, query_processo
     // The conditional path, the error messages, the modification_spec and the
     // response are out of line, so that their temporaries stay out of the
     // coroutine frame.
-    if (!qp.db().try_find_table(stmt.s->id())) {
+    if (!stmt.s->maybe_table() && !qp.db().try_find_table(stmt.s->id())) {
         co_return coroutine::exception(
                 std::make_exception_ptr(exceptions::table_not_defined_exception(
                         stmt.keyspace(), stmt.column_family())));

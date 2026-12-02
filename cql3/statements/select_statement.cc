@@ -435,7 +435,7 @@ select_statement::do_execute(query_processor& qp,
                           service::query_state& state,
                           const query_options& options) const
 {
-    if (!qp.db().try_find_table(_schema->id())) {
+    if (!_schema->maybe_table() && !qp.db().try_find_table(_schema->id())) {
         return make_exception_future<shared_ptr<cql_transport::messages::result_message>>(
                 exceptions::table_not_defined_exception(keyspace(), column_family()));
     }
