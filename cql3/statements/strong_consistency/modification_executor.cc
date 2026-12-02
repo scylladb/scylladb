@@ -42,6 +42,7 @@ future<::shared_ptr<result_message>>
 modification_executor::commit(const modification_statement& stmt, query_processor& qp, service::query_state& qs,
         const query_options& options) const {
     validate_write_consistency_level(options.get_consistency());
+    validate_no_protocol_timestamp(options);
     stmt.validate_primary_key(options);
 
     auto timeout = request_deadline(options, stmt.get_timeout(qs.get_client_state(), options));

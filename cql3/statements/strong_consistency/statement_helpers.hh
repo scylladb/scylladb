@@ -34,6 +34,8 @@ bool is_strongly_consistent(data_dictionary::database db, std::string_view ks_na
 
 void validate_write_consistency_level(const db::consistency_level& cl);
 
+void validate_no_protocol_timestamp(const query_options& options);
+
 // The tablet version block a request carried, if its response may answer it with
 // routing information: only over a connection that negotiated TABLETS_ROUTING_V2, and
 // only for EXECUTE requests, which are the ones that carry a block. A QUERY request
