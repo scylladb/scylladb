@@ -2334,7 +2334,15 @@ static future<> run_export(
         // the bucket. Only an abort aborts the multipart upload.
         auto pipeline = co_await create_sink_pipeline(s3_target_config{ client, s3_object_name(data_object_key), &as }, gzip_compression{});
 
-        auto scan = co_await coroutine::as_future(export_scan_table(proxy, schema, as, empty_service_permit(), [&pipeline, &item_count](rjson::value item) -> future<> {
+        auto scan = co_await coroutine::as_future(export_scan_table(proxy, schema, as, empty_service_permit(), [&pipeline, &item_count, &as](rjson::value item) -> future<> {
+            // Stops the export fiber during the scan, so that a test can act while the export
+            // runs and its row is IN_PROGRESS. The wait ends on a
+            // message, when the injection is disabled, or when the node stops.
+            co_await utils::get_local_injector().inject("alternator_export_to_s3_pause_in_item_handler",
+                    [&as] (auto& handler) -> future<> {
+                        co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes{5}, &as);
+                    });
+
             rjson::value wrapper = rjson::empty_object();
             rjson::add(wrapper, "Item", std::move(item));
             co_await pipeline->process(wrapper);
