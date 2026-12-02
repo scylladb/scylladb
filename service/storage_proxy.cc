@@ -6556,7 +6556,7 @@ result<> storage_proxy::make_singular_read_executors(singular_read_executors& ex
 
     schema_ptr schema = local_schema_registry().get(cmd->schema_version);
 
-    replica::table& table = _db.local().find_column_family(schema->id());
+    replica::table& table = _db.local().find_column_family_of(*schema);
     auto erm = table.get_effective_replication_map();
 
     // Update reads_coordinator_outside_replica_set once per request,
