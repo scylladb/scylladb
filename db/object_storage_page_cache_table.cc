@@ -650,6 +650,8 @@ future<> object_storage_page_cache_table::apply_disk_space(const std::filesystem
 
 future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sstables::component_type component,
         uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout) {
+    // A read which may populate the cache missed the page.
+    note_reference(sst, component, offset, data.size());
     return do_put_page(sst, component, offset, std::move(data), timeout).discard_result();
 }
 
@@ -657,6 +659,65 @@ bool object_storage_page_cache_table::put_page_would_wait() const noexcept {
     // Both of the cache's tables are written in the memory of the user's
     // writes (see do_put_page()), which is the database's region group.
     return _db.dirty_memory_region_group().would_block();
+}
+
+void object_storage_page_cache_table::note_cached_page_read(sstables::sstable_id sst, sstables::component_type component,
+        uint64_t offset, uint64_t size) noexcept {
+    note_reference(sst, component, offset, size);
+}
+
+uint64_t object_storage_page_cache_table::estimator_group(sstables::sstable_id sst) noexcept {
+    auto uuid = sst.uuid();
+    return utils::miss_ratio_estimator::hash({uint64_t(uuid.get_most_significant_bits()), uint64_t(uuid.get_least_significant_bits())});
+}
+
+// The estimator's key of a page: its sstable's group, and its component and
+// offset - offsets are far below 2^56.
+static utils::miss_ratio_estimator::key estimator_key(uint64_t group, sstables::component_type component, uint64_t offset) {
+    return {group, (uint64_t(component) << 56) ^ offset};
+}
+
+static int64_t estimator_time(db_clock::time_point t) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
+}
+
+uint64_t object_storage_page_cache_table::estimated_size() const noexcept {
+    // Whenever the cache is larger than its limit, it evicts to
+    // _eviction_target of the limit (see eviction_target()) - so it holds
+    // halfway between that and the limit on average.
+    return uint64_t(limit() * (1 + _eviction_target) / 2);
+}
+
+void object_storage_page_cache_table::note_reference(sstables::sstable_id sst, sstables::component_type component,
+        uint64_t offset, uint64_t size) noexcept {
+    auto key = estimator_key(estimator_group(sst), component, offset);
+    if (!_miss_ratio_estimator.is_sampled(key)) {
+        return;
+    }
+    // Only for a sampled page, since the limit depends on the disk space of
+    // the cache's tables. An unlimited cache never misses a page which it
+    // cached, at any size.
+    if (auto cache_size = estimated_size()) {
+        _miss_ratio_estimator.reference(key, size, estimator_time(db_clock::now()), cache_size);
+    }
+}
+
+void object_storage_page_cache_table::note_copy(sstables::sstable_id sst, sstables::component_type component,
+        uint64_t offset, uint64_t size, std::optional<db_clock::time_point> last_hit) noexcept {
+    auto key = estimator_key(estimator_group(sst), component, offset);
+    // Only for a sampled page, as in note_reference().
+    if (!_miss_ratio_estimator.is_sampled(key)) {
+        return;
+    }
+    if (auto cache_size = estimated_size()) {
+        // A page which is cached as never hit is evicted first, as if it had
+        // been hit before all the others - so it is placed before them. It
+        // must still be placed: if it weren't, its first read would count
+        // as a miss of every size, although the cache, unless it evicted the
+        // page, hits it.
+        auto time = last_hit ? estimator_time(*last_hit) : std::numeric_limits<int64_t>::min();
+        _miss_ratio_estimator.insert(key, size, time, cache_size);
+    }
 }
 
 future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id sst, sstables::component_type component,
@@ -857,6 +918,7 @@ class object_storage_page_cache_table::copied_pages_writer_impl : public sstable
     // drain() waits until the writer is closed.
     gate::holder _operation;
     sstables::sstable_id _sst;
+    sstables::component_type _component;
     int8_t _component_code;
     // Held in a unique_ptr, so that if the writer is destroyed before it is
     // closed, its sstables are deleted in the background.
@@ -882,6 +944,7 @@ public:
         : _cache(cache)
         , _operation(std::move(operation))
         , _sst(sst)
+        , _component(component)
         , _component_code(encode_component(component))
     {
         auto& db = cache._db;
@@ -926,6 +989,7 @@ public:
         co_await _writers->hits.push(hits_mutation(shard, _sst.uuid(), _component_code, int64_t(offset), int32_t(size), last_hit));
         co_await _writers->pages.push(page_mutation(shard, _sst.uuid(), _component_code, int64_t(offset),
                 bytes(reinterpret_cast<const int8_t*>(data.get()), size)));
+        _cache.note_copy(_sst, _component, offset, size, last_hit);
         _cache.count_cached_page(_sst, _component_code, offset, size, last_hit);
         _cache._pages_being_copied[_sst.uuid()].add({size, 1});
         _being_copied = true;
@@ -1253,7 +1317,12 @@ public:
         auto data = std::move(_next->data);
         _next.reset();
         if (_populate) {
-            co_await _cache.record_hits(_sst, _component, _component_code, {int64_t(offset)}, _permit ? _permit->timeout() : db::no_timeout);
+            _cache.note_reference(_sst, _component, offset, data.size());
+            // Most pages are read again after their hits were recorded in
+            // this pass, which record_hits() would skip.
+            if (!_cache.hit_in_pass(page_key{_sst.uuid(), _component, offset})) {
+                co_await _cache.record_hits(_sst, _component, _component_code, {int64_t(offset)}, _permit ? _permit->timeout() : db::no_timeout);
+            }
         }
         co_return data;
     }
@@ -1354,7 +1423,12 @@ public:
         auto p = std::move(*_next);
         _next.reset();
         if (_populate) {
-            co_await _cache.record_hits(_sst, _component, _component_code, {int64_t(p.offset)}, _permit ? _permit->timeout() : db::no_timeout);
+            _cache.note_reference(_sst, _component, p.offset, p.data.size());
+            // Most pages are read again after their hits were recorded in
+            // this pass, which record_hits() would skip.
+            if (!_cache.hit_in_pass(page_key{_sst.uuid(), _component, p.offset})) {
+                co_await _cache.record_hits(_sst, _component, _component_code, {int64_t(p.offset)}, _permit ? _permit->timeout() : db::no_timeout);
+            }
         }
         co_return p;
     }
@@ -1402,6 +1476,7 @@ object_storage_page_cache_table::get_pages(sstables::sstable_id sst, sstables::c
     if (populate && !pages.empty()) {
         std::vector<int64_t> offsets;
         for (const auto& p : pages) {
+            note_reference(sst, component, p.offset, p.data.size());
             offsets.push_back(int64_t(p.offset));
         }
         co_await record_hits(sst, component, component_code, std::move(offsets));
@@ -1689,6 +1764,7 @@ void object_storage_page_cache_table::remember_hit(const page_key& key) noexcept
 }
 
 future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst) {
+    _miss_ratio_estimator.forget_group(estimator_group(sst));
     auto operation = _operations.try_hold();
     if (!operation) {
         // The cache was drained (see drain()). The sstable's pages are
@@ -1724,6 +1800,11 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
 }
 
 future<> object_storage_page_cache_table::evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) {
+    std::unordered_set<uint64_t> live_groups;
+    for (auto sst : live) {
+        live_groups.insert(estimator_group(sst));
+    }
+    _miss_ratio_estimator.forget_groups_if([&] (uint64_t group) { return !live_groups.contains(group); });
     auto operation = _operations.try_hold();
     if (!operation) {
         // The cache was drained (see drain()). The orphans are evicted on
@@ -1774,6 +1855,17 @@ future<> object_storage_page_cache_table::evict_other_sstables(const std::unorde
     // any earlier one. It does so in the background because a count scans
     // all of the shard's pagecache_hits, and this function runs while the
     // node starts - so recount, above, asks for it when this returns.
+}
+
+// The component whose code - as the cache's tables store it - is given.
+static std::optional<sstables::component_type> component_type_of(int8_t code) {
+    for (size_t i = 0; i < sstables::num_component_types; i++) {
+        auto type = sstables::component_type(i);
+        if (object_storage_page_cache_table::encode_component(type) == code) {
+            return type;
+        }
+    }
+    return std::nullopt;
 }
 
 future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::sstable_id sst, shard_id from) {
@@ -1875,6 +1967,12 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
                 const auto& r = sized[next_sized];
                 co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, r.size, r.last_hit));
                 add_page_bytes(sst.uuid(), r.size, r.last_hit);
+                // The estimate of the old shard has the page, so this shard's
+                // does too - or else its first read here would count as a miss
+                // of every size, although the cache hits it.
+                if (auto c = component_type_of(component)) {
+                    note_copy(sst, *c, offset, r.size, r.last_hit);
+                }
             } else {
                 // Without a hit, unless it was hit since the old shard
                 // restarted, as reconcile() does.
@@ -1883,6 +1981,9 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
                 auto last_hit = hit != hit_without_size.end() ? hit->second : std::nullopt;
                 co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, size, std::nullopt));
                 add_page_bytes(sst.uuid(), size, last_hit);
+                if (auto c = component_type_of(component)) {
+                    note_copy(sst, *c, offset, size, last_hit);
+                }
             }
             // Lets tests pause between a page's row and the page.
             co_await utils::get_local_injector().inject("object_storage_page_cache_copy_page",
@@ -2288,6 +2389,16 @@ void object_storage_page_cache_table::register_metrics() {
     auto reads = sm::label("reads");
     auto reason = sm::label("reason");
     auto operation = sm::label("operation");
+    auto size = sm::label("size");
+    for (size_t i = 0; i < estimated_size_ratios.size(); i++) {
+        _metrics.add_group("object_storage", {
+            sm::make_counter("page_cache_estimated_misses",
+                    [this, i] { return uint64_t(std::llround(_miss_ratio_estimator.estimated_misses(i))); },
+                    sm::description("The estimated number of misses which the reads which may populate the object storage page cache "
+                            "would have had if the cache were the given multiple of its size (see the developer documentation)"),
+                    {size(fmt::format("{}x", estimated_size_ratios[i]))}).set_skip_when_empty(),
+        });
+    }
     // Every shard exports each of its metrics as a series of its own, and a
     // node which has no keyspace with disk_cache never uses the cache. So the
     // counters are exported only once they aren't zero: such a node exports

@@ -273,25 +273,29 @@ private:
         if (_table_stats) {
             table_read_stats().misses++;
         }
-        if (_populate && whole && !co_await already_cached(start, data.size())) {
-            // A failure to cache the page doesn't fail the read, which has the
-            // page anyway - but this source stops caching pages. A read
-            // without a permit - of an index component, through the file
-            // which all the reads of the sstable share - has no timeout, so
-            // it waits for memory until there is some.
-            try {
-                co_await _cache.put_page(_sst, _component, start, data.share(),
-                        _permit ? _permit->timeout() : db::no_timeout);
-            } catch (const timed_out_error&) {
-                // The write waited for memory until the read's timeout: the
-                // read is late already, so it doesn't wait for more.
-                _populate = populate_disk_cache::no;
-            } catch (...) {
-                _cache.get_stats().write_errors++;
-                _populate = populate_disk_cache::no;
-                sstlog.log(log_level::warn, cache_error_rate_limit,
-                        "Failed to write the object storage page cache of {} component of sstable {}: {}",
-                        _component, _sst, std::current_exception());
+        if (_populate && whole) {
+            if (co_await already_cached(start, data.size())) {
+                _cache.note_cached_page_read(_sst, _component, start, data.size());
+            } else {
+                // A failure to cache the page doesn't fail the read, which has
+                // the page anyway - but this source stops caching pages. A
+                // read without a permit - of an index component, through the
+                // file which all the reads of the sstable share - has no
+                // timeout, so it waits for memory until there is some.
+                try {
+                    co_await _cache.put_page(_sst, _component, start, data.share(),
+                            _permit ? _permit->timeout() : db::no_timeout);
+                } catch (const timed_out_error&) {
+                    // The write waited for memory until the read's timeout:
+                    // the read is late already, so it doesn't wait for more.
+                    _populate = populate_disk_cache::no;
+                } catch (...) {
+                    _cache.get_stats().write_errors++;
+                    _populate = populate_disk_cache::no;
+                    sstlog.log(log_level::warn, cache_error_rate_limit,
+                            "Failed to write the object storage page cache of {} component of sstable {}: {}",
+                            _component, _sst, std::current_exception());
+                }
             }
         }
         co_return data;
