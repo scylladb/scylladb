@@ -1634,6 +1634,11 @@ future<> compaction_manager::start(const db::config& cfg, utils::disk_space_moni
                 cm.enable();
             });
         });
+        _disk_utilization_listener = dsm->listen([this] (const utils::disk_space_monitor& monitor) {
+            return container().invoke_on_all([utilization = monitor.disk_utilization()] (compaction_manager& cm) {
+                cm._disk_utilization = utilization;
+            });
+        });
     }
 
     return make_ready_future<>();
@@ -1679,6 +1684,7 @@ void compaction_manager::do_stop() noexcept {
     if (_stop_future) {
         return;
     }
+    _disk_utilization_listener.disconnect();
 
     if (_state == state::none) {
         // Possible when the node shuts down before enable() is called,

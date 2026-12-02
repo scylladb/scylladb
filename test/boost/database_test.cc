@@ -57,6 +57,8 @@
 #include "mutation_query.hh"
 #include "transport/messages/result_message.hh"
 #include "compaction/compaction_manager.hh"
+#include "utils/disk_space_monitor.hh"
+#include "utils/phased_barrier.hh"
 #include "db/snapshot-ctl.hh"
 #include "db/system_keyspace.hh"
 #include "db/view/view_builder.hh"
@@ -3171,6 +3173,31 @@ SEASTAR_TEST_CASE(test_sample_data_files_with_replacement) {
                 BOOST_REQUIRE_LT(distinct.size(), samples.size());
             }
         }
+    });
+}
+
+// The compaction manager of every shard follows the disk utilization the disk space monitor
+// polls, for the compaction controller.
+SEASTAR_TEST_CASE(compaction_manager_follows_disk_utilization_test) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& monitor = e.disk_space_monitor();
+        auto reg = monitor.set_space_source([] {
+            return make_ready_future<std::filesystem::space_info>(std::filesystem::space_info{.capacity = 100, .free = 30, .available = 30});
+        });
+        // A poll's listeners have all finished once the next poll calls them.
+        utils::phased_barrier polled("polled");
+        auto op = polled.start();
+        auto listener = monitor.listen([&] (const utils::disk_space_monitor&) {
+            op = polled.start();
+            return make_ready_future<>();
+        });
+        for (int i = 0; i < 2; ++i) {
+            monitor.trigger_poll();
+            polled.advance_and_await().get();
+        }
+        e.db().invoke_on_all([] (replica::database& db) {
+            BOOST_REQUIRE_CLOSE(db.get_compaction_manager().disk_utilization(), 0.7f, 1e-3);
+        }).get();
     });
 }
 

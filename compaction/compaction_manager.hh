@@ -202,6 +202,11 @@ private:
 
     utils::disk_space_monitor::subscription _out_of_space_subscription;
     bool _in_critical_disk_utilization_mode = false;
+    // Copies the disk utilization to every shard whenever the disk space monitor polls it.
+    utils::disk_space_monitor::signal_connection_type _disk_utilization_listener;
+    // The used part of the disk's capacity, between 0 and 1, as of the disk space monitor's
+    // last poll, or -1 if unknown.
+    float _disk_utilization = -1;
 private:
     // Requires task->_compaction_state.gate to be held and task to be registered in _tasks.
     future<compaction_stats_opt> perform_task(shared_ptr<compaction::compaction_task_executor> task, throw_if_stopping do_throw_if_stopping);
@@ -358,6 +363,12 @@ public:
 
     float max_shares() const noexcept {
         return _cfg.max_shares.get();
+    }
+
+    // The used part of the disk's capacity, between 0 and 1, as of the disk space monitor's
+    // last poll, or -1 if unknown, e.g. without a disk space monitor.
+    float disk_utilization() const noexcept {
+        return _disk_utilization;
     }
 
     uint32_t throughput_mbs() const noexcept {

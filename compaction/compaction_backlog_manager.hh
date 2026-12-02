@@ -64,6 +64,8 @@ struct read_amplification_stats {
 struct compaction_group_stats {
     rate_stats rates;
     read_amplification_stats read_amplification;
+    // The used part of the disk's capacity, between 0 and 1, or -1 if unknown.
+    float disk_utilization = -1;
 };
 
 // What a backlog tracker needs to know about the data it accounts for: the sstables

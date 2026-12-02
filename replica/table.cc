@@ -5065,6 +5065,7 @@ compaction::compaction_group_stats compaction_group::stats() const {
             .point_reads = _point_read_amplification->reads(now),
             .sstables_read = _point_read_amplification->sstables_read(now),
         },
+        .disk_utilization = _t.get_compaction_manager().disk_utilization(),
     };
 }
 
