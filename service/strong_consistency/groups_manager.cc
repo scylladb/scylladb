@@ -1221,7 +1221,11 @@ void groups_manager::schedule_raft_group_start(global_tablet_id tablet, raft::gr
             state.metrics->add_server(*state.server);
         }
         state.leader_info_updater = leader_info_updater(state, tablet.table, id, range);
-        co_await wait_for_first_leader(tablet, id, state, *g);
+        // On the replica elected leader, the wait lasts until the leader has applied its log. A child
+        // may apply its log only once its parent applies end_resize, so we do not wait for a child.
+        if (!_resize_tracker.get_parent_group(id)) {
+            co_await wait_for_first_leader(tablet, id, state, *g);
+        }
 
         // If a restart is already queued behind us, the group isn't started yet; that
         // start will unlink the state.
