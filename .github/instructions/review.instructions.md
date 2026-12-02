@@ -121,8 +121,11 @@ Consider at least:
   or abortability for such an operation, it should explain why they're not needed, or
   leave a FIXME referencing a Jira issue that tracks the follow-up.
 - New configuration items should use the cluster config facility (docs/cql/cluster-config.rst),
-  not scylla.yaml. The cluster should respond immediately to configuration changes without
-  requiring a restart.
+  not scylla.yaml. Settings tied to the instance the node runs on remain in scylla.yaml;
+  these are typically needed for the node to start, before it joins the cluster and can
+  read the cluster configuration (e.g. directories, addresses). Other settings whose value
+  differs between nodes use the DATACENTER, RACK or NODE scope of cluster config. The
+  cluster should respond immediately to configuration changes without requiring a restart.
 
 ### Observability
 - Major features need observability, as virtual tables, nodetool commands, metrics,
