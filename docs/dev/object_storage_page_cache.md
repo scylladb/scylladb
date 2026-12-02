@@ -555,6 +555,27 @@ section explains what they tell, together.
   more depends on whether the evicted pages are read again - which the
   counters of hits and misses don't tell: a miss of a page which was never
   read before would miss in a cache of any size.
+* `eviction_age_seconds` is how long a page which isn't read stays in the
+  cache, now that it is full: the hand's current pass (see "Eviction") keeps
+  the pages which were last hit more recently than this, and may evict older
+  ones. If it is much longer than the time in which the workload reads its
+  data again, the cache is large enough for it; if it is shorter, pages are
+  evicted before they are read again, and a larger cache would hit them. It
+  is the time since the hand's cutoff - or, when the hand evicts only pages
+  which were never hit, since the oldest hit of a cached page, all of which
+  it keeps. (So the age grows while the cache doesn't need to evict.) It is
+  zero before the cache first needed to evict, when the hand evicts pages
+  regardless of their hits - when pages are hit faster than it can evict
+  older ones - and when it evicts only pages which were never hit, and the
+  cache holds no page which was.
+* `never_hit_evictions` counts the pages which were evicted to make room, but
+  were never hit since they were cached: the cache spent room on them for
+  nothing. If it is most of `evictions{reason="capacity"}`, the cache fills
+  with pages which are read once - say, by scans, which should be read with
+  `BYPASS CACHE` - and a larger cache would hold more such pages, rather than
+  hit more. The pages which compactions and flushes cache get a last hit (see
+  "Compaction-resistant caching" and "Caching on flush"), so they don't count
+  as never hit unless their flush cached them as never hit.
 
 ### What the cache costs
 

@@ -1196,11 +1196,15 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_pages_never_hit) {
             cache.put_page(unhit_sst, Data, i * 4096, make_page('b')).get();
         }
         BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
+        // Check that the eviction age is zero before the first eviction.
+        BOOST_REQUIRE(cache.eviction_age() == db_clock::duration::zero());
 
         cache.evict_if_needed().get();
         // Check that the cache is now within its limit, a little smaller.
         BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 10 * 9);
         BOOST_REQUIRE_GT(cache.get_stats().capacity_evictions, 0);
+        // Check that all the evicted pages are counted as never hit.
+        BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, cache.get_stats().capacity_evictions);
         // Check that the pages which were hit all stay, while some of the
         // pages which were never hit were evicted.
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_sst), hit_pages);
@@ -1363,6 +1367,7 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_least_recently_hit) {
             cache.put_page(sst, Data, i * 4096, make_page('a')).get();
         }
         // Hit the second half of the pages, and a while later the first half.
+        auto start = db_clock::now();
         cache.get_pages(sst, Data, half * 4096, pages * 4096, pages, sstables::populate_disk_cache::yes).get();
         sleep(std::chrono::milliseconds(50)).get();
         cache.get_pages(sst, Data, 0, half * 4096, pages, sstables::populate_disk_cache::yes).get();
@@ -1378,6 +1383,16 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_least_recently_hit) {
         BOOST_REQUIRE_EQUAL(first.size(), half);
         auto second = cache.get_pages(sst, Data, half * 4096, pages * 4096, pages, no_hits).get();
         BOOST_REQUIRE_LT(second.size(), pages - half);
+        // Check that no evicted page is counted as never hit: all were hit.
+        BOOST_REQUIRE_GT(cache.get_stats().capacity_evictions, 0);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, 0);
+        // Check that the eviction age is about how long ago the second half
+        // was hit: at least the 50 ms between the hits, less the precision of
+        // the histogram (a bucket spans a factor of 2^(1/4), about 1.19), and
+        // at most the time since the second half was hit.
+        auto age = cache.eviction_age();
+        BOOST_REQUIRE_GE(age, std::chrono::milliseconds(40));
+        BOOST_REQUIRE_LE(age, db_clock::now() - start);
     });
 }
 
@@ -2000,6 +2015,9 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_pages_hit_all_the_time) {
         // Check that the cache is within its limit.
         BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 10 * 9);
         BOOST_REQUIRE_LT(cached_page_count(cache, sst), pages);
+        // Check that the eviction age is zero: the last pass evicted pages
+        // regardless of their hits.
+        BOOST_REQUIRE(cache.eviction_age() == db_clock::duration::zero());
     });
 }
 

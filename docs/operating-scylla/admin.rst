@@ -703,6 +703,17 @@ The object storage page cache reports these metrics, per shard:
    * - ``scylla_object_storage_page_cache_evictions``
      - Pages evicted, by ``reason``: because the cache was full (``capacity``),
        or because their SSTable was deleted (``sstable_deleted``).
+   * - ``scylla_object_storage_page_cache_never_hit_evictions``
+     - Of the pages evicted because the cache was full, those which were never
+       read since they were cached. If they are most of the evictions, the
+       cache fills with pages which are read only once.
+   * - ``scylla_object_storage_page_cache_eviction_age_seconds``
+     - How long a page which isn't read stays in the cache, now that it is
+       full: the cache keeps the pages read more recently than this, and may
+       evict older ones (pages never read since they were cached are evicted
+       first). If it is shorter than the time in which the workload reads data
+       again, a larger cache would save requests. ``0`` before the cache first
+       needed to evict.
    * - ``scylla_object_storage_page_cache_errors``
      - Failures of the cache, which didn't fail any read or compaction, by
        ``operation``: ``read``, ``write``, ``record_hits``, ``evict`` and

@@ -1680,6 +1680,37 @@ std::optional<db_clock::time_point> object_storage_page_cache_table::flushed_pag
     return cutoff;
 }
 
+void object_storage_page_cache_table::set_keeps_hits_since() {
+    if (_cutoff == db_clock::time_point::max()) {
+        // The pass evicts pages regardless of their hits, so it keeps no hit
+        // since any time - the eviction age is zero (see eviction_age()).
+        _keeps_hits_since = db_clock::time_point::max();
+    } else if (_cutoff != db_clock::time_point::min()) {
+        _keeps_hits_since = _cutoff;
+    } else {
+        // The pass evicts only pages which were never hit, so it keeps all
+        // the pages which were hit - the oldest of which, in the histogram,
+        // was hit before the start of the oldest bucket which isn't empty.
+        // If no page has a hit, there is no such age - as before the first
+        // pass.
+        _keeps_hits_since.reset();
+        for (size_t i = _ages.buckets.size(); i-- > 0;) {
+            if (_ages.buckets[i]) {
+                auto age = i + 1 < _ages.buckets.size() ? age_bucket_start(i + 1) : age_bucket_start(i);
+                _keeps_hits_since = _ages.counted_at - std::chrono::milliseconds(age);
+                break;
+            }
+        }
+    }
+}
+
+db_clock::duration object_storage_page_cache_table::eviction_age() const noexcept {
+    if (!_keeps_hits_since || *_keeps_hits_since == db_clock::time_point::max()) {
+        return db_clock::duration::zero();
+    }
+    return std::max(db_clock::now() - *_keeps_hits_since, db_clock::duration::zero());
+}
+
 db_clock::time_point object_storage_page_cache_table::eviction_cutoff(uint64_t to_free) const {
     // Evicting only the pages which were never hit is enough - or there is
     // no histogram yet, so evict only them, and the hand builds one.
@@ -1742,6 +1773,10 @@ void object_storage_page_cache_table::register_metrics() {
                 sm::description("Bytes which reads through the object storage page cache requested from the object store")).set_skip_when_empty(),
         sm::make_counter("page_cache_evictions", [this] { return _stats.capacity_evictions; },
                 sm::description("Pages evicted from the object storage page cache because it was full"), {reason("capacity")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_never_hit_evictions", [this] { return _stats.never_hit_evictions; },
+                sm::description("Pages evicted from the object storage page cache because it was full, which were never hit since they were cached")).set_skip_when_empty(),
+        sm::make_gauge("page_cache_eviction_age_seconds", [this] { return std::chrono::duration<double>(eviction_age()).count(); },
+                sm::description("How long a page which isn't hit stays in the object storage page cache, now that it is full: pages hit more recently are kept, and older ones may be evicted (pages never hit are evicted first). 0 before the cache first needed to evict")),
         sm::make_counter("page_cache_evictions", [this] { return _stats.sstable_evictions; },
                 sm::description("Pages evicted from the object storage page cache because their sstable was deleted"), {reason("sstable_deleted")}).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.read_errors; },
@@ -2053,6 +2088,9 @@ future<> object_storage_page_cache_table::sweep() {
             _page_being_evicted = row.key;
             auto evict_done = defer([this] () noexcept { _page_being_evicted.reset(); });
             co_await evict_page(row.key.shard, row.key.sstable, row.key.component, row.key.offset, row.size);
+            if (!row.last_hit) {
+                _stats.never_hit_evictions++;
+            }
         } else {
             _pass_bytes += row.size;
             add_to_histogram(_pass_ages, row.last_hit, row.size);
@@ -2090,6 +2128,7 @@ future<> object_storage_page_cache_table::sweep() {
             _cutoff = passes == 3
                     ? db_clock::time_point::max()
                     : eviction_cutoff(std::max(_bytes - std::min(_bytes, eviction_target()), _bytes / 4));
+            set_keeps_hits_since();
         }
         bool stopped = false;
         bool pass_done = false;
