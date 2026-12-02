@@ -8,9 +8,13 @@
 
 #include <boost/test/unit_test.hpp>
 #include <climits>
+#include <filesystem>
 #include <iostream>
 #include <regex>
 #include <set>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <fmt/chrono.h>
@@ -1078,6 +1082,41 @@ SEASTAR_THREAD_TEST_CASE(test_takes_record_longer_than_limit) {
         // taken, and then failed for want of a connection
         write_until_not_connected([&helper, &long_query] { return write_query(helper, long_query); });
     }
+}
+
+// The kernel ends a connection to a server that is gone, by keepalive probes while the connection is idle,
+// and by the limit on unacknowledged data while it is not.
+SEASTAR_THREAD_TEST_CASE(test_sets_keepalive_and_user_timeout) {
+    running_server server;
+    helper_type helper(server.address(), default_scheduling_group());
+    helper.start(db::config()).get();
+    auto stop_helper = defer([&helper] noexcept {
+        helper.stop().get();
+    });
+    write_test_record(helper, 1).get();
+
+    // The helper's end of the connection is the socket of this process whose peer has the port of the server.
+    std::optional<int> connection;
+    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) {
+        int fd = std::stoi(entry.path().filename());
+        sockaddr_in peer{};
+        socklen_t length = sizeof(peer);
+        if (::getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &length) == 0 && peer.sin_family == AF_INET && ntohs(peer.sin_port) == server.port()) {
+            connection = fd;
+        }
+    }
+    BOOST_REQUIRE(connection);
+    auto option = [&connection] (int level, int name) {
+        int value = 0;
+        socklen_t length = sizeof(value);
+        BOOST_REQUIRE_EQUAL(::getsockopt(*connection, level, name, &value, &length), 0);
+        return value;
+    };
+    BOOST_REQUIRE_EQUAL(option(SOL_SOCKET, SO_KEEPALIVE), 1);
+    BOOST_REQUIRE_EQUAL(option(IPPROTO_TCP, TCP_KEEPIDLE), 60);
+    BOOST_REQUIRE_EQUAL(option(IPPROTO_TCP, TCP_KEEPINTVL), 10);
+    BOOST_REQUIRE_EQUAL(option(IPPROTO_TCP, TCP_KEEPCNT), 3);
+    BOOST_REQUIRE_EQUAL(option(IPPROTO_TCP, TCP_USER_TIMEOUT), 90 * 1000);
 }
 
 // The records of every shard are sent in the scheduling group of the helper, not in the one they come from.
