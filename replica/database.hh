@@ -895,7 +895,8 @@ private:
     }
 
     // reserve_fn will be called before any element is added to readers
-    void add_memtables_to_reader_list(std::vector<mutation_reader>& readers,
+    template <typename Readers>
+    void add_memtables_to_reader_list(Readers& readers,
              const schema_ptr& s,
              const reader_permit& permit,
              const dht::partition_range& range,

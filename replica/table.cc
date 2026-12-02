@@ -196,8 +196,9 @@ table::find_row(schema_ptr s, reader_permit permit, const dht::decorated_key& pa
     });
 }
 
+template <typename Readers>
 void
-table::add_memtables_to_reader_list(std::vector<mutation_reader>& readers,
+table::add_memtables_to_reader_list(Readers& readers,
         const schema_ptr& s,
         const reader_permit& permit,
         const dht::partition_range& range,
@@ -289,7 +290,9 @@ table::make_mutation_reader(schema_ptr s,
         return _logstor->make_reader(s, logstor_index(), std::move(permit), range, slice, std::move(trace_state), fwd, fwd_mr);
     }
 
-    std::vector<mutation_reader> readers;
+    // The cache or sstable reader, and a reader for each memtable which may
+    // hold data in range: usually one or two.
+    utils::small_vector<mutation_reader, 2> readers;
 
     // We're assuming that cache and memtables are both read atomically
     // for single-key queries, so we don't need to special case memtable
@@ -325,7 +328,9 @@ table::make_mutation_reader(schema_ptr s,
         readers.emplace_back(make_sstable_reader(s, permit, _sstables, range, slice, std::move(trace_state), fwd, fwd_mr));
     }
 
-    auto rd = make_combined_reader(s, permit, std::move(readers), fwd, fwd_mr);
+    auto rd = readers.size() == 1
+            ? std::move(readers.front())
+            : make_combined_reader(s, permit, std::vector<mutation_reader>(std::make_move_iterator(readers.begin()), std::make_move_iterator(readers.end())), fwd, fwd_mr);
 
     if (_config.data_listeners && !_config.data_listeners->empty()) {
         rd = _config.data_listeners->on_read(s, range, slice, std::move(rd));
