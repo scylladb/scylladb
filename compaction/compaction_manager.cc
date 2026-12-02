@@ -468,6 +468,11 @@ tombstone_gc_state compaction_task_executor::make_gc_state(const compaction_desc
     return t.get_tombstone_gc_state();
 }
 
+// Whether the task runs regular compaction, the one the compaction controller drives.
+static bool compaction_driven_by_controller(const compaction_task_executor& task) noexcept {
+    return task.compaction_type() == compaction_type::Compaction;
+}
+
 future<compaction_result> compaction_task_executor::compact_sstables(compaction_descriptor descriptor, ::compaction::compaction_data& cdata, on_replacement& on_replace, compaction_manager::can_purge_tombstones can_purge,
                                                                                sstables::offstrategy offstrategy) {
     compaction_group_view& t = *_compacting_table;
@@ -567,7 +572,32 @@ future<compaction_result> compaction_task_executor::compact_sstables(compaction_
         }
     }
 
-    co_return co_await ::compaction::compact_sstables(std::move(descriptor), cdata, t, _progress_monitor);
+    auto input_data_size = std::ranges::fold_left(descriptor.sstables | std::views::transform(&sstables::sstable::data_size), uint64_t(0), std::plus());
+    auto res = co_await ::compaction::compact_sstables(std::move(descriptor), cdata, t, _progress_monitor);
+    if (compaction_driven_by_controller(*this)) {
+        // Count the part of the input the progress didn't count yet, so the whole input counts.
+        t.add_compacted_bytes(_progress_monitor.credit_up_to(input_data_size));
+    }
+    co_return res;
+}
+
+uint64_t compaction_task_executor::credit_compaction_progress() noexcept {
+    if (!_compacting_table) {
+        return 0;
+    }
+    auto credited = _progress_monitor.credit_up_to(_progress_monitor.get_progress());
+    _compacting_table->add_compacted_bytes(credited);
+    return credited;
+}
+
+uint64_t compaction_manager::credit_compaction_progress() noexcept {
+    uint64_t credited = 0;
+    for (auto& task : _tasks) {
+        if (compaction_driven_by_controller(task)) {
+            credited += task.credit_compaction_progress();
+        }
+    }
+    return credited;
 }
 future<> compaction_manager::update_history(compaction_group_view& t, compaction_result&& res, const ::compaction::compaction_data& cdata) {
     auto started_at = std::chrono::duration_cast<std::chrono::milliseconds>(res.stats.started_at.time_since_epoch());
