@@ -610,6 +610,11 @@ the same region as the nodes, and in the standard storage class. Data transfer
 between regions, and the infrequent-access and archival storage classes, are
 charged per byte read, and then reading more than needed costs more.
 
+A reversed read - which reads a partition's rows in reverse order, with
+``ORDER BY ... DESC`` - reads backwards in ranges of at most 128 KiB, so each
+range which isn't cached is a request: reading 10 MB of a partition backwards
+takes about 80 requests, while reading it forwards takes one.
+
 A failure of the cache - for example, when its disk is full or broken - never
 fails a read: the read reads from the object store instead.
 
