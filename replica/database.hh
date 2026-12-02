@@ -2187,6 +2187,14 @@ public:
     const column_family& find_column_family(const table_id&) const;
     column_family& find_column_family(const schema_ptr&);
     const column_family& find_column_family(const schema_ptr&) const;
+    // Returns the table s's registry entry points to, or looks the table up by
+    // id when there is none. s must belong to this shard. Unlike the lookup by
+    // id, it finds a dropped table until the table object is destroyed.
+    // Throws no_such_column_family when there is no table.
+    column_family& find_column_family_of(const schema& s) {
+        auto* t = s.maybe_table();
+        return t ? *t : find_column_family(s.id());
+    }
     bool column_family_exists(const table_id& uuid) const;
     schema_ptr find_schema(const sstring& ks_name, const sstring& cf_name) const;
     schema_ptr find_schema(const table_id&) const;
