@@ -6384,6 +6384,7 @@ public:
 result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw_shared_ptr<query::read_command> cmd,
         locator::effective_replication_map_ptr erm,
         schema_ptr schema,
+        replica::table& table,
         dht::partition_range partition_range,
         db::consistency_level cl,
         tracing::trace_state_ptr trace_state,
@@ -6402,7 +6403,7 @@ result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw
     // orders the list by proximity to the local endpoint.
     is_read_non_local |= !all_replicas.empty() && all_replicas.front() != erm->get_topology().my_host_id();
 
-    auto cf = _db.local().find_column_family(schema).shared_from_this();
+    auto cf = table.shared_from_this();
     host_id_vector_replica_set target_replicas = filter_replicas_for_read(cl, *erm, all_replicas, preferred_endpoints,
             retry_type == speculative_retry::type::NONE ? nullptr : &extra_replica,
             _db.local().get_config().cache_hit_rate_read_balancing() ? &*cf : nullptr);
@@ -6571,7 +6572,7 @@ result<> storage_proxy::make_singular_read_executors(singular_read_executors& ex
         const auto replicas = it == query_options.preferred_replicas.end()
             ? host_id_vector_replica_set{} : (it->second | std::ranges::to<host_id_vector_replica_set>());
 
-        auto r_read_executor = get_read_executor(cmd, erm, schema, std::move(pr), cl,
+        auto r_read_executor = get_read_executor(cmd, erm, schema, table, std::move(pr), cl,
                                                  query_options.trace_state, replicas, is_read_non_local,
                                                  query_options.permit,
                                                  query_options.node_local_only);

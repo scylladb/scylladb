@@ -433,6 +433,7 @@ private:
     result<::shared_ptr<abstract_read_executor>> get_read_executor(lw_shared_ptr<query::read_command> cmd,
             locator::effective_replication_map_ptr ermp,
             schema_ptr schema,
+            replica::table& table,
             dht::partition_range pr,
             db::consistency_level cl,
             tracing::trace_state_ptr trace_state,
