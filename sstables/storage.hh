@@ -204,6 +204,9 @@ public:
 };
 
 std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);
+// Returns nullptr if the options don't describe a storage, e.g. the keyspace-level
+// local options of a table whose storage is not initialized.
+std::unique_ptr<sstables::storage> try_make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);
 future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid);
 
 // The bucket prefix the given location resolves to.
