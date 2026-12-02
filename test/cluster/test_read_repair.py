@@ -9,10 +9,12 @@ import json
 import logging
 import pytest
 import random
+import struct
 import time
 from typing import TypeAlias, Any
 
 from cassandra.cluster import ConsistencyLevel, Session  # type: ignore
+from cassandra.metadata import Murmur3Token  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 from cassandra.pool import Host  # type: ignore
 
@@ -404,26 +406,32 @@ async def replica_clustering_rows(cql: Session, host: Host, ks: str) -> tuple[se
     return cks, tombstoned_cks
 
 
-async def write_dropped_by(manager: ScyllaClusterManager, cql: Session, node: ServerInfo, ks: str, stmt, params) -> None:
-    """Executes a CL=ONE write to ks.t while node drops the writes to this table
+async def write_dropped_by(manager: ScyllaClusterManager, cql: Session, nodes: ServerInfo | list[ServerInfo], ks: str, stmt, params=None) -> None:
+    """Executes a CL=ONE write to ks.t while nodes drop the writes to this table
 
-    The write succeeds once the other replica has applied it, which can be before it reached
-    node. So wait until node has failed the write too, before letting it apply writes again.
+    The write succeeds once another replica has applied it, which can be before it reached
+    the nodes. So wait until each of them has failed the write too, before letting them apply
+    writes again.
     """
-    async def failed_writes() -> int:
+    if isinstance(nodes, ServerInfo):
+        nodes = [nodes]
+
+    async def failed_writes(node: ServerInfo) -> int:
         metrics = await manager.metrics.query(node.ip_addr)
         return int(metrics.get("scylla_database_total_writes_failed") or 0)
 
-    failed_writes_before = await failed_writes()
+    failed_writes_before = [await failed_writes(node) for node in nodes]
 
-    async def node_failed_the_write() -> bool | None:
-        return await failed_writes() > failed_writes_before or None
+    async def nodes_failed_the_write() -> bool | None:
+        return all([await failed_writes(node) > before for node, before in zip(nodes, failed_writes_before)]) or None
 
-    await manager.api.enable_injection(node.ip_addr, "database_apply", one_shot=False,
-                                       parameters={"ks_name": ks, "cf_name": "t", "what": "throw"})
+    for node in nodes:
+        await manager.api.enable_injection(node.ip_addr, "database_apply", one_shot=False,
+                                           parameters={"ks_name": ks, "cf_name": "t", "what": "throw"})
     await cql.run_async(stmt, params)
-    await wait_for(node_failed_the_write, time.time() + 60)
-    await manager.api.disable_injection(node.ip_addr, "database_apply")
+    await wait_for(nodes_failed_the_write, time.time() + 60)
+    for node in nodes:
+        await manager.api.disable_injection(node.ip_addr, "database_apply")
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -595,3 +603,106 @@ async def test_read_repair_replica_missing_first_tombstones(manager: ScyllaClust
         assert set(deleted_cks) <= node1_tombstoned_cks, f"deleted={deleted_cks} tombstoned on node1={node1_tombstoned_cks}"
         node2_cks, _ = await replica_clustering_rows(cql, host2, ks)
         assert skipped_ck in node2_cks
+
+
+# Writes of the per-partition limit scenarios: (partition, ck, timestamp, live), where partition
+# is the index of the partition in token order and live=False is a row deletion.
+Writes: TypeAlias = list[tuple[int, int, int, bool]]
+
+
+def live(p: int, cks: list[int], ts: int) -> Writes:
+    return [(p, ck, ts, True) for ck in cks]
+
+
+def deleted(p: int, cks: list[int], ts: int) -> Writes:
+    return [(p, ck, ts, False) for ck in cks]
+
+
+# Each scenario: (writes of each replica, LIMIT, whether the read is restricted to partition 0,
+# expected (partition, ck) rows). The read uses PER PARTITION LIMIT 2.
+per_partition_limit_scenarios = {
+    # A stops its reply at the per-partition limit, at ck2, before its newer deletion of ck4.
+    # The reconciled partition has 4 live rows, more than the row limit, so the check of the
+    # partition against the replicas' replies was skipped, and ck4 was returned.
+    "single_partition": ([live(0, [1, 2, 3], 1) + deleted(0, [4], 10),
+                          deleted(0, [1, 2, 3], 5) + live(0, [4, 5], 2),
+                          live(0, [6, 7], 1)],
+                         3, True, [(0, 5), (0, 6)]),
+    # Same with two replicas: A stops at ck2, before its newer deletion of ck3.
+    "two_replicas": ([live(0, [1, 2], 1) + deleted(0, [3], 10),
+                      deleted(0, [1], 5) + live(0, [3, 4], 2)],
+                     3, True, [(0, 2), (0, 4)]),
+    # A stops at the row limit in partition 1, before its newer deletion in partition 2. The
+    # reconciled partition 1 has 4 live rows, so the row limit was taken to end in partition 1,
+    # and partition 2 was returned without being checked against A's reply.
+    "multi_partition_row_limit": ([live(0, [1], 1) + live(1, [3, 4], 1) + deleted(2, [1], 10),
+                                   deleted(0, [1], 5) + live(1, [1, 2], 1) + live(2, [1], 2)],
+                                  3, False, [(1, 1), (1, 2)]),
+    # A stops at the per-partition limit in partition 1, the partition the row limit ends in,
+    # before its newer deletion of ck3. Its reply has fewer rows than the row limit, so it was
+    # not checked against the result at all.
+    "multi_partition_per_partition_limit": ([live(1, [1, 2], 1) + deleted(1, [3], 10),
+                                             live(0, [1, 2], 1) + deleted(1, [1, 2], 5) + live(1, [3], 2)],
+                                            3, False, [(0, 1), (0, 2)]),
+    # Same, but A goes on to partition 2 and stops at the row limit there, so it does not reach
+    # its end, and its reply ends past the partition the row limit ends in.
+    "multi_partition_per_partition_limit_then_row_limit": ([live(1, [1, 2], 1) + deleted(1, [3], 10) + live(2, [1], 1),
+                                                            live(0, [1, 2], 1) + deleted(1, [1, 2], 5) + live(1, [3], 2)],
+                                                           3, False, [(0, 1), (0, 2), (2, 1)]),
+    # A stops at the per-partition limit in partition 1, but B deleted ck1 there, so the
+    # reconciled partition 1 is short of the per-partition limit and A has to be asked for more.
+    # The reconciled partition 0 has 4 live rows, so partition 1 was taken to be beyond the row
+    # limit, and only its ck2 was returned.
+    "short_partition": ([live(0, [3, 4], 1) + live(1, [1, 2, 3], 1),
+                         live(0, [1, 2], 1) + deleted(1, [1], 10)],
+                        5, False, [(0, 1), (0, 2), (1, 2), (1, 3)]),
+}
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("scenario", per_partition_limit_scenarios.keys())
+async def test_read_repair_per_partition_limit(manager: ScyllaClusterManager, scenario: str):
+    """Read repair of an unpaged read with both PER PARTITION LIMIT and LIMIT
+
+    Each write lands on one replica only. The replicas' replies to the
+    limited read differ in where they stop, and the reconciled result has
+    to stay within what each replica replied, or the coordinator has to
+    retry with higher limits. Checks that the result is the same as the
+    limits applied to the fully merged data.
+
+    Reproduces SCYLLADB-6835: the reconciliation counted all live rows of
+    a partition against the row limit, while at most the per-partition
+    limit of them is returned, so it returned rows past a replica's reply,
+    which that replica had deleted.
+
+    The read is unpaged: a paged read with PER PARTITION LIMIT is limited
+    by the filtering pager, which sets both limits of the read to the page
+    size.
+    """
+    replica_writes, limit, single_partition, expected = per_partition_limit_scenarios[scenario]
+    cmdline = ["--hinted-handoff-enabled", "0", "--cache-hit-rate-read-balancing", "0"]
+    nodes = await manager.servers_add(len(replica_writes), cmdline=cmdline, auto_rack_dc="dc1")
+    cql = manager.get_cql()
+    await wait_for_cql_and_get_hosts(cql, nodes, time.time() + 60)
+
+    # Partition keys in token order, the order of a partition range scan.
+    pks = sorted(range(3), key=lambda pk: Murmur3Token.from_key(struct.pack(">i", pk)).value)
+
+    # One tablet, so that a range scan reads all the partitions in one reconciliation.
+    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {len(nodes)}}}"
+                                          " AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+
+        for node, writes in zip(nodes, replica_writes):
+            others = [n for n in nodes if n != node]
+            for p, ck, ts, is_live in writes:
+                if is_live:
+                    stmt = f"INSERT INTO {ks}.t (pk, ck, v) VALUES ({pks[p]}, {ck}, {ck}) USING TIMESTAMP {ts}"
+                else:
+                    stmt = f"DELETE FROM {ks}.t USING TIMESTAMP {ts} WHERE pk = {pks[p]} AND ck = {ck}"
+                await write_dropped_by(manager, cql, others, ks, SimpleStatement(stmt, consistency_level=ConsistencyLevel.ONE))
+
+        where = f"WHERE pk = {pks[0]}" if single_partition else ""
+        res = cql.execute(SimpleStatement(f"SELECT pk, ck FROM {ks}.t {where} PER PARTITION LIMIT 2 LIMIT {limit}",
+                                          consistency_level=ConsistencyLevel.ALL, fetch_size=None))
+        assert [(pks.index(row.pk), row.ck) for row in res] == expected
