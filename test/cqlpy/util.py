@@ -348,6 +348,11 @@ def project(column_name_string, rows):
     """Returns a list of column values from each of the rows."""
     return [getattr(r, column_name_string) for r in rows]
 
+# The column types of a result, as CQL type names. Note that the native
+# protocol has a single code for text/varchar, which the driver calls "varchar".
+def column_types(rs):
+    return [t.cql_parameterized_type() for t in rs.column_types]
+
 # Utility function for trying to find a local process which is listening to
 # the address and port to which our our CQL connection is connected. If such a
 # process exists, return its process id (as a string). Otherwise, return None.
