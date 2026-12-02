@@ -320,8 +320,9 @@ static sstables_loader::stream_scope parse_stream_scope(const sstring& scope_str
 
 void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>& sst_loader) {
     ss::load_new_ss_tables.set(r, [&ctx, &sst_loader](std::unique_ptr<http::request> req) {
-        auto ks = validate_keyspace(ctx, req);
+        auto ks = req->get_path_param("keyspace");
         auto cf = req->get_query_param("cf");
+        validate_table(ctx.data_dict(), ks, cf);
         bool load_and_stream = get_query_param<bool>(*req, "load_and_stream");
         bool primary_replica_only = get_query_param<bool>(*req, "primary_replica_only");
         bool skip_cleanup = get_query_param<bool>(*req, "skip_cleanup");
@@ -348,10 +349,11 @@ void set_sstables_loader(http_context& ctx, routes& r, sharded<sstables_loader>&
         });
     });
 
-    ss::start_restore.set(r, [&sst_loader] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
+    ss::start_restore.set(r, [&ctx, &sst_loader] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
         auto endpoint = req->get_query_param("endpoint");
         auto keyspace = req->get_query_param("keyspace");
         auto table = req->get_query_param("table");
+        validate_table(ctx.data_dict(), keyspace, table);
         auto bucket = req->get_query_param("bucket");
         auto prefix = req->get_query_param("prefix");
         auto scope = parse_stream_scope(req->get_query_param("scope"));
