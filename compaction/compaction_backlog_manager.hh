@@ -14,6 +14,7 @@
 #include "sstables/shared_sstable.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
+#include "utils/log.hh"
 #include "utils/rate.hh"
 
 namespace sstables {
@@ -23,6 +24,10 @@ class sstable_set;
 namespace compaction {
 
 class compaction_backlog_manager;
+
+// Logs what the compaction controller matches compaction to, per compaction group
+// and per shard, at debug level.
+extern logging::logger compaction_rates_logger;
 
 // Rates measured by a compaction group, for the compaction controller. Each covers
 // its window, or the time since the group was created if it is younger. The flushed

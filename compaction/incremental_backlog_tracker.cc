@@ -5,11 +5,13 @@
  */
 
 #include <algorithm>
+#include <iterator>
 
 #include "incremental_backlog_tracker.hh"
 #include "compaction.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstable_set.hh"
+#include "utils/log.hh"
 
 namespace compaction {
 
@@ -49,10 +51,16 @@ incremental_backlog_tracker::calculate_sstables_backlog_contribution(const compa
         }
     }
 
+    size_t tiers = 0;
+    size_t max_runs_in_tier = 0;
     size_t eligible_tiers = 0;
+    size_t eligible_runs = 0;
     std::vector<pending_tier> pending_tiers;
     if (!all.empty()) {
-      for (auto& [bucket, bucket_size] : incremental_compaction_strategy::get_buckets(all, options)) {
+      auto buckets = incremental_compaction_strategy::get_buckets(all, options);
+      tiers = buckets.size();
+      for (auto& [bucket, bucket_size] : buckets) {
+        max_runs_in_tier = std::max(max_runs_in_tier, bucket.size());
         if (!incremental_compaction_strategy::is_bucket_interesting(bucket, threshold)) {
             continue;
         }
@@ -61,6 +69,7 @@ incremental_backlog_tracker::calculate_sstables_backlog_contribution(const compa
         // Runs being compacted are still in the set and count: the tier has work until
         // the compaction ends.
         auto runs = std::min(bucket.size(), max_threshold);
+        eligible_runs += runs;
         pending_tiers.push_back(pending_tier{
             .runs = runs,
             .run_size = double(bucket_size) / bucket.size(),
@@ -85,7 +94,11 @@ incremental_backlog_tracker::calculate_sstables_backlog_contribution(const compa
         .sstables_backlog_contribution = sstables_backlog_contribution,
         .sstable_runs_contributing_backlog = std::move(sstable_runs_contributing_backlog),
         .threshold = unsigned(threshold),
+        .runs = all.size(),
+        .tiers = tiers,
+        .max_runs_in_tier = max_runs_in_tier,
         .eligible_tiers = eligible_tiers,
+        .eligible_runs = eligible_runs,
         .pending_tiers = std::move(pending_tiers),
     };
 }
@@ -96,6 +109,10 @@ void incremental_backlog_tracker::refresh(const compaction_backlog_source& src) 
     }
     _last_result = calculate_sstables_backlog_contribution(src, _options);
     _backlog_dirty = false;
+}
+
+double incremental_backlog_tracker::urgency_factor(double threshold) const {
+    return _last_result.eligible_tiers > 0 ? _last_result.eligible_runs / (_last_result.eligible_tiers * threshold) : 1;
 }
 
 compaction_rates incremental_backlog_tracker::rates(const compaction_backlog_source& src) const {
@@ -124,15 +141,24 @@ compaction_rates incremental_backlog_tracker::rates(const compaction_backlog_sou
     //
     // While data is flushed and a tier is pending, the target never drops below the flush
     // rate, which the refill tax could otherwise take it under.
+    auto urgency = urgency_factor(threshold);
     const auto& flushed = rates.flushed_bytes;
     const bool flushing = flushed.amount() > 0;
     utils::rate<utils::units::bytes> needed;
-    if (flushing) {
-        for (const auto& tier : _last_result.pending_tiers) {
+    // Each pending tier's runs, average run size and need, for the log.
+    const bool log_tiers = compaction_rates_logger.is_enabled(seastar::log_level::debug);
+    std::string tiers_log;
+    for (const auto& tier : _last_result.pending_tiers) {
+        double per_second = 0;
+        if (flushing) {
             auto refill = threshold * tier.run_size / flushed.per_second() + std::chrono::duration<double>(refill_tax).count();
             auto runs_for_next_refill = threshold + (tier.runs - threshold) / repayment_refills;
-            auto per_second = runs_for_next_refill * tier.run_size / refill;
+            per_second = runs_for_next_refill * tier.run_size / refill;
             needed = needed + utils::rate<utils::units::bytes>(per_second * flushed.interval().count(), flushed.interval());
+        }
+        if (log_tiers) {
+            fmt::format_to(std::back_inserter(tiers_log), "{}{} runs of {:.0f} B, needed {:.0f} B/s",
+                    tiers_log.empty() ? "" : "; ", tier.runs, tier.run_size, per_second);
         }
     }
     auto target = needed;
@@ -140,6 +166,14 @@ compaction_rates incremental_backlog_tracker::rates(const compaction_backlog_sou
         target = _last_result.eligible_tiers == 0 ? utils::rate<utils::units::bytes>(0, flushed.interval()) : (needed.per_second() > flushed.per_second() ? needed : flushed);
     }
 
+    compaction_rates_logger.debug("{}.{}: flushed {:.0f} B/s over {}s, {} runs in {} pending tiers of {} tiers ({} runs, {} at most in a tier), threshold {}, "
+            "urgency {:.2f}, needed by the pending tiers {:.0f} B/s over {}s, target {:.0f} B/s, "
+            "achieved {:.0f} B/s over {}s and {:.0f} B/s over {}s, pending tiers [{}]",
+            src.schema()->ks_name(), src.schema()->cf_name(), flushed.per_second(), flushed.interval().count(),
+            _last_result.eligible_runs, _last_result.eligible_tiers, _last_result.tiers, _last_result.runs, _last_result.max_runs_in_tier, threshold,
+            urgency, needed.per_second(), needed.interval().count(), target.per_second(),
+            rates.compacted_bytes.per_second(), rates.compacted_bytes.interval().count(),
+            rates.compacted_bytes_long.per_second(), rates.compacted_bytes_long.interval().count(), tiers_log);
     return compaction_rates{
         .target = target,
         .achieved = rates.compacted_bytes,

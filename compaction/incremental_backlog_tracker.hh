@@ -79,6 +79,12 @@ class incremental_backlog_tracker final : public compaction_backlog_tracker::imp
         double run_size;
     };
 
+    // How urgent compaction is, for the log: the runs the eligible tiers hold divided by
+    // the runs they would hold at the threshold. 1 when every eligible tier has just reached
+    // the threshold, more the further past the threshold the tiers are, and 1 when no tier
+    // is eligible.
+    double urgency_factor(double threshold) const;
+
     // A tier with more runs than the threshold is behind. Each time it fills up again,
     // it asks to compact the runs it is behind by, divided by repayment_refills, on top
     // of the usual ones, so it catches up a little at a time. Catching up all at once
@@ -107,8 +113,14 @@ class incremental_backlog_tracker final : public compaction_backlog_tracker::imp
         // sstables don't, e.g. with compaction_enforce_min_threshold or once bootstrap ends,
         // so the result is recalculated then too.
         unsigned threshold = 0;
-        // The tiers with enough runs to compact: what the target is made of.
+        // The runs eligible for compaction and the tiers they fall into, for the log.
+        size_t runs = 0;
+        size_t tiers = 0;
+        size_t max_runs_in_tier = 0;
+        // The tiers with enough runs to compact and the runs their next compactions read:
+        // what the target is made of.
         size_t eligible_tiers = 0;
+        size_t eligible_runs = 0;
         std::vector<pending_tier> pending_tiers;
     };
     // The last calculated backlog contribution of the sstables and the tiers they fall
