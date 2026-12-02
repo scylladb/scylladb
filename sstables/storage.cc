@@ -1559,11 +1559,11 @@ future<entry_descriptor> object_storage_base::clone_from(sstable& src, generatio
     co_return desc;
 }
 
-std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state) {
+std::unique_ptr<sstables::storage> try_make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state) {
     return std::visit(overloaded_functor {
         [state] (const data_dictionary::storage_options::local& loc) mutable -> std::unique_ptr<sstables::storage> {
             if (loc.dir.empty()) {
-                on_internal_error(sstlog, "Local storage options is missing 'dir'");
+                return nullptr;
             }
             return std::make_unique<sstables::filesystem_storage>(loc.dir.native(), state);
         },
@@ -1574,9 +1574,17 @@ std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schem
             if (s_opts.is_gs_type()) {
                 return std::make_unique<sstables::object_storage_base>("GS", schema, manager.get_endpoint_client(os.endpoint), os.bucket, os.location, os.layout, os.abort_source);
             }
-            throw std::runtime_error(fmt::format("Not implemented: '{}'", os.type));
+            return nullptr;
         }
     }, s_opts.value);
+}
+
+std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state) {
+    auto storage = try_make_storage(manager, std::move(schema), s_opts, state);
+    if (!storage) {
+        on_internal_error(sstlog, fmt::format("Cannot make storage for {} options", s_opts));
+    }
+    return storage;
 }
 
 static future<lw_shared_ptr<const data_dictionary::storage_options>> init_table_storage(const sstables_manager& mgr, const schema& s, const data_dictionary::storage_options::local& so) {
