@@ -95,6 +95,17 @@ void mutation::set_cell(const clustering_key_prefix& prefix, const column_defini
     }
 }
 
+void mutation::set_cell(const clustering_key_prefix& prefix, deletable_row*& row, const column_definition& def, atomic_cell_or_collection&& value) {
+    if (!def.is_regular()) {
+        set_cell(prefix, def, std::move(value));
+        return;
+    }
+    if (!row) {
+        row = &partition().clustered_row(*schema(), prefix);
+    }
+    row->cells().apply(def, std::move(value));
+}
+
 bool mutation::operator==(const mutation& m) const {
     return decorated_key().equal(*schema(), m.decorated_key())
            && partition().equal(*schema(), m.partition(), *m.schema());
