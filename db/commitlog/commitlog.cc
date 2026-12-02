@@ -14,7 +14,6 @@
 #include <boost/regex.hpp>
 #include <filesystem>
 #include <deque>
-#include <list>
 #include <unordered_map>
 #include <unordered_set>
 #include <exception>
@@ -341,12 +340,12 @@ public:
     using file_to_dispose = std::pair<named_file, dispose_mode>;
 
     std::optional<shared_future<with_clock<db::timeout_clock>>> _segment_allocating;
-    // Files that were never written to as segments: reserve segments,
-    // recycled files and files from before start. Disposed of before the
-    // files in _slots, in the order they were added.
+    // Files that no order applies to: reserve segments, recycled files and
+    // files from before start. Disposed of before _slots, in the order they
+    // were added.
     std::deque<file_to_dispose> _files_to_dispose;
-    // A segment that entered _segments, until its file is removed or renamed.
-    // `file` is set once nothing uses the file any more: when the segment
+    // A segment file's place in the order in which the files are disposed
+    // of. `file` is set once nothing uses the file any more: when its segment
     // object is destroyed.
     struct segment_slot {
         explicit segment_slot(segment_id_type id) noexcept : id(id) {}
@@ -354,18 +353,26 @@ public:
         // The id of the segment.
         const segment_id_type id;
         std::optional<file_to_dispose> file;
+        // The segment's share of totals.active_size_on_disk and
+        // totals.wasted_size_on_disk. It is taken out of them when the file
+        // is disposed of, not when the segment object is destroyed: the
+        // flushes that free disk space are requested by these totals, so
+        // they have to count every file that is still on disk.
+        uint64_t active_size = 0;
+        uint64_t wasted_size = 0;
         // The first write time of each table in the segment. A crash replays
         // the file until it is removed or renamed, so min_gc_time() counts
         // these times until the slot is removed, also after the segment left
         // _segments.
         std::unordered_map<cf_id_type, gc_clock::time_point> cf_min_time;
     };
-    // Holds, in id order, every segment that entered _segments, until its
-    // file is removed or renamed. A slot whose file could not be disposed of
-    // stays until the next start, as the file stays on disk. A slot is
-    // removed from wherever it is in the list, which keeps the pointers to
-    // the other slots valid.
-    std::list<segment_slot> _slots;
+    // Orders the disposal of segment files: only the front file is disposed
+    // of, and only once it is set (see do_pending_deletes()). Holds, in id
+    // order, every segment that entered _segments, until its file is removed
+    // or renamed. So a segment file is never deleted or recycled while an
+    // older one is on disk. Slots are added at the back and removed from the
+    // front only, which keeps the pointers to the other slots valid.
+    std::deque<segment_slot> _slots;
 
     void account_memory_usage(size_t size) noexcept {
         _request_controller.consume(size);
@@ -506,17 +513,16 @@ public:
     future<> orphan_all();
 
     // Hands over a file that nothing uses any more. With a slot, the file
-    // is set in it. Without one, it goes to _files_to_dispose.
+    // waits there for the older files. Without one, it goes to
+    // _files_to_dispose.
     void add_file_to_dispose(named_file, dispose_mode, segment_slot* = nullptr);
 
-    // Disposes of the files in _files_to_dispose, then of the files set in
-    // _slots.
+    // Disposes of the files in _files_to_dispose, then of the files at the
+    // front of _slots.
     future<> do_pending_deletes();
     // Whether a disposal round would find a file to dispose of.
     bool has_file_to_dispose() const noexcept {
-        return !_files_to_dispose.empty() || std::ranges::any_of(_slots, [] (const segment_slot& slot) {
-            return bool(slot.file);
-        });
+        return !_files_to_dispose.empty() || (!_slots.empty() && _slots.front().file);
     }
     future<> delete_segments(std::vector<sstring>);
 
@@ -911,9 +917,6 @@ public:
         if (is_clean()) {
             clogger.debug("Segment {} is no longer active and will submitted for delete now", *this);
             ++_segment_manager->totals.segments_destroyed;
-            _segment_manager->totals.active_size_on_disk -= file_position();
-            _segment_manager->totals.bytes_released += file_position();
-            _segment_manager->totals.wasted_size_on_disk -= _waste;
             mode = dispose_mode::Delete;
         } else if (_segment_manager->cfg.warn_about_segments_left_on_disk_after_shutdown) {
             clogger.warn("Segment {} is dirty and is left on disk.", *this);
@@ -924,9 +927,13 @@ public:
 
         _segment_manager->totals.buffer_list_bytes -= _buffer.size_bytes();
 
-        if (mode != dispose_mode::Keep || _file) {
-            _segment_manager->add_file_to_dispose(std::move(_file), mode, _slot);
+        // A segment without a slot was never written to, so it is clean and
+        // has no share in the totals.
+        if (_slot) {
+            _slot->active_size = file_position();
+            _slot->wasted_size = _waste;
         }
+        _segment_manager->add_file_to_dispose(std::move(_file), mode, _slot);
     }
 
     uint64_t size_on_disk() const noexcept {
@@ -2792,16 +2799,6 @@ void db::commitlog::segment_manager::discard_unused_segments() noexcept {
             return false;
         });
     }
-
-    // launch in background, but guard with gate so this deletion is
-    // sure to finish in shutdown, because at least through this path,
-    // segments on deletion queue could be non-empty, and we don't want
-    // those accidentally left around for replay.
-    if (!_shutdown) {
-        (void)with_gate(_gate, [this] {
-            return do_pending_deletes();
-        });
-    }
 }
 
 future<> db::commitlog::segment_manager::clear_reserve_segments() {
@@ -2821,7 +2818,7 @@ future<> db::commitlog::segment_manager::clear_reserve_segments() {
     }
 
     _recycled_segments.consume([&](named_file f) {
-        _files_to_dispose.emplace_back(std::move(f), dispose_mode::ForceDelete);
+        add_file_to_dispose(std::move(f), dispose_mode::ForceDelete);
         return true;
     });
 
@@ -2927,6 +2924,13 @@ void db::commitlog::segment_manager::add_file_to_dispose(named_file f, dispose_m
     } else {
         _files_to_dispose.emplace_back(std::move(f), mode);
     }
+    // A file in a slot further back waits for the older ones; the round
+    // that disposes of them goes on to it.
+    if ((!slot || slot == &_slots.front()) && !_shutdown) {
+        (void)with_gate(_gate, [this] {
+            return do_pending_deletes();
+        });
+    }
 }
 
 future<> db::commitlog::segment_manager::delete_segments(std::vector<sstring> files) {
@@ -2993,10 +2997,6 @@ struct fmt::formatter<db::commitlog::segment_manager::byte_flow<T>> {
 };
 
 future<> db::commitlog::segment_manager::do_pending_deletes() {
-    if (!has_file_to_dispose()) {
-        co_return;
-    }
-
     promise<> deleting_done;
     auto pending_deletes = std::exchange(_pending_deletes, deleting_done.get_future());
 
@@ -3010,49 +3010,63 @@ future<> db::commitlog::segment_manager::do_pending_deletes() {
     auto exts = cfg.extensions;
 
     // Takes a file out of its queue once the round is done with it. A slot
-    // is removed only if its file is gone: a file left on disk is replayed
-    // by the next start, so its slot stays.
-    auto pop = [this] (std::list<segment_slot>::iterator slot, bool gone) {
-        if (slot == _slots.end()) {
+    // is removed, and its segment taken out of the disk usage, only if its
+    // file is gone. A file left on disk is replayed by the next start, so
+    // its slot stays at the front, and every newer file stays as well.
+    auto pop = [this] (segment_slot* slot, bool gone) {
+        if (!slot) {
             _files_to_dispose.pop_front();
         } else if (gone) {
-            _slots.erase(slot);
+            totals.active_size_on_disk -= slot->active_size;
+            totals.bytes_released += slot->active_size;
+            totals.wasted_size_on_disk -= slot->wasted_size;
+            _slots.pop_front();
         } else {
             slot->file.reset();
         }
     };
 
     for (;;) {
-        // The files that were never written to as segments go first, then
-        // the files set in _slots.
-        auto slot = _slots.end();
+        // The files that no order applies to go first. Then the slots, up
+        // to the first file that is still in use: the newer files wait
+        // for it.
+        segment_slot* slot = nullptr;
         file_to_dispose* file;
         if (!_files_to_dispose.empty()) {
             file = &_files_to_dispose.front();
-        } else if (slot = std::ranges::find_if(_slots, [] (const segment_slot& s) { return bool(s.file); }); slot != _slots.end()) {
+        } else if (!_slots.empty() && _slots.front().file) {
+            slot = &_slots.front();
             file = &*slot->file;
         } else {
             break;
         }
         // Stays valid across the waits below: files and slots are only
-        // added at the back meanwhile, and only this round removes them.
-        // Shutdown may change the mode to ForceDelete.
+        // added at the back meanwhile. Shutdown may change the mode to
+        // ForceDelete.
         auto& [f, mode] = *file;
         // `f.remove_file()` resets known_size to 0, so remember the size here,
         // in order to subtract it from total_size_on_disk accurately.
         auto size = f.known_size();
-        bool gone = false;
         try {
             if (f) {
                 co_await f.close();
             }
+        } catch (...) {
+            clogger.warn("Could not close segment {}: {:t}", f.name(), std::current_exception());
+        }
 
-            // retain the file (replay...)
-            if (mode == dispose_mode::Keep) {
-                pop(slot, false);
-                continue;
+        // retain the file (replay...). A slot stays at the front, so that
+        // every newer file is retained as well.
+        if (mode == dispose_mode::Keep) {
+            if (slot) {
+                break;
             }
+            pop(slot, false);
+            continue;
+        }
 
+        bool gone = false;
+        try {
             if (exts && !exts->commitlog_file_extensions().empty()) {
                 for (auto& ext : exts->commitlog_file_extensions()) {
                     co_await ext->before_delete(f.name());
@@ -3096,6 +3110,10 @@ future<> db::commitlog::segment_manager::do_pending_deletes() {
         // footprint, because it is no longer our problem.
         totals.total_size_on_disk -= size;
         pop(slot, gone);
+        if (slot && !gone) {
+            // Its slot is at the front: the newer files wait for it.
+            break;
+        }
     }
 
     // #8376 - if we had an error in recycling (disk rename?), and no elements
@@ -3113,8 +3131,12 @@ future<> db::commitlog::segment_manager::orphan_all() {
     // #25709. the actual process of destroying the elements here
     // might cause a call into discard_unused_segments.
     // ensure the target vector is empty when we get to destructors
-    auto tmp = std::exchange(_segments, {});
-    return clear_reserve_segments();
+    // The segments are destroyed first, so that clear_reserve_segments()
+    // disposes of their files too.
+    {
+        auto tmp = std::exchange(_segments, {});
+    }
+    co_await clear_reserve_segments();
 }
 
 /*
@@ -3199,6 +3221,13 @@ void db::commitlog::segment_manager::on_timer() {
 
         check_no_data_older_than_allowed();
 
+        // A round in flight goes on to the files that become ready while it
+        // runs, and a later tick takes any it misses. So a tick starts no
+        // round that would only wait behind another one, such as one stalled
+        // in before_delete(), or that would find nothing to do.
+        if (!_pending_deletes.available() || !has_file_to_dispose()) {
+            return make_ready_future<>();
+        }
         return do_pending_deletes();
     });
     arm();
