@@ -95,3 +95,11 @@ To clean up:
 4. Uploads which S3 accepted before the deny can still finish. Wait a few
    minutes, then list the objects and the multipart uploads again, and
    delete what appeared.
+
+## Monitoring
+
+The metrics `scylla_alternator_s3_exports_*` and
+`scylla_alternator_s3_exported_items` count the exports of each node and the
+items that they scanned, also of exports that fail later. If a node runs
+exports and its count of exported items does not increase for a long time,
+an export can be stuck, for example while it waits for S3.

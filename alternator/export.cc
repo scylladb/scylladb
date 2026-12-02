@@ -1505,6 +1505,8 @@ static future<> collect_export_row(service::storage_proxy& proxy, db::system_dis
     if (!co_await update_export(sdks, failed_export_row, exp.export_status, exp.node_id)) {
         // A different node took the row first. Skip it.
         xlogger.debug("Failed to update export row {} to FAILED, it may have been updated by another node", exp.export_arn);
+    } else {
+        xlogger.warn("Export {} failed with NodeFailure: its node {} cannot run it", exp.export_arn, exp_node_id);
     }
 }
 
@@ -1573,7 +1575,10 @@ static future<> garbage_collect_s3_exports(service::storage_proxy& proxy, db::sy
                     ct.client_token, ct.node_id, ct.export_arn);
             try {
                 auto existing = co_await insert_export(sdks, failed_row_for_orphaned_client_token(ct, self_node_id));
-                if (existing) {
+                if (!existing) {
+                    xlogger.warn("Export {} failed with NodeFailure: its node {} stopped before it wrote the export row",
+                            ct.export_arn, ct.node_id);
+                } else {
                     // The scan did not see the row, but the insert did. A Paxos round of the dead
                     // node had accepted the row without a commit, and our insert completed that
                     // round. The loop below uses the scan, thus it does not collect the row.
@@ -2349,7 +2354,8 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
     bool failed_row_stored = false;
     try {
         if (co_await try_write_final_export_row(_sdks, erow)) {
-            xlogger.debug("Export {} failed during starting up phase", erow.export_arn);
+            xlogger.warn("Export {} failed before it started, with {}: {}", erow.export_arn, *erow.failure_code,
+                    *erow.failure_message);
             failed_row_stored = true;
         }
         else {
@@ -2867,6 +2873,7 @@ static sstring format_manifest_time(db_clock::time_point tp) {
 static future<> run_export(
         service::storage_proxy& proxy,
         db::system_distributed_keyspace& sdks,
+        stats& stats,
         abort_source& as,
         schema_ptr schema,
         export_row row,
@@ -2894,6 +2901,7 @@ static future<> run_export(
         auto s3_key_prefix = s3_prefix.empty() || s3_prefix.ends_with('/')
             ? fmt::format("{}AWSDynamoDB/{}/", s3_prefix, row.export_id_token)
             : fmt::format("{}/AWSDynamoDB/{}/", s3_prefix, row.export_id_token);
+        xlogger.info("Export {} of table {} to s3://{}/{} started", row.export_arn, table_arn, s3_bucket, s3_key_prefix);
         auto& client = s3_client.client;
         // s3::client addresses objects as "/bucket/key".
         auto s3_object_name = [&s3_bucket](std::string_view key) {
@@ -2952,7 +2960,7 @@ static future<> run_export(
         // the bucket. Only an abort aborts the multipart upload.
         auto pipeline = co_await create_sink_pipeline(s3_target_config{ client, s3_object_name(data_object_key), &as }, gzip_compression{});
 
-        auto scan = co_await coroutine::as_future(export_scan_table(proxy, schema, as, empty_service_permit(), [&pipeline, &item_count, &as](rjson::value item) -> future<> {
+        auto scan = co_await coroutine::as_future(export_scan_table(proxy, schema, as, empty_service_permit(), [&pipeline, &item_count, &stats, &as](rjson::value item) -> future<> {
             utils::get_local_injector().inject("alternator_export_to_s3_in_item_handler",
                     [] { throw std::runtime_error("injected failure alternator_export_to_s3_in_item_handler"); });
             // Stops the export fiber during the scan, so that a test can interrupt a running
@@ -2974,6 +2982,7 @@ static future<> run_export(
             rjson::add(wrapper, "Item", std::move(item));
             co_await pipeline->process(wrapper);
             ++item_count;
+            ++stats.s3_exports.items;
         }));
 
         auto flushed = co_await coroutine::as_future(pipeline->flush_and_close());
@@ -3029,7 +3038,10 @@ static future<> run_export(
         // and the code after this block writes FAILED.
         row.export_manifest = manifest_summary_key;
         row.export_status = "COMPLETED";
-        xlogger.debug("Export {} completed successfully with {} items", row.export_arn, item_count);
+        // Increase the metric before the final write below makes the row COMPLETED. Then a client
+        // that sees COMPLETED in DescribeExport also sees this export in the metric.
+        ++stats.s3_exports.completed;
+        xlogger.info("Export {} completed with {} items", row.export_arn, item_count);
     } catch (const std::exception& e) {
         if (as.abort_requested()) {
             failure_code = node_shutdown_failure_code;
@@ -3045,7 +3057,8 @@ static future<> run_export(
         // The success path sets the fields of a COMPLETED row before it uploads the manifests,
         // and set_failed() clears them.
         set_failed(row, failure_code, failure_message);
-        xlogger.debug("Export {} failed with exception: {}", row.export_arn, failure_message);
+        ++stats.s3_exports.failed;
+        xlogger.warn("Export {} failed with {}: {}", row.export_arn, failure_code, failure_message);
     }
     // A failure of this write must not make a COMPLETED export FAILED: its data and manifests are
     // in S3. The write must not be given up either.
@@ -3072,12 +3085,13 @@ void executor::s3_exports::start_export(slot& export_slot, export_s3_client s3_c
     auto gate_holder = _gate.hold();
     (void)export_fiber(std::move(gate_holder), std::move(export_slot), std::move(s3_client), std::move(schema), std::move(row),
             std::move(failed_row), std::move(table_arn), std::move(s3_bucket), std::move(s3_prefix));
+    ++_e._stats.s3_exports.started;
 }
 
 future<> executor::s3_exports::export_fiber(gate::holder gate_holder, slot export_slot, export_s3_client s3_client, schema_ptr schema, export_row row,
         export_row failed_row, std::string table_arn, std::string s3_bucket, std::string s3_prefix) {
     try {
-        co_await run_export(_e._proxy, _e._sdks, _as, std::move(schema), std::move(row), std::move(s3_client),
+        co_await run_export(_e._proxy, _e._sdks, _e._stats, _as, std::move(schema), std::move(row), std::move(s3_client),
                 std::move(table_arn), std::move(s3_bucket), std::move(s3_prefix));
         co_return;
     } catch (...) {
@@ -3093,6 +3107,7 @@ future<> executor::s3_exports::export_fiber(gate::holder gate_holder, slot expor
     // run_export() writes the result of the export, so an exception from it is unexpected (for
     // example, bad_alloc). The row can stay IN_PROGRESS, which the garbage collector does not
     // take while this node runs. Thus write FAILED from the copy of the row before the export.
+    ++_e._stats.s3_exports.failed;
     set_failed(failed_row, "Exception", "Unknown error");
     try {
         co_await write_final_export_row(_e._sdks, failed_row, _as);
