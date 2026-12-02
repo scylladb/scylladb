@@ -118,6 +118,11 @@ public:
         bool warn_about_segments_left_on_disk_after_shutdown = true;
         bool allow_going_over_size_limit = false;
         bool allow_fragmented_entries = false;
+        // The segment files found on disk at start that this shard deletes
+        // (see split_segments_for_delete()) are deleted by replay cleanup:
+        // one delete_segments() call with all of them. Live segments are not
+        // deleted or recycled before them.
+        bool wait_for_replay_cleanup = false;
 
         // The base segment ID to use.
         // The segment IDs of newly allocated segments will be issued sequentially
@@ -257,11 +262,12 @@ public:
     future<> force_new_active_segment() noexcept;
 
     /**
-     * Waits for all segment deletes issued up until now to complete.
+     * Disposes of the segment files released up until now that no older file
+     * holds back, and fails if one of them could not be disposed of.
      * Segment delete is done when a segment no longer is active or dirty,
      * thus most often by calls to `discard_completed_segments` above.
     */
-    future<> wait_for_pending_deletes() noexcept;
+    future<> wait_for_pending_deletes();
 
     /**
      * A 'flush_handler' is invoked when the CL determines that size on disk has
@@ -310,9 +316,21 @@ public:
 
     /**
      * Delete aforementioned segments, and possible metadata
-     * associated with them
+     * associated with them. With wait_for_replay_cleanup, the files must be
+     * exactly the ones found on disk at start that this shard deletes. The
+     * call disposes of them, then of the live segment files that waited for
+     * them, and fails if any of these fails to be disposed of. Without it, a file
+     * that fails to be deleted stays queued and is retried later, so the call
+     * can return with it still on disk.
      */
     future<> delete_segments(std::vector<sstring>) const;
+
+    /**
+     * Splits segment paths into one group per shard, for delete_segments().
+     * All segments written by one shard land in the same group, so that one
+     * shard deletes them in order. Names that do not parse go to group 0.
+     */
+    static std::vector<std::vector<sstring>> split_segments_for_delete(std::vector<sstring> paths, unsigned shards);
 
     uint64_t get_total_size() const;
     uint64_t get_buffer_size() const;
@@ -398,8 +416,9 @@ public:
     replay_position min_position() const;
 
     // How far the flush requests have got: every closed segment at or below this
-    // position has had its dirty tables asked to flush, and will not be asked again.
-    // Advanced after a round's handlers run, so a handler sees the previous value.
+    // position has had its dirty tables asked to flush. Of those, only the oldest
+    // segment is asked again. Never moves backwards. Advanced after a round's
+    // handlers run, so a handler sees the previous value.
     replay_position flush_position() const;
 
     // The last position written on this shard, whether or not it has reached the
