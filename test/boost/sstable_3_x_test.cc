@@ -19,6 +19,7 @@
 #include "test/lib/scylla_test_case.hh"
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/file.hh>
 
 #include "sstables/sstables.hh"
 #include "compaction/compaction_manager.hh"
@@ -6033,4 +6034,81 @@ SEASTAR_THREAD_TEST_CASE(test_large_data_stats_large_collections) {
         BOOST_REQUIRE_EQUAL(handler.stats().partitions_bigger_than_threshold, 0);
         BOOST_REQUIRE_EQUAL(handler.stats().rows_bigger_than_threshold, 0);
     }
+}
+
+// Checks the order of the cells of a row in Data.db. `mu` writes the cells in
+// schema order. Earlier formats write the simple columns first.
+SEASTAR_TEST_CASE(test_write_column_order) {
+  return test_env::do_with_async([] (test_env& env) {
+    auto set_of_ints_type = set_type_impl::get_instance(int32_type, true);
+    schema_builder builder(this_smp_shard_count(), "sst3", "column_order");
+    builder.with_column("pk", int32_type, column_kind::partition_key);
+    builder.with_column("ck", int32_type, column_kind::clustering_key);
+    builder.with_column("s1", set_of_ints_type, column_kind::static_column);
+    builder.with_column("s2", int32_type, column_kind::static_column);
+    builder.with_column("s3", set_of_ints_type, column_kind::static_column);
+    builder.with_column("r1", set_of_ints_type);
+    builder.with_column("r2", int32_type);
+    builder.with_column("r3", set_of_ints_type);
+    builder.set_compressor_params(compression_parameters::no_compression());
+    schema_ptr s = builder.build(schema_builder::compact_storage::no);
+
+    // Each column holds one distinct value, so the position of the value in
+    // Data.db is the position of the cell.
+    const std::vector<std::pair<sstring, int32_t>> static_values = {
+        {"s1", 0x11111111}, {"s2", 0x22222222}, {"s3", 0x33333333},
+    };
+    const std::vector<std::pair<sstring, int32_t>> regular_values = {
+        {"r1", 0x44444444}, {"r2", 0x55555555}, {"r3", 0x66666666},
+    };
+
+    auto key = partition_key::from_deeply_exploded(*s, {0});
+    mutation mut{s, key};
+    clustering_key ckey = clustering_key::from_deeply_exploded(*s, { 1 });
+    mut.partition().apply_insert(*s, ckey, write_timestamp);
+    auto set_cell = [&] (const sstring& name, int32_t value) {
+        const auto& cdef = *s->get_column_definition(to_bytes(name));
+        auto& row = cdef.is_static() ? mut.partition().static_row().maybe_create() : mut.partition().clustered_row(*s, ckey).cells();
+        if (cdef.is_atomic()) {
+            row.apply(cdef, atomic_cell::make_live(*int32_type, write_timestamp, int32_type->decompose(value)));
+        } else {
+            collection_mutation_writer w(tombstone{});
+            w.push_back(bytes_view(int32_type->decompose(value)), atomic_cell::make_live(*bytes_type, write_timestamp, bytes_view{}));
+            row.apply(cdef, std::move(w).finish());
+        }
+    };
+    for (const auto& [name, value] : static_values) {
+        set_cell(name, value);
+    }
+    for (const auto& [name, value] : regular_values) {
+        set_cell(name, value);
+    }
+
+    for (auto version : {sstable_version_types::mt, sstable_version_types::mu}) {
+        auto sst = make_sstable_containing(env.make_sstable(s, version), {mut}).get();
+        validate_read(env, sst, {mut});
+
+        auto contents = util::read_entire_file_contiguous(test(sst).filename(component_type::Data).native()).get();
+        const std::string_view data(contents.data(), contents.size());
+        auto cell_order = [&] (const std::vector<std::pair<sstring, int32_t>>& values) {
+            std::vector<std::pair<size_t, sstring>> positions;
+            for (const auto& [name, value] : values) {
+                auto encoded = int32_type->decompose(value);
+                auto pos = data.find(std::string_view(reinterpret_cast<const char*>(encoded.data()), encoded.size()));
+                BOOST_REQUIRE_NE(pos, std::string_view::npos);
+                positions.emplace_back(pos, name);
+            }
+            std::ranges::sort(positions);
+            return positions | std::views::values | std::ranges::to<std::vector<sstring>>();
+        };
+
+        if (writes_columns_in_schema_order(version)) {
+            BOOST_REQUIRE_EQUAL(cell_order(static_values), (std::vector<sstring>{"s1", "s2", "s3"}));
+            BOOST_REQUIRE_EQUAL(cell_order(regular_values), (std::vector<sstring>{"r1", "r2", "r3"}));
+        } else {
+            BOOST_REQUIRE_EQUAL(cell_order(static_values), (std::vector<sstring>{"s2", "s1", "s3"}));
+            BOOST_REQUIRE_EQUAL(cell_order(regular_values), (std::vector<sstring>{"r2", "r1", "r3"}));
+        }
+    }
+  });
 }
