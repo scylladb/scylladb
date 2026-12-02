@@ -32,7 +32,7 @@
 
 import pytest
 from cassandra.protocol import InvalidRequest
-from .util import unique_name, unique_key_int
+from .util import new_test_table, unique_name, unique_key_int
 import uuid
 
 @pytest.fixture(scope="module")
@@ -255,3 +255,10 @@ def test_cast_function_by_name_errors(cql, table1):
     # marker - fails
     with pytest.raises(InvalidRequest):
         cql.prepare(f'SELECT cast_as_int(?) FROM {table1} WHERE pk = {p}')
+
+# A literal may be cast to the type of the column it is written to.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_cast_to_own_type(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p text PRIMARY KEY, c int") as table:
+        cql.execute(f"insert into {table} (p, c) values ((text)'key2', 7)")
+        assert list(cql.execute(f"select c from {table} where p = 'key2'")) == [(7,)]
