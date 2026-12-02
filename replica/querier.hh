@@ -64,8 +64,10 @@ public:
 protected:
     schema_ptr _schema;
     reader_permit _permit;
-    lw_shared_ptr<const dht::partition_range> _range;
-    std::unique_ptr<const query::partition_slice> _slice;
+    lw_shared_ptr<const dht::partition_range> _range_holder;
+    std::unique_ptr<const query::partition_slice> _slice_holder;
+    const dht::partition_range* _range;
+    const query::partition_slice* _slice;
     std::variant<mutation_reader, reader_concurrency_semaphore::inactive_read_handle> _reader;
     dht::partition_ranges_view _query_ranges;
     querier_config _qr_config;
@@ -75,8 +77,10 @@ public:
             std::unique_ptr<const query::partition_slice> slice, mutation_reader reader, dht::partition_ranges_view query_ranges)
         : _schema(reader.schema())
         , _permit(std::move(permit))
-        , _range(std::move(range))
-        , _slice(std::move(slice))
+        , _range_holder(std::move(range))
+        , _slice_holder(std::move(slice))
+        , _range(_range_holder.get())
+        , _slice(_slice_holder.get())
         , _reader(std::move(reader))
         , _query_ranges(query_ranges)
     { }
@@ -86,8 +90,10 @@ public:
             querier_config config)
         : _schema(std::move(schema))
         , _permit(std::move(permit))
-        , _range(make_lw_shared<const dht::partition_range>(range))
-        , _slice(std::make_unique<const query::partition_slice>(slice))
+        , _range_holder(make_lw_shared<const dht::partition_range>(range))
+        , _slice_holder(std::make_unique<const query::partition_slice>(slice))
+        , _range(_range_holder.get())
+        , _slice(_slice_holder.get())
         , _reader(ms.make_mutation_reader(_schema, _permit, *_range, *_slice, std::move(trace_ptr), streamed_mutation::forwarding::no, mutation_reader::forwarding::no))
         , _query_ranges(*_range)
         , _qr_config(std::move(config))
@@ -257,11 +263,11 @@ public:
     }
 
     lw_shared_ptr<const dht::partition_range> reader_range() && {
-        return std::move(_range);
+        return std::move(_range_holder);
     }
 
     std::unique_ptr<const query::partition_slice> reader_slice() && {
-        return std::move(_slice);
+        return std::move(_slice_holder);
     }
 
     mutation_reader reader() && {
