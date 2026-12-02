@@ -1329,6 +1329,40 @@ SEASTAR_TEST_CASE(test_compaction_controller_switches_by_cluster_config) {
     });
 }
 
+// compaction_rate_matching_controller_shadow_mode runs the rate-matching controller in a dry
+// run alongside the backlog-based one, which keeps setting the shares, and stops it once
+// turned off. With the rate-matching controller setting the shares, there is no dry run.
+SEASTAR_TEST_CASE(test_compaction_shadow_mode_by_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager();
+        const auto node_uuid = e.shared_token_metadata().local().get()->get_topology().my_host_id().uuid();
+        auto alter = [&] (sstring setting) {
+            e.execute_cql(seastar::format("ALTER NODE {} WITH {}", node_uuid, setting)).get();
+            mgr.local().refresh().get();
+        };
+        auto shadow_runs = [&] {
+            return e.db().map_reduce0([] (replica::database& db) {
+                return bool(dynamic_cast<const rate_matching_compaction_controller*>(db.get_compaction_manager().get_shadow_compaction_controller()));
+            }, true, std::logical_and<bool>()).get();
+        };
+        auto no_shadow = [&] {
+            return e.db().map_reduce0([] (replica::database& db) {
+                return db.get_compaction_manager().get_shadow_compaction_controller() == nullptr;
+            }, true, std::logical_and<bool>()).get();
+        };
+        BOOST_REQUIRE(no_shadow());
+        alter("compaction_rate_matching_controller_shadow_mode = true");
+        BOOST_REQUIRE(shadow_runs());
+        alter("compaction_controller = 'rate_matching'");
+        BOOST_REQUIRE(no_shadow());
+        // Back to the backlog-based controller, in shadow mode still.
+        alter("compaction_controller = NULL");
+        BOOST_REQUIRE(shadow_runs());
+        alter("compaction_rate_matching_controller_shadow_mode = NULL");
+        BOOST_REQUIRE(no_shadow());
+    });
+}
+
 // stop() waits only for its own callback: it resolves at once when no invocation of it is
 // in flight, also while the pass is awaiting another callback.
 SEASTAR_TEST_CASE(test_registration_stop_does_not_wait_for_other_callbacks) {
