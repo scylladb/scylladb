@@ -628,7 +628,10 @@ timestamps of the writes already in the log of the parent. The clock of the lead
 is advanced past that timestamp before the child hands out a new one. The advance only takes
 effect on the node where it is made, so the child has to be led on the node which leads the
 parent, which the co-location of the leaders arranges. Until the leaders are on the same node,
-the child turns the request away.
+the child turns the request away. The request then goes back to the parent, because it has
+nowhere else to go, and the request coordinator retries it there once the leadership of the
+parent or of the child changes on that node, since only such a change can bring the leaders
+together.
 
 **A request finds the child in the tablet map it resolved the parent from.** The topology
 coordinator has to record the children in the tablet map, and run a global token metadata
@@ -768,5 +771,5 @@ tries again on every tick until it can.
 
 The guard which withdraws the list of a group whose leadership keeps moving back and forth
 skips the children. The leadership of a child without a preferred leader stays on the replica
-which holds it, and the hand-off of requests to the child will wait until the leaders of the
-child and of the parent are on the same node.
+which holds it, and the hand-off of requests to the child waits until the leaders of the child
+and of the parent are on the same node.
