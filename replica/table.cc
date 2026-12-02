@@ -5827,8 +5827,11 @@ table::query_pages(std::optional<query_frame>& frame, const dht::partition_range
             }
             if (new_querier_range) {
                 querier_base::querier_config conf(_config.tombstone_warn_threshold);
+                // database::query() caches the querier only for paged queries.
+                // Otherwise the querier dies before cmd and the ranges, so it
+                // can refer to them.
                 fr.querier_opt.emplace(as_mutation_source(), fr.schema, fr.permit, *new_querier_range, qs.cmd.slice, fr.trace_state,
-                        get_tombstone_gc_state().with_commitlog_check_disabled(), conf);
+                        get_tombstone_gc_state().with_commitlog_check_disabled(), conf, querier_base::cacheable(bool(qs.cmd.query_uuid)));
                 new_querier_range = nullptr;
             }
 
