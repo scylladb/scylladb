@@ -158,6 +158,15 @@ public:
         });
     }
 
+    // Like for_each_cell(), but visits cells in no particular column order.
+    template<typename Func>
+    void for_each_cell_unordered(Func&& func) const {
+        _cells.walk([func] (column_id id, const cell_and_hash& cah) {
+            maybe_invoke_with_hash(func, id, cah);
+            return true;
+        }, false);
+    }
+
     template<typename Func>
     void for_each_cell_until(Func&& func) const {
         _cells.walk([func] (column_id id, const cell_and_hash& cah) {
