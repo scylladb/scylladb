@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <array>
 #include <compare>
 #include <deque>
 #include <optional>
@@ -33,6 +34,7 @@
 #include "sstables/object_storage_page_cache.hh"
 #include "utils/UUID.hh"
 #include "utils/chunked_vector.hh"
+#include "utils/miss_ratio_estimator.hh"
 #include "utils/updateable_value.hh"
 
 class mutation;
@@ -175,6 +177,17 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // older ones may be evicted - nothing before the hand's first pass. See
     // eviction_age().
     std::optional<db_clock::time_point> _keeps_hits_since;
+
+    // Estimates how many misses this shard's cache would have if it were
+    // smaller or larger - by the given factors - from the pages which the
+    // reads which may populate the cache read: their hits and misses (see
+    // note_reference()). The estimate is of an LRU cache, which the hand's
+    // order of eviction approximates, and the factors multiply the cache's
+    // average size (see estimated_size()). With at most 8192 sampled pages,
+    // it takes about 1 MiB of memory.
+    static constexpr std::array<double, 6> estimated_size_ratios{0.25, 0.5, 1, 2, 4, 8};
+    utils::miss_ratio_estimator _miss_ratio_estimator{
+            std::vector<double>(estimated_size_ratios.begin(), estimated_size_ratios.end()), 8192};
 
     // The pages whose hits were recorded since the hand started its current
     // pass. Another hit of such a page isn't recorded, to save writes: a
@@ -378,6 +391,8 @@ public:
 
     virtual future<> put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data) override;
+    virtual void note_cached_page_read(sstables::sstable_id sst, sstables::component_type component,
+            uint64_t offset, uint64_t size) noexcept override;
     virtual future<bool> put_copied_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) override;
     virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id sst, sstables::component_type component,
@@ -420,6 +435,10 @@ public:
     // evicts pages regardless of their hits (see sweep()), or when it evicts
     // only pages which were never hit, and holds no page which was.
     db_clock::duration eviction_age() const noexcept;
+    // The miss ratio estimator (see _miss_ratio_estimator).
+    const utils::miss_ratio_estimator& miss_ratio_estimator() const noexcept {
+        return _miss_ratio_estimator;
+    }
     // Recounts the bytes in this shard's cache, and rebuilds the histogram of
     // how long ago they were last hit, by scanning all of the shard's rows of
     // pagecache_hits - which may take minutes in a large cache. The
@@ -433,6 +452,17 @@ public:
     db_clock::time_point eviction_cutoff(uint64_t to_free) const;
     // Sets _keeps_hits_since, when the hand starts a pass with a new _cutoff.
     void set_keeps_hits_since();
+    // Tells _miss_ratio_estimator of a page which a read which may populate
+    // the cache read - from the cache or from the object store - and of a
+    // page which a compaction or a flush cached, with the last hit it gave it
+    // (if any).
+    void note_reference(sstables::sstable_id sst, sstables::component_type component, uint64_t offset, uint64_t size) noexcept;
+    void note_copy(sstables::sstable_id sst, sstables::component_type component, uint64_t offset, uint64_t size,
+            std::optional<db_clock::time_point> last_hit) noexcept;
+    static uint64_t estimator_group(sstables::sstable_id sst) noexcept;
+    // The size of the cache which _miss_ratio_estimator estimates as 1x: its
+    // average size when it is full.
+    uint64_t estimated_size() const noexcept;
     // The number of buckets of an age_histogram, the start of bucket i, in
     // milliseconds, and the bucket of the given age.
     static constexpr size_t age_buckets = 1 + 4 * 48;

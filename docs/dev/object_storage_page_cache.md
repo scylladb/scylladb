@@ -577,6 +577,97 @@ section explains what they tell, together.
   "Compaction-resistant caching" and "Caching on flush"), so they don't count
   as never hit unless their flush cached them as never hit.
 
+### How many misses would another size have?
+
+`estimated_misses`, with the label `size` of `0.25x`, `0.5x`, `1x`, `2x`, `4x`
+and `8x`, estimates how many misses the cache would have had if it were that
+multiple of its average size when it is full: whenever the cache is larger
+than its limit, the hand evicts it to 90% of its limit, so a full cache holds
+90% to 100% of its limit - 95% on average. Divided by the pages which were
+read, it is the estimated miss ratio of that size - over a time range, say in
+Prometheus:
+
+```
+sum(rate(scylla_object_storage_page_cache_estimated_misses{size="2x"}[1h]))
+/ (sum(rate(scylla_object_storage_page_cache_hits{reads="populating"}[1h]))
+   + sum(rate(scylla_object_storage_page_cache_misses{reads="populating"}[1h])))
+```
+
+If the miss ratio of `2x` is much lower than that of `1x`, doubling the cache
+would save many misses; if it is about the same, it wouldn't. Likewise, if the
+miss ratio of `0.5x` is about that of `1x`, the cache could be halved and stay
+about as effective. Compare the other sizes with the estimate of `1x`, rather
+than with the actual miss ratio: all the sizes are estimated with the same
+model (see below), so its error mostly cancels out between them. The estimate
+of `1x` can be compared with the actual miss ratio, to see how well the model
+fits the cache.
+
+The model is of an LRU cache, and this cache's miss ratio may differ from the
+estimate of `1x` in either direction. Its hand evicts first the pages which
+were never hit, so a small cache keeps the pages which are read repeatedly
+longer than an LRU cache, which evicts them before pages which were read only
+once, but more recently - and may miss less than the estimate. In a benchmark
+of point reads of keys with a normal distribution, a cache of 37% of the data
+missed 62% of the pages, while the estimate (of an LRU cache of the cache's
+whole limit) was 68% - and a cache of 75% of the data missed 25%, while the
+estimate was 19%. So halving or doubling the cache changed its miss ratio by
+2.5 times, while the estimates changed by 3.6 times: the estimates tell
+whether another size would save many misses or few, but may overstate how
+many.
+
+An LRU cache holds all the pages which a smaller one would hold, so its miss
+ratio never grows with its size: the miss ratio of a size between two of the
+estimated ones is between theirs. So if `0.5x` misses about as much as `1x`,
+so does `0.75x`.
+
+The estimate counts misses of pages, not requests. For point reads, a missed
+page costs about one request. But a scan, or a read of a large partition,
+fetches all the pages after its first miss with one request, so for such
+reads the change in misses overstates the change in requests.
+
+The smaller sizes are estimated less precisely, because fewer of the sampled
+pages fit in them (see below). When most reads are of pages which were read
+recently, as in skewed workloads, the imprecision makes the estimate of a
+small size count more misses than an LRU cache of that size would have: in a
+unit test of a skewed workload, the estimated miss ratios were 0.0096 too
+high at `0.25x`, 0.0055 at `0.5x` and 0.0033 at `1x`. So when the estimate says
+that a smaller cache would be about as effective, it probably would be.
+
+The estimate is of an LRU cache, which the hand's order of eviction
+approximates. An LRU cache hits a read of a page if the pages read since the
+page's last read - its "reuse distance", in bytes of distinct pages - fit in
+the cache with the page. So the reuse distances of all the reads give the miss
+ratio of every size at once - the "miss ratio curve". Computing them exactly
+would take memory for every page, so the estimate uses SHARDS ("Spatially
+Hashed Approximate Reuse Distance Sampling", C. A. Waldspurger, N. Park, A.
+Garthwaite and I. Ahmad, ["Efficient MRC Construction with
+SHARDS"](https://www.usenix.org/system/files/conference/fast15/fast15-paper-waldspurger.pdf),
+USENIX FAST 2015): it computes the reuse distances only of the pages whose
+hash is below a threshold - a fraction R of the pages, sampled with all their
+reads - among themselves, scaled by 1/R, and counts each read of them as 1/R
+reads. The number of sampled pages is limited to 8192 per shard (about 1 MiB of
+memory), so when there are more, the threshold is lowered. Only the pages
+which fit in the largest size are kept, as the others would miss at every
+size, so the sample is spent on the sizes which are estimated. Reading a page
+which isn't sampled costs only a hash; reading a sampled page costs a hash
+table lookup and an update of a balanced tree, logarithmic in the number of
+samples. The paper reports, for 124 traces of production storage systems, a
+median error of the miss ratios of 0.0027 with 8K samples, and 0.012 with
+128 - so the smaller sizes, which fewer of the sampled pages fit, are
+estimated less precisely. The code is in `utils/miss_ratio_estimator.hh`.
+
+The estimate counts the reads which may populate the cache, of pages read from
+the cache and from the object store, like `hits` and `misses` with
+`reads="populating"` - including the pages which a read fetches after a miss,
+although some of them may be cached. A compaction's or a flush's copies of
+cached pages are placed in its order of reads at the last hits which they
+get, without counting them as reads, and the copies cached as never hit before
+all the other pages, as the cache evicts them first - so a read of a page which
+a flush or a compaction cached is counted as a miss only of the sizes too
+small to keep it until it is read. The pages of a tablet which moves to
+another shard are copied to the new shard's estimate too, at their last hits,
+as they are to its cache. The estimate forgets the pages of deleted sstables.
+
 ### What the cache costs
 
 * `compaction_copied_bytes` is the bytes which compactions copied to the cache,

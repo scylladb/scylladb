@@ -730,6 +730,18 @@ The object storage page cache reports these metrics, per shard:
        ``scylla_object_storage_page_cache_flush_copied_bytes``
      - Pages, and their bytes, which memtable flushes copied to the cache, as
        they wrote them.
+   * - ``scylla_object_storage_page_cache_estimated_misses``
+     - The estimated number of misses which the cache would have had if it were
+       a multiple of its average size when full (95% of its limit) - the label
+       ``size``, of ``0.25x``, ``0.5x``, ``1x``, ``2x``, ``4x`` and ``8x``.
+       Divided by the pages which were read (``hits`` plus ``misses``, with
+       ``reads="populating"``), it is the estimated miss ratio of that size: if
+       it is much lower for ``2x`` than for ``1x``, a cache twice as large would
+       save many requests, and if it is about the same for ``0.5x`` as for
+       ``1x``, a cache half as large would be about as effective. The estimate
+       is of an LRU cache, which may change its misses with its size more than
+       this cache does. It samples the pages which reads read, as described in
+       ``docs/dev/object_storage_page_cache.md``.
    * - ``scylla_object_storage_page_cache_unrecorded_hits``
      - Hits of pages which weren't recorded, because too many recordings of
        hits were in progress. Unrecorded hits make the choice of pages to evict
