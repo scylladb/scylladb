@@ -805,6 +805,12 @@ class s3_storage_sink : public storage_sink_interface {
     sink_result_builder _result;
     bool _closed = false;
 
+    // The number of parts in one piece of the jumbo sink: the default of the sink unless a test
+    // sets a smaller value with an injection, so that a small data file has several pieces.
+    static std::optional<unsigned> parts_per_piece() {
+        return utils::get_local_injector().inject_parameter<unsigned>("alternator_export_to_s3_max_parts_per_piece");
+    }
+
     // The target of the delegating constructor below - the sink and the etag future have to be
     // created before the member initialization starts, as a future has no default constructor.
     // If the allocation of the stream throws, sink_and_etag is destroyed while unwinding. A pair
@@ -828,7 +834,7 @@ public:
     // for as long as the upload needs it.
     s3_storage_sink(shared_ptr<s3::client> client, sstring object_name, abort_source *as)
         : s3_storage_sink(std::move(object_name),
-                          client->make_upload_jumbo_sink_and_get_etag(object_name, s3::object_metadata{}, std::nullopt, std::nullopt, as))
+                          client->make_upload_jumbo_sink_and_get_etag(object_name, s3::object_metadata{}, parts_per_piece(), std::nullopt, as))
     {
     }
     ~s3_storage_sink() {
@@ -2180,6 +2186,13 @@ future<executor::request_return_type> executor::export_table_to_point_in_time(cl
     bool client_token_is_ours = true;
     bool gossip_restarted = false;
     std::exception_ptr failure;
+
+    // Tests stop two requests with the same ClientToken here, after their ClientToken lookup, so
+    // that both of them insert the token row.
+    co_await utils::get_local_injector().inject("alternator_export_to_s3_pause_before_client_token_insert",
+            [] (auto& handler) -> future<> {
+                co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes{5});
+            });
 
     // A gossip restart (e.g. `nodetool disablegossip` and `enablegossip`) during the ClientToken
     // lookup above raised the generation of this node. The rows below would carry the old

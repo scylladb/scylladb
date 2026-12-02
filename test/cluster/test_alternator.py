@@ -23,6 +23,7 @@ import botocore
 from botocore.exceptions import ClientError, ConnectionClosedError, SSLError
 import requests
 import json
+import gzip
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.protocol import InvalidRequest
 from cassandra.query import SimpleStatement
@@ -39,6 +40,7 @@ from test.pylib.util import wait_for, wait_for_feature
 from test.pylib.rest_client import inject_error
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.tablets import get_tablet_replica
+from test.pylib.tablets import get_tablet_count
 
 logger = logging.getLogger(__name__)
 
@@ -2514,3 +2516,81 @@ async def test_export_of_a_node_which_dies_soon_after_another_node_fails(manager
     assert desc['ExportStatus'] == 'FAILED', desc
     assert desc['FailureCode'] == 'NodeFailure', desc
     assert desc['EndTime'].timestamp() >= second_event_start + unreachable_timeout, desc
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_export_while_tablets_move_split_and_merge(manager: ScyllaClusterManager, object_storage_factory):
+    """An export has each item exactly once, also if the tablets of the table change during the scan.
+
+    A page of the scan continues after the last key of the page before it, so a change of the tablets
+    between two pages must not lose or repeat an item. The export pauses after some items, before it
+    reads the rest of the table. Then a replica of one tablet moves to another node, a replica of
+    another tablet moves to another shard, and the tablets split and merge. With RF=3, a tablet has one replica in each of
+    the three racks. Rack r1 has two nodes, so that a replica can move to a node which has none.
+    """
+    object_storage = await object_storage_factory('s3')
+    servers = await manager.servers_add(4, property_file=[{'dc': 'dc1', 'rack': rack} for rack in ['r1', 'r1', 'r2', 'r3']],
+                                        config=alternator_config | {
+        'object_storage_endpoints': object_storage.create_endpoint_conf(),
+    })
+    # The balancer must not move the tablets which the test moves. It is enabled only for the split
+    # and the merge below.
+    await manager.disable_tablet_balancing()
+    server = servers[0]
+    table = get_alternator(server.ip_addr).create_table(TableName=unique_table_name(),
+        BillingMode='PAY_PER_REQUEST',
+        Tags=[{'Key': 'system:initial_tablets', 'Value': '4'}],
+        KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'N'}])
+    ks = f'alternator_{table.name}'
+    # The first page of the scan has at most 128 rows, and the second one at most 256 (see
+    # export_scan_table()), so most of the items are read after the pause.
+    item_count = 1000
+    pause_after_items = 100
+    with table.batch_writer() as batch:
+        for p in range(item_count):
+            batch.put_item(Item={'p': p})
+
+    client = table.meta.client
+    await manager.api.enable_injection(server.ip_addr, export_pause_injection, one_shot=False,
+                                       parameters={'pause_after_items': pause_after_items})
+    export_arn = client.export_table_to_point_in_time(
+        TableArn=client.describe_table(TableName=table.name)['Table']['TableArn'],
+        S3Bucket=object_storage.bucket_name,
+    )['ExportDescription']['ExportArn']
+    await manager.api.wait_for_injection_enter(server.ip_addr, export_pause_injection,
+                                               threshold=pause_after_items + 1)
+
+    r1_host_ids = await asyncio.gather(*(manager.get_host_id(s.server_id) for s in servers[:2]))
+    tablets = await get_all_tablet_replicas(manager, server, ks, table.name)
+    tablet = tablets[0]
+    [(src_host, src_shard)] = [(host, shard) for host, shard in tablet.replicas if host in r1_host_ids]
+    [dst_host] = [host for host in r1_host_ids if host != src_host]
+    await manager.api.move_tablet(server.ip_addr, ks, table.name, src_host, src_shard, dst_host, 0, tablet.last_token)
+    tablet = tablets[1]
+    host, shard = tablet.replicas[0]
+    await manager.api.move_tablet(server.ip_addr, ks, table.name, host, shard, host, shard ^ 1, tablet.last_token)
+
+    async def resize(count):
+        await manager.get_cql().run_async(f'ALTER TABLE "{ks}"."{table.name}" '
+                                          f"WITH tablets = {{'min_tablet_count': {count}, 'max_tablet_count': {count}}}")
+        async def resized():
+            return await get_tablet_count(manager, server, ks, table.name) == count or None
+        await wait_for(resized, time.time() + 120, period=0.5)
+    await manager.enable_tablet_balancing()
+    await resize(8)
+    await resize(2)
+
+    await manager.api.message_injection(server.ip_addr, export_pause_injection)
+    desc = await describe_finished_export(server, export_arn)
+    assert desc['ExportStatus'] == 'COMPLETED', desc
+    assert desc['ItemCount'] == item_count, desc
+
+    s3 = object_storage.get_resource().meta.client
+    [manifest_key] = [key for key in export_object_keys(object_storage) if key.endswith('/manifest-files.json')]
+    exported = []
+    for line in s3.get_object(Bucket=object_storage.bucket_name, Key=manifest_key)['Body'].read().decode().splitlines():
+        data_key = json.loads(line)['dataFileS3Key']
+        data = gzip.decompress(s3.get_object(Bucket=object_storage.bucket_name, Key=data_key)['Body'].read())
+        exported += [int(json.loads(item)['Item']['p']['N']) for item in data.decode().splitlines()]
+    assert sorted(exported) == list(range(item_count))
