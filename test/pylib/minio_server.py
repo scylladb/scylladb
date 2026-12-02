@@ -222,7 +222,7 @@ class MinioServer:
 
     async def start(self):
         if self.srv_exe is None:
-            self.logger.error("Minio not installed, get it from https://dl.minio.io/server/minio/release/linux-amd64/minio and put into PATH")
+            self.logger.error("Minio not installed, install it with install-dependencies.sh or put the minio binary into PATH")
             return
 
         self.log_file = self.log_filename.open("wb")
