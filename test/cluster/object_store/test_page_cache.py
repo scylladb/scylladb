@@ -25,9 +25,44 @@ from test.pylib.tablets import get_tablet_count, get_tablet_replica
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 
 
+# The sstable format of the nodes of a test which doesn't choose one itself:
+# every such test runs with both of the formats which the cache caches
+# differently - `mt`, whose compressed Data component it caches in its
+# compressed chunks, at the positions which its CompressionInfo lists, and
+# `mu`, whose compressed Data component it caches in its compressed chunks
+# too, but which it finds in the component's bytes, because its
+# CompressionInfo keeps only a sample of their positions. Both are chosen
+# explicitly, so the tests keep testing both if the default format changes.
+test_sstable_format = None
+
+
+@pytest.fixture(params=['mt', 'mu'], autouse=True)
+def sstable_format(request):
+    global test_sstable_format
+    test_sstable_format = request.param
+    yield request.param
+    test_sstable_format = None
+
+
+# The object store of each test, by its sstable format: since every test runs
+# with both `mt` and `mu` (see above), pairing each of them with an object
+# store runs every test on both S3 and GCS, without running it more times.
+# The object store matters only below the cache - how the cache reads a range
+# of an object - and the format above it, so a test loses little by not
+# running each format with each object store.
+object_storage_of_format = {'mt': 's3', 'mu': 'gs', 'me': 's3'}
+
+
+@pytest.fixture
+async def object_storage(sstable_format, object_storage_factory):
+    return await object_storage_factory(object_storage_of_format[sstable_format])
+
+
 def page_cache_config(object_storage):
     '''The configuration of a node with the page cache.'''
     config = {'object_storage_endpoints': object_storage.create_endpoint_conf()}
+    if test_sstable_format:
+        config['sstable_format'] = test_sstable_format
     return config
 
 
@@ -96,33 +131,33 @@ async def test_disk_cache_pages(manager: ScyllaClusterManager, object_storage):
         assert list(cql.execute(f'SELECT p, v FROM {ks}.test')) == [(1, 2)]
 
 
-async def test_disk_cache_none(manager: ScyllaClusterManager, s3_storage):
+async def test_disk_cache_none(manager: ScyllaClusterManager, object_storage):
     ''''disk_cache': 'none' is the same as not giving the option.'''
-    await manager.server_add(config={'object_storage_endpoints': s3_storage.create_endpoint_conf()})
+    await manager.server_add(config={'object_storage_endpoints': object_storage.create_endpoint_conf()})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='none')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='none')) as ks:
         # Check that DESCRIBE doesn't show the option.
         desc = cql.execute(f'DESCRIBE KEYSPACE {ks}').one().create_statement
         assert 'disk_cache' not in desc
         # Check that ALTER KEYSPACE may switch between the two forms, as
         # they are the same storage options.
-        await cql.run_async(f'ALTER KEYSPACE {ks} {alter_options(s3_storage)}')
-        none_options = alter_options(s3_storage, disk_cache='none')
+        await cql.run_async(f'ALTER KEYSPACE {ks} {alter_options(object_storage)}')
+        none_options = alter_options(object_storage, disk_cache='none')
         await cql.run_async(f'ALTER KEYSPACE {ks} {none_options}')
 
 
-async def test_disk_cache_rejected(manager: ScyllaClusterManager, s3_storage):
+async def test_disk_cache_rejected(manager: ScyllaClusterManager, object_storage):
     '''Invalid uses of the 'disk_cache' option are refused.'''
-    await manager.server_add(config=page_cache_config(s3_storage))
+    await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
 
     # Check that an unknown value 'nonsense' is refused.
-    bad_value_options = keyspace_options(s3_storage, disk_cache='nonsense')
+    bad_value_options = keyspace_options(object_storage, disk_cache='nonsense')
     with pytest.raises(InvalidRequest, match="Unknown disk_cache value 'nonsense'"):
         await cql.run_async(f'CREATE KEYSPACE ks_bad_value {bad_value_options}')
 
     # Check that 'pages' is refused in a keyspace without tablets.
-    vnodes_options = keyspace_options(s3_storage, tablets=False, disk_cache='pages')
+    vnodes_options = keyspace_options(object_storage, tablets=False, disk_cache='pages')
     with pytest.raises(ConfigurationException, match='only supported in keyspaces with tablets'):
         await cql.run_async(f'CREATE KEYSPACE ks_vnodes {vnodes_options}')
 
@@ -133,14 +168,14 @@ async def test_disk_cache_rejected(manager: ScyllaClusterManager, s3_storage):
 
     # Check that ALTER KEYSPACE cannot add a disk cache: it is chosen when
     # the keyspace is created.
-    async with new_test_keyspace(manager, keyspace_options(s3_storage)) as ks:
-        pages_options = alter_options(s3_storage, disk_cache='pages')
+    async with new_test_keyspace(manager, keyspace_options(object_storage)) as ks:
+        pages_options = alter_options(object_storage, disk_cache='pages')
         with pytest.raises(InvalidRequest, match="changing 'disk_cache' from 'none' to 'pages' is not supported"):
             await cql.run_async(f'ALTER KEYSPACE {ks} {pages_options}')
     # Check that ALTER KEYSPACE cannot remove the disk cache either.
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         with pytest.raises(InvalidRequest, match="changing 'disk_cache' from 'pages' to 'none' is not supported"):
-            await cql.run_async(f'ALTER KEYSPACE {ks} {alter_options(s3_storage)}')
+            await cql.run_async(f'ALTER KEYSPACE {ks} {alter_options(object_storage)}')
 
 
 async def read_requests(manager: ScyllaClusterManager, server, object_storage):
@@ -300,15 +335,15 @@ async def test_scan_populates_cache(manager: ScyllaClusterManager, object_storag
         assert await read_requests(manager, server, object_storage) == requests_before
 
 
-async def test_scan_populates_cache_uncompressed(manager: ScyllaClusterManager, s3_storage):
+async def test_scan_populates_cache_uncompressed(manager: ScyllaClusterManager, object_storage):
     '''Like test_scan_populates_cache, for a table without compression, whose
     Data component is cached in fixed-size pages rather than in compressed
     chunks. A point read before the scan caches pages in the middle of the
     table's sstable, which the scan's request returns again - but they aren't
     cached, or counted, again.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks, "WITH compression = {'sstable_compression': ''}")
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data[17]
@@ -323,18 +358,18 @@ async def test_scan_populates_cache_uncompressed(manager: ScyllaClusterManager, 
         assert offsets and all(offset % 4096 == 0 for offset in offsets)
 
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert scan(cql, ks) == data
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
-async def test_point_read_populates_cache(manager: ScyllaClusterManager, s3_storage):
+async def test_point_read_populates_cache(manager: ScyllaClusterManager, object_storage):
     '''A point read caches the pages it reads - only some of the pages of the
     sstable - so that reading the same row again sends no request to the
     object store.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
 
@@ -346,21 +381,21 @@ async def test_point_read_populates_cache(manager: ScyllaClusterManager, s3_stor
         # caches are dropped, reads both the index and the Data from the
         # cache, and sends no request to the object store.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data[17]
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
         # Check that a scan, which reads all the pages, caches more.
         assert scan(cql, ks) == data
         assert len(cached_data_pages(cql)) > point_read_pages
 
 
-async def test_cache_survives_restart(manager: ScyllaClusterManager, s3_storage):
+async def test_cache_survives_restart(manager: ScyllaClusterManager, object_storage):
     '''The cached pages survive a restart of the node: a scan after the restart
     sends no request to the object store.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
@@ -373,20 +408,20 @@ async def test_cache_survives_restart(manager: ScyllaClusterManager, s3_storage)
         # makes in the background when it starts.
         await log.wait_for(r'Counted \d+ bytes in \d+ pages of the object storage page cache, in [\d.]+ seconds',
                            from_mark=mark, timeout=60)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert scan(cql, ks) == data
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
-async def test_restart_evicts_orphan_pages(manager: ScyllaClusterManager, s3_storage):
+async def test_restart_evicts_orphan_pages(manager: ScyllaClusterManager, object_storage):
     '''On startup, the pages of sstables which no longer exist - orphans,
     which a crash for example could leave behind - are evicted from the page
     cache, while the pages of the existing sstables stay. The test adds
     orphan pages to the cache table directly: of an sstable which doesn't
     exist, and of a shard which doesn't exist.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
@@ -411,41 +446,43 @@ async def test_restart_evicts_orphan_pages(manager: ScyllaClusterManager, s3_sto
         assert scan(cql, ks) == data
 
 
-async def test_no_cache_without_disk_cache_option(manager: ScyllaClusterManager, s3_storage):
+async def test_no_cache_without_disk_cache_option(manager: ScyllaClusterManager, object_storage):
     '''Reads of a keyspace without the 'disk_cache' option do not use the
     page cache, even though the cache is enabled.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage)) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage)) as ks:
         data = await create_table(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
         assert cached_data_pages(cql) == []
 
 
-async def test_me_format(manager: ScyllaClusterManager, s3_storage):
+# A test of the "me" format, which doesn't run with the default formats.
+@pytest.mark.parametrize('sstable_format', ['me'])
+async def test_me_format(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Repeated point reads and scans send no request to the object store, also
     for sstables of the older "me" format, whose index is the Index component
     rather than Partitions and Rows, and is read in different ways.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': 'me'})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': 'me'})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data[17]
 
         # Check that the same point read again sends no request.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data[17]
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
         # Check that after a scan, a second scan sends no request.
         assert scan(cql, ks) == data
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert scan(cql, ks) == data
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
 def encryption_config(tmp_path):
@@ -463,16 +500,16 @@ def object_bytes(object_storage, sstable, component):
 
 
 @pytest.mark.parametrize('compression', ['compressed', 'uncompressed'])
-async def test_encrypted_sstables(manager: ScyllaClusterManager, s3_storage, tmp_path, compression):
+async def test_encrypted_sstables(manager: ScyllaClusterManager, object_storage, tmp_path, compression):
     '''Encrypted sstables are read correctly through the page cache, which
     holds their Data and index exactly as stored in the object store, i.e.,
     encrypted - and needs no more requests to the object store than for
     sstables which are not encrypted. The Data of a compressed table is
     compressed before it is encrypted, so its compressed chunks are not
     aligned to the encryption's blocks.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | encryption_config(tmp_path))
+    server = await manager.server_add(config=page_cache_config(object_storage) | encryption_config(tmp_path))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         table_options = "WITH compression = {'sstable_compression': ''}" if compression == 'uncompressed' else ''
         data = await create_table(manager, server, ks, table_options)
 
@@ -480,9 +517,9 @@ async def test_encrypted_sstables(manager: ScyllaClusterManager, s3_storage, tmp
         # reads each sstable's Data in a single request, and its index once,
         # as for sstables which are not encrypted.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert scan(cql, ks) == data
-        requests = await read_requests(manager, server, s3_storage) - requests_before
+        requests = await read_requests(manager, server, object_storage) - requests_before
         sstables = {sstable for sstable, _ in cached_data_pages(cql)}
         assert len(sstables) >= 1
         assert requests == 2 * len(sstables)
@@ -491,38 +528,38 @@ async def test_encrypted_sstables(manager: ScyllaClusterManager, s3_storage, tmp
         for read in [lambda: scan(cql, ks) == data,
                      lambda: cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data[17]]:
             await manager.api.drop_sstable_caches(server.ip_addr)
-            requests_before = await read_requests(manager, server, s3_storage)
+            requests_before = await read_requests(manager, server, object_storage)
             assert read()
-            assert await read_requests(manager, server, s3_storage) == requests_before
+            assert await read_requests(manager, server, object_storage) == requests_before
 
         # Check that the cached pages, of both the Data and the index, are
         # exactly the bytes stored in the object store, i.e., encrypted.
         pages = list(cql.execute("SELECT sstable, component, offset, page FROM system_cache.pagecache"))
         assert {page.component for page in pages} >= {'Data', 'Partitions'}
         for page in pages:
-            stored = object_bytes(s3_storage, page.sstable, page.component)
+            stored = object_bytes(object_storage, page.sstable, page.component)
             assert page.page == stored[page.offset:page.offset + len(page.page)]
         # Check that the sstables are indeed encrypted: unlike in an sstable
         # which is not encrypted (see test_scan_populates_cache), neither the
         # stored Data nor the cache holds the values as plaintext.
-        assert not marker_in(object_bytes(s3_storage, sstable, 'Data') for sstable in sstables)
+        assert not marker_in(object_bytes(object_storage, sstable, 'Data') for sstable in sstables)
         assert not marker_in(page.page for page in pages)
 
 
 @pytest.mark.parametrize('encryption', ['plain', 'encrypted'])
-async def test_large_compression_chunks(manager: ScyllaClusterManager, s3_storage, tmp_path, encryption):
+async def test_large_compression_chunks(manager: ScyllaClusterManager, object_storage, tmp_path, encryption):
     '''With compression chunks larger than the default 4 KiB (here 64 KiB),
     the pages of an sstable's Data - its compressed chunks - are larger, and
     of varying sizes. For an encrypted sstable the pages are still the
     encryption's 4 KiB blocks, which the chunks straddle. Either way, repeated
     reads are served from the cache, which holds exactly the bytes stored in
     the object store.'''
-    config = page_cache_config(s3_storage)
+    config = page_cache_config(object_storage)
     if encryption == 'encrypted':
         config |= encryption_config(tmp_path)
     server = await manager.server_add(config=config)
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks,
                                   "WITH compression = {'sstable_compression': 'LZ4Compressor', 'chunk_length_in_kb': 64}")
         await manager.api.drop_sstable_caches(server.ip_addr)
@@ -538,7 +575,8 @@ async def test_large_compression_chunks(manager: ScyllaClusterManager, s3_storag
             assert max(sizes) > 4096
 
         # Check that the scan cached each sstable's Data whole, in pages which
-        # follow each other.
+        # follow each other - the chunks, which the cache finds, in the "mu"
+        # format, from the start of each chunk to the next one.
         if encryption == 'plain':
             data_pages = {}
             for row in cql.execute("SELECT sstable, offset, page FROM system_cache.pagecache WHERE component = 'Data' ALLOW FILTERING"):
@@ -548,25 +586,25 @@ async def test_large_compression_chunks(manager: ScyllaClusterManager, s3_storag
                 assert pages[0][0] == 0
                 for (offset, size), (next_offset, _) in zip(pages, pages[1:]):
                     assert offset + size == next_offset
-                assert pages[-1][0] + pages[-1][1] == len(object_bytes(s3_storage, sstable, 'Data'))
+                assert pages[-1][0] + pages[-1][1] == len(object_bytes(object_storage, sstable, 'Data'))
 
         # Check that a second scan, and point reads, are served from the cache.
         for read in [lambda: scan(cql, ks) == data,
                      lambda: cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data[17]]:
             await manager.api.drop_sstable_caches(server.ip_addr)
-            requests_before = await read_requests(manager, server, s3_storage)
+            requests_before = await read_requests(manager, server, object_storage)
             assert read()
-            assert await read_requests(manager, server, s3_storage) == requests_before
+            assert await read_requests(manager, server, object_storage) == requests_before
 
         # Check that the cached pages are exactly the bytes stored in the
         # object store.
         for page in cql.execute("SELECT sstable, component, offset, page FROM system_cache.pagecache"):
-            stored = object_bytes(s3_storage, page.sstable, page.component)
+            stored = object_bytes(object_storage, page.sstable, page.component)
             assert page.page == stored[page.offset:page.offset + len(page.page)]
 
 
 @pytest.mark.parametrize('encryption', ['plain', 'encrypted'])
-async def test_point_read_then_scan(manager: ScyllaClusterManager, s3_storage, tmp_path, encryption):
+async def test_point_read_then_scan(manager: ScyllaClusterManager, object_storage, tmp_path, encryption):
     '''A point read which misses the cache needs one request for the sstable's
     index and one for its Data, and repeating it needs none. A following scan
     needs one request for each sstable's Data - even for the sstable whose
@@ -574,39 +612,39 @@ async def test_point_read_then_scan(manager: ScyllaClusterManager, s3_storage, t
     index which is not yet cached. An encrypted sstable, whose pages are the
     encryption's 4 KiB blocks rather than its compressed chunks, needs exactly
     the same requests.'''
-    config = page_cache_config(s3_storage)
+    config = page_cache_config(object_storage)
     if encryption == 'encrypted':
         config |= encryption_config(tmp_path)
     server = await manager.server_add(config=config)
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
 
         # Check the requests of a point read which misses the cache, and of
         # the same point read again.
         for expected_requests in [2, 0]:
             await manager.api.drop_sstable_caches(server.ip_addr)
-            requests_before = await read_requests(manager, server, s3_storage)
+            requests_before = await read_requests(manager, server, object_storage)
             assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data[17]
-            assert await read_requests(manager, server, s3_storage) - requests_before == expected_requests
+            assert await read_requests(manager, server, object_storage) - requests_before == expected_requests
 
         # Check the requests of a scan, after the point read cached some of
         # the pages of one of the sstables, including its index.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert scan(cql, ks) == data
-        requests = await read_requests(manager, server, s3_storage) - requests_before
+        requests = await read_requests(manager, server, object_storage) - requests_before
         sstables = {sstable for sstable, _ in cached_data_pages(cql)}
         assert requests == len(sstables) + (len(sstables) - 1)
 
 
-async def test_bypass_cache(manager: ScyllaClusterManager, s3_storage):
+async def test_bypass_cache(manager: ScyllaClusterManager, object_storage):
     '''A read with BYPASS CACHE doesn't populate the page cache - neither with
     the Data nor with the index - but does read the pages which are already
     cached - both for a scan and for a point read.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         # The table's sstables, and so its cached pages, must stay as they are
         # when the flush below adds another sstable.
@@ -623,16 +661,16 @@ async def test_bypass_cache(manager: ScyllaClusterManager, s3_storage):
         assert scan(cql, ks) == data
         pages = cached_pages(cql)
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert {row.p: row.v for row in cql.execute(f'SELECT p, v FROM {ks}.test BYPASS CACHE')} == data
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
         assert cached_pages(cql) == pages
 
         # Check the same for a point read with BYPASS CACHE.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17 BYPASS CACHE').one().v == data[17]
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
         # Check that a point read with BYPASS CACHE of a partition whose
         # pages are not cached caches nothing either.
@@ -642,23 +680,23 @@ async def test_bypass_cache(manager: ScyllaClusterManager, s3_storage):
         assert cached_pages(cql) == pages
 
 
-async def test_scan_then_point_reads(manager: ScyllaClusterManager, s3_storage):
+async def test_scan_then_point_reads(manager: ScyllaClusterManager, object_storage):
     '''After a scan cached the whole table, a point read of each of its
     partitions sends no request to the object store: the pages which the
     scan cached are the same pages which the point reads look for.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
 
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         select = cql.prepare(f'SELECT v FROM {ks}.test WHERE p = ?')
         for p, v in data.items():
             assert cql.execute(select, [p]).one().v == v
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
 async def create_wide_partition(manager: ScyllaClusterManager, server, ks, rows=400):
@@ -690,54 +728,54 @@ def read_rows(cql, ks, rows, table='test'):
         assert cql.execute(select, [c]).one().v == v
 
 
-async def test_wide_partition_read_then_row_reads(manager: ScyllaClusterManager, s3_storage):
+async def test_wide_partition_read_then_row_reads(manager: ScyllaClusterManager, object_storage):
     '''A read of a whole wide partition reads its Data in a single request,
     and caches it in many pages. Reading each of its rows separately then
     finds everything it needs in the cache.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         rows = await create_wide_partition(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert read_partition(cql, ks) == rows
         # Check that the read needed one request for the partition's Data, and
         # one for each of the index components, Partitions and Rows (each of
         # them a single page, in this small sstable).
-        assert await read_requests(manager, server, s3_storage) - requests_before == 3
+        assert await read_requests(manager, server, object_storage) - requests_before == 3
         assert len(cached_data_pages(cql)) > 1
 
         # Check that reading each row separately sends no request.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         read_rows(cql, ks, rows)
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
-async def test_wide_partition_row_reads_then_read(manager: ScyllaClusterManager, s3_storage):
+async def test_wide_partition_row_reads_then_read(manager: ScyllaClusterManager, object_storage):
     '''Reading each row of a wide partition separately caches the pages
     which reading the whole partition needs: it then sends no request to
     the object store.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         rows = await create_wide_partition(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         read_rows(cql, ks, rows)
 
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert read_partition(cql, ks) == rows
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
-async def test_wide_partition_some_row_reads_then_read(manager: ScyllaClusterManager, s3_storage):
+async def test_wide_partition_some_row_reads_then_read(manager: ScyllaClusterManager, object_storage):
     '''Reading a whole wide partition, after only some of its rows were read
     - and cached - returns all its rows correctly, and caches the rest of the
     partition, so reading it again sends no request to the object store.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         rows = await create_wide_partition(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         read_rows(cql, ks, [rows[0], rows[200]])
@@ -746,20 +784,20 @@ async def test_wide_partition_some_row_reads_then_read(manager: ScyllaClusterMan
         assert read_partition(cql, ks) == rows
 
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert read_partition(cql, ks) == rows
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
-async def test_wide_partition_rows_far_apart(manager: ScyllaClusterManager, s3_storage):
+async def test_wide_partition_rows_far_apart(manager: ScyllaClusterManager, object_storage):
     '''A read of two rows far apart in a wide partition which isn't cached
     doesn't download - or cache - the megabytes of the partition between
     them. The reader reads the first row, and then skips to the second, and
     a skip that long closes the request to the object store rather than read
     through the pages it skips.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         # About 3 MB of rows.
         rows = await create_wide_partition(manager, server, ks, rows=3000)
         await manager.api.drop_sstable_caches(server.ip_addr)
@@ -771,13 +809,13 @@ async def test_wide_partition_rows_far_apart(manager: ScyllaClusterManager, s3_s
         assert 0 < len(cached_data_pages(cql)) <= 32
 
 
-async def test_reversed_read(manager: ScyllaClusterManager, s3_storage):
+async def test_reversed_read(manager: ScyllaClusterManager, object_storage):
     '''A reversed read of a partition, which reads the Data in a different
     way than a forward read, also reads it through the page cache, which it
     populates - unless it is a read with BYPASS CACHE.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         reversed_data = list(reversed(await create_wide_partition(manager, server, ks)))
 
         def reversed_read(options=''):
@@ -794,28 +832,29 @@ async def test_reversed_read(manager: ScyllaClusterManager, s3_storage):
         assert cached_data_pages(cql)
         pages = cached_pages(cql)
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert reversed_read() == reversed_data
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
         # Check that a reversed read with BYPASS CACHE reads the cached Data
         # too, and changes nothing in the cache.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert reversed_read('BYPASS CACHE') == reversed_data
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
         assert cached_pages(cql) == pages
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_reversed_row_reads(manager: ScyllaClusterManager, s3_storage, sstable_format):
+
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_reversed_row_reads(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Reversed reads of a few rows of a wide partition - which read whole
     blocks of the partition's row index, rather than from the start of a
     block up to the row, as forward reads do - populate the cache, so that
     repeating them sends no request to the object store.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         rows = await create_wide_partition(manager, server, ks)
 
         def read():
@@ -827,19 +866,19 @@ async def test_reversed_row_reads(manager: ScyllaClusterManager, s3_storage, sst
         await manager.api.drop_sstable_caches(server.ip_addr)
         read()
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         read()
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
-async def test_compaction_does_not_populate_cache(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_does_not_populate_cache(manager: ScyllaClusterManager, object_storage):
     '''Compaction, which reads whole sstables once, reads them from the object
     store without populating the page cache. The sstable it writes - with the
     rows which a later sstable overwrote or deleted merged correctly - is
     cached when the user reads it.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         # Write a second sstable, overwriting some of the rows, and deleting
         # others.
@@ -854,10 +893,10 @@ async def test_compaction_does_not_populate_cache(manager: ScyllaClusterManager,
         await manager.api.flush_keyspace(server.ip_addr, ks)
 
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         misses_before = await page_cache_metric(manager, server, 'misses', {'reads': 'populating'})
         await manager.api.keyspace_compaction(server.ip_addr, ks)
-        assert await read_requests(manager, server, s3_storage) > requests_before
+        assert await read_requests(manager, server, object_storage) > requests_before
         assert cached_pages(cql) == []
         # Check that the compaction's reads weren't populating reads, which
         # could cache pages of the input sstables - and evict them with
@@ -868,16 +907,16 @@ async def test_compaction_does_not_populate_cache(manager: ScyllaClusterManager,
         assert cached_data_pages(cql)
 
 
-async def test_compaction_reads_cache(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_reads_cache(manager: ScyllaClusterManager, object_storage):
     '''Compaction, although it doesn't populate the page cache, reads the
     pages which are already cached: compacting sstables which a scan cached
     needs fewer requests to the object store than compacting the same
     sstables when they are not cached.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
 
     async def compaction_requests(scan_first):
-        async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+        async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
             data = await create_table(manager, server, ks)
             # Automatic compaction mustn't replace the sstables which the
             # scan cached before the compaction which the test measures.
@@ -908,13 +947,13 @@ async def test_compaction_reads_cache(manager: ScyllaClusterManager, s3_storage)
     assert cached_requests < uncached_requests
 
 
-async def test_opening_sstables_does_not_populate_cache(manager: ScyllaClusterManager, s3_storage):
+async def test_opening_sstables_does_not_populate_cache(manager: ScyllaClusterManager, object_storage):
     '''Opening an sstable, which reads the footer of its Partitions component,
     doesn't populate the page cache: after a restart, which opens all the
     sstables again, nothing is cached.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         assert cached_pages(cql) == []
 
@@ -924,17 +963,19 @@ async def test_opening_sstables_does_not_populate_cache(manager: ScyllaClusterMa
         assert scan(cql, ks) == data
 
 
-async def test_generating_summary_does_not_populate_cache(manager: ScyllaClusterManager, s3_storage):
+# A test of the "me" format, which doesn't run with the default formats.
+@pytest.mark.parametrize('sstable_format', ['me'])
+async def test_generating_summary_does_not_populate_cache(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Opening an sstable of the "me" format whose Summary component is
     missing generates the Summary, by reading the whole Index component -
     which, like the rest of opening an sstable, doesn't populate the page
     cache.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': 'me'})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': 'me'})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         assert cached_pages(cql) == []
-        bucket = s3_storage.get_resource().Bucket(s3_storage.bucket_name)
+        bucket = object_storage.get_resource().Bucket(object_storage.bucket_name)
         summaries = [obj for obj in bucket.objects.all() if obj.key.endswith('Summary.db')]
         assert summaries
 
@@ -963,12 +1004,12 @@ async def wait_for_eviction(cql, sstables):
     await wait_for(evicted, time.time() + 60)
 
 
-async def test_compaction_evicts_compacted_sstables(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_evicts_compacted_sstables(manager: ScyllaClusterManager, object_storage):
     '''The cached pages of the sstables which compaction replaces, and
     deletes, are evicted from the page cache.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         # The test checks which sstables are cached before compaction, so
         # automatic compaction mustn't replace them earlier.
@@ -1008,7 +1049,7 @@ async def write_two_sstables(manager: ScyllaClusterManager, server, ks, table_op
     return data
 
 
-async def test_compaction_keeps_cached_data(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_keeps_cached_data(manager: ScyllaClusterManager, object_storage):
     '''When compaction rewrites sstables whose data was cached, it copies to
     the cache the pages of the sstable it writes which hold that data, so the
     data stays cached after the compacted sstables, and their pages, are
@@ -1016,10 +1057,10 @@ async def test_compaction_keeps_cached_data(manager: ScyllaClusterManager, s3_st
     copied pages have the last hit of the pages which they were copied from.'''
     # The test checks the hits of the Data pages, so they are recorded exactly
     # (see record_hits_exactly()).
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
     await record_hits_exactly(manager, [server])
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await write_two_sstables(manager, server, ks)
         # Read a row twice: the first read caches its pages, and the second
         # records their hits.
@@ -1051,14 +1092,14 @@ async def test_compaction_keeps_cached_data(manager: ScyllaClusterManager, s3_st
         assert scan(cql, ks) == data
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_compaction_keeps_cached_index(manager: ScyllaClusterManager, s3_storage, sstable_format):
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_compaction_keeps_cached_index(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Compaction copies to the cache the index pages which a point read of
     cached data needs, as well as its data pages, so after the compaction,
     reading the data again sends no request to the object store.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await write_two_sstables(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data[17]
@@ -1076,7 +1117,7 @@ async def test_compaction_keeps_cached_index(manager: ScyllaClusterManager, s3_s
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_compaction_cache_errors(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_cache_errors(manager: ScyllaClusterManager, object_storage):
     '''A failure to find which data of the compacted sstables was cached
     doesn't fail the compaction, which then copies nothing to the cache - nor
     does a failure to copy the pages of its output to the cache, nor a
@@ -1084,10 +1125,10 @@ async def test_compaction_cache_errors(manager: ScyllaClusterManager, s3_storage
     # One shard: the line which the cache logs when the option of a table
     # changes is logged by shard 0, so that every shard has the new value
     # after it is logged.
-    server = await manager.server_add(config=page_cache_config(s3_storage), cmdline=['--smp', '1'])
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
     cql = manager.get_cql()
     log = await manager.server_open_log(server.server_id)
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await write_two_sstables(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
@@ -1181,8 +1222,8 @@ async def compact_and_wait_for_eviction(manager: ScyllaClusterManager, server, k
     await wait_for_eviction(cql, compacted)
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_compaction_resistant_caching(manager: ScyllaClusterManager, s3_storage, tmp_path, sstable_format):
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_compaction_resistant_caching(manager: ScyllaClusterManager, object_storage, tmp_path, sstable_format):
     '''Compaction-resistant caching, end to end: rows which were read from two
     sstables are cached, so reading them again sends no request to the object
     store - and after the two sstables are compacted, and their pages
@@ -1192,9 +1233,9 @@ async def test_compaction_resistant_caching(manager: ScyllaClusterManager, s3_st
     uncompressed sstables, for encrypted ones (see table_variants()), and for
     the "me" format, with the Index component, and the BTI ("ms") format,
     with the Partitions and Rows components.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = {}
         for table, table_options in table_variants(tmp_path).items():
             data[table] = await write_two_sstables(manager, server, ks, table_options, table)
@@ -1211,31 +1252,31 @@ async def test_compaction_resistant_caching(manager: ScyllaClusterManager, s3_st
         for table in data:
             reader(table)()
         for table in data:
-            await check_no_requests(manager, server, s3_storage, reader(table))
+            await check_no_requests(manager, server, object_storage, reader(table))
 
         # Check that they are still read from the cache after a compaction.
         await compact_and_wait_for_eviction(manager, server, ks)
         for table in data:
-            await check_no_requests(manager, server, s3_storage, reader(table))
+            await check_no_requests(manager, server, object_storage, reader(table))
         for table in data:
             assert scan(cql, ks, table) == data[table]
         # Check that the encrypted variants are indeed encrypted: unlike the
         # Data of the uncompressed table, theirs doesn't hold the values as
         # plaintext.
         for table in ['uncompressed', 'encrypted', 'uncompressed_encrypted']:
-            stored = [object_bytes(s3_storage, sstable, 'Data') for sstable in table_sstables(cql, ks, table)]
+            stored = [object_bytes(object_storage, sstable, 'Data') for sstable in table_sstables(cql, ks, table)]
             assert marker_in(stored) == (table == 'uncompressed'), table
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_compaction_resistant_caching_wide_partition(manager: ScyllaClusterManager, s3_storage, sstable_format):
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_compaction_resistant_caching_wide_partition(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Rows of a wide partition, which a read finds through the partition's
     row index - in the Index component of "me" sstables, and in the Rows
     component of BTI sstables - are still read from the cache after a
     compaction.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         rows = await create_wide_partition(manager, server, ks)
         await manager.api.disable_autocompaction(server.ip_addr, ks)
         # A second sstable, overwriting some of the rows.
@@ -1249,20 +1290,20 @@ async def test_compaction_resistant_caching_wide_partition(manager: ScyllaCluste
             read_rows(cql, ks, [rows[123], rows[200]])
         await manager.api.drop_sstable_caches(server.ip_addr)
         read()
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
         assert read_partition(cql, ks) == rows
 
 
-async def test_compaction_resistant_caching_overwrite(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_resistant_caching_overwrite(manager: ScyllaClusterManager, object_storage):
     '''A row which was read, and then overwritten - in an sstable which was
     never read - is read from the cache after a compaction merges the two
     sstables: its new version is in the range of keys which was cached, so
     compaction copies it to the cache too.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         await manager.api.disable_autocompaction(server.ip_addr, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
@@ -1274,37 +1315,37 @@ async def test_compaction_resistant_caching_overwrite(manager: ScyllaClusterMana
         def read():
             assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == 'overwritten'
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
 
-async def test_compaction_resistant_caching_scan(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_resistant_caching_scan(manager: ScyllaClusterManager, object_storage):
     '''A table which was all cached stays all cached after a compaction: a
     scan after it sends no request. Unlike the point reads of the other
     tests, which check that the pages of a few rows are copied, a scan
     checks that no page is missed when all of them are hot - the last page of
     each component, and every page of the index.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await write_two_sstables(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
         def read():
             assert scan(cql, ks) == data
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
 
-async def test_compaction_resistant_caching_incremental(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_resistant_caching_incremental(manager: ScyllaClusterManager, object_storage):
     '''Incremental compaction of a run of sstables replaces the input
     sstables which it exhausted - and so evicts their pages - while it is
     still writing its output. Data which was cached in all of the run's
     sstables stays cached.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     await manager.api.set_logger_level(server.ip_addr, 'compaction', 'debug')
     cql = manager.get_cql()
     # A single tablet, so that all of the data is compacted together.
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         # About 4 MB of uncompressed rows of 1 KB, which compaction writes in
         # runs of sstables of 1 MB.
         table_options = ("WITH compression = {'sstable_compression': ''}"
@@ -1332,7 +1373,7 @@ async def test_compaction_resistant_caching_incremental(manager: ScyllaClusterMa
         await compact_and_wait_for_eviction(manager, server, ks)
         # Check that the compaction replaced some of its inputs early.
         assert await log.grep('Replacing earlier exhausted sstable', from_mark=mark)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
         assert scan(cql, ks) == data
 
 
@@ -1377,8 +1418,8 @@ def copied_and_total_pages(cql, object_storage, sstable, component):
 # copied only a few of the pages.
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_compaction_resistant_caching_many_pages(manager: ScyllaClusterManager, s3_storage, tmp_path, sstable_format):
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_compaction_resistant_caching_many_pages(manager: ScyllaClusterManager, object_storage, tmp_path, sstable_format):
     '''Compaction-resistant caching of a few rows of a table of many small
     partitions, whose Data has hundreds of pages and whose index - the Index
     component of "me" sstables, or the Partitions trie of BTI sstables - has
@@ -1388,9 +1429,9 @@ async def test_compaction_resistant_caching_many_pages(manager: ScyllaClusterMan
     sizes, which the output finds as it writes them; uncompressed Data, in
     4 KiB pages; and encrypted Data, in 4 KiB pages of the compressed data,
     each of which holds parts of several chunks (see table_variants()).'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         tables = table_variants(tmp_path)
         for table, table_options in tables.items():
             await cql.run_async(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY, v text) {table_options}')
@@ -1419,7 +1460,7 @@ async def test_compaction_resistant_caching_many_pages(manager: ScyllaClusterMan
         await compact_and_wait_for_eviction(manager, server, ks)
         outputs = set()
         for table in tables:
-            await check_no_requests(manager, server, s3_storage, reader(table))
+            await check_no_requests(manager, server, object_storage, reader(table))
             # Check that compaction copied only a few pages of the output's
             # components - those which hold the rows which were read, and the
             # index which leads to them - while each component has many pages.
@@ -1427,7 +1468,7 @@ async def test_compaction_resistant_caching_many_pages(manager: ScyllaClusterMan
             outputs.add(output)
             index = 'Index' if sstable_format == 'me' else 'Partitions'
             for component, max_copied in [('Data', 6 * len(keys)), (index, 4 * len(keys))]:
-                copied, total = copied_and_total_pages(cql, s3_storage, output, component)
+                copied, total = copied_and_total_pages(cql, object_storage, output, component)
                 assert 0 < copied <= max_copied, (table, component)
                 assert total >= 5 * max_copied, (table, component)
         assert cached_sstables(cql) == outputs
@@ -1442,8 +1483,8 @@ def cached_pages_by_component(cql, sstables):
     return counts
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_compaction_resistant_caching_copies_no_more(manager: ScyllaClusterManager, s3_storage, tmp_path, sstable_format):
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_compaction_resistant_caching_copies_no_more(manager: ScyllaClusterManager, object_storage, tmp_path, sstable_format):
     '''The opposite of the tests above: compaction doesn't copy to the cache
     data which wasn't cached. A single row is read from a table of many
     small partitions, so only a page or two of each of the input sstable's
@@ -1457,9 +1498,9 @@ async def test_compaction_resistant_caching_copies_no_more(manager: ScyllaCluste
     one. Where the boundaries fall depends on the size of the rows, which
     depends on their timestamps. For compressed and uncompressed sstables
     (see table_variants()).'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         tables = table_variants(tmp_path, encryption=False)
         for table, table_options in tables.items():
             await cql.run_async(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY, v text) {table_options}')
@@ -1497,22 +1538,22 @@ async def test_compaction_resistant_caching_copies_no_more(manager: ScyllaCluste
             assert cached_after.get('Data', 0) > 0, table
             for component, count in cached_after.items():
                 assert count <= cached_before[table].get(component, 0) + 2, (table, component, cached_before[table], cached_after)
-            await check_no_requests(manager, server, s3_storage, reader(table))
+            await check_no_requests(manager, server, object_storage, reader(table))
         assert cached_sstables(cql) == outputs
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_compaction_resistant_caching_many_index_blocks(manager: ScyllaClusterManager, s3_storage, tmp_path, sstable_format):
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_compaction_resistant_caching_many_index_blocks(manager: ScyllaClusterManager, object_storage, tmp_path, sstable_format):
     '''Compaction-resistant caching of a few rows of a wide partition, whose
     Data has thousands of pages, with many blocks in its row index - the
     Rows trie of BTI sstables, or the promoted index in the Index component
     of "me" sstables - which span a dozen pages or more: the reads after the
     compaction need no request, and the compaction copied only a few of the
     pages (see above). For each of the variants of table_variants().'''
-    config = page_cache_config(s3_storage) | {'sstable_format': sstable_format, 'column_index_size_in_kb': 1}
+    config = page_cache_config(object_storage) | {'sstable_format': sstable_format, 'column_index_size_in_kb': 1}
     server = await manager.server_add(config=config)
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         tables = table_variants(tmp_path)
         for table, table_options in tables.items():
             await cql.run_async(f'CREATE TABLE {ks}.{table} (p int, c int, v text, PRIMARY KEY (p, c)) {table_options}')
@@ -1540,7 +1581,7 @@ async def test_compaction_resistant_caching_many_index_blocks(manager: ScyllaClu
         await compact_and_wait_for_eviction(manager, server, ks)
         outputs = set()
         for table in tables:
-            await check_no_requests(manager, server, s3_storage, reader(table))
+            await check_no_requests(manager, server, object_storage, reader(table))
             # Check that compaction copied only a few pages of the output's
             # Data - those which hold the rows which were read - and of a BTI
             # sstable's Rows: the header of the partition's entry, and the
@@ -1549,11 +1590,11 @@ async def test_compaction_resistant_caching_many_index_blocks(manager: ScyllaClu
             # partition is copied, with all of its promoted index.)
             [output] = cached_sstables(cql) & table_sstables(cql, ks, table)
             outputs.add(output)
-            copied, total = copied_and_total_pages(cql, s3_storage, output, 'Data')
+            copied, total = copied_and_total_pages(cql, object_storage, output, 'Data')
             assert 0 < copied <= 18, table
             assert total >= 5 * 18, table
-            if sstable_format == 'ms':
-                copied, total = copied_and_total_pages(cql, s3_storage, output, 'Rows')
+            if sstable_format != 'me':
+                copied, total = copied_and_total_pages(cql, object_storage, output, 'Rows')
                 assert 0 < copied <= 6, table
                 assert total >= 2 * 6, table
         assert cached_sstables(cql) == outputs
@@ -1585,19 +1626,19 @@ async def write_wide_partition(manager: ScyllaClusterManager, server, ks, rows, 
     return data
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
 @pytest.mark.parametrize('index_block_kb', [1, 64])
-async def test_compaction_resistant_caching_reversed_reads(manager: ScyllaClusterManager, s3_storage, index_block_kb, sstable_format):
+async def test_compaction_resistant_caching_reversed_reads(manager: ScyllaClusterManager, object_storage, index_block_kb, sstable_format):
     '''Reversed reads of a few rows of a wide partition read whole blocks of
     the partition's row index - and the blocks of the compaction's output
     aren't those of its inputs - so compaction copies the whole blocks of
     the output which hold the rows, and reversed reads of the rows after
     the compaction send no request. With blocks of 1 KiB, smaller than a
     page, and of 64 KiB (the default), of many pages.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format,
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format,
                                                                               'column_index_size_in_kb': index_block_kb})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         rows = await write_wide_partition(manager, server, ks, rows=2000)
 
         def read():
@@ -1609,18 +1650,18 @@ async def test_compaction_resistant_caching_reversed_reads(manager: ScyllaCluste
         await manager.api.drop_sstable_caches(server.ip_addr)
         read()
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_compaction_resistant_caching_static_columns(manager: ScyllaClusterManager, s3_storage, sstable_format):
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_compaction_resistant_caching_static_columns(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''A read of a row of a wide partition with static columns reads the
     partition's static row, at its start, as well as the row's block, so
     compaction copies the pages with the static row too: reads of the rows
     after the compaction - forward and reversed - send no request.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         rows = await write_wide_partition(manager, server, ks, rows=2000, static=True)
 
         def read():
@@ -1634,21 +1675,22 @@ async def test_compaction_resistant_caching_static_columns(manager: ScyllaCluste
 
         await manager.api.drop_sstable_caches(server.ip_addr)
         read()
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        # The read has one reversed read.
+        await check_no_requests(manager, server, object_storage, read)
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_compaction_resistant_caching_default_index_blocks(manager: ScyllaClusterManager, s3_storage, sstable_format):
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_compaction_resistant_caching_default_index_blocks(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''With the default blocks of 64 KiB in a wide partition's row index -
     16 pages - compaction copies the blocks which hold the rows which were
     read, but not much more: reads of the rows after the compaction send no
     request, and the copied pages of the Data are about those of one block
     for each row.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         rows = await write_wide_partition(manager, server, ks, rows=12000)
         keys = [1234, 6001, 11999]
 
@@ -1660,9 +1702,9 @@ async def test_compaction_resistant_caching_default_index_blocks(manager: Scylla
         inputs = cached_sstables(cql)
         cached_before = cached_pages_by_component(cql, inputs).get('Data', 0)
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
         [output] = cached_sstables(cql)
-        copied, total = copied_and_total_pages(cql, s3_storage, output, 'Data')
+        copied, total = copied_and_total_pages(cql, object_storage, output, 'Data')
         # The reads cached about a block for each row, and more, which they
         # read ahead. Check that compaction copied about as much - at most a
         # block more for each row: a block of 64 KiB spans 16 pages, or 17,
@@ -1671,13 +1713,13 @@ async def test_compaction_resistant_caching_default_index_blocks(manager: Scylla
         assert total >= 10 * (cached_before + len(keys) * 18)
 
 
-@pytest.mark.parametrize('sstable_format', ['me', 'ms'])
-async def test_compaction_resistant_caching_large_rows(manager: ScyllaClusterManager, s3_storage, sstable_format):
+@pytest.mark.parametrize('sstable_format', ['me', 'mt', 'mu'])
+async def test_compaction_resistant_caching_large_rows(manager: ScyllaClusterManager, object_storage, sstable_format):
     '''Rows larger than a page (20 KB): rows which were read before a
     compaction are read after it from the cache.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': sstable_format})
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': sstable_format})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         rows = await write_wide_partition(manager, server, ks, rows=200, value_bytes=10000)
         keys = [17, 120, 199]
 
@@ -1687,11 +1729,11 @@ async def test_compaction_resistant_caching_large_rows(manager: ScyllaClusterMan
         await manager.api.drop_sstable_caches(server.ip_addr)
         read()
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
 
 @pytest.mark.parametrize('tombstone_gc', ['disabled', 'immediate'])
-async def test_compaction_resistant_caching_tombstones(manager: ScyllaClusterManager, s3_storage, tombstone_gc):
+async def test_compaction_resistant_caching_tombstones(manager: ScyllaClusterManager, object_storage, tombstone_gc):
     '''Deleted and expired data - a deleted partition, a deleted row, a range
     of deleted rows, a row which was read and then deleted, and a row and a
     partition whose TTL expired - which was read before a compaction is read
@@ -1699,9 +1741,9 @@ async def test_compaction_resistant_caching_tombstones(manager: ScyllaClusterMan
     (tombstone_gc disabled), which the reads then read, and when it purges
     them, with the data which they delete (immediate), so that the reads
     don't find the data which was there.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (p int, c int, v text, PRIMARY KEY (p, c)) "
                             f"WITH tombstone_gc = {{'mode': '{tombstone_gc}'}}")
         await manager.api.disable_autocompaction(server.ip_addr, ks)
@@ -1750,7 +1792,7 @@ async def test_compaction_resistant_caching_tombstones(manager: ScyllaClusterMan
             assert list(cql.execute(f'SELECT * FROM {ks}.test WHERE p = 150')) == []
 
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
         # Check that the compaction kept the tombstones and the expired data,
         # or purged them, so that the reads above read what they should have.
@@ -1764,13 +1806,13 @@ async def test_compaction_resistant_caching_tombstones(manager: ScyllaClusterMan
         assert bool(sstable_rows(150)) == kept
 
 
-async def test_compaction_resistant_caching_large_chunks(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_resistant_caching_large_chunks(manager: ScyllaClusterManager, object_storage):
     '''With compression chunks of 64 KiB - so a point read caches a whole
     chunk of many rows - rows which were read before a compaction are read
     after it from the cache.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         table_options = "WITH compression = {'sstable_compression': 'LZ4Compressor', 'chunk_length_in_kb': 64}"
         data = await write_two_sstables(manager, server, ks, table_options)
 
@@ -1781,18 +1823,19 @@ async def test_compaction_resistant_caching_large_chunks(manager: ScyllaClusterM
         await manager.api.drop_sstable_caches(server.ip_addr)
         read()
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
 
-async def test_compaction_resistant_caching_format_change(manager: ScyllaClusterManager, s3_storage):
-    '''After the sstable format changes from "me" to BTI ("ms"), compaction
-    rewrites "me" sstables, which have an Index component, as BTI sstables,
-    which have Partitions and Rows components instead: rows which were read
-    from the "me" sstables are read after the compaction from the cache, so
-    it copied the pages of the new kind of index which reading them needs.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage) | {'sstable_format': 'me'})
+async def test_compaction_resistant_caching_format_change(manager: ScyllaClusterManager, object_storage, sstable_format):
+    '''After the sstable format changes from "me" to a BTI format (the test's
+    sstable_format, "mt" or "mu"), compaction rewrites "me" sstables, which
+    have an Index component, as BTI sstables, which have Partitions and Rows
+    components instead: rows which were read from the "me" sstables are read
+    after the compaction from the cache, so it copied the pages of the new
+    kind of index which reading them needs.'''
+    server = await manager.server_add(config=page_cache_config(object_storage) | {'sstable_format': 'me'})
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await write_two_sstables(manager, server, ks)
 
         def read():
@@ -1802,23 +1845,23 @@ async def test_compaction_resistant_caching_format_change(manager: ScyllaCluster
         await manager.api.drop_sstable_caches(server.ip_addr)
         read()
         assert 'Index' in {component for _, component, _ in cached_pages(cql)}
-        cql.execute("UPDATE system.config SET value = 'ms' WHERE name = 'sstable_format'")
+        cql.execute(f"UPDATE system.config SET value = '{sstable_format}' WHERE name = 'sstable_format'")
         await compact_and_wait_for_eviction(manager, server, ks)
         # Check that the compaction wrote BTI sstables.
         components = {component for _, component, _ in cached_pages(cql)}
         assert 'Partitions' in components and 'Index' not in components
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
 
-async def test_compaction_resistant_caching_tablet_split(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_resistant_caching_tablet_split(manager: ScyllaClusterManager, object_storage):
     '''Splitting a tablet rewrites its sstables, with a compaction which
     writes an sstable for each new tablet: rows which were read before the
     split are read after it from the cache.'''
     # One shard, so the load balancer can't move a tablet to another shard
     # - reading its sstables - while the test counts requests.
-    server = await manager.server_add(config=page_cache_config(s3_storage), cmdline=['--smp', '1'])
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         data = await write_two_sstables(manager, server, ks)
 
         def read():
@@ -1835,18 +1878,18 @@ async def test_compaction_resistant_caching_tablet_split(manager: ScyllaClusterM
         await wait_for(split, time.time() + 120)
         await wait_for_eviction(cql, before)
         assert len(cached_sstables(cql)) >= 2
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
         assert scan(cql, ks) == data
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_compaction_resistant_caching_aborted_compaction(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_resistant_caching_aborted_compaction(manager: ScyllaClusterManager, object_storage):
     '''A compaction which is stopped while it copies pages to the cache
     leaves no pages of its output in the cache, but keeps those of its
     inputs, and a later compaction copies them.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         data = await write_two_sstables(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
@@ -1882,15 +1925,15 @@ async def test_compaction_resistant_caching_aborted_compaction(manager: ScyllaCl
         await wait_for(only_inputs, time.time() + 60)
         def read():
             assert scan(cql, ks) == data
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
         # Check that a compaction which isn't stopped keeps the cache.
         await compact_and_wait_for_eviction(manager, server, ks)
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_compaction_resistant_caching_reads_during_compaction(manager: ScyllaClusterManager, s3_storage):
+async def test_compaction_resistant_caching_reads_during_compaction(manager: ScyllaClusterManager, object_storage):
     '''Reads while a compaction copies pages - of rows which were cached
     before the compaction, and of rows which weren't - read the compacted
     sstables without waiting for the compaction, and the rows which were
@@ -1898,9 +1941,9 @@ async def test_compaction_resistant_caching_reads_during_compaction(manager: Scy
     first read during the compaction is copied depends on whether the
     compaction had already passed it; if it had, the row's next read caches
     it again.)'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, initial_tablets=1, disk_cache='pages')) as ks:
         data = await write_two_sstables(manager, server, ks)
 
         def read(keys):
@@ -1932,18 +1975,18 @@ async def test_compaction_resistant_caching_reads_during_compaction(manager: Scy
         # Check that the rows which were cached before the compaction are
         # read from the cache after it, and that the others are cached again
         # by their next read, if the compaction didn't copy them.
-        await check_no_requests(manager, server, s3_storage, lambda: read(cached_before))
+        await check_no_requests(manager, server, object_storage, lambda: read(cached_before))
         read(read_during)
-        await check_no_requests(manager, server, s3_storage, lambda: read(cached_before + read_during))
+        await check_no_requests(manager, server, object_storage, lambda: read(cached_before + read_during))
 
 
-async def test_drop_table_evicts_its_sstables(manager: ScyllaClusterManager, s3_storage):
+async def test_drop_table_evicts_its_sstables(manager: ScyllaClusterManager, object_storage):
     '''Dropping a table evicts the cached pages of all its sstables from the
     page cache - but not the cached pages of another table.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks1, \
-               new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks2:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks1, \
+               new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks2:
         data1 = await create_table(manager, server, ks1)
         data2 = await create_table(manager, server, ks2)
         await manager.api.drop_sstable_caches(server.ip_addr)
@@ -1959,12 +2002,12 @@ async def test_drop_table_evicts_its_sstables(manager: ScyllaClusterManager, s3_
         assert cached_pages(cql) == pages2
 
 
-async def test_truncate_evicts_sstables(manager: ScyllaClusterManager, s3_storage):
+async def test_truncate_evicts_sstables(manager: ScyllaClusterManager, object_storage):
     '''Truncating a table evicts the cached pages of all its sstables from
     the page cache.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
@@ -1976,15 +2019,15 @@ async def test_truncate_evicts_sstables(manager: ScyllaClusterManager, s3_storag
         assert scan(cql, ks) == {}
 
 
-async def test_intranode_migration_copies_pages(manager: ScyllaClusterManager, s3_storage):
+async def test_intranode_migration_copies_pages(manager: ScyllaClusterManager, object_storage):
     '''When a tablet moves between shards of the same node, its sstables keep
     their objects, and their sstable_id, so the pages which the old shard
     cached are still useful: they are copied to the new shard's cache - with
     the times they were last hit - and evicted from the old shard's cache.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage), cmdline=['--smp', '2'])
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '2'])
     await manager.disable_tablet_balancing()
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks, "WITH tablets = {'min_tablet_count': 1}")
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
@@ -2019,16 +2062,16 @@ async def test_intranode_migration_copies_pages(manager: ScyllaClusterManager, s
         await check_no_requests(manager, server, object_storage, read)
 
 
-async def test_migration_to_another_node_evicts_pages(manager: ScyllaClusterManager, s3_storage):
+async def test_migration_to_another_node_evicts_pages(manager: ScyllaClusterManager, object_storage):
     '''When a tablet moves to another node, the old node evicts the pages
     which it cached for the tablet's sstables - although the new node shares
     their objects. The new node's cache starts empty, and its reads populate
     it.'''
-    servers = [await manager.server_add(config=page_cache_config(s3_storage)) for _ in range(2)]
+    servers = [await manager.server_add(config=page_cache_config(object_storage)) for _ in range(2)]
     await manager.disable_tablet_balancing()
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, servers[0], ks, "WITH tablets = {'min_tablet_count': 1}")
         await manager.api.flush_keyspace(servers[1].ip_addr, ks)
         src_host_id, src_shard = await get_tablet_replica(manager, servers[0], ks, 'test', 0)
@@ -2054,7 +2097,7 @@ async def test_migration_to_another_node_evicts_pages(manager: ScyllaClusterMana
         assert cached_pages(cql, hosts[dst])
 
 
-async def test_hits(manager: ScyllaClusterManager, s3_storage):
+async def test_hits(manager: ScyllaClusterManager, object_storage):
     '''The page cache records when each cached page was last hit - read from
     the cache by a read which may populate it - but only once in each pass of
     the hand which evicts pages. Caching a page isn't a hit, so a page which
@@ -2064,9 +2107,9 @@ async def test_hits(manager: ScyllaClusterManager, s3_storage):
     # The test can't fail by chance with the filter of the pages whose hits
     # were recorded in a pass (see record_hits_exactly()): it holds only the
     # pages which the test checks, and is empty until they are hit.
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
 
         def point_read(options=''):
@@ -2121,7 +2164,7 @@ def cached_bytes(cql):
     return sum(row.size or 0 for row in cql.execute('SELECT size FROM system_cache.pagecache_hits'))
 
 
-async def test_cache_size_limit(manager: ScyllaClusterManager, s3_storage):
+async def test_cache_size_limit(manager: ScyllaClusterManager, object_storage):
     '''The page cache is limited to the configured size: when it grows beyond
     it, it evicts pages - first the pages which weren't hit recently - so the
     pages which are read repeatedly stay in the cache, while it fills with
@@ -2130,11 +2173,11 @@ async def test_cache_size_limit(manager: ScyllaClusterManager, s3_storage):
     # recorded exactly (see record_hits_exactly()).
     # One shard, whose share of the cache is all of it, so that the cache's
     # size, which the test checks, is the size which the shard keeps to.
-    server = await manager.server_add(config=page_cache_config(s3_storage), cmdline=['--smp', '1'])
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
     cql = manager.get_cql()
     await record_hits_exactly(manager, [server])
     await set_page_cache_option(manager, [server], 'object_storage_page_cache_size_in_mb', 1)
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         # A table of a few MiB, larger than the cache.
         data = await create_table(manager, server, ks, rows=4000)
         await manager.api.drop_sstable_caches(server.ip_addr)
@@ -2161,20 +2204,20 @@ async def test_cache_size_limit(manager: ScyllaClusterManager, s3_storage):
         await wait_for(within_limit, time.time() + 60)
         # Check that the partition which was read repeatedly is still cached.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert cql.execute(select, [17]).one().v == data[17]
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
-async def test_cache_size_lowered(manager: ScyllaClusterManager, s3_storage):
+async def test_cache_size_lowered(manager: ScyllaClusterManager, object_storage):
     '''When the size of the page cache is lowered while the node runs, the
     cache evicts pages until it is within its new size - promptly, even if no
     read adds pages to it.'''
     # One shard, so that no tablet migration between shards caches pages.
-    server = await manager.server_add(config=page_cache_config(s3_storage), cmdline=['--smp', '1'])
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
     cql = manager.get_cql()
     await set_page_cache_option(manager, [server], 'object_storage_page_cache_size_in_mb', 3)
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         # A table of a few MiB, larger than the cache. Reading it makes the
         # cache evict pages, so its background fiber is up, and waiting.
         data = await create_table(manager, server, ks, rows=4000)
@@ -2193,7 +2236,7 @@ async def test_cache_size_lowered(manager: ScyllaClusterManager, s3_storage):
         await wait_for(within_limit(1), time.time() + 10)
 
 
-async def test_flush_caches_pages(manager: ScyllaClusterManager, s3_storage):
+async def test_flush_caches_pages(manager: ScyllaClusterManager, object_storage):
     '''A memtable flush caches the pages of the sstable which it writes, as it
     writes them, so data which is read soon after it is written is read from
     the cache - if the object_storage_page_cache_populate_on_flush option,
@@ -2202,10 +2245,10 @@ async def test_flush_caches_pages(manager: ScyllaClusterManager, s3_storage):
     # One shard: the line which the cache logs when the option of a table
     # changes is logged by shard 0, so that every shard has the new value
     # after it is logged.
-    server = await manager.server_add(config=page_cache_config(s3_storage), cmdline=['--smp', '1'])
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
     cql = manager.get_cql()
     log = await manager.server_open_log(server.server_id)
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         for table in ['test', 'other']:
             await cql.run_async(f'CREATE TABLE {ks}.{table} (p int PRIMARY KEY, v text)')
         await manager.api.disable_autocompaction(server.ip_addr, ks)
@@ -2246,7 +2289,7 @@ async def test_flush_caches_pages(manager: ScyllaClusterManager, s3_storage):
         def read():
             assert {row.p: row.v for row in cql.execute(f'SELECT p, v FROM {ks}.test')} == data['test']
             assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data['test'][17]
-        await check_no_requests(manager, server, s3_storage, read)
+        await check_no_requests(manager, server, object_storage, read)
 
         # Check that with the option set for the keyspace, a flush of the
         # other table caches its new sstable's pages too.
@@ -2263,13 +2306,13 @@ async def test_flush_caches_pages(manager: ScyllaClusterManager, s3_storage):
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-async def test_cache_errors(manager: ScyllaClusterManager, s3_storage):
+async def test_cache_errors(manager: ScyllaClusterManager, object_storage):
     '''A failure to write or read the page cache - for example, because the
     node's disk is full, or broken - doesn't fail the read, which reads from
     the object store instead.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
 
         # Check that a scan, when writing the cache fails, caches nothing.
@@ -2287,24 +2330,24 @@ async def test_cache_errors(manager: ScyllaClusterManager, s3_storage):
         assert cached_pages(cql)
         await manager.api.enable_injection(server.ip_addr, 'object_storage_page_cache_read_pages', one_shot=False)
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert scan(cql, ks) == data
-        assert await read_requests(manager, server, s3_storage) > requests_before
+        assert await read_requests(manager, server, object_storage) > requests_before
         assert await page_cache_metric(manager, server, 'errors', {'operation': 'read'}) > 0
         await manager.api.disable_injection(server.ip_addr, 'object_storage_page_cache_read_pages')
 
         # Check that the cache works again, when its errors are gone.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert scan(cql, ks) == data
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await read_requests(manager, server, object_storage) == requests_before
 
 
-async def test_metrics(manager: ScyllaClusterManager, s3_storage):
+async def test_metrics(manager: ScyllaClusterManager, object_storage):
     '''The page cache's metrics count its hits and misses - separately for
     reads which may populate the cache, and reads which must not - the bytes
     in it, its requests to the object store, and its evictions.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
     async def exported_counters():
         '''The names of the cache's counters which the server exports.'''
@@ -2314,7 +2357,7 @@ async def test_metrics(manager: ScyllaClusterManager, s3_storage):
     # Check that the new server, whose cache wasn't used yet, exports none of
     # the cache's counters: they are exported only once they aren't zero.
     assert not await exported_counters()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         populating = {'reads': 'populating'}
         non_populating = {'reads': 'non_populating'}
@@ -2322,9 +2365,9 @@ async def test_metrics(manager: ScyllaClusterManager, s3_storage):
         # Check that a scan which misses the cache counts misses, but no hits,
         # and the requests it sent to the object store.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await read_requests(manager, server, object_storage)
         assert scan(cql, ks) == data
-        requests = await read_requests(manager, server, s3_storage) - requests_before
+        requests = await read_requests(manager, server, object_storage) - requests_before
         assert await page_cache_metric(manager, server, 'misses', populating) > 0
         # Check that once the cache is used, its counters are exported.
         assert 'scylla_object_storage_page_cache_misses' in await exported_counters()
@@ -2359,15 +2402,15 @@ async def test_metrics(manager: ScyllaClusterManager, s3_storage):
         assert await page_cache_metric(manager, server, 'evictions', {'reason': 'capacity'}) == 0
 
 
-async def test_table_metrics(manager: ScyllaClusterManager, s3_storage):
+async def test_table_metrics(manager: ScyllaClusterManager, object_storage):
     '''With per-table metrics enabled, each table reports the hits and misses
     of its reads through the page cache, and its requests to the object
     store.'''
-    config = page_cache_config(s3_storage) | {'enable_keyspace_column_family_metrics': True}
+    config = page_cache_config(object_storage) | {'enable_keyspace_column_family_metrics': True}
     server = await manager.server_add(config=config)
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks1, \
-               new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks2:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks1, \
+               new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks2:
         data1 = await create_table(manager, server, ks1)
         await create_table(manager, server, ks2)
 
@@ -2392,12 +2435,12 @@ async def test_table_metrics(manager: ScyllaClusterManager, s3_storage):
             await page_cache_metric(manager, server, 'misses', populating)
 
 
-async def test_lwt_populates_cache(manager: ScyllaClusterManager, s3_storage):
+async def test_lwt_populates_cache(manager: ScyllaClusterManager, object_storage):
     '''The read of a conditional update (LWT) is a user read, which reads
     through the page cache, and populates it.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks)
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert cql.execute(f"UPDATE {ks}.test SET v = 'new' WHERE p = 17 IF v = '{data[17]}'").one().applied
@@ -2413,13 +2456,13 @@ def table_sstables(cql, ks, table):
             if row.table_id == table_id}
 
 
-async def test_view_update_populates_cache(manager: ScyllaClusterManager, s3_storage):
+async def test_view_update_populates_cache(manager: ScyllaClusterManager, object_storage):
     '''The read of the old row which a write to a table with a materialized
     view needs, to update the view (read-before-write), is a user read, which
     reads through the page cache, and populates it.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         await cql.run_async(f'CREATE TABLE {ks}.test (p int PRIMARY KEY, v text)')
         await cql.run_async(f'CREATE MATERIALIZED VIEW {ks}.mv AS SELECT p, v FROM {ks}.test '
                             'WHERE v IS NOT NULL AND p IS NOT NULL PRIMARY KEY (v, p)')
@@ -2435,14 +2478,14 @@ async def test_view_update_populates_cache(manager: ScyllaClusterManager, s3_sto
         assert [(row.v, row.p) for row in cql.execute(f'SELECT v, p FROM {ks}.mv')] == [('new', 17)]
 
 
-async def test_many_concurrent_reads(manager: ScyllaClusterManager, s3_storage):
+async def test_many_concurrent_reads(manager: ScyllaClusterManager, object_storage):
     '''Many more concurrent reads than the reader concurrency semaphore admits
     (100 per shard) all complete. A read looks pages up in the cache while it
     holds its permit, so a lookup must not wait for admission on the same
     semaphore, behind reads which wait for it.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage), cmdline=['--smp', '1'])
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         # Without the row cache, every read reads the sstables.
         data = await create_table(manager, server, ks, "WITH caching = {'enabled': 'false'}")
         select = cql.prepare(f'SELECT v FROM {ks}.test WHERE p = ?')
@@ -2457,16 +2500,16 @@ async def test_many_concurrent_reads(manager: ScyllaClusterManager, s3_storage):
 
 
 @pytest.mark.parametrize('compression', ['compressed', 'uncompressed'])
-async def test_point_read_requests_few_bytes(manager: ScyllaClusterManager, s3_storage, compression):
+async def test_point_read_requests_few_bytes(manager: ScyllaClusterManager, object_storage, compression):
     '''A point read which misses the cache requests from the object store
     only the pages of the partition which it reads, and of the index which
     leads to it - not the rest of the sstable after them.'''
-    server = await manager.server_add(config=page_cache_config(s3_storage))
+    server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
     table_options = "WITH caching = {'enabled': 'false'}"
     if compression == 'uncompressed':
         table_options += " AND compression = {'sstable_compression': ''}"
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         # Each row has 1000 bytes of value, so each sstable is about a
         # megabyte.
         data = await create_table(manager, server, ks, table_options, rows=4000)
