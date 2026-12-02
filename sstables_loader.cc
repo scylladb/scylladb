@@ -636,8 +636,8 @@ future<locator::effective_replication_map_ptr> sstables_loader::await_topology_q
     co_return std::move(erm);
 }
 
-future<> sstables_loader::load_and_stream(sstring ks_name, sstring cf_name,
-        ::table_id table_id, std::vector<sstables::shared_sstable> sstables, primary_replica_only primary, bool unlink, stream_scope scope,
+future<> sstables_loader::load_and_stream(::table_id table_id,
+        std::vector<sstables::shared_sstable> sstables, primary_replica_only primary, bool unlink, stream_scope scope,
         shared_ptr<stream_progress> progress) {
     // streamer guarantees topology stability, for correctness, by holding effective_replication_map
     // throughout its lifetime.
@@ -705,8 +705,8 @@ future<> sstables_loader::load_new_sstables(sstring ks_name, sstring cf_name,
                 .load_bloom_filter = false,
             };
             std::tie(table_id, sstables_on_shards) = co_await replica::distributed_loader::get_sstables_from_upload_dir(_db, ks_name, cf_name, cfg);
-            co_await container().invoke_on_all([&sstables_on_shards, ks_name, cf_name, table_id, primary, scope] (sstables_loader& loader) mutable -> future<> {
-                co_await loader.load_and_stream(ks_name, cf_name, table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica_only(primary), true, scope, {});
+            co_await container().invoke_on_all([&sstables_on_shards, table_id, primary, scope] (sstables_loader& loader) mutable -> future<> {
+                co_await loader.load_and_stream(table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica_only(primary), true, scope, {});
             });
         } else {
             co_await replica::distributed_loader::process_upload_dir(_db, _view_builder, _view_building_worker, ks_name, cf_name, skip_cleanup, skip_reshape);
@@ -820,7 +820,7 @@ future<> sstables_loader::download_and_stream(download_progress& progress, const
         });
         co_await progress.start();
         co_await container().invoke_on_all([&, table_id] (sstables_loader& loader) mutable -> future<> {
-            co_await loader.load_and_stream(ks, cf, table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica, false, scope,
+            co_await loader.load_and_stream(table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica, false, scope,
                                             progress.local());
         });
     } catch (...) {
