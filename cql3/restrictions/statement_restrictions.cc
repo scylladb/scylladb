@@ -1063,9 +1063,9 @@ void update_restrictions::analyze_update(
     }
 }
 
-std::vector<clustering_key_prefix> update_restrictions::clustering_rows(
+utils::small_vector<clustering_key_prefix, 1> update_restrictions::clustering_rows(
         std::span<const query::clustering_range> ranges) {
-    std::vector<clustering_key_prefix> rows;
+    utils::small_vector<clustering_key_prefix, 1> rows;
     rows.reserve(ranges.size());
     for (const auto& range : ranges) {
         if (!range.start()) {
@@ -1081,7 +1081,7 @@ std::vector<clustering_key_prefix> update_restrictions::clustering_rows(
     return rows;
 }
 
-std::vector<clustering_key_prefix> update_restrictions::clustering_rows(const query_options& options) const {
+utils::small_vector<clustering_key_prefix, 1> update_restrictions::clustering_rows(const query_options& options) const {
     return clustering_rows(_analysis.get_clustering_bounds(options));
 }
 

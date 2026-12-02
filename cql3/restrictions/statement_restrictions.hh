@@ -19,6 +19,7 @@
 #include "query/query-request.hh"
 #include "schema/schema_fwd.hh"
 #include "service/pager/query_plan.hh"
+#include "utils/small_vector.hh"
 
 namespace cql3 {
 
@@ -87,12 +88,12 @@ public:
 
     /// The rows the statement writes.  An UPDATE names whole rows, so each one is
     /// a clustering key rather than a range; the empty prefix is the static row.
-    std::vector<clustering_key_prefix> clustering_rows(const query_options& options) const;
+    utils::small_vector<clustering_key_prefix, 1> clustering_rows(const query_options& options) const;
 
     /// The same, for a caller that already has the ranges and must not solve them
     /// a second time - a non-pure value in a key would not evaluate the same way
     /// twice, and the row written would not be the row read.
-    static std::vector<clustering_key_prefix> clustering_rows(std::span<const query::clustering_range> ranges);
+    static utils::small_vector<clustering_key_prefix, 1> clustering_rows(std::span<const query::clustering_range> ranges);
 
     /// Checks that the primary key restrictions don't contain null values, throws
     /// invalid_request_exception otherwise.
