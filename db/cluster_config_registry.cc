@@ -140,6 +140,42 @@ constexpr std::array registry_options = {
         .scopes = scope_set::of<scope::cluster>(),
         .default_value = false,
     },
+    // Tune the rate-matching compaction controller. The windows apply to the compaction
+    // groups created after they change.
+    option{
+        .name = option_name::compaction_rate_matching_controller_rate_window_in_seconds,
+        .description = "The window, in seconds, over which the rate-matching compaction controller averages the flushes and "
+                "compactions its target is based on. A longer window smooths out bursts of flushes, but follows a change in the "
+                "workload more slowly",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(1800),
+        .valid_range = integer_range{.min = 60, .max = std::numeric_limits<uint32_t>::max()},
+    },
+    option{
+        .name = option_name::compaction_rate_matching_controller_achieved_window_in_seconds,
+        .description = "The window, in seconds, over which the rate-matching compaction controller averages the rate regular "
+                "compaction runs at, which it compares with its target",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(300),
+        .valid_range = integer_range{.min = 60, .max = std::numeric_limits<uint32_t>::max()},
+    },
+    option{
+        .name = option_name::compaction_rate_matching_controller_responsiveness,
+        .description = "How strongly each update of the rate-matching compaction controller moves the shares of regular "
+                "compaction toward its target: it scales them by (target rate / achieved rate)^responsiveness. Lower values "
+                "move the shares more gradually",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = 0.3,
+        .valid_range = floating_point_range::make({0, false}, {1}),
+    },
+    option{
+        .name = option_name::compaction_rate_matching_controller_max_step,
+        .description = "The most the rate-matching compaction controller can change the shares of regular compaction by in one update, "
+                "as a factor, either way",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = 2.0,
+        .valid_range = floating_point_range::make({1, false}, {std::numeric_limits<double>::max()}),
+    },
     option{
         .name = option_name::repair_hints_batchlog_flush_timeout_in_seconds,
         .description = "How long the hints and batchlog flush that precedes a repair of a table whose tombstone_gc is set to repair mode waits for each node to flush its hints and replay its batchlog before giving up. Raise it when nodes accumulate hints faster than they can replay them within the default, for example after a node stayed down for a long time",

@@ -73,6 +73,10 @@ inline constexpr std::string_view lsa_background_reclaim_goal_in_mb = "lsa_backg
 inline constexpr std::string_view tablet_repair_max_shards_percent = "tablet_repair_max_shards_percent";
 inline constexpr std::string_view compaction_controller = "compaction_controller";
 inline constexpr std::string_view compaction_rate_matching_controller_shadow_mode = "compaction_rate_matching_controller_shadow_mode";
+inline constexpr std::string_view compaction_rate_matching_controller_rate_window_in_seconds = "compaction_rate_matching_controller_rate_window_in_seconds";
+inline constexpr std::string_view compaction_rate_matching_controller_achieved_window_in_seconds = "compaction_rate_matching_controller_achieved_window_in_seconds";
+inline constexpr std::string_view compaction_rate_matching_controller_responsiveness = "compaction_rate_matching_controller_responsiveness";
+inline constexpr std::string_view compaction_rate_matching_controller_max_step = "compaction_rate_matching_controller_max_step";
 
 }
 

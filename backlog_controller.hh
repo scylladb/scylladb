@@ -18,6 +18,7 @@
 #include <optional>
 #include <cmath>
 
+#include "utils/updateable_value.hh"
 #include "seastarx.hh"
 #include "backlog_controller_fwd.hh"
 #include "compaction/compaction_backlog_manager.hh"
@@ -182,8 +183,9 @@ public:
 //
 //   shares = shares * (target / achieved)^gain
 //
-// gain and the step limit make each update move only part of the way, since the
-// rates are averaged over minutes and react to the shares slowly.
+// The gain, below 1, and the step limit make each update move only part of the way,
+// since the rates are averaged over minutes and react to the shares slowly. The lower
+// the gain, the smaller the part.
 //
 // What compaction achieves is measured over two windows: a short one, what it does
 // now, and the long one the target is computed over. The shares go up only while
@@ -199,10 +201,30 @@ public:
     using dry_run = seastar::bool_class<struct dry_run_tag>;
 
     static constexpr float min_shares = 50;
-    static constexpr double gain = 0.3;
-    // An update changes the shares by up to this factor, either way.
-    static constexpr double max_step = 2;
+    struct config {
+        // The window the rates are averaged over. It sets how quickly the controller
+        // follows a change in the workload: the rates show a new ingestion rate only once
+        // the window covers it, so the shares settle within about a window.
+        std::chrono::seconds rate_window{1800};
+        // The window the achieved rate is averaged over. Shorter than rate_window, because
+        // the comparison needs what compaction does now, not half an hour ago. Compaction
+        // progress is counted at every update, so a few updates are enough. With both
+        // windows equal, a burst of compaction kept showing for a whole window after it
+        // ended, the shares fell to the minimum meanwhile, and the next burst followed.
+        std::chrono::seconds achieved_window{300};
+        // The gain, in (0, 1]: how strongly an update moves the shares toward the target. The
+        // compaction_rate_matching_controller_responsiveness option. gain and max_step can
+        // change at runtime: the controller uses their current values at every update.
+        utils::updateable_value<double> gain = utils::updateable_value<double>(0.3);
+        // An update changes the shares by up to this factor, either way.
+        utils::updateable_value<double> max_step = utils::updateable_value<double>(2);
+
+        // Throws std::invalid_argument if a setting is out of its range.
+        void validate() const;
+    };
+
 private:
+    config _config;
     scheduling_group _scheduling_group;
     std::function<compaction::compaction_rates()> _current_rates;
     float _static_shares;
@@ -224,7 +246,7 @@ private:
 
     void adjust();
 public:
-    rate_matching_compaction_controller(scheduling_group sg, float static_shares, std::optional<float> max_shares, std::chrono::milliseconds interval,
+    rate_matching_compaction_controller(config cfg, scheduling_group sg, float static_shares, std::optional<float> max_shares, std::chrono::milliseconds interval,
             std::function<compaction::compaction_rates()> current_rates, dry_run dry_run = dry_run::no);
 
     future<> shutdown() override;
@@ -246,5 +268,5 @@ public:
     // nothing pending, they go down whatever compaction achieved lately. With nothing
     // compacted in the short window, i.e. nothing running, they stay. The shares only
     // matter for compaction that competes for CPU.
-    static float next_shares(float shares, const compaction::compaction_rates& rates, float max_shares);
+    static float next_shares(const config& cfg, float shares, const compaction::compaction_rates& rates, float max_shares);
 };

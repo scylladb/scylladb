@@ -110,18 +110,17 @@ class compaction_group : public compaction::compaction_backlog_source {
     db::replay_position _highest_flushed_rp;
     // All rates of this group share the start time, so rates read at the same time end at
     // the same time. The compacted rate is also kept over a shorter window.
-    // FIXME: make the windows configurable.
-    static constexpr seastar::lowres_clock::duration rate_window = std::chrono::minutes(30);
-    static constexpr seastar::lowres_clock::duration achieved_window = std::chrono::minutes(5);
+    seastar::lowres_clock::duration _rate_window;
+    seastar::lowres_clock::duration _achieved_window;
     seastar::lowres_clock::time_point _rates_start = seastar::lowres_clock::now();
     // Bytes flushed from memtables into this group.
-    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _flushed_bytes{rate_window, _rates_start};
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _flushed_bytes{_rate_window, _rates_start};
     // Bytes regular compaction compacted in this group. Counted from the progress of running
     // compactions at every update of the compaction controller, and in full when they end, so
     // the rate follows compaction as it runs.
-    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes{achieved_window, _rates_start};
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes{_achieved_window, _rates_start};
     // The same over the rate window.
-    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes_long{rate_window, _rates_start};
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes_long{_rate_window, _rates_start};
     friend class table;
 private:
     std::unique_ptr<compaction_group_view> make_compacting_view();

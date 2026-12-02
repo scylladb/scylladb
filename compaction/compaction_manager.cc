@@ -1058,7 +1058,7 @@ inline std::unique_ptr<compaction_controller> make_compaction_controller(const c
 std::unique_ptr<rate_matching_compaction_controller> compaction_manager::make_rate_matching_compaction_controller(rate_matching_compaction_controller::dry_run dry_run) {
     // Updated every minute: often enough to follow compactions completing, rarely enough
     // for the rates, averaged over minutes, to respond to the shares.
-    return std::make_unique<rate_matching_compaction_controller>(compaction_sg(), static_shares(), max_shares(), 1min,
+    return std::make_unique<rate_matching_compaction_controller>(_cfg.rate_matching_controller, compaction_sg(), static_shares(), max_shares(), 1min,
             [this, dry_run] {
                 auto credited = credit_compaction_progress();
                 auto rates = _backlog_manager.rates();
@@ -1109,6 +1109,47 @@ void compaction_manager::stop_compaction_controller(std::unique_ptr<compaction_c
     _replaced_compaction_controller_shutdown = _replaced_compaction_controller_shutdown.then([shutdown = std::move(shutdown)] () mutable {
         return std::move(shutdown);
     });
+}
+
+void compaction_manager::bind_rate_matching_settings() {
+    // The controllers read them from here, so that they can change at runtime.
+    _rate_matching_gain.set(_cfg.rate_matching_controller.gain());
+    _cfg.rate_matching_controller.gain = utils::updateable_value<double>(_rate_matching_gain);
+    _rate_matching_max_step.set(_cfg.rate_matching_controller.max_step());
+    _cfg.rate_matching_controller.max_step = utils::updateable_value<double>(_rate_matching_max_step);
+}
+
+void compaction_manager::set_rate_matching_rate_window(std::chrono::seconds window) {
+    auto cfg = _cfg.rate_matching_controller;
+    cfg.rate_window = window;
+    try {
+        cfg.validate();
+    } catch (...) {
+        cmlog.error("Ignoring the rate window of the rate-matching compaction controller: {}", std::current_exception());
+        return;
+    }
+    _cfg.rate_matching_controller.rate_window = window;
+}
+
+void compaction_manager::set_rate_matching_achieved_window(std::chrono::seconds window) {
+    auto cfg = _cfg.rate_matching_controller;
+    cfg.achieved_window = window;
+    try {
+        cfg.validate();
+    } catch (...) {
+        cmlog.error("Ignoring the achieved window of the rate-matching compaction controller: {}", std::current_exception());
+        return;
+    }
+    _cfg.rate_matching_controller.achieved_window = window;
+}
+
+void compaction_manager::set_rate_matching_responsiveness(double responsiveness) {
+    // The controller checks it at every update, and leaves the shares alone while it is out of range.
+    _rate_matching_gain.set(responsiveness);
+}
+
+void compaction_manager::set_rate_matching_max_step(double max_step) {
+    _rate_matching_max_step.set(max_step);
 }
 
 std::unique_ptr<compaction_controller> compaction_manager::make_backlog_proportional_compaction_controller() {
@@ -1411,6 +1452,8 @@ compaction_manager::compaction_manager(config cfg, abort_source& as, tasks::task
     }))
     , _strategy_control(std::make_unique<strategy_control>(*this))
 {
+    _cfg.rate_matching_controller.validate();
+    bind_rate_matching_settings();
     tm.register_module(_task_manager_module->get_name(), _task_manager_module);
     register_metrics();
 }
@@ -1427,6 +1470,7 @@ compaction_manager::compaction_manager(tasks::task_manager& tm)
     , _compaction_max_shares_observer(_cfg.max_shares.observe([] (const float& max_shares) {}))
     , _strategy_control(std::make_unique<strategy_control>(*this))
 {
+    bind_rate_matching_settings();
     tm.register_module(_task_manager_module->get_name(), _task_manager_module);
     // No metric registration because this constructor is supposed to be used only by the testing
     // infrastructure.

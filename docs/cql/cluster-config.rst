@@ -331,6 +331,33 @@ Available options
        ``backlog_proportional`` controller sets the shares of regular compaction, also run the
        ``rate_matching`` one, without setting them, and log the shares it would set and what led
        to them. Default: ``false``.
+   * - ``compaction_rate_matching_controller_rate_window_in_seconds``
+     - integer
+     - ``CLUSTER``
+     - The window, in seconds, over which the rate-matching compaction controller averages the
+       flushes and compactions its target is based on. A longer window smooths out bursts of
+       flushes, but follows a change in the workload more slowly. Applies to the compaction
+       groups created after it changes. Range: at least 60. Default: ``1800``.
+   * - ``compaction_rate_matching_controller_achieved_window_in_seconds``
+     - integer
+     - ``CLUSTER``
+     - The window, in seconds, over which the rate-matching compaction controller averages the
+       rate regular compaction runs at, which it compares with its target. Shorter than the
+       rate window, so the comparison uses what compaction does now. Applies to the compaction
+       groups created after it changes. Range: at least 60. Default: ``300``.
+   * - ``compaction_rate_matching_controller_responsiveness``
+     - float
+     - ``CLUSTER``
+     - How strongly each update of the rate-matching compaction controller moves the shares of
+       regular compaction toward its target: it scales them by
+       (target rate / achieved rate)^responsiveness. Lower values move the shares more
+       gradually. Range: greater than 0, at most 1. Default: ``0.3``.
+   * - ``compaction_rate_matching_controller_max_step``
+     - float
+     - ``CLUSTER``
+     - The most the rate-matching compaction controller can change the shares of regular
+       compaction by in one update, as a factor, either way. Range: greater than 1.
+       Default: ``2``.
 
 .. _cql-cluster-config-yaml-options:
 

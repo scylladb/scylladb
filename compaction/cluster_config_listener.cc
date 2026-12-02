@@ -29,6 +29,18 @@ cluster_config_listener::cluster_config_listener(db::cluster_config_manager& ccm
     listen(option_name::compaction_rate_matching_controller_shadow_mode, [] (compaction_manager& cm, const option& opt, const std::optional<seastar::sstring>& value) {
         cm.set_rate_matching_shadow_mode(to_boolean(opt, value));
     });
+    listen(option_name::compaction_rate_matching_controller_rate_window_in_seconds, [] (compaction_manager& cm, const option& opt, const std::optional<seastar::sstring>& value) {
+        cm.set_rate_matching_rate_window(std::chrono::seconds(to_integer(opt, value)));
+    });
+    listen(option_name::compaction_rate_matching_controller_achieved_window_in_seconds, [] (compaction_manager& cm, const option& opt, const std::optional<seastar::sstring>& value) {
+        cm.set_rate_matching_achieved_window(std::chrono::seconds(to_integer(opt, value)));
+    });
+    listen(option_name::compaction_rate_matching_controller_responsiveness, [] (compaction_manager& cm, const option& opt, const std::optional<seastar::sstring>& value) {
+        cm.set_rate_matching_responsiveness(to_floating_point(opt, value));
+    });
+    listen(option_name::compaction_rate_matching_controller_max_step, [] (compaction_manager& cm, const option& opt, const std::optional<seastar::sstring>& value) {
+        cm.set_rate_matching_max_step(to_floating_point(opt, value));
+    });
 }
 
 seastar::future<> cluster_config_listener::stop() {
