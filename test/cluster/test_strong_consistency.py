@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Tuple
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.util import gather_safely, unique_name, wait_for, Host
+from test.pylib.util import gather_safely, unique_name, wait_for
 from test.cluster.util import ensure_raft_group_leader_on, get_topology_coordinator, create_new_test_keyspace, new_test_keyspace, new_test_table, reconnect_driver
 from test.pylib.internal_types import HostID, ServerInfo, ServerUpState
 from cassandra import InvalidRequest, ReadTimeout, Unavailable, WriteTimeout, WriteFailure
@@ -24,6 +24,8 @@ from test.pylib.tablets import get_all_tablet_replicas, get_tablet_info, get_tab
 from test.pylib.driver_utils import safe_shutting_down
 from test.pylib.rest_client import inject_error, inject_error_one_shot, read_barrier, HTTPError, ScyllaMetrics, ScyllaMetricsLine
 from test.pylib.skip_types import skip_env
+from test.cluster.strong_consistency.util import DEFAULT_CMDLINE, collect_all_raft_state, expect_retry_before_timeout, get_table_raft_group_id, \
+    wait_for_leader
 
 import asyncio
 import ctypes
@@ -38,14 +40,6 @@ import asyncio
 
 
 logger = logging.getLogger(__name__)
-
-
-DEFAULT_CMDLINE = [
-        '--logger-log-level', 'sc_groups_manager=debug',
-        '--logger-log-level', 'sc_coordinator=debug',
-        '--logger-log-level', 'sc_state_machine=debug',
-        '--logger-log-level', 'raft_groups_storage=debug'
-    ]
 
 
 class _Timex(ctypes.Structure):
@@ -138,34 +132,6 @@ def leaseguard_config(request):
             'strong_consistency_lease_duration_in_ms': LEASE_TEST_DURATION_MS}
 
 
-async def wait_for_leader(manager: ScyllaClusterManager, s: ServerInfo, group_id: str,
-                          expected_host_id: str | None = None, timeout: float = 60):
-    """Wait until `s` reports a leader for `group_id` - with `expected_host_id`, until it
-    reports that one.
-
-    current_leader() on a follower is the last leader it heard from, so a replica that a
-    migration has just removed keeps being reported until the follower's election timeout
-    fires. A caller that knows which node has to end up leading must wait that window out
-    instead of asserting on the first reading.
-    """
-    async def get_leader_host_id():
-        result = await manager.api.get_raft_leader(s.ip_addr, group_id)
-        return result if expected_host_id is None or result == expected_host_id else None
-    label = f"group {group_id} to be led by {expected_host_id}" if expected_host_id else f"a leader of group {group_id}"
-    return await wait_for(get_leader_host_id, time.time() + timeout, label=label)
-
-async def collect_all_raft_state(cql, host):
-    state = {}
-    # vote_term and snapshot_idx are regular columns and the table has no
-    # clustering key, so there is exactly one row per group.
-    rows = await cql.run_async(f"SELECT shard, group_id, vote_term, snapshot_idx FROM system.raft_groups", host=host)
-    logger.info(f"Collected raft state from host {host}:")
-    for row in rows:
-        assert str(row.group_id) not in state, f"Duplicate raft state for group {row.group_id} shard {row.shard}"
-        state[str(row.group_id)] = (row.shard, row.vote_term, row.snapshot_idx)
-    return state
-
-
 # Verify that:
 # - All raft groups present before an event are still present after the event.
 # - For each raft group, the shard did not change.
@@ -223,35 +189,6 @@ async def assert_no_cross_shard_routing(manager: ScyllaClusterManager, server: S
             f"Sharder routed token {token} to shard {shard}, "
             f"but partitioner computed shard {shard_from_partitioner}."
         )
-
-async def get_table_raft_group_id(manager: ScyllaClusterManager, ks: str, table: str):
-    table_id = await manager.get_table_id(ks, table)
-    rows = await manager.get_cql().run_async(f"SELECT raft_group_id FROM system.tablets where table_id = {table_id}")
-    return str(rows[0].raft_group_id)
-
-async def expect_retry_before_timeout(manager: ScyllaClusterManager, server: ServerInfo, query: str,
-                                      error: type[Exception], retries_metric: str, reason: str, scale_timeout,
-                                      host: Host | None = None, consistency_level=None) -> None:
-    """Expect `query` to be retried on `server` with `reason`, and then to fail with `error`.
-    The timeout starts at 10ms to keep the test fast, and doubles while the request
-    times out before it gets to retry."""
-    async def retries() -> float:
-        metrics = await manager.metrics.query(server.ip_addr)
-        return metrics.get(retries_metric, {'reason': reason}) or 0
-
-    # One request per attempt: by default the driver may retry a read timeout.
-    no_retry = FallthroughRetryPolicy()
-    timeout_ms = scale_timeout(10)
-    while timeout_ms <= scale_timeout(5000):
-        retries_before = await retries()
-        statement = SimpleStatement(f"{query} USING TIMEOUT {timeout_ms}ms", consistency_level=consistency_level,
-                                    retry_policy=no_retry)
-        with pytest.raises(error):
-            await manager.get_cql().run_async(statement, host=host)
-        if await retries() > retries_before:
-            return
-        timeout_ms *= 2
-    pytest.fail(f"no {reason} retry counted on {server}")
 
 async def test_basic_write_read(manager: ScyllaClusterManager, build_mode: str, leaseguard_config):
 

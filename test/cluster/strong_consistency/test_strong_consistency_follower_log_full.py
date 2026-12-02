@@ -84,7 +84,7 @@ from test.cluster.strong_consistency.register_workload import (
     check_linearizable,
     run_workload,
 )
-from test.cluster.test_strong_consistency import get_table_raft_group_id, wait_for_leader
+from test.cluster.strong_consistency.util import get_table_raft_group_id, wait_for_leader
 from test.cluster.util import new_test_keyspace
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
