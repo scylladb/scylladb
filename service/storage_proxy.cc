@@ -5341,7 +5341,7 @@ private:
         auto rows_left = row_limit;
         auto pv = versions.rbegin();
         for (auto&& m_a_rc : rp | std::views::reverse) {
-            auto row_count = m_a_rc.live_row_count;
+            auto row_count = std::min(m_a_rc.live_row_count, per_partition_limit);
             if (row_count < rows_left && partitions_left) {
                 rows_left -= row_count;
                 partitions_left -= !!row_count;
@@ -5396,10 +5396,13 @@ private:
         return ck;
     }
 
-    static bool got_incomplete_information_in_partition(const schema& s, const primary_key& last_reconciled_row, const std::vector<version>& versions) {
+    // Replicas for which skip(replica index) is true are not checked.
+    static bool got_incomplete_information_in_partition(const schema& s, const primary_key& last_reconciled_row, const std::vector<version>& versions,
+                                                        std::invocable<uint32_t> auto skip) {
         primary_key::less_compare_clustering ck_cmp(s);
-        for (auto&& v : versions) {
-            if (!v.par || v.reached_partition_end) {
+        for (uint32_t i = 0; i < versions.size(); ++i) {
+            const auto& v = versions[i];
+            if (!v.par || v.reached_partition_end || skip(i)) {
                 continue;
             }
             auto replica_last_row = get_last_row(s, *v.par);
@@ -5484,19 +5487,31 @@ private:
         auto partitions_left = original_partition_limit;
         auto pv = versions.rbegin();
         for (auto&& m_a_rc : rp | std::views::reverse) {
-            auto row_count = m_a_rc.live_row_count;
+            // The client gets at most the per-partition limit of the partition's rows.
+            auto row_count = std::min(m_a_rc.live_row_count, original_per_partition_limit);
             if (row_count < rows_left && partitions_left > !!row_count) {
                 rows_left -= row_count;
                 partitions_left -= !!row_count;
                 if (original_per_partition_limit < query:: max_rows_if_set) {
                     auto&& last_row = get_last_reconciled_row(s, m_a_rc, cmd, original_per_partition_limit);
-                    if (got_incomplete_information_in_partition(s, last_row, *pv)) {
+                    if (got_incomplete_information_in_partition(s, last_row, *pv, [] (uint32_t) { return false; })) {
                         _increase_per_partition_limit = true;
                         return true;
                     }
                 }
             } else {
-                auto&& last_row = get_last_reconciled_row(s, m_a_rc, cmd, rows_left);
+                auto&& last_row = get_last_reconciled_row(s, m_a_rc, cmd, std::min(rows_left, original_per_partition_limit));
+                // The check across partitions misses a replica which stopped this partition at the
+                // per-partition limit if the replica reached its end, or replied with rows of later
+                // partitions. A replica whose reply ends in this partition is left to that check,
+                // which allows a short read.
+                auto reply_ends_here = [&] (uint32_t replica) {
+                    return !(*pv)[replica].reached_end && get_last_row(s, versions, replica).partition.equal(s, m_a_rc.mut.decorated_key());
+                };
+                if (original_per_partition_limit < query::max_rows_if_set && got_incomplete_information_in_partition(s, last_row, *pv, reply_ends_here)) {
+                    _increase_per_partition_limit = true;
+                    return true;
+                }
                 return got_incomplete_information_across_partitions(s, cmd, last_row, rp, versions);
             }
             ++pv;
@@ -6094,9 +6109,11 @@ protected:
                     // From that, we can estimate that on this row, for x requested
                     // columns, only l/t end up live after reconciliation. So for next
                     // round we want to ask x column so that x * (l/t) == t, i.e. x = t^2/l.
+                    // l can exceed t, when the replicas returned different rows, or rows the per-partition
+                    // limit leaves out. Ask for at least t + 1 then, or the retry would get the same result.
                     auto x = [](uint64_t t, uint64_t l) -> uint64_t {
                         using uint128_t = unsigned __int128;
-                        auto ret = std::min<uint128_t>(query::max_rows, l == 0 ? t + 1 : (uint128_t) t * t / l + 1);
+                        auto ret = std::min<uint128_t>(query::max_rows, l == 0 || l >= t ? t + 1 : (uint128_t) t * t / l + 1);
                         return static_cast<uint64_t>(ret);
                     };
                     auto all_partitions_x = [](uint64_t x, uint32_t partitions) -> uint64_t {
