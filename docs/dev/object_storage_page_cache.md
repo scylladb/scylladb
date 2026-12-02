@@ -6,7 +6,31 @@ object store. See the [CQL extensions](../cql/cql-extensions.md) for the
 option, and the [administration guide](../operating-scylla/admin.rst) for its
 configuration and metrics. The code is in the files named
 `*object_storage_page_cache*`, each of which starts with a comment explaining
-its part. This document explains how the parts fit together.
+its part. This document explains how to use the cache, how the parts fit
+together, and what its metrics tell.
+
+## Using the cache
+
+A keyspace on object storage (which must use tablets) uses the cache if it is
+created with it:
+
+```cql
+CREATE KEYSPACE ks
+    WITH REPLICATION = { 'class' : 'NetworkTopologyStrategy', 'replication_factor' : 3 }
+    AND STORAGE = { 'type' : 'S3', 'endpoint' : '...', 'bucket' : '...', 'disk_cache' : 'pages' }
+    AND TABLETS = { 'enabled' : true };
+```
+
+The option can't be added or removed later with `ALTER KEYSPACE`. The cache
+has no size limit: a page stays in it until its sstable is deleted. Only the
+user's reads add pages to the cache:
+a `SELECT ... BYPASS CACHE` - say, of a full scan, which would otherwise fill
+the cache with pages which won't be read again - reads the pages which are
+cached but doesn't add any. Memtable flushes cache the sstables they write only
+for the tables for which the cluster config option
+`object_storage_page_cache_populate_on_flush` is true (see "Caching on flush"
+below). The [administration guide](../operating-scylla/admin.rst) describes
+all of these, and how much disk space the cache takes.
 
 ## The tables
 
@@ -537,3 +561,54 @@ usual disk error handling.
 A cached page whose size isn't that of the page at its offset can't be a page
 of its component: it is treated as missing, and a read which populates the
 cache replaces it with the page which it reads from the object store.
+
+## Metrics
+
+The [administration guide](../operating-scylla/admin.rst) lists the cache's
+metrics, named `scylla_object_storage_page_cache_*`. They are per shard, and
+each shard's cache is separate, so summing a metric over the shards gives the
+node's. The counters are exported
+only once they aren't zero (`set_skip_when_empty()`): every node has a cache,
+and a node without a keyspace with `disk_cache` exports only its gauges. This
+section explains what they tell, together.
+
+### Does the cache help?
+
+* The **hit ratio** of the reads which may populate the cache is
+  `hits / (hits + misses)`, both with `reads="populating"`. These count pages,
+  not requests: a page is a miss if it wasn't cached - or if it followed a
+  page which wasn't cached, in the same read, which fetched the rest of its
+  range from the object store with one request (see "Pages" above).
+* `object_reads` is the requests which the reads through the cache sent to the
+  object store: the requests which the cache didn't save. The object storage
+  client's `scylla_object_storage_total_read_requests` counts all of the
+  node's requests, including those which don't read through the cache, such
+  as the reads of the small components of an sstable when it is opened.
+* `object_read_bytes / object_reads` is the average size of a request: large
+  requests are of scans and reads of large partitions, which read the rest of
+  their range with one request after a miss.
+* The per-table `scylla_column_family_page_cache_*` metrics, when per-table
+  metrics are enabled, show which tables' reads hit or miss.
+
+### How large is the cache?
+
+* `bytes` is the bytes in the cache. The cache has no size limit, so it holds
+  every page which was cached until its sstable is deleted, which
+  `evictions{reason="sstable_deleted"}` counts. Its tables take more disk space
+  than this (see the administration guide).
+
+### What the cache costs
+
+* `compaction_copied_bytes` is the bytes which compactions copied to the cache,
+  because they held data which was cached in their input sstables (see
+  "Compaction-resistant caching"), and `flush_copied_bytes`, the bytes which
+  memtable flushes cached (see "Caching on flush"). The cache writes these to
+  the local disk, besides the pages which reads cache - and its own tables
+  write each byte several times, in their flushes and compactions.
+
+### Is the cache healthy?
+
+* `errors`, by operation, counts the failures of the cache, which don't fail
+  any read but are logged: they should be zero.
+* `bypasses` counts reads which couldn't use the cache; they are expected to be
+  rare.
