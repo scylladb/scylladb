@@ -502,6 +502,9 @@ public:
     virtual future<> close() noexcept override {
         auto close_reader = _reader ? _reader->close() : make_ready_future<>();
         auto close_read_context = _read_context->close();
+        if (close_reader.available() && !close_reader.failed() && close_read_context.available() && !close_read_context.failed()) {
+            return make_ready_future<>();
+        }
         return when_all_succeed(std::move(close_reader), std::move(close_read_context)).discard_result();
     }
 };
