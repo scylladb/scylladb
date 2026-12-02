@@ -3602,7 +3602,7 @@ storage_proxy::mutate_locally(const mutation& m, tracing::trace_state_ptr tr_sta
 future<db::large_data_violation_type>
 storage_proxy::mutate_locally(const schema_ptr& s, const frozen_mutation& m, tracing::trace_state_ptr tr_state, db::commitlog::force_sync sync, clock_type::time_point timeout,
         smp_service_group smp_grp, db::per_partition_rate_limit::info rate_limit_info, bool skip_large_data_guardrails) {
-    auto erm = _db.local().find_column_family(s).get_effective_replication_map();
+    auto erm = _db.local().find_column_family_of(*s).get_effective_replication_map();
     auto apply = [this, erm, s, &m, tr_state, sync, timeout, smp_grp, rate_limit_info, skip_large_data_guardrails] (shard_id shard) {
         get_stats().replica_cross_shard_ops += shard != this_shard_id();
         auto shard_rate_limit = rate_limit_info;
@@ -3906,7 +3906,7 @@ storage_proxy::mutate_counter_on_leader_and_replicate(schema_ptr s, const frozen
 result<storage_proxy::response_id_type>
 storage_proxy::create_write_response_handler_helper(schema_ptr s, const dht::token& token, std::unique_ptr<mutation_holder> mh,
         db::consistency_level cl, db::write_type type, tracing::trace_state_ptr tr_state, service_permit permit, db::allow_per_partition_rate_limit allow_limit, is_cancellable cancellable, coordinator_mutate_options options) {
-    replica::table& table = _db.local().find_column_family(s->id());
+    replica::table& table = _db.local().find_column_family_of(*s);
     auto erm = table.get_effective_replication_map();
 
     host_id_vector_replica_set natural_endpoints;

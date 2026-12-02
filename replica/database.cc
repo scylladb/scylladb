@@ -2582,7 +2582,7 @@ future<db::large_data_violation_type> database::do_apply(schema_ptr s, const fro
         injected.get();
 
         auto uuid = m.column_family_id();
-        auto& cf = find_column_family(uuid);
+        auto& cf = find_column_family_of(*s);
         if (!cf.views().empty()) {
             update_writes_failed.cancel();
             return do_apply_slow(make_ready_future<>(), std::move(s), m, std::move(tr_state), timeout, sync, rate_limit_info, skip_large_data_guardrails);
