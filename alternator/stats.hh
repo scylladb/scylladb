@@ -172,8 +172,9 @@ public:
         // write of the COMPLETED state, so it includes an export whose row the garbage collector
         // took before that write.
         uint64_t completed = 0;
-        // The exports that failed while they ran. An export that failed before it started, or
-        // that the garbage collector failed, is not counted.
+        // The exports that failed while they ran, also one which stopped because the garbage
+        // collector failed its row. An export that failed before it started, or that the garbage
+        // collector failed with no fiber running it (e.g. of a dead node), is not counted.
         uint64_t failed = 0;
         // The items that the exports scanned, also of exports that fail later. If exports run and
         // this does not increase for a long time, an export can be stuck.

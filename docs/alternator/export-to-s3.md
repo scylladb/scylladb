@@ -65,7 +65,10 @@ stores the FAILED state. Otherwise, the retry starts a new export.
 
 FAILED does not always mean that the export stopped: after a restart of
 gossip, or if its node was unreachable for more than an hour but kept
-running, the export continues to write.
+running, the export continues to write until it reads its FAILED state. It
+reads it about once a minute, and before it uploads the manifests, but not
+while its node cannot reach the other nodes. After it reads its FAILED
+state, it still completes the data file with the items exported so far.
 
 ## Cleaning up after a failed export
 
