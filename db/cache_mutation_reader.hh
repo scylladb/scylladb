@@ -242,6 +242,8 @@ public:
                 _dk,
                 _read_context.is_reversed(),
                 fmt::ptr(&*_snp));
+        // Fit partition_start, a row and partition_end in one allocation.
+        reserve_additional(3);
         push_mutation_fragment(*_schema, _permit, partition_start(_dk, _snp->partition_tombstone()));
     }
     cache_mutation_reader(schema_ptr s,
