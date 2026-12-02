@@ -87,6 +87,52 @@ static sstables::sstable_state sstable_state(const streaming::stream_blob_meta& 
     return meta.sstable_state.value_or(sstables::sstable_state::normal);
 }
 
+// For tablet stream checks
+class tablet_stream_status {
+public:
+    bool finished = false;
+    void check_valid_stream();
+};
+
+void tablet_stream_status::check_valid_stream() {
+    if (finished) {
+        throw std::runtime_error("The stream has finished already");
+    }
+}
+
+static thread_local std::unordered_map<file_stream_id, lw_shared_ptr<tablet_stream_status>> tablet_streams;
+
+future<> mark_tablet_stream_start(file_stream_id ops_id) {
+    return seastar::smp::invoke_on_all([ops_id] {
+        auto status = make_lw_shared<tablet_stream_status>();
+        tablet_streams.emplace(ops_id, status);
+    });
+}
+
+future<> mark_tablet_stream_done(file_stream_id ops_id) {
+    return seastar::smp::invoke_on_all([ops_id] {
+        auto it = tablet_streams.find(ops_id);
+        if (it == tablet_streams.end()) {
+            return;
+        }
+        auto status = it->second;
+        if (status) {
+            status->finished = true;
+        }
+        tablet_streams.erase(ops_id);
+    });
+}
+
+lw_shared_ptr<tablet_stream_status> get_tablet_stream(file_stream_id ops_id) {
+    auto status = tablet_streams[ops_id];
+    if (!status) {
+        auto msg = format("stream_sstables[{}] Could not find ops_id={}", ops_id, ops_id);
+        blogger.warn("{}", msg);
+        throw std::runtime_error(msg);
+    }
+    return status;
+}
+
 static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::database& db, db::view::view_building_worker& vbw, table_id id, sstables::sstable_state state, sstables::entry_descriptor desc, seastar::shard_id shard) {
     auto& sharded_vbw = vbw.container();
     co_await db.container().invoke_on(shard, [&sharded_vbw, id, desc, state, ops_id] (replica::database& db) -> future<> {
@@ -136,52 +182,6 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
 static utils::pretty_printed_throughput get_bw(size_t total_size, std::chrono::steady_clock::time_point start_time) {
     auto duration = std::chrono::steady_clock::now() - start_time;
     return utils::pretty_printed_throughput(total_size, duration);
-}
-
-// For tablet stream checks
-class tablet_stream_status {
-public:
-    bool finished = false;
-    void check_valid_stream();
-};
-
-void tablet_stream_status::check_valid_stream() {
-    if (finished) {
-        throw std::runtime_error("The stream has finished already");
-    }
-}
-
-static thread_local std::unordered_map<file_stream_id, lw_shared_ptr<tablet_stream_status>> tablet_streams;
-
-future<> mark_tablet_stream_start(file_stream_id ops_id) {
-    return seastar::smp::invoke_on_all([ops_id] {
-        auto status = make_lw_shared<tablet_stream_status>();
-        tablet_streams.emplace(ops_id, status);
-    });
-}
-
-future<> mark_tablet_stream_done(file_stream_id ops_id) {
-    return seastar::smp::invoke_on_all([ops_id] {
-        auto it = tablet_streams.find(ops_id);
-        if (it == tablet_streams.end()) {
-            return;
-        }
-        auto status = it->second;
-        if (status) {
-            status->finished = true;
-        }
-        tablet_streams.erase(ops_id);
-    });
-}
-
-lw_shared_ptr<tablet_stream_status> get_tablet_stream(file_stream_id ops_id) {
-    auto status = tablet_streams[ops_id];
-    if (!status) {
-        auto msg = format("stream_sstables[{}] Could not find ops_id={}", ops_id, ops_id);
-        blogger.warn("{}", msg);
-        throw std::runtime_error(msg);
-    }
-    return status;
 }
 
 using foreign_segment_sink = foreign_ptr<std::unique_ptr<replica::logstor::segment_stream_sink>>;
