@@ -346,6 +346,9 @@ A single message longer than 4 MiB is taken only while no other message of its s
 A message that took longer than 5 seconds can still reach the server afterwards, and so can other messages of a batch that fails.
 A connection that carries less than about 64 KiB of the waiting messages in 5 seconds is closed. The server can then get the part of
 the batch that the connection took, which can end in the middle of a message.
+A connection is also closed when the messages sent on it stay unacknowledged for 90 seconds, or stay unsent for 90 seconds
+because the server has stopped reading and its receive buffer is full, or when it stays idle for a minute and then answers
+none of three keepalive probes, as when a firewall on the way has dropped it.
 The messages are separated by line breaks, which is the non-transparent framing of RFC 6587, and the server must expect that framing.
 It must also accept long messages. A message holds the whole audited operation, escaped, together with a header
 and the other fields, and a server that limits the length of messages cuts longer ones short or splits them.

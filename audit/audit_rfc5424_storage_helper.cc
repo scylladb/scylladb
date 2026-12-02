@@ -532,6 +532,27 @@ class syslog_tcp_stream : public enable_shared_from_this<syslog_tcp_stream> {
             } catch (...) {
                 logger.debug("RFC 5424 audit backend cannot limit the unsent data of its connection to {}: {}", _address, std::current_exception());
             }
+            // Data left unacknowledged, or unsent behind a full receive window, for this long ends the connection, and so do three
+            // probes left unanswered. It is far above the write timeout, so that the messages in the socket outlast shorter pauses of the server.
+            unsigned user_timeout = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(90)).count();
+            bool takes_socket_options = true;
+            try {
+                socket.set_sockopt(IPPROTO_TCP, TCP_USER_TIMEOUT, &user_timeout, sizeof(user_timeout));
+            } catch (const std::system_error&) {
+                logger.debug("RFC 5424 audit backend cannot set TCP_USER_TIMEOUT on its connection to {}: {}", _address, std::current_exception());
+            } catch (...) {
+                // The native network stack takes no socket options, and has no keepalive either.
+                takes_socket_options = false;
+            }
+            if (takes_socket_options) {
+                try {
+                    // Probes keep an idle connection open in firewalls on the way.
+                    socket.set_keepalive(true);
+                    socket.set_keepalive_parameters(net::tcp_keepalive_params{std::chrono::seconds(60), std::chrono::seconds(10), 3});
+                } catch (...) {
+                    logger.debug("RFC 5424 audit backend cannot set keepalive on its connection to {}: {}", _address, std::current_exception());
+                }
+            }
             _connection = make_lw_shared<syslog_tcp_connection>(std::move(socket));
         } catch (...) {
             if (timed_out) {
