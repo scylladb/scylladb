@@ -325,6 +325,36 @@ future<> wait_for_deleted(commitlog& log, record_deletes_extension& ex, size_t n
     BOOST_REQUIRE_EQUAL(ex.deleted.size(), n);
 }
 
+future<> released_segment_bounds_min_position(commitlog& log, record_deletes_extension& ex) {
+    sstring data(100 * 1024, 'x');
+    auto uuid = make_table_id();
+    rp_set rps;
+    replay_position released;
+    {
+        // A handle holds its segment, so it goes out of scope here.
+        auto h = co_await log.add_mutation(uuid, data.size(), db::commitlog::force_sync::no, [&] (db::commitlog::output& dst) {
+            dst.write(data.data(), data.size());
+        });
+        released = replay_position(h.rp().id, 0);
+        rps.put(std::move(h));
+    }
+    BOOST_REQUIRE(log.min_position() <= released);
+
+    promise<> hold;
+    ex.hold = hold.get_future();
+    co_await log.force_new_active_segment();
+    co_await log.sync_all_segments();
+    log.discard_completed_segments(uuid, rps);
+
+    // The segment is released, but its file is still on disk.
+    BOOST_REQUIRE(log.get_active_segment_names().empty());
+    BOOST_REQUIRE(log.min_position() <= released);
+
+    hold.set_value();
+    co_await wait_for_deleted(log, ex, 1);
+    BOOST_REQUIRE(log.min_position() > released);
+}
+
 future<> released_segment_counts_until_deleted(commitlog& log, record_deletes_extension& ex) {
     constexpr auto never = gc_clock::time_point::max();
     sstring data(100 * 1024, 'x');
@@ -353,6 +383,24 @@ future<> released_segment_counts_until_deleted(commitlog& log, record_deletes_ex
     BOOST_REQUIRE(log.min_gc_time(uuid) == never);
 }
 
+}
+
+// A released segment bounds the replay positions from below until its file is
+// gone, since a crash replays the file until then.
+SEASTAR_TEST_CASE(test_commitlog_released_segment_bounds_min_position) {
+    auto ep = std::make_unique<record_deletes_extension>();
+    auto& ex = *ep;
+    db::extensions myexts;
+    myexts.add_commitlog_file_extension("record_deletes", std::move(ep));
+
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_sync_period_in_ms = 10;
+    cfg.extensions = &myexts;
+
+    co_await cl_test(cfg, [&ex] (commitlog& log) {
+        return released_segment_bounds_min_position(log, ex);
+    });
 }
 
 // A released segment limits tombstone gc until its file is gone, since a

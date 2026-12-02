@@ -1618,11 +1618,10 @@ public:
 };
 
 db::replay_position db::commitlog::segment_manager::min_position() const {
-    if (_segments.empty()) {
-        return {_ids, 0};
-    } else {
-        return {_segments.front()->_desc.id, 0};
-    }
+    // A slot lives until its file is removed or renamed, so every file that a
+    // crash would replay has one: the segments in _segments and the released
+    // ones. The slots are in id order.
+    return replay_position(_slots.empty() ? _ids : _slots.front().id, 0);
 }
 
 db::replay_position db::commitlog::segment_manager::current_position() const {
