@@ -166,6 +166,24 @@ BOOST_AUTO_TEST_CASE(test_utf8_position) {
     test_string("abcd\xc3\x28", 4);
 }
 
+BOOST_AUTO_TEST_CASE(test_utf8_codepoint_length) {
+    auto length = [] (std::string_view s) {
+        return utils::utf8::codepoint_length(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    };
+
+    BOOST_CHECK_EQUAL(length("a\xff"), 1u);
+    BOOST_CHECK_EQUAL(length("\xc3\xb3" "a"), 2u);
+    BOOST_CHECK_EQUAL(length("\xe2\x82\xac"), 3u);
+    BOOST_CHECK_EQUAL(length("\xf0\x9f\x98\x80"), 4u);
+    // cut short by the end or by ASCII, a lone continuation byte, an overlong form, a surrogate, and a code point past U+10FFFF
+    BOOST_CHECK_EQUAL(length("\xe2\x82"), 0u);
+    BOOST_CHECK_EQUAL(length("\xe2\x82" "a"), 0u);
+    BOOST_CHECK_EQUAL(length("\x80"), 0u);
+    BOOST_CHECK_EQUAL(length("\xc0\x80"), 0u);
+    BOOST_CHECK_EQUAL(length("\xed\xa0\x80"), 0u);
+    BOOST_CHECK_EQUAL(length("\xf4\x90\x80\x80"), 0u);
+}
+
 BOOST_AUTO_TEST_CASE(test_utf8_fragmented) {
     auto random_engine = std::default_random_engine(std::random_device()());
     std::vector<int8_t> tmp;
