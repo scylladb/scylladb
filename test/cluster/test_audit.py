@@ -15,11 +15,13 @@ import logging
 import os.path
 from pathlib import Path
 import re
+import select
 import socket
 import socketserver
 import tempfile
 import threading
 import time
+import types
 import uuid
 from collections import namedtuple
 from contextlib import contextmanager
@@ -462,12 +464,16 @@ syslog_listeners: dict[str, UnixSockerListener] = {}
 
 @pytest.fixture(scope="module", autouse=True)
 def stop_syslog_listeners():
+    global rfc5424_listener
     yield
     for socket_path, listener in syslog_listeners.items():
         listener.shutdown()
         if os.path.exists(socket_path):
             os.remove(socket_path)
     syslog_listeners.clear()
+    if rfc5424_listener:
+        rfc5424_listener.shutdown()
+        rfc5424_listener = None
 
 
 class AuditBackendSyslog(AuditBackend):
@@ -545,14 +551,173 @@ class AuditBackendSyslog(AuditBackend):
         return t
 
 
+class Rfc5424Listener:
+    """A syslog server on 127.0.0.1 that collects the lines of every connection."""
+
+    def __init__(self, bound: socket.socket | None = None):
+        """Listen on a new port, or on the port that `bound` holds."""
+        if bound:
+            bound.listen()
+            self.listener = bound
+        else:
+            self.listener = socket.create_server(("127.0.0.1", 0))
+        self.listener.setblocking(False)
+        self.address = f"127.0.0.1:{self.listener.getsockname()[1]}"
+        self.lock = threading.Lock()
+        self.lines: list[str] = []
+        self.unterminated: dict[socket.socket, bytes] = {}
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _poll(self) -> bool:
+        """Accept new connections and read everything the connections have sent, and return whether anything arrived.
+        The caller holds the lock."""
+        received = False
+        while True:
+            try:
+                connection, _ = self.listener.accept()
+            except BlockingIOError:
+                break
+            connection.setblocking(False)
+            self.unterminated[connection] = b""
+        for connection in list(self.unterminated):
+            while True:
+                try:
+                    data = connection.recv(1 << 16)
+                except BlockingIOError:
+                    break
+                except ConnectionError:
+                    data = b""
+                if not data:
+                    del self.unterminated[connection]
+                    connection.close()
+                    break
+                received = True
+                *lines, self.unterminated[connection] = (self.unterminated[connection] + data).split(b"\n")
+                self.lines.extend(line.decode() for line in lines)
+        return received
+
+    def _serve(self) -> None:
+        while not self.stopping.is_set():
+            poller = select.poll()
+            with self.lock:
+                for sock in [self.listener, *self.unterminated]:
+                    poller.register(sock, select.POLLIN)
+            # A socket that get_lines() closes meanwhile drops out of the next wait, at most 100 ms later.
+            poller.poll(100)
+            with self.lock:
+                self._poll()
+
+    def _drain(self) -> None:
+        """Read until nothing has arrived for 50 ms and no connection holds part of a line,
+        for at most 10 seconds. The caller holds the lock."""
+        deadline = time.monotonic() + 10
+        quiet_since = time.monotonic()
+        while time.monotonic() < deadline:
+            if self._poll():
+                quiet_since = time.monotonic()
+            elif not any(self.unterminated.values()) and time.monotonic() - quiet_since >= 0.05:
+                return
+            time.sleep(0.01)
+
+    def get_lines(self) -> list[str]:
+        """Return the lines received so far.
+
+        A node's audit write ends once the kernel has the record. On the loopback interface
+        the record arrives here at once, or under load a few milliseconds later.
+        """
+        with self.lock:
+            self._drain()
+            return list(self.lines)
+
+    def clear(self) -> None:
+        with self.lock:
+            self._drain()
+            self.lines.clear()
+
+    def shutdown(self) -> None:
+        self.stopping.set()
+        self.thread.join()
+        for connection in self.unterminated:
+            connection.close()
+        self.listener.close()
+
+
+# One server for the whole module, so that the address in the config stays the same and servers are reused.
+rfc5424_listener: Rfc5424Listener | None = None
+
+rfc5424_audit_field_value = r'(?:[^"\\]|\\.)*'
+rfc5424_audit_record = re.compile(r"<13>1 \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z \S+ scylla-audit - - - " + ", ".join(
+    f'{field}="(?P<{field}>{rfc5424_audit_field_value})"'
+    for field in ["node", "category", "cl", "error", "keyspace", "query", "client_ip", "table", "username"]))
+
+
+class AuditBackendRfc5424(AuditBackend):
+    """The rfc5424 backend, which sends RFC 5424 syslog messages over TCP."""
+    audit_default_settings = {"audit": "rfc5424", "audit_categories": "ADMIN,AUTH,QUERY,DML,DDL,DCL", "audit_keyspaces": "ks"}
+
+    def __init__(self, socket_path: str | None = None):
+        global rfc5424_listener
+        super().__init__(socket_path=socket_path)
+        if rfc5424_listener is None:
+            rfc5424_listener = Rfc5424Listener()
+        self.listener = rfc5424_listener
+        self.named_tuple_factory = namedtuple("Row", ["date", "node", "event_time", "category", "consistency", "error", "keyspace_name", "operation", "source", "table_name", "username"])
+
+    @override
+    def audit_mode(self) -> str:
+        return "rfc5424"
+
+    @override
+    def clear_audit_logs(self, session: Session | None = None) -> None:
+        self.listener.clear()
+
+    def update_audit_settings(self, audit_settings, modifiers=None):
+        new_audit_settings = copy.deepcopy(audit_settings or self.audit_default_settings)
+        # The shared tests use "table" for any enabled sink.
+        if new_audit_settings.get("audit") == "table":
+            new_audit_settings["audit"] = self.audit_mode()
+        new_audit_settings["audit_rfc5424_address"] = self.listener.address
+        new_audit_settings.update(modifiers or {})
+        return new_audit_settings
+
+    @override
+    def get_audit_log_dict(self, session, consistency_level):
+        return {self.audit_mode(): [self._row(line, idx) for idx, line in enumerate(self.listener.get_lines())]}
+
+    @staticmethod
+    def _unescape(value: str) -> str:
+        """Undo the node's escaping, where \\xNN is a byte and \\uNNNN a code point."""
+        def unescaped(escape: re.Match) -> bytes:
+            if escape[1].startswith(b"x"):
+                return bytes([int(escape[1][1:], 16)])
+            if escape[1].startswith(b"u"):
+                return chr(int(escape[1][1:], 16)).encode()
+            return {b"n": b"\n", b"r": b"\r", b"t": b"\t"}.get(escape[1], escape[1])
+        return re.sub(rb"\\(x[0-9a-f]{2}|u[0-9a-f]{4}|.)", unescaped, value.encode()).decode(errors="surrogateescape")
+
+    def _row(self, line: str, idx: int):
+        record = rfc5424_audit_record.fullmatch(line)
+        assert record
+        fields = {name: self._unescape(value) for name, value in record.groupdict().items()}
+        # Arbitrary date because we don't really check the field.
+        return self.named_tuple_factory(
+            datetime.datetime(2000, 1, 1, 0, 0), AuditBackendSyslog._parse_address(fields["node"]), uuid.UUID(int=idx),
+            fields["category"], fields["cl"], fields["error"] == "true", fields["keyspace"], fields["query"],
+            AuditBackendSyslog._parse_address(fields["client_ip"]), fields["table"], fields["username"])
+
+
 class AuditBackendComposite(AuditBackend):
-    audit_default_settings = {"audit": "table,syslog", "audit_categories": "ADMIN,AUTH,QUERY,DML,DDL,DCL", "audit_keyspaces": "ks"}
+    """Combines a backend of each of `backend_classes`, which by default cover every sink."""
 
     backends: list[AuditBackend]
 
-    def __init__(self, socket_path: str | None = None):
+    def __init__(self, socket_path: str | None = None,
+                 backend_classes: tuple[type[AuditBackend], ...] = (AuditBackendTable, AuditBackendSyslog, AuditBackendRfc5424)):
         super().__init__(socket_path=socket_path)
-        self.backends = [AuditBackendTable(), AuditBackendSyslog(socket_path=socket_path)]
+        self.backends = [backend_class(socket_path=socket_path) for backend_class in backend_classes]
+        self.audit_default_settings = {"audit": self.audit_mode(), "audit_categories": "ADMIN,AUTH,QUERY,DML,DDL,DCL", "audit_keyspaces": "ks"}
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         for backend in reversed(self.backends):
@@ -575,12 +740,12 @@ class AuditBackendComposite(AuditBackend):
             modifiers = {}
         new_audit_settings = copy.deepcopy(audit_settings or self.audit_default_settings)
         # This is a hack. The test framework uses "table" as "not none".
-        # The syslog backend may change "table" to "syslog" before this is called.
+        # The syslog or rfc5424 backend may change "table" to its own mode before this is called.
         # Appropriate audit mode should be passed from the test itself, and not set here.
-        # This converts "table" or "syslog" to its own audit mode, or keeps "none" as is.
+        # This converts "table", "syslog" or "rfc5424" to its own audit mode, or keeps "none" as is.
         for backend in self.backends:
             new_audit_settings = backend.update_audit_settings(new_audit_settings)
-        if "audit" in new_audit_settings and (new_audit_settings["audit"] == "table" or new_audit_settings["audit"] == "syslog"):
+        if "audit" in new_audit_settings and new_audit_settings["audit"] in ("table", "syslog", "rfc5424"):
             new_audit_settings["audit"] = self.audit_mode()
         for key in modifiers:
             new_audit_settings[key] = modifiers[key]
@@ -1927,7 +2092,7 @@ class CQLAuditTester(AuditTester):
         async def change_config(self, test, settings, expected_result):
             assert False, "change_config not implemented in AuditConfigChanger"
 
-        async def verify_change(self, test, srv, param, value, from_mark, expected_result):
+        async def verify_change(self, test, srv, param, value, old_value, from_mark, expected_result):
             current_value = await test.manager.api.get_config(srv.ip_addr, param)
             match expected_result:
                 case self.ExpectedResult.SUCCESS:
@@ -1939,7 +2104,7 @@ class CQLAuditTester(AuditTester):
                     log_file = await test.manager.server_open_log(srv.server_id)
                     await log_file.wait_for(r"Audit configuration update failed ", from_mark=from_mark, timeout=60)
                 case self.ExpectedResult.FAILURE_UNUPDATABLE_PARAM:
-                    assert current_value != value, f"response: {current_value}, expected different than: {value}"
+                    assert current_value == old_value
 
     class AuditSighupConfigChanger(AuditConfigChanger):
         async def change_config(self, test, settings, expected_result):
@@ -1947,34 +2112,38 @@ class CQLAuditTester(AuditTester):
                 logger.info(f"Changing config via manager.server_update_config: Node={srv.ip_addr} settings={settings}")
                 log_file = await test.manager.server_open_log(srv.server_id)
                 mark = await log_file.mark()
+                old_values = {param: await test.manager.api.get_config(srv.ip_addr, param) for param in settings}
                 for param, value in settings.items():
                     mark_per_param = await log_file.mark()
                     logger.info(f"server_update_config: param={param} value={value}")
                     await test.manager.server_update_config(srv.server_id, param, value)
                     await log_file.wait_for(r"completed re-reading configuration file", from_mark=mark_per_param, timeout=60)
                 for param, value in settings.items():
-                    await self.verify_change(test, srv, param, value, mark, expected_result)
+                    await self.verify_change(test, srv, param, value, old_values[param], mark, expected_result)
 
     class AuditCqlConfigChanger(AuditConfigChanger):
         async def change_config(self, test, settings, expected_result):
             for srv in await test.manager.running_servers():
                 log_file = await test.manager.server_open_log(srv.server_id)
                 mark = await log_file.mark()
+                old_values = {param: await test.manager.api.get_config(srv.ip_addr, param) for param in settings}
                 for param in settings:
                     session = await test.manager.get_cql_exclusive(srv)
                     logger.debug(f"Changing config via CQL: Node={srv.ip_addr} param={param} value={settings[param]}")
+                    rejected = False
                     try:
                         session.execute(f"UPDATE system.config SET value='{settings[param]}' where name='{param}';")
                     except WriteFailure:
-                        assert expected_result == self.ExpectedResult.FAILURE_UNUPDATABLE_PARAM, f"CQL execution failed but expected_result: {expected_result}"
+                        rejected = True
+                    assert rejected == (expected_result == self.ExpectedResult.FAILURE_UNUPDATABLE_PARAM)
                 for param in settings:
-                    await self.verify_change(test, srv, param, settings[param], mark, expected_result)
+                    await self.verify_change(test, srv, param, settings[param], old_values[param], mark, expected_result)
 
     async def _test_config_liveupdate(self, helper_class, audit_config_changer):
         """
         Test liveupdate config changes in audit.
         Liveupdate categories, tables, and keyspaces and confirm proper audit behavior.
-        Execute with both audit sinks (Table, Syslog) and both liveupdate methods (SIGHUP, CQL).
+        Execute with each audit sink (Table, Syslog, Rfc5424) and both liveupdate methods (SIGHUP, CQL).
         Use multi-node configuration (nodes=3).
         """
         with helper_class() as helper, audit_config_changer() as config_changer:
@@ -2032,7 +2201,7 @@ class CQLAuditTester(AuditTester):
     async def _test_config_no_liveupdate(self, helper_class, audit_config_changer):
         """
         Test audit config parameters that don't allow config changes.
-        Modification of "audit" and "audit_unix_socket_path" should be forbidden.
+        Modification of "audit", "audit_unix_socket_path" and "audit_rfc5424_address" should be forbidden.
         """
         with helper_class() as helper, audit_config_changer() as config_changer:
             session = await self.prepare(helper=helper)
@@ -2050,9 +2219,10 @@ class CQLAuditTester(AuditTester):
             auditted_query = SimpleStatement("INSERT INTO test_config_no_lifeupdate (userid, password, name) VALUES ('user2', 'password2', 'second user');", consistency_level=ConsistencyLevel.QUORUM)
             expected_new_entries = [AuditEntry(category="DML", statement=auditted_query.query_string, table="test_config_no_lifeupdate", ks="ks", user="anonymous", cl="QUORUM", error=False)]
 
-            # Modifications of "audit" and "audit_unix_socket_path" are forbidden and will fail
+            # Modifications of "audit", "audit_unix_socket_path" and "audit_rfc5424_address" are forbidden and will fail
             await config_changer.change_config(self, {"audit": "none"}, expected_result=self.AuditConfigChanger.ExpectedResult.FAILURE_UNUPDATABLE_PARAM)
             await config_changer.change_config(self, {"audit_unix_socket_path": "/path/"}, expected_result=self.AuditConfigChanger.ExpectedResult.FAILURE_UNUPDATABLE_PARAM)
+            await config_changer.change_config(self, {"audit_rfc5424_address": "127.0.0.1:1"}, expected_result=self.AuditConfigChanger.ExpectedResult.FAILURE_UNUPDATABLE_PARAM)
 
             # Despite unsuccesful attempts to change config, audit works as expected
             with self.assert_entries_were_added(session, expected_new_entries, merge_duplicate_rows=False):
@@ -2337,7 +2507,7 @@ class CQLAuditTester(AuditTester):
             "audit_tables": "",
             "audit_rules": rules,
         }
-        with AuditBackendComposite(socket_path=syslog_socket_path) as helper:
+        with AuditBackendComposite(socket_path=syslog_socket_path, backend_classes=(AuditBackendTable, AuditBackendSyslog)) as helper:
             session = await self.prepare(helper=helper, audit_settings=audit_settings, create_keyspace=False)
             session.execute(
                 "CREATE KEYSPACE route_ks "
@@ -2711,6 +2881,7 @@ async def test_audit_maintenance_socket_user_creation(manager: ScyllaClusterMana
     await t._test_audit_maintenance_socket_user_creation(manager, AuditBackendTable)
     Syslog = functools.partial(AuditBackendSyslog, socket_path=syslog_socket_path)
     await t._test_audit_maintenance_socket_user_creation(manager, Syslog)
+    await t._test_audit_maintenance_socket_user_creation(manager, AuditBackendRfc5424)
 
 
 # AuditBackendSyslog, no auth, rf=1
@@ -2749,7 +2920,7 @@ async def test_audit_syslog_auth(manager: ScyllaClusterManager, rules_mode: bool
 
 @verify_legacy_and_rules
 async def test_audit_composite_noauth(manager: ScyllaClusterManager, rules_mode: bool):
-    """Composite backend (table+syslog), no auth, single node."""
+    """Composite backend (table+syslog+rfc5424), no auth, single node."""
     t = CQLAuditTester(manager, rules_mode=rules_mode)
     Composite = functools.partial(AuditBackendComposite, socket_path=syslog_socket_path)
     await t._test_using_non_existent_keyspace(Composite)
@@ -2769,12 +2940,119 @@ async def test_audit_composite_noauth(manager: ScyllaClusterManager, rules_mode:
 
 @verify_legacy_and_rules
 async def test_audit_composite_auth(manager: ScyllaClusterManager, rules_mode: bool):
-    """Composite backend (table+syslog), auth enabled, single node."""
+    """Composite backend (table+syslog+rfc5424), auth enabled, single node."""
     t = CQLAuditTester(manager, rules_mode=rules_mode)
     Composite = functools.partial(AuditBackendComposite, socket_path=syslog_socket_path)
     await t._test_user_password_masking(Composite)
     await t._test_role_password_masking(Composite)
     await t._test_permissions(Composite)
+
+
+@verify_legacy_and_rules
+async def test_audit_rfc5424_noauth(manager: ScyllaClusterManager, rules_mode: bool):
+    """RFC 5424 backend, no auth, single node."""
+    t = CQLAuditTester(manager, rules_mode=rules_mode)
+    await t._test_using_non_existent_keyspace(AuditBackendRfc5424)
+    await t._test_audit_keyspace(AuditBackendRfc5424)
+    await t._test_audit_keyspace_extra_parameter(AuditBackendRfc5424)
+    await t._test_audit_keyspace_many_ks(AuditBackendRfc5424)
+    await t._test_audit_keyspace_table_not_exists(AuditBackendRfc5424)
+    await t._test_audit_categories_part2(AuditBackendRfc5424)
+    await t._test_audit_categories_part3(AuditBackendRfc5424)
+    await t._test_prepare(AuditBackendRfc5424)
+    await t._test_batch(AuditBackendRfc5424)
+    await t._test_batch_native_protocol(AuditBackendRfc5424)
+    await t._test_empty_keyspace_ddl(AuditBackendRfc5424)
+
+
+@verify_legacy_and_rules
+async def test_audit_table_and_rfc5424_noauth(manager: ScyllaClusterManager, rules_mode: bool):
+    """Composite backend (table+rfc5424), no auth, single node."""
+    t = CQLAuditTester(manager, rules_mode=rules_mode)
+    TableAndRfc5424 = functools.partial(AuditBackendComposite, backend_classes=(AuditBackendTable, AuditBackendRfc5424))
+    await t._test_audit_keyspace(TableAndRfc5424)
+    await t._test_audit_categories_part2(TableAndRfc5424)
+    await t._test_batch(TableAndRfc5424)
+
+
+@verify_legacy_and_rules
+async def test_audit_syslog_and_rfc5424_noauth(manager: ScyllaClusterManager, rules_mode: bool):
+    """Composite backend (syslog+rfc5424), no auth, single node."""
+    t = CQLAuditTester(manager, rules_mode=rules_mode)
+    SyslogAndRfc5424 = functools.partial(AuditBackendComposite, socket_path=syslog_socket_path, backend_classes=(AuditBackendSyslog, AuditBackendRfc5424))
+    await t._test_audit_keyspace(SyslogAndRfc5424)
+    await t._test_audit_categories_part2(SyslogAndRfc5424)
+    await t._test_batch(SyslogAndRfc5424)
+
+
+@verify_legacy_and_rules
+async def test_audit_rfc5424_auth(manager: ScyllaClusterManager, rules_mode: bool):
+    """RFC 5424 backend, auth enabled, single node."""
+    t = CQLAuditTester(manager, rules_mode=rules_mode)
+    await t._test_user_password_masking(AuditBackendRfc5424)
+    await t._test_role_password_masking(AuditBackendRfc5424)
+    await t._test_permissions(AuditBackendRfc5424)
+
+
+async def test_audit_rfc5424_multiline_query(manager: ScyllaClusterManager):
+    """A query with quotes, backslashes and a line break reaches the syslog server
+    of the rfc5424 sink as one line, from which it is read back unchanged."""
+    t = CQLAuditTester(manager)
+    with AuditBackendRfc5424() as helper:
+        session = await t.prepare(helper=helper)
+        session.execute("CREATE TABLE ks.t (p int PRIMARY KEY, v text)")
+        query = "INSERT INTO ks.t (p, v) VALUES (1, 'a \"quoted\"\nmultiline\\value')"
+        with t.assert_entries_were_added(session, [AuditEntry(category="DML", cl="ONE", error=False, ks="ks", statement=query, table="t", user="anonymous")]):
+            session.execute(query)
+
+
+async def test_audit_rfc5424_server_starts_late(manager: ScyllaClusterManager):
+    """Audit messages reach a syslog server that starts after the node."""
+    # A bound socket that does not listen yet refuses connections, and keeps the port for later.
+    reserved = socket.socket()
+    listener = None
+    try:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+        helper = AuditBackendRfc5424()
+        helper.listener = types.SimpleNamespace(address=f"127.0.0.1:{port}")
+        await CQLAuditTester(manager).prepare_audit_server(helper, {"audit": "rfc5424", "audit_categories": "DDL", "audit_keyspaces": "ks"})
+        cql = manager.get_cql()
+        logger.info("Running an audited statement while nothing listens")
+        cql.execute("DROP KEYSPACE IF EXISTS ks")
+
+        listener = helper.listener = Rfc5424Listener(reserved)
+        query = "CREATE KEYSPACE IF NOT EXISTS ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+
+        def audited() -> bool:
+            cql.execute(query)
+            return any(row.operation == query for row in helper.get_audit_log_dict(cql, ConsistencyLevel.ONE)["rfc5424"])
+
+        logger.info("Waiting for the audit message of a statement to reach the syslog server")
+        wait_for(audited, step=0.5, timeout=60)
+    finally:
+        if listener:
+            listener.shutdown()
+        reserved.close()
+
+
+@pytest.mark.parametrize("address,expected_error", [
+    pytest.param("tcp://127.0.0.1:514",
+                 r"Bad configuration: invalid 'audit_rfc5424_address' \"tcp://127.0.0.1:514\": expected <host>:<port>, without a scheme",
+                 id="scheme"),
+    pytest.param("", r"Bad configuration: 'audit' includes rfc5424, but 'audit_rfc5424_address' is not set", id="unset"),
+])
+async def test_audit_rfc5424_invalid_address_standalone(manager: ScyllaClusterManager, address: str, expected_error: str):
+    """A new node whose audit_rfc5424_address is not set, or cannot be parsed, stops before it joins the cluster."""
+    if not await manager.running_servers():
+        await manager.server_add()
+    cql = manager.get_cql()
+    members_query = "SELECT host_id FROM system.topology WHERE key = 'topology'"
+    members_before = cql.execute(members_query).all()
+    audit_settings = {"audit": "rfc5424", "audit_categories": "DDL", "audit_rfc5424_address": address}
+    await manager.server_add(config=audit_settings, expected_error=expected_error)
+    members_after = cql.execute(members_query).all()
+    assert members_after == members_before
 
 
 _syslog = functools.partial(AuditBackendSyslog, socket_path=syslog_socket_path)
@@ -2788,9 +3066,11 @@ _composite = functools.partial(AuditBackendComposite, socket_path=syslog_socket_
     pytest.param(_syslog, CQLAuditTester.AuditCqlConfigChanger, id="syslog-cql"),
     pytest.param(_composite, CQLAuditTester.AuditSighupConfigChanger, id="composite-sighup"),
     pytest.param(_composite, CQLAuditTester.AuditCqlConfigChanger, id="composite-cql"),
+    pytest.param(AuditBackendRfc5424, CQLAuditTester.AuditSighupConfigChanger, id="rfc5424-sighup"),
+    pytest.param(AuditBackendRfc5424, CQLAuditTester.AuditCqlConfigChanger, id="rfc5424-cql"),
 ])
 async def test_config_no_liveupdate(manager: ScyllaClusterManager, helper_class, config_changer):
-    """Non-live audit config params (audit, audit_unix_socket_path) must be unmodifiable."""
+    """Non-live audit config params (audit, audit_unix_socket_path, audit_rfc5424_address) must be unmodifiable."""
     await CQLAuditTester(manager)._test_config_no_liveupdate(helper_class, config_changer)
 
 
@@ -2801,6 +3081,8 @@ async def test_config_no_liveupdate(manager: ScyllaClusterManager, helper_class,
     pytest.param(_syslog, CQLAuditTester.AuditCqlConfigChanger, id="syslog-cql"),
     pytest.param(_composite, CQLAuditTester.AuditSighupConfigChanger, id="composite-sighup"),
     pytest.param(_composite, CQLAuditTester.AuditCqlConfigChanger, id="composite-cql"),
+    pytest.param(AuditBackendRfc5424, CQLAuditTester.AuditSighupConfigChanger, id="rfc5424-sighup"),
+    pytest.param(AuditBackendRfc5424, CQLAuditTester.AuditCqlConfigChanger, id="rfc5424-cql"),
 ])
 async def test_config_liveupdate(manager: ScyllaClusterManager, helper_class, config_changer):
     """Live-updatable audit config params (categories, keyspaces, tables) must be modifiable at runtime."""
@@ -2811,6 +3093,7 @@ async def test_config_liveupdate(manager: ScyllaClusterManager, helper_class, co
     pytest.param(AuditBackendTable, id="table"),
     pytest.param(_syslog, id="syslog"),
     pytest.param(_composite, id="composite"),
+    pytest.param(AuditBackendRfc5424, id="rfc5424"),
 ])
 async def test_parallel_syslog_audit(manager: ScyllaClusterManager, helper_class):
     """Cluster must not fail when multiple queries are audited in parallel."""
@@ -2947,22 +3230,22 @@ async def test_alternator_basic_ops_audit_disabled(manager: ScyllaClusterManager
             pass
 
 
-async def test_alternator_batch_audit_username_table_and_syslog(manager: ScyllaClusterManager):
-    """Reproduces #33351: when an Alternator batch request is audited to both
-    the table and the syslog sinks, both audit entries must carry the name of
-    the authenticated user. The table entry is written first, asynchronously,
+async def test_alternator_batch_audit_username_composite_sink(manager: ScyllaClusterManager):
+    """Reproduces #33351: when an Alternator batch request is audited to the
+    table sink together with other sinks, every audit entry must carry the name
+    of the authenticated user. The table entry is written first, asynchronously,
     so the syslog entry is written after audit::log() has returned, and it
     used to read the user name from a temporary already destroyed by then.
     """
     sinks = AuditBackendComposite(socket_path=syslog_socket_path)
-    config = alternator_config | AUTH_CONFIG | {
-        'alternator_enforce_authorization': True,
-        'audit': 'table,syslog',
-        'audit_unix_socket_path': syslog_socket_path,
+    config = alternator_config | AUTH_CONFIG | sinks.update_audit_settings({
+        'audit': 'table',
         'audit_categories': '',
         'audit_keyspaces': '',
         'audit_tables': '',
-        'audit_rules': [{'sinks': ['table', 'syslog'], 'categories': ['DML'],
+    }) | {
+        'alternator_enforce_authorization': True,
+        'audit_rules': [{'sinks': sinks.audit_mode().split(','), 'categories': ['DML'],
                          'qualified_table_names': ['alternator_*.*'], 'roles': ['*']}],
     }
     servers = await manager.servers_add(1, config=config,
@@ -2979,7 +3262,7 @@ async def test_alternator_batch_audit_username_table_and_syslog(manager: ScyllaC
         AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
     sinks.clear_audit_logs()
 
-    # The request returns only after both audit entries were written.
+    # The request returns only after all audit entries were written.
     table.meta.client.batch_write_item(RequestItems={table.name: [{'PutRequest': {'Item': {'p': 'batch_item'}}}]})
 
     # Check that each sink has one entry of the batch, with the user's name.
