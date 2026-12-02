@@ -289,6 +289,90 @@ SEASTAR_TEST_CASE(test_commitlog_discard_completed_segments){
         });
 }
 
+namespace {
+
+struct record_deletes_extension : public db::commitlog_file_extension {
+    std::vector<std::string> deleted;
+    // When set, the next before_delete() waits for it first.
+    std::optional<shared_future<>> hold;
+
+    seastar::future<seastar::file> wrap_file(const seastar::sstring& filename, seastar::file f, seastar::open_flags flags) override {
+        co_return f;
+    }
+    seastar::future<> before_delete(const seastar::sstring& filename) override {
+        if (auto h = std::exchange(hold, std::nullopt)) {
+            co_await h->get_future();
+        }
+        deleted.emplace_back(filename);
+        co_return;
+    }
+    seastar::future<> before_rename(const seastar::sstring&, const seastar::sstring&) override {
+        co_return;
+    }
+    seastar::future<> after_rename(const seastar::sstring&, const seastar::sstring&) override {
+        co_return;
+    }
+};
+
+// Waits until `n` files went through before_delete(), and for the round that
+// disposed of the last one. A file whose segment is destroyed after the round
+// started by its release goes in a later one, such as the timer's.
+future<> wait_for_deleted(commitlog& log, record_deletes_extension& ex, size_t n) {
+    for (int i = 0; i < 1000 && ex.deleted.size() < n; ++i) {
+        co_await seastar::sleep(std::chrono::milliseconds(10));
+    }
+    co_await log.wait_for_pending_deletes();
+    BOOST_REQUIRE_EQUAL(ex.deleted.size(), n);
+}
+
+future<> released_segment_counts_until_deleted(commitlog& log, record_deletes_extension& ex) {
+    constexpr auto never = gc_clock::time_point::max();
+    sstring data(100 * 1024, 'x');
+    auto uuid = make_table_id();
+    rp_set rps;
+    rps.put(co_await log.add_mutation(uuid, data.size(), db::commitlog::force_sync::no, [&] (db::commitlog::output& dst) {
+        dst.write(data.data(), data.size());
+    }));
+    const auto written_at = log.min_gc_time(uuid);
+    BOOST_REQUIRE(written_at != never);
+
+    promise<> hold;
+    ex.hold = hold.get_future();
+    co_await log.force_new_active_segment();
+    co_await log.sync_all_segments();
+    log.discard_completed_segments(uuid, rps);
+
+    // The segment is released, but its file is still on disk.
+    BOOST_REQUIRE(log.get_active_segment_names().empty());
+    BOOST_REQUIRE(log.min_gc_time(uuid) == written_at);
+    // A replay position past the segment's end exempts it.
+    BOOST_REQUIRE(log.min_gc_time(uuid, db::replay_position::max) == never);
+
+    hold.set_value();
+    co_await wait_for_deleted(log, ex, 1);
+    BOOST_REQUIRE(log.min_gc_time(uuid) == never);
+}
+
+}
+
+// A released segment limits tombstone gc until its file is gone, since a
+// crash replays the file until then.
+SEASTAR_TEST_CASE(test_commitlog_released_segment_counts_until_deleted) {
+    auto ep = std::make_unique<record_deletes_extension>();
+    auto& ex = *ep;
+    db::extensions myexts;
+    myexts.add_commitlog_file_extension("record_deletes", std::move(ep));
+
+    commitlog::config cfg;
+    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_sync_period_in_ms = 10;
+    cfg.extensions = &myexts;
+
+    co_await cl_test(cfg, [&ex] (commitlog& log) {
+        return released_segment_counts_until_deleted(log, ex);
+    });
+}
+
 SEASTAR_TEST_CASE(test_equal_record_limit){
     return cl_test([](commitlog& log) {
             auto size = log.max_record_size();

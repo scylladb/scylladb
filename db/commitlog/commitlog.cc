@@ -13,6 +13,8 @@
 #include <malloc.h>
 #include <boost/regex.hpp>
 #include <filesystem>
+#include <deque>
+#include <list>
 #include <unordered_map>
 #include <unordered_set>
 #include <exception>
@@ -336,9 +338,34 @@ public:
     enum class dispose_mode : char {
         Delete, ForceDelete, Keep,
     };
+    using file_to_dispose = std::pair<named_file, dispose_mode>;
 
     std::optional<shared_future<with_clock<db::timeout_clock>>> _segment_allocating;
-    std::vector<std::pair<named_file, dispose_mode>> _files_to_dispose;
+    // Files that were never written to as segments: reserve segments,
+    // recycled files and files from before start. Disposed of before the
+    // files in _slots, in the order they were added.
+    std::deque<file_to_dispose> _files_to_dispose;
+    // A segment that entered _segments, until its file is removed or renamed.
+    // `file` is set once nothing uses the file any more: when the segment
+    // object is destroyed.
+    struct segment_slot {
+        explicit segment_slot(segment_id_type id) noexcept : id(id) {}
+
+        // The id of the segment.
+        const segment_id_type id;
+        std::optional<file_to_dispose> file;
+        // The first write time of each table in the segment. A crash replays
+        // the file until it is removed or renamed, so min_gc_time() counts
+        // these times until the slot is removed, also after the segment left
+        // _segments.
+        std::unordered_map<cf_id_type, gc_clock::time_point> cf_min_time;
+    };
+    // Holds, in id order, every segment that entered _segments, until its
+    // file is removed or renamed. A slot whose file could not be disposed of
+    // stays until the next start, as the file stays on disk. A slot is
+    // removed from wherever it is in the list, which keeps the pointers to
+    // the other slots valid.
+    std::list<segment_slot> _slots;
 
     void account_memory_usage(size_t size) noexcept {
         _request_controller.consume(size);
@@ -478,9 +505,19 @@ public:
 
     future<> orphan_all();
 
-    void add_file_to_dispose(named_file, dispose_mode);
+    // Hands over a file that nothing uses any more. With a slot, the file
+    // is set in it. Without one, it goes to _files_to_dispose.
+    void add_file_to_dispose(named_file, dispose_mode, segment_slot* = nullptr);
 
+    // Disposes of the files in _files_to_dispose, then of the files set in
+    // _slots.
     future<> do_pending_deletes();
+    // Whether a disposal round would find a file to dispose of.
+    bool has_file_to_dispose() const noexcept {
+        return !_files_to_dispose.empty() || std::ranges::any_of(_slots, [] (const segment_slot& slot) {
+            return bool(slot.file);
+        });
+    }
     future<> delete_segments(std::vector<sstring>);
 
     void discard_unused_segments() noexcept;
@@ -773,6 +810,9 @@ class db::commitlog::segment : public enable_shared_from_this<segment>, public c
 
     bool _closed = false;
     bool _terminated = false;
+    // This segment's place in segment_manager::_slots. Set when the segment
+    // enters _segments, so a segment without one was never written to.
+    segment_manager::segment_slot* _slot = nullptr;
 
     using buffer_type = segment_manager::buffer_type;
     using sseg_ptr = segment_manager::sseg_ptr;
@@ -786,7 +826,6 @@ class db::commitlog::segment : public enable_shared_from_this<segment>, public c
     base_ostream_type _buffer_ostream;
     size_t _buffer_ostream_size = 0;
     std::unordered_map<cf_id_type, uint64_t> _cf_dirty;
-    std::unordered_map<cf_id_type, gc_clock::time_point> _cf_min_time;
     std::unordered_multimap<replay_position, rp_handle> _extended_segments;
     time_point _sync_time;
     utils::flush_queue<replay_position, std::less<replay_position>, clock_type> _pending_ops;
@@ -886,7 +925,7 @@ public:
         _segment_manager->totals.buffer_list_bytes -= _buffer.size_bytes();
 
         if (mode != dispose_mode::Keep || _file) {
-            _segment_manager->add_file_to_dispose(std::move(_file), mode);
+            _segment_manager->add_file_to_dispose(std::move(_file), mode, _slot);
         }
     }
 
@@ -912,7 +951,7 @@ public:
     // Either insert can throw on a new cf, so the time entry goes first: a count no handle
     // owns keeps the segment dirty for good, a time entry alone is a flushed cf's state.
     void mark_dirty(const cf_id_type& cf, gc_clock::time_point time) {
-        auto [it, inserted] = _cf_min_time.emplace(cf, time);
+        auto [it, inserted] = _slot->cf_min_time.emplace(cf, time);
         if (!inserted) {
             it->second = std::min(it->second, time);
         }
@@ -943,9 +982,10 @@ public:
             on_internal_error(clogger, format("rp_handle::clone({}): segment {} is already discarded", to, *this));
         }
         // Dated no later than `from`'s first write, since the clone can outlive every count
-        // of `from`. A live handle's cf always has a time entry: nothing erases _cf_min_time.
-        const auto from_it = _cf_min_time.find(from);
-        if (from_it == _cf_min_time.end()) {
+        // of `from`. A live handle's cf always has a time entry: nothing erases the
+        // slot's cf_min_time.
+        const auto from_it = _slot->cf_min_time.find(from);
+        if (from_it == _slot->cf_min_time.end()) {
             on_internal_error(clogger, format("rp_handle::clone({}): segment {} has no time entry for {}", to, *this, from));
         }
         mark_dirty(to, from_it->second);
@@ -1575,10 +1615,6 @@ public:
     sstring get_segment_name() const {
         return _desc.filename();
     }
-    gc_clock::time_point min_time(const cf_id_type& id) const {
-        auto i = _cf_min_time.find(id);
-        return i == _cf_min_time.end() ? gc_clock::time_point::max() : i->second;
-    }
 };
 
 db::replay_position db::commitlog::segment_manager::min_position() const {
@@ -2166,11 +2202,16 @@ future<std::vector<sstring>> db::commitlog::segment_manager::get_segments_to_rep
 
 gc_clock::time_point db::commitlog::segment_manager::min_gc_time(const cf_id_type& id, const db::replay_position& rp) const {
     auto res = gc_clock::time_point::max();
-    for (auto& s : _segments) {
-        if (rp.valid() && replay_position(s->_desc.id, s->position()) <= rp) {
+    // Every segment file a crash would replay has a slot. The segments older
+    // than the one `rp` is in hold only entries below `rp`, so they are
+    // exempt.
+    for (auto& slot : _slots) {
+        if (rp.valid() && slot.id < rp.id) {
             continue;
         }
-        res = std::min(res, s->min_time(id));
+        if (auto i = slot.cf_min_time.find(id); i != slot.cf_min_time.end()) {
+            res = std::min(res, i->second);
+        }
     }
     return res;
 }
@@ -2369,7 +2410,7 @@ void db::commitlog::segment_manager::check_no_data_older_than_allowed() {
 
         bool any_found = false;
 
-        for (auto [id, low_ts] : s->_cf_min_time) {
+        for (auto [id, low_ts] : s->_slot->cf_min_time) {
             // Ignore CF:s already released.
             if (!s->_cf_dirty.count(id)) {
                 continue;
@@ -2613,6 +2654,10 @@ future<db::commitlog::segment_manager::sseg_ptr> db::commitlog::segment_manager:
         s = {};
         co_await do_pending_deletes();
     } else {
+        // Segments enter _segments in id order, so _slots is in id order.
+        // The slot comes first: if push_back() throws, ~segment still sets
+        // the slot's file.
+        s->_slot = &_slots.emplace_back(s->_desc.id);
         _segments.push_back(s);
         _segments.back()->reset_sync_time();
     }
@@ -2770,6 +2815,11 @@ future<> db::commitlog::segment_manager::clear_reserve_segments() {
             mode = dispose_mode::ForceDelete;
         }
     }
+    for (auto& slot : _slots) {
+        if (slot.file && slot.file->second == dispose_mode::Delete) {
+            slot.file->second = dispose_mode::ForceDelete;
+        }
+    }
 
     _recycled_segments.consume([&](named_file f) {
         _files_to_dispose.emplace_back(std::move(f), dispose_mode::ForceDelete);
@@ -2872,8 +2922,12 @@ future<> db::commitlog::segment_manager::shutdown() {
     clogger.debug("Commitlog shutdown complete");
 }
 
-void db::commitlog::segment_manager::add_file_to_dispose(named_file f, dispose_mode mode) {
-    _files_to_dispose.emplace_back(std::move(f), mode);
+void db::commitlog::segment_manager::add_file_to_dispose(named_file f, dispose_mode mode, segment_slot* slot) {
+    if (slot) {
+        slot->file.emplace(std::move(f), mode);
+    } else {
+        _files_to_dispose.emplace_back(std::move(f), mode);
+    }
 }
 
 future<> db::commitlog::segment_manager::delete_segments(std::vector<sstring> files) {
@@ -2939,21 +2993,8 @@ struct fmt::formatter<db::commitlog::segment_manager::byte_flow<T>> {
     }
 };
 
-using file_to_dispose_t = std::pair<db::commitlog::segment_manager::named_file,
-                                    db::commitlog::segment_manager::dispose_mode>;
-template <>
-struct fmt::formatter<file_to_dispose_t> {
-    constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
-    auto format(const file_to_dispose_t& p, fmt::format_context& ctx) const {
-        auto& [file, mode] = p;
-        return fmt::format_to(ctx.out(), "{} ({})", file, mode);
-    }
-};
-
 future<> db::commitlog::segment_manager::do_pending_deletes() {
-    auto ftd = std::exchange(_files_to_dispose, {});
-
-    if (ftd.empty()) {
+    if (!has_file_to_dispose()) {
         co_return;
     }
 
@@ -2962,15 +3003,46 @@ future<> db::commitlog::segment_manager::do_pending_deletes() {
 
     co_await std::move(pending_deletes);
 
+    auto done = defer([&deleting_done] () noexcept {
+        deleting_done.set_value();
+    });
+
     std::exception_ptr recycle_error;
     auto exts = cfg.extensions;
 
-    clogger.debug("Discarding segments {}", ftd);
+    // Takes a file out of its queue once the round is done with it. A slot
+    // is removed only if its file is gone: a file left on disk is replayed
+    // by the next start, so its slot stays.
+    auto pop = [this] (std::list<segment_slot>::iterator slot, bool gone) {
+        if (slot == _slots.end()) {
+            _files_to_dispose.pop_front();
+        } else if (gone) {
+            _slots.erase(slot);
+        } else {
+            slot->file.reset();
+        }
+    };
 
-    for (auto& [f, mode] : ftd) {
+    for (;;) {
+        // The files that were never written to as segments go first, then
+        // the files set in _slots.
+        auto slot = _slots.end();
+        file_to_dispose* file;
+        if (!_files_to_dispose.empty()) {
+            file = &_files_to_dispose.front();
+        } else if (slot = std::ranges::find_if(_slots, [] (const segment_slot& s) { return bool(s.file); }); slot != _slots.end()) {
+            file = &*slot->file;
+        } else {
+            break;
+        }
+        // Stays valid across the waits below: files and slots are only
+        // added at the back meanwhile, and only this round removes them.
+        // Shutdown may change the mode to ForceDelete.
+        auto& [f, mode] = *file;
         // `f.remove_file()` resets known_size to 0, so remember the size here,
         // in order to subtract it from total_size_on_disk accurately.
         auto size = f.known_size();
+        bool gone = false;
         try {
             if (f) {
                 co_await f.close();
@@ -2978,6 +3050,7 @@ future<> db::commitlog::segment_manager::do_pending_deletes() {
 
             // retain the file (replay...)
             if (mode == dispose_mode::Keep) {
+                pop(slot, false);
                 continue;
             }
 
@@ -3002,6 +3075,7 @@ future<> db::commitlog::segment_manager::do_pending_deletes() {
                     co_await f.rename(dst);
                     auto b = _recycled_segments.push(std::move(f));
                     SCYLLA_ASSERT(b); // we set this to max_size_t so...
+                    pop(slot, true);
                     continue;
                 } catch (...) {
                     clogger.error("Could not recycle segment {}: {:t}", f.name(), std::current_exception());
@@ -3013,6 +3087,7 @@ future<> db::commitlog::segment_manager::do_pending_deletes() {
             clogger.debug("Deleting segment file {}", f.name());
             // last resort.
             co_await f.remove_file();
+            gone = true;
         } catch (...) {
             clogger.error("Could not delete segment {}: {:t}", f.name(), std::current_exception());
         }
@@ -3021,6 +3096,7 @@ future<> db::commitlog::segment_manager::do_pending_deletes() {
         // anyway. In either case we _remove_ the file size from
         // footprint, because it is no longer our problem.
         totals.total_size_on_disk -= size;
+        pop(slot, gone);
     }
 
     // #8376 - if we had an error in recycling (disk rename?), and no elements
@@ -3032,7 +3108,6 @@ future<> db::commitlog::segment_manager::do_pending_deletes() {
     if (recycle_error && _recycled_segments.empty()) {
         abort_recycled_list(recycle_error);
     }
-    deleting_done.set_value();
 }
 
 future<> db::commitlog::segment_manager::orphan_all() {
