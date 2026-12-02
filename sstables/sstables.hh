@@ -1136,11 +1136,11 @@ public:
     }
     column_translation get_column_translation(
             const schema& s, const serialization_header& h, const sstable_enabled_features& f) {
-        return _column_translation.get_for_schema(s, h, f);
+        return _column_translation.get_for_schema(s, h, f, get_version());
     }
     column_translation get_column_translation(const schema& s) {
         if (get_version() >= sstable_version_types::mc) [[likely]] {
-            return _column_translation.get_for_schema(s, get_serialization_header(), features());
+            return _column_translation.get_for_schema(s, get_serialization_header(), features(), get_version());
         } else {
             return _column_translation.get_for_schema(s);
         }

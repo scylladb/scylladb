@@ -380,11 +380,14 @@ struct sstable_schema {
     serialization_header header;
     indexed_columns regular_columns;
     indexed_columns static_columns;
+    bool columns_in_schema_order;
 };
 
 static
-sstable_schema make_sstable_schema(const schema& s, const encoding_stats& enc_stats, const sstable_writer_config& cfg) {
+sstable_schema make_sstable_schema(const schema& s, const encoding_stats& enc_stats, const sstable_writer_config& cfg,
+        sstable_version_types version) {
     sstable_schema sst_sch;
+    sst_sch.columns_in_schema_order = writes_columns_in_schema_order(version);
     serialization_header& header = sst_sch.header;
     // mc serialization header minimum values are delta-encoded based on the default timestamp epoch times
     // Note: We rely on implicit conversion to uint64_t when subtracting the signed epoch values below
@@ -419,11 +422,13 @@ sstable_schema make_sstable_schema(const schema& s, const encoding_stats& enc_st
     }
 
 
-    // For static and regular columns, we write all simple columns first followed by collections
-    // These containers have columns partitioned by atomicity
-    auto pred = [] (const std::reference_wrapper<const column_definition>& column) { return column.get().is_atomic(); };
-    std::ranges::stable_partition(sst_sch.regular_columns, pred);
-    std::ranges::stable_partition(sst_sch.static_columns, pred);
+    if (!sst_sch.columns_in_schema_order) {
+        // For static and regular columns, we write all simple columns first followed by collections
+        // These containers have columns partitioned by atomicity
+        auto pred = [] (const std::reference_wrapper<const column_definition>& column) { return column.get().is_atomic(); };
+        std::ranges::stable_partition(sst_sch.regular_columns, pred);
+        std::ranges::stable_partition(sst_sch.static_columns, pred);
+    }
 
     return sst_sch;
 }
@@ -951,7 +956,7 @@ public:
         , _enc_stats(clamp_enc_stats_ttl(enc_stats))
         , _shard(shard)
         , _tmp_bufs(_sst.sstable_buffer_size)
-        , _sst_schema(make_sstable_schema(s, _enc_stats, _cfg))
+        , _sst_schema(make_sstable_schema(s, _enc_stats, _cfg, _sst.get_version()))
         , _run_identifier(cfg.run_identifier)
         , _write_regular_as_static(s.is_static_compact_table())
         , _size_threshold([this] {
@@ -1656,10 +1661,14 @@ void writer::write_cells(bytes_ostream& writer, const clustering_key_prefix* clu
     // is compared with the set of all columns filled in the memtable. So our encoding may be less optimal in some cases
     // but still valid.
     write_missing_columns(writer, kind == column_kind::static_column ? _sst_schema.static_columns : _sst_schema.regular_columns, row_body);
-    row_body.for_each_cell([this, &writer, kind, &properties, clustering_key] (column_id id, const atomic_cell_or_collection& c) {
+    row_body.for_each_cell([this, &writer, kind, &properties, clustering_key, has_complex_deletion] (column_id id, const atomic_cell_or_collection& c) {
         auto&& column_definition = _schema.column_at(kind, id);
         if (!column_definition.is_atomic()) {
-            _collections.push_back({&column_definition, c});
+            if (_sst_schema.columns_in_schema_order) {
+                write_collection(writer, clustering_key, column_definition, c.as_collection_mutation(), properties, has_complex_deletion);
+            } else {
+                _collections.push_back({&column_definition, c});
+            }
             return;
         }
         atomic_cell_view cell = c.as_atomic_cell(column_definition);
