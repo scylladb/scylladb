@@ -706,7 +706,7 @@ Consequences:
   outside the serving set. So one change can't do both.
 - A server is torn down only by publishing a stage, after the drain and the removal: cleanup for L,
   cleanup_target for P. No request holds its gate then. The tablet cleanup waits for the teardown
-  (groups_manager::cleanup_group()) before it removes the tablet's storage.
+  (groups_manager::wait_for_group_deletion()) before it removes the tablet's storage.
 - synced() of a demoting stage makes every voter name a voter, so the data plane never meets a demoted
   leader, and routing info always names a leader in the serving set.
 

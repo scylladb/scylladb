@@ -38,6 +38,7 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/as_future.hh>
 #include "utils/chain_abort_source.hh"
+#include "cql3/untyped_result_set.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "cql3/query_processor.hh"
 
@@ -55,7 +56,7 @@ static logging::logger logger("sc_groups_manager");
 // How long the tablet cleanup waits for the raft server of a group this node left to
 // be torn down. Purely local: the deletion was scheduled when the stage that ended the
 // membership was published, which the cleanup has already synchronized with, and no
-// request holds the server by then, so all that's left is stopping it.
+// request holds the server by then, so all that's left is stopping it and erasing its row.
 static constexpr auto group_teardown_timeout = std::chrono::seconds(60);
 
 // Replicas whose priority lists disagree can hand the leadership back and forth. A
@@ -299,9 +300,8 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         // Replayed entries always come with the group's row. Commitlog replay hands over
         // entries only for a group that has a row, and never those of a stay of the
         // tablet on this shard that ended before the node started: it skips the batches
-        // written before the tablet's last cleanup. After replay the row is erased only
-        // by cleanup_group(), which drops the replayed entries first, or once the group
-        // has been started and has taken them.
+        // written before the tablet's last cleanup. After replay, every erase of the row
+        // drops the replayed entries first, or follows the group's start, which took them.
         if (replayed_entries != 0) {
             on_internal_error(logger, format("start_raft_group(): tablet {}, group id {}: commitlog replay "
                     "left {} entries for a group that has no row in system.raft_groups",
@@ -563,28 +563,23 @@ future<> groups_manager::wait_for_groups_to_start(lowres_clock::time_point timeo
     }
 }
 
-future<> groups_manager::cleanup_group(global_tablet_id tablet, raft::group_id group_id) {
-    if (const auto it = _raft_groups.find(group_id); it != _raft_groups.end()) {
-        if (it->second.gate && !it->second.gate->is_closed()) {
-            on_internal_error(logger, format("cleanup_group({}-{}): the raft group is running and not being deleted",
-                    tablet, group_id));
-        }
-        logger.debug("cleanup_group({}-{}): waiting for the raft server to be torn down", tablet, group_id);
-        auto drained = co_await coroutine::as_future(it->second.server_control_op.get_future(
-                lowres_clock::now() + group_teardown_timeout));
-        if (drained.failed()) {
-            drained.ignore_ready_future();
-            co_await coroutine::return_exception(std::runtime_error(format(
-                    "cleanup_group({}-{}): the raft server was not torn down before the deadline", tablet, group_id)));
-        }
+future<> groups_manager::wait_for_group_deletion(raft::group_id group_id) {
+    const auto it = _raft_groups.find(group_id);
+    if (it == _raft_groups.end()) {
+        co_return;
     }
-    // Commitlog replay can have recovered entries for this group while the shard still
-    // hosted it, with the group then torn down before it was ever started in this
-    // process. Nothing has taken those entries, and they go with the row: a later
-    // return of the tablet to this shard must not find them. Destroying them drops
-    // their segment reference, as release_all() does for a group that was running.
-    _raft_replay_buffer.take_replayed_group_entries(group_id);
-    co_await raft_groups_storage::erase_persisted_state(_qp, group_id, this_shard_id());
+    if (it->second.gate && !it->second.gate->is_closed()) {
+        on_internal_error(logger, format("wait_for_group_deletion({}): the raft group is running and not being deleted",
+                group_id));
+    }
+    logger.debug("wait_for_group_deletion({}): waiting for the raft server to be torn down", group_id);
+    auto drained = co_await coroutine::as_future(it->second.server_control_op.get_future(
+            lowres_clock::now() + group_teardown_timeout));
+    if (drained.failed()) {
+        drained.ignore_ready_future();
+        co_await coroutine::return_exception(std::runtime_error(format(
+                "wait_for_group_deletion({}): the raft server was not torn down before the deadline", group_id)));
+    }
 }
 
 void groups_manager::init_messaging_service() {
@@ -1503,7 +1498,25 @@ future<> groups_manager::leader_colocator() {
     }
 }
 
-void groups_manager::start() {
+future<> groups_manager::erase_rows_of_unhosted_groups() {
+    static const auto select_cql = format("SELECT group_id FROM system.{} WHERE shard = ? ALLOW FILTERING",
+            db::system_keyspace::RAFT_GROUPS);
+    const auto rows = co_await _qp.execute_internal(select_cql, {int16_t(this_shard_id())},
+            cql3::query_processor::cache_internal::yes);
+    for (const auto& row : *rows) {
+        const auto gid = raft::group_id{row.get_as<utils::UUID>("group_id")};
+        if (_raft_groups.contains(gid)) {
+            continue;
+        }
+        logger.info("erase_rows_of_unhosted_groups(): group id {} is not hosted by this shard, erasing its row", gid);
+        // Frees every unclaimed entry: replay hands entries only to a group with a row.
+        _raft_replay_buffer.take_replayed_group_entries(gid);
+        // At this node's clock, not above the resize markers: the group may come back after a cleanup.
+        co_await raft_groups_storage::erase_persisted_state(_qp, gid, this_shard_id());
+    }
+}
+
+future<> groups_manager::start() {
     _started = true;
     _leader_colocator = leader_colocator();
 
@@ -1550,8 +1563,12 @@ void groups_manager::start() {
         }));
     }
 
+    // Set at boot whenever the feature is on, so on any node with rows in system.raft_groups.
     if (_pending_tm) {
         update(std::move(_pending_tm));
+        // update() starts every hosted group. Other rows must go before a cleanup lets their
+        // tablets return, and no cleanup is served before start() returns.
+        co_await erase_rows_of_unhosted_groups();
     }
 }
 
