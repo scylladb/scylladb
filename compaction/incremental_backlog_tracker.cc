@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <limits>
 
 #include "incremental_backlog_tracker.hh"
 #include "compaction.hh"
@@ -112,6 +113,34 @@ void incremental_backlog_tracker::refresh(const compaction_backlog_source& src) 
     _backlog_dirty = false;
 }
 
+incremental_backlog_tracker::ingestion_signals incremental_backlog_tracker::ingestion(const compaction_group_stats& stats) {
+    ingestion_signals signals;
+    const auto& input = stats.rates.completed_input_bytes;
+    if (input.amount() > 0) {
+        signals.survival_ratio = stats.rates.completed_output_bytes.amount() / input.amount();
+    }
+    const auto reads = stats.table_operations.reads.amount();
+    const auto writes = stats.table_operations.writes.amount();
+    signals.reads_per_write = writes > 0 ? reads / writes : (reads > 0 ? std::numeric_limits<double>::infinity() : 0);
+    signals.sstables_per_read = stats.read_amplification.mean_sstables_read();
+    signals.disk_utilization = stats.disk_utilization;
+    // Unknown signals rule out the discount: the survival ratio before a compaction ended,
+    // and the disk utilization without a disk space monitor.
+    if (signals.survival_ratio < 0 || signals.disk_utilization < 0 || signals.disk_utilization >= max_disk_utilization) {
+        return signals;
+    }
+    // Where a signal lies in its range, from `none`, scored 0, to `full`, scored 1.
+    auto signal_score = [] (double value, signal_range range) {
+        return std::clamp((value - range.none) / (range.full - range.none), 0.0, 1.0);
+    };
+    signals.score = std::min({
+        signal_score(signals.survival_ratio, survival_ratio_range),
+        signal_score(signals.reads_per_write, reads_per_write_range),
+        signal_score(signals.sstables_per_read, sstables_per_read_range),
+    });
+    return signals;
+}
+
 compaction_rates incremental_backlog_tracker::rates(const compaction_backlog_source& src) const {
     refresh(src);
     auto stats = src.stats();
@@ -139,8 +168,13 @@ compaction_rates incremental_backlog_tracker::rates(const compaction_backlog_sou
     // e.g. of tiny flushes, is charged the whole flush rate, at most what it receives.
     // When nothing was flushed within the window, no tier has inflow, and the target is 0.
     //
-    // While data is flushed and a tier is pending, the target never drops below the flush
-    // rate, which the refill tax could otherwise take it under.
+    // While the data is only being ingested, the need of every tier is discounted, see
+    // max_tier_growth. While data is flushed and a tier is pending, the target never drops
+    // below the flush rate, which the refill tax or the discount could otherwise take it under.
+    auto signals = ingestion(stats);
+    // What the discount leaves of the target: 1 without discount, full_discount_factor with
+    // the full discount.
+    auto discount_factor = 1 - signals.score * (1 - full_discount_factor);
     const auto& flushed = stats.rates.flushed_bytes;
     const bool flushing = flushed.amount() > 0;
     // The part of what a compaction reads that it writes back out; all of it until a regular
@@ -155,7 +189,7 @@ compaction_rates incremental_backlog_tracker::rates(const compaction_backlog_sou
         if (inflow.per_second() > 0) {
             auto refill = threshold * tier.run_size / inflow.per_second() + std::chrono::duration<double>(refill_tax).count();
             auto runs_for_next_refill = threshold + (tier.runs - threshold) / repayment_refills;
-            per_second = runs_for_next_refill * tier.run_size / refill;
+            per_second = runs_for_next_refill * tier.run_size / refill * discount_factor;
             needed = needed + utils::rate<utils::units::bytes>(per_second * inflow.interval().count(), inflow.interval());
         }
     }

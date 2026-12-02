@@ -93,6 +93,48 @@ class incremental_backlog_tracker final : public compaction_backlog_tracker::imp
     // its data arrives at. A larger value asks for less each time, but catches up slower.
     static constexpr double repayment_refills = 2;
 
+    // While the data is only being ingested, the target is discounted, so regular compaction
+    // falls a little behind: a tier compacts more runs at once, and the data is rewritten
+    // fewer times. A tier with r runs asks for (1 + (r - threshold) / (repayment_refills *
+    // threshold)) times the rate its data arrives at, times what the discount leaves of
+    // the target, and stops growing once that is 1. Under the full discount, a tier grows
+    // to at most max_tier_growth times the threshold, so compaction can still catch up
+    // once the ingestion ends.
+    static constexpr double max_tier_growth = 2;
+    // The discount factor, what the discount leaves of the target, under the full discount.
+    static constexpr double full_discount_factor = repayment_refills / (repayment_refills + max_tier_growth - 1);
+
+    // The signals telling whether the data is only being ingested. Each allows no discount
+    // at one end of a range, the full discount at the other end, and part of it in between.
+    // The weakest signal decides, so a single signal ruling out the discount is enough.
+    struct signal_range {
+        // At this value or beyond it, away from `full`, no discount.
+        double none;
+        // At this value or beyond it, away from `none`, the full discount.
+        double full;
+    };
+    // The survival ratio of compaction: the part of the data a compaction reads that it
+    // writes back out. 1 when all the data is unique; lower when data is overwritten or
+    // deleted, which isn't only ingested.
+    static constexpr signal_range survival_ratio_range{.none = 0.95, .full = 1};
+    // The reads of the table per write: ingested data is hardly read.
+    static constexpr signal_range reads_per_write_range{.none = 0.01, .full = 0};
+    // The sstables a point read touches: a few reads touching many sstables still pay.
+    static constexpr signal_range sstables_per_read_range{.none = 1.1, .full = 1};
+    // The used part of the disk, from which no discount applies, whatever the others are.
+    static constexpr double max_disk_utilization = 0.8;
+
+    struct ingestion_signals {
+        // The survival ratio of compaction, or -1 until a regular compaction ended.
+        double survival_ratio = -1;
+        double reads_per_write = 0;
+        double sstables_per_read = 0;
+        double disk_utilization = -1;
+        // Between 0, for no discount, and 1, for the full discount.
+        double score = 0;
+    };
+    static ingestion_signals ingestion(const compaction_group_stats& stats);
+
     // Added to the refill period of every tier, so that a tier refilled within a fraction
     // of a second, e.g. one of tiny runs while tiny sstables are being flushed, asks for no
     // more than the bytes it holds per refill_tax.

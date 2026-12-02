@@ -5936,6 +5936,124 @@ void test_major_does_not_miss_data_in_memtable_fn(test_env& env) {
             .produces_end_of_stream();
 }
 
+// While the data is only being ingested, the ICS target is discounted, down to what lets a
+// tier grow to twice the threshold. The weakest of the ingestion signals decides.
+SEASTAR_TEST_CASE(incremental_backlog_tracker_ingestion_discount_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        using rate = utils::rate<utils::units::bytes>;
+        using namespace std::chrono_literals;
+        constexpr double MB = 1 << 20;
+        auto s = schema_builder(this_smp_shard_count(), "tests", "incremental_backlog_tracker_ingestion_discount")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type)
+                .set_min_compaction_threshold(4)
+                .set_max_compaction_threshold(8)
+                .build();
+        auto cs = compaction::make_compaction_strategy(compaction::compaction_strategy_type::incremental, {});
+        auto keys = tests::generate_partition_keys(2, s, local_shard_only::yes);
+        auto make_source = [&] (size_t runs_per_tier, compaction::compaction_group_stats stats) {
+            fixed_backlog_source src;
+            src.s = s;
+            src.set = make_lw_shared<sstables::sstable_set>(env.make_sstable_set(cs, s));
+            src.group_stats = stats;
+            for (double run_size : {6400 * MB, 1600 * MB, 400 * MB, 100 * MB}) {
+                for (size_t i = 0; i < runs_per_tier; i++) {
+                    auto sst = sstable_for_overlapping_test(env, s, keys[0].key(), keys[1].key());
+                    sstables::test(sst).set_data_file_size(run_size);
+                    sstables::test(sst).set_run_identifier(sstables::run_id::create_random_id());
+                    src.set->insert(sst);
+                }
+            }
+            return src;
+        };
+        auto target = [&] (size_t runs_per_tier, compaction::compaction_group_stats stats) {
+            return compaction::incremental_backlog_tracker({}).rates(make_source(runs_per_tier, stats)).target.per_second();
+        };
+
+        struct signals {
+            double survival_ratio = 1;
+            double reads_per_write = 0;
+            double sstables_per_read = 1;
+            float disk_utilization = 0.5;
+        };
+        // 10 MB/s flushed, with all the data surviving compaction, so every tier gets it.
+        auto ingesting = [] (signals sig) {
+            constexpr double writes = 1'000'000;
+            const double reads = writes * sig.reads_per_write;
+            compaction::compaction_group_stats stats{.rates = {
+                .flushed_bytes = rate(10 * MB * 600, 600s),
+                .mean_flush_size = 100 * MB,
+                .compacted_bytes = rate(5 * MB * 600, 600s),
+                .completed_input_bytes = rate(1000 * MB, 600s),
+                .completed_output_bytes = rate(sig.survival_ratio * 1000 * MB, 600s),
+            }};
+            stats.read_amplification = {
+                .point_reads = utils::rate<sstables::units::reads>(reads, 600s),
+                .sstables_read = utils::rate<sstables::units::sstables>(reads * sig.sstables_per_read, 600s),
+            };
+            stats.table_operations = {
+                .reads = utils::rate<utils::units::reads>(reads, 600s),
+                .writes = utils::rate<utils::units::writes>(writes, 600s),
+            };
+            stats.disk_utilization = sig.disk_utilization;
+            return stats;
+        };
+
+        // Four tiers of eight runs each. The full discount leaves 2/3 of the target, which the
+        // disk filling up rules out.
+        auto target_of = [&] (signals sig) {
+            return target(8, ingesting(sig));
+        };
+        const auto full = target_of({});
+        const auto none = target_of({.disk_utilization = 0.85});
+        BOOST_REQUIRE_GT(none, 0);
+        BOOST_REQUIRE_CLOSE(full, none * 2 / 3, 1e-6);
+
+        // A single signal ruling out the discount is enough. The survival ratio also sets the
+        // inflow of the upper tiers, so it is compared to the target without discount for the
+        // same survival ratio.
+        BOOST_REQUIRE_CLOSE(target_of({.survival_ratio = 0.9}), target_of({.survival_ratio = 0.9, .disk_utilization = 0.85}), 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.01}), none, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.0001, .sstables_per_read = 1.1}), none, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.disk_utilization = 0.8f}), none, 1e-6);
+        // Unknown signals rule it out too: the survival ratio before a compaction ended,
+        // and the disk utilization without a disk space monitor.
+        auto unknown_survival_ratio = ingesting({});
+        unknown_survival_ratio.rates.completed_input_bytes = {};
+        unknown_survival_ratio.rates.completed_output_bytes = {};
+        BOOST_REQUIRE_CLOSE(target(8, unknown_survival_ratio), none, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.disk_utilization = -1}), none, 1e-6);
+        // Reads with no writes at all rule it out.
+        auto only_reads = ingesting({});
+        only_reads.table_operations.reads = utils::rate<utils::units::reads>(1000, 600s);
+        only_reads.table_operations.writes = {};
+        BOOST_REQUIRE_CLOSE(target(8, only_reads), none, 1e-6);
+
+        // A signal halfway allows half the discount; the weakest of two halfway signals decides,
+        // rather than both together. The read amplification is checked with a few reads, which
+        // allow nearly all the discount themselves.
+        const auto half = none * (1 - 0.5 / 3);
+        BOOST_REQUIRE_CLOSE(target_of({.survival_ratio = 0.975}), target_of({.survival_ratio = 0.975, .disk_utilization = 0.85}) * (1 - 0.5 / 3), 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.005}), half, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.0001, .sstables_per_read = 1.05}), half, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.005, .sstables_per_read = 1.05}), half, 1e-6);
+
+        // The disk utilization is a hard switch: just below the maximum, the full discount.
+        BOOST_REQUIRE_CLOSE(target_of({.disk_utilization = 0.79f}), full, 1e-6);
+
+        // A single signal close to ruling out the discount leaves almost none of it, however good
+        // the others are: at a tenth of its range from that end, a tenth of the discount.
+        const auto tenth = none * (1 - 0.1 / 3);
+        BOOST_REQUIRE_CLOSE(target_of({.survival_ratio = 0.955}), target_of({.survival_ratio = 0.955, .disk_utilization = 0.85}) * (1 - 0.1 / 3), 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.009}), tenth, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.0001, .sstables_per_read = 1.09}), tenth, 1e-6);
+
+        // Under the full discount, tiers of twice the threshold runs ask for as much as tiers at
+        // the threshold without it, the rate their data arrives at, so they grow no further.
+        BOOST_REQUIRE_CLOSE(target(8, ingesting({})), target(4, ingesting({.disk_utilization = 0.85})), 1e-6);
+    });
+}
+
 SEASTAR_TEST_CASE(test_major_does_not_miss_data_in_memtable) {
     return test_env::do_with_async([](test_env& env) { test_major_does_not_miss_data_in_memtable_fn(env); });
 }
