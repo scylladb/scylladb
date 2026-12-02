@@ -668,8 +668,11 @@ future<> sstables_loader::load_and_stream(::table_id table_id,
 // For more details, see distributed_loader::process_upload_dir().
 // All the global operations are going to happen here, and just the reloading happens
 // in there.
-future<> sstables_loader::load_new_sstables(sstring ks_name, sstring cf_name,
+future<> sstables_loader::load_new_sstables(::table_id table_id,
     bool load_and_stream, bool primary, bool skip_cleanup, bool skip_reshape, stream_scope scope) {
+    const auto s = _db.local().find_schema(table_id);
+    const auto& ks_name = s->ks_name();
+    const auto& cf_name = s->cf_name();
     if (_loading_new_sstables) {
         throw std::runtime_error("Already loading SSTables. Try again later");
     } else {
@@ -697,7 +700,6 @@ future<> sstables_loader::load_new_sstables(sstring ks_name, sstring cf_name,
             ks_name, cf_name, load_and_stream_desc, primary, skip_cleanup, skip_reshape, scope);
     try {
         if (load_and_stream) {
-            auto table_id = _db.local().find_uuid(ks_name, cf_name);
             // Load-and-stream reads the entire content from SSTables, therefore it can afford to discard the bloom filter
             // that might otherwise consume a significant amount of memory.
             sstables::sstable_open_config cfg {
@@ -708,7 +710,7 @@ future<> sstables_loader::load_new_sstables(sstring ks_name, sstring cf_name,
                 co_await loader.load_and_stream(table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica_only(primary), true, scope, {});
             });
         } else {
-            co_await replica::distributed_loader::process_upload_dir(_db, _view_builder, _view_building_worker, _db.local().find_uuid(ks_name, cf_name), skip_cleanup, skip_reshape);
+            co_await replica::distributed_loader::process_upload_dir(_db, _view_builder, _view_building_worker, table_id, skip_cleanup, skip_reshape);
         }
     } catch (...) {
         llog.warn("Done loading new SSTables for keyspace={}, table={}, load_and_stream={}, primary_replica_only={}, status=failed: {}",
@@ -788,7 +790,7 @@ public:
     }
 };
 
-future<> sstables_loader::download_and_stream(download_progress& progress, const db::snapshot_dc_location& location, const sstring& ks, const sstring& cf,
+future<> sstables_loader::download_and_stream(download_progress& progress, const db::snapshot_dc_location& location, ::table_id table_id,
         const std::vector<sstring>& sstable_names, stream_scope scope, primary_replica_only primary_replica, abort_source& as) {
     // Load-and-stream reads the entire content from SSTables, therefore it can afford to discard the bloom filter
     // that might otherwise consume a significant amount of memory.
@@ -799,7 +801,6 @@ future<> sstables_loader::download_and_stream(download_progress& progress, const
 
     auto ep_type = _storage_manager.get_endpoint_type(location.endpoint);
     std::vector<seastar::abort_source> shard_aborts(this_smp_shard_count());
-    auto table_id = _db.local().find_uuid(ks, cf);
     auto sstables_on_shards = co_await replica::distributed_loader::get_sstables_from_object_store(_db, table_id, sstable_names, [&] {
         return data_dictionary::make_object_storage_options(location.endpoint, ep_type, location.bucket, location.prefix, &shard_aborts[this_shard_id()]);
     }, cfg);
@@ -880,14 +881,17 @@ future<> sstables_loader::stop() {
     co_await _task_manager_module->stop();
 }
 
-future<tasks::task_id> sstables_loader::download_new_sstables(sstring ks_name, sstring cf_name,
+future<tasks::task_id> sstables_loader::download_new_sstables(::table_id table_id,
             db::snapshot_dc_location location, std::vector<sstring> sstables,
             stream_scope scope, bool primary_replica) {
+    const auto s = _db.local().find_schema(table_id);
+    const auto& ks_name = s->ks_name();
+    const auto& cf_name = s->cf_name();
     if (!_storage_manager.is_known_endpoint(location.endpoint)) {
         throw std::invalid_argument(format("endpoint {} not found", location.endpoint));
     }
     // For now, only the tablet-aware restore supports a table on object storage.
-    if (_db.local().find_column_family(ks_name, cf_name).get_storage_options().is_object_storage_type()) {
+    if (_db.local().find_column_family(table_id).get_storage_options().is_object_storage_type()) {
         throw std::invalid_argument(format("Cannot restore {}.{} with /storage_service/restore: the table keeps its sstables on object storage, use /storage_service/tablets/restore",
                 ks_name, cf_name));
     }
@@ -907,9 +911,9 @@ future<tasks::task_id> sstables_loader::download_new_sstables(sstring ks_name, s
                 .set_finalizer([progress] () noexcept {
                     return progress->stop();
                 });
-    auto task = co_await std::move(task_builder).build([this, progress, location = std::move(location), ks_name = std::move(ks_name), cf_name = std::move(cf_name),
+    auto task = co_await std::move(task_builder).build([this, progress, location = std::move(location), table_id,
             sstables = std::move(sstables), scope, primary_replica] (tasks::task_manager::task::impl& self) {
-        return download_and_stream(*progress, location, ks_name, cf_name, sstables, scope, primary_replica_only(primary_replica), self.get_abort_source());
+        return download_and_stream(*progress, location, table_id, sstables, scope, primary_replica_only(primary_replica), self.get_abort_source());
     });
     co_return task->id();
 }
