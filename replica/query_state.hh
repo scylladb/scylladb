@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <span>
+
 #include "query/query-request.hh"
 #include "query/query-result.hh"
 #include "query/query-result-writer.hh"
@@ -18,7 +20,7 @@ struct query_state {
     explicit query_state(schema_ptr s,
                          const query::read_command& cmd,
                          query::result_options opts,
-                         const dht::partition_range_vector& ranges,
+                         std::span<const dht::partition_range> ranges,
                          query::result_memory_accounter memory_accounter)
             : schema(std::move(s))
             , cmd(cmd)
@@ -34,8 +36,8 @@ struct query_state {
     uint64_t limit;
     uint32_t partition_limit;
     bool range_empty = false;   // Avoid ubsan false-positive when moving after construction
-    dht::partition_range_vector::const_iterator current_partition_range;
-    dht::partition_range_vector::const_iterator range_end;
+    std::span<const dht::partition_range>::iterator current_partition_range;
+    std::span<const dht::partition_range>::iterator range_end;
     uint64_t remaining_rows() const {
         return limit - builder.row_count();
     }

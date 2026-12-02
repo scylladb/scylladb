@@ -6509,8 +6509,7 @@ storage_proxy::query_result_on_this_shard(schema_ptr s, lw_shared_ptr<query::rea
     // Calls the database directly: invoke_on() of this shard would allocate a
     // copy of its lambda and a continuation which keeps the copy alive.
     tracing::trace(trace_state, "Start querying singular range {}", pr);
-    const dht::partition_range_vector prv({pr});
-    auto [f, ht] = co_await coroutine::try_future(_db.local().query(std::move(s), *cmd, opts, prv, trace_state, timeout, rate_limit_info));
+    auto [f, ht] = co_await coroutine::try_future(_db.local().query(std::move(s), *cmd, opts, std::span(&pr, 1), trace_state, timeout, rate_limit_info));
     tracing::trace(trace_state, "Querying is done");
     co_return rpc::tuple(make_foreign(std::move(f)), ht);
 }

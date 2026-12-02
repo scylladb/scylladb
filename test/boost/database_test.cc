@@ -2409,7 +2409,7 @@ SEASTAR_TEST_CASE(test_query_tombstone_gc_ignores_commitlog) {
 
         const auto digest_opts = query::result_options::only_digest(query::digest_algorithm::xxHash);
         auto query_digest = [&] (const dht::decorated_key& dk) {
-            const auto res = std::get<0>(db.query(schema, cmd, digest_opts, {dht::partition_range::make_singular(dk)}, {}, db::no_timeout).get());
+            const auto res = std::get<0>(db.query(schema, cmd, digest_opts, dht::partition_range_vector{dht::partition_range::make_singular(dk)}, {}, db::no_timeout).get());
             return *res->digest();
         };
         auto query_data_on_all_shards_digest = [&] (const dht::decorated_key& dk) {

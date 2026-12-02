@@ -1198,7 +1198,7 @@ public:
         reader_permit permit,
         const query::read_command& cmd,
         query::result_options opts,
-        const dht::partition_range_vector& ranges,
+        std::span<const dht::partition_range> ranges,
         tracing::trace_state_ptr trace_state,
         query::result_memory_limiter& memory_limiter,
         db::timeout_clock::time_point timeout,
@@ -1206,7 +1206,7 @@ public:
         std::optional<querier>* saved_querier = { });
 private:
     future<lw_shared_ptr<query::result>> query_start(std::optional<query_frame>& frame, query::result_memory_accounter accounter,
-        const query::read_command& cmd, query::result_options opts, const dht::partition_range_vector& ranges) noexcept;
+        const query::read_command& cmd, query::result_options opts, std::span<const dht::partition_range> ranges) noexcept;
     future<lw_shared_ptr<query::result>> query_pages(std::optional<query_frame>& frame, const dht::partition_range* new_querier_range) noexcept;
     std::optional<future<lw_shared_ptr<query::result>>> query_page_consumed(std::optional<query_frame>& frame, future<> fut) noexcept;
     future<lw_shared_ptr<query::result>> query_finish(std::optional<query_frame>& frame) noexcept;
@@ -2229,8 +2229,9 @@ public:
             db::per_partition_rate_limit::account_and_enforce account_and_enforce_info,
             db::operation_type op_type);
 
+    // ranges must outlive the returned future.
     future<std::tuple<lw_shared_ptr<query::result>, cache_temperature>> query(schema_ptr query_schema, const query::read_command& cmd, query::result_options opts,
-                                                                  const dht::partition_range_vector& ranges, tracing::trace_state_ptr trace_state,
+                                                                  std::span<const dht::partition_range> ranges, tracing::trace_state_ptr trace_state,
                                                                   db::timeout_clock::time_point timeout, db::per_partition_rate_limit::info rate_limit_info = std::monostate{});
     future<std::tuple<reconcilable_result, cache_temperature>> query_mutations(schema_ptr query_schema, const query::read_command& cmd, const dht::partition_range& range,
                                                 tracing::trace_state_ptr trace_state, db::timeout_clock::time_point timeout, bool tombstone_gc_enabled = true);

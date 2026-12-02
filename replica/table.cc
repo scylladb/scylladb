@@ -5722,7 +5722,7 @@ table::query(schema_ptr query_schema,
         reader_permit permit,
         const query::read_command& cmd,
         query::result_options opts,
-        const dht::partition_range_vector& partition_ranges,
+        std::span<const dht::partition_range> partition_ranges,
         tracing::trace_state_ptr trace_state,
         query::result_memory_limiter& memory_limiter,
         db::timeout_clock::time_point timeout,
@@ -5748,7 +5748,7 @@ table::query(schema_ptr query_schema,
                 ? memory_limiter.new_digest_read(frame->permit.max_result_size(), short_read_allowed)
                 : memory_limiter.new_data_read(frame->permit.max_result_size(), short_read_allowed);
         if (!accounter.available()) {
-            return std::move(accounter).then_wrapped([this, &frame, &cmd, opts, &partition_ranges] (future<query::result_memory_accounter> f) noexcept {
+            return std::move(accounter).then_wrapped([this, &frame, &cmd, opts, partition_ranges] (future<query::result_memory_accounter> f) noexcept {
                 if (f.failed()) {
                     return query_failed(frame, f.get_exception());
                 }
@@ -5766,7 +5766,7 @@ table::query(schema_ptr query_schema,
 
 future<lw_shared_ptr<query::result>>
 table::query_start(std::optional<query_frame>& frame, query::result_memory_accounter accounter,
-        const query::read_command& cmd, query::result_options opts, const dht::partition_range_vector& ranges) noexcept {
+        const query::read_command& cmd, query::result_options opts, std::span<const dht::partition_range> ranges) noexcept {
     try {
         auto& fr = *frame;
         fr.qs.emplace(fr.schema, cmd, opts, ranges, std::move(accounter));
