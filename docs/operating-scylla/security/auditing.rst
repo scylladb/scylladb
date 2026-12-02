@@ -3,7 +3,7 @@ ScyllaDB Auditing Guide
 ========================
 
 Auditing allows the administrator to monitor activities on a ScyllaDB cluster, including CQL queries and data changes, as well as Alternator (DynamoDB-compatible API) requests.
-The information is stored in a Syslog or a ScyllaDB table.
+The information is stored in a Syslog or a ScyllaDB table, or sent to a syslog server over TCP.
 
 Prerequisite
 ------------
@@ -20,7 +20,10 @@ You can set the following options:
 * ``none`` - Audit is disabled.
 * ``table`` - Audit is enabled, and messages are stored in a ScyllaDB table (default).
 * ``syslog`` - Audit is enabled, and messages are sent to Syslog.
+* ``rfc5424`` - Audit is enabled, and messages are sent to a syslog server over TCP, in the format of RFC 5424.
 * ``syslog,table`` - Audit is enabled, and messages are stored in a ScyllaDB table and sent to Syslog.
+
+Any of ``table``, ``syslog`` and ``rfc5424`` can be combined in the same way, separated by commas, for example ``table,rfc5424``.
 
 Configuring any other value results in an error at ScyllaDB startup.
 
@@ -214,7 +217,7 @@ matching options, including table patterns and role patterns.
 
 Each rule contains the following fields:
 
-- **sinks** — target sinks for matched events (e.g. ``table``, ``syslog``).
+- **sinks** — target sinks for matched events (``table``, ``syslog`` or ``rfc5424``).
   Must be a subset of the global ``audit`` setting; a rule referencing a sink
   not enabled globally will log an error and events for that sink will not be
   written.
@@ -261,7 +264,8 @@ Example ``scylla.yaml`` configuration:
 Configuring Audit Storage
 ---------------------------
 
-Auditing messages can be sent to :ref:`Syslog <auditing-syslog-storage>` or stored in a ScyllaDB :ref:`table <auditing-table-storage>` or both.
+Auditing messages can be sent to :ref:`Syslog <auditing-syslog-storage>`, sent to a :ref:`syslog server in the format of RFC 5424 <auditing-rfc5424-storage>`,
+or stored in a ScyllaDB :ref:`table <auditing-table-storage>`, and any of these can be combined.
 
 .. _auditing-syslog-storage:
 
@@ -308,6 +312,60 @@ To redirect the Syslog output to a file, follow the steps below (available only 
 #. Edit ``/etc/rsyslog.conf`` and append the following to the file: ``if $programname contains 'scylla-audit' then /var/log/scylla-audit.log``.
 #. Start rsyslog ``systemctl start rsyslog``.
 #. Enable rsyslog ``systemctl enable rsyslog``.
+
+.. _auditing-rfc5424-storage:
+
+Sending RFC 5424 Audit Messages to a Syslog Server
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The ``rfc5424`` backend sends audit messages over TCP to a syslog server or a log collector,
+for example where no syslog daemon runs next to ScyllaDB, as in a container.
+
+**Procedure**
+
+#. Set up the syslog server to take the messages:
+
+   * It must accept a connection from each shard of every node. By default, syslog-ng accepts 10 connections on a source
+     (``max-connections()``), and rsyslog 200 (``MaxSessions``).
+   * It must expect messages separated by line breaks, which is the non-transparent framing of RFC 6587.
+   * It must accept long messages, since each one holds the whole audited operation. rsyslog, for example, splits a message
+     longer than ``maxMessageSize``, 8 KiB by default, and takes the rest as a separate message, which a client could shape
+     like a message from another host. Set the limit above the longest message, or have the server discard the rest
+     (``discardTruncatedMsg`` in rsyslog).
+
+#. Set the ``audit`` parameter in the ``scylla.yaml`` file to ``rfc5424``, and ``audit_rfc5424_address`` to the address of the server:
+
+   .. code-block:: yaml
+
+      audit: "rfc5424"
+      audit_rfc5424_address: "syslog.example.com:514"
+
+   The host can be a name or an IP address, with an IPv6 address in brackets, for example ``[2001:db8::1]:514``.
+   The node does not start if the address is missing or invalid.
+
+#. Restart the ScyllaDB node.
+
+.. include:: /rst_include/scylla-commands-restart-index.rst
+
+Message example (CQL drop table):
+
+.. code-block:: none
+
+   <13>1 2026-03-18T09:53:52.204512Z ip-10-143-2-108 scylla-audit - - - node="10.143.2.108:0", category="DDL", cl="ONE", error="false", keyspace="nba", query="DROP TABLE nba.team_roster ;", client_ip="127.0.0.1:0", table="team_roster", username="anonymous"
+
+The time is in UTC. Double quotes, backslashes, control characters and invalid UTF-8 in the field values are escaped,
+so each message is one line.
+
+An audited request waits up to 5 seconds for each of its messages to be handed to the connection, so a slow server delays audited requests.
+A prepared statement or a ``BATCH`` request of the CQL protocol waits before it runs, and any other request waits before it is answered.
+A message that is not handed over in that time, or that would take its shard over 4 MiB of waiting messages while others wait,
+is written to the ScyllaDB log, as described in :ref:`Handling Audit Failures <auditing-failures>`.
+While the server is unreachable, messages go to the ScyllaDB log, and the node tries to connect again after at most 10 seconds.
+
+.. note::
+
+   The connection is neither encrypted nor authenticated. Messages that the node has handed to the connection
+   are lost if the connection breaks before the server reads them, and they are not written to the ScyllaDB log either.
 
 .. _auditing-table-storage:
 
@@ -397,6 +455,8 @@ Storing Audit Messages in a Table and Syslog Simultaneously
 
 
 
+.. _auditing-failures:
+
 Handling Audit Failures
 ---------------------------
 
@@ -404,8 +464,10 @@ In some cases, auditing may not be possible, for example, when:
 
 * A table is used as the audit’s backend, and the partitions where the audit rows are saved are unavailable because the nodes holding those partitions are down or unreachable due to network issues.
 * Syslog is used as the audit’s backend, and the Syslog sink (a regular Unix socket) is unresponsive or unavailable.
+* The ``rfc5424`` backend is used, and the syslog server is unreachable or does not take the messages within 5 seconds.
 
 If the audit fails and audit messages are not stored in the configured audit’s backend, you can still review the audit log in the regular ScyllaDB logs.
+With the ``rfc5424`` backend, this does not cover messages lost after the connection took them.
 
 The following example shows audit information in the regular ScyllaDB logs in the case when the Syslog backend is broken (for example, because the socket was closed) and you tried to connect to a node with incorrect credentials:
 
