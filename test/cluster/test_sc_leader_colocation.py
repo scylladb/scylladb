@@ -8,7 +8,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import gather_safely, wait_for
 from test.cluster.util import trigger_stepdown
 from test.pylib.internal_types import ServerInfo
-from test.cluster.test_strong_consistency import DEFAULT_CMDLINE, collect_all_raft_state, wait_for_leader
+from test.cluster.strong_consistency.util import DEFAULT_CMDLINE, collect_all_raft_state, wait_for_leader
 
 import pytest
 import logging

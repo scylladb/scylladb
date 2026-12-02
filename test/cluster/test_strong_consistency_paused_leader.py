@@ -12,7 +12,7 @@ import pytest
 from cassandra import ConsistencyLevel
 from cassandra.query import SimpleStatement
 
-from test.cluster.test_strong_consistency import DEFAULT_CMDLINE, get_table_raft_group_id
+from test.cluster.strong_consistency.util import DEFAULT_CMDLINE, get_table_raft_group_id
 from test.cluster.util import ensure_raft_group_leader_on, new_test_keyspace, new_test_table
 from test.pylib.internal_types import HostID
 from test.pylib.rest_client import read_barrier
