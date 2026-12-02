@@ -26,6 +26,9 @@ cluster_config_listener::cluster_config_listener(db::cluster_config_manager& ccm
     listen(option_name::compaction_controller, [] (compaction_manager& cm, const option& opt, const std::optional<seastar::sstring>& value) {
         cm.set_compaction_controller(to_text(opt, value));
     });
+    listen(option_name::compaction_rate_matching_controller_shadow_mode, [] (compaction_manager& cm, const option& opt, const std::optional<seastar::sstring>& value) {
+        cm.set_rate_matching_shadow_mode(to_boolean(opt, value));
+    });
 }
 
 seastar::future<> cluster_config_listener::stop() {

@@ -130,6 +130,15 @@ constexpr std::array registry_options = {
         .custom_parser = parse_compaction_controller,
         .custom_expected_description = "'backlog_proportional' or 'rate_matching'",
     },
+    // For testing the rate-matching compaction controller against the current one.
+    option{
+        .name = option_name::compaction_rate_matching_controller_shadow_mode,
+        .description = "While the backlog_proportional controller sets the shares of regular compaction, also run the rate_matching "
+                "controller, without setting them, and log the shares it would set and what led to them. For testing the "
+                "rate_matching controller only",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = false,
+    },
     option{
         .name = option_name::repair_hints_batchlog_flush_timeout_in_seconds,
         .description = "How long the hints and batchlog flush that precedes a repair of a table whose tombstone_gc is set to repair mode waits for each node to flush its hints and replay its batchlog before giving up. Raise it when nodes accumulate hints faster than they can replay them within the default, for example after a node stayed down for a long time",
