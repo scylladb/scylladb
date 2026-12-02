@@ -697,14 +697,13 @@ future<> sstables_loader::load_new_sstables(sstring ks_name, sstring cf_name,
             ks_name, cf_name, load_and_stream_desc, primary, skip_cleanup, skip_reshape, scope);
     try {
         if (load_and_stream) {
-            ::table_id table_id;
-            std::vector<std::vector<sstables::shared_sstable>> sstables_on_shards;
+            auto table_id = _db.local().find_uuid(ks_name, cf_name);
             // Load-and-stream reads the entire content from SSTables, therefore it can afford to discard the bloom filter
             // that might otherwise consume a significant amount of memory.
             sstables::sstable_open_config cfg {
                 .load_bloom_filter = false,
             };
-            std::tie(table_id, sstables_on_shards) = co_await replica::distributed_loader::get_sstables_from_upload_dir(_db, ks_name, cf_name, cfg);
+            auto sstables_on_shards = co_await replica::distributed_loader::get_sstables_from_upload_dir(_db, table_id, cfg);
             co_await container().invoke_on_all([&sstables_on_shards, table_id, primary, scope] (sstables_loader& loader) mutable -> future<> {
                 co_await loader.load_and_stream(table_id, std::move(sstables_on_shards[this_shard_id()]), primary_replica_only(primary), true, scope, {});
             });
@@ -800,7 +799,8 @@ future<> sstables_loader::download_and_stream(download_progress& progress, const
 
     auto ep_type = _storage_manager.get_endpoint_type(location.endpoint);
     std::vector<seastar::abort_source> shard_aborts(this_smp_shard_count());
-    auto [ table_id, sstables_on_shards ] = co_await replica::distributed_loader::get_sstables_from_object_store(_db, ks, cf, sstable_names, [&] {
+    auto table_id = _db.local().find_uuid(ks, cf);
+    auto sstables_on_shards = co_await replica::distributed_loader::get_sstables_from_object_store(_db, table_id, sstable_names, [&] {
         return data_dictionary::make_object_storage_options(location.endpoint, ep_type, location.bucket, location.prefix, &shard_aborts[this_shard_id()]);
     }, cfg);
     llog.debug("Streaming sstables from {}", location);
@@ -1023,15 +1023,13 @@ future<> sstables_loader::download_tablet_sstables(locator::global_tablet_id tid
     std::vector<seastar::abort_source> shard_aborts(this_smp_shard_count());
 
     auto sstables_on_shards = co_await map_reduce(toc_names_by_prefix, [&] (auto ent) {
-        return replica::distributed_loader::get_sstables_from_object_store(_db, s->ks_name(), s->cf_name(),
+        return replica::distributed_loader::get_sstables_from_object_store(_db, tid.table,
                 std::move(ent.second), [&, prefix = std::move(ent.first)] {
                     return data_dictionary::make_object_storage_options(snapshot_info.location.endpoint, ep_type, snapshot_info.location.bucket, prefix,
                             &shard_aborts[this_shard_id()],
                             in_place ? data_dictionary::storage_options::object_storage_layout::unified
                                      : data_dictionary::storage_options::object_storage_layout::foreign);
-                }, cfg).then_unpack([] (table_id, auto sstables) {
-                    return make_ready_future<std::vector<sstables_col>>(std::move(sstables));
-                });
+                }, cfg);
     }, std::vector<prefix_sstables>(this_smp_shard_count()), [&] (std::vector<prefix_sstables> a, std::vector<sstables_col> b) {
         // We can't move individual elements of b[i], because these
         // are lw_shared_ptr-s collected on another shard. So we move
