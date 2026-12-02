@@ -52,6 +52,7 @@ namespace sstables {
 class filesystem_storage final : public sstables::storage {
     mutable opened_directory _base_dir;
     mutable opened_directory _dir;
+    const std::vector<sstring>& _data_file_directories;
     std::optional<std::filesystem::path> _temp_dir; // Valid while the sstable is being created, until sealed
 
 private:
@@ -86,10 +87,13 @@ private:
     }
 
 public:
-    explicit filesystem_storage(sstring dir, sstable_state state)
+    explicit filesystem_storage(sstring dir, sstable_state state, const std::vector<sstring>& data_file_directories)
         : _base_dir(dir)
         , _dir(make_path(dir, state))
-    {}
+        , _data_file_directories(data_file_directories)
+    {
+        (void)_data_file_directories;
+    }
 
     virtual future<> seal(const sstable& sst) override;
     virtual future<> snapshot(const sstable& sst, sstring tag, incremental_backup incremental) const override;
@@ -1638,11 +1642,11 @@ future<snapshot_details> get_snapshot_dir_details(fs::path snapshot_dir, fs::pat
 
 std::unique_ptr<sstables::storage> try_make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state) {
     return std::visit(overloaded_functor {
-        [state] (const data_dictionary::storage_options::local& loc) mutable -> std::unique_ptr<sstables::storage> {
+        [state, &manager] (const data_dictionary::storage_options::local& loc) mutable -> std::unique_ptr<sstables::storage> {
             if (loc.dir.empty()) {
                 return nullptr;
             }
-            return std::make_unique<sstables::filesystem_storage>(loc.dir.native(), state);
+            return std::make_unique<sstables::filesystem_storage>(loc.dir.native(), state, manager.get_config().data_file_directories);
         },
         [&] (const data_dictionary::storage_options::object_storage& os) mutable -> std::unique_ptr<sstables::storage> {
             if (s_opts.is_s3_type()) {
