@@ -92,6 +92,7 @@ private:
 
     class replica_selector;
     struct operation_ctx;
+    class request_group;
     // `needs_leader` says whether the request has to be executed by the raft group's
     // leader, which is true for writes and linearizable reads and false for a read that
     // is served from local storage. It decides both where the request may run and, when
