@@ -175,14 +175,16 @@ distributed_loader::make_sstables_available(sstables::sstable_directory& dir, re
 }
 
 future<>
-distributed_loader::process_upload_dir(sharded<replica::database>& db, sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, sstring ks, sstring cf, bool skip_cleanup, bool skip_reshape) {
-    const auto& rs = db.local().find_keyspace(ks).get_replication_strategy();
+distributed_loader::process_upload_dir(sharded<replica::database>& db, sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, table_id id, bool skip_cleanup, bool skip_reshape) {
+    const auto& rs = db.local().find_keyspace(db.local().find_schema(id)->ks_name()).get_replication_strategy();
     if (rs.is_per_table()) {
         on_internal_error(dblog, "process_upload_dir is not supported with tablets");
     }
 
-    return seastar::async([&db, &vb, &vbw, ks = std::move(ks), cf = std::move(cf), skip_cleanup, skip_reshape] {
-        auto global_table = get_table_on_all_shards(db, ks, cf).get();
+    return seastar::async([&db, &vb, &vbw, id, skip_cleanup, skip_reshape] {
+        auto global_table = get_table_on_all_shards(db, id).get();
+        const auto& ks = global_table->schema()->ks_name();
+        const auto& cf = global_table->schema()->cf_name();
 
         sharded<sstables::sstable_directory> directory;
         directory.start(global_table.as_sharded_parameter(),

@@ -97,7 +97,7 @@ public:
     static future<std::vector<std::vector<sstables::shared_sstable>>>
             get_sstables_from_object_store(sharded<replica::database>& db, table_id id, std::vector<sstring> sstables,
                     storage_options_maker make_storage_options, sstables::sstable_open_config cfg);
-    static future<> process_upload_dir(sharded<replica::database>& db, sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, sstring ks_name, sstring cf_name, bool skip_cleanup, bool skip_reshape);
+    static future<> process_upload_dir(sharded<replica::database>& db, sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, table_id id, bool skip_cleanup, bool skip_reshape);
 };
 
 }
