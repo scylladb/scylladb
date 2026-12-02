@@ -365,12 +365,15 @@ private:
     shared_future<> _stale_pending_writes{make_ready_future<>()};
 private:
     using singular_read_executors = utils::small_vector<std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>, 1>;
-    future<result<coordinator_query_result>> query_singular(lw_shared_ptr<query::read_command> cmd,
+    future<result<coordinator_query_result>> query_singular(schema_ptr schema,
+            lw_shared_ptr<query::read_command> cmd,
             dht::partition_range_vector&& partition_ranges,
             db::consistency_level cl,
             coordinator_query_options optional_params);
     // Appends to exec a read executor for each range in partition_ranges, which must all be singular.
+    // schema is the schema of cmd.
     result<> make_singular_read_executors(singular_read_executors& exec,
+            const schema_ptr& schema,
             const lw_shared_ptr<query::read_command>& cmd,
             dht::partition_range_vector& partition_ranges,
             db::consistency_level cl,

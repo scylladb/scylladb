@@ -6547,6 +6547,7 @@ void storage_proxy::handle_read_error(std::variant<exceptions::coordinator_excep
 
 [[gnu::noinline]]
 result<> storage_proxy::make_singular_read_executors(singular_read_executors& exec,
+        const schema_ptr& schema,
         const lw_shared_ptr<query::read_command>& cmd,
         dht::partition_range_vector& partition_ranges,
         db::consistency_level cl,
@@ -6554,8 +6555,6 @@ result<> storage_proxy::make_singular_read_executors(singular_read_executors& ex
     // Out of line, so that the temporaries of get_read_executor() live on the
     // stack and not in the coroutine frame of query_singular().
     exec.reserve(partition_ranges.size());
-
-    schema_ptr schema = local_schema_registry().get(cmd->schema_version);
 
     replica::table& table = _db.local().find_column_family_of(*schema);
     auto erm = table.get_effective_replication_map();
@@ -6625,12 +6624,13 @@ execute_singular_reads(std::span<singular_read> reads, const query::read_command
 }
 
 future<result<storage_proxy::coordinator_query_result>>
-storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
+storage_proxy::query_singular(schema_ptr schema,
+        lw_shared_ptr<query::read_command> cmd,
         dht::partition_range_vector&& partition_ranges,
         db::consistency_level cl,
         storage_proxy::coordinator_query_options query_options) {
     singular_read_executors exec;
-    if (auto r = make_singular_read_executors(exec, cmd, partition_ranges, cl, query_options); !r) {
+    if (auto r = make_singular_read_executors(exec, schema, cmd, partition_ranges, cl, query_options); !r) {
         co_return std::move(r).as_failure();
     }
 
@@ -7101,7 +7101,8 @@ storage_proxy::do_query(schema_ptr s,
 
         if (query::is_single_partition(partition_ranges[0])) { // do not support mixed partitions (yet?)
             try {
-                return query_singular(cmd,
+                return query_singular(std::move(s),
+                        cmd,
                         std::move(partition_ranges),
                         cl,
                         std::move(query_options)).finally([lc, p] () mutable {
