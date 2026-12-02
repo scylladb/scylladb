@@ -1312,16 +1312,30 @@ future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::gr
     // can't be destroyed meanwhile: a deletion runs only after the start that calls this.
     abort_on_expiry aoe(lowres_clock::now() + std::chrono::seconds(60));
     const auto stop_sub = utils::chain_abort_source(aoe.abort_source(), _as);
+    // On the replica elected leader, the wait lasts until the leader has applied its log. A child
+    // may apply its log only once its parent applies end_resize, so for a child we wait only until
+    // it knows a leader.
+    const bool is_child = bool(_resize_tracker.get_parent_group(id));
     while (auto holder = g.try_hold()) {
         auto srv = raft_server(state, std::move(*holder));
-        auto res = srv.begin_mutate(aoe.abort_source());
-        auto* w = get_if<raft_server::need_wait_for_leader>(&res);
-        if (!w) {
-            co_return;
+        future<> f = make_ready_future<>();
+        if (is_child) {
+            if (srv.server().current_leader()) {
+                co_return;
+            }
+            logger.debug("The raft group of tablet {}, group id {}, waits for its first leader: no leader is known.",
+                    tablet, id);
+            f = co_await coroutine::as_future(srv.server().wait_for_leader(&aoe.abort_source()));
+        } else {
+            auto res = srv.begin_mutate(aoe.abort_source());
+            auto* w = get_if<raft_server::need_wait_for_leader>(&res);
+            if (!w) {
+                co_return;
+            }
+            logger.debug("The raft group of tablet {}, group id {}, waits for its first leader: {}.", tablet, id,
+                    srv.server().current_leader() ? "its leader state isn't ready yet" : "no leader is known");
+            f = co_await coroutine::as_future(std::move(w->future));
         }
-        logger.debug("The raft group of tablet {}, group id {}, waits for its first leader: {}.", tablet, id,
-                srv.server().current_leader() ? "its leader state isn't ready yet" : "no leader is known");
-        auto f = co_await coroutine::as_future(std::move(w->future));
         if (f.failed()) {
             auto ex = f.get_exception();
             if (_as.abort_requested()) {
