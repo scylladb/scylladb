@@ -13,6 +13,7 @@
 #include "locator/tablet_metadata_guard.hh"
 #include "message/messaging_service.hh"
 #include "service/raft/raft_group_registry.hh"
+#include "service/strong_consistency/state_machine.hh"
 #include "service/strong_consistency/table_metrics.hh"
 #include "service/topology_guard.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
@@ -182,6 +183,11 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
         // Populated only when this node thinks it's a tablet raft group leader.
         std::optional<leader_info> leader_info = std::nullopt;
+        // The timestamps which a leader of this group hands out must be higher than this minimum
+        // timestamp. Neither the log nor the snapshot descriptor carries it to a new leader, so every
+        // replica keeps its own, whether it leads the group or not.
+        api::timestamp_type min_leader_timestamp = api::min_timestamp;
+
         condition_variable leader_info_cond = condition_variable();
         future<> leader_info_updater = make_ready_future<>();
 
@@ -189,6 +195,10 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         // coordinator retries a failed attempt on every replica, and the retry supersedes
         // the calls of the previous attempt that are still running.
         lw_shared_ptr<abort_source> migration_rpc_as;
+
+        // Set on a parent which a finalized resize took out of the tablet map, while its deletion
+        // waits for the requests which may still resolve it.
+        bool retiring = false;
     };
 
     netw::messaging_service& _ms;
@@ -201,6 +211,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     gms::gossiper& _gossiper;
     db::raft_commitlog_replay_buffer& _raft_replay_buffer;
     raft_resize_tracker& _resize_tracker;
+    state_machine_map _state_machines;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
     // with, so that two entries can never register colliding series.
@@ -229,6 +240,9 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // without waiting for the next tick, and broken when the shard stops.
     condition_variable _colocation_cond;
     future<> _leader_colocator = make_ready_future<>();
+
+    // The fibers which run in the background, joined when the shard stops.
+    gate _background_fibers;
 
     // Should be called on the shard that hosts the Raft group
     future<> start_raft_group(locator::global_tablet_id tablet,
@@ -267,6 +281,12 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         log_disposition disposition, bool clean_up = false);
 
     void schedule_raft_groups_deletion(bool all, log_disposition disposition);
+
+    // Deletes `id`, a parent which a finalized resize took out of the tablet map, once no request
+    // can still resolve it. A request pins the token metadata it resolved its group from, so the
+    // deletion waits until every version older than the current one is released. Runs in the
+    // background.
+    future<> retire_resized_group(raft::group_id id);
 
     // Queues a start or deletion of the group's raft::server behind the
     // previous one; at most one control operation runs per group. `op` is
@@ -392,6 +412,9 @@ public:
     // The raft_server instance is used to submit write commands and perform read_barrier() before reads.
     future<raft_server> acquire_server(table_id table_id, raft::group_id group_id, abort_source& as);
 
+    // Returns whether the group is undergoing a resize and its children should handle its requests.
+    bool should_handoff_requests(raft::group_id group_id) const;
+
     // Called during node boot. Starts all raft::server instances corresponding
     // to the latest group0 state in the background.
     void start();
@@ -481,6 +504,10 @@ public:
     struct ok {};
     using begin_read_result = std::variant<ok, raft::not_a_leader, need_wait_for_leader>;
     begin_read_result begin_read(abort_source&);
+
+    // Makes every timestamp which a leader of this group on this node hands out from now on higher
+    // than `ts`.
+    void advance_leader_timestamp(api::timestamp_type ts);
 };
 
 } // namespace service::strong_consistency

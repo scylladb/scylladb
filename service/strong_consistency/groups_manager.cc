@@ -202,7 +202,8 @@ auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
         // so callers wait on leader_info_cond until their own deadline fires.
         return need_wait_for_leader{wait_with_abort_source(_state.leader_info_cond, as)};
     }
-    const auto new_ts = std::max(leader_clock_now(), _state.leader_info->last_timestamp + 1);
+    const auto new_ts = std::max({leader_clock_now(), _state.leader_info->last_timestamp + 1,
+            _state.min_leader_timestamp + 1});
     _state.leader_info->last_timestamp = new_ts;
     return timestamp_with_term{new_ts, term};
 }
@@ -219,6 +220,13 @@ auto raft_server::begin_read(abort_source& as) -> begin_read_result {
         return raft::not_a_leader{leader};
     }
     return ok{};
+}
+
+void raft_server::advance_leader_timestamp(api::timestamp_type ts) {
+    _state.min_leader_timestamp = std::max(_state.min_leader_timestamp, ts);
+    if (_state.leader_info) {
+        _state.leader_info->last_timestamp = std::max(_state.leader_info->last_timestamp, ts);
+    }
 }
 
 groups_manager::groups_manager(netw::messaging_service& ms, 
@@ -284,7 +292,8 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         *commitlog, tablet.table, std::move(replayed_data),
         [this](db::cf_id_type id, db::replay_position pos) { request_flush(id, pos); });
 
-    auto state_machine = make_state_machine(tablet, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
+    auto state_machine = make_state_machine(tablet, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, _state_machines,
+            std::move(apply_stats));
 
     auto& state_machine_ref = *state_machine;
     auto rpc = std::make_unique<rpc_impl>(state_machine_ref, _ms, _raft_gr.failure_detector(), group_id, my_id,
@@ -528,6 +537,23 @@ std::optional<raft_server> groups_manager::try_acquire_server(raft_group_state& 
     return raft_server(state, std::move(*h));
 }
 
+future<> groups_manager::retire_resized_group(raft::group_id id) {
+    logger.info("retire_resized_group(): group id {}: waiting until no request can resolve it", id);
+    const shared_future<> stale_versions(_db.get_shared_token_metadata().stale_versions_in_use());
+    auto f = co_await coroutine::as_future(stale_versions.get_future(_as));
+    if (f.failed()) {
+        // The manager is stopping, and the shard deletes every group itself when it stops.
+        f.ignore_ready_future();
+        co_return;
+    }
+    // The parent is gone for good, because its resize replaced it or its table was dropped, so we
+    // erase what it persisted. Its state is still here and has no tablet, because no tablet map
+    // names the parent again, and only a shutdown deletes it otherwise, which aborts the wait above
+    // first.
+    logger.debug("Deleting raft group {} because a resize replaced it or its table was dropped.", id);
+    schedule_raft_group_deletion(id, _raft_groups.at(id), log_disposition::release, true);
+}
+
 static table_metrics::reporting table_metrics_reporting(const db::config& cfg) {
     if (cfg.enable_keyspace_column_family_metrics()) {
         return table_metrics::reporting::per_shard;
@@ -554,14 +580,22 @@ void groups_manager::schedule_raft_groups_deletion(bool all, log_disposition dis
         const auto next = std::next(it);
         auto& [group_id, group_state] = *it;
         if (all || !group_state.has_tablet) {
-            if (!group_state.gate->is_closed()) {
-                logger.debug("Deleting raft group {} because {}.", group_id,
-                        all ? "the node is shutting down" : "its tablet left this shard, a resize replaced it, or its table was dropped");
+            if (!all && _resize_tracker.is_resizing(group_id)) {
+                if (!group_state.retiring && !_background_fibers.is_closed()) {
+                    logger.debug("Deferring the deletion of raft group {}, which a resize replaced or whose table "
+                            "was dropped, until no request can resolve it.", group_id);
+                    group_state.retiring = true;
+                    (void)try_with_gate(_background_fibers, [this, group_id] {
+                        return retire_resized_group(group_id);
+                    });
+                }
+            } else {
+                if (!group_state.gate->is_closed()) {
+                    logger.debug("Deleting raft group {} because {}.", group_id,
+                            all ? "the node is shutting down" : "its tablet left this shard or its table was dropped");
+                }
+                schedule_raft_group_deletion(group_id, group_state, disposition);
             }
-            // A resizing parent which the tablet map dropped is gone for good: its resize replaced
-            // it, or its table was dropped. A shutdown keeps what it persisted, which a restart in
-            // the middle of the resize needs.
-            schedule_raft_group_deletion(group_id, group_state, disposition, !all && _resize_tracker.is_resizing(group_id));
         }
         it = next;
     }
@@ -839,9 +873,14 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
             const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
             // The leadership may have changed during the barrier. The next pass re-checks
             // it without yielding, so a stale value is never handed out.
+            //
+            // The minimum timestamp covers what the stored data cannot. For a child of a resize, these
+            // are the writes of its parent which this replica has not applied yet, and every write of
+            // the child has to sort after them.
             state.leader_info = leader_info {
                 .term = current_term,
-                .last_timestamp = std::max(*last_timestamp, truncate.truncated_at)
+                .last_timestamp = std::max({*last_timestamp, truncate.truncated_at,
+                        state.min_leader_timestamp})
             };
             logger.debug("leader_info_updater({}, group_id={}): read_barrier() completed, "
                 "new leader term {}, last_timestamp {}",
@@ -1220,7 +1259,11 @@ void groups_manager::schedule_raft_group_start(global_tablet_id tablet, raft::gr
             state.metrics->add_server(*state.server);
         }
         state.leader_info_updater = leader_info_updater(state, tablet.table, id, range);
-        co_await wait_for_first_leader(tablet, id, state, *g);
+        // On the replica elected leader, the wait lasts until the leader has applied its log. A child
+        // may apply its log only once its parent applies end_resize, so we do not wait for a child.
+        if (!_resize_tracker.get_parent_group(id)) {
+            co_await wait_for_first_leader(tablet, id, state, *g);
+        }
 
         // If a restart is already queued behind us, the group isn't started yet; that
         // start will unlink the state.
@@ -1262,6 +1305,61 @@ future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::gr
             co_return;
         }
     }
+}
+
+// Test-only: appends `kind` to the log of the group served by `parent` if this node leads it, and
+// waits until it is applied here.
+static future<> append_resize_marker(raft_server& parent, raft::group_id parent_gid, resize_marker_kind kind,
+        abort_source& as) {
+    // Only the parent's leader gives the marker its timestamp, from the clock its writes take
+    // theirs from.
+    auto disposition = parent.begin_mutate(as);
+    const auto* ts = get_if<raft_server::timestamp_with_term>(&disposition);
+    if (!ts) {
+        co_return;
+    }
+    raft::command raft_cmd;
+    ser::serialize(raft_cmd, raft_command{.change = resize_marker{.kind = kind, .timestamp = ts->timestamp}});
+    logger.info("append_resize_marker: appending {} to raft group {}", kind, parent_gid);
+    co_await parent.server().add_entry(std::move(raft_cmd), raft::wait_type::committed, &as);
+    // We wait until the marker is applied, so that a write which found start_resize not yet
+    // applied is appended before end_resize.
+    co_await parent.server().read_barrier(&as);
+}
+
+// Test-only: while the sc_inject_resize_markers injection is enabled, appends start_resize to the
+// log of `parent_gid` on the first message to the injection and end_resize on the second, so that a
+// test can hold a resize between the two.
+static future<> inject_resize_markers(raft::group_id parent_gid, abort_source& as,
+        noncopyable_function<std::optional<raft_server>()> acquire_parent) {
+    static constexpr std::string_view injection = "sc_inject_resize_markers";
+    co_await utils::get_local_injector().inject(injection, [&] (auto& handler) -> future<> {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+        for (const auto kind : {resize_marker_kind::start_resize, resize_marker_kind::end_resize}) {
+            co_await handler.wait_for_message(deadline, &as);
+            // Disabling the injection releases the wait without a message.
+            if (!utils::get_local_injector().is_enabled(injection)) {
+                co_return;
+            }
+            if (auto parent = acquire_parent()) {
+                co_await append_resize_marker(*parent, parent_gid, kind, as);
+            }
+        }
+    });
+}
+
+// Test-only: runs inject_resize_markers() for `parent_gid` in the background under `fibers`, if
+// the injection is enabled.
+static void maybe_inject_resize_markers(raft::group_id parent_gid, gate& fibers, abort_source& as,
+        noncopyable_function<std::optional<raft_server>()> acquire_parent) {
+    if (!utils::get_local_injector().is_enabled("sc_inject_resize_markers")) {
+        return;
+    }
+    (void)try_with_gate(fibers, [parent_gid, &as, acquire_parent = std::move(acquire_parent)] () mutable {
+        return inject_resize_markers(parent_gid, as, std::move(acquire_parent));
+    }).handle_exception([parent_gid] (std::exception_ptr ex) {
+        logger.info("inject_resize_markers: group {}: {}", parent_gid, ex);
+    });
 }
 
 void groups_manager::update(token_metadata_ptr new_tm) {
@@ -1331,12 +1429,29 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             // another in which this group is the parent.
             if (_resize_tracker.get_parent_group(id)) {
                 logger.debug("update(): group {} is no longer a child, dropping its mapping", id);
+                // From now on the child takes writes directly, and they have to sort after every write of
+                // its parent, so they have to use timestamps higher than end_resize_ts.
+                if (const auto end_resize_ts = _resize_tracker.parent_end_resize_timestamp(id)) {
+                    auto& child_state = _raft_groups[id];
+                    child_state.min_leader_timestamp = std::max(child_state.min_leader_timestamp, *end_resize_ts);
+                }
                 _resize_tracker.erase_group(id);
             }
 
             // A resize this replica has observed only ever ends by the tablet map being replaced,
             // which takes the parent's tablet away and has its teardown drop the state.
             if (tablet_map.has_raft_resize_info(tid)) {
+                // Test-only. The tracker has no children of the parent until this replica learns of
+                // the resize.
+                if (_resize_tracker.get_replacement_groups(id).empty()) {
+                    maybe_inject_resize_markers(id, _background_fibers, _as, [this, id] () -> std::optional<raft_server> {
+                        const auto it = _raft_groups.find(id);
+                        if (it == _raft_groups.end() || !it->second.gate) {
+                            return std::nullopt;
+                        }
+                        return try_acquire_server(it->second);
+                    });
+                }
                 _resize_tracker.set_replacement_groups(id, tablet_map.get_raft_resize_info(tid).new_gids);
                 for (const auto new_gid : tablet_map.get_raft_resize_info(tid).new_gids) {
                     tablet_groups.push_back(tablet_group_info{tid, new_gid, id});
@@ -1429,6 +1544,10 @@ future<raft_server> groups_manager::acquire_server(table_id table_id, raft::grou
     return state.server_control_op.get_future(as).then([&state, h = std::move(*h)] mutable {
         return raft_server(state, std::move(h));
     });
+}
+
+bool groups_manager::should_handoff_requests(raft::group_id group_id) const {
+    return _resize_tracker.should_handoff_requests(group_id);
 }
 
 void groups_manager::set_priority_members(raft_group_state& state, raft::group_id gid, std::vector<raft::server_id> members) {
@@ -1652,6 +1771,8 @@ future<> groups_manager::stop_shard() {
         co_await _raft_groups.begin()->second.server_control_op.get_future();
     }
     _started = false;
+
+    co_await _background_fibers.close();
 
     logger.info("stop_shard() completed");
 }
