@@ -644,6 +644,18 @@ which apply to every node, and take effect without a restart. For example:
 * ``object_storage_page_cache_size_in_mb`` (default 0): the most disk space, in
   MiB, which each node's cache may take, in the same way. If both options are
   set, the lower limit applies; ``0`` means no such limit.
+* ``object_storage_page_cache_hit_filter_size_in_kb`` (default 16384, i.e., 16
+  MiB): the cache records, for choosing which pages to evict, when its pages are
+  read - but to save writes, each shard records each page's read only once in a
+  round of eviction. For that, it remembers the pages in memory, in about 1.2
+  bytes per page, for as many pages as its cache can hold - but in at most this
+  much memory per shard (16 MiB hold about 13 million pages), allocated only
+  when a page is first read from the cache. It needs to hold the distinct pages
+  which are read in a round of eviction, not all the cached pages: the reads of
+  the pages beyond it are recorded every time. ``0`` records every read. It
+  also forgets the pages when an eighth of the time for which the cache keeps a
+  page which isn't read has passed, and records their next reads again - so a
+  page which is read all the time doesn't seem to have been read long ago.
 * ``object_storage_page_cache_space_amplification_limit`` (default 1.2): the
   most disk space which the cache's SSTables take, as a multiple of the space
   which its pages need, before the cache compacts them: see

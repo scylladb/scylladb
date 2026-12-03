@@ -68,8 +68,9 @@ Each shard's cache has a background fiber (`evict_in_background()`). When the
 node starts, it waits until the cache's tables are loaded, and counts the
 cache's bytes (`recount_cache()`). Then it wakes up every 10 seconds, or as
 soon as the cache grows over its limit or must be counted again, and does the
-periodic work described below: it recounts the cache when needed, flushes
-`pagecache_hits`, and starts the compactions of `pagecache`, one at a time.
+periodic work described below: it recounts the cache when needed, empties the
+filter of hits when it is old, flushes `pagecache_hits`, and starts the
+compactions of `pagecache`, one at a time.
 
 The count of the cache's bytes finds pages only through their rows in
 `pagecache_hits`. An eviction pass (see "Eviction") reads both tables, so it
@@ -563,11 +564,43 @@ within its limit even if all of its pages are hit all the time.
 
 #### Recording hits
 
-A read records its hits as writes to the memtable of `pagecache_hits`, which is
-flushed later, in the background. Like the writes of the pages which a read
-caches, they wait when memtables take too much memory, until the read's timeout
-(see "Which reads populate the cache"). A hit which isn't recorded only makes
-the choice of pages to evict less accurate.
+To save writes, each shard remembers which pages it recorded a hit of since the
+last pass started, and doesn't write their hits again - so a page's last hit is
+known only to within a pass. It remembers them in a Bloom filter, of about 1.2
+bytes per page, sized for the pages which the cache can hold, in at most
+`object_storage_page_cache_hit_filter_size_in_kb` of memory: the filter needs
+to hold the distinct pages hit in a pass, not all the pages, so its memory is
+set rather than a number of pages, and the hits of the pages beyond it are
+recorded every time. About 1% of the pages which the filter doesn't hold seem
+to be in it, so their first hit isn't recorded, and they may be evicted a pass
+early. A page cached while it is in the filter is written with a hit, because
+the filter can't forget it. The filter is allocated only at the first hit, so a
+node which never uses the cache doesn't pay for it.
+
+The filter is emptied, with a new seed, when a pass starts - so the same
+pages aren't misjudged in every pass - but not only then. A pass starts only
+when the cache is full, which may take days, and until then the filter would
+record only the first hit of each page: a page which is read all the time
+would look older than a page which was read once, recently, and the first
+pass would evict it. So the background fiber also empties the filter when it
+is older than an eighth of the span of time whose hits eviction orders
+(`maybe_reset_hit_filter()`): the age of the last pass's cutoff, or the time
+since the cache started, while no pass evicted pages by their hits - but at
+least a minute. As the span grows, the filter is emptied more rarely, which
+bounds the writes of the hits of pages which are read all the time.
+
+The filter assumes pages of 2 KiB on average, and is emptied and sized again
+when the cache's configured limit or the option changes. With the option set
+to 0, every hit is recorded - as it is while a large filter is being
+allocated, in the background, and if its allocation fails, until the filter
+is next emptied.
+
+A read records the hits which it doesn't skip as writes to the memtable of
+`pagecache_hits`, which is flushed later, in the background. Like the writes of
+the pages which a read caches, they wait when memtables take too much memory,
+until the read's timeout (see "Which reads populate the cache"). A page is
+remembered in the filter only once its hit was written, so a hit which isn't
+recorded is recorded at the page's next hit.
 
 #### Counting the cache's bytes
 

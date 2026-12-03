@@ -34,6 +34,7 @@
 #include "sstables/hyperloglog.hh"
 #include "sstables/object_storage_page_cache.hh"
 #include "utils/UUID.hh"
+#include "utils/chunked_vector.hh"
 #include "utils/disk_space_monitor.hh"
 
 class column_definition;
@@ -226,6 +227,80 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // the pass read (see replace_ages()), until the next pass reads it.
     static constexpr size_t max_hit_added = 1024;
     std::map<db_clock::time_point, uint64_t> _hit_added;
+    // The last eviction pass evicts the pages which were last hit before
+    // this time (see choose_cutoffs()) - none if it is min(), and all of
+    // them if it is max().
+    db_clock::time_point _cutoff = db_clock::time_point::min();
+
+    // The pages whose hits were recorded since the last eviction pass
+    // started. Another hit of such a page isn't recorded, to save writes: a
+    // page which is read many times is written at most once per pass. So a
+    // page's recorded last hit is its first hit in the last pass in which
+    // it was hit, which makes the order in which pages are evicted accurate
+    // only to within a pass.
+    //
+    // They are remembered in a Bloom filter, of 10 bits per page with 7 hash
+    // functions - about 1.2 bytes per page, rather than tens of bytes for a
+    // set of the pages' keys - so it remembers all the pages hit in a pass,
+    // not just a few of them. But about 1% of the pages which it doesn't
+    // hold seem to be in it: the first hit of such a page in a pass isn't
+    // recorded, so the page keeps the last hit it had - from an earlier
+    // pass, or none - and it may be evicted a pass earlier than it should.
+    // The filter is emptied, with a new seed, when an eviction pass starts,
+    // so the same pages aren't misjudged on every pass.
+    //
+    // But a pass starts only when the cache is full, so until it first fills
+    // - which may take days - the filter would hold every page hit since the
+    // cache started, and record only its first hit: a page which is read all
+    // the time would keep the hit of its first read, and look older than a
+    // page which was read once, recently - and the first pass which evicts
+    // pages which were hit would evict it first. So the filter is also
+    // emptied when it is older than an eighth of the span of time whose hits
+    // eviction must order (see maybe_reset_hit_filter()): the age of the last
+    // pass's cutoff (see _cutoff), or the time since the cache started, while
+    // no pass evicted pages by their hits. So a page which is read all the
+    // time is recorded as hit within an eighth of that span, much later than
+    // the cutoff. And as the span grows, the filter
+    // is emptied ever more rarely, which bounds the writes of the hits of
+    // pages which are read all the time: the time since the cache started
+    // grows by an eighth with each reset, so a cache which fills in a month
+    // empties its filter about 80 times. Its bits are
+    // in a chunked_vector, which allocates small chunks, not one large array
+    // - which may fail or stall when memory is fragmented.
+    //
+    // The filter is sized for as many pages as the cache can hold (see
+    // hit_filter_pages()), in at most the memory of
+    // object_storage_page_cache_hit_filter_size_in_kb, and emptied and sized
+    // again when these settings change. When it holds that many pages, more
+    // pages aren't added to it, which would make it misjudge more pages: their
+    // hits are recorded every time. A Bloom filter can't forget a page, so a
+    // page which is cached while it is in the filter - cached again after it
+    // was evicted, say - is written with a hit now (see do_put_page()), rather
+    // than with its next hit.
+    struct page_key {
+        utils::UUID sstable;
+        sstables::component_type component;
+        uint64_t offset;
+    };
+    utils::chunked_vector<uint64_t> _hit_filter;
+    // How many pages the filter is sized for, how many it holds, and the
+    // seed of its hash functions.
+    uint64_t _hit_filter_pages = 0;
+    uint64_t _hit_filter_size = 0;
+    uint64_t _hit_filter_seed = 0;
+    // Whether a page was hit. Until then, the filter takes no memory - on a
+    // node which has no keyspace with disk_cache, never. The first hit sizes
+    // it, only once (see remember_hit()).
+    bool _hit_filter_needed = false;
+    // When the filter was last emptied, and when the cache started.
+    db_clock::time_point _hit_filter_reset_at = db_clock::now();
+    db_clock::time_point _started_at = db_clock::now();
+    // The most memory, in KiB, which the filter takes. 0 means to record
+    // every hit.
+    uint64_t _hit_filter_size_in_kb;
+    // Follows the cluster config option which is _hit_filter_size_in_kb,
+    // like _size_in_mb_registration.
+    std::optional<cluster_config_manager::config_callback_registration> _hit_filter_size_in_kb_registration;
     // Follows the cluster config option which is _space_amplification_limit,
     // like _size_in_mb_registration.
     std::optional<cluster_config_manager::config_callback_registration> _space_amplification_limit_registration;
@@ -473,14 +548,18 @@ public:
 
     // A cache whose settings are cluster config options - its limit is
     // object_storage_page_cache_disk_fraction of the local disk, or
-    // object_storage_page_cache_size_in_mb - which it follows while the
-    // cluster config manager is plugged in (see plug_cluster_config()).
+    // object_storage_page_cache_size_in_mb, and the memory of the filter of
+    // the pages whose hits it recorded is
+    // object_storage_page_cache_hit_filter_size_in_kb - which it follows
+    // while the cluster config manager is plugged in (see
+    // plug_cluster_config()).
     object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp);
     ~object_storage_page_cache_table();
-    // A cache of the given size, for tests - which limits the bytes of its
-    // pages, unless it is told to measure the disk space of its tables (see
-    // set_measures_disk()).
-    object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp, uint64_t size_in_mb);
+    // A cache with the given settings, for tests - which limits the bytes of
+    // its pages, unless it is told to measure the disk space of its tables
+    // (see set_measures_disk()).
+    object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp, uint64_t size_in_mb,
+            uint64_t hit_filter_size_in_kb);
 
     // The cache's life cycle: start() starts the background fiber which
     // evicts pages when this shard's cache is too large, which runs in the
@@ -531,9 +610,10 @@ public:
     // which tells the caches of all the shards of the disk's usage, until
     // drain() (see apply_disk_space()).
     void plug_disk_space_monitor(utils::disk_space_monitor& dsm);
-    // Follows the local disk's capacity. Called by the disk space monitor
-    // (see plug_disk_space_monitor()), and by tests.
-    void apply_disk_space(const std::filesystem::space_info& space) noexcept;
+    // Follows the local disk's capacity - which the limit, and the size of
+    // the filter of the pages whose hits were recorded, depend on. Called by
+    // the disk space monitor (see plug_disk_space_monitor()), and by tests.
+    future<> apply_disk_space(const std::filesystem::space_info& space);
     // This shard's limit of the disk space of the cache's tables, in bytes,
     // or 0 if the cache is unlimited: its share of the lower of the
     // configured limits (see _size_in_mb). For metrics, and tests.
@@ -624,6 +704,14 @@ public:
     static constexpr size_t age_buckets = 1 + 4 * 48;
     static int64_t age_bucket_start(size_t i);
     static size_t age_bucket(int64_t age_ms);
+    // Empties the filter of pages hit in a pass if, at the given time, it is
+    // older than its lifetime (see _hit_filter). Called by the background
+    // fiber at least once per flush_period, and by tests.
+    future<> maybe_reset_hit_filter(db_clock::time_point now = db_clock::now());
+    // The memory of the filter of pages hit in a pass. For tests.
+    size_t hit_filter_memory() const noexcept {
+        return _hit_filter.size() * sizeof(uint64_t);
+    }
     // Flushes this shard's memtable of pagecache_hits, if pages were written
     // since it was last flushed, and pagecache's memtable was sealed - to be
     // flushed - after the first of them was written (see the comment in the
@@ -693,6 +781,7 @@ private:
     // plug_cluster_config()).
     future<> set_size_in_mb(uint64_t size_in_mb);
     future<> set_disk_fraction(double disk_fraction);
+    future<> set_hit_filter_size_in_kb(uint64_t hit_filter_size_in_kb);
     future<> set_space_amplification_limit(double space_amplification_limit);
     future<> set_eviction_target(double eviction_target);
     future<> record_clean_shutdown() noexcept;
@@ -743,11 +832,29 @@ private:
     static void add_to_histogram(age_histogram& h, std::optional<db_clock::time_point> last_hit, int64_t size);
     // The bytes of the pages in the histogram which were hit.
     static uint64_t hit_bytes(const age_histogram& h) noexcept;
-    // Records that the given pages of an sstable's component were hit. The
-    // writes may wait for memory until the timeout - that of the read which
-    // hit the pages - after which the hits aren't recorded.
-    future<> record_hits(sstables::sstable_id sst, int8_t component_code, std::vector<int64_t> offsets,
+    // Records that the given pages of an sstable's component were hit -
+    // except those whose hits were already recorded since the last eviction
+    // pass started (see _hit_filter). The writes may wait for memory until
+    // the timeout - that of the read which hit the pages - after which the
+    // hits aren't recorded.
+    future<> record_hits(sstables::sstable_id sst, sstables::component_type component,
+            int8_t component_code, std::vector<int64_t> offsets,
             db::timeout_clock::time_point timeout = db::no_timeout);
+    // How many pages the filter of pages hit in a pass should be sized for.
+    uint64_t hit_filter_pages() const noexcept;
+    // Empties the filter of pages hit in a pass, and sizes it again. The
+    // former yields while it fills the filter's bits; the latter doesn't.
+    // "now" is when it is emptied - given by tests.
+    future<> reset_hit_filter(db_clock::time_point now = db_clock::now());
+    void reset_hit_filter_now();
+    // Resets the filter if the settings changed the size it should have.
+    future<> resize_hit_filter();
+    // How long the filter is kept before it is emptied, if no eviction pass
+    // starts (see _hit_filter).
+    db_clock::duration hit_filter_lifetime(db_clock::time_point now) const noexcept;
+    // Whether the filter holds the page, and adds it to the filter.
+    bool hit_in_pass(const page_key& key) const noexcept;
+    void remember_hit(const page_key& key) noexcept;
     future<> apply(mutation m, db::timeout_clock::time_point timeout = db::no_timeout);
     class copied_pages_writer_impl;
     // Counts a page which is cached, whose hits row was written - which

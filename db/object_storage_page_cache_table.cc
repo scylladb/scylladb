@@ -20,6 +20,7 @@
 #include <ranges>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/smp.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/core/with_scheduling_group.hh>
@@ -60,6 +61,7 @@
 #include "utils/log.hh"
 #include "utils/murmur_hash.hh"
 #include "utils/on_internal_error.hh"
+#include "utils/stall_free.hh"
 
 namespace db {
 
@@ -362,7 +364,8 @@ static uint64_t default_setting(std::string_view name) {
 
 object_storage_page_cache_table::object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp)
     : object_storage_page_cache_table(db, qp,
-            default_setting(cluster_config_registry::option_name::object_storage_page_cache_size_in_mb))
+            default_setting(cluster_config_registry::option_name::object_storage_page_cache_size_in_mb),
+            default_setting(cluster_config_registry::option_name::object_storage_page_cache_hit_filter_size_in_kb))
 {
     _measures_disk = true;
     _disk_fraction = cluster_config_registry::to_floating_point(*cluster_config_registry::find(
@@ -372,7 +375,7 @@ object_storage_page_cache_table::object_storage_page_cache_table(replica::databa
 }
 
 object_storage_page_cache_table::object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp,
-        uint64_t size_in_mb)
+        uint64_t size_in_mb, uint64_t hit_filter_size_in_kb)
     : _db(db)
     , _qp(qp)
     , _size_in_mb(size_in_mb)
@@ -384,6 +387,7 @@ object_storage_page_cache_table::object_storage_page_cache_table(replica::databa
             cluster_config_registry::option_name::object_storage_page_cache_space_amplification_limit), std::nullopt))
     , _eviction_target(cluster_config_registry::to_floating_point(*cluster_config_registry::find(
             cluster_config_registry::option_name::object_storage_page_cache_eviction_target), std::nullopt))
+    , _hit_filter_size_in_kb(hit_filter_size_in_kb)
     // A query of get_page_hits() returns at most a few hundred small rows, so
     // this is enough for hundreds of concurrent queries.
     , _page_hits_result_memory(std::make_unique<query::result_memory_limiter>(16 * 1024 * 1024))
@@ -435,6 +439,8 @@ void object_storage_page_cache_table::plug_cluster_config(cluster_config_manager
                 to_unsigned, &object_storage_page_cache_table::set_size_in_mb);
         _disk_fraction_registration = register_setting(cluster_config_registry::option_name::object_storage_page_cache_disk_fraction,
                 cluster_config_registry::to_floating_point, &object_storage_page_cache_table::set_disk_fraction);
+        _hit_filter_size_in_kb_registration = register_setting(cluster_config_registry::option_name::object_storage_page_cache_hit_filter_size_in_kb,
+                to_unsigned, &object_storage_page_cache_table::set_hit_filter_size_in_kb);
         _space_amplification_limit_registration = register_setting(cluster_config_registry::option_name::object_storage_page_cache_space_amplification_limit,
                 cluster_config_registry::to_floating_point, &object_storage_page_cache_table::set_space_amplification_limit);
         _eviction_target_registration = register_setting(cluster_config_registry::option_name::object_storage_page_cache_eviction_target,
@@ -459,8 +465,8 @@ void object_storage_page_cache_table::plug_cluster_config(cluster_config_manager
 
 future<> object_storage_page_cache_table::unplug_cluster_config() noexcept {
     // The settings keep their last values.
-    for (auto* registration : {&_size_in_mb_registration, &_disk_fraction_registration, &_space_amplification_limit_registration,
-            &_eviction_target_registration}) {
+    for (auto* registration : {&_size_in_mb_registration, &_disk_fraction_registration, &_hit_filter_size_in_kb_registration,
+            &_space_amplification_limit_registration, &_eviction_target_registration}) {
         if (*registration) {
             co_await (*registration)->stop();
             registration->reset();
@@ -484,10 +490,10 @@ size_t object_storage_page_cache_table::page_being_put_hash::operator()(const pa
 // execution, and of the coordinator's write path - in a benchmark, writing
 // directly cut a write's instructions by a third - and the cache writes
 // often: a page for each page which a read misses, a hit for each page
-// which is hit, and a deletion of the row of each evicted page. The
-// mutations are of this shard's partitions (or of shards which no longer
-// exist, which are stored on the last shard - see this_shard_token_range()),
-// so they are applied on this shard.
+// which is hit (at most once in each eviction pass), and a deletion of the
+// row of each evicted page. The mutations are of this shard's partitions (or of
+// shards which no longer exist, which are stored on the last shard - see
+// this_shard_token_range()), so they are applied on this shard.
 future<> object_storage_page_cache_table::apply(mutation m, db::timeout_clock::time_point timeout) {
     auto s = m.schema();
     co_await _db.apply(std::move(s), freeze(m), {}, db::commitlog_force_sync::no, timeout);
@@ -504,7 +510,18 @@ future<> object_storage_page_cache_table::set_local_size_in_mb(uint64_t size_in_
     _size_in_mb = size_in_mb;
     _size_known = true;
     _eviction_needed.signal();
-    return make_ready_future<>();
+    return resize_hit_filter();
+}
+
+future<> object_storage_page_cache_table::set_hit_filter_size_in_kb(uint64_t hit_filter_size_in_kb) {
+    co_await _db.container().invoke_on_all([hit_filter_size_in_kb] (replica::database& db) {
+        auto* cache = db.get_object_storage_page_cache();
+        if (!cache) {
+            return make_ready_future<>();
+        }
+        cache->_hit_filter_size_in_kb = hit_filter_size_in_kb;
+        return cache->resize_hit_filter();
+    });
 }
 
 future<> object_storage_page_cache_table::set_disk_fraction(double disk_fraction) {
@@ -518,7 +535,7 @@ future<> object_storage_page_cache_table::set_local_disk_fraction(double disk_fr
     _disk_fraction = disk_fraction;
     _disk_fraction_known = true;
     _eviction_needed.signal();
-    return make_ready_future<>();
+    return resize_hit_filter();
 }
 
 future<> object_storage_page_cache_table::set_space_amplification_limit(double space_amplification_limit) {
@@ -615,19 +632,20 @@ void object_storage_page_cache_table::plug_disk_space_monitor(utils::disk_space_
             co_return;
         }
         co_await _db.container().invoke_on_all([space = dsm.space()] (replica::database& db) {
-            if (auto* cache = db.get_object_storage_page_cache()) {
-                cache->apply_disk_space(space);
-            }
+            auto* cache = db.get_object_storage_page_cache();
+            return cache ? cache->apply_disk_space(space) : make_ready_future<>();
         });
     });
 }
 
-void object_storage_page_cache_table::apply_disk_space(const std::filesystem::space_info& space) noexcept {
-    if (space.capacity != _disk_capacity) {
-        // The limit may be lower now.
-        _disk_capacity = space.capacity;
-        _eviction_needed.signal();
+future<> object_storage_page_cache_table::apply_disk_space(const std::filesystem::space_info& space) {
+    if (space.capacity == _disk_capacity) {
+        return make_ready_future<>();
     }
+    // The limit may be lower now.
+    _disk_capacity = space.capacity;
+    _eviction_needed.signal();
+    return resize_hit_filter();
 }
 
 future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sstables::component_type component,
@@ -665,6 +683,14 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
             _pages_being_put.erase(it);
         }
     });
+    std::optional<db_clock::time_point> last_hit;
+    if (hit_in_pass(page_key{sst.uuid(), component, offset})) {
+        // The page's hit was recorded in this pass, but the page may have
+        // been evicted, with its hit, since - and the filter of pages hit in
+        // the pass can't forget it, so its next hit in the pass wouldn't be
+        // recorded. So the page is written with a hit now (see _hit_filter).
+        last_hit = db_clock::now();
+    }
     // The hits row is written first: the count of the cache's bytes finds
     // pages only through their hits rows, so if the page's write fails, a
     // hits row without a page is counted harmlessly, while a page without a
@@ -683,7 +709,7 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
     // memory which only it can free.
     {
         auto m = hits_mutation(this_shard(), sst.uuid(), component_code, int64_t(offset),
-                int32_t(data.size()), std::nullopt);
+                int32_t(data.size()), last_hit);
         // Lets tests pause the write after it took its timestamp, as when it
         // waits for memory.
         co_await utils::get_local_injector().inject("object_storage_page_cache_put_page_applying_hits",
@@ -707,7 +733,7 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
     }
     // A hits row without its page is counted like a page, until an eviction
     // pass, or recount_cache(), finds that it has no page and deletes it.
-    count_cached_page(sst, component_code, offset, data.size(), std::nullopt);
+    count_cached_page(sst, component_code, offset, data.size(), last_hit);
     if (error) {
         std::rethrow_exception(std::move(error));
     }
@@ -1160,6 +1186,7 @@ class object_storage_page_cache_table::page_cursor_impl : public sstables::objec
 
     object_storage_page_cache_table& _cache;
     sstables::sstable_id _sst;
+    sstables::component_type _component;
     int8_t _component_code;
     uint64_t _from;
     uint64_t _to;
@@ -1181,6 +1208,7 @@ public:
             uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit)
         : _cache(cache)
         , _sst(sst)
+        , _component(component)
         , _component_code(encode_component(component))
         , _from(from)
         , _to(to)
@@ -1225,7 +1253,7 @@ public:
         auto data = std::move(_next->data);
         _next.reset();
         if (_populate) {
-            co_await _cache.record_hits(_sst, _component_code, {int64_t(offset)}, _permit ? _permit->timeout() : db::no_timeout);
+            co_await _cache.record_hits(_sst, _component, _component_code, {int64_t(offset)}, _permit ? _permit->timeout() : db::no_timeout);
         }
         co_return data;
     }
@@ -1257,6 +1285,7 @@ class object_storage_page_cache_table::backward_page_cursor_impl : public sstabl
 
     object_storage_page_cache_table& _cache;
     sstables::sstable_id _sst;
+    sstables::component_type _component;
     int8_t _component_code;
     uint64_t _from;
     uint64_t _to;
@@ -1279,6 +1308,7 @@ public:
             uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit)
         : _cache(cache)
         , _sst(sst)
+        , _component(component)
         , _component_code(encode_component(component))
         , _from(from)
         , _to(to)
@@ -1324,7 +1354,7 @@ public:
         auto p = std::move(*_next);
         _next.reset();
         if (_populate) {
-            co_await _cache.record_hits(_sst, _component_code, {int64_t(p.offset)}, _permit ? _permit->timeout() : db::no_timeout);
+            co_await _cache.record_hits(_sst, _component, _component_code, {int64_t(p.offset)}, _permit ? _permit->timeout() : db::no_timeout);
         }
         co_return p;
     }
@@ -1374,7 +1404,7 @@ object_storage_page_cache_table::get_pages(sstables::sstable_id sst, sstables::c
         for (const auto& p : pages) {
             offsets.push_back(int64_t(p.offset));
         }
-        co_await record_hits(sst, component_code, std::move(offsets));
+        co_await record_hits(sst, component, component_code, std::move(offsets));
     }
     co_return pages;
 }
@@ -1408,8 +1438,8 @@ static uint64_t hit_page_hash(utils::UUID sstable, int8_t component_code, int64_
     return h[0];
 }
 
-future<> object_storage_page_cache_table::record_hits(sstables::sstable_id sst, int8_t component_code,
-        std::vector<int64_t> offsets, db::timeout_clock::time_point timeout) {
+future<> object_storage_page_cache_table::record_hits(sstables::sstable_id sst, sstables::component_type component,
+        int8_t component_code, std::vector<int64_t> offsets, db::timeout_clock::time_point timeout) {
     auto operation = _operations.try_hold();
     if (!operation) {
         // The cache was drained (see drain()). Not recording a hit only
@@ -1420,6 +1450,14 @@ future<> object_storage_page_cache_table::record_hits(sstables::sstable_id sst, 
     // leaves a row without a page and without a size, which the next pass
     // which reads the page's component deletes (see evicting_reader).
     auto now = db_clock::now();
+    // All the pages are looked up in the filter before any of them is added
+    // to it, so none of them seems to be in it because of the others.
+    std::erase_if(offsets, [&] (int64_t offset) {
+        return hit_in_pass(page_key{sst.uuid(), component, uint64_t(offset)});
+    });
+    if (offsets.empty()) {
+        co_return;
+    }
     auto minute = std::chrono::duration_cast<std::chrono::minutes>(now.time_since_epoch()).count();
     // Recording the hits is only for choosing which pages to evict, so a
     // failure to record them doesn't fail the read of the pages.
@@ -1432,6 +1470,12 @@ future<> object_storage_page_cache_table::record_hits(sstables::sstable_id sst, 
             _hit_pages_since_ages.offer_hashed(hash);
             _hit_pages_since_count.offer_hashed(hash);
         });
+        // The pages are remembered as recorded only once their hits were
+        // written, so hits which timed out, or failed, are recorded at the
+        // pages' next hits.
+        for (auto offset : offsets) {
+            remember_hit(page_key{sst.uuid(), component, uint64_t(offset)});
+        }
     } catch (const timed_out_error&) {
         // The writes waited for memory until the read's timeout: the read is
         // late already, so it doesn't wait for more.
@@ -1463,6 +1507,185 @@ object_storage_page_cache_table::get_page_hits(sstables::sstable_id sst, sstable
         });
     }
     co_return ret;
+}
+
+// The filter of pages hit in a pass (see _hit_filter) has 10 bits per page,
+// and 7 hash functions, the best number for 10 bits per page: about 0.8% of
+// the pages which it doesn't hold seem to be in it, when it holds as many
+// pages as it was sized for.
+static constexpr uint64_t hit_filter_bits_per_page = 10;
+static constexpr unsigned hit_filter_hashes = 7;
+
+static size_t hit_filter_words(uint64_t pages) {
+    return (pages * hit_filter_bits_per_page + 63) / 64;
+}
+
+uint64_t object_storage_page_cache_table::hit_filter_pages() const noexcept {
+    if (!_hit_filter_needed) {
+        // No page was hit yet (see _hit_filter_needed).
+        return 0;
+    }
+    // A page is usually at most 4 KiB: a compressed chunk, 4 KiB by default
+    // before compression, or a 4 KiB page of an uncompressed component. This
+    // assumes that pages are 2 KiB on average - if they are smaller, the
+    // filter fills before the cache does, and the hits of the pages beyond
+    // it are recorded every time. The pages take at most the disk space to
+    // which the cache is limited - rather less, since their tables take more
+    // - which, unlike limit(), changes only with the settings, and the
+    // disk's capacity. A cache without a limit is sized only by
+    // object_storage_page_cache_hit_filter_size_in_kb.
+    //
+    // It is sized for at least 64K pages: a smaller filter would save little
+    // memory (64K pages take 80 KB), and a small cache, which would fill a
+    // filter sized for it, hardly fills this one, which then misjudges almost
+    // none of its pages.
+    constexpr uint64_t average_page_size = 2048;
+    constexpr uint64_t min_pages = 64 * 1024;
+    //
+    // What the filter needs to hold is the distinct pages hit in a pass -
+    // not all the pages - so its memory is set, rather than a number of
+    // pages: if the workload hits fewer pages in a pass, they all fit. If it
+    // hits more, the hits of the pages beyond the filter are recorded every
+    // time.
+    auto disk = disk_limit();
+    auto pages = disk ? std::max(disk / average_page_size + 1, min_pages) : std::numeric_limits<uint64_t>::max();
+    return std::min(pages, _hit_filter_size_in_kb * 1024 * 8 / hit_filter_bits_per_page);
+}
+
+void object_storage_page_cache_table::reset_hit_filter_now() {
+    auto pages = hit_filter_pages();
+    _hit_filter.clear();
+    _hit_filter.resize(hit_filter_words(pages));
+    _hit_filter_pages = pages;
+    _hit_filter_size = 0;
+    ++_hit_filter_seed;
+    _hit_filter_reset_at = db_clock::now();
+}
+
+future<> object_storage_page_cache_table::reset_hit_filter(db_clock::time_point now) {
+    // The filter is emptied first: while the new one is filled, hits are
+    // recorded, and the pages aren't remembered.
+    _hit_filter.clear();
+    _hit_filter_pages = 0;
+    _hit_filter_size = 0;
+    auto seed = ++_hit_filter_seed;
+    _hit_filter_reset_at = now;
+    auto pages = hit_filter_pages();
+    auto words = hit_filter_words(pages);
+    utils::chunked_vector<uint64_t> filter;
+    try {
+        // Lets tests fail the filter's allocation.
+        utils::get_local_injector().inject("object_storage_page_cache_hit_filter_allocation", [] { throw std::bad_alloc(); });
+        co_await utils::reserve_gently(filter, words);
+        while (filter.size() < words) {
+            filter.resize(std::min(words, filter.size() + filter.max_chunk_capacity()));
+            co_await coroutine::maybe_yield();
+        }
+    } catch (...) {
+        // The filter stays empty, so every hit is recorded, until the filter
+        // is next emptied.
+        pclogger.warn("Failed to allocate the filter of the pages hit in a pass of the object storage page cache, "
+                "which records every hit until the filter is next emptied: {}", std::current_exception());
+        co_return;
+    }
+    if (_hit_filter_seed != seed || hit_filter_pages() != pages) {
+        // Another reset started while this one filled its filter - sized
+        // for the settings then, which may have changed since - and
+        // replaces it. Or the settings changed without starting one,
+        // because the filter, emptied above, already had their size - 0,
+        // when object_storage_page_cache_hit_filter_size_in_kb was set to 0
+        // (see resize_hit_filter()) - so the filter stays empty.
+        co_return;
+    }
+    _hit_filter = std::move(filter);
+    _hit_filter_pages = pages;
+}
+
+future<> object_storage_page_cache_table::resize_hit_filter() {
+    // Not left for the next eviction pass, which a cache that isn't full
+    // never starts: a cache whose size was raised would remember only as
+    // many pages as its old size held, and record the hits of the others
+    // every time.
+    if (hit_filter_pages() != _hit_filter_pages) {
+        co_await reset_hit_filter();
+    }
+}
+
+db_clock::duration object_storage_page_cache_table::hit_filter_lifetime(db_clock::time_point now) const noexcept {
+    // At most once per flush_period, when the background fiber checks it,
+    // anyway - which bounds the writes of hits when the span is short.
+    constexpr db_clock::duration min_lifetime = std::chrono::minutes(1);
+    // The age of the last eviction pass's cutoff, if it kept pages by their
+    // hits.
+    auto span = _cutoff != db_clock::time_point::min() && _cutoff != db_clock::time_point::max()
+            ? now - _cutoff
+            : now - _started_at;
+    return std::max(span / 8, min_lifetime);
+}
+
+future<> object_storage_page_cache_table::maybe_reset_hit_filter(db_clock::time_point now) {
+    if (now - _hit_filter_reset_at >= hit_filter_lifetime(now)) {
+        co_await reset_hit_filter(now);
+    }
+}
+
+// Calls func with each of the page's bits in a filter of the given number of
+// bits, by double hashing - the i-th hash function is h1 + i * h2 - until
+// func returns false. Returns whether it never did.
+template <typename Func>
+static bool for_each_hit_filter_bit(utils::UUID sstable, sstables::component_type component, uint64_t offset,
+        uint64_t seed, size_t bits, Func func) {
+    std::array<uint64_t, 4> key{uint64_t(sstable.get_most_significant_bits()), uint64_t(sstable.get_least_significant_bits()),
+            uint64_t(component), offset};
+    std::array<uint64_t, 2> h;
+    utils::murmur_hash::hash3_x64_128(bytes_view(reinterpret_cast<const int8_t*>(key.data()), sizeof(key)), seed, h);
+    // The number of bits is a multiple of 64, so an even h2 would reach
+    // fewer of them.
+    h[1] |= 1;
+    for (unsigned i = 0; i < hit_filter_hashes; i++) {
+        if (!func((h[0] + i * h[1]) % bits)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool object_storage_page_cache_table::hit_in_pass(const page_key& key) const noexcept {
+    if (!_hit_filter_size || !_hit_filter_size_in_kb) {
+        return false;
+    }
+    return for_each_hit_filter_bit(key.sstable, key.component, key.offset, _hit_filter_seed, _hit_filter.size() * 64,
+            [this] (size_t bit) { return bool((_hit_filter[bit / 64] >> (bit % 64)) & 1); });
+}
+
+void object_storage_page_cache_table::remember_hit(const page_key& key) noexcept {
+    if (!_hit_filter_needed) {
+        // The first hit: the filter is sized now (see _hit_filter_needed) -
+        // at once if it fits in one chunk of 128 KiB (about 100,000 pages),
+        // so that the next hits find it. A larger filter - of a cache of
+        // more than about 200 MB - is allocated and zeroed in the background,
+        // with preemption points, rather than in this read; until then the
+        // filter is empty, and the hits are recorded every time.
+        _hit_filter_needed = true;
+        try {
+            if (hit_filter_words(hit_filter_pages()) <= _hit_filter.max_chunk_capacity()) {
+                reset_hit_filter_now();
+            } else if (auto operation = _operations.try_hold()) {
+                (void)reset_hit_filter().handle_exception([] (std::exception_ptr) {
+                    // As below.
+                }).finally([operation = std::move(operation)] {});
+            }
+        } catch (...) {
+            // The filter remembers no page until it is next emptied (see
+            // maybe_reset_hit_filter()): their hits are recorded every time.
+        }
+    }
+    if (_hit_filter_size >= _hit_filter_pages) {
+        return;
+    }
+    for_each_hit_filter_bit(key.sstable, key.component, key.offset, _hit_filter_seed, _hit_filter.size() * 64,
+            [this] (size_t bit) { _hit_filter[bit / 64] |= uint64_t(1) << (bit % 64); return true; });
+    ++_hit_filter_size;
 }
 
 future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst) {
@@ -2210,6 +2433,7 @@ future<> object_storage_page_cache_table::evict_in_background() {
                 }
             }
             if (!_stopping) {
+                co_await maybe_reset_hit_filter();
                 co_await flush_if_needed();
                 maybe_compact_pages();
             }
@@ -3275,6 +3499,7 @@ void object_storage_page_cache_table::choose_cutoffs(eviction_pass& pass) {
         pass.never_hit_cutoff = cutoffs.never_hit;
         pass.hit_cutoff = cutoffs.hit;
     }
+    _cutoff = pass.hit_cutoff;
 }
 
 // While an eviction pass runs, pages are cached, and the limit may be lowered,
@@ -3449,6 +3674,8 @@ future<> object_storage_page_cache_table::compact_pages() {
     // The compaction reads only sstables.
     _pages_evicted = true;
     co_await flush_evictions();
+    // A hit of a page is recorded again after a pass starts.
+    co_await reset_hit_filter();
     if (_stopping) {
         co_return;
     }

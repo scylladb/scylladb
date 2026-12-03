@@ -85,6 +85,17 @@ async def set_page_cache_option(manager, servers, name, value):
         await log.wait_for(f"The object storage page cache's {name} is {value}", from_mark=mark, timeout=60)
 
 
+async def record_hits_exactly(manager, servers):
+    '''Makes the given nodes record every hit of a page. Otherwise, as by
+    default, a page's hit is recorded only once in each eviction pass: the
+    pages whose hits were recorded in the pass are remembered in a Bloom
+    filter, which by chance misjudges a few pages - which ones depends on the
+    sstables' ids, which are random. So a test whose
+    result depends on which pages were hit, which could otherwise fail by
+    chance, records the hits exactly.'''
+    await set_page_cache_option(manager, servers, 'object_storage_page_cache_hit_filter_size_in_kb', 0)
+
+
 def storage_options(object_storage, **extra):
     return format_tuples(type=object_storage.type, endpoint=object_storage.address,
                          bucket=object_storage.bucket_name, **extra)
@@ -1293,8 +1304,11 @@ async def test_compaction_keeps_cached_data(manager: ScyllaClusterManager, objec
     data stays cached after the compacted sstables, and their pages, are
     deleted - and only that data: compaction copies only a few pages. The
     copied pages have the last hit of the pages which they were copied from.'''
+    # The test checks the hits of the Data pages, so they are recorded exactly
+    # (see record_hits_exactly()).
     server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
+    await record_hits_exactly(manager, [server])
     async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         data = await write_two_sstables(manager, server, ks)
         # Read a row twice: the first read caches its pages, and the second
@@ -2414,10 +2428,14 @@ async def test_migration_to_another_node_evicts_pages(manager: ScyllaClusterMana
 
 async def test_hits(manager: ScyllaClusterManager, object_storage):
     '''The page cache records when each cached page was last hit - read from
-    the cache by a read which may populate it. Caching a page isn't a hit, so
-    a page which was read only once looks old. A read with BYPASS CACHE reads
-    the cached pages, but doesn't record their hits: a scan with BYPASS CACHE
-    would otherwise make all of a table's pages look recently used.'''
+    the cache by a read which may populate it - but only once in each
+    eviction pass. Caching a page isn't a hit, so a page which
+    was read only once looks old. A read with BYPASS CACHE reads the cached
+    pages, but doesn't record their hits: a scan with BYPASS CACHE would
+    otherwise make all of a table's pages look recently used.'''
+    # The test can't fail by chance with the filter of the pages whose hits
+    # were recorded in a pass (see record_hits_exactly()): it holds only the
+    # pages which the test checks, and is empty until they are hit.
     server = await manager.server_add(config=page_cache_config(object_storage))
     cql = manager.get_cql()
     async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
@@ -2434,26 +2452,35 @@ async def test_hits(manager: ScyllaClusterManager, object_storage):
         assert pages
         assert page_hits(cql) == {page: None for page in pages}
 
+        # The filter of the pages whose hits were recorded is also emptied
+        # when it gets old - a minute or more after it was last emptied -
+        # after which the pages' hits are recorded again. Changing its size
+        # empties it now, so that it doesn't get old during the checks below.
+        await set_page_cache_option(manager, [server], 'object_storage_page_cache_hit_filter_size_in_kb', 128)
+
         # Check that reading them again records a hit of each of them.
         await manager.api.drop_sstable_caches(server.ip_addr)
         point_read()
         first_hits = page_hits(cql)
         assert sorted(first_hits) == pages
 
-        # Check that the next read records later hits. The clock has
-        # millisecond resolution, so wait for it to advance.
+        # Check that the next read doesn't record their hits again: the cache
+        # is far from full, so no new eviction pass started, and the pages
+        # were already hit in the current one. The clock
+        # has millisecond resolution, so wait for it to advance.
         await asyncio.sleep(0.002)
         await manager.api.drop_sstable_caches(server.ip_addr)
         point_read()
-        second_hits = page_hits(cql)
-        assert sorted(second_hits) == pages
-        assert all(second_hits[page] > first_hits[page] for page in pages)
+        assert page_hits(cql) == first_hits
 
-        # Check that a read with BYPASS CACHE records no hits.
+        # Check that a read with BYPASS CACHE records no hits - also when every
+        # hit would be recorded, rather than once in each eviction pass,
+        # which would hide a hit which the read recorded.
+        await record_hits_exactly(manager, [server])
         await asyncio.sleep(0.002)
         await manager.api.drop_sstable_caches(server.ip_addr)
         point_read('BYPASS CACHE')
-        assert page_hits(cql) == second_hits
+        assert page_hits(cql) == first_hits
 
 
 def cached_bytes(cql):
@@ -2477,10 +2504,13 @@ async def test_cache_size_limit(manager: ScyllaClusterManager, object_storage):
     size: when it grows beyond it, the cache evicts pages - first the pages
     which weren't hit recently - so the pages which are read repeatedly stay
     in the cache, while it fills with pages which are read only once.'''
+    # Which pages stay depends on which pages were hit, so the hits are
+    # recorded exactly (see record_hits_exactly()).
     # One shard, whose share of the cache is all of it, so that the cache's
     # size, which the test checks, is the size which the shard keeps to.
     server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
     cql = manager.get_cql()
+    await record_hits_exactly(manager, [server])
     await set_page_cache_option(manager, [server], 'object_storage_page_cache_size_in_mb', 1)
     async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
         # A table of a few MiB, larger than the cache.
