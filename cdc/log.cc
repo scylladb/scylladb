@@ -258,6 +258,8 @@ public:
             }
             if (!log_schema) {
                 ensure_that_keyspace_is_not_undergoing_tablets_migration(*keyspace.metadata(), new_schema);
+            } else if (secondary_index::external_index::has_index(new_schema)) {
+                ensure_that_log_no_longer_uses_vnode_generations(new_schema, log_schema->id());
             }
 
             std::optional<table_id> maybe_id = log_schema ? std::make_optional(log_schema->id()) : std::nullopt;
@@ -351,6 +353,16 @@ private:
                 || _ctxt._topology_state_machine.find_queued_prepare_migration(_ctxt._sys_ks, ksm.name()).get()) {
             throw exceptions::invalid_request_exception(format("Cannot enable CDC for table {}.{}: keyspace {} is undergoing vnodes-to-tablets migration",
                     schema.ks_name(), schema.cf_name(), ksm.name()));
+        }
+    }
+
+    void ensure_that_log_no_longer_uses_vnode_generations(const schema& schema, table_id log_id) {
+        if (_ctxt._cdc_metadata.may_write_to_vnode_generations(log_id)) {
+            throw exceptions::invalid_request_exception(format("Cannot create an index served by Vector Store on table {}.{} yet:"
+                    " its CDC log still uses the vnode-based CDC generations after the migration of keyspace {} from vnodes"
+                    " to tablets. Try again once its switch to tablet streams, listed in system.cdc_timestamps, is more than"
+                    " {} seconds in the past.", schema.ks_name(), schema.cf_name(), schema.ks_name(),
+                    std::chrono::duration_cast<std::chrono::seconds>(cdc::get_generation_leeway()).count()));
         }
     }
 
