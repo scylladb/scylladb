@@ -2116,6 +2116,23 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 });
             }).get();
 
+            // Must stop before cluster_config_manager, which the registrations point to.
+            sharded<db::cluster_config_manager::config_callback_registration> parquet_writer_memory_fraction_registrations;
+            parquet_writer_memory_fraction_registrations.start().get();
+            auto stop_parquet_writer_memory_fraction_registrations = defer([&] () noexcept {
+                parquet_writer_memory_fraction_registrations.stop().get();
+            });
+            parquet_writer_memory_fraction_registrations.invoke_on_all([&db] (db::cluster_config_manager::config_callback_registration& registration) {
+                registration = cluster_config_manager.local().register_config_callback(
+                        sstring(db::cluster_config_registry::option_name::parquet_writer_memory_fraction),
+                        [&db] (const db::cluster_config_registry::option& opt, const db::cluster_config_manager::lookup_context&, std::optional<sstring> value) {
+                    const double fraction = db::cluster_config_registry::to_floating_point(opt, value);
+                    db.local().get_user_sstables_manager().set_parquet_writer_memory_fraction(fraction);
+                    db.local().get_system_sstables_manager().set_parquet_writer_memory_fraction(fraction);
+                    return make_ready_future<>();
+                });
+            }).get();
+
             checkpoint(stop_signal, "starting repair service");
             auto max_memory_repair = memory::stats().total_memory() * 0.1;
             auto repair_config = sharded_parameter([&] {

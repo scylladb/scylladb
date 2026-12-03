@@ -250,6 +250,18 @@ constexpr std::array registry_options = {
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
+    // A callback sets it in the sstables managers of each shard. A writer of a Parquet Data
+    // file reads the budget at each page set boundary.
+    option{
+        .name = option_name::parquet_writer_memory_fraction,
+        .description = "The fraction of a shard's memory that the writers of sstables whose Data file is a Parquet file share "
+                "for their row group buffers. Each writer's row group target is this budget divided by the number of such "
+                "writers on the shard, capped above by the row group size of the writer's table and below by its page set size. "
+                "Nothing waits for the budget. 0 makes every row group one page set long",
+        .scopes = node_oriented_scopes,
+        .default_value = 0.05,
+        .valid_range = floating_point_range::make({0}, {1}),
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

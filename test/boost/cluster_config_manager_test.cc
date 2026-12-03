@@ -32,6 +32,7 @@
 #include "backlog_controller.hh"
 #include "compaction/compaction_manager.hh"
 #include "replica/database.hh"
+#include "sstables/sstables_manager.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
 #include "utils/logalloc.hh"
@@ -482,6 +483,58 @@ SEASTAR_TEST_CASE(test_lsa_background_reclaim_goal_is_node_oriented) {
         with_config_manager(e, [&] (sharded<db::cluster_config_manager>& mgr) {
             BOOST_REQUIRE_EQUAL(mgr.local().resolve_integer_config(*opt, ctx), 0);
         });
+    });
+}
+
+// parquet_writer_memory_fraction resolves through the node-oriented chain, and a
+// callback sets its value in the sstables managers of every shard.
+SEASTAR_TEST_CASE(test_parquet_writer_memory_fraction_is_node_oriented) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        namespace ccr = db::cluster_config_registry;
+        const auto* opt = ccr::find(ccr::option_name::parquet_writer_memory_fraction);
+        BOOST_REQUIRE(opt != nullptr);
+        BOOST_REQUIRE(!ccr::is_table_oriented(*opt));
+        const double default_fraction = std::get<double>(opt->default_value);
+
+        e.execute_cql("CREATE KEYSPACE ks_cfg WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        BOOST_REQUIRE_THROW(
+            e.execute_cql("ALTER KEYSPACE ks_cfg WITH parquet_writer_memory_fraction = 0.1").get(),
+            exceptions::syntax_exception);
+        BOOST_REQUIRE_THROW(
+            e.execute_cql("ALTER CLUSTER WITH parquet_writer_memory_fraction = -0.1").get(),
+            exceptions::invalid_request_exception);
+        BOOST_REQUIRE_THROW(
+            e.execute_cql("ALTER CLUSTER WITH parquet_writer_memory_fraction = 1.5").get(),
+            exceptions::invalid_request_exception);
+
+        // The fractions of the user and system sstables managers of every shard.
+        const auto fractions = [&] {
+            e.cluster_config_manager().local().refresh().get();
+            return e.db().map_reduce0([] (replica::database& db) {
+                return std::vector<double>{
+                    db.get_user_sstables_manager().parquet_writer_memory_fraction(),
+                    db.get_system_sstables_manager().parquet_writer_memory_fraction(),
+                };
+            }, std::vector<double>{}, [] (std::vector<double> acc, std::vector<double> shard) {
+                acc.insert(acc.end(), shard.begin(), shard.end());
+                return acc;
+            }).get();
+        };
+        const auto all_equal = [] (double value) {
+            return std::vector<double>(2 * this_smp_shard_count(), value);
+        };
+
+        BOOST_REQUIRE(fractions() == all_equal(default_fraction));
+
+        const auto node_uuid = e.shared_token_metadata().local().get()->get_topology().my_host_id().uuid();
+        e.execute_cql("ALTER CLUSTER WITH parquet_writer_memory_fraction = 0.25").get();
+        BOOST_REQUIRE(fractions() == all_equal(0.25));
+        e.execute_cql(seastar::format("ALTER NODE {} WITH parquet_writer_memory_fraction = 0", node_uuid)).get();
+        BOOST_REQUIRE(fractions() == all_equal(0));
+
+        e.execute_cql(seastar::format("ALTER NODE {} WITH parquet_writer_memory_fraction = null", node_uuid)).get();
+        e.execute_cql("ALTER CLUSTER WITH parquet_writer_memory_fraction = null").get();
+        BOOST_REQUIRE(fractions() == all_equal(default_fraction));
     });
 }
 
