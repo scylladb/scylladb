@@ -197,6 +197,12 @@ public:
     // the table are removed and no write, stream or read of the table is left.
     void drop_table_state(table_id table) noexcept;
 
+    // Waits until each write that was accepted before the call is in the separator buffer of its
+    // group, and then flushes the separator buffers of `group`.
+    // A step that fails is tried again with the policy of the separator flush, also a step that does
+    // not start, so the call fails only when the table of the group stopped or logstor stops.
+    future<> flush_group(logstor_group& group) noexcept;
+
     future<> write(const mutation&, write_target target, db::timeout_clock::time_point timeout) noexcept;
 
     // Writes a frozen mutation without unfreezing it. s must be the schema version that the
