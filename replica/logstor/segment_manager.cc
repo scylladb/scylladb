@@ -191,6 +191,7 @@ public:
 
     const stats& get_stats() const noexcept { return _stats; }
     const compaction_driver& driver() const noexcept { return _driver; }
+    void notify_segment_wait() noexcept { _driver.notify_segment_wait(); }
 
     future<> flush_separator_buffer(separator_buffer&, logstor_group&) override;
     future<owned_write_buffer> allocate_separator_buffer() override;
@@ -433,7 +434,7 @@ class segment_manager_impl {
     stats _stats;
     // The statistics of the segments that the groups of this shard own, with their distribution by
     // utilization. Each segment_set of the shard adds its changes to them, see segment_set.
-    segment_stats _segment_stats;
+    shard_segment_totals _segment_stats;
     seastar::metrics::metric_groups _metrics;
 
     static constexpr size_t segment_pool_size = 128;
@@ -637,11 +638,11 @@ public:
         return _cfg.sparse_files ? get_segment_bytes_in_use() : get_disk_usage();
     }
 
-    segment_stats& shard_segment_stats() noexcept {
+    shard_segment_totals& shard_segment_stats() noexcept {
         return _segment_stats;
     }
 
-    const segment_stats& shard_segment_stats() const noexcept {
+    const shard_segment_totals& shard_segment_stats() const noexcept {
         return _segment_stats;
     }
 
@@ -742,6 +743,9 @@ private:
     }
 
     future<seg_ptr> get_segment(write_source src, abort_source* as = nullptr) {
+        if (src != write_source::compaction && _segment_pool.available_segment_count(src) == 0) {
+            _compaction_mgr.notify_segment_wait();
+        }
         seg_ptr seg = co_await _segment_pool.get_segment(src, as);
         _replenisher_wakeup.signal();
         auto& desc = get_segment_descriptor(seg->id());
@@ -780,8 +784,8 @@ future<> compaction_manager_impl::start() {
 compaction_driver::shard_sample compaction_manager_impl::sample() const noexcept {
     return compaction_driver::shard_sample{
         .available_segments = _sm.available_segment_count(write_source::normal_write),
-        .utilization = _sm._segment_stats.utilization,
-        .dead_segments = _sm._segment_stats.dead_segments,
+        .utilization = _sm._segment_stats.stats().utilization,
+        .set_changes = _sm._segment_stats.set_changes(),
     };
 }
 
@@ -921,11 +925,11 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config)
                        sm::description("Counts number of segments freed.")),
         sm::make_gauge("disk_usage", [this] { return get_disk_usage(); },
                        sm::description("Total disk usage.")),
-        sm::make_gauge("owned_segments_live_record_bytes", [this] { return _segment_stats.live_record_bytes; },
+        sm::make_gauge("owned_segments_live_record_bytes", [this] { return _segment_stats.stats().live_record_bytes; },
                        sm::description("Record bytes of the live records in the segments that the compaction groups of this shard own. Dead records use the remaining space of these segments. Compaction frees that space.")),
-        sm::make_histogram("segment_utilization", [this] { return to_metrics_histogram(_segment_stats, _cfg.segment_size); },
+        sm::make_histogram("segment_utilization", [this] { return to_metrics_histogram(_segment_stats.stats(), _cfg.segment_size); },
                        sm::description("Distribution by utilization of the segments that the compaction groups of this shard own. The utilization of a segment is the record bytes of its live records divided by the segment size.")),
-        sm::make_gauge("dead_segments", [this] { return _segment_stats.dead_segments; },
+        sm::make_gauge("dead_segments", [this] { return _segment_stats.stats().dead_segments; },
                        sm::description("Number of segments that the compaction groups of this shard own and that hold no live records. Compaction frees them without a minimum batch.")),
         sm::make_counter("compaction_bytes_written", _stats.bytes_written[static_cast<size_t>(write_source::compaction)],
                        sm::description("Counts number of bytes written to the disk by compaction.")),
@@ -2484,11 +2488,11 @@ uint64_t segment_manager::get_segment_size() const noexcept {
     return _impl->get_segment_size();
 }
 
-segment_stats& segment_manager::shard_segment_stats() noexcept {
+shard_segment_totals& segment_manager::shard_segment_stats() noexcept {
     return _impl->shard_segment_stats();
 }
 
-const segment_stats& segment_manager::shard_segment_stats() const noexcept {
+const shard_segment_totals& segment_manager::shard_segment_stats() const noexcept {
     return _impl->shard_segment_stats();
 }
 

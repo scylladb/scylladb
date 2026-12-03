@@ -7,11 +7,13 @@
  */
 #include "replica/logstor/compaction_driver.hh"
 #include "replica/logstor/compaction.hh"
+#include "utils/exceptions.hh"
 #include <algorithm>
 #include <exception>
 #include <optional>
 #include <ranges>
 #include <utility>
+#include <seastar/core/on_internal_error.hh>
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/util/log.hh>
@@ -125,36 +127,56 @@ void compaction_driver::tick_rate_controller() noexcept {
         .curve = threshold_curve(),
         .utilization = shard.utilization,
     });
-    _ranking_inputs = ranking_inputs{
-        .under_threshold = _rate_controller.backlog().candidate_segments,
-        .dead = shard.dead_segments,
+
+    wake_if_inputs_changed(shard);
+}
+
+void compaction_driver::wake_if_inputs_changed(const shard_sample& shard) noexcept {
+    if (!_empty_ranking_start || make_ranking_inputs(shard) != _empty_ranking_start->inputs) {
+        wake(wait_reason::candidates);
+    }
+}
+
+compaction_driver::ranking_inputs compaction_driver::make_ranking_inputs(const shard_sample& shard) const noexcept {
+    return ranking_inputs{
+        .set_changes = shard.set_changes,
+        .utilization_threshold = _rate_controller.utilization_threshold(),
         .min_batch = _rate_controller.min_batch(),
         .batch_cap = _limits.batch_cap,
     };
-
-    // A driver that found nothing to compact wakes up when the inputs of the selection differ from
-    // the inputs of the ranking that found nothing.
-    if (_wait == wait_reason::candidates && (!_empty_ranking_start || _ranking_inputs != _empty_ranking_start->inputs)) {
-        _work_wanted.signal();
-    }
 }
 
 void compaction_driver::notify_group_idle() noexcept {
     ++_idle_notifications;
-    if (_wait == wait_reason::candidates) {
+    wake(wait_reason::candidates);
+}
+
+void compaction_driver::notify_segment_wait() noexcept {
+    // The writes cannot continue until compaction frees a segment, so a change after the ranking
+    // that found nothing wakes the driver now, and not at the next tick.
+    wake_if_inputs_changed(_host.sample());
+}
+
+void compaction_driver::wake(wait_reason reason) noexcept {
+    // A signal or the timeout takes the driver off the wait list before the driver runs again. A
+    // signal with no driver on the list would end the next wait at once, so the driver would rank
+    // the same segments again or skip the delay after a failure.
+    if (_wait == reason && _work_wanted.has_waiters()) {
         _work_wanted.signal();
     }
 }
 
-future<> compaction_driver::wait_for_work(wait_reason reason, std::chrono::milliseconds timeout) {
+future<bool> compaction_driver::wait_for_work(wait_reason reason, std::chrono::milliseconds timeout) {
     _wait = reason;
     auto f = co_await coroutine::as_future(_work_wanted.wait(timeout));
     _wait = wait_reason::nothing;
-    if (f.failed()) {
-        // The wait ended by a timeout or because request_stop() broke the condition variable, and
-        // the loop checks the conditions again in both cases.
-        f.ignore_ready_future();
+    if (!f.failed()) {
+        co_return false;
     }
+    // The wait ended by a timeout or because request_stop() broke the condition variable, and the
+    // loop checks the conditions again in both cases.
+    auto ep = f.get_exception();
+    co_return try_catch<seastar::condition_variable_timed_out>(ep) != nullptr;
 }
 
 future<> compaction_driver::run() {
@@ -237,9 +259,10 @@ future<bool> compaction_driver::rank(ranking_state& ranking) {
     // change that a tick sees during the ranking, or a group that becomes idle during the ranking,
     // wakes the driver.
     const auto before = ranking_start{
-        .inputs = _ranking_inputs,
+        .inputs = make_ranking_inputs(_host.sample()),
         .idle_notifications = _idle_notifications,
     };
+    const bool after_timeout = std::exchange(_candidates_wait_timed_out, false);
     auto ranked = co_await _host.find_top_compaction_candidates(limits, _limits.auto_parallelism,
             automatic_compaction_allowed);
     if (_stopping) {
@@ -250,6 +273,11 @@ future<bool> compaction_driver::rank(ranking_state& ranking) {
         // compacting, as on a shard with one compaction group while its job runs.
         _empty_ranking_start = before;
         co_return false;
+    }
+    if (after_timeout && _empty_ranking_start == before) {
+        on_internal_error_noexcept(logstor_logger, fmt::format("Automatic compaction found a batch after a wait of {}, "
+                "while the segments and the limits did not change since the last ranking. An event that can give a "
+                "group a batch did not wake the driver", _cfg.wait_timeout));
     }
 
     // The bar is computed first, because the initializer of `candidates` moves the candidates.
@@ -267,7 +295,7 @@ future<> compaction_driver::wait_for_candidates() {
     if (_empty_ranking_start && _idle_notifications != _empty_ranking_start->idle_notifications) {
         co_return;
     }
-    co_await wait_for_work(wait_reason::candidates, _cfg.wait_timeout);
+    _candidates_wait_timed_out = co_await wait_for_work(wait_reason::candidates, _cfg.wait_timeout);
 }
 
 std::optional<compaction_candidate_score> compaction_driver::admission_bar(const ranking_state& ranking) const {
@@ -312,9 +340,7 @@ void compaction_driver::start_job(candidate c, compaction_batch_limits limits, s
 void compaction_driver::on_job_end(std::list<compaction_candidate_score>::iterator job) noexcept {
     _jobs_in_flight.erase(job);
     ++_jobs_ended;
-    if (_wait == wait_reason::job_end) {
-        _work_wanted.signal();
-    }
+    wake(wait_reason::job_end);
     notify_group_idle();
 }
 
