@@ -2435,7 +2435,7 @@ sstring config_value_as_json(const std::unordered_map<sstring, log_level>& v) {
 }
 
 future<> configure_tls_creds_builder(seastar::tls::credentials_builder& creds, db::config::string_map options) {
-    creds.set_dh_level(seastar::tls::dh_params::level::MEDIUM);
+    creds.set_dh_level(seastar::tls::dh_params::level::HIGH);
     creds.set_priority_string(db::config::default_tls_priority);
 
     if (options.contains("priority_string")) {
