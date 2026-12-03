@@ -283,6 +283,27 @@ if(pgo_opts)
   string(APPEND CMAKE_SHARED_LINKER_FLAGS "${pgo_opts}")
 endif()
 
+# Matches configure.py --coverage: instrument every mode, as the Coverage mode is.
+set(Scylla_COVERAGE OFF CACHE BOOL
+    "Instrument every build mode for source-based code coverage")
+if(Scylla_COVERAGE)
+  if(pgo_opts OR profdata_file)
+    # Coverage counts branches with the same machinery as PGO.
+    message(FATAL_ERROR "Scylla_COVERAGE can't be combined with PGO")
+  endif()
+  set(coverage_opts " -fprofile-instr-generate -fcoverage-mapping")
+  # coverage_sources.list keeps the test code uninstrumented. Its patterns are relative to the
+  # source tree, as configure.py compiles, while CMake passes absolute paths.
+  set(profile_list "${CMAKE_SOURCE_DIR}/coverage_sources.list")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${profile_list}")
+  file(READ "${profile_list}" profile_list_content)
+  string(REGEX REPLACE "(^|\n)source:" "\\1source:${CMAKE_SOURCE_DIR}/" profile_list_content "${profile_list_content}")
+  file(WRITE "${CMAKE_BINARY_DIR}/coverage_sources.list" "${profile_list_content}")
+  string(APPEND CMAKE_CXX_FLAGS "${coverage_opts} -fprofile-list=${CMAKE_BINARY_DIR}/coverage_sources.list")
+  string(APPEND CMAKE_EXE_LINKER_FLAGS "${coverage_opts}")
+  string(APPEND CMAKE_SHARED_LINKER_FLAGS "${coverage_opts}")
+endif()
+
 # Force SHA1 build-id generation
 add_link_options("LINKER:--build-id=sha1")
 

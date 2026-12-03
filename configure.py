@@ -3972,6 +3972,7 @@ def configure_using_cmake(args):
         'Scylla_TEST_TIMEOUT': args.test_timeout,
         'Scylla_TEST_REPEAT': args.test_repeat,
         'Scylla_ENABLE_LTO': 'ON' if args.lto else 'OFF',
+        'Scylla_COVERAGE': 'ON' if args.coverage else 'OFF',
         'Scylla_WITH_DEBUG_INFO' : 'ON' if args.debuginfo else 'OFF',
         'Scylla_USE_PRECOMPILED_HEADER': 'OFF' if args.disable_precompiled_header else 'ON',
     }
@@ -3991,6 +3992,11 @@ def configure_using_cmake(args):
         settings['Boost_USE_STATIC_LIBS'] = 'ON'
     if args.clang_inline_threshold != -1:
         settings['Scylla_CLANG_INLINE_THRESHOLD'] = args.clang_inline_threshold
+    if args.coverage:
+        # A build directory configured before keeps its PGO settings in the CMake cache.
+        settings['Scylla_BUILD_INSTRUMENTED'] = 'OFF'
+        settings['Scylla_PROFDATA_FILE'] = ''
+        settings['Scylla_PROFDATA_COMPRESSED_FILE'] = ''
     if args.cspgo:
         settings['Scylla_BUILD_INSTRUMENTED'] = "CSIR"
     elif args.pgo:

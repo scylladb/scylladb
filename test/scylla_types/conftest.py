@@ -10,7 +10,7 @@ import textwrap
 
 import pytest
 
-from test import asan_options, path_to, ubsan_options
+from test import asan_options, llvm_profile_env, path_to, ubsan_options
 
 
 @pytest.fixture(scope="module")
@@ -27,7 +27,8 @@ def scylla_types(scylla_path):
     def invoker(action, *args, check=True):
         cmd = [scylla_path, "types", action, *args]
         env = {'UBSAN_OPTIONS': ubsan_options(),
-               'ASAN_OPTIONS': asan_options()}
+               'ASAN_OPTIONS': asan_options(),
+               **llvm_profile_env()}
         res = subprocess.run(cmd, capture_output=True, text=True, env=env)
         sys.stdout.write(res.stdout)
         sys.stderr.write(res.stderr)

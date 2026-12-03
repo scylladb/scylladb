@@ -17,12 +17,15 @@ from typing import (
     Optional,
     Mapping,
 )
-from collections import OrderedDict
+from collections import Counter, OrderedDict, defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 import unidiff.patch
 from unidiff import PatchSet, PatchedFile
 from unidiff.patch import Hunk, Line
 import copy
+import time
+import xml.etree.ElementTree as ET
 from itertools import repeat, accumulate
 
 # TN: test name
@@ -333,11 +336,13 @@ class LcovRecord(metaclass = MakeLcovRouter):
                 self.line_hits[line] = other.line_hits[line]
             else:
                 self.line_hits[line] += other.line_hits[line]
-        for key in other.function_hits.keys():
-            if key not in self.function_hits:
-                self.function_hits[key] = other.function_hits[key]
-            else:
-                self.function_hits[key] += other.function_hits[key]
+        # Different binaries can report a different start line for the same
+        # function (e.g. a header compiled with and without the PCH), so merge
+        # functions by name and keep the line already recorded.
+        self._refresh_functions_to_lines()
+        for (line, func_name), hits in other.function_hits.items():
+            key = (self.functions_to_lines.setdefault(func_name, line), func_name)
+            self.function_hits[key] = self.function_hits.get(key, 0) + hits
         self._refresh_functions_to_lines()
         for key in other.branch_hits.keys():
             if key not in self.branch_hits or self.branch_hits[key] is None:
@@ -575,6 +580,44 @@ class LcovRecord(metaclass = MakeLcovRouter):
         fields = [parts[1].strip()] if type_str == "SF" else [field.strip() for field in parts[1].split(",")]
         return type_str, fields
 
+    @classmethod
+    def parse(cls, text: str) -> Self:
+        """Parse one record given without its end_of_record line.
+
+        Same result as `add_line` per line, but the per-line tags skip the generic router:
+        parsing is most of the cost of merging traces.
+        """
+        record = cls()
+        line_hits = record.line_hits
+        branch_hits = record.branch_hits
+        function_hits = record.function_hits
+        functions_to_lines = record.functions_to_lines
+        for line in text.splitlines():
+            tag, _, value = line.partition(":")
+            if tag == "DA":
+                number, hits = value.split(",")
+                line_hits.setdefault(int(number), int(hits))
+            elif tag == "BRDA":
+                number, block, branch, count = value.split(",")
+                count = count.strip()
+                branch_hits.setdefault((int(number), int(block), int(branch)),
+                                       None if count == "-" else int(count))
+            elif tag == "FNDA":
+                hits, name = value.split(",")
+                name = name.strip()
+                function_hits[(functions_to_lines[name], name)] = int(hits)
+            elif tag == "FN":
+                number, name = value.split(",")
+                name = name.strip()
+                number = int(number)
+                assert name not in functions_to_lines
+                functions_to_lines[name] = number
+                function_hits.setdefault((number, name), 0)
+            elif line.strip():
+                record.add_line(line)
+        record.add_line("end_of_record")
+        return record
+
     def add_line(self, line: str) -> bool:
         type_str, fields = self.get_type_and_fields(line)
         return self.add(type_str, fields)
@@ -635,26 +678,7 @@ class LcovFile:
             return False
 
     def load(self, coverage_file: Path):
-        with open(coverage_file, "r") as f:
-            current_record = None
-            while l := f.readline():
-                if not l.strip():
-                    continue
-                if current_record is None:
-                    current_record = LcovRecord()
-                try:
-                    if current_record.add_line(l):
-                        if (
-                            current_record.source_file
-                            != LcovFile.EMPTY_LCOV_PSEUDO_FILE
-                        ):
-                            self._add_record(current_record)
-                        current_record = None
-                except AssertionError as e:
-                    raise RuntimeError(
-                        f"assertion in loading {coverage_file}, {current_record.source_file}",
-                        e,
-                    )
+        self.load_union([coverage_file])
         if self.filter_by_tags:
             self.filter_by_source_tags(
                 self.LCOV_EXCL_LINE,
@@ -664,6 +688,34 @@ class LcovFile:
                 self.LCOV_EXCL_BR_START,
                 self.LCOV_EXCL_BR_STOP,
             )
+        return self
+
+    def load_union(self, coverage_files: Iterable[Path]) -> Self:
+        """Union `coverage_files` into this file, like loading each one and calling `union`.
+
+        Per-binary traces repeat most records byte for byte (every binary links the same
+        sources), so each distinct record is parsed once and its hits scaled by its count.
+        """
+        coverage_files = list(coverage_files)
+        record_counts = Counter()
+        for coverage_file in coverage_files:
+            with open(coverage_file, "r") as f:
+                text = f.read()
+                # Split only at whole end_of_record lines, as `load` does: a path may contain the word.
+                # The piece after the last one is blank, or an unterminated record `load` always dropped.
+                if not text.endswith("\n"):
+                    text += "\n"
+                record_counts.update(r.lstrip("\n") for r in ("\n" + text).split("\nend_of_record\n")[:-1])
+        for text, count in record_counts.items():
+            try:
+                record = LcovRecord.parse(text)
+            except AssertionError as e:
+                raise RuntimeError(f"assertion in loading a record from {', '.join(map(str, coverage_files))}:\n{text[:500]}") from e
+            if record.source_file == LcovFile.EMPTY_LCOV_PSEUDO_FILE:
+                continue
+            if count > 1:
+                record.transform_hitrates(lambda hits: None if hits is None else hits * count)
+            self._add_record(record)
         return self
 
     # This copy of the function is to avoid deep copy
@@ -725,6 +777,64 @@ class LcovFile:
         else:
             with open(target_file, "w") as f:
                 [record.write(f) for record in self.records.values()]
+
+    def write_cobertura(self, target_file: Path) -> None:
+        """Writes the line and branch coverage as a Cobertura XML report, the format
+        SonarQube imports C++ coverage from (sonar.cxx.cobertura.reportPaths)."""
+        line_hits: defaultdict[Path, dict[int, int]] = defaultdict(dict)
+        branch_hits: defaultdict[Path, dict[tuple[int, int, int], bool]] = defaultdict(dict)
+        for record in self.records.values():
+            file_lines = line_hits[record.source_file]
+            for line, hits in record.line_hits.items():
+                file_lines[line] = file_lines.get(line, 0) + hits
+            file_branches = branch_hits[record.source_file]
+            for key, hits in record.branch_hits.items():
+                file_branches[key] = file_branches.get(key, False) or bool(hits)
+
+        def set_rates(element: ET.Element, lines_valid: int, lines_covered: int, branches_valid: int, branches_covered: int) -> None:
+            element.set("line-rate", str(lines_covered / lines_valid if lines_valid else 0))
+            element.set("branch-rate", str(branches_covered / branches_valid if branches_valid else 0))
+            element.set("complexity", "0") # Required by the DTD, not computed.
+
+        root = ET.Element("coverage", version = "1", timestamp = str(int(time.time())))
+        # An empty source makes SonarQube resolve the repository relative file
+        # names against the project base directory.
+        ET.SubElement(ET.SubElement(root, "sources"), "source")
+        package = ET.SubElement(ET.SubElement(root, "packages"), "package", name = "scylladb")
+        classes = ET.SubElement(package, "classes")
+        lines_valid = lines_covered = branches_valid = branches_covered = 0
+        for source_file in sorted(line_hits):
+            line_branches: dict[int, tuple[int, int]] = dict()
+            for (line, _, _), covered in branch_hits[source_file].items():
+                valid, hit = line_branches.get(line, (0, 0))
+                line_branches[line] = (valid + 1, hit + covered)
+            class_element = ET.SubElement(classes, "class", name = str(source_file), filename = str(source_file))
+            ET.SubElement(class_element, "methods")
+            lines = ET.SubElement(class_element, "lines")
+            file_lines_valid = file_lines_covered = file_branches_valid = file_branches_covered = 0
+            for line, hits in sorted(line_hits[source_file].items()):
+                attrs = {"number": str(line), "hits": str(hits), "branch": "false"}
+                file_lines_valid += 1
+                file_lines_covered += hits > 0
+                if line in line_branches:
+                    valid, hit = line_branches[line]
+                    attrs["branch"] = "true"
+                    attrs["condition-coverage"] = f"{100 * hit // valid}% ({hit}/{valid})"
+                    file_branches_valid += valid
+                    file_branches_covered += hit
+                ET.SubElement(lines, "line", attrs)
+            set_rates(class_element, file_lines_valid, file_lines_covered, file_branches_valid, file_branches_covered)
+            lines_valid += file_lines_valid
+            lines_covered += file_lines_covered
+            branches_valid += file_branches_valid
+            branches_covered += file_branches_covered
+        set_rates(package, lines_valid, lines_covered, branches_valid, branches_covered)
+        set_rates(root, lines_valid, lines_covered, branches_valid, branches_covered)
+        root.set("lines-valid", str(lines_valid))
+        root.set("lines-covered", str(lines_covered))
+        root.set("branches-valid", str(branches_valid))
+        root.set("branches-covered", str(branches_covered))
+        ET.ElementTree(root).write(target_file, encoding = "utf-8", xml_declaration = True)
 
     def filter_files(self, files_to_keep: List[Path]):
         for key_to_remove in [
