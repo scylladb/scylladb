@@ -900,7 +900,7 @@ arg_parser.add_argument('--time-trace', action='store_true', default=False,
                              'ClangBuildAnalyzer or chrome://tracing')
 arg_parser.add_argument('--install-dependencies-only', action='store_true', default=False,
                         help="Install conan packages and exit")
-arg_parser.add_argument('--i-am-a-masochist', dest='skip_conan', action='store_true', default=False,
+arg_parser.add_argument('--no-conan', dest='skip_conan', action='store_true', default=False,
                         help='Skip Conan and use the system-installed versions of the '
                              'libraries it would provide; fail if any of them is missing')
 arg_parser.add_argument('-h', '--help', action='store_true', help='show this help message and exit')
@@ -909,7 +909,7 @@ if args.help:
     arg_parser.print_help()
     arg_parser.exit()
 if args.skip_conan and args.install_dependencies_only:
-    arg_parser.error('--i-am-a-masochist and --install-dependencies-only are mutually exclusive')
+    arg_parser.error('--no-conan and --install-dependencies-only are mutually exclusive')
 
 PROFILES_LIST_FILE_NAME = "coverage_sources.list"
 
@@ -2169,7 +2169,7 @@ CONAN_COMPATIBILITY_PLUGIN = Path('dev/conan/compatibility.py')
 CONAN_COMPATIBILITY_PLUGIN_INSTALL_PATH = Path('extensions/plugins/compatibility/compatibility.py')
 # Conan packages that have no distribution package, and so no pkg-config file
 # to check when building without Conan: the libraries each of them provides.
-# For these, --i-am-a-masochist only checks that every library can be found by
+# For these, --no-conan only checks that every library can be found by
 # the compiler, as lib<name>.so or lib<name>.a; the version cannot be checked.
 CONAN_LIBRARY_ONLY_PACKAGES = {
     'clock-bound': ['clockbound'],
@@ -2362,7 +2362,7 @@ def conan_system_packages():
         else:
             rejected.append(f'{name} {version}')
     if rejected:
-        print(f'--i-am-a-masochist: system packages missing or of a different version: {", ".join(rejected)}',
+        print(f'--no-conan: system packages missing or of a different version: {", ".join(rejected)}',
               file=sys.stderr)
         sys.exit(1)
     return packages, libraries
