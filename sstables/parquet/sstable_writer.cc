@@ -416,7 +416,9 @@ std::unique_ptr<sstable_writer::writer_impl> make_sstable_writer(sstable& sst,
         const sstable_writer_config& cfg,
         encoding_stats enc_stats,
         shard_id shard) {
-    return std::make_unique<sstable_writer_impl>(sst, s, estimated_partitions, cfg, enc_stats, shard);
+    auto resolved = cfg;
+    sst.manager().resolve_parquet_writer_tunables(s, resolved);
+    return std::make_unique<sstable_writer_impl>(sst, s, estimated_partitions, resolved, enc_stats, shard);
 }
 
 } // namespace sstables::parquet

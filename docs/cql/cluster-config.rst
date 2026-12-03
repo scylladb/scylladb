@@ -242,6 +242,27 @@ Available options
        ``native``. It applies to SSTables written after the change. System tables and tables with
        ``COMPACT STORAGE`` ignore it. A materialized view or a secondary index follows its base
        table. See :doc:`Parquet SSTables </architecture/sstable/sstable-parquet>`.
+   * - ``parquet_row_group_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The largest row group of new Parquet SSTables of a table, in KiB. Range: ``0`` to
+       ``1048576``. Default: ``8192``. The memory budget of the writers can make row groups
+       smaller. See :doc:`Parquet SSTables </architecture/sstable/sstable-parquet>`.
+   * - ``parquet_page_set_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The size of a page set of new Parquet SSTables of a table, in KiB. Range: ``0`` to ``1024``.
+       Default: ``128``.
+   * - ``parquet_min_page_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The smallest page of a column of new Parquet SSTables of a table, in KiB. Range: ``0`` to
+       ``1024``. Default: ``8``.
+   * - ``parquet_dictionary_page_size_limit_in_kb``
+     - integer
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The size limit of a dictionary page of new Parquet SSTables of a table, in KiB. ``0``
+       disables dictionary encoding. Range: ``0`` to ``1024``. Default: ``4``.
 
 .. _cql-cluster-config-yaml-options:
 

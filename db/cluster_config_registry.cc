@@ -138,6 +138,46 @@ constexpr std::array registry_options = {
         .custom_parser = parse_sstable_data_format,
         .custom_expected_description = "'native' or 'parquet'",
     },
+    // The tunables of the Parquet writer. sstables_manager::resolve_parquet_writer_tunables()
+    // reads them for every new sstable with a Parquet Data file. The upper bounds are the
+    // largest sizes that the writer accepts (see parquet::writer_config).
+    option{
+        .name = option_name::parquet_row_group_size_in_kb,
+        .description = "The largest row group of a new sstable of a table whose Data file is a Parquet file, in KiB of buffered data. "
+                "The writer buffers a whole row group in memory, so the memory budget of the writers may make row groups smaller "
+                "(see parquet_writer_memory_fraction in scylla.yaml). It affects only sstables written after the change",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(8192),
+        .valid_range = integer_range{.min = 0, .max = 1024 * 1024},
+    },
+    option{
+        .name = option_name::parquet_page_set_size_in_kb,
+        .description = "The size of a page set of a new sstable of a table whose Data file is a Parquet file, in KiB of raw data. "
+                "A page set is the group of pages of all columns that cover the same rows. "
+                "It bounds the work of a point read, and the row index has an entry at each page set boundary inside a partition. "
+                "It affects only sstables written after the change",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(128),
+        .valid_range = integer_range{.min = 0, .max = 1024},
+    },
+    option{
+        .name = option_name::parquet_min_page_size_in_kb,
+        .description = "The smallest page of a column of a new sstable of a table whose Data file is a Parquet file, in KiB. "
+                "A column skips a page set boundary while its pending page is smaller than this. "
+                "It affects only sstables written after the change",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(8),
+        .valid_range = integer_range{.min = 0, .max = 1024},
+    },
+    option{
+        .name = option_name::parquet_dictionary_page_size_limit_in_kb,
+        .description = "The size limit of a dictionary page of a new sstable of a table whose Data file is a Parquet file, in KiB. "
+                "A column chunk whose dictionary would grow beyond it uses another encoding. 0 disables dictionaries. "
+                "It affects only sstables written after the change",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(4),
+        .valid_range = integer_range{.min = 0, .max = 1024},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

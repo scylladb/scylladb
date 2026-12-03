@@ -69,6 +69,10 @@ inline constexpr std::string_view auto_scrub_period_seconds = "auto_scrub_period
 inline constexpr std::string_view repair_hints_batchlog_flush_timeout_in_seconds = "repair_hints_batchlog_flush_timeout_in_seconds";
 inline constexpr std::string_view max_type_nesting = "max_type_nesting";
 inline constexpr std::string_view sstable_data_format = "sstable_data_format";
+inline constexpr std::string_view parquet_row_group_size_in_kb = "parquet_row_group_size_in_kb";
+inline constexpr std::string_view parquet_page_set_size_in_kb = "parquet_page_set_size_in_kb";
+inline constexpr std::string_view parquet_min_page_size_in_kb = "parquet_min_page_size_in_kb";
+inline constexpr std::string_view parquet_dictionary_page_size_limit_in_kb = "parquet_dictionary_page_size_limit_in_kb";
 
 }
 

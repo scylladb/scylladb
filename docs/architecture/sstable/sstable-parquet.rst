@@ -108,3 +108,24 @@ To get Zstd pages, choose ``ZstdCompressor`` or ``ZstdWithDictsCompressor``:
 Parquet SSTables use no trained compression dictionaries.
 The ``chunk_length_in_kb`` sub-option has no effect on them, because pages replace the compressed
 chunks of the native format.
+
+Row groups and pages
+--------------------
+
+A Parquet file splits the rows into *row groups*, and the values of each column in a row group
+into *pages*. A *page set* is the group of pages of all columns that cover the same rows. These
+:ref:`cluster configuration options <cql-cluster-config-options>` set the sizes for new SSTables
+of a table:
+
+* ``parquet_row_group_size_in_kb`` (default ``8192``): the largest row group. The writer keeps a
+  whole row group in memory. The ``parquet_writer_memory_fraction`` parameter of
+  ``scylla.yaml`` (default ``0.05``) limits the memory that all writers of a shard share, so a
+  row group can be smaller.
+* ``parquet_page_set_size_in_kb`` (default ``128``): the size of a page set. A read of a single
+  row reads at most about one page set of each column.
+* ``parquet_min_page_size_in_kb`` (default ``8``): the smallest page of a column.
+* ``parquet_dictionary_page_size_limit_in_kb`` (default ``4``): the largest dictionary of a
+  column in a row group. ``0`` disables dictionary encoding.
+
+They resolve like ``sstable_data_format``: a table value overrides a keyspace value, which
+overrides a cluster value. A change applies to SSTables written after it.
