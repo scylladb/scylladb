@@ -649,8 +649,6 @@ private:
         return component_name(*this, f);
     }
 
-    // Set of recognized component types present for this sstable.
-    component_set _recognized_components;
     std::vector<sstring> _unrecognized_components;
 
     void add_component(component_type c) noexcept {
@@ -684,6 +682,8 @@ private:
     position_range _min_max_position_range = position_range::all_clustered_rows();
     position_in_partition _first_partition_first_position = position_in_partition::before_all_clustered_rows();
     position_in_partition _last_partition_last_position = position_in_partition::after_all_clustered_rows();
+    // Set of recognized component types present for this sstable.
+    component_set _recognized_components;
     std::vector<unsigned> _shards;
     std::optional<dht::decorated_key> _first;
     std::optional<dht::decorated_key> _last;
@@ -698,6 +698,8 @@ private:
     schema_ptr _schema;
     generation_type _generation{0};
     sstable_state _state;
+    // TOC CRC32, set by write_toc()/read_toc() and checked against ComponentsDigests on load.
+    uint32_t _toc_digest{};
     sstable_enabled_features _features = {};
 
     // The storage backend of this sstable: local files or object storage.
@@ -745,6 +747,7 @@ private:
     bool _created_by_component_rewrite = false;
     // The Compaction metadata in memory lacks its cardinality sketch (see read_compaction_metadata()).
     bool _cardinality_sketch_dropped = false;
+    const bool _ignore_component_digest_mismatch;
 
     db_clock::time_point _now;
 
@@ -774,14 +777,11 @@ private:
     // Total memory reclaimed so far from this sstable
     size_t _total_memory_reclaimed{0};
     std::optional<db_clock::time_point> _unlinked_at;
-    const bool _ignore_component_digest_mismatch;
 
     // The mutate semaphore is used to serialize operations like rewrite_statistics
     // with linking or moving the sstable between directories.
     mutable named_semaphore _mutate_sem{1, named_semaphore_exception_factory{"sstable mutate"}};
     std::optional<sstring> _cloned_to_sstable_filename;
-    // TOC CRC32, set by write_toc()/read_toc() and checked against ComponentsDigests on load.
-    uint32_t _toc_digest{};
 public:
     bool has_component(component_type f) const;
     template<typename Func>
