@@ -4035,17 +4035,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             return std::make_pair(a.target_pow2, a.id) < std::make_pair(b.target_pow2, b.id);
         });
 
-        // The command has to fit what group0 allows and what rpc admits; on a node with
-        // little memory per shard the second is the smaller of the two. What rpc admits is
-        // judged by this node's memory, so nodes are assumed to have similar memory per
-        // shard. Besides the maps, room is left for the tracking mutations, the group0
-        // history entry and the framing, 64 KiB, and for the earlier entries raft may send
-        // in the same append, which stop short of its append_request_threshold of 100 KB.
-        constexpr size_t command_size_headroom = 64 * 1024 + 100'000;
-        const size_t max_command_size = std::min<size_t>(_raft.max_command_size(),
-                                                         _messaging.max_admissible_message_size());
-        const size_t max_maps_size = max_command_size > command_size_headroom
-                ? max_command_size - command_size_headroom : 0;
+        const size_t max_maps_size = max_command_payload_size();
         size_t batch_budget = std::min<size_t>(_raft.max_command_size() / 2, max_maps_size);
         if (utils::get_local_injector().is_enabled("prepare_migration_one_table_per_command")) {
             batch_budget = 0;
@@ -4700,6 +4690,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         }
 
         return std::make_pair(false, std::move(guard));
+    }
+
+    // The command has to fit what group0 allows and what rpc admits; on a node with
+    // little memory per shard the second is the smaller of the two. What rpc admits is
+    // judged by this node's memory, so nodes are assumed to have similar memory per
+    // shard. Room is left for the tracking mutations, the group0 history entry and the
+    // framing, 64 KiB, and for the earlier entries raft may send in the same append,
+    // which stop short of its append_request_threshold of 100 KB.
+    size_t max_command_payload_size() const {
+        constexpr size_t command_size_headroom = 64 * 1024 + 100'000;
+        const size_t max_command_size = std::min<size_t>(_raft.max_command_size(),
+                                                         _messaging.max_admissible_message_size());
+        return max_command_size > command_size_headroom ? max_command_size - command_size_headroom : 0;
     }
 
     void cleanup_ignored_nodes_on_left(topology_mutation_builder& builder, raft::server_id id) {
