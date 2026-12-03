@@ -1016,10 +1016,13 @@ struct stop_execution_loop {
 future<> reader_concurrency_semaphore::execution_loop() noexcept {
     while (true) {
         try {
-            co_await _ready_list_cv.when();
+            while (!_execution_loop_woken) {
+                co_await _ready_list_cv.when();
+            }
         } catch (stop_execution_loop) {
             co_return;
         }
+        _execution_loop_woken = false;
 
         maybe_admit_waiters();
 
@@ -1662,7 +1665,7 @@ void reader_concurrency_semaphore::maybe_admit_waiters() noexcept {
             if (permit.func()) {
                 permit.unlink();
                 _ready_list.push_back(permit);
-                _ready_list_cv.signal();
+                wake_execution_loop();
                 permit.on_waiting_for_execution();
                 ++_stats.waiters;
             } else {
@@ -1693,9 +1696,14 @@ void reader_concurrency_semaphore::maybe_admit_waiters() noexcept {
     }
 }
 
+void reader_concurrency_semaphore::wake_execution_loop() noexcept {
+    _execution_loop_woken = true;
+    _ready_list_cv.signal();
+}
+
 void reader_concurrency_semaphore::maybe_wake_execution_loop() noexcept {
     if (!_wait_list.empty()) {
-        _ready_list_cv.signal();
+        wake_execution_loop();
     }
 }
 
@@ -1834,7 +1842,7 @@ future<> reader_concurrency_semaphore::with_ready_permit(reader_permit::impl& pe
     _ready_list.push_back(permit);
     permit.on_waiting_for_execution();
     ++_stats.waiters;
-    _ready_list_cv.signal();
+    wake_execution_loop();
     return fut;
 }
 
