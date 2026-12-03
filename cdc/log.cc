@@ -287,7 +287,8 @@ public:
 
         if (is_log_schema(schema)) {
             auto& keyspace = db.find_keyspace(schema.ks_name());
-            if (keyspace.uses_tablets()) {
+            // A log table of a keyspace being migrated to tablets has stream state already.
+            if (keyspace.uses_tablets() || db.get_shared_token_metadata().get()->tablets().has_tablet_map(schema.id())) {
                 // drop cdc streams of this table
                 auto drop_stream_mut = make_drop_table_streams_mutations(schema.id(), timestamp);
                 mutations.insert(mutations.end(), std::make_move_iterator(drop_stream_mut.begin()), std::make_move_iterator(drop_stream_mut.end()));

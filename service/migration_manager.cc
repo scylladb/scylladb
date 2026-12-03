@@ -17,6 +17,7 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include "auth/resource.hh"
+#include "cdc/log.hh"
 #include "db/view/view_building_task_mutation_builder.hh"
 #include "locator/host_id.hh"
 #include "schema/schema_registry.hh"
@@ -542,13 +543,14 @@ static void validate_no_tablets_migration(storage_proxy& sp, const keyspace_meta
 }
 
 // Throws if `table` is the last base table of a keyspace undergoing vnodes-to-tablets
-// migration: its views go with it, so dropping it would leave the keyspace with no table.
+// migration: its views and its CDC log table go with it, so dropping it would leave the
+// keyspace with no table.
 static void validate_not_last_table(storage_proxy& sp, const keyspace_metadata& ksm, const schema& table) {
     if (!locator::is_keyspace_undergoing_tablets_migration(sp.get_token_metadata_ptr()->tablets(), ksm)) {
         return;
     }
     for (const auto& s : ksm.tables()) {
-        if (s->id() != table.id()) {
+        if (s->id() != table.id() && !cdc::is_log_schema(*s)) {
             return;
         }
     }
