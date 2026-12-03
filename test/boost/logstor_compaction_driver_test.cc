@@ -206,6 +206,14 @@ bool wait_until(std::function<bool()> pred, std::chrono::milliseconds limit = wa
     return true;
 }
 
+// Lets the driver run. The yields take much less time than the tick period, so a ranking during
+// them does not come from a tick.
+void yield_to_driver() {
+    for (int i = 0; i < 100; ++i) {
+        seastar::thread::yield();
+    }
+}
+
 // Waits until the controller ticks `n` more times.
 void wait_for_ticks(const fake_host& host, size_t n) {
     const auto target = host.ticks() + n;
@@ -413,13 +421,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_driver_wakes_when_a_write_waits
     BOOST_REQUIRE(wait_until([&] { return host.ranking_limits.size() == 1; }));
     wait_for_ticks(host, 1);
 
-    // The yields let the driver run, and they take much less time than the tick period, so a ranking
-    // after them comes from the call and not from a tick.
-    auto yield_to_driver = [] {
-        for (int i = 0; i < 100; ++i) {
-            seastar::thread::yield();
-        }
-    };
     driver.notify_segment_wait();
     yield_to_driver();
     BOOST_REQUIRE_EQUAL(host.ranking_limits.size(), 1u);
@@ -462,6 +463,22 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_driver_wakes_when_a_group_is_id
     driver.notify_group_idle();
     host.open_ranking_gate();
     BOOST_REQUIRE(wait_until([&] { return host.jobs.size() == 1; }));
+}
+
+// Two wakes before the driver runs give one ranking. The second wake must not leave a signal that
+// ends the next wait at once.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_driver_ranks_once_after_two_wakes) {
+    fake_host host;
+    compaction_driver driver(host, make_config());
+    start(driver);
+    auto stop_driver = seastar::defer([&] noexcept { stop(driver, host); });
+
+    BOOST_REQUIRE(wait_until([&] { return host.ranking_limits.size() == 1; }));
+    driver.notify_group_idle();
+    driver.notify_group_idle();
+    BOOST_REQUIRE(wait_until([&] { return host.ranking_limits.size() >= 2; }));
+    yield_to_driver();
+    BOOST_REQUIRE_EQUAL(host.ranking_limits.size(), 2u);
 }
 
 // A job selects its batch by the limits of its ranking, also when a tick changes the limits while

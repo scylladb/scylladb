@@ -226,6 +226,8 @@ private:
     // differ from the inputs of the ranking that found nothing.
     void wake_if_inputs_changed(const shard_sample& shard) noexcept;
     ranking_inputs make_ranking_inputs(const shard_sample& shard) const noexcept;
+    // Wakes the driver if it waits for `reason`.
+    void wake(wait_reason reason) noexcept;
     // Returns true when the wait ended by the timeout.
     future<bool> wait_for_work(wait_reason, std::chrono::milliseconds timeout);
     future<> run();

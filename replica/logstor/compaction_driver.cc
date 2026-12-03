@@ -132,8 +132,8 @@ void compaction_driver::tick_rate_controller() noexcept {
 }
 
 void compaction_driver::wake_if_inputs_changed(const shard_sample& shard) noexcept {
-    if (_wait == wait_reason::candidates && (!_empty_ranking_start || make_ranking_inputs(shard) != _empty_ranking_start->inputs)) {
-        _work_wanted.signal();
+    if (!_empty_ranking_start || make_ranking_inputs(shard) != _empty_ranking_start->inputs) {
+        wake(wait_reason::candidates);
     }
 }
 
@@ -148,15 +148,22 @@ compaction_driver::ranking_inputs compaction_driver::make_ranking_inputs(const s
 
 void compaction_driver::notify_group_idle() noexcept {
     ++_idle_notifications;
-    if (_wait == wait_reason::candidates) {
-        _work_wanted.signal();
-    }
+    wake(wait_reason::candidates);
 }
 
 void compaction_driver::notify_segment_wait() noexcept {
     // The writes cannot continue until compaction frees a segment, so a change after the ranking
     // that found nothing wakes the driver now, and not at the next tick.
     wake_if_inputs_changed(_host.sample());
+}
+
+void compaction_driver::wake(wait_reason reason) noexcept {
+    // A signal or the timeout takes the driver off the wait list before the driver runs again. A
+    // signal with no driver on the list would end the next wait at once, so the driver would rank
+    // the same segments again or skip the delay after a failure.
+    if (_wait == reason && _work_wanted.has_waiters()) {
+        _work_wanted.signal();
+    }
 }
 
 future<bool> compaction_driver::wait_for_work(wait_reason reason, std::chrono::milliseconds timeout) {
@@ -333,9 +340,7 @@ void compaction_driver::start_job(candidate c, compaction_batch_limits limits, s
 void compaction_driver::on_job_end(std::list<compaction_candidate_score>::iterator job) noexcept {
     _jobs_in_flight.erase(job);
     ++_jobs_ended;
-    if (_wait == wait_reason::job_end) {
-        _work_wanted.signal();
-    }
+    wake(wait_reason::job_end);
     notify_group_idle();
 }
 
