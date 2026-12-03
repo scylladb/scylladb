@@ -123,6 +123,10 @@ class compaction_group : public compaction::compaction_backlog_source {
     utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes_long{_rate_window, _rates_start};
     friend class table;
 private:
+    // Flushes the separator buffers of the group. It does not wait for the writes that are not in a
+    // separator buffer yet. The table must use logstor.
+    future<> flush_separator();
+
     std::unique_ptr<compaction_group_view> make_compacting_view();
     std::unique_ptr<compaction_group_view> make_non_compacting_view();
 
@@ -206,9 +210,9 @@ public:
     future<> clear_memtables();
 
     future<> flush_memtables(std::optional<db::replay_position> = {}) noexcept;
-    // Flushes the memtables of the group, or the separator buffers of the group when the table uses
-    // logstor. Unlike table::flush(), it does not first wait for the writes that are not in a
-    // separator buffer yet.
+    // Flushes the memtables of the group. When the table uses logstor, it instead waits until each
+    // write that logstor accepted before the call is in a separator buffer, and then it flushes the
+    // separator buffers of the group.
     future<> flush() noexcept;
     bool can_flush() const;
     bool needs_flush() const;
@@ -374,6 +378,8 @@ public:
     compaction::compaction_manager& get_compaction_manager() noexcept;
     const compaction::compaction_manager& get_compaction_manager() const noexcept;
 
+    logstor::logstor& get_logstor() noexcept;
+
     logstor::segment_manager& get_logstor_segment_manager() noexcept;
     const logstor::segment_manager& get_logstor_segment_manager() const noexcept;
 
@@ -392,9 +398,6 @@ public:
     }
 
     future<> discard_logstor_segments();
-
-    // Flushes the separator buffers of the group. The table must use logstor.
-    future<> flush_separator();
 
     logstor::segment_set& logstor_segments() noexcept;
     const logstor::segment_set& logstor_segments() const noexcept;
@@ -516,7 +519,7 @@ public:
     future<utils::chunked_vector<logstor::segment_snapshot>> take_logstor_snapshot() const;
 
     future<> flush_memtables() noexcept;
-    future<> flush_separator() noexcept;
+    future<> flush() noexcept;
     bool can_flush() const;
     bool needs_flush() const;
     api::timestamp_type min_memtable_timestamp() const;
