@@ -1405,20 +1405,7 @@ future<bool> storage_service::ongoing_rf_change(const group0_guard& guard, sstri
 }
 
 future<std::optional<utils::UUID>> storage_service::ongoing_prepare_migration(const group0_guard& guard, std::optional<sstring> ks) const {
-    auto ongoing_ks_prepare = [&] (utils::UUID request_id) -> future<bool> {
-        auto req_entry = co_await _sys_ks.local().get_topology_request_entry(request_id);
-        co_return std::holds_alternative<global_topology_request>(req_entry.request_type) &&
-            std::get<global_topology_request>(req_entry.request_type) == global_topology_request::prepare_migration &&
-            (!ks || (req_entry.prepare_migration_ks_name.has_value() && req_entry.prepare_migration_ks_name.value() == *ks));
-    };
-    // A prepare_migration request always goes through the queue, never through
-    // global_request_id.
-    for (auto request_id : _topology_state_machine._topology.global_requests_queue) {
-        if (co_await ongoing_ks_prepare(request_id)) {
-            co_return request_id;
-        }
-    }
-    co_return std::nullopt;
+    co_return co_await _topology_state_machine.find_queued_prepare_migration(_sys_ks.local(), ks);
 }
 
 future<> storage_service::raft_initialize_discovery_leader(const join_node_request_params& params) {
