@@ -1135,7 +1135,7 @@ SEASTAR_TEST_CASE(test_raft_commitlog_release_all_frees_the_segments) {
 }
 
 // Test: destroying a group without release_all() detaches its references, so the
-// segments stay dirty (the shutdown path, log_disposition::keep). Pairs with the
+// segments stay dirty (the shutdown path, group_deletion_reason::node_shutdown). Pairs with the
 // test above: each test alone passes if both paths behave the same.
 SEASTAR_TEST_CASE(test_raft_commitlog_destructor_detaches_the_segments) {
     commitlog::config cfg;

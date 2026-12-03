@@ -12,7 +12,7 @@ from typing import Tuple
 
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import gather_safely, unique_name, wait_for, Host
-from test.cluster.util import ensure_raft_group_leader_on, get_topology_coordinator, create_new_test_keyspace, new_test_keyspace, new_test_table
+from test.cluster.util import ensure_raft_group_leader_on, get_topology_coordinator, create_new_test_keyspace, new_test_keyspace, new_test_table, reconnect_driver
 from test.pylib.internal_types import HostID, ServerInfo
 from cassandra import InvalidRequest, ReadTimeout, Unavailable, WriteTimeout, WriteFailure
 from cassandra.cluster import ConsistencyLevel
@@ -20,7 +20,7 @@ from cassandra.connection import UnixSocketEndPoint
 from cassandra.murmur3 import murmur3
 from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, SimpleStatement, BoundStatement
-from test.pylib.tablets import get_all_tablet_replicas, get_tablet_info, get_tablet_replicas
+from test.pylib.tablets import get_all_tablet_replicas, get_tablet_info, get_tablet_replica, get_tablet_replicas
 from test.pylib.driver_utils import safe_shutting_down
 from test.pylib.rest_client import inject_error, read_barrier, HTTPError, ScyllaMetrics, ScyllaMetricsLine
 
@@ -1156,6 +1156,135 @@ async def test_drop_table_during_insert(manager: ScyllaClusterManager):
 
         # Verify the node is still alive.
         await manager.api.get_host_id(server.ip_addr)
+
+
+async def get_raft_groups_rows(cql, host, group_ids: set[str]) -> set[str]:
+    rows = await cql.run_async("SELECT group_id FROM system.raft_groups", host=host)
+    return {str(r.group_id) for r in rows} & group_ids
+
+
+async def create_sc_table_with_raft_groups_rows(manager: ScyllaClusterManager, cql, host, ks: str) -> set[str]:
+    """Creates `ks`.test with two tablets and returns its group ids, once each has a row."""
+    await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+    for pk in range(10):
+        await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({pk}, {pk})")
+    table_id = await manager.get_table_id(ks, "test")
+    rows = await cql.run_async(f"SELECT raft_group_id FROM system.tablets WHERE table_id = {table_id}")
+    group_ids = {str(r.raft_group_id) for r in rows}
+    assert len(group_ids) == 2
+    assert await get_raft_groups_rows(cql, host, group_ids) == group_ids
+    return group_ids
+
+
+async def test_drop_table_erases_raft_groups_rows(manager: ScyllaClusterManager):
+    """SCYLLADB-6261: DROP TABLE erases the rows of the table's raft groups in system.raft_groups."""
+    server = await manager.server_add(cmdline=DEFAULT_CMDLINE)
+    (cql, hosts) = await manager.get_ready_cql([server])
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2} AND consistency = 'global'") as ks:
+        group_ids = await create_sc_table_with_raft_groups_rows(manager, cql, hosts[0], ks)
+        await cql.run_async(f"DROP TABLE {ks}.test")
+
+        async def rows_erased():
+            return True if not await get_raft_groups_rows(cql, hosts[0], group_ids) else None
+        await wait_for(rows_erased, time.time() + 60, label="the rows of the dropped table's groups to be erased")
+
+
+@pytest.mark.skip_mode("release", "error injections aren't enabled in release mode")
+async def test_restart_erases_raft_groups_rows_of_dropped_table(manager: ScyllaClusterManager):
+    """SCYLLADB-6261: a crash between DROP TABLE and the erase of the groups' rows leaves the rows
+    behind; the next start erases them."""
+    server = await manager.server_add(cmdline=DEFAULT_CMDLINE)
+    (cql, hosts) = await manager.get_ready_cql([server])
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2} AND consistency = 'global'") as ks:
+        group_ids = await create_sc_table_with_raft_groups_rows(manager, cql, hosts[0], ks)
+
+        # Holds the teardown of the dropped table's groups before it erases their rows.
+        await manager.api.enable_injection(server.ip_addr, "sc_raft_group_deletion_pause", one_shot=False)
+        await cql.run_async(f"DROP TABLE {ks}.test")
+        await manager.api.wait_for_injection_enter(server.ip_addr, "sc_raft_group_deletion_pause")
+        assert await get_raft_groups_rows(cql, hosts[0], group_ids) == group_ids
+
+        await manager.server_stop(server.server_id, convict=False)
+        await manager.server_start(server.server_id)
+        (cql, hosts) = await manager.get_ready_cql([server])
+
+        assert not await get_raft_groups_rows(cql, hosts[0], group_ids)
+
+
+async def create_sc_tablet_to_migrate(manager: ScyllaClusterManager, cql, servers: list[ServerInfo], ks: str):
+    """Creates `ks`.test with one tablet. Returns its group id, the replica's host id and shard,
+    its server, and the other server."""
+    await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+    await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES (0, 0)")
+    table_id = await manager.get_table_id(ks, "test")
+    [tablet] = await cql.run_async(f"SELECT raft_group_id FROM system.tablets WHERE table_id = {table_id}")
+    src_host_id, src_shard = await get_tablet_replica(manager, servers[0], ks, "test", 0)
+    host_ids = [await manager.get_host_id(s.server_id) for s in servers]
+    src_server = servers[host_ids.index(src_host_id)]
+    dst_server = next(s for s in servers if s != src_server)
+    return str(tablet.raft_group_id), src_host_id, src_shard, src_server, dst_server
+
+
+@pytest.mark.skip_mode("release", "error injections aren't enabled in release mode")
+async def test_migration_erases_raft_groups_row_before_cleanup(manager: ScyllaClusterManager):
+    """The teardown of a leaving replica's group erases the group's row in system.raft_groups.
+    The tablet cleanup only waits for that teardown, so the row goes while the coordinator is
+    still held before the cleanup."""
+    # The coordinator sleeps while the cleanup is held. The load stats refresh wakes it once the hold is lifted.
+    servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, config={'tablet_load_stats_refresh_interval_in_seconds': 1})
+    (cql, hosts) = await manager.get_ready_cql(servers)
+    await manager.disable_tablet_balancing()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        group_id, src_host_id, src_shard, src_server, dst_server = await create_sc_tablet_to_migrate(manager, cql, servers, ks)
+        src_host = next(h for h in hosts if h.address == src_server.ip_addr)
+        assert await get_raft_groups_rows(cql, src_host, {group_id}) == {group_id}
+
+        # Holds the coordinator at the cleanup stage, before it sends the leaving replica the cleanup.
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, "cleanup_tablet_wait", one_shot=False)
+                               for s in servers])
+        migration = asyncio.create_task(manager.api.move_tablet(
+            dst_server.ip_addr, ks, "test", src_host_id, src_shard, await manager.get_host_id(dst_server.server_id), 0, 0))
+
+        async def row_erased():
+            return True if not await get_raft_groups_rows(cql, src_host, {group_id}) else None
+        await wait_for(row_erased, time.time() + 120, label="the leaving replica's row to be erased")
+
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, "cleanup_tablet_wait") for s in servers])
+        await migration
+
+
+@pytest.mark.skip_mode("release", "error injections aren't enabled in release mode")
+async def test_restart_erases_raft_groups_row_of_migrated_tablet(manager: ScyllaClusterManager):
+    """A crash between the teardown of a leaving replica's group and the erase of its row leaves
+    the row behind, and the group is still in tablet metadata. Nothing but the next start erases
+    the row: the tablet cleanup, which the coordinator repeats after the restart, only waits."""
+    servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE)
+    (cql, hosts) = await manager.get_ready_cql(servers)
+    await manager.disable_tablet_balancing()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        group_id, src_host_id, src_shard, src_server, dst_server = await create_sc_tablet_to_migrate(manager, cql, servers, ks)
+
+        # Holds the teardown of the leaving replica's group before it erases the row.
+        await manager.api.enable_injection(src_server.ip_addr, "sc_raft_group_deletion_pause", one_shot=False)
+        # Asked of dst, which stays up.
+        migration = asyncio.create_task(manager.api.move_tablet(
+            dst_server.ip_addr, ks, "test", src_host_id, src_shard, await manager.get_host_id(dst_server.server_id), 0, 0))
+        await manager.api.wait_for_injection_enter(src_server.ip_addr, "sc_raft_group_deletion_pause")
+        src_host = next(h for h in hosts if h.address == src_server.ip_addr)
+        assert await get_raft_groups_rows(cql, src_host, {group_id}) == {group_id}
+
+        await manager.server_stop(src_server.server_id, convict=False)
+        await manager.server_start(src_server.server_id)
+        await reconnect_driver(manager)
+        (cql, hosts) = await manager.get_ready_cql(servers)
+        src_host = next(h for h in hosts if h.address == src_server.ip_addr)
+        assert not await get_raft_groups_rows(cql, src_host, {group_id})
+
+        await migration
 
 
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
@@ -3725,8 +3854,8 @@ async def test_no_raft_replay_into_a_tablet_that_moved_away(manager: ScyllaClust
 
             # Replay must have skipped every batch of the group, because this shard does
             # not host the group. It decides that from the tablet metadata, before it reads
-            # the group's row, so the outcome is the same whether or not the tablet cleanup
-            # has erased the row.
+            # the group's row, so the outcome is the same whether or not the row has been
+            # erased.
             skipped = await log.grep(
                 rf"commitlog_replayer - raft batch at .*: group {group_id} is not hosted by this shard",
                 from_mark=mark)

@@ -5805,7 +5805,7 @@ future<> storage_service::cleanup_tablet(locator::global_tablet_id tablet) {
                 // applied to stopped compaction groups kills its applier fiber, a fatal
                 // error. Its teardown was scheduled when the stage that ended this
                 // replica's hosting was applied, which do_tablet_operation()'s read barrier
-                // guarantees here. The persisted raft state goes too, or a later return of
+                // guarantees here. The teardown erases its row too, or a later return of
                 // the tablet would rejoin the group claiming a commit index whose entries it
                 // no longer holds. system.raft_groups asks for wait_for_sync_to_commitlog,
                 // so the delete is durable once it returns. Commitlog replay also discards
@@ -5816,7 +5816,7 @@ future<> storage_service::cleanup_tablet(locator::global_tablet_id tablet) {
                 // newest entry. The group writes no raft batch after its server is gone, so
                 // all of its batches are at or below that position, and commitlog replay
                 // skips them if the tablet ever returns to this shard.
-                co_await gm.local().cleanup_group(tablet, *group_id);
+                co_await gm.local().wait_for_group_deletion(*group_id);
             }
             auto& table = db.find_column_family(tablet.table);
             co_await vbw.local().cleanup_staging_sstables(table.get_effective_replication_map(), tablet.table, tablet.tablet);
