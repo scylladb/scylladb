@@ -249,6 +249,84 @@ SEASTAR_TEST_CASE(test_tablet_cleanup_waits_for_a_separator_flush_that_fails) {
     });
 }
 
+namespace {
+
+// Fails the start of the flush of a separator buffer.
+constexpr std::string_view flush_start_failure = "logstor_fail_separator_flush_start";
+// Fails the wait for the writes that are not in a separator buffer yet.
+constexpr std::string_view writes_wait_failure = "logstor_fail_flush_to_separator";
+
+// Checks that `flush` tries a step again that fails before the flush of a separator buffer starts,
+// so that the record of the table reaches a segment and no segment is kept. The injection `failure`
+// fails the step one time on the shard of the tablet, so the second attempt succeeds.
+future<> check_flush_tries_a_failed_step_again(std::string_view failure,
+        std::function<void(cql_test_env&, replica::database&, replica::table&)> flush) {
+    return do_with_cql_env_thread([failure, flush = std::move(flush)] (cql_test_env& env) {
+        const auto shard = create_one_tablet_table(env).get();
+        env.execute_cql("INSERT INTO test_ks.tbl (pk, v) VALUES (1, 1)").get();
+        run_on_shard(env, shard, [failure, &env, &flush] (replica::database& db) {
+            auto& injector = utils::get_local_injector();
+            auto& table = db.find_column_family("test_ks", "tbl");
+            // The record is in the separator buffer of its group after this wait.
+            table.get_logstor_segment_manager().await_pending_writes().get();
+            injector.enable(failure, true);
+            auto disable = seastar::defer([&injector, failure] noexcept { injector.disable(failure); });
+
+            flush(env, db, table);
+
+            BOOST_REQUIRE(!injector.is_enabled(failure));
+            BOOST_REQUIRE_EQUAL(tests::logstor::read_segment_manager_metric("separator_buffer_flushed"), 1);
+            BOOST_REQUIRE_EQUAL(tests::logstor::read_segment_manager_metric("kept_segments"), 0);
+        });
+    }, logstor_test_config());
+}
+
+}
+
+// The stop of a compaction group discards the separator buffers of the group after the flush, so a
+// stop that goes on after a flush that did not start leaves the record in a kept segment that no
+// group owns. A tablet cleanup stops the compaction groups of the tablet.
+SEASTAR_TEST_CASE(test_tablet_cleanup_tries_a_separator_flush_again_that_does_not_start) {
+    return check_flush_tries_a_failed_step_again(flush_start_failure, [] (cql_test_env& env, replica::database& db, replica::table& table) {
+        table.cleanup_tablet(db, env.get_system_keyspace().local(), locator::tablet_id(0)).get();
+    });
+}
+
+namespace {
+
+// The snapshot of a token range, which a tablet migration streams, flushes each storage group of
+// the range.
+future<> check_snapshot_tries_a_failed_step_again(std::string_view failure) {
+    return check_flush_tries_a_failed_step_again(failure, [] (cql_test_env&, replica::database&, replica::table& table) {
+        BOOST_REQUIRE_EQUAL(table.take_logstor_snapshot(dht::token_range::make_open_ended_both_sides()).get().size(), 1u);
+    });
+}
+
+// The flush of a table serves the truncate, the drop and the API flush.
+future<> check_table_flush_tries_a_failed_step_again(std::string_view failure) {
+    return check_flush_tries_a_failed_step_again(failure, [] (cql_test_env&, replica::database&, replica::table& table) {
+        table.flush().get();
+    });
+}
+
+}
+
+SEASTAR_TEST_CASE(test_snapshot_tries_a_separator_flush_again_that_does_not_start) {
+    return check_snapshot_tries_a_failed_step_again(flush_start_failure);
+}
+
+SEASTAR_TEST_CASE(test_table_flush_tries_a_separator_flush_again_that_does_not_start) {
+    return check_table_flush_tries_a_failed_step_again(flush_start_failure);
+}
+
+SEASTAR_TEST_CASE(test_snapshot_tries_a_failed_wait_for_the_writes_again) {
+    return check_snapshot_tries_a_failed_step_again(writes_wait_failure);
+}
+
+SEASTAR_TEST_CASE(test_table_flush_tries_a_failed_wait_for_the_writes_again) {
+    return check_table_flush_tries_a_failed_step_again(writes_wait_failure);
+}
+
 // Checks that the drop of a table waits for a separator flush that keeps failing. The drop
 // truncates the table before it stops the table, and the truncate flushes the separator.
 SEASTAR_TEST_CASE(test_table_drop_waits_for_a_separator_flush_that_fails) {

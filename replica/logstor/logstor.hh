@@ -187,8 +187,9 @@ public:
     std::unique_ptr<primary_index> make_primary_index(bool with_cache_tracker, bool cache_enabled);
 
     // Waits until each write that was accepted before the call is in the separator buffer of its
-    // group. The wait is for the writes of every group of the shard, so a flush of more than one
-    // group calls it one time before it flushes the separator buffers of the groups.
+    // group. The wait is for the writes of every group of the shard, and calls that run at the same
+    // time share it.
+    // A failure is not tried again. flush_group() does the same wait with a retry.
     future<> flush_to_separator();
 
     // Removes the state that the store keeps for `table` and that is not needed after the table is
@@ -196,6 +197,12 @@ public:
     // The caller must call it after the table stopped and was dropped, when the compaction groups of
     // the table are removed and no write, stream or read of the table is left.
     void drop_table_state(table_id table) noexcept;
+
+    // Waits until each write that was accepted before the call is in the separator buffer of its
+    // group, and then flushes the separator buffers of `group`.
+    // A step that fails is tried again with the policy of the separator flush, also a step that does
+    // not start, so the call fails only when the table of the group stopped or logstor stops.
+    future<> flush_group(logstor_group& group) noexcept;
 
     future<> write(const mutation&, write_target target, db::timeout_clock::time_point timeout) noexcept;
 

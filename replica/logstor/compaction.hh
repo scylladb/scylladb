@@ -484,6 +484,13 @@ public:
     // kept.
     virtual future<> flush_separator_buffer(separator_buffer& buf, logstor_group& cg) = 0;
 
+    // Runs `wait_for_writes`, which waits until each write that logstor accepted before the call is
+    // in a separator buffer, and then flushes the separator buffers of the group. A caller that
+    // already waited for the writes gives a function that does nothing.
+    // A step that fails is tried again with the policy of the separator flush, also a step that
+    // does not start. So the call fails only when the table of the group stopped or logstor stops.
+    virtual future<> flush_group_separator(logstor_group&, noncopyable_function<future<> ()> wait_for_writes) noexcept = 0;
+
     virtual future<owned_write_buffer> allocate_separator_buffer() = 0;
 
     virtual void add(logstor_group&) = 0;
