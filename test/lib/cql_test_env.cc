@@ -1186,7 +1186,8 @@ private:
             });
 
             auto get_cdc_metadata = [] (cdc::generation_service& svc) { return std::ref(svc.get_cdc_metadata()); };
-            _cdc.start(std::ref(_proxy), sharded_parameter(get_cdc_metadata, std::ref(_cdc_generation_service)), std::ref(_mnotifier)).get();
+            _cdc.start(std::ref(_proxy), sharded_parameter(get_cdc_metadata, std::ref(_cdc_generation_service)), std::ref(_mnotifier),
+                    std::ref(_sys_ks), std::ref(_topology_state_machine)).get();
             auto stop_cdc_service = defer_verbose_shutdown("CDC log service", [this] {
                 _cdc.stop().get();
             });
