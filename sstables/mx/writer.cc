@@ -12,7 +12,7 @@
 #include "sstables/serialization_header_builder.hh"
 #include "sstables/writer_stats.hh"
 #include "sstables/row_index_block_tracker.hh"
-#include "sstables/trie/bti_index.hh"
+#include "sstables/trie_index_writer.hh"
 #include "encoding_stats.hh"
 #include "schema/schema.hh"
 #include "mutation/mutation_fragment.hh"
@@ -501,10 +501,8 @@ private:
     bool _physical_index_positions = false;
     std::unique_ptr<file_writer> _data_writer;
     std::unique_ptr<file_writer> _index_writer;
-    std::unique_ptr<file_writer> _rows_writer;
-    std::unique_ptr<file_writer> _partitions_writer;
-    optimized_optional<trie::bti_row_index_writer> _bti_row_index_writer;
-    optimized_optional<trie::bti_partition_index_writer> _bti_partition_index_writer;
+    // Engaged if the sstable has the trie index.
+    std::optional<trie_index_writer> _trie_index;
 
     // Translates the logical Data.db positions of the BTI index writes into the
     // positions that the index stores. Only used by BTI sstables.
@@ -522,11 +520,9 @@ private:
     struct index_partition_start {
         // Logical position of the partition in Data.db.
         uint64_t position;
-        sstables::key partition_key;
         dht::decorated_key dk;
-        utils::hashed_key murmur_hash;
     };
-    // A `bti_row_index_writer::add()` call.
+    // A `trie_index_writer::add_row_index_block()` call.
     struct index_row_block {
         // Logical position of the row index block in Data.db.
         uint64_t position;
@@ -534,11 +530,12 @@ private:
         clustering_info last;
         sstables::deletion_time preceding_range_tombstone;
     };
-    // The end of a partition: a `bti_row_index_writer::finish()` +
-    // `bti_partition_index_writer::add()` pair.
+    // The end of a partition: a `trie_index_writer::end_partition()` call.
     struct index_partition_end {
         // Logical position of the end of the partition in Data.db.
         uint64_t position;
+        sstables::key partition_key;
+        utils::hashed_key murmur_hash;
         sstables::deletion_time partition_tombstone;
     };
     using index_write = std::variant<index_partition_start, index_row_block, index_partition_end>;
@@ -549,15 +546,6 @@ private:
     // Logical position of the last queued index write. Later writes aren't
     // before it.
     uint64_t _last_index_write_position = 0;
-    // The partition whose index writes are being passed to the index writers,
-    // i.e. the last index_partition_start taken from the queue.
-    struct indexed_partition {
-        sstable_position start;
-        sstables::key partition_key;
-        dht::decorated_key dk;
-        utils::hashed_key murmur_hash;
-    };
-    std::optional<indexed_partition> _indexed_partition;
 
     // Position of the Data writer at the moment of the last
     // `consume_new_partition` call.
@@ -637,8 +625,6 @@ private:
 
     void close_data_writer();
     void close_index_writer();
-    void close_rows_writer();
-    void close_partitions_writer();
 
     // Queues an index write, then calls flush_ready_index_writes(). Only used by
     // BTI sstables.
@@ -858,15 +844,6 @@ public:
 };
 
 writer::~writer() {
-    // An index file that is still open wasn't finished, because the write failed.
-    // (On success, close_partitions_writer() and close_rows_writer() take the
-    // file writers out when they close them).
-    if (_partitions_writer && _bti_partition_index_writer) {
-        _bti_partition_index_writer->abandon();
-    }
-    if (_rows_writer && _bti_row_index_writer) {
-        _bti_row_index_writer->abandon();
-    }
     auto close_writer = [](auto& writer) {
         if (writer) {
             try {
@@ -878,8 +855,7 @@ writer::~writer() {
     };
     close_writer(_index_writer);
     close_writer(_data_writer);
-    close_writer(_partitions_writer);
-    close_writer(_rows_writer);
+    _trie_index.reset();
     close_writer(_hashes_writer);
 }
 
@@ -942,16 +918,9 @@ void writer::init_file_writers() {
         _index_writer = std::make_unique<crc32_digest_file_writer>(std::move(out), _sst.sstable_buffer_size, _sst.index_filename());
     }
     if (has_bti_index) {
-        // The compressed data stream has set the chunk length in the compression
-        // component above, so the sstable can build the encoding now, the same
-        // way as a reader does.
-        auto position_encoding = _sst.get_bti_position_encoding();
-        out = _sst._storage->make_data_or_index_sink(_sst, component_type::Rows).get();
-        _rows_writer = std::make_unique<crc32_digest_file_writer>(std::move(out), _sst.sstable_buffer_size, component_name(_sst, component_type::Rows));
-        _bti_row_index_writer = trie::bti_row_index_writer(_sst.get_version(), *_rows_writer, position_encoding);
-        out = _sst._storage->make_data_or_index_sink(_sst, component_type::Partitions).get();
-        _partitions_writer = std::make_unique<crc32_digest_file_writer>(std::move(out), _sst.sstable_buffer_size, component_name(_sst, component_type::Partitions));
-        _bti_partition_index_writer = trie::bti_partition_index_writer(_sst.get_version(), *_partitions_writer, position_encoding);
+        // After the compressed data stream above, which sets the chunk length
+        // that the position encoding of the trie index depends on.
+        _trie_index.emplace(_sst);
     }
     if (_delayed_filter) {
         file_output_stream_options options;
@@ -985,7 +954,7 @@ void writer::close_data_writer() {
 }
 
 void writer::queue_index_write(index_write w) {
-    SCYLLA_ASSERT(_bti_partition_index_writer);
+    SCYLLA_ASSERT(_trie_index);
     auto pos = index_write_position(w);
     SCYLLA_ASSERT(pos >= _last_index_write_position);
     _last_index_write_position = pos;
@@ -996,7 +965,7 @@ void writer::queue_index_write(index_write w) {
 }
 
 void writer::flush_ready_index_writes() {
-    SCYLLA_ASSERT(_bti_partition_index_writer);
+    SCYLLA_ASSERT(_trie_index);
     while (!_buffered_index_writes.empty()) {
         auto& w = _buffered_index_writes.front();
         auto pos = _index_position_resolver.resolve(index_write_position(w));
@@ -1005,41 +974,25 @@ void writer::flush_ready_index_writes() {
         }
         std::visit(overloaded_functor{
             [&] (index_partition_start& start) {
-                SCYLLA_ASSERT(!_indexed_partition);
-                _indexed_partition.emplace(indexed_partition{
-                    .start = *pos,
-                    .partition_key = std::move(start.partition_key),
-                    .dk = std::move(start.dk),
-                    .murmur_hash = start.murmur_hash,
-                });
+                _trie_index->start_partition(start.dk, *pos);
             },
             [&] (index_row_block& block) {
-                SCYLLA_ASSERT(_indexed_partition);
-                _bti_row_index_writer->add(
+                _trie_index->add_row_index_block(
                     _schema,
                     block.first,
                     block.last,
-                    _indexed_partition->start,
                     *pos,
                     block.preceding_range_tombstone
                 );
             },
             [&] (index_partition_end& end) {
-                SCYLLA_ASSERT(_indexed_partition);
-                auto partitions_db_payload = _bti_row_index_writer->finish(
+                _trie_index->end_partition(
                     _schema,
-                    _indexed_partition->start,
+                    end.murmur_hash,
                     *pos,
-                    _indexed_partition->partition_key,
+                    end.partition_key,
                     end.partition_tombstone
                 );
-                _bti_partition_index_writer->add(
-                    _schema,
-                    std::move(_indexed_partition->dk),
-                    _indexed_partition->murmur_hash,
-                    partitions_db_payload
-                );
-                _indexed_partition.reset();
             },
         }, w);
         _buffered_index_writes.pop_front();
@@ -1054,22 +1007,6 @@ void writer::flush_ready_index_writes() {
 void writer::close_index_writer() {
     if (_index_writer) {
         _sst.get_components_digests().map[component_type::Index] = close_digest_writer(_index_writer);
-    }
-}
-
-void writer::close_partitions_writer() {
-    if (_partitions_writer) {
-        _sst._partitions_db_footer = std::move(*_bti_partition_index_writer).finish(
-            _first_key.value(),
-            _last_key.value());
-        _sst.get_components_digests().map[component_type::Partitions] = close_digest_writer(_partitions_writer);
-    }
-}
-
-void writer::close_rows_writer() {
-    if (_rows_writer) {
-        _bti_row_index_writer->finish_file();
-        _sst.get_components_digests().map[component_type::Rows] = close_digest_writer(_rows_writer);
     }
 }
 
@@ -1105,12 +1042,10 @@ void writer::consume_new_partition(const dht::decorated_key& dk) {
     write_vint(*_index_writer, _data_writer->offset());
   }
     _current_partition_position = _data_writer->offset();
-    if (_bti_partition_index_writer) {
+    if (_trie_index) {
         queue_index_write(index_partition_start{
             .position = _current_partition_position,
-            .partition_key = *_partition_key,
             .dk = dk,
-            .murmur_hash = _current_murmur_hash,
         });
     }
 
@@ -1489,7 +1424,7 @@ void writer::write_pi_block(const row_index_block& block) {
         write(_sst.get_version(), blocks, to_deletion_time(*block.open_marker));
     }
   }
-    if (_bti_row_index_writer) {
+    if (_trie_index) {
         // `block.offset` is relative to the partition start. The queue needs the
         // position in Data.db.
         queue_index_write(index_row_block{
@@ -1579,11 +1514,13 @@ stop_iteration writer::consume_end_of_partition() {
         maybe_add_pi_block();
     }
 
-    if (_bti_partition_index_writer) {
+    if (_trie_index) {
         // Queued after the last row index block, which is before the end of the
         // partition in Data.db, but can be added after the end is written.
         queue_index_write(index_partition_end{
             .position = end_of_partition_position,
+            .partition_key = *_partition_key,
+            .murmur_hash = _current_murmur_hash,
             .partition_tombstone = _pi_write_m.partition_tombstone,
         });
     }
@@ -1631,15 +1568,13 @@ void writer::consume_end_of_stream() {
     // into the trie writers (which write to Partitions.db / Rows.db), so this must
     // happen before those writers are closed.
     close_data_writer();
-    if (_bti_partition_index_writer) {
+    if (_trie_index) {
         flush_ready_index_writes();
         // With the stream closed, every position is known, so nothing must
         // remain buffered.
-        SCYLLA_ASSERT(_buffered_index_writes.empty() && !_indexed_partition);
+        SCYLLA_ASSERT(_buffered_index_writes.empty());
+        _trie_index->finish(_first_key.value(), _last_key.value());
     }
-
-    close_partitions_writer();
-    close_rows_writer();
 
     if (_hashes_writer) {
         close_writer(_hashes_writer);
