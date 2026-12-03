@@ -18,6 +18,7 @@ These tests need neither a cluster nor the checker.
 from __future__ import annotations
 
 import pytest
+from cassandra import WriteFailure
 from cassandra.connection import ConnectionShutdown
 from cassandra.protocol import InvalidRequest, InvalidRequestException, ServerError
 
@@ -174,3 +175,19 @@ async def test_a_stale_table_id_is_excused_only_in_a_reset(clock):
 
     assert tolerate_resets(exc, _ctx(workload, 12, 18)) is Outcome.FAIL
     assert tolerate_resets(exc, _ctx(workload, 30, 40)) is None
+
+
+async def test_a_write_cut_off_by_a_drop_is_unknown_only_in_a_reset(clock):
+    """A write handed to raft before its table was dropped gets WRITE_FAILURE
+    (SCYLLADB-6492): it may have been applied before the drop. Another
+    WRITE_FAILURE is not excused by a reset."""
+    workload = _workload()
+    clock.now = 10
+    async with workload.reset_window():
+        clock.now = 20
+    exc = WriteFailure("Write to ks.t may or may not have been applied: "
+                       "the table was dropped after the write was submitted to Raft.")
+
+    assert tolerate_resets(exc, _ctx(workload, 12, 18)) is Outcome.UNKNOWN
+    assert tolerate_resets(exc, _ctx(workload, 30, 40)) is None
+    assert tolerate_resets(WriteFailure("Write to ks.t failed."), _ctx(workload, 12, 18)) is None
