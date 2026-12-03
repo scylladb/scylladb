@@ -595,6 +595,12 @@ the markers. The state is created when the replica learns of the resize, from th
 metadata or from the markers after a restart, and dropped by the teardown of the parent's Raft
 server.
 
+A child must not apply anything on a replica before the parent has applied its whole log there.
+Until the parent applies `end_resize` on a replica, the children therefore leave their committed
+entries unapplied there, and the parent lets them apply when it applies `end_resize`. After a
+restart, the parent might not apply `end_resize` again, so it lets its children apply when it starts,
+if it had applied `end_resize` before the restart.
+
 # Leader placement
 
 Reads and writes for a strongly consistent tablet go through the leader of its Raft group,
