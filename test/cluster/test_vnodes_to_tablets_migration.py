@@ -32,7 +32,7 @@ from test.pylib.internal_types import ServerInfo, ServerUpState
 from test.pylib.util import get_enabled_features, wait_for, wait_for_feature, wait_for_cql_and_get_hosts, wait_for_view
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.util import create_new_test_keyspace, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected, get_topology_coordinator
+from test.cluster.util import create_new_test_keyspace, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected, get_topology_coordinator, wait_for_cdc_generations_publishing
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 
 logger = logging.getLogger(__name__)
@@ -5503,3 +5503,178 @@ async def test_migration_with_cdc_rollback(manager: ScyllaClusterManager):
         stmt = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
         await asyncio.gather(*(cql.run_async(stmt, [k, k]) for k in range(20, 30)))
         assert await verify_cdc_log_after_migration(cql, ks, 'test', list(range(30)), switch_ms) == (20, 10)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_migration_with_cdc_refused_while_generation_is_unpublished(manager: ScyllaClusterManager):
+    """Verify that preparing a keyspace with a CDC table is refused while a CDC generation is
+    unpublished."""
+    servers = [await manager.server_add(cmdline=['--smp', '2'], config={'num_tokens': 8})]
+    cql, hosts = await manager.get_ready_cql(servers)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}")
+        table_id = await manager.get_table_id(ks, 'test')
+        await wait_for_cdc_generations_publishing(cql, hosts, time.time() + 60)
+
+        async with inject_error(manager.api, servers[0].ip_addr, "cdc_generation_publisher_fiber") as publisher:
+            logger.info("Adding a node, whose CDC generation stays unpublished")
+            log = await manager.server_open_log(servers[0].server_id)
+            mark = await log.mark()
+            servers.append(await manager.server_add(cmdline=['--smp', '2'], config={'num_tokens': 8}))
+            await log.wait_for("cdc_generation_publisher_fiber: waiting for message", from_mark=mark)
+            rows = await cql.run_async("SELECT unpublished_cdc_generations FROM system.topology WHERE key = 'topology'", host=hosts[0])
+            assert rows and rows[0].unpublished_cdc_generations, "Expected an unpublished CDC generation"
+
+            async def preparation_requests():
+                rows = await cql.run_async("SELECT request_type FROM system.topology_requests", host=hosts[0])
+                return sum(r.request_type == 'prepare_migration' for r in rows)
+            requests = await preparation_requests()
+            with pytest.raises(HTTPError, match="not all CDC generations are published"):
+                await manager.api.create_vnode_tablet_migration(servers[0].ip_addr, ks)
+            assert await preparation_requests() == requests, "The refused preparation was queued"
+            rows = await cql.run_async(f"SELECT * FROM system.tablets WHERE table_id = {table_id}", host=hosts[0])
+            assert not rows, f"The refused preparation left a tablet map: {rows}"
+            await publisher.message()
+
+        await start_migration(manager, servers[0].ip_addr, ks)
+        for s in servers:
+            await read_barrier(manager.api, s.ip_addr)
+        rows = await cql.run_async(f"SELECT * FROM system.tablets WHERE table_id = {table_id}")
+        assert rows, "The preparation didn't give the table a tablet map"
+        await manager.api.finalize_vnode_tablet_migration(servers[0].ip_addr, ks)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_queued_migration_with_cdc_refused_while_generation_is_unpublished(manager: ScyllaClusterManager):
+    """Verify that the topology coordinator refuses a queued preparation of a keyspace with a CDC
+    table if a CDC generation is unpublished when it picks the request up."""
+    servers = [await manager.server_add(cmdline=['--smp', '2'], config={'num_tokens': 8})]
+    cql, [host] = await manager.get_ready_cql(servers)
+    coordinator_pause = "topology_coordinator_pause_before_processing_backlog"
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}")
+        table_id = await manager.get_table_id(ks, 'test')
+        await wait_for_cdc_generations_publishing(cql, [host], time.time() + 60)
+
+        async with inject_error(manager.api, servers[0].ip_addr, "cdc_generation_publisher_fiber") as publisher:
+            await manager.api.enable_injection(servers[0].ip_addr, coordinator_pause, one_shot=True)
+            prepare = asyncio.create_task(manager.api.create_vnode_tablet_migration(servers[0].ip_addr, ks))
+            await manager.api.wait_for_injection_enter(servers[0].ip_addr, coordinator_pause, deadline=time.time() + 60)
+
+            async def preparation_queued():
+                rows = await cql.run_async("SELECT request_type, done FROM system.topology_requests", host=host)
+                return True if any(r.request_type == 'prepare_migration' and not r.done for r in rows) else None
+            await wait_for(preparation_queued, time.time() + 60)
+
+            logger.info("Adding a node while the preparation is queued")
+            add = asyncio.create_task(manager.server_add(cmdline=['--smp', '2'], config={'num_tokens': 8}))
+            async def join_requested():
+                rows = await cql.run_async("SELECT topology_request FROM system.topology", host=host)
+                return True if any(r.topology_request == 'join' for r in rows) else None
+            await wait_for(join_requested, time.time() + 60)
+
+            await manager.api.message_injection(servers[0].ip_addr, coordinator_pause)
+            servers.append(await add)
+            with pytest.raises(HTTPError, match="not all CDC generations are published"):
+                await prepare
+            rows = await cql.run_async("SELECT unpublished_cdc_generations FROM system.topology WHERE key = 'topology'", host=host)
+            assert rows and rows[0].unpublished_cdc_generations, "Expected the new node's CDC generation to be unpublished"
+            rows = await cql.run_async(f"SELECT * FROM system.tablets WHERE table_id = {table_id}", host=host)
+            assert not rows, f"The refused preparation left a tablet map: {rows}"
+            await publisher.message()
+
+        await start_migration(manager, servers[0].ip_addr, ks)
+        for s in servers:
+            await read_barrier(manager.api, s.ip_addr)
+        rows = await cql.run_async(f"SELECT * FROM system.tablets WHERE table_id = {table_id}")
+        assert rows, "The preparation didn't give the table a tablet map"
+        await manager.api.finalize_vnode_tablet_migration(servers[0].ip_addr, ks)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_migration_with_cdc_switch_waits_for_generation_publishing(manager: ScyllaClusterManager):
+    """Verify that the switch to tablet streams waits for an unpublished CDC generation to be
+    published."""
+    cfg = {'num_tokens': 8, 'ring_delay_ms': 3000}
+    servers = await manager.servers_add(2, cmdline=['--smp', '2'], config=cfg)
+    await manager.decommission_node(servers[1].server_id)
+    servers = servers[:1]
+    cql, hosts = await manager.get_ready_cql(servers)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}")
+        await wait_for_cdc_generations_publishing(cql, hosts, time.time() + 60)
+        await start_migration(manager, servers[0].ip_addr, ks)
+        await upgrade_all_nodes_to_tablets(manager, servers)
+        cql = manager.get_cql()
+        hosts = [cql.cluster.metadata.get_host(s.ip_addr) for s in servers]
+        log = await manager.server_open_log(servers[0].server_id)
+
+        async with inject_error(manager.api, servers[0].ip_addr, "cdc_generation_publisher_fiber") as publisher:
+            logger.info("Committing a new CDC generation, which stays unpublished")
+            mark = await log.mark()
+            await manager.api.client.post("/storage_service/cdc_streams_check_and_repair", servers[0].ip_addr)
+            await log.wait_for("cdc_generation_publisher_fiber: waiting for message", from_mark=mark)
+            rows = await cql.run_async("SELECT unpublished_cdc_generations FROM system.topology WHERE key = 'topology'")
+            assert rows and rows[0].unpublished_cdc_generations, "Expected an unpublished CDC generation"
+            [(new_generation_ts, _)] = rows[0].unpublished_cdc_generations
+            new_generation_ms = datetime_to_millis(new_generation_ts)
+
+            logger.info("Finalizing the migration")
+            mark = await log.mark()
+            await manager.api.finalize_vnode_tablet_migration(servers[0].ip_addr, ks)
+            await log.wait_for("Holding the switch of CDC log tables", from_mark=mark)
+            await verify_only_vnode_marker_published(cql, ks, 'test')
+            rows = await cql.run_async("SELECT request_type, done FROM system.topology_requests")
+            assert [r.done for r in rows if r.request_type == 'switch_cdc_logs_to_tablet_streams'] == [False], \
+                f"Expected the switch request to be queued: {rows}"
+            released_ms = int(time.time() * 1000)
+            await publisher.message()
+
+        switch_ms = await wait_for_cdc_switch(cql, ks, 'test', hosts, time.time() + 60)
+        rows = await cql.run_async(SimpleStatement("SELECT time FROM system_distributed.cdc_generation_timestamps WHERE key = 'timestamps'",
+                                                   consistency_level=ConsistencyLevel.ONE))
+        assert new_generation_ms in {datetime_to_millis(r.time) for r in rows}, "The new CDC generation isn't published"
+        assert switch_ms >= released_ms + 2 * cfg['ring_delay_ms'] + 5000, \
+            f"The switch at {switch_ms}ms was generated before the publisher was released at {released_ms}ms"
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_migration_with_cdc_new_generations_refused_until_switch(manager: ScyllaClusterManager):
+    """Verify that bootstrap and checkAndRepairCdcStreams are refused until the switch to tablet
+    streams is written."""
+    cfg = {'num_tokens': 8, 'ring_delay_ms': 3000}
+    servers = [await manager.server_add(cmdline=['--smp', '2'], config=cfg)]
+    cql, hosts = await manager.get_ready_cql(servers)
+    hold = "delay_cdc_vnodes_to_tablets_switch"
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}")
+        await start_migration(manager, servers[0].ip_addr, ks)
+        await upgrade_all_nodes_to_tablets(manager, servers)
+        cql = manager.get_cql()
+        hosts = [cql.cluster.metadata.get_host(s.ip_addr) for s in servers]
+
+        await manager.api.enable_injection(servers[0].ip_addr, hold, one_shot=False)
+        logger.info("Finalizing the migration with the switch held")
+        await manager.api.finalize_vnode_tablet_migration(servers[0].ip_addr, ks)
+        await verify_only_vnode_marker_published(cql, ks, 'test')
+
+        logger.info("Adding a node while the switch is pending")
+        await manager.server_add(cmdline=['--smp', '2'], config=cfg,
+                                 expected_error="Cannot bootstrap a node while the CDC log tables")
+        logger.info("Running checkAndRepairCdcStreams while the switch is pending")
+        with pytest.raises(HTTPError, match="are being switched to tablet streams"):
+            await manager.api.client.post("/storage_service/cdc_streams_check_and_repair", servers[0].ip_addr)
+        await verify_only_vnode_marker_published(cql, ks, 'test')
+
+        logger.info("Releasing the switch")
+        await manager.api.disable_injection(servers[0].ip_addr, hold)
+        await wait_for_cdc_switch(cql, ks, 'test', hosts, time.time() + 60)
+
+        logger.info("Adding a node after the switch")
+        servers.append(await manager.server_add(cmdline=['--smp', '2'], config=cfg))
+        await manager.get_ready_cql(servers)
+        await manager.api.client.post("/storage_service/cdc_streams_check_and_repair", servers[0].ip_addr)
