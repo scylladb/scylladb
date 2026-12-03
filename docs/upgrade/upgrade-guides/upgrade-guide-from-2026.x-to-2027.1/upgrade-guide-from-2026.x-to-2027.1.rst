@@ -68,9 +68,14 @@ We recommend upgrading the Monitoring Stack to the latest version.
   If Alternator still takes its certificate from ``server_encryption_options``,
   also copy ``certificate`` and ``keyfile`` into ``alternator_encryption_options``.
   Clients that support only TLS 1.1 or older must be upgraded.
+* If an HTTPS vector store does not support TLS 1.3, set ``priority_string`` in
+  ``vector_store_encryption_options`` to the same value.
 * If Encryption at Rest uses a key server (KMIP, KMS, GCP or Azure) that does not
   support TLS 1.3, set that key provider's ``priority_string`` to the same value.
   See :ref:`Encryption at Rest key providers <ear-key-providers>`.
+* Object storage endpoints (S3, GCS or S3-compatible), AWS STS, and the GCS
+  OAuth token server (the ``token_uri`` in the service-account credentials) must
+  support TLS 1.3. Their TLS settings cannot be overridden.
 
 **Check Feature Updates**
 
