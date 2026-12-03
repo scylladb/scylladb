@@ -347,6 +347,13 @@ class ScyllaCluster:
                     for op in leftovers:
                         op.cancel()
                     await asyncio.gather(*leftovers, return_exceptions=True)
+                    # An operation drops itself from tasks_history in a done
+                    # callback, which runs on a later iteration of the loop.
+                    # gather() does not yield to the loop when the operations
+                    # have finished already, so drop them here, or this loop
+                    # would spin on an operation that finished just before it.
+                    for op in leftovers:
+                        self.tasks_history.pop(op, None)
                 await self.stop()
 
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="scylla-cluster") as executor:
