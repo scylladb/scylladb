@@ -28,6 +28,7 @@
 #include "encryption_exceptions.hh"
 #include "key_cache.hh"
 #include "utils/assert.hh"
+#include "utils/http_client_error_processing.hh"
 
 using namespace std::chrono_literals;
 
@@ -36,13 +37,17 @@ static logging::logger azlog("azure_vault");
 namespace encryption {
 
 vault_error vault_error::make_error(const http::reply::status_type& status, std::string_view result) {
-    const auto& jres = rjson::parse(result);
-    const auto& error_details = rjson::get(jres, ERROR_KEY);
-    return vault_error(
-            status,
-            rjson::get<std::string>(error_details, ERROR_CODE_KEY),
-            rjson::get<std::string>(error_details, ERROR_MESSAGE_KEY)
-    );
+    try {
+        const auto& jres = rjson::parse(result);
+        const auto& error_details = rjson::get(jres, ERROR_KEY);
+        return vault_error(
+                status,
+                rjson::get<std::string>(error_details, ERROR_CODE_KEY),
+                rjson::get<std::string>(error_details, ERROR_MESSAGE_KEY)
+        );
+    } catch (rjson::error& e) {
+        return vault_error(status, result, e.what());
+    }
 }
 
 class vault_log_filter : public rest::http_log_filter {
@@ -84,14 +89,19 @@ public:
     // The timer ticks every refresh, so an entry can age 2*refresh before reload; expiry must exceed that.
     static_assert(2 * default_refresh < default_expiry);
 
-    impl(encryption_context*, const std::string& name, const host_options& options);
+    impl(encryption_context&, const std::string& name, const host_options& options, utils::loading_cache_config lccfg);
+
+    impl(encryption_context& ctxt, const std::string& name, const host_options& options)
+        : impl(ctxt, name, options, make_key_cache_config(options.key_cache_expiry.value_or(default_expiry), options.key_cache_refresh.value_or(default_refresh)))
+    {}
+
     future<> init();
     future<> stop();
     const host_options& options() const;
     future<key_and_id_type> get_or_create_key(const key_info&, const option_override* = nullptr);
     future<key_ptr> get_key_by_id(const id_type&, const key_info&);
 private:
-    encryption_context* _ctxt;
+    encryption_context& _ctxt;
     const std::string _name;
     const std::string _log_prefix;
     const host_options _options;
@@ -145,21 +155,15 @@ private:
     future<bytes> find_key(const id_cache_key&);
 };
 
-azure_host::impl::impl(encryption_context* ctxt, const std::string& name, const azure_host::host_options& options)
+azure_host::impl::impl(encryption_context& ctxt, const std::string& name, const azure_host::host_options& options, utils::loading_cache_config lccfg)
     : _ctxt(ctxt)
     , _name(name)
     , _log_prefix(fmt::format("AzureVault:{}", name))
     , _options(options)
     , _credentials()
     , _initialized(false)
-    , _attr_cache(utils::loading_cache_config{
-        .max_size = std::numeric_limits<size_t>::max(),
-        .expiry = options.key_cache_expiry.value_or(default_expiry),
-        .refresh = options.key_cache_refresh.value_or(default_refresh)}, azlog, std::bind_front(&impl::create_key, this))
-    , _id_cache(utils::loading_cache_config{
-        .max_size = std::numeric_limits<size_t>::max(),
-        .expiry = options.key_cache_expiry.value_or(default_expiry),
-        .refresh = options.key_cache_refresh.value_or(default_refresh)}, azlog, std::bind_front(&impl::find_key, this))
+    , _attr_cache(ctxt, lccfg, azlog, std::bind_front(&impl::create_key, this))
+    , _id_cache(ctxt, lccfg, azlog, std::bind_front(&impl::find_key, this))
 {
     if (!_options.tenant_id.empty() && !_options.client_id.empty() && (!_options.client_secret.empty() || !_options.client_cert.empty())) {
         _credentials = std::make_unique<azure::service_principal_credentials>(
@@ -322,44 +326,49 @@ future<rjson::value> azure_host::impl::send_request_with_retry(const sstring& ho
     std::chrono::milliseconds backoff;
 
     int retries = 0;
+    int max_retries = adjust_service_call_retries(_ctxt, MAX_RETRIES);
+
     while (true) {
         try {
             co_return co_await send_request(host, port, use_https, path, body, filter);
+        } catch (rjson::error& e) {
+            std::throw_with_nested(malformed_response_error(fmt::format("{}/{}", host, path)));
+        } catch (azure::creds_auth_error& e) {
+            auto status = e.status();
+            // auth does its own retries (todo: change), so if we get here, we
+            // should just give up
+            if (utils::http::from_http_code(status) == utils::http::retryable::yes) {
+                std::throw_with_nested(service_error(e.what()));
+            }
+            std::throw_with_nested(permission_error(e.what()));
         } catch (azure::auth_error& e) {
+            // if we get here, we failed on command line or whatnot. throw hard exception
             std::throw_with_nested(permission_error(fmt::format("{}/{}", host, path)));
         } catch (vault_error& e) {
             auto status = e.status();
-
-            if (retries >= MAX_RETRIES) {
-                if (status == http::reply::status_type::unauthorized) {
-                    std::throw_with_nested(permission_error(fmt::format("{}/{}", host, path)));
-                } else {
-                    std::throw_with_nested(service_error(fmt::format("{}/{}", host, path)));
-                }
-            }
 
             // Always retry if the request is unauthorized, to catch races where
             // the token expired while making the request. This is not optimal,
             // as an unauthorized response may have a non-retryable cause, but
             // there is no way to tell from the error code, and the error message
             // is not meant for decision making.
-            if (status == http::reply::status_type::unauthorized) {
+            if (retries < max_retries && status == http::reply::status_type::unauthorized) {
                 azlog.debug("[{}] {}/{}: Request failed with status {}. Reason: {}. Retrying...",
                         _log_prefix, host, path, static_cast<int>(status), e.what());
                 retries++;
                 continue;
             }
 
-            bool should_retry =
-                    status == http::reply::status_type::request_timeout ||
-                    status == http::reply::status_type::too_many_requests ||
-                    status == http::reply::status_type::internal_server_error ||
-                    status == http::reply::status_type::bad_gateway ||
-                    status == http::reply::status_type::service_unavailable ||
-                    status == http::reply::status_type::gateway_timeout;
+            bool should_retry = utils::http::from_http_code(status) == utils::http::retryable::yes;
 
-            if (!should_retry) {
-                std::throw_with_nested(service_error(fmt::format("{}/{}", host, path)));
+            if (retries >= max_retries || !should_retry) {
+                auto msg = fmt::format("{}/{}", host, path);
+                if (status == http::reply::status_type::unauthorized || status == http::reply::status_type::forbidden) {
+                    std::throw_with_nested(permission_error(msg));
+                } else if (!should_retry && http::reply::classify_status(e.status()) == http::reply::status_class::client_error) {
+                    std::throw_with_nested(missing_resource_error(msg));
+                }
+                std::throw_with_nested(service_error(msg));
             }
 
             backoff = DELTA_BACKOFF * (1 << retries);
@@ -413,9 +422,9 @@ future<rjson::value> azure_host::impl::send_request(const sstring& host, unsigne
 future<azure_host::key_and_id_type> azure_host::impl::create_key(const attr_cache_key& k) {
     static const vault_log_filter filter{vault_log_filter::op_type::wrapkey};
     auto& info = k.info;
-    if (_ctxt && this_shard_id() != 0) {
+    if (this_shard_id() != 0) {
         auto [data, id] = co_await smp::submit_to(0, [this, k]() -> future<std::tuple<bytes, id_type>> {
-            auto host = _ctxt->get_azure_host(_name);
+            auto host = _ctxt.get_azure_host(_name);
             auto [key, id] = co_await host->_impl->_attr_cache.get(k);
             co_return std::make_tuple(key != nullptr ? key->key() : bytes{}, id);
         });
@@ -469,9 +478,9 @@ future<azure_host::key_and_id_type> azure_host::impl::create_key(const attr_cach
 
 future<bytes> azure_host::impl::find_key(const id_cache_key& k) {
     static const vault_log_filter filter{vault_log_filter::op_type::unwrapkey};
-    if (_ctxt && this_shard_id() != 0) {
+    if (this_shard_id() != 0) {
         co_return co_await smp::submit_to(0, [this, k]() -> future<bytes> {
-            auto host = _ctxt->get_azure_host(_name);
+            auto host = _ctxt.get_azure_host(_name);
             auto bytes = co_await host->_impl->_id_cache.get(k);
             co_return bytes;
         });
@@ -516,12 +525,8 @@ future<bytes> azure_host::impl::find_key(const id_cache_key& k) {
 
 // ==================== azure_host class implementation ====================
 
-azure_host::azure_host(const std::string& name, const host_options& options)
-    : _impl(std::make_unique<impl>(nullptr, name, options))
-{}
-
 azure_host::azure_host(encryption_context& ctxt, const std::string& name, const host_options& options)
-    : _impl(std::make_unique<impl>(&ctxt, name, options))
+    : _impl(std::make_unique<impl>(ctxt, name, options))
 {}
 
 azure_host::azure_host(encryption_context& ctxt, const std::string& name, const std::unordered_map<sstring, sstring>& map)
