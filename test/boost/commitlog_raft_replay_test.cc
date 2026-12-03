@@ -2595,9 +2595,11 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
                 BOOST_REQUIRE(!segments_before.empty());
 
                 service::strong_consistency::raft_resize_tracker resize_tracker;
+                service::strong_consistency::state_machine_map state_machines;
                 auto state_machine = service::strong_consistency::make_state_machine(
                         locator::global_tablet_id{schema->id(), locator::tablet_id(0)}, gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                        state_machines,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
 
@@ -2765,9 +2767,11 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
 
                 // The tablet's state machine, with no raft server around it.
                 service::strong_consistency::raft_resize_tracker resize_tracker;
+                service::strong_consistency::state_machine_map state_machines;
                 auto state_machine = service::strong_consistency::make_state_machine(
                         locator::global_tablet_id{table, locator::tablet_id(0)}, gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                        state_machines,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
 
