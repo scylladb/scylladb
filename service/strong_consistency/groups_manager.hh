@@ -240,9 +240,11 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // has left this shard, or the sum over the shards would go backwards.
     void drop_dropped_tables_metrics();
 
-    // Queues the start of the group's raft::server behind the previous control operation.
-    void schedule_raft_group_start(locator::global_tablet_id tablet, raft::group_id group_id,
-        raft_group_state& state, locator::token_metadata_ptr tm, table_metrics& metrics);
+    // Marks the group as hosted by this shard and sets its priority members. Queues the start of
+    // its raft::server behind the previous control operation, unless the server is started or
+    // starting already and not being deleted.
+    const raft_group_state& update_raft_group(locator::global_tablet_id tablet, raft::group_id group_id,
+        std::vector<raft::server_id> priority_members, const locator::token_metadata_ptr& tm, const schema& s);
 
     // Waits until a just started server knows a leader, so that it is ready to serve
     // requests once wait_for_groups_to_start() reports it.
