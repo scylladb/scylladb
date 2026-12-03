@@ -62,6 +62,7 @@ constexpr bool is_single_domain(scope_set scopes) {
 // Defined below, with the other parsers and validators.
 // Declared here so that the automatic scrub period option may take their address.
 config_value parse_auto_scrub_period_seconds(std::string_view value);
+config_value parse_sstable_data_format(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -125,6 +126,57 @@ constexpr std::array registry_options = {
         .default_value = int64_t{32},
         // 0 would reject every collection, tuple, vector and user type.
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<unsigned>::max()},
+    },
+    // sstables_manager::choose_sstable_version() reads it on demand for every new sstable.
+    // Its feature also gates the Parquet format: see that function.
+    option{
+        .name = option_name::sstable_data_format,
+        .description = "The format of the Data file of new sstables of a table: 'native' or 'parquet'. "
+                "It affects only sstables written after the change. System tables and compact storage tables ignore it",
+        .scopes = table_oriented_scopes,
+        .default_value = std::string_view("native"),
+        .custom_parser = parse_sstable_data_format,
+        .custom_expected_description = "'native' or 'parquet'",
+    },
+    // The tunables of the Parquet writer. sstables_manager::resolve_parquet_writer_tunables()
+    // reads them for every new sstable with a Parquet Data file. The upper bounds are the
+    // largest sizes that the writer accepts (see parquet::writer_config).
+    option{
+        .name = option_name::parquet_row_group_size_in_kb,
+        .description = "The largest row group of a new sstable of a table whose Data file is a Parquet file, in KiB of buffered data. "
+                "The writer buffers a whole row group in memory, so the memory budget of the writers may make row groups smaller "
+                "(see parquet_writer_memory_fraction in scylla.yaml). It affects only sstables written after the change",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(8192),
+        .valid_range = integer_range{.min = 0, .max = 1024 * 1024},
+    },
+    option{
+        .name = option_name::parquet_page_set_size_in_kb,
+        .description = "The size of a page set of a new sstable of a table whose Data file is a Parquet file, in KiB of raw data. "
+                "A page set is the group of pages of all columns that cover the same rows. "
+                "It bounds the work of a point read, and the row index has an entry at each page set boundary inside a partition. "
+                "It affects only sstables written after the change",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(128),
+        .valid_range = integer_range{.min = 0, .max = 1024},
+    },
+    option{
+        .name = option_name::parquet_min_page_size_in_kb,
+        .description = "The smallest page of a column of a new sstable of a table whose Data file is a Parquet file, in KiB. "
+                "A column skips a page set boundary while its pending page is smaller than this. "
+                "It affects only sstables written after the change",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(8),
+        .valid_range = integer_range{.min = 0, .max = 1024},
+    },
+    option{
+        .name = option_name::parquet_dictionary_page_size_limit_in_kb,
+        .description = "The size limit of a dictionary page of a new sstable of a table whose Data file is a Parquet file, in KiB. "
+                "A column chunk whose dictionary would grow beyond it uses another encoding. 0 disables dictionaries. "
+                "It affects only sstables written after the change",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(4),
+        .valid_range = integer_range{.min = 0, .max = 1024},
     },
 };
 
@@ -258,6 +310,13 @@ config_value parse_auto_scrub_period_seconds(std::string_view value) {
         throw marshal_exception("expected 0 or an integer between 3600 and 4294967295");
     }
     return parsed;
+}
+
+config_value parse_sstable_data_format(std::string_view value) {
+    if (value != "native" && value != "parquet") {
+        throw marshal_exception("unknown sstable data format");
+    }
+    return value;
 }
 
 static std::optional<seastar::sstring> validate_with_custom_parser(const option& opt, std::string_view value) {

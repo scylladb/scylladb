@@ -4873,10 +4873,11 @@ class scylla_sstables(gdb.Command):
             'ms': new_format,
             'mt': new_format,
             'mu': new_format,
+            'aa': new_format,
         }
-        format_to_str = ['big']
+        # Mirrors `sstables::format_of()`.
+        version_to_format_name = {'aa': 'pq'}
         schema = schema_ptr(sst['_schema'])
-        int_type = gdb.lookup_type('int')
         version_number = int(sst['_version'])
         version_name = list(version_to_format)[version_number]
         generation = sst['_generation']
@@ -4885,7 +4886,7 @@ class scylla_sstables(gdb.Command):
                 table=str(schema.cf_name)[1:-1],
                 version=version_name,
                 generation=generation,
-                format=format_to_str[int(sst['_format'].cast(int_type))],
+                format=version_to_format_name.get(version_name, 'big'),
             )
 
     def invoke(self, arg, from_tty):
@@ -5986,8 +5987,9 @@ class scylla_sstable_summary(gdb.Command):
             sst = shared_sstable_get(arg).dereference()
         else:
             sst = arg
-        ms_version = int(gdb.parse_and_eval('sstables::sstable_version_types::ms'))
-        if int(sst['_version']) >= ms_version:
+        # Versions are not ordered: list the ones with the trie index.
+        trie_index_versions = [int(gdb.parse_and_eval(f'sstables::sstable_version_types::{v}')) for v in ('ms', 'mt', 'mu', 'aa')]
+        if int(sst['_version']) in trie_index_versions:
             footer_opt = std_optional(sst['_partitions_db_footer'])
             if not footer_opt:
                 gdb.write("sstable uses ms format but partitions db footer is not loaded.\n")

@@ -19,6 +19,10 @@
 #include <vector>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/http/exception.hh>
+#include "sstables/compressor.hh"
+#include "sstables/parquet/compression.hh"
+#include "sstables/parquet/file_summary.hh"
+#include "sstables/parquet/sstable_writer.hh"
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "sstables/metadata_collector.hh"
@@ -357,6 +361,16 @@ public:
     }
 };
 
+// The page compression codec of an sstable with a Parquet Data file, or
+// nothing for another sstable.
+static std::optional<sstables::parquet::compression_codec> parquet_codec(const sstables::sstable& sst) {
+    if (!sstables::has_parquet_data_file(sst.get_version())) {
+        return std::nullopt;
+    }
+    const auto& columns = sst.get_parquet_file_summary().columns();
+    return columns.empty() ? sstables::parquet::compression_codec::uncompressed : columns.front().codec;
+}
+
 double get_compression_ratio(replica::column_family& cf) {
     sum_ratio<double> result;
     for (auto sstables = cf.get_sstables(); auto& i : *sstables) {
@@ -522,6 +536,26 @@ sstable_info(sharded<replica::database>& db, std::unique_ptr<http::request> req)
                                     e.value = sstring(cp.name());
                                     nm.attributes.push(std::move(e));
                                 }
+                                info.extended_properties.push(std::move(nm));
+                            } else if (const auto codec = parquet_codec(*sstable); codec && *codec != sstables::parquet::compression_codec::uncompressed) {
+                                // A Parquet Data file has no CompressionInfo.db. Its
+                                // footer records the compression codec of each column,
+                                // and the writer uses the codec of the table's compression
+                                // for all of them. The footer does not record the
+                                // level or the use of dictionaries, so only the
+                                // algorithm is reported, as for a native sstable
+                                // without the hidden options.
+                                ss::named_maps nm;
+                                nm.group = "compression_parameters";
+                                ss::mapper e;
+                                e.key = compression_parameters::SSTABLE_COMPRESSION;
+                                e.value = compression_parameters::algorithm_to_qualified_name(
+                                        sstables::parquet::compression_parameters_of(*codec).get_algorithm());
+                                nm.attributes.push(std::move(e));
+                                ss::mapper c;
+                                c.key = "parquet_codec";
+                                c.value = sstring(sstables::parquet::codec_name(*codec));
+                                nm.attributes.push(std::move(c));
                                 info.extended_properties.push(std::move(nm));
                             }
 
@@ -1392,7 +1426,7 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
 
     hs::get_chosen_sstable_version.set(r, [&db] (std::unique_ptr<http::request> req) {
         return smp::submit_to(0, [&db] {
-            auto format = db.local().get_user_sstables_manager().get_preferred_sstable_version();
+            auto format = db.local().get_user_sstables_manager().choose_default_sstable_version();
             return make_ready_future<json::json_return_type>(seastar::to_sstring(format));
         });
     });
