@@ -40,11 +40,16 @@ namespace service {
 class migration_notifier;
 class storage_proxy;
 class query_state;
+class topology_state_machine;
 
 } // namespace service
 
 class mutation;
 class partition_key;
+
+namespace db {
+class system_keyspace;
+}
 
 namespace replica {
 class database;
@@ -103,7 +108,8 @@ class cdc_service final : public async_sharded_service<cdc::cdc_service> {
     std::unique_ptr<impl> _impl;
 public:
     future<> stop();
-    cdc_service(service::storage_proxy&, cdc::metadata&, service::migration_notifier&);
+    cdc_service(service::storage_proxy&, cdc::metadata&, service::migration_notifier&, db::system_keyspace&,
+            const service::topology_state_machine&);
     cdc_service(db_context);
     ~cdc_service();
 
@@ -125,8 +131,12 @@ struct db_context final {
     service::storage_proxy& _proxy;
     service::migration_notifier& _migration_notifier;
     cdc::metadata& _cdc_metadata;
-    db_context(service::storage_proxy& proxy, cdc::metadata& cdc_meta, service::migration_notifier& notifier) noexcept
-        : _proxy(proxy), _migration_notifier(notifier), _cdc_metadata(cdc_meta) {}
+    db::system_keyspace& _sys_ks;
+    const service::topology_state_machine& _topology_state_machine;
+    db_context(service::storage_proxy& proxy, cdc::metadata& cdc_meta, service::migration_notifier& notifier,
+            db::system_keyspace& sys_ks, const service::topology_state_machine& topology_state_machine) noexcept
+        : _proxy(proxy), _migration_notifier(notifier), _cdc_metadata(cdc_meta), _sys_ks(sys_ks)
+        , _topology_state_machine(topology_state_machine) {}
 };
 
 bool is_log_for_some_table(const replica::database& db, const sstring& ks_name, const std::string_view& table_name);
