@@ -50,6 +50,7 @@ public:
     }
 
     void trigger_refresh() {
+        _refresh_requested = true;
         _refresh_cv.signal();
     }
 
@@ -70,6 +71,9 @@ private:
     seastar::lowres_clock::time_point _last_refresh;
     std::chrono::milliseconds _refresh_interval;
     seastar::condition_variable _refresh_cv;
+    // Set by trigger_refresh(), so that the refresh task doesn't miss a request that comes
+    // while it is refreshing.
+    bool _refresh_requested = false;
     resolver_type _resolver;
     std::vector<seastar::sstring> _hosts;
     host_address_map _addresses;
