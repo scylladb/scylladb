@@ -709,16 +709,15 @@ private:
 
     // Builds the cursor backing all IO into the data file: a physical_reversing_cursor
     // for the physical-position compressed format, or a logical_reversing_cursor
-    // (data_stream/data_read) otherwise. The logical one reads through the
-    // object storage page cache, if the sstable uses it, which it populates as
-    // `populate` says. (The physical one reads through it too - see
-    // make_bidirectional_decompressing_cursor().)
+    // (data_stream/data_read) otherwise. Both read through the object storage
+    // page cache, if the sstable uses it, which they populate as `populate`
+    // says.
     static std::unique_ptr<reversing_source_cursor> make_cursor(const shared_sstable& sst, reader_permit permit,
             tracing::trace_state_ptr trace_state, sstable_position partition_start, sstable_position partition_end,
             populate_disk_cache populate) {
         if (sst->uses_physical_positions()) {
             return std::make_unique<physical_reversing_cursor>(make_bidirectional_decompressing_cursor(
-                    sst, disk_read_range(partition_start, partition_end), permit, std::move(trace_state)));
+                    sst, disk_read_range(partition_start, partition_end), permit, std::move(trace_state), populate));
         }
         return std::make_unique<logical_reversing_cursor>(sst, std::move(permit), std::move(trace_state),
                 partition_start, populate);
