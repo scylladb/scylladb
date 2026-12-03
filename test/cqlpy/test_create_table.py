@@ -40,5 +40,6 @@ def test_prepared_create_table_after_keyspace_dropped(cql):
     create_table = cql.prepare(f"CREATE TABLE {keyspace}.t (pk int PRIMARY KEY)")
     cql.execute(f"DROP KEYSPACE {keyspace}")
 
-    with pytest.raises(InvalidRequest, match=f"Can't find a keyspace {keyspace}"):
+    # Scylla and Cassandra word the error message differently.
+    with pytest.raises(InvalidRequest, match=f"Can't find a keyspace {keyspace}|Keyspace '{keyspace}' doesn't exist"):
         cql.execute(create_table)
