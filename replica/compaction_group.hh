@@ -184,6 +184,10 @@ public:
 
     bool stopped() const noexcept;
 
+    bool uses_logstor() const noexcept {
+        return bool(_logstor_state);
+    }
+
     bool empty() const noexcept;
 
     // This removes all the storage belonging to the group. In order to avoid data
@@ -445,6 +449,10 @@ public:
     // Closes storage group without stopping its compaction groups that might be referenced elsewhere.
     future<> close() noexcept {
         return _async_gate.close();
+    }
+
+    bool uses_logstor() const noexcept {
+        return _main_cg->uses_logstor();
     }
 
     const dht::token_range& token_range() const noexcept;
