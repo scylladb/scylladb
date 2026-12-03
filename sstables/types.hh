@@ -296,6 +296,7 @@ struct compaction_metadata : public metadata_base<compaction_metadata> {
         case sstable_version_types::ms:
         case sstable_version_types::mt:
         case sstable_version_types::mu:
+        case sstable_version_types::aa:
             return f(
                 cardinality
             );
@@ -347,6 +348,7 @@ struct stats_metadata : public metadata_base<stats_metadata> {
         switch (v) {
         case sstable_version_types::mu:
         case sstable_version_types::mt:
+        case sstable_version_types::aa:
         case sstable_version_types::ms:
         case sstable_version_types::me:
             return f(
@@ -449,6 +451,7 @@ struct serialization_header : public metadata_base<serialization_header> {
         case sstable_version_types::ms:
         case sstable_version_types::mt:
         case sstable_version_types::mu:
+        case sstable_version_types::aa:
             return f(
                 min_timestamp_base,
                 min_local_deletion_time_base,
