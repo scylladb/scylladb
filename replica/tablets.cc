@@ -13,6 +13,7 @@
 #include "types/tuple.hh"
 #include "types/list.hh"
 #include "types/map.hh"
+#include "types/set.hh"
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
 #include "schema/schema_builder.hh"
@@ -186,6 +187,9 @@ schema_ptr make_group0_raft_schema(sstring name) {
 //                   the tablet's data is cut. Frozen, so every write sets them all
 //   promoted_seal   (index, timestamp) of the newest seal every replica has reached.
 //                   Promoting a seal takes it and every older one out of seals
+//   sstables_to_delete
+//                   generations of the sstables which a snapshot transfer left in the
+//                   tablet's directory and which are not its data
 schema_ptr make_tablet_raft_groups_schema(sstring name) {
     if (!strongly_consistent_tables_enabled) {
         on_internal_error(tablet_logger, "Can't create raft table for strongly consistent tablets when the feature is disabled");
@@ -213,6 +217,8 @@ schema_ptr make_tablet_raft_groups_schema(sstring name) {
         .with_column("truncate_index", long_type)
         .with_column("seals", map_type_impl::get_instance(long_type, long_type, false))
         .with_column("promoted_seal", tuple_type_impl::get_instance({long_type, long_type}))
+        // sstables in the tablet's directory which are not its data
+        .with_column("sstables_to_delete", set_type_impl::get_instance(uuid_type, true))
         .with_hash_version()
         .set_caching_options(caching_options::get_disabled_caching_options())
         .set_comment("Persisted RAFT votes and snapshot info for strongly consistent tablets")

@@ -12,9 +12,11 @@
 #include "mutation/mutation.hh"
 #include "utils/UUID.hh"
 #include "utils/chunked_vector.hh"
+#include "sstables/generation_type.hh"
 
 #include <optional>
 #include <span>
+#include <unordered_set>
 #include <vector>
 #include <deque>
 #include <functional>
@@ -157,6 +159,13 @@ public:
     }
 };
 
+// Builds the mutation which changes, in the system.raft_groups row of the group `gid` hosted
+// on `shard`, the set of sstables in the tablet's directory which are not its data and are to
+// be deleted. Adds `added` and removes `removed`, at `ts`.
+mutation make_sstables_to_delete_mutation(raft::group_id gid, shard_id shard,
+        std::span<const sstables::generation_type> added, std::span<const sstables::generation_type> removed,
+        api::timestamp_type ts);
+
 // Raft persistence for strongly consistent tablet groups: the raft log is stored
 // in the commitlog, one commitlog entry per batch, and system.raft_groups keeps
 // the snapshot details. raft_commitlog owns everything about segments.
@@ -293,6 +302,7 @@ public:
         raft::configuration config;
         truncate_record truncate;
         seal_ledger ledger;
+        std::unordered_set<sstables::generation_type> sstables_to_delete;
     };
 
     // The statics below read and write a group's row without a raft_groups_storage,
