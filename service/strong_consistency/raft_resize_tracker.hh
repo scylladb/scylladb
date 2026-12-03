@@ -52,9 +52,8 @@ struct raft_resize_state {
 // reach it without depending on the raft servers being up.
 class raft_resize_tracker {
     // Maps every child recorded on this replica to its parent. Each entry is owned by the child
-    // group alone. It is dropped by the child's own teardown, or by update() observing that the
-    // group now serves a tablet of its own, i.e. that the resize was finalized. Erasing a parent's
-    // state leaves the mappings of its children to their owners.
+    // group alone. It is dropped by the child's own teardown, or by finalize_resize(). Erasing a
+    // parent's state leaves the mappings of its children to their owners.
     std::unordered_map<raft::group_id, raft::group_id> _child_to_parent;
     std::unordered_map<raft::group_id, raft_resize_state> _resize_states;
     db::system_keyspace& _sys_ks;
@@ -86,9 +85,14 @@ public:
     void mark_resize_phase(raft::group_id parent_gid, const resize_marker& marker);
 
     // Drops `gid`'s part in its resize: a parent's whole state, or a child's mapping to its parent.
-    // Called by the group's teardown, and by groups_manager::update() once a child serves a tablet
-    // of its own.
+    // Called by the group's teardown.
     void erase_group(raft::group_id gid);
+
+    // Called by groups_manager::update() once `child_gid` serves a tablet of its own, i.e. once
+    // the resize which created it was finalized. Drops the child's mapping and the parent's
+    // children, so that get_replacement_groups() no longer returns them; the parent's markers
+    // stay until its teardown, which needs them. A no-op if `child_gid` is not a child here.
+    void finalize_resize(raft::group_id child_gid);
 
     // Returns true if this replica knows that the given group is being resized. False either
     // because the group is not being resized, or because this replica has not learnt of the resize
@@ -102,7 +106,8 @@ public:
     // Returns the parent of `child_gid`, or nullopt if it is not a child of a resize.
     std::optional<raft::group_id> get_parent_group(raft::group_id child_gid) const;
 
-    // Returns the children which replace `parent_gid`, or none if it is not being resized.
+    // Returns the children which replace `parent_gid`, or none if it is not being resized or its
+    // resize was finalized.
     utils::small_vector<raft::group_id, 2> get_replacement_groups(raft::group_id parent_gid) const;
 };
 
