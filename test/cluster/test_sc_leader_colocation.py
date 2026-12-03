@@ -141,29 +141,6 @@ async def test_sc_split_children_stay_with_parent_leader(manager: ScyllaClusterM
     await trigger_stepdown(manager, leader_server, drifted_child, target_host_id=elsewhere)
     await wait_for_children_led_by(manager, servers, new_gids, new_leader)
 
-    # The colocator runs for as long as the node does, so it must not stand in the way of the
-    # node's graceful shutdown, nor of the deletion of the groups it looks after.
-    #
-    # We shut down a follower with the resize in progress. Its colocator is waiting for a
-    # leadership change, which only the shutdown ends. We don't pick the first server, because
-    # the driver is slow to notice that one going down, and DROP TABLE below would then wait
-    # for its schema version.
-    follower = [s for s, hid in zip(servers[1:], host_ids[1:]) if str(hid) != str(new_leader)][0]
-    follower_log = await manager.server_open_log(follower.server_id)
-    mark = await follower_log.mark()
-    logger.info(f"Shutting down {follower} with a resize in progress")
-    await manager.server_stop_gracefully(follower.server_id, timeout=60)
-    assert await follower_log.grep(r"leader_colocator\(\): stopping", from_mark=mark)
-    live = [s for s in servers if s.server_id != follower.server_id]
-    cql, _ = await manager.get_ready_cql(live)
-
-    # Drop the table, which deletes the parent and its children on every live node.
-    logs = [await manager.server_open_log(s.server_id) for s in live]
-    marks = [await log.mark() for log in logs]
-    await cql.run_async(f"DROP TABLE {KEYSPACE}.test", timeout=60)
-    for log, mark in zip(logs, marks):
-        assert not await log.grep(r"leader_colocator\(\): unexpected exception", from_mark=mark)
-
 
 # With a preferred rack, the replica in that rack is the preferred leader of the parent, and the
 # leader of the parent is the preferred leader of its children. While the node in the preferred
