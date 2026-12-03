@@ -250,6 +250,12 @@ future<> logstor::flush_to_separator() {
     co_await _flush_to_separator_action.trigger();
 }
 
+future<> logstor::flush_group(logstor_group& group) noexcept {
+    return get_compaction_manager().flush_group_separator(group, [this] {
+        return flush_to_separator();
+    });
+}
+
 future<> logstor::do_flush_to_separator() {
     co_await _write_buffer.flush();
     co_await _segment_manager.await_pending_writes();

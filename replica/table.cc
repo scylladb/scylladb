@@ -1374,7 +1374,10 @@ logstor::compaction_manager& compaction_group_logstor_state::logstor_compaction_
 }
 
 future<> compaction_group::flush_separator() {
-    return _logstor_state->flush_separator();
+    // The caller already waited for the writes in flight.
+    return get_logstor_compaction_manager().flush_group_separator(as_logstor_group(), [] {
+        return make_ready_future<>();
+    });
 }
 
 future<utils::chunked_vector<logstor::segment_snapshot>> compaction_group::take_logstor_snapshot() {
@@ -5052,10 +5055,9 @@ future<> compaction_group::flush_memtables(std::optional<db::replay_position> po
 
 future<> compaction_group::flush() noexcept {
     if (uses_logstor()) {
-        co_await get_logstor().flush_to_separator();
-        co_await flush_separator();
+        return get_logstor().flush_group(as_logstor_group());
     } else {
-        co_await flush_memtables();
+        return flush_memtables();
     }
 }
 

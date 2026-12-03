@@ -426,6 +426,13 @@ public:
     // kept.
     virtual future<> flush_separator_buffer(separator_buffer& buf, logstor_group& cg) = 0;
 
+    // Runs `wait_for_writes`, which waits until each write that logstor accepted before the call is
+    // in a separator buffer, and then flushes the separator buffers of the group. A caller that
+    // already waited for the writes gives a function that does nothing.
+    // A step that fails is tried again with the policy of the separator flush, also a step that
+    // does not start. So the call fails only when the table of the group stopped or logstor stops.
+    virtual future<> flush_group_separator(logstor_group&, noncopyable_function<future<> ()> wait_for_writes) noexcept = 0;
+
     virtual future<owned_write_buffer> allocate_separator_buffer() = 0;
 
     virtual void add(logstor_group&) = 0;
@@ -527,10 +534,10 @@ public:
 
     // Flushes each separator buffer of the group that holds a record of a segment with a segment_seq
     // lower than `seq_num`, or each separator buffer that holds a record when `seq_num` is not given.
-    // A flush that fails is tried again until it succeeds, so the call fails only when the table of
-    // the group stopped or logstor stops. After a flush of the group failed, each call reports that
-    // failure after it waited for its flushes, because the records of that flush are in no segment
-    // of the group.
+    // A flush that fails is tried again until it succeeds, so the call fails only when a flush does
+    // not start, or when the table of the group stopped or logstor stops. After a flush of the group
+    // failed, each call reports that failure after it waited for its flushes, because the records of
+    // that flush are in no segment of the group.
     future<> flush_separator(std::optional<segment_sequence> seq_num = std::nullopt);
 
     // Lets the separator write to this group. Called by the compaction manager when the group is

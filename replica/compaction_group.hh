@@ -110,6 +110,8 @@ class compaction_group : public compaction::compaction_backlog_source {
 private:
     // Flushes the separator buffers of the group. It does not wait for the writes that are not in a
     // separator buffer yet. The table must use logstor.
+    // A step that fails is tried again with the policy of the separator flush, also a flush that does
+    // not start, so the call fails only when the table stopped or logstor stops.
     future<> flush_separator();
 
     std::unique_ptr<compaction_group_view> make_compacting_view();
