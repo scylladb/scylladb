@@ -33,6 +33,7 @@
 #include "schema/schema_builder.hh"
 #include "service/migration_listener.hh"
 #include "service/storage_proxy.hh"
+#include "service/topology_state_machine.hh"
 #include "tombstone_gc_extension.hh"
 #include "types/tuple.hh"
 #include "cql3/statements/select_statement.hh"
@@ -210,6 +211,7 @@ public:
             if (!db.features().cdc_with_tablets) {
                 ensure_that_table_uses_vnodes(ksm, schema, db.get_token_metadata().get_topology());
             }
+            ensure_that_keyspace_is_not_undergoing_tablets_migration(ksm, schema);
 
             // in seastar thread
             auto log_schema = create_log_schema(schema, db, ksm, ts);
@@ -254,6 +256,9 @@ public:
             ensure_that_keyspace_is_not_strongly_consistent(*keyspace.metadata(), new_schema);
             if (!db.features().cdc_with_tablets) {
                 ensure_that_table_uses_vnodes(*keyspace.metadata(), new_schema, db.get_token_metadata().get_topology());
+            }
+            if (!log_schema) {
+                ensure_that_keyspace_is_not_undergoing_tablets_migration(*keyspace.metadata(), new_schema);
             }
 
             std::optional<table_id> maybe_id = log_schema ? std::make_optional(log_schema->id()) : std::nullopt;
@@ -338,6 +343,21 @@ private:
         }
     }
 
+    void ensure_that_keyspace_is_not_undergoing_tablets_migration(const keyspace_metadata& ksm, const schema& schema) {
+        if (ksm.uses_tablets()) {
+            return;
+        }
+        auto& proxy = _ctxt._proxy;
+        // A queued preparation records the keyspace's tables, and drops only their tablet maps
+        // if it fails. A CDC log table created meanwhile would still be co-located with its
+        // base table, and be left pointing at a base table without a map.
+        if (locator::is_keyspace_undergoing_tablets_migration(proxy.get_db().local().get_token_metadata().tablets(), ksm)
+                || _ctxt._topology_state_machine.find_queued_prepare_migration(_ctxt._sys_ks, ksm.name()).get()) {
+            throw exceptions::invalid_request_exception(format("Cannot enable CDC for table {}.{}: keyspace {} is undergoing vnodes-to-tablets migration",
+                    schema.ks_name(), schema.cf_name(), ksm.name()));
+        }
+    }
+
     static void check_that_cdc_log_table_does_not_exist(replica::database& db, const schema& schema, const sstring& logname) {
         if (db.has_schema(schema.ks_name(), logname)) {
             throw exceptions::invalid_request_exception(format("Cannot create CDC log table for table {}.{} because a table of name {}.{} already exists",
@@ -372,8 +392,9 @@ private:
     }
 };
 
-cdc::cdc_service::cdc_service(service::storage_proxy& proxy, cdc::metadata& cdc_metadata, service::migration_notifier& notifier)
-    : cdc_service(db_context(proxy, cdc_metadata, notifier))
+cdc::cdc_service::cdc_service(service::storage_proxy& proxy, cdc::metadata& cdc_metadata, service::migration_notifier& notifier,
+        db::system_keyspace& sys_ks, const service::topology_state_machine& topology_state_machine)
+    : cdc_service(db_context(proxy, cdc_metadata, notifier, sys_ks, topology_state_machine))
 {}
 
 cdc::cdc_service::cdc_service(db_context ctxt)
