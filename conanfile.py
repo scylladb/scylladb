@@ -12,6 +12,9 @@ class ScyllaBuildDependencies(ConanFile):
 
     settings = "os", "arch", "compiler", "build_type"
 
+    # configure.py --no-conan uses the system's versions of these libraries
+    # instead: when adding or removing a package here, also update the list
+    # in configure.py.
     requires = (
         # TODO: remove the comment when actual library will be used
         # "clock-bound/3.0.0-rc.0",
