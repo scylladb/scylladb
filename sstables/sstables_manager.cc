@@ -417,13 +417,17 @@ sstables::sstable::version_types sstables_manager::get_preferred_sstable_version
     return sstable_version_types::me;
 }
 
-sstables::sstable::version_types sstables_manager::get_safe_sstable_version_for_rewrites(sstable_version_types existing_version) const {
+sstables::sstable::version_types sstables_manager::get_safe_sstable_version_for_rewrites(sstable_version_set existing_versions) const {
     auto preferred_format = sstables::version_from_string(_config.format());
-    auto mu_supported = bool(_features.mu_sstable) || existing_version >= sstable_version_types::mu;
+    // An existing sstable proves that the cluster supports its version.
+    // Support for `mu` implies support for `mt`, which Scylla supported first.
+    // Support for `mt` implies support for `ms`, which `mt` supersedes.
+    auto mu_supported = bool(_features.mu_sstable) || existing_versions.contains(sstable_version_types::mu);
     if (mu_supported && preferred_format == sstable_version_types::mu) {
         return sstable_version_types::mu;
     }
-    auto mt_supported = bool(_features.mt_sstable) || existing_version >= sstable_version_types::mt;
+    auto mt_supported = bool(_features.mt_sstable) || existing_versions.contains(sstable_version_types::mt)
+            || existing_versions.contains(sstable_version_types::mu);
     if (mt_supported && preferred_format == sstable_version_types::mt) {
         return sstable_version_types::mt;
     }
@@ -440,7 +444,9 @@ sstables::sstable::version_types sstables_manager::get_safe_sstable_version_for_
     if (mt_supported && preferred_format == sstable_version_types::mu) {
         return sstable_version_types::mt;
     }
-    auto ms_supported = bool(_features.ms_sstable) || existing_version >= sstable_version_types::ms;
+    auto ms_supported = bool(_features.ms_sstable) || existing_versions.contains(sstable_version_types::ms)
+            || existing_versions.contains(sstable_version_types::mt)
+            || existing_versions.contains(sstable_version_types::mu);
     if (ms_supported && preferred_format == sstable_version_types::ms) {
         return sstable_version_types::ms;
     }
