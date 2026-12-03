@@ -1731,6 +1731,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             auto ks_name = *req_entry.finalize_migration_ks_name;
             utils::chunked_vector<canonical_mutation> updates;
             sstring error;
+            bool switch_cdc_logs = false;
 
             if (_db.has_keyspace(ks_name)) {
                 try {
@@ -1913,6 +1914,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                                     " CDC tables. Roll the migration back and start it again.",
                                     ks_name, table->cf_name()));
                             }
+                            switch_cdc_logs = true;
                         }
 
                         // All nodes have been migrated. ALTER the keyspace to use tablets.
@@ -1951,6 +1953,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     rtlogger.error("Couldn't process global_topology_request::finalize_migration for keyspace '{}': {}",
                                    ks_name, std::current_exception());
                     updates.clear();
+                    switch_cdc_logs = false;
                 }
             } else {
                 error = fmt::format("Keyspace '{}' does not exist", ks_name);
@@ -1958,8 +1961,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
             topology_mutation_builder tbuilder(guard.write_timestamp());
             tbuilder.del_global_topology_request()
-                    .del_global_topology_request_id()
-                    .drop_first_global_topology_request_id(_topo_sm._topology.global_requests_queue, req_id);
+                    .del_global_topology_request_id();
+            if (switch_cdc_logs) {
+                const auto switch_req_id = guard.new_group0_state_id();
+                tbuilder.replace_first_global_topology_request_id(_topo_sm._topology.global_requests_queue, req_id, switch_req_id);
+                updates.push_back(canonical_mutation(
+                        topology_request_tracking_mutation_builder(switch_req_id, _feature_service.topology_requests_type_column)
+                             .set("done", false)
+                             .set("start_time", db_clock::now())
+                             .set("request_type", global_topology_request::switch_cdc_logs_to_tablet_streams)
+                             .build()));
+            } else {
+                tbuilder.drop_first_global_topology_request_id(_topo_sm._topology.global_requests_queue, req_id);
+            }
 
             if (error.empty()) {
                 // Only clear the storage mode columns if no other keyspace is still under
@@ -2010,6 +2024,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         break;
         case global_topology_request::prepare_migration:
             co_await handle_prepare_migration(std::move(guard), req_id, req_entry);
+            break;
+        case global_topology_request::switch_cdc_logs_to_tablet_streams:
+            co_await handle_switch_cdc_logs_to_tablet_streams(std::move(guard), req_id);
             break;
         case global_topology_request::restore_tablets: {
             rtlogger.info("restore_tablets requested");
@@ -4703,6 +4720,57 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         const size_t max_command_size = std::min<size_t>(_raft.max_command_size(),
                                                          _messaging.max_admissible_message_size());
         return max_command_size > command_size_headroom ? max_command_size - command_size_headroom : 0;
+    }
+
+    future<> handle_switch_cdc_logs_to_tablet_streams(group0_guard guard, utils::UUID req_id) {
+        if (utils::get_local_injector().is_enabled("delay_cdc_vnodes_to_tablets_switch")) {
+            release_guard(std::move(guard));
+            co_await seastar::sleep_abortable(std::chrono::milliseconds(100), _as);
+            co_return;
+        }
+        if (const auto& unpublished = _topo_sm._topology.unpublished_cdc_generations; !unpublished.empty()) {
+            rtlogger.info("Holding the switch of CDC log tables migrated from vnodes to tablet streams until"
+                    " the CDC generations {} are published", unpublished);
+            release_guard(std::move(guard));
+            co_await await_event();
+            co_return;
+        }
+        size_t budget = max_command_payload_size();
+        if (utils::get_local_injector().is_enabled("cdc_vnodes_to_tablets_switch_one_table_per_command")) {
+            budget = 0;
+        }
+        const auto tables = _cdc_gens.get_tables_awaiting_vnodes_to_tablets_switch();
+        const auto tmptr = get_token_metadata_ptr();
+        utils::chunked_vector<canonical_mutation> updates;
+        size_t size = 0;
+        size_t switched = 0;
+        for (const auto table : tables) {
+            utils::chunked_vector<canonical_mutation> table_updates;
+            co_await _cdc_gens.generate_vnodes_to_tablets_switch(table_updates, table,
+                    tmptr->tablets().get_tablet_map(table), guard.write_timestamp());
+            size_t table_size = 0;
+            for (const auto& cm : table_updates) {
+                table_size += cm.representation().size();
+            }
+            if (switched && size + table_size > budget) {
+                break;
+            }
+            size += table_size;
+            ++switched;
+            std::move(table_updates.begin(), table_updates.end(), std::back_inserter(updates));
+        }
+        if (switched == tables.size()) {
+            updates.emplace_back(topology_request_tracking_mutation_builder(req_id)
+                                      .done()
+                                      .build());
+            updates.emplace_back(topology_mutation_builder(guard.write_timestamp())
+                                      .drop_first_global_topology_request_id(
+                                              _topo_sm._topology.global_requests_queue, req_id)
+                                      .build());
+        }
+        co_await update_topology_state(std::move(guard), std::move(updates),
+                format("switch {} CDC log table(s) migrated from vnodes to tablet streams", switched));
+        rtlogger.info("Committed the switch of {} CDC log table(s) migrated from vnodes to tablet streams", switched);
     }
 
     void cleanup_ignored_nodes_on_left(topology_mutation_builder& builder, raft::server_id id) {
