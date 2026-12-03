@@ -648,8 +648,8 @@ class ScyllaServer:
         self.cmdline_options = cmdline_options
 
     def take_log_savepoint(self) -> None:
-        """Save the server current log size when a test starts so that if
-        the test fails, we can only capture the relevant lines of the log"""
+        """Remember the log's current size: read_log() and the cluster's check after a test, check_all_errors(), look only at what is logged next."""
+
         self.log_savepoint = self.log_file.tell()
 
     def read_log(self) -> str:

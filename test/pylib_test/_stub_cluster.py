@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-"""A stand-in for ScyllaCluster, for tests of the fixtures and hooks around a cluster."""
+"""Stand-ins for ScyllaCluster and its servers, for tests of the cluster and of the fixtures and hooks around it."""
 
 import logging
 import pathlib
@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from test.pylib.internal_types import IPAddress, ServerInfo, ServerNum
+from test.pylib.scylla_server import ScyllaServer
 
 # In the current directory, which run_with_cluster_fixtures() makes the inner session's own.
 EVENTS = pathlib.Path("events.log")
@@ -117,3 +118,30 @@ class StubCluster:
 
     def __str__(self) -> str:
         return self.name
+
+
+class StandInServer:
+    """Stands in for a running ScyllaServer: a real log file, with the real savepoint and marker, and the attributes a cluster reads."""
+
+    take_log_savepoint = ScyllaServer.take_log_savepoint
+    write_log_marker = ScyllaServer.write_log_marker
+
+    def __init__(self, server_id: int, log_filename: pathlib.Path) -> None:
+        self.server_id = ServerNum(server_id)
+        self.ip_addr = self.rpc_address = IPAddress(f"127.0.0.{server_id}")
+        self.workdir = log_filename.with_suffix("")
+        self.log_filename = log_filename
+        self.log_file = log_filename.open("wb")
+        self.log_savepoint = 0
+        self.maintenance_socket_dir = SimpleNamespace(cleanup=lambda: None)
+        self.cmd = SimpleNamespace(pid=1000 + server_id, returncode=None)
+
+    def log(self, *lines: str) -> None:
+        self.log_file.write("".join(f"{line}\n" for line in lines).encode())
+        self.log_file.flush()
+
+    def server_info(self) -> ServerInfo:
+        return ServerInfo(self.server_id, self.ip_addr, self.rpc_address, "dc1", "rack1", self.cmd.pid)
+
+    async def stop(self) -> None:
+        pass

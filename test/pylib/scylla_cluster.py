@@ -563,6 +563,12 @@ class ScyllaCluster:
         for server in self.running.values():
             server.take_log_savepoint()
 
+    @cluster_op
+    async def log_savepoints(self) -> dict[ServerNum, int]:
+        """The log size each server had at the last take_log_savepoint(); 0 where none was taken."""
+
+        return {server_id: server.log_savepoint for server_id, server in self.servers.items()}
+
     def __str__(self):
         # list(): the cluster's thread can change the dicts while another thread formats the cluster.
         running = ", ".join(str(server) for server in list(self.running.values()))
@@ -1190,26 +1196,36 @@ class ScyllaCluster:
             self.ccluster.control_connection.refresh_node_list_and_token_map()
 
     async def check_all_errors(self, all_errors: bool = False) -> dict[ServerInfo, dict[str, list[str] | str]]:
+        """Find the errors in the server logs and the servers' core files.
+
+        A log is searched from its server's log savepoint, that is from its
+        beginning unless a savepoint was taken.
+        """
         errors = defaultdict(dict)
+        savepoints = await self.log_savepoints()
+
         # find errors in logs
         for server in await self.all_servers():
             log_file = await self.server_open_log(server_id=server.server_id)
+            from_mark = savepoints.get(server.server_id, 0)
+
             # check if we should ignore cores on this server
             ignore_cores = []
             if self.ignore_cores_log_patterns:
-                if matches := await log_file.grep("|".join(f"({p})" for p in set(self.ignore_cores_log_patterns))):
+                if matches := await log_file.grep("|".join(f"({p})" for p in set(self.ignore_cores_log_patterns)),
+                                                  from_mark=from_mark):
                     self.logger.debug("Will ignore cores on %s. Found the following log messages: %s", server, matches)
                     ignore_cores.append(server)
             critical_error_pattern = r"Assertion.*failed|AddressSanitizer"
             if server not in ignore_cores:
                 critical_error_pattern += "|Aborting on shard"
-            if found_critical := await log_file.grep(critical_error_pattern):
+            if found_critical := await log_file.grep(critical_error_pattern, from_mark=from_mark):
                 errors[server]["critical"] = [e[0] for e in found_critical]
                 # Find the backtraces for the critical errors
-                if found_backtraces := await log_file.find_backtraces():
+                if found_backtraces := await log_file.find_backtraces(from_mark=from_mark):
                     errors[server]["backtraces"] = found_backtraces
             if all_errors:
-                if found_errors := await log_file.grep_for_errors(distinct_errors=True):
+                if found_errors := await log_file.grep_for_errors(distinct_errors=True, from_mark=from_mark):
                     if filtered_errors := await self.filter_errors(found_errors):
                         errors[server]["error"] = filtered_errors
         # find core files
