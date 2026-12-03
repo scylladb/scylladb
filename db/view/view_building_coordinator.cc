@@ -64,18 +64,15 @@ future<service::group0_guard> view_building_coordinator::start_operation() {
     co_return std::move(guard);
 }
 
-future<> view_building_coordinator::await_event() {
-    _as.check();
+future<> view_building_coordinator::await_event(uint64_t seen_version) {
     // This injection is enabled by `view_building_coordinator_wait_before_await_event_after_starting_tasks` injection in `view_building_coordinator::work_on_view_building()`
     co_await utils::get_local_injector().inject("view_building_coordinator_wait_before_await_event", utils::wait_for_message(5min));
     vbc_logger.debug("waiting for view building state machine event");
-    if (!_remote_work_finished) {
-        // We missed a broadcast. If we waited on the condition variable,
-        // we'd get stuck for an indefinite amount of time. Prevent that.
-        co_await _vb_sm.event.when();
-    }
+    // Broadcasts aren't remembered, so wait for their effect.
+    co_await _vb_sm.event.when([&] {
+        return _as.abort_requested() || _wakeup_pending || _vb_sm.version != seen_version;
+    });
     vbc_logger.debug("event received");
-
 }
 
 future<> view_building_coordinator::commit_mutations(service::group0_guard guard, utils::chunked_vector<mutation> mutations, std::string_view description) {
@@ -105,6 +102,7 @@ void view_building_coordinator::handle_coordinator_error(std::exception_ptr eptr
 }
 
 void view_building_coordinator::on_up(const gms::inet_address& endpoint, locator::host_id host_id) {
+    _wakeup_pending = true;
     _vb_sm.event.broadcast();
 }
 
@@ -123,7 +121,7 @@ future<> view_building_coordinator::run() {
         }
 
         bool sleep = false;
-        _remote_work_finished = false;
+        _wakeup_pending = false;
         try {
             auto guard_opt = co_await update_state(co_await start_operation());
             if (!guard_opt) {
@@ -133,8 +131,10 @@ future<> view_building_coordinator::run() {
                 continue;
             }
 
+            // Read under the guard, so any later state reload changes it.
+            auto seen_version = _vb_sm.version;
             co_await work_on_view_building(std::move(*guard_opt));
-            co_await await_event();
+            co_await await_event(seen_version);
         } catch (...) {
             handle_coordinator_error(std::current_exception());
             sleep = true;
@@ -580,8 +580,7 @@ future<std::optional<std::vector<utils::UUID>>> view_building_coordinator::work_
 
     if (rpc_failed) {
         co_await seastar::sleep(backoff_duration);
-        // Set `_remote_work_finished` to true in case the coordinator isn't waiting on the CV yet.
-        _remote_work_finished = true;
+        _wakeup_pending = true;
         _vb_sm.event.broadcast();
         co_return std::nullopt;
     }
@@ -592,8 +591,7 @@ future<std::optional<std::vector<utils::UUID>>> view_building_coordinator::work_
     auto lock = co_await get_shared_lock(_mutex);
     _finished_tasks.at(replica).insert_range(remote_results);
 
-    // Set `_remote_work_finished` to true in case the coordinator isn't waiting on the CV yet.
-    _remote_work_finished = true;
+    _wakeup_pending = true;
     _vb_sm.event.broadcast();
     co_return remote_results;
 }
