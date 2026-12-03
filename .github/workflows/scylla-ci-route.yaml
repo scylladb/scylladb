@@ -16,6 +16,11 @@ on:
         required: false
         default: 'scylladb/scylladb'
         type: string
+      check_trust:
+        description: 'Check that the PR author is trusted before triggering CI, as for a PR event (conflict_reminder.yaml sets it)'
+        required: false
+        default: false
+        type: boolean
 
 # Deny all by default; each job grants only what it needs.
 permissions: {}
@@ -27,7 +32,9 @@ jobs:
     # 2. PR unlabeled event when 'conflicts' label is removed
     # 3. issue_comment event when a non-bot org member comments an @scylladbbot
     #    command: 'trigger-ci', 'trigger-thin-ci' (thin CI on a draft PR) or 'help'
-    # 4. workflow_dispatch (manual trigger for testing)
+    # 4. workflow_dispatch (manual trigger for testing, and conflict_reminder.yaml
+    #    after it removes a stale 'conflicts' label, since a label removed with
+    #    GITHUB_TOKEN starts no 'unlabeled' run)
     if: |
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request_target' && github.event.action != 'unlabeled' && !github.event.pull_request.draft) ||
@@ -38,7 +45,10 @@ jobs:
     permissions:
       contents: read
       statuses: write # publish Jenkins CI status updates on the PR commit
-      issues: write # remove the stale 'conflicts' label
+      # remove the stale 'conflicts' label: on a PR, the label API returns 403
+      # with issues: write alone
+      issues: write
+      pull-requests: write
     env:
       JENKINS_URL: "https://jenkins.scylladb.com"
 
@@ -819,7 +829,9 @@ jobs:
           echo "Required checks: build=$BUILD_REQUIRED dtest=$DTEST_REQUIRED unittest=$UNITTEST_REQUIRED artifacts=$ARTIFACTS_REQUIRED gdb=$GDB_REQUIRED"
 
       - name: Check trusted contributor
-        if: steps.resolve-pr.outputs.should_continue == 'true' && steps.docs-check.outputs.is_docs_only != 'true' && github.event_name != 'issue_comment' && github.event_name != 'workflow_dispatch'
+        # A manual dispatch skips it, unless check_trust asks for the same check
+        # as a PR event
+        if: steps.resolve-pr.outputs.should_continue == 'true' && steps.docs-check.outputs.is_docs_only != 'true' && github.event_name != 'issue_comment' && (github.event_name != 'workflow_dispatch' || github.event.inputs.check_trust == 'true')
         id: trust-check
         env:
           GH_TOKEN: ${{ secrets.AUTO_BACKPORT_TOKEN }}
@@ -856,7 +868,7 @@ jobs:
         if: |
           steps.resolve-pr.outputs.should_continue == 'true' &&
           steps.docs-check.outputs.is_docs_only != 'true' &&
-          (steps.trust-check.outputs.trusted == 'true' || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch') &&
+          (steps.trust-check.outputs.trusted == 'true' || github.event_name == 'issue_comment' || (github.event_name == 'workflow_dispatch' && github.event.inputs.check_trust != 'true')) &&
           steps.pr-details.outputs.has_conflicts != 'true' &&
           steps.required-checks.outputs.build_required == 'true' &&
           steps.target-folder.outputs.folder != ''

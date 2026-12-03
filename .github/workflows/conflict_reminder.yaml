@@ -1,6 +1,7 @@
 name: Notify PR Authors of Conflicts
 
 permissions:
+  actions: write # start scylla-ci-route.yaml for a PR whose 'conflicts' label was removed
   issues: write
   pull-requests: write
 
@@ -167,8 +168,9 @@ jobs:
                 console.log(`PR #${pr.number} skipped: '${conflictLabel}' label was added by ${labeler ?? 'an unknown actor'}, keeping it`);
                 continue;
               }
+              let prDetails;
               try {
-                const prDetails = await getPrDetails(pr.number);
+                prDetails = await getPrDetails(pr.number);
                 if (prDetails.mergeable !== true) {
                   continue;
                 }
@@ -191,6 +193,7 @@ jobs:
                 });
                 console.log(`Removed '${conflictLabel}' label from PR #${pr.number}`);
               } catch (e) {
+                // No CI is started below: if the label is gone, whoever removed it started CI routing
                 // A 404 can mean the label was removed concurrently (another run or a person);
                 // treat it as success only once a re-read confirms the label is gone
                 let gone = false;
@@ -210,6 +213,46 @@ jobs:
                 } else {
                   failures++;
                   core.warning(`PR #${pr.number}: failed to remove '${conflictLabel}' label: ${e.message}`);
+                }
+                continue;
+              }
+              // GitHub starts no workflow run for a label removed with GITHUB_TOKEN, so the 'unlabeled'
+              // trigger of scylla-ci-route.yaml does not run, and CI would not start until the next push
+              // or '@scylladbbot trigger-ci'. A workflow_dispatch is the exception, so start CI routing that
+              // way. check_trust keeps the trusted-contributor check that a PR event gets. A draft gets no
+              // CI from scylla-ci-route.yaml anyway, so it is not dispatched.
+              if (prDetails.draft) {
+                continue;
+              }
+              // The label is gone now, so no later run retries this: retry a network error, a rate limit
+              // (403/429, as gh_api_retry in scylla-ci-route.yaml does) or a 5xx here
+              for (let attempt = 1; ; attempt++) {
+                try {
+                  await github.rest.actions.createWorkflowDispatch({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    workflow_id: 'scylla-ci-route.yaml',
+                    // The default branch's copy has the check_trust input, whatever branch this run is on
+                    ref: context.payload.repository?.default_branch ?? 'master',
+                    inputs: {
+                      pr_number: String(pr.number),
+                      target_repo: `${context.repo.owner}/${context.repo.repo}`,
+                      check_trust: 'true',
+                    },
+                  });
+                  console.log(`Started CI routing for PR #${pr.number}`);
+                  break;
+                } catch (e) {
+                  if (attempt < 3 && (e.status === undefined || e.status === 403 || e.status === 429 || e.status >= 500)) {
+                    // A secondary rate limit says how long to wait in retry-after
+                    const retryAfter = Number(e.response?.headers?.['retry-after']);
+                    const delay = retryAfter > 0 ? Math.min(retryAfter, 60) * 1000 : 2000 * attempt;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    continue;
+                  }
+                  failures++;
+                  core.warning(`PR #${pr.number}: removed the '${conflictLabel}' label but failed to start CI routing: ${e.message}`);
+                  break;
                 }
               }
             }
