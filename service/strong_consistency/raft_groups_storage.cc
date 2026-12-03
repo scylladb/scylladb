@@ -137,6 +137,15 @@ truncate_record read_truncate_record(const cql3::untyped_result_set_row& row, ap
     return ret;
 }
 
+std::unordered_set<sstables::generation_type> read_sstables_to_delete(const cql3::untyped_result_set_row& row) {
+    if (!row.has("sstables_to_delete")) {
+        return {};
+    }
+    return row.get_set<utils::UUID>("sstables_to_delete") | std::views::transform([] (utils::UUID id) {
+        return sstables::generation_type(id);
+    }) | std::ranges::to<std::unordered_set>();
+}
+
 mutation make_seals_mutation(raft::group_id gid, shard_id shard, collection_mutation seals) {
     auto s = db::system_keyspace::raft_groups();
     auto pk = partition_key::from_exploded(*s, {
@@ -270,6 +279,31 @@ void seal_ledger::promote_seal(raft::index_t idx) {
     }
     _promoted_seal = *it;
     _seals.erase(_seals.begin(), std::next(it));
+}
+
+mutation make_sstables_to_delete_mutation(raft::group_id gid, shard_id shard,
+        std::span<const sstables::generation_type> added, std::span<const sstables::generation_type> removed,
+        api::timestamp_type ts) {
+    auto s = db::system_keyspace::raft_groups();
+    mutation m(s, partition_key::from_exploded(*s, {short_type->decompose(int16_t(shard)), timeuuid_type->decompose(gid.id)}));
+    std::vector<std::pair<bytes, bool>> elements;
+    for (const auto& gen : added) {
+        elements.emplace_back(uuid_type->decompose(gen.as_uuid()), true);
+    }
+    for (const auto& gen : removed) {
+        elements.emplace_back(uuid_type->decompose(gen.as_uuid()), false);
+    }
+    // The elements of a collection mutation are ordered.
+    std::ranges::sort(elements, [] (const auto& a, const auto& b) { return uuid_type->less(a.first, b.first); });
+    collection_mutation_writer writer(tombstone{});
+    const auto deleted_at = gc_clock::now();
+    for (const auto& [id, add] : elements) {
+        writer.push_back(managed_bytes_view(bytes_view(id)), add
+                ? atomic_cell::make_live(*empty_type, ts, bytes_view(), atomic_cell::collection_member::yes)
+                : atomic_cell::make_dead(ts, deleted_at));
+    }
+    m.set_clustered_cell(clustering_key::make_empty(), *s->get_column_definition("sstables_to_delete"), std::move(writer).finish());
+    return m;
 }
 
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
@@ -647,7 +681,7 @@ future<raft_groups_storage::persisted_descriptor> raft_groups_storage::load_desc
         cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     static const auto load_cql = format(
             "SELECT snapshot_idx, snapshot_term, snapshot_config, truncations, seals, promoted_seal, "
-            "truncated_at, last_truncate_request_id, truncate_index FROM system.{} "
+            "truncated_at, last_truncate_request_id, truncate_index, sstables_to_delete FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
     auto result = co_await qp.execute_internal(load_cql, {int16_t(shard), gid.id},
@@ -672,6 +706,7 @@ future<raft_groups_storage::persisted_descriptor> raft_groups_storage::load_desc
     }
     ret.truncate = read_truncate_record(row, row_timestamp);
     ret.ledger.seed_seals(row);
+    ret.sstables_to_delete = read_sstables_to_delete(row);
     co_return ret;
 }
 

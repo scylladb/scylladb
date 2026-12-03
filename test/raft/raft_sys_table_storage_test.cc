@@ -913,6 +913,43 @@ SEASTAR_TEST_CASE(test_groups_truncate_record_survives_reload) {
     });
 }
 
+// The sstables to delete are added to and removed from the row one by one: a write leaves
+// the ones it doesn't name as they were.
+SEASTAR_TEST_CASE(test_groups_sstables_to_delete) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        auto storage = make_groups_storage(env, gid);
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        co_await storage.bootstrap(raft::configuration({srv}), false);
+        using generations = std::vector<sstables::generation_type>;
+        auto load = [&] () -> future<std::unordered_set<sstables::generation_type>> {
+            co_return (co_await raft_groups_storage::load_descriptor(env.local_qp(), gid, test_shard)).sstables_to_delete;
+        };
+        auto store = [&] (const generations& added, const generations& removed) {
+            auto m = make_sstables_to_delete_mutation(gid, test_shard, added, removed, storage.next_row_timestamp());
+            return env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        };
+        auto as_set = [] (const generations& sstables) {
+            return std::unordered_set<sstables::generation_type>(sstables.begin(), sstables.end());
+        };
+        BOOST_CHECK((co_await load()).empty());
+
+        const generations received{
+                sstables::generation_type(utils::UUID_gen::get_time_UUID()),
+                sstables::generation_type(utils::UUID_gen::get_time_UUID())};
+        co_await store(received, {});
+        BOOST_CHECK(co_await load() == as_set(received));
+
+        // One write adds some and removes others.
+        const generations other{sstables::generation_type(utils::UUID_gen::get_time_UUID())};
+        co_await store(other, {received[0]});
+        BOOST_CHECK(co_await load() == as_set({received[1], other[0]}));
+
+        co_await store({}, {received[1], other[0]});
+        BOOST_CHECK((co_await load()).empty());
+    });
+}
+
 // Every stored index is held by a record, and the reference it hands out is a
 // clone at the start of the segment the batch was written to.
 SEASTAR_TEST_CASE(test_groups_store_and_get_replay_positions) {
