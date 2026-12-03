@@ -367,9 +367,9 @@ public:
     virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id sst, sstables::component_type component,
             uint64_t from, size_t max_pages) override;
     virtual std::unique_ptr<page_cursor> read_pages(sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, uint64_t to, sstables::populate_disk_cache populate) override;
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit = nullptr) override;
     virtual std::unique_ptr<backward_page_cursor> read_pages_backwards(sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, uint64_t to, sstables::populate_disk_cache populate) override;
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit = nullptr) override;
     // Returns the cached pages of the sstable's component whose start offset
     // is in [from, to), in offset order, but at most max_pages of them - and
     // records their hits, like a cursor of read_pages() which returned all of

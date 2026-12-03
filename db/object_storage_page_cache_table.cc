@@ -673,6 +673,12 @@ static future<query::result_set> query_component(replica::database& db, std::str
 // (database::object_storage_page_cache_semaphore()). The reader's memory,
 // which its permit tracks, is bounded anyway, by the size of its buffers.
 //
+// But the read's semaphore should count this memory too, when it decides
+// whether to admit other reads, or to make them wait for memory: it grows
+// with the reads, and with the sstables which each of them reads. So the
+// cursors charge the read's permit for it, without waiting for memory (see
+// read_memory below) - which can't stall the reads, as waiting would.
+//
 // The table's mutation reader returns the rows as they are stored, with the
 // tombstones which delete them - the hand evicts a page with a row
 // tombstone, and evict_sstable() evicts all of an sstable's pages with a
@@ -695,6 +701,7 @@ class cached_pages_reader {
     // it does.
     dht::partition_range _range;
     query::partition_slice _slice;
+    reader_permit _permit;
     mutation_reader _reader;
     tombstone _partition_tombstone;
     tombstone _range_tombstone;
@@ -707,9 +714,9 @@ public:
         , _range(dht::partition_range::make_singular(dht::decorate_key(*_schema,
                 page_partition_key(*_schema, this_shard(), sst.uuid(), component_name))))
         , _slice(make_slice(*_table.schema(), from, to, reversed))
-        , _reader(_table.make_mutation_reader(_schema,
-                db.object_storage_page_cache_semaphore().make_tracking_only_permit(_schema, op_name, db::no_timeout, {}),
-                _range, _slice, nullptr, streamed_mutation::forwarding::no, mutation_reader::forwarding::no))
+        , _permit(db.object_storage_page_cache_semaphore().make_tracking_only_permit(_schema, op_name, db::no_timeout, {}))
+        , _reader(_table.make_mutation_reader(_schema, _permit, _range, _slice, nullptr,
+                streamed_mutation::forwarding::no, mutation_reader::forwarding::no))
     {}
     // The mutation reader refers to _range and _slice.
     cached_pages_reader(cached_pages_reader&&) = delete;
@@ -733,6 +740,11 @@ public:
 
     future<> close() noexcept {
         return _reader.close();
+    }
+
+    // The memory which the reader holds, which its permit tracks.
+    ssize_t memory() const {
+        return _permit.consumed_resources().memory;
     }
 private:
     // The slice of the pages whose offsets are in [from, to), of the table's
@@ -767,6 +779,45 @@ private:
     }
 };
 
+// Charges the permit of the read which a cursor serves, if it has one, for
+// the most memory which the cursor's cached_pages_reader held since it was
+// opened, until it is closed - without waiting for memory, so with
+// reader_permit::consume_memory(), which throws utils::memory_limit_reached
+// if the read uses more memory than its semaphore allows. It is charged for
+// the reader's peak, rather than for what the reader holds after each step,
+// which may be less: units can't be released in part. The reader's memory is
+// bounded by the size of its buffers anyway.
+class read_memory {
+    std::optional<reader_permit> _permit;
+    std::optional<reader_permit::resource_units> _units;
+public:
+    explicit read_memory(reader_permit* permit) {
+        if (permit) {
+            _permit.emplace(*permit);
+        }
+    }
+    // Called after each step of the reader.
+    void update(const cached_pages_reader& reader) {
+        if (!_permit) {
+            return;
+        }
+        auto held = _units ? _units->resources().memory : 0;
+        auto memory = reader.memory();
+        if (memory > held) {
+            auto units = _permit->consume_memory(memory - held);
+            if (_units) {
+                _units->add(std::move(units));
+            } else {
+                _units.emplace(std::move(units));
+            }
+        }
+    }
+    // Called when the reader is closed.
+    void release() noexcept {
+        _units.reset();
+    }
+};
+
 } // anonymous namespace
 
 // A cursor of read_pages(), which reads the pages with a cached_pages_reader.
@@ -787,6 +838,7 @@ class object_storage_page_cache_table::page_cursor_impl : public sstables::objec
     uint64_t _to;
     sstables::populate_disk_cache _populate;
     std::unique_ptr<cached_pages_reader> _reader;
+    read_memory _reader_memory;
     // The offset after which _reader returns the next page: the start of its
     // range, or the offset of the last page which it returned.
     uint64_t _reader_pos = 0;
@@ -797,7 +849,7 @@ class object_storage_page_cache_table::page_cursor_impl : public sstables::objec
     std::optional<page> _next;
 public:
     page_cursor_impl(object_storage_page_cache_table& cache, sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, uint64_t to, sstables::populate_disk_cache populate)
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit)
         : _cache(cache)
         , _sst(sst)
         , _component(component)
@@ -805,6 +857,7 @@ public:
         , _from(from)
         , _to(to)
         , _populate(populate)
+        , _reader_memory(read_permit)
         , _reader_pos(from)
     {}
 
@@ -825,6 +878,7 @@ public:
                     _reader_pos = offset;
                 }
                 while (auto p = co_await _reader->next()) {
+                    _reader_memory.update(*_reader);
                     _reader_pos = p->offset;
                     if (p->offset >= offset) {
                         _next = std::move(p);
@@ -857,14 +911,15 @@ private:
         if (_reader) {
             co_await _reader->close();
             _reader.reset();
+            _reader_memory.release();
         }
     }
 };
 
 std::unique_ptr<sstables::object_storage_page_cache::page_cursor>
 object_storage_page_cache_table::read_pages(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t from, uint64_t to, sstables::populate_disk_cache populate) {
-    return std::make_unique<page_cursor_impl>(*this, sst, component, from, to, populate);
+        uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit) {
+    return std::make_unique<page_cursor_impl>(*this, sst, component, from, to, populate, read_permit);
 }
 
 // A cursor of read_pages_backwards(), which reads the pages with a reversed
@@ -882,6 +937,7 @@ class object_storage_page_cache_table::backward_page_cursor_impl : public sstabl
     uint64_t _to;
     sstables::populate_disk_cache _populate;
     std::unique_ptr<cached_pages_reader> _reader;
+    read_memory _reader_memory;
     // The offset before which _reader returns the next page: the end of its
     // range, or the offset of the last page which it returned.
     uint64_t _reader_pos;
@@ -893,7 +949,7 @@ class object_storage_page_cache_table::backward_page_cursor_impl : public sstabl
     std::optional<page> _next;
 public:
     backward_page_cursor_impl(object_storage_page_cache_table& cache, sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, uint64_t to, sstables::populate_disk_cache populate)
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit)
         : _cache(cache)
         , _sst(sst)
         , _component(component)
@@ -901,6 +957,7 @@ public:
         , _from(from)
         , _to(to)
         , _populate(populate)
+        , _reader_memory(read_permit)
         , _reader_pos(to)
     {}
 
@@ -922,6 +979,7 @@ public:
                     _reader_pos = end;
                 }
                 while (auto p = co_await _reader->next()) {
+                    _reader_memory.update(*_reader);
                     _reader_pos = p->offset;
                     if (p->offset < end) {
                         _next = std::move(p);
@@ -954,14 +1012,15 @@ private:
         if (_reader) {
             co_await _reader->close();
             _reader.reset();
+            _reader_memory.release();
         }
     }
 };
 
 std::unique_ptr<sstables::object_storage_page_cache::backward_page_cursor>
 object_storage_page_cache_table::read_pages_backwards(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t from, uint64_t to, sstables::populate_disk_cache populate) {
-    return std::make_unique<backward_page_cursor_impl>(*this, sst, component, from, to, populate);
+        uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit) {
+    return std::make_unique<backward_page_cursor_impl>(*this, sst, component, from, to, populate, read_permit);
 }
 
 future<std::vector<sstables::object_storage_page_cache::page>>

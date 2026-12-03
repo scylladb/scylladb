@@ -76,7 +76,9 @@ which skips admission would wait there for memory, when the semaphore's
 reads use too much memory, and let only one of them proceed - possibly the
 one waiting for the lookup. So the lookups read with permits of a semaphore
 without limits, `database::object_storage_page_cache_semaphore()`, which
-never waits.
+never waits; the pages which a read keeps, and the memory of its lookups'
+readers, are charged to its own permit, without waiting either - so its
+semaphore counts them when it decides whether to admit other reads.
 
 ## Pages
 

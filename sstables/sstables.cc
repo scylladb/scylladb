@@ -3730,8 +3730,9 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), format("{}:", get_filename()));
     }
-    auto stream_creator = [this, f, populate](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
-        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options), populate));
+    auto stream_creator = [this, f, populate, permit](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
+        co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options),
+                populate, permit));
     };
 
     if (_components->compression) {
@@ -3784,7 +3785,7 @@ future<input_stream<char>> sstable::data_stream_raw(
     uint64_t pos = 0;
     size_t len = ondisk_data_size();
     co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options),
-            populate_disk_cache::no));
+            populate_disk_cache::no, permit));
 }
 
 future<input_stream<char>> sstable::data_stream_compressed_chunks(
@@ -3801,9 +3802,9 @@ future<input_stream<char>> sstable::data_stream_compressed_chunks(
     if (integrity == integrity_check::yes) {
         digest = get_digest();
     }
-    auto stream_creator = [this, f](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
+    auto stream_creator = [this, f, permit](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
         co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options),
-                populate_disk_cache::no));
+                populate_disk_cache::no, permit));
     };
     if (_components->compression && _version >= sstable_version_types::mc) {
         co_return make_compressed_raw_file_input_stream(stream_creator, &_components->compression, _version, std::move(options), permit, digest);
