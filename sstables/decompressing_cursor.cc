@@ -557,7 +557,7 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
     sstlog.trace("make_decompressing_cursor(sstable): start={} end={} source_start={} source_len={}",
             range.start, range.end, source_start, source_len);
     auto opener = [sst, permit, trace_state, source_start, source_len, options = std::move(options), populate] () mutable -> future<data_source> {
-        file f = make_tracked_file(sst->get_data_file(), permit);
+        file f = make_tracked_file(sst->get_data_file(populate), permit);
         if (trace_state) {
             f = tracing::make_traced_file(std::move(f), trace_state, seastar::format("{}:", sst->get_filename()));
         }
@@ -572,7 +572,7 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
 
 std::unique_ptr<decompressing_cursor>
 make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range range, reader_permit permit,
-        tracing::trace_state_ptr trace_state) {
+        tracing::trace_state_ptr trace_state, populate_disk_cache populate) {
     const uint64_t file_size = sst->ondisk_data_size();
     // The range comes from the index, which has no checksum.
     const uint64_t range_start = range.start.as_physical().chunk_position;
@@ -580,7 +580,7 @@ make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range rang
         throw_malformed_sstable_exception(format("Invalid range {}-{} in compressed data file of size {}",
                 range.start, range.end, file_size), sst->get_filename());
     }
-    file f = make_tracked_file(sst->get_data_file(), permit);
+    file f = make_tracked_file(sst->get_data_file(populate), permit);
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), seastar::format("{}:", sst->get_filename()));
     }
@@ -593,7 +593,7 @@ make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range rang
     // from the file.
     if (auto* cache = sst->get_storage().chunk_page_cache(*sst)) {
         source = make_page_cached_chunk_source(*cache, *sst->sstable_identifier(), codec, range_start,
-                source_end(range.end, file_size), std::move(source), permit);
+                source_end(range.end, file_size), std::move(source), populate, permit);
     }
     return std::make_unique<decompressing_cursor>(std::move(source), codec, sst->get_compression().get_compressor(),
             std::move(permit), file_size, range, std::nullopt);
