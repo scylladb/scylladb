@@ -5394,7 +5394,8 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_random_load) {
 
         check_tablet_invariants(stm.get()->tablets());
 
-        rebalance_tablets(e);
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+        rebalance_tablets(e, &topo.get_shared_load_stats());
 
         check_tablet_invariants(stm.get()->tablets());
 
