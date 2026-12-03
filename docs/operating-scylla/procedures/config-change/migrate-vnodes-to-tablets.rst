@@ -55,6 +55,11 @@ Cluster state
   of all nodes with
   :doc:`nodetool status </operating-scylla/nodetool-commands/status/>`.
 * All nodes must be running ScyllaDB 2026.2 or later.
+* If the keyspace has tables with CDC, all nodes must run a ScyllaDB version
+  that supports migrating them, or preparing the migration fails. It also
+  fails for a short while after a node bootstraps or
+  ``nodetool checkAndRepairCdcStreams`` runs, until the new CDC generation of
+  vnode-based keyspaces is published. Retry it then.
 * Disk utilization on every node should be **below 50%**. This headroom helps
   prevent problems during the migration's resharding phase, which temporarily
   requires additional disk space.
@@ -84,7 +89,10 @@ Keyspace and table configuration
 * All tables, materialized views and secondary indexes in the keyspace should
   have ``tombstone_gc`` mode set to ``repair`` to prevent tombstone garbage
   collection from running during migration. For guidance, see
-  :ref:`Tombstone Garbage Collection <ddl-tombstones-gc>`.
+  :ref:`Tombstone Garbage Collection <ddl-tombstones-gc>`. This doesn't apply
+  to CDC log tables, which don't support the ``repair`` mode. If a CDC log
+  table uses it, which older ScyllaDB versions allowed, switch the table to
+  ``timeout`` with ``ALTER TABLE``, or preparing the migration fails.
 * All materialized views and secondary indexes in the keyspace must be
   **fully built** before the migration is started. Builds in progress are not
   carried over to tablets. Check the build status with
@@ -106,7 +114,8 @@ The current migration procedure has the following limitations:
   indexes, dropping the migrating keyspace, and dropping its last table are
   rejected until the migration is finished. Dropping other tables, views, and
   indexes, truncating tables, and altering the properties of existing tables
-  and views are allowed, except enabling CDC, which is not supported. The
+  and views are allowed, except enabling CDC on a table that doesn't have a
+  CDC log table yet, which creates the log table and is rejected too. The
   snapshots that DROP and TRUNCATE take when ``auto_snapshot`` is enabled are
   local copies of the dropped data and are not affected by the migration.
 * **No planned topology changes** during the migration. Do not add, remove,
@@ -117,16 +126,27 @@ The current migration procedure has the following limitations:
 * **No backup and restore** for migrating tables during the migration.
   Do not take snapshots, run backups, or restore into the migrating keyspace
   while the migration is in progress.
-* Only **CQL tables, materialized views, and secondary indexes** can be
-  migrated. CDC tables and Alternator tables are not supported. Views whose
-  partition key consists of exactly the base table's partition key columns,
-  in the same order, including the backing views of local secondary indexes,
-  are migrated as :term:`co-located tables <Colocated Table>` with their base
-  table (sharing its tablets). Other views, including the backing views of
-  global secondary indexes, get tablets of their own.
+* Only **CQL tables, including tables with CDC, materialized views, and
+  secondary indexes** can be migrated. Alternator tables are not supported.
+  Views whose partition key consists of exactly the base table's partition
+  key columns, in the same order, including the backing views of local
+  secondary indexes, are migrated as
+  :term:`co-located tables <Colocated Table>` with their base table (sharing
+  its tablets). Other views, including the backing views of global secondary
+  indexes, get tablets of their own. CDC log tables are always migrated as
+  co-located tables with their base table.
+* Tables with **CDC** can be migrated only if every consumer of their CDC log
+  follows the switch to tablet streams. The CDC client libraries, and the
+  connectors built on them, such as the Kafka source connector, don't follow
+  it yet, so don't migrate a keyspace whose CDC logs they read. See
+  :ref:`Tables with CDC <migrate-vnodes-to-tablets-cdc>`.
 * Tables with **LWTs** cannot be migrated.
 * Only tables using the **Incremental Compaction Strategy (ICS)** can be migrated.
-  Other compaction strategies are not supported.
+  Other compaction strategies are not supported. CDC log tables are an
+  exception: they are migrated with their base tables whatever their
+  compaction strategy, which is the Time-Window Compaction Strategy by
+  default. Resharding a CDC log table that doesn't use ICS can temporarily
+  take extra disk space, up to the size of the table.
 
 Overview
 --------
@@ -355,6 +375,13 @@ Procedure
       Finalization **cannot be undone**. Once the migration is finalized, the
       keyspace cannot be switched back to vnodes.
 
+   #. If the keyspace has tables with CDC, make sure that every consumer of
+      their CDC logs follows the switch to tablet streams, as described in
+      :ref:`Tables with CDC <migrate-vnodes-to-tablets-cdc>`. Until the
+      switch, bootstrapping a node, ``nodetool checkAndRepairCdcStreams``,
+      and creating a vector, full-text or pattern index on a CDC table are
+      refused, as described in the same section.
+
    #. Issue the finalization request:
 
       .. code-block:: console
@@ -451,6 +478,107 @@ Procedure
       nodetool cluster repair
 
    Run both if the cluster has keyspaces of both kinds.
+
+.. _migrate-vnodes-to-tablets-cdc:
+
+Tables with CDC
+---------------
+
+The CDC log of a table keeps working throughout the migration, but its
+streams change:
+
+* Until the migration is finalized, the CDC log uses the streams of the CDC
+  generations of vnode-based keyspaces, described in
+  ``system_distributed.cdc_generation_timestamps`` and
+  ``system_distributed.cdc_streams_descriptions_v2``. The table isn't listed
+  in ``system.cdc_timestamps`` and ``system.cdc_streams``.
+* From the finalization on, ``system.cdc_timestamps`` lists a timestamp at the
+  unix epoch (1970-01-01) for the table. It marks the changes that are in the
+  streams of the vnode-based CDC generations: those from before the table's
+  next timestamp. Its single stream in ``system.cdc_streams`` never has
+  changes. While it's the table's only timestamp, the switch described below
+  isn't known yet.
+* After the finalization, the CDC log is switched to the table's own tablet
+  streams, at a time that is the same on all nodes: about twice
+  ``ring_delay_ms`` plus 5 seconds after the switch is written, which is 65
+  seconds with the default ``ring_delay_ms``. The switch is normally written
+  right after the finalization, but it can be written later, for example while
+  a new CDC generation of vnode-based keyspaces isn't published yet.
+  This is the table's next timestamp in ``system.cdc_timestamps`` after the
+  one at the unix epoch.
+  Changes with earlier timestamps are in the streams of the vnode-based CDC
+  generations, later changes in the tablet streams, which are described like
+  those of a table created in a keyspace with tablets. See
+  :doc:`Querying CDC Streams </features/cdc/cdc-querying-streams/>`.
+
+To find the switch of a table, list its timestamps:
+
+.. code-block:: cql
+
+   SELECT timestamp FROM system.cdc_timestamps WHERE keyspace_name = 'ks' AND table_name = 't';
+
+The timestamps are listed from the newest to the oldest. The switch is the
+one listed right above the one at the unix epoch. While the one at the unix
+epoch is the only one, the switch isn't written yet.
+
+Until ``system.cdc_timestamps`` lists the switch of every CDC table of the
+keyspace, and of the other keyspaces finalized in the meantime,
+bootstrapping a node and ``nodetool checkAndRepairCdcStreams`` are refused,
+as they can create a new CDC generation of vnode-based keyspaces. Retry them
+then. Before starting a node whose bootstrap was refused again, clear its
+data directory.
+
+Until 5 seconds after the switch of a CDC table, creating a vector, full-text
+or pattern index on it is refused: the index reads the table's changes from
+its tablet streams only, and would miss those made until the switch. Retry
+once the switch, listed in ``system.cdc_timestamps``, is more than 5 seconds
+in the past.
+
+CDC consumers must read the streams of the vnode-based CDC generations up to
+the switch, then the tablet streams from the switch on, including after they
+restart. Until 5 seconds after the switch, writes with timestamps before the
+switch and less than 5 seconds old are still accepted into the streams of the
+vnode-based CDC generations, and a write is stored a little after it's
+accepted. So, as when reading any CDC stream, read changes, and save your
+read position, only up to a safety margin before the current time of every
+node: more than 5 seconds plus the time writes take to complete. The CDC
+client libraries use 30 seconds by default. Keep reading the streams of the
+vnode-based CDC generations until the switch is older than that margin. The
+changes from before the switch stay in
+the streams of the vnode-based CDC generations, listed in
+``system_distributed.cdc_generation_timestamps`` and
+``system_distributed.cdc_streams_descriptions_v2``, until the CDC TTL expires
+them. See :doc:`Querying CDC Streams </features/cdc/cdc-querying-streams/>`.
+
+The CDC client libraries, and the connectors built on them, such as the Kafka
+source connector, don't follow the switch yet. A consumer built on them reads
+either the streams of the vnode-based CDC generations or the tablet streams,
+depending on whether the keyspace uses tablets, which changes at the
+finalization, before the switch. A consumer that reads the streams of the
+vnode-based CDC generations gets no changes after the switch. A consumer that
+reads the tablet streams, such as one that restarts after the finalization,
+starts at the switch at the earliest, and skips the changes before it that it
+hasn't read yet. So don't migrate a keyspace whose CDC logs these consumers
+read.
+
+Once the switch has happened, writes with client-side timestamps more than 5
+seconds older than the current time are rejected if their timestamps are
+before the switch, as writes to a previous CDC generation are.
+
+When the migration is finalized, the CDC log entries of a change are stored
+on the same nodes as the change itself. Between the finalization and the
+switch, the tablet load balancer can move some tablets of the table to other
+nodes, and then the CDC log entries of some changes are stored on other nodes
+than the changes. This doesn't affect reading the CDC log. But writing such
+a change requires the nodes of both the change and its CDC log entries to be
+available, and a write that fails is more likely to be applied to only one of
+the table and its CDC log. Retry failed writes, as always.
+
+Rolling the migration back keeps the CDC log on the streams of the
+vnode-based CDC generations.
+
+A migration of a keyspace with CDC tables started by a ScyllaDB version that
+didn't support them can't be finalized: roll it back and start it again.
 
 .. _vnodes-migration-rollback:
 

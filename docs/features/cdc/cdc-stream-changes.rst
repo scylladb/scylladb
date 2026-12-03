@@ -200,6 +200,14 @@ As the base table grows or shrinks, its tablets may be split or merged.
 When that happens, a new CDC stream set is created for the table, with a new stream ID for each new tablet, and it replaces the old stream set.
 Each stream set has an associated timestamp that indicates when the stream set starts operating.
 
+A table whose first stream set has a timestamp at the unix epoch had a CDC log table when its keyspace was :doc:`migrated from vnodes to tablets </operating-scylla/procedures/config-change/migrate-vnodes-to-tablets>`.
+That stream set has a single stream, which never has changes. It stands for the CDC generations of vnode-based keyspaces:
+the table's changes from before its next timestamp are in their streams.
+The next timestamp, the switch to the table's tablet streams, is normally written right after the migration is finalized, and starts operating about twice ``ring_delay_ms`` plus 5 seconds after it's written.
+Until it is listed, all of the table's changes are in those generations.
+Like any replaced stream set, the stream set at the unix epoch is removed once the next one is older than the table's CDC TTL.
+A table that got its CDC log table after the migration doesn't have it.
+
 Example: Tablet Split
 ^^^^^^^^^^^^^^^^^^^^^
 
