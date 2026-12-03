@@ -94,10 +94,14 @@ constexpr size_t cached_ahead_batch = 256;
 // from the cache, with a new cursor, and with a new request at the first page
 // which isn't cached.
 //
+// The source counts its hits, misses and requests in the cache's statistics,
+// and also in table_stats, if given: the statistics of the sstable's table.
+//
 // The cache must outlive the returned source.
 data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id sst, component_type component,
         shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
-        object_storage_range_reader read_range, populate_disk_cache populate);
+        object_storage_range_reader read_range, populate_disk_cache populate,
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats = {});
 
 // Returns a source of the chunks of a compressed Data component of the `mu`
 // format, whose cached pages are its chunks (see framed_chunk_page_geometry),
@@ -120,6 +124,7 @@ data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id
 //
 // The cache must outlive the returned source.
 std::unique_ptr<framed_chunk_source> make_page_cached_chunk_source(object_storage_page_cache& cache, sstable_id sst,
-        framed_chunk_codec codec, uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, populate_disk_cache populate);
+        framed_chunk_codec codec, uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, populate_disk_cache populate,
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats);
 
 } // namespace sstables

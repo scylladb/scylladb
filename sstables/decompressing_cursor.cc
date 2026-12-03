@@ -30,6 +30,7 @@
 #include "sstables/object_storage_page_cache_file.hh"
 #include "sstables/object_storage_page_cache_source.hh"
 #include "sstables/sstables.hh"
+#include "sstables/sstables_manager.hh"
 #include "sstables/storage.hh"
 #include "tracing/traced_file.hh"
 
@@ -586,8 +587,10 @@ make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range rang
     // the chunks are read through the cache, and those which aren't cached
     // from the file, whose requests to the object store are counted.
     auto* cache = sst->get_storage().chunk_page_cache(*sst);
+    lw_shared_ptr<object_storage_page_cache_table_stats> table_stats;
     if (cache) {
-        f = make_object_read_counting_file(*cache, std::move(f));
+        table_stats = sst->manager().get_page_cache_table_stats(sst->get_schema()->id());
+        f = make_object_read_counting_file(*cache, std::move(f), table_stats);
     }
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), seastar::format("{}:", sst->get_filename()));
@@ -598,7 +601,8 @@ make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range rang
     std::unique_ptr<framed_chunk_source> source = std::make_unique<file_cursor_chunk_source>(std::move(cursor), codec);
     if (cache) {
         source = make_page_cached_chunk_source(*cache, *sst->sstable_identifier(), codec, range_start,
-                source_end(range.end, file_size), std::move(source), populate);
+                source_end(range.end, file_size), std::move(source), populate,
+                std::move(table_stats));
     }
     return std::make_unique<decompressing_cursor>(std::move(source), codec, sst->get_compression().get_compressor(),
             std::move(permit), file_size, range, std::nullopt);
