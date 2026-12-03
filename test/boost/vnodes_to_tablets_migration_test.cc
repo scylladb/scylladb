@@ -1026,15 +1026,18 @@ void require_error(noncopyable_function<void()> f, std::string_view what) {
     });
 }
 
-// Prepares `ks`, running `while_paused` once the coordinator has committed the first
-// command of the request and paused with the request still queued.
-void prepare_with_pause(cql_test_env& e, const sstring& ks, noncopyable_function<void()> while_paused) {
-    constexpr std::string_view pause = "prepare_migration_after_part";
+// Prepares `ks`, running `while_paused` once the coordinator has paused at `pause` with
+// the request still queued.
+void prepare_with_pause(cql_test_env& e, const sstring& ks, noncopyable_function<void()> while_paused,
+        std::string_view pause = "prepare_migration_after_part") {
     scoped_error_injection injection(pause, true, {});
     auto prepare = e.get_storage_service().local().prepare_for_tablets_migration(ks);
     std::exception_ptr ex;
     try {
         REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return utils::get_local_injector().waiters(pause); }, 1);
+        BOOST_REQUIRE(eventually_true([&] {
+            return !e.get_topology_state_machine().local()._topology.global_requests_queue.empty();
+        }));
         while_paused();
     } catch (...) {
         ex = std::current_exception();
@@ -1335,6 +1338,47 @@ SEASTAR_TEST_CASE(test_prepare_rejects_cdc_tables_without_feature) {
         create_vnode_keyspace_with_table(e, "test_migration_ks");
         e.get_storage_service().local().prepare_for_tablets_migration("test_migration_ks").get();
     }, cfg);
+}
+
+// Enabling CDC is refused during the migration, unless the CDC log table exists.
+SEASTAR_TEST_CASE(test_block_enabling_cdc_during_migration) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks);
+        e.execute_cql(format("CREATE TABLE {}.t2 (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}", ks)).get();
+        wait_for_published_cdc_generations(e);
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+
+        require_rejected_during_migration(e, format("ALTER TABLE {}.t WITH cdc = {{'enabled': true}}", ks));
+        BOOST_REQUIRE(!e.local_db().has_schema(ks, cdc::log_name("t")));
+
+        e.execute_cql(format("ALTER TABLE {}.t2 WITH cdc = {{'enabled': false}}", ks)).get();
+        e.execute_cql(format("ALTER TABLE {}.t2 WITH cdc = {{'enabled': true}}", ks)).get();
+        e.execute_cql(format("INSERT INTO {}.t2 (pk, v) VALUES (1, 1)", ks)).get();
+        assert_that(e.execute_cql(format("SELECT * FROM {}.{}", ks, cdc::log_name("t2"))).get()).is_rows().with_size(1);
+    });
+}
+
+// Enabling CDC is refused while the preparation is queued, too.
+SEASTAR_TEST_CASE(test_block_enabling_cdc_while_preparation_is_queued) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    return make_ready_future<>();
+#endif
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks);
+        auto t_id = e.local_db().find_schema(ks, "t")->id();
+
+        prepare_with_pause(e, ks, [&] {
+            BOOST_REQUIRE(!e.local_db().get_token_metadata().tablets().has_tablet_map(t_id));
+            require_rejected_during_migration(e, format("ALTER TABLE {}.t WITH cdc = {{'enabled': true}}", ks));
+            require_rejected_during_migration(e, format("CREATE TABLE {}.t2 (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}", ks));
+        }, "topology_coordinator_pause_before_processing_backlog");
+
+        BOOST_REQUIRE(e.local_db().get_token_metadata().tablets().has_tablet_map(t_id));
+        BOOST_REQUIRE(!e.local_db().has_schema(ks, cdc::log_name("t")));
+        BOOST_REQUIRE(!e.local_db().has_schema(ks, "t2"));
+    });
 }
 
 BOOST_AUTO_TEST_SUITE_END()
