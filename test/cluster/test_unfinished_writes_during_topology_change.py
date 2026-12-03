@@ -53,27 +53,9 @@ async def test_unfinished_audit_write_during_topology_change(manager: ScyllaClus
     other_server = next(s for s in running if s.server_id != target_server.server_id)
     target_host = next(h for h in hosts if h.address == str(target_server.rpc_address))
 
-    barrier_paused = False
-    write_paused = False
-
-    async def release_barrier_pause() -> None:
-        nonlocal barrier_paused
-        if barrier_paused:
-            barrier_paused = False
-            await manager.api.disable_injection(target_server.ip_addr,
-                                                "pause_before_barrier_and_drain")
-
-    async def release_write_pause() -> None:
-        nonlocal write_paused
-        if write_paused:
-            write_paused = False
-            await manager.api.message_injection(other_server.ip_addr,
-                                                "storage_proxy_write_response_pause")
-
     logger.info(f"Pausing barrier_and_drain on the coordinator {target_server}")
     await manager.api.enable_injection(target_server.ip_addr, "pause_before_barrier_and_drain",
                                        one_shot=False)
-    barrier_paused = True
 
     logger.info("Adding a node to trigger a topology change")
     add_node_task = asyncio.create_task(
@@ -84,7 +66,6 @@ async def test_unfinished_audit_write_during_topology_change(manager: ScyllaClus
 
     logger.info(f"Pausing write responses on {other_server}")
     await inject_error_on(manager, "storage_proxy_write_response_pause", [other_server])
-    write_paused = True
 
     # CREATE SERVICE LEVEL carries no keyspace in its audit_info, so it is audited under
     # the default audit configuration.
@@ -105,7 +86,7 @@ async def test_unfinished_audit_write_during_topology_change(manager: ScyllaClus
                                               "pause_before_barrier_and_drain", threshold=2)
 
     logger.info("Releasing barrier_and_drain so it reaches stale_versions_in_use()")
-    await release_barrier_pause()
+    await manager.api.disable_injection(target_server.ip_addr, "pause_before_barrier_and_drain")
 
     try:
         # Generous relative to the five-second audit write timeout, tight enough that
@@ -113,24 +94,16 @@ async def test_unfinished_audit_write_during_topology_change(manager: ScyllaClus
         # suite out.
         new_server = await asyncio.wait_for(add_node_task, timeout=180)
     except asyncio.TimeoutError:
-        # Deadlock reproduced. Release the paused write and stop everything, including
-        # the half-joined node, so teardown does not wait out its own timeout on a
-        # cluster whose coordinator is wedged.
-        logger.info("Topology change did not complete; killing all servers")
-        await release_write_pause()
-        for s in await manager.all_servers() + await manager.starting_servers():
-            await manager.server_stop(s.server_id, convict=False)
         pytest.fail("Topology change did not complete within 180s: the unfinished audit "
                     "write pinned a stale token_metadata version and blocked barrier_and_drain")
 
     logger.info(f"Topology change completed, new node {new_server}")
-    await release_barrier_pause()
-    await release_write_pause()
+    await manager.api.message_injection(other_server.ip_addr, "storage_proxy_write_response_pause")
 
     # The join completing only means anything if an audit write is what pinned the version,
     # so check the statement really was audited. storage_proxy_write_response_pause parks
-    # before the replica applies the mutation, hence the check runs after the finally has
-    # released it, and at CL=ALL, which the release makes reachable.
+    # before the replica applies the mutation, hence the check runs after the release
+    # above, and at CL=ALL, which the release makes reachable.
     async def audited_statement_logged() -> bool | None:
         rows = await cql.run_async(
             SimpleStatement("SELECT operation FROM audit.audit_log",
