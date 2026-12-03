@@ -4792,6 +4792,22 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
             guard = std::get<group0_guard>(std::move(work));
 
+            // Only a join can preempt tablet migration, and every way a join ends goes back to it
+            // while tablet transitions remain (see finish_node_transition()). If one did not, resume
+            // the migration here, before the work below: a global request (e.g. TRUNCATE) must not
+            // run in the middle of it.
+            if (has_tablet_transitions()) {
+                rtlogger.warn("tablet transitions exist but no transition state is set, resuming tablet migration");
+                utils::chunked_vector<canonical_mutation> updates;
+                updates.emplace_back(
+                    topology_mutation_builder(guard.write_timestamp())
+                        .set_transition_state(topology::transition_state::tablet_migration)
+                        .set_version(_topo_sm._topology.version + 1)
+                        .build());
+                co_await update_topology_state(std::move(guard), std::move(updates), "Resuming tablet migration");
+                co_return true;
+            }
+
             if (_topo_sm._topology.global_request || !_topo_sm._topology.global_requests_queue.empty()) {
                 co_await handle_global_request(std::move(guard));
                 co_return true;
@@ -6284,17 +6300,6 @@ future<std::optional<group0_guard>> topology_coordinator::maybe_start_tablet_mig
     rtlogger.debug("Evaluating tablet balance");
 
     auto tm = get_token_metadata_ptr();
-    if (has_tablet_transitions()) {
-        utils::chunked_vector<canonical_mutation> updates;
-        updates.emplace_back(
-            topology_mutation_builder(guard.write_timestamp())
-                .set_transition_state(topology::transition_state::tablet_migration)
-                .set_version(_topo_sm._topology.version + 1)
-                .build());
-        co_await update_topology_state(std::move(guard), std::move(updates), "Resuming tablet migration");
-        co_return std::nullopt;
-    }
-
     auto plan = co_await _tablet_allocator.balance_tablets(tm, &_topo_sm._topology, &_sys_ks, {}, get_dead_nodes());
     if (plan.empty()) {
         rtlogger.debug("Tablet load balancer did not make any plan");
