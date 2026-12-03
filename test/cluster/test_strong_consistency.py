@@ -22,7 +22,7 @@ from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, SimpleStatement, BoundStatement
 from test.pylib.tablets import get_all_tablet_replicas, get_tablet_info, get_tablet_replica, get_tablet_replicas
 from test.pylib.driver_utils import safe_shutting_down
-from test.pylib.rest_client import inject_error, read_barrier, HTTPError, ScyllaMetrics, ScyllaMetricsLine
+from test.pylib.rest_client import inject_error, inject_error_one_shot, read_barrier, HTTPError, ScyllaMetrics, ScyllaMetricsLine
 from test.pylib.skip_types import skip_env
 
 import asyncio
@@ -1602,9 +1602,13 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
 
         mark_leader = await leader_log.mark()
         mark_follower = await follower_log.mark()
+        deletion_pause = await inject_error_one_shot(manager.api, leader_server.ip_addr, "sc_raft_group_deletion_pause")
 
         # Drop the table.
         await cql.run_async(f"DROP TABLE {table}")
+        logger.info("Waiting for the leader to abort its raft server, so the write can't reach its raft log")
+        await manager.api.wait_for_injection_enter(leader_server.ip_addr, deletion_pause.injection)
+        await deletion_pause.message()
 
         # Sanity check: new queries are rejected immediately.
         with pytest.raises(InvalidRequest, match=f"Table '{table}' does not exist"):
@@ -1626,7 +1630,7 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
         # Both in-flight operations should expose their first missing-table response.
         # FallthroughRetryPolicy prevents a driver retry from replacing ServerError
         # with InvalidRequest from a new request.
-        # Use a timeout to detect the old buggy behavior (write stuck forever).
+        # Use a timeout to detect a write that hangs on the aborted raft server.
         missing_table_error = f"Table '{table}' does not exist"
         try:
             with pytest.raises(InvalidRequest, match=missing_table_error):
@@ -1635,9 +1639,8 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
             cql.cluster.shutdown()
             for s in servers:
                 await manager.server_stop(s.server_id, convict=True)
-            pytest.fail("SCYLLADB-2080: write is stuck waiting for quorum that can never "
-                        "be reached because the follower's raft group was already destroyed. "
-                        "The leader should abort the raft server to unblock the write.")
+            pytest.fail("The write hangs although the leader aborted its raft server "
+                        "before the write resumed.")
 
         with pytest.raises(InvalidRequest, match=missing_table_error):
             await read_fut
