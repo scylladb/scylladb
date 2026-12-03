@@ -1996,8 +1996,8 @@ public:
 
     void plug_system_keyspace(db::system_keyspace& sys_ks) noexcept;
     future<> unplug_system_keyspace() noexcept;
-    // Lets the object storage page cache follow its cluster config options,
-    // after the manager starts and until it stops.
+    // Lets the object storage page cache follow, and read, its cluster config
+    // options, after the manager starts and until it stops.
     void plug_cluster_config(db::cluster_config_manager& ccm);
     future<> unplug_cluster_config() noexcept;
 

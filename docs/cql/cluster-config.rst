@@ -380,6 +380,14 @@ Available options
        records each page's read only once in a round of eviction. ``0`` records every read.
        Default: ``10000000``. See
        :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_populate_on_flush``
+     - boolean
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - Whether memtable flushes of a table whose keyspace uses the object storage
+       page cache (``'disk_cache': 'pages'``) cache the pages of the SSTables which they write.
+       This multiplies the writes to the local disk, so enable it only for tables which mostly
+       read recently written data. Default: ``false``. See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
 
 .. _cql-cluster-config-yaml-options:
 

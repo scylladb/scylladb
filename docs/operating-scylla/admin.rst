@@ -576,6 +576,33 @@ which apply to every node, and take effect without a restart. For example:
   pages (about 12 MB per shard), allocated only when a page is first read
   from the cache. ``0`` records every read.
 
+Whether memtable flushes cache the pages of the SSTables which they write is
+set per table, with the ``object_storage_page_cache_populate_on_flush``
+:ref:`cluster config <cluster-config>` option (default false), which can be
+set for a table, a keyspace or the whole cluster:
+
+.. code-block:: cql
+
+   ALTER TABLE ks.tbl WITH object_storage_page_cache_populate_on_flush = true;
+   ALTER KEYSPACE ks WITH object_storage_page_cache_populate_on_flush = true;
+   ALTER CLUSTER WITH object_storage_page_cache_populate_on_flush = true;
+
+When it is true for a table, the cache caches the pages of the SSTables which
+the table's memtable flushes write, as they are written, so that data which is
+read soon after it is written is read from the cache rather than from the
+object store. The flushed pages are cached as if they were last read a while
+ago, so they are evicted soon unless they are read. This costs local disk
+writes: the cache copies all the data which memtable flushes write, and then
+the output of their compactions, and its own compactions write each byte
+several times. In a benchmark of a bulk load, the local disk wrote about 2.6
+times as much as it would for a keyspace on the local disk, and the load took
+more than twice as long. So enable it only for tables which mostly read data
+written recently (such as time series which read the last hours), or which
+can't tolerate reading recently loaded data from the object store; not for
+write-heavy tables, bulk loads, or tables which write much more than they read
+back. When it is false, compaction still copies to the cache the pages which
+reads cached.
+
 When a read misses the cache, it reads the rest of the range it needs from the
 object store with a single request - for a scan, often a whole SSTable -
 rather than a request for each page which isn't cached, even if some of the
@@ -675,13 +702,18 @@ The object storage page cache reports these metrics, per shard:
      - Failures of the cache, which didn't fail any read or compaction, by
        ``operation``: ``read``, ``write``, ``record_hits``, ``evict`` and
        ``compaction`` (failures to find which data of the compacted SSTables
-       was cached, or to copy pages to the cache).
+       was cached, or to copy pages to the cache), and ``flush`` (failures of
+       memtable flushes to copy pages to the cache).
    * - ``scylla_object_storage_page_cache_compaction_copies``,
        ``scylla_object_storage_page_cache_compaction_copied_bytes``
      - Pages, and their bytes, which compaction copied to the cache, because
        the data they hold was cached in the SSTables it compacted. The cache
        holds these copies besides the compacted SSTables' pages until those
        SSTables are deleted.
+   * - ``scylla_object_storage_page_cache_flush_copies``,
+       ``scylla_object_storage_page_cache_flush_copied_bytes``
+     - Pages, and their bytes, which memtable flushes copied to the cache, as
+       they wrote them.
    * - ``scylla_object_storage_page_cache_unrecorded_hits``
      - Hits of pages which weren't recorded, because too many recordings of
        hits were in progress. Unrecorded hits make the choice of pages to evict
@@ -689,7 +721,7 @@ The object storage page cache reports these metrics, per shard:
    * - ``scylla_object_storage_page_cache_unwritten_pages``
      - Pages which weren't cached, because the memory in which the cache's
        tables are written - the memory of user writes - was full: the cache
-       doesn't make reads wait for it. Many unwritten pages mean that writes
+       doesn't make reads, flushes or compactions wait for it. Many unwritten pages mean that writes
        are faster than memtables are flushed, or that the cache's disk is full.
    * - ``scylla_object_storage_page_cache_bypasses``
      - Reads of SSTables of keyspaces with the object storage page cache which

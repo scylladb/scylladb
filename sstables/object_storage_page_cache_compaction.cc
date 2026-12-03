@@ -311,7 +311,26 @@ lw_shared_ptr<page_cache_compaction> make_page_cache_compaction(const std::vecto
     return make_lw_shared<page_cache_compaction>(*cache, std::move(schema));
 }
 
+shared_ptr<page_cache_compaction_output> make_page_cache_flush_output(const sstable& sst, schema_ptr schema) {
+    if (!sst.get_storage().caches_pages() || !sst.sstable_identifier()) {
+        return nullptr;
+    }
+    // The cache is plugged only while the database runs: not before its
+    // system keyspace is plugged (as in the sstable tools), nor after
+    // its shutdown starts.
+    auto* cache = sst.manager().get_object_storage_page_cache();
+    if (!cache || !cache->caches_flushes(*schema)) {
+        return nullptr;
+    }
+    auto flush = make_lw_shared<page_cache_compaction>(*cache, std::move(schema));
+    flush->set_all_hot(cache->flushed_page_last_hit());
+    return flush->make_output(sst);
+}
+
 page_cache_hotness page_cache_compaction::hotness_at(const dht::decorated_key& key, position_in_partition_view pos) {
+    if (_all_hot) {
+        return *_all_hot;
+    }
     page_cache_hotness ret;
     for (auto& input : _inputs) {
         ret.merge(input->hotness_at(key, pos));
@@ -882,10 +901,12 @@ private:
         if (_type == component_type::Data) {
             _output->stop_data_chunks();
         }
-        _output->cache().get_stats().compaction_errors++;
+        bool flush = _output->is_flush();
+        auto& stats = _output->cache().get_stats();
+        (flush ? stats.flush_errors : stats.compaction_errors)++;
         sstlog.log(log_level::warn, compaction_error_rate_limit,
-                "Failed to copy pages of the {} component of sstable {}, written by compaction, to the object storage page cache: {}",
-                _type, _sst, std::current_exception());
+                "Failed to copy pages of the {} component of sstable {}, written by {}, to the object storage page cache: {}",
+                _type, _sst, flush ? "a memtable flush" : "compaction", std::current_exception());
     }
 
     future<> copy_decided_pages() {
@@ -897,6 +918,8 @@ private:
                 continue;
             }
             auto& cache = _output->cache();
+            auto& stats = cache.get_stats();
+            bool flush = _output->is_flush();
             try {
                 temporary_buffer<char> data;
                 if (page.bufs.size() == 1) {
@@ -917,8 +940,8 @@ private:
                 co_await utils::get_local_injector().inject("object_storage_page_cache_compaction_copy",
                         utils::wait_for_message(std::chrono::minutes(5)), false);
                 if (co_await cache.put_copied_page(_sst, _type, page.start, std::move(data), hotness.last_hit)) {
-                    cache.get_stats().compaction_copied_pages++;
-                    cache.get_stats().compaction_copied_bytes += size;
+                    (flush ? stats.flush_copied_pages : stats.compaction_copied_pages)++;
+                    (flush ? stats.flush_copied_bytes : stats.compaction_copied_bytes) += size;
                 }
             } catch (...) {
                 stop_copying();
