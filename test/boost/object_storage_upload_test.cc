@@ -124,7 +124,7 @@ future<> test_sstable_attributes(test_env_config cfg) {
         BOOST_REQUIRE(sid);
         auto object = sstables::object_name(bucket, prefix, *sid, sstable_version_constants::TOC_SUFFIX);
         auto attributes = client->get_object_metadata(object).get();
-        BOOST_REQUIRE_EQUAL(attributes.at(sstring(object_storage_sstable_version_attribute)), fmt::format("{}", sst->get_version()));
+        BOOST_REQUIRE_EQUAL(attributes.at(sstring(object_storage_sstable_version_attribute)), fmt::format("{}", sst->get_disk_version()));
         BOOST_REQUIRE_EQUAL(attributes.at(sstring(object_storage_sstable_format_attribute)), fmt::format("{}", sst->get_format()));
     }, std::move(cfg));
 }

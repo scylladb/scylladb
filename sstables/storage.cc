@@ -60,10 +60,11 @@ private:
         leave_unsealed,
     };
 
-    template <typename Comp>
-    requires std::is_same_v<Comp, component_type> || std::is_same_v<Comp, sstring>
-    static auto filename(const sstable& sst, sstring dir, generation_type gen, Comp comp) {
-        return sstable::filename(dir, sst._schema->ks_name(), sst._schema->cf_name(), sst._version, gen, sst._format, comp);
+    static sstring filename(const sstable& sst, sstring dir, generation_type gen, sstring comp) {
+        return sstable::filename(dir, sst._schema->ks_name(), sst._schema->cf_name(), sst.get_disk_version(), gen, std::move(comp));
+    }
+    static sstring filename(const sstable& sst, sstring dir, generation_type gen, component_type comp) {
+        return filename(sst, std::move(dir), gen, sst.component_name_of(comp));
     }
 
     future<> check_create_links_replay(const sstable& sst, const sstring& dst_dir, generation_type dst_gen, const std::vector<std::pair<sstables::component_type, sstring>>& comps) const;
@@ -532,7 +533,7 @@ future<entry_descriptor> filesystem_storage::clone_from(sstable& remote, generat
             if (co_await sstable_sink->close()) {
                 // The new sstable takes its sstable_id from the streamed Scylla.db, so
                 // leave the descriptor's one unset.
-                co_return sstables::entry_descriptor(gen, {}, descriptor.version, descriptor.format,
+                co_return sstables::entry_descriptor(gen, {}, descriptor.version,
                         sstables::component_type::TOC, sstables::sstable_state::normal);
             }
         } catch (...) {
@@ -555,7 +556,7 @@ future<> filesystem_storage::move(const sstable& sst, sstring new_dir, generatio
     co_await coroutine::parallel_for_each(sst.all_components(), [&sst, old_generation, old_dir] (auto p) {
         return sst.sstable_write_io_check(remove_file, filename(sst, old_dir, old_generation, p.second));
     });
-    auto temp_toc = sstable_version_constants::get_component_map(sst._version).at(component_type::TemporaryTOC);
+    auto temp_toc = sstable_version_constants::TEMPORARY_TOC_SUFFIX;
     co_await sst.sstable_write_io_check(remove_file, filename(sst, old_dir, old_generation, temp_toc));
     if (delay_commit == nullptr) {
         co_await when_all(sst.sstable_write_io_check(sync_directory, old_dir), _dir.sync(sst._write_error_handler)).discard_result();
@@ -628,7 +629,7 @@ future<> filesystem_storage::remove_files(const sstable& sst, const sstring& new
     // its filename would throw std::out_of_range.
     // Use file_exists() to avoid a C++ exception on the common path
     // where the file was already removed before sealing.
-    if (sstable_version_constants::get_component_map(sst.get_version()).contains(component_type::TemporaryHashes)) {
+    if (sstable_version_constants::get_component_map(resolve_version(sst.get_disk_version(), parquet_data_file::no)).contains(component_type::TemporaryHashes)) {
         auto temp_hashes = filename(sst, dir_name.native(), sst._generation, component_type::TemporaryHashes);
         if (co_await file_exists(temp_hashes)) {
             co_await sst.sstable_write_io_check(remove_file, std::move(temp_hashes));
@@ -961,7 +962,7 @@ static object_storage_attributes make_sstable_object_attributes(component_type t
         return {};
     }
     return {
-        {sstring(object_storage_sstable_version_attribute), fmt::format("{}", sst.get_version())},
+        {sstring(object_storage_sstable_version_attribute), fmt::format("{}", sst.get_disk_version())},
         {sstring(object_storage_sstable_format_attribute), fmt::format("{}", sst.get_format())},
     };
 }
@@ -974,8 +975,11 @@ public:
 };
 
 object_name object_storage_base::make_object_name(const sstable& sst, component_type type) const {
-    auto comp = sstable_version_constants::get_component_map(sst.get_version()).at(type);
-    return make_object_name(sst, std::move(comp), sst.generation());
+    // Object-storage SSTables have no TemporaryTOC object, see open_component().
+    if (type == component_type::TemporaryTOC) {
+        type = component_type::TOC;
+    }
+    return make_object_name(sst, sst.component_name_of(type), sst.generation());
 }
 
 object_name object_storage_base::make_object_name(const sstable& sst, sstring comp, generation_type gen) const {
@@ -984,7 +988,7 @@ object_name object_storage_base::make_object_name(const sstable& sst, sstring co
     }
 
     auto ret = uses_foreign_layout()
-            ? object_name(_bucket, prefix(), sstable::component_basename(sst.get_schema()->ks_name(), sst.get_schema()->cf_name(), sst.get_version(), gen, sst.get_format(), comp))
+            ? object_name(_bucket, prefix(), sstable::component_basename(sst.get_schema()->ks_name(), sst.get_schema()->cf_name(), sst.get_disk_version(), gen, comp))
             : object_name(_bucket, prefix(), get_sstable_identifier(sst), comp);
     sstlog.trace("make_object_name: sstable_id={} generation={} comp={}: {}", sst.sstable_identifier(), gen, comp, ret.str());
     return ret;
@@ -1044,11 +1048,17 @@ future<> object_storage_base::delete_components(std::vector<sstring> components,
 }
 
 // For when the sstable's TOC is not at hand: every non-TOC component its version can have.
-static std::vector<sstring> all_possible_components(sstable_version_types version) {
+// Without the TOC, `mu` may have either Data component: Data.db or Data.parquet.
+static std::vector<sstring> all_possible_components(sstable_disk_version_types version) {
     std::vector<sstring> components;
-    for (const auto& [type, name] : sstable_version_constants::get_component_map(version)) {
-        if (type != component_type::TOC) {
-            components.push_back(name);
+    for (auto parquet : {parquet_data_file::no, parquet_data_file::yes}) {
+        if (parquet && version != sstable_disk_version_types::mu) {
+            continue;
+        }
+        for (const auto& [type, name] : sstable_version_constants::get_component_map(resolve_version(version, parquet))) {
+            if (type != component_type::TOC && !std::ranges::contains(components, name)) {
+                components.push_back(name);
+            }
         }
     }
     return components;
@@ -1127,7 +1137,7 @@ future<> delete_object_storage_components(object_storage_client& client, sstring
 }
 
 future<> delete_object_storage_components(object_storage_client& client, sstring bucket,
-        sstring prefix, sstable_id sid, sstable_version_types version,
+        sstring prefix, sstable_id sid, sstable_disk_version_types version,
         seastar::abort_source* as, bool log_errors) {
     return delete_object_storage_components(client, std::move(bucket), std::move(prefix), sid,
             all_possible_components(version), as, log_errors);
@@ -1152,7 +1162,7 @@ future<> release_object_storage_snapshot_ref(object_storage_client& client,
 
 void object_storage_base::open(sstable& sst) {
     auto sid = get_sstable_identifier(sst);
-    entry_descriptor desc(sst._generation, sid, sst._version, sst._format, component_type::TOC);
+    entry_descriptor desc(sst._generation, sid, sst.get_disk_version(), component_type::TOC);
     auto host_id = sst.manager().get_local_host_id();
     sst.manager().sstables_registry().create_entry(owner(), host_id, status_creating, sst._state, std::move(desc)).get();
 
@@ -1240,6 +1250,11 @@ object_storage_base::make_source(sstable& sst, component_type type, file f, uint
 }
 
 future<data_sink> object_storage_base::make_component_sink(sstable& sst, component_type type, open_flags oflags, file_output_stream_options options) {
+    // A TemporaryTOC is written as the TOC object, which open_component()
+    // reads, and which carries the attributes of the sstable.
+    if (type == component_type::TemporaryTOC) {
+        type = component_type::TOC;
+    }
     return maybe_wrap_sink(sst, type, make_upload_sink(make_object_name(sst, type), make_sstable_object_attributes(type, sst)));
 }
 
@@ -1332,7 +1347,8 @@ future<> object_storage_base::destroy(const sstable& sst) {
             }
         }
         // Not in the TOC, and left behind by a write that failed before build_delayed_filter() removed it.
-        auto& component_map = sstable_version_constants::get_component_map(sst.get_version());
+        // TemporaryHashes has the same name in either variant of the version.
+        auto& component_map = sstable_version_constants::get_component_map(resolve_version(sst.get_disk_version(), parquet_data_file::no));
         if (auto it = component_map.find(component_type::TemporaryHashes); it != component_map.end()) {
             components.push_back(it->second);
         }
@@ -1466,8 +1482,10 @@ future<> object_storage_base::copy_components(const sstable& sst, sstable_id sid
 }
 
 future<entry_descriptor> object_storage_base::clone(sstable& sst, generation_type gen, clone_cfg cfg) const {
+    // With reference sharing, the caller does not read the TOC, so the name
+    // of the Data component is not known (see sstable::component_name_of()).
     sstlog.debug("Cloning {} sstable_id={} generation={}: new_generation={} leave_unsealed={} may_use_reference_sharing={} excluded={} new_sstable_id={}",
-            sst.get_filename(), sst.sstable_identifier(), sst.generation(),
+            sst.toc_filename(), sst.sstable_identifier(), sst.generation(),
             gen, cfg.leave_unsealed, cfg.may_use_reference_sharing, cfg.excluded_components, cfg.sid);
 
     if (cfg.may_use_reference_sharing && (!cfg.excluded_components.empty() || cfg.sid)) {
@@ -1475,7 +1493,7 @@ future<entry_descriptor> object_storage_base::clone(sstable& sst, generation_typ
     }
 
     auto sid = cfg.may_use_reference_sharing ? get_sstable_identifier(sst) : cfg.sid.value_or(sstable_id(gen.as_uuid()));
-    entry_descriptor desc(gen, sid, sst.get_version(), sst.get_format(), component_type::TOC);
+    entry_descriptor desc(gen, sid, sst.get_disk_version(), component_type::TOC);
     desc.state = sst.state();
     auto node_owner = sst.manager().get_local_host_id();
     co_await sst.manager().sstables_registry().create_entry(owner(), node_owner, status_creating, sst.state(), desc);
@@ -1491,7 +1509,7 @@ future<entry_descriptor> object_storage_base::clone(sstable& sst, generation_typ
             auto scylla_metadata = co_await sst.copy_scylla_metadata();
             scylla_metadata->set_sstable_identifier(sid);
             auto scylla_metadata_bufs = co_await sst.serialize_scylla_metadata(std::move(*scylla_metadata));
-            co_await put_object(object_name(_bucket, prefix(), sid, sstable_version_constants::get_component_map(sst.get_version()).at(component_type::Scylla)), std::move(*scylla_metadata_bufs), object_storage_attributes{});
+            co_await put_object(object_name(_bucket, prefix(), sid, sst.component_name_of(component_type::Scylla)), std::move(*scylla_metadata_bufs), object_storage_attributes{});
         }
     }
 
@@ -1500,7 +1518,7 @@ future<entry_descriptor> object_storage_base::clone(sstable& sst, generation_typ
         co_await sst.manager().sstables_registry().update_entry_status(owner(), node_owner, gen, status_sealed);
     }
 
-    sstlog.debug("clone sst: {} generation={}: done", sst.get_filename(), gen);
+    sstlog.debug("clone sst: {} generation={}: done", sst.toc_filename(), gen);
     co_return desc;
 }
 
@@ -1538,7 +1556,7 @@ future<entry_descriptor> object_storage_base::clone_from(sstable& src, generatio
     sstlog.debug("Cloning {} sstable_id={} generation={} into {}/{}: new_generation={} new_sstable_id={} share_components={}",
             src.get_filename(), src_sid, src.generation(), _bucket, prefix(), gen, sid, share_components);
 
-    entry_descriptor desc(gen, sid, src.get_version(), src.get_format(), component_type::TOC);
+    entry_descriptor desc(gen, sid, src.get_disk_version(), component_type::TOC);
     // `src` is opened in the upload state. The clone belongs to the restored table,
     // so the clone must be in the normal state, or the next boot does not find it.
     desc.state = sstable_state::normal;

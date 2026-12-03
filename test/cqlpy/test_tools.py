@@ -2646,6 +2646,19 @@ def test_scylla_sstable_layout(cql, test_keyspace, scylla_path, scylla_data_dir)
             for component in ("Data.db", "TOC.txt"):
                 os.unlink(deleted + component)
 
+        # an sstable whose TOC is gone, which a deletion removes first: without
+        # the TOC, the name of the Data component is not known, so the error
+        # names the TOC
+        no_toc = os.path.join(table_dir, "mc-997-big-")
+        try:
+            shutil.copy(sstables[0], no_toc + "Data.db")
+            subprocess_check_error([scylla_path, "sstable", "layout", "--schema-file", schema_file, no_toc + "Data.db"] + sstables,
+                                   f"Could not load SSTable: {re.escape(no_toc)}TOC.txt, its components are missing")
+            assert sorted(sst["name"] for ssts in layout("--ignore-incomplete-sstables", no_toc + "Data.db", *sstables).values()
+                          for sst in ssts) == sorted(laid_out)
+        finally:
+            os.unlink(no_toc + "Data.db")
+
         # only the selected columns are reported, in the order they were selected
         for sst in [sst for ssts in layout("--columns", "size,name", *sstables).values() for sst in ssts]:
             assert list(sst.keys()) == ["size", "name"]

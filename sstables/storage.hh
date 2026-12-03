@@ -263,8 +263,10 @@ future<> delete_object_storage_components(object_storage_client& client, sstring
 
 // Deletes the component objects of one sstable, forgiving missing objects.
 // TOC goes last, so a crash mid-way leaves the sstable discoverable.
+// Without the TOC, the variant of the version is not known, so every
+// component that either variant can have is deleted.
 future<> delete_object_storage_components(object_storage_client& client, sstring bucket,
-        sstring prefix, sstable_id sid, sstable_version_types version,
+        sstring prefix, sstable_id sid, sstable_disk_version_types version,
         seastar::abort_source* as = nullptr, bool log_errors = false);
 
 // Returns the storage options of a table, given the storage options of its

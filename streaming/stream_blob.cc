@@ -96,7 +96,7 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
         // co_await below. A suspension inserted between these two lines reopens the race.
         auto table_stream_op = t.stream_in_progress();
         auto& sstm = t.get_sstables_manager();
-        auto sst = sstm.make_sstable(t.schema(), t.get_table_storage(), desc.generation, desc.sid, state, desc.version, desc.format);
+        auto sst = sstm.make_sstable(t.schema(), t.get_table_storage(), desc.generation, desc.sid, state, desc.version);
         sstables::sstable_open_config cfg {
             .current_shard_as_sstable_owner = true,
             .unsealed_sstable = true,
@@ -889,7 +889,7 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
                     clone_req.table = req.table;
                     clone_req.sstable_meta.id = *sst->sstable_identifier();
                     clone_req.sstable_meta.generation = sst->generation().as_uuid();
-                    clone_req.sstable_meta.version = static_cast<int32_t>(sst->get_version());
+                    clone_req.sstable_meta.version = static_cast<int32_t>(sst->get_disk_version());
                     clone_req.sstable_meta.format = static_cast<int32_t>(sst->get_format());
                     clone_req.sstable_meta.state = sst_state;
                     clone_req.dst_shard_id = target.shard;
@@ -914,7 +914,7 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
 
                     auto& info = files.emplace_back();
                     info.fops = file_ops::stream_sstables;
-                    info.sstable_meta = stream_sstable_meta{*sst_id, sst->generation().as_uuid(), static_cast<int32_t>(sst->get_version()), static_cast<int32_t>(sst->get_format()), sst_state};
+                    info.sstable_meta = stream_sstable_meta{*sst_id, sst->generation().as_uuid(), static_cast<int32_t>(sst->get_disk_version()), static_cast<int32_t>(sst->get_format()), sst_state};
                     info.filename = std::move(newname);
                     info.source = [s = std::move(s)](const file_input_stream_options& options) {
                         return s->input(options);
@@ -985,12 +985,17 @@ future<stream_files_response> clone_sstable_handler(replica::database& db, db::v
     auto& meta = req.sstable_meta;
     auto state = meta.state;
     auto generation = sstables::generation_type(meta.generation);
-    auto version = static_cast<sstables::sstable_version_types>(meta.version);
+    auto version = static_cast<sstables::sstable_disk_version_types>(meta.version);
     auto format = static_cast<sstables::sstable_format_types>(meta.format);
+    // The peer sends the enumerator values of the disk version and the
+    // format. Reject values that this node does not know.
+    if (!sstables::version_string.contains(version) || !sstables::format_string.contains(format)) {
+        throw std::invalid_argument(fmt::format("stream_sstables[{}]: unknown sstable version {} or format {}", req.ops_id, meta.version, meta.format));
+    }
     replica::table& t = db.find_column_family(req.table);
     auto table_stream_op = t.stream_in_progress();
     auto& sstm = t.get_sstables_manager();
-    auto orig_sst = sstm.make_sstable(t.schema(), t.get_table_storage(), generation, meta.id, state, version, format);
+    auto orig_sst = sstm.make_sstable(t.schema(), t.get_table_storage(), generation, meta.id, state, version);
     bool use_reference_sharing = features.sstable_reference_sharing;
     if (!use_reference_sharing) {
         // The copy path only needs the component list (from the TOC) so that

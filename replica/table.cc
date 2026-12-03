@@ -606,7 +606,7 @@ sstables::shared_sstable table::make_sstable(sstables::sstable_state state, ssta
     if (_storage_opts->is_object_storage_type()) {
         sid_opt = sstables::sstable_id(gen.as_uuid());
     }
-    return sstm.make_sstable(_schema, get_table_storage(), gen, sid_opt, state, version, sstables::sstable::format_types::big);
+    return sstm.make_sstable(_schema, get_table_storage(), gen, sid_opt, state, version);
 }
 
 sstables::shared_sstable table::make_sstable() {

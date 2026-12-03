@@ -545,6 +545,9 @@ concept Clustered = requires(T t) {
 // Used for writing SSTables in 'mc' format.
 class writer : public sstable_writer::writer_impl {
 private:
+    // The version of the sstable. sstable::get_version() checks that the
+    // version is resolved, and the per-cell code needs no check.
+    const sstable_version_types _version;
     const encoding_stats _enc_stats;
     shard_id _shard; // Specifies which shard the new SStable will belong to.
     bool _compression_enabled = false;
@@ -953,10 +956,11 @@ public:
         const sstable_writer_config& cfg, encoding_stats enc_stats,
         shard_id shard = this_shard_id())
         : sstable_writer::writer_impl(sst, s, cfg)
+        , _version(sst.get_version())
         , _enc_stats(clamp_enc_stats_ttl(enc_stats))
         , _shard(shard)
         , _tmp_bufs(_sst.sstable_buffer_size)
-        , _sst_schema(make_sstable_schema(s, _enc_stats, _cfg, _sst.get_version()))
+        , _sst_schema(make_sstable_schema(s, _enc_stats, _cfg, _version))
         , _run_identifier(cfg.run_identifier)
         , _write_regular_as_static(s.is_static_compact_table())
         , _size_threshold([this] {
@@ -1129,7 +1133,7 @@ void writer::init_file_writers() {
             make_compressed_file_m_format_output_stream(
                 output_stream<char>(std::move(out)),
                 &_sst._components->compression,
-                _sst.get_version(),
+                _version,
                 _sst._schema->get_compressor_params(),
                 std::move(compressor),
                 // A deterministic seed lets a test failure be reproduced.
@@ -1313,7 +1317,7 @@ void writer::consume_new_partition(const dht::decorated_key& dk) {
     // Write an index entry minus the "promoted index" (sample of columns)
     // part. We can only write that after processing the entire partition
     // and collecting the sample of columns.
-    write(_sst.get_version(), *_index_writer, p_key);
+    write(_version, *_index_writer, p_key);
     write_vint(*_index_writer, _data_writer->offset());
   }
     _current_partition_position = _data_writer->offset();
@@ -1336,7 +1340,7 @@ void writer::consume_new_partition(const dht::decorated_key& dk) {
     _pi_write_m.desired_block_size = _pi_write_m.promoted_index_block_size;
     _pi_write_m.auto_scale_threshold = _pi_write_m.promoted_index_auto_scale_threshold;
 
-    write(_sst.get_version(), *_data_writer, p_key);
+    write(_version, *_data_writer, p_key);
     _partition_header_length = _data_writer->offset() - _c_stats.start_offset;
 
     _tombstone_written = false;
@@ -1350,7 +1354,7 @@ void writer::consume(tombstone t) {
 
     _pi_write_m.partition_tombstone = to_deletion_time(t);
 
-    write(_sst.get_version(), *_data_writer, _pi_write_m.partition_tombstone);
+    write(_version, *_data_writer, _pi_write_m.partition_tombstone);
     _partition_header_length += (_data_writer->offset() - current_pos);
     _c_stats.update(t);
 
@@ -1536,7 +1540,7 @@ void writer::write_cell(bytes_ostream& writer, const clustering_key_prefix* clus
     if (use_row_ttl) {
         flags |= cell_flags::use_row_ttl_mask;
     }
-    write(_sst.get_version(), writer, flags);
+    write(_version, writer, flags);
 
     if (!use_row_timestamp) {
         write_delta_timestamp(writer, cell.timestamp());
@@ -1553,20 +1557,20 @@ void writer::write_cell(bytes_ostream& writer, const clustering_key_prefix* clus
 
     if (bool(cell_path)) {
         write_vint(writer, cell_path->size());
-        write(_sst.get_version(), writer, *cell_path);
+        write(_version, writer, *cell_path);
     }
 
     if (cdef.is_counter()) {
         if (!is_deleted) {
             SCYLLA_ASSERT(!cell.is_counter_update());
             auto ccv = counter_cell_view(cell);
-            write_counter_value(ccv, writer, _sst.get_version(), [] (bytes_ostream& out, uint32_t value) {
+            write_counter_value(ccv, writer, _version, [] (bytes_ostream& out, uint32_t value) {
                 return write_vint(out, value);
             });
         }
     } else {
         if (has_value) {
-            write_cell_value(_sst.get_version(), writer, *cdef.type, cell.value());
+            write_cell_value(_version, writer, *cdef.type, cell.value());
         }
     }
 
@@ -1738,8 +1742,8 @@ void writer::write_static_row(const row& static_row, column_kind kind) {
     if (has_complex_deletion) {
         flags |= row_flags::has_complex_deletion;
     }
-    write(_sst.get_version(), *_data_writer, flags);
-    write(_sst.get_version(), *_data_writer, row_extended_flags::is_static);
+    write(_version, *_data_writer, flags);
+    write(_version, *_data_writer, row_extended_flags::is_static);
 
     write_vint(_tmp_bufs, 0); // as the static row always comes first, the previous row size is always zero
     write_cells(_tmp_bufs, nullptr, column_kind::static_column, static_row, row_time_properties{}, has_complex_deletion);
@@ -1787,12 +1791,12 @@ void writer::write_clustered(const clustering_row& clustered_row, uint64_t prev_
     if (has_complex_deletion) {
         flags |= row_flags::has_complex_deletion;
     }
-    write(_sst.get_version(), *_data_writer, flags);
+    write(_version, *_data_writer, flags);
     if (ext_flags != row_extended_flags::none) {
-        write(_sst.get_version(), *_data_writer, ext_flags);
+        write(_version, *_data_writer, ext_flags);
     }
 
-    write_clustering_prefix(_sst.get_version(), *_data_writer, _schema, clustered_row.key(), ephemerally_full_prefix{_schema.is_compact_table()});
+    write_clustering_prefix(_version, *_data_writer, _schema, clustered_row.key(), ephemerally_full_prefix{_schema.is_compact_table()});
 
     write_vint(_tmp_bufs, prev_row_size);
     write_row_body(_tmp_bufs, clustered_row, has_complex_deletion);
@@ -1879,13 +1883,13 @@ void writer::write_promoted_index() {
         return;
     }
     write_vint(_tmp_bufs, _partition_header_length);
-    write(_sst.get_version(), _tmp_bufs, _pi_write_m.partition_tombstone);
+    write(_version, _tmp_bufs, _pi_write_m.partition_tombstone);
     write_vint(_tmp_bufs, _pi_write_m.promoted_index_size);
     uint64_t pi_size = _tmp_bufs.size() + _pi_write_m.blocks.size() + _pi_write_m.offsets.size();
     write_vint(*_index_writer, pi_size);
     flush_tmp_bufs(*_index_writer);
-    write(_sst.get_version(), *_index_writer, _pi_write_m.blocks);
-    write(_sst.get_version(), *_index_writer, _pi_write_m.offsets);
+    write(_version, *_index_writer, _pi_write_m.blocks);
+    write(_version, *_index_writer, _pi_write_m.offsets);
   }
 }
 
@@ -1894,14 +1898,14 @@ void writer::write_pi_block(const pi_block& block) {
     static constexpr size_t width_base = 65536;
     bytes_ostream& blocks = _pi_write_m.blocks;
     uint32_t offset = blocks.size();
-    write(_sst.get_version(), _pi_write_m.offsets, offset);
-    write_clustering_prefix(_sst.get_version(), blocks, block.first.kind, _schema, block.first.clustering);
-    write_clustering_prefix(_sst.get_version(), blocks, block.last.kind, _schema, block.last.clustering);
+    write(_version, _pi_write_m.offsets, offset);
+    write_clustering_prefix(_version, blocks, block.first.kind, _schema, block.first.clustering);
+    write_clustering_prefix(_version, blocks, block.last.kind, _schema, block.last.clustering);
     write_vint(blocks, block.offset);
     write_signed_vint(blocks, block.width - width_base);
-    write(_sst.get_version(), blocks, static_cast<std::byte>(block.open_marker ? 1 : 0));
+    write(_version, blocks, static_cast<std::byte>(block.open_marker ? 1 : 0));
     if (block.open_marker) {
-        write(_sst.get_version(), blocks, to_deletion_time(*block.open_marker));
+        write(_version, blocks, to_deletion_time(*block.open_marker));
     }
   }
     if (_bti_row_index_writer) {
@@ -1917,8 +1921,8 @@ void writer::write_pi_block(const pi_block& block) {
 }
 
 void writer::write_clustered(const rt_marker& marker, uint64_t prev_row_size) {
-    write(_sst.get_version(), *_data_writer, row_flags::is_marker);
-    write_clustering_prefix(_sst.get_version(), *_data_writer, marker.kind, _schema, marker.clustering);
+    write(_version, *_data_writer, row_flags::is_marker);
+    write_clustering_prefix(_version, *_data_writer, marker.kind, _schema, marker.clustering);
     auto write_marker_body = [this, &marker] (bytes_ostream& writer) {
         write_delta_deletion_time(writer, marker.tomb);
         _c_stats.update(marker.tomb);
@@ -1977,7 +1981,7 @@ stop_iteration writer::consume_end_of_partition() {
     uint64_t end_of_partition_position = _data_writer->offset();
 
     auto write_end_of_partition = [&] {
-        write(_sst.get_version(), *_data_writer, row_flags::end_of_partition);
+        write(_version, *_data_writer, row_flags::end_of_partition);
     };
 
     auto maybe_add_pi_block = [&] {

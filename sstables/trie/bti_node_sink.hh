@@ -35,7 +35,7 @@ class bti_node_sink {
     sstables::file_writer& _w;
     size_t _page_size;
     // True if every page ends with a chunk table and a footer. The index writers
-    // set it with bti_index_has_page_footers(), so it's true for `mu`.
+    // set it with bti_index_has_page_footers(), so it's true for `mu` and `mu_parquet`.
     bool _page_footers;
     // With page footers: the bytes written to the current page so far.
     std::vector<char> _page;

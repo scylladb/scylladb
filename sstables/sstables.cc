@@ -40,6 +40,7 @@
 
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
+#include "utils/overloaded_functor.hh"
 #include "utils/to_string.hh"
 #include "exceptions/exceptions.hh"
 #include "data_dictionary/storage_options.hh"
@@ -311,20 +312,55 @@ future<> sstable::unlink_component(component_type type) noexcept {
     return _storage->unlink_component(*this, type);
 }
 
-const std::unordered_map<sstable_version_types, sstring, enum_hash<sstable_version_types>> version_string = {
-    { sstable_version_types::ka , "ka" },
-    { sstable_version_types::la , "la" },
-    { sstable_version_types::mc , "mc" },
-    { sstable_version_types::md , "md" },
-    { sstable_version_types::me , "me" },
-    { sstable_version_types::ms , "ms" },
-    { sstable_version_types::mt , "mt" },
-    { sstable_version_types::mu , "mu" },
+const std::unordered_map<sstable_disk_version_types, sstring, enum_hash<sstable_disk_version_types>> version_string = {
+    { sstable_disk_version_types::ka , "ka" },
+    { sstable_disk_version_types::la , "la" },
+    { sstable_disk_version_types::mc , "mc" },
+    { sstable_disk_version_types::md , "md" },
+    { sstable_disk_version_types::me , "me" },
+    { sstable_disk_version_types::ms , "ms" },
+    { sstable_disk_version_types::mt , "mt" },
+    { sstable_disk_version_types::mu , "mu" },
 };
 
 const std::unordered_map<sstable_format_types, sstring, enum_hash<sstable_format_types>> format_string = {
-    { sstable_format_types::big , "big" }
+    { sstable_format_types::big , "big" },
 };
+
+std::string_view version_display_name(sstable_version_types v) {
+    if (v == sstable_version_types::mu_parquet) {
+        return "mu_parquet";
+    }
+    return version_string.at(disk_version_of(v));
+}
+
+sstable_version_types version_from_display_name(std::string_view s) {
+    if (s == version_display_name(sstable_version_types::mu_parquet)) {
+        return sstable_version_types::mu_parquet;
+    }
+    return resolve_version(version_from_string(s), parquet_data_file::no);
+}
+
+sstable_version_types resolve_version(sstable_disk_version_types v, parquet_data_file parquet) {
+    using enum sstable_disk_version_types;
+    if (parquet) {
+        if (v != mu) {
+            throw std::invalid_argument(seastar::format("sstable version {} cannot have a Parquet Data file", v));
+        }
+        return sstable_version_types::mu_parquet;
+    }
+    switch (v) {
+    case ka: return sstable_version_types::ka;
+    case la: return sstable_version_types::la;
+    case mc: return sstable_version_types::mc;
+    case md: return sstable_version_types::md;
+    case me: return sstable_version_types::me;
+    case ms: return sstable_version_types::ms;
+    case mt: return sstable_version_types::mt;
+    case mu: return sstable_version_types::mu;
+    }
+    throw std::invalid_argument(seastar::format("invalid sstable version {}", std::to_underlying(v)));
+}
 
 // This assumes that the mappings are small enough, and called unfrequent
 // enough.  If that changes, it would be advisable to create a full static
@@ -1087,16 +1123,17 @@ future<> sstable::read_toc(sstable_open_config cfg) noexcept {
 
     try {
         auto toc_type = cfg.unsealed_sstable ? component_type::TemporaryTOC : component_type::TOC;
-        co_await do_read_simple(toc_type, [&] (version_types v, file f) -> future<> {
+        co_await do_read_simple(toc_type, [&] (file f) -> future<> {
             auto [comps, digest] = co_await read_and_parse_toc(f);
             _toc_digest = digest;
+            resolve_version_from_toc(comps);
             for (auto& c: comps) {
                 // accept trailing newlines
                 if (c == "") {
                     continue;
                 }
                 try {
-                    _recognized_components.insert(reverse_map(c, sstable_version_constants::get_component_map(_version)));
+                    _recognized_components.insert(reverse_map(c, sstable_version_constants::get_component_map(*_version)));
                 } catch (std::out_of_range& oor) {
                     _unrecognized_components.push_back(c);
                     sstlog.info("Unrecognized TOC component was found: {} in sstable {}", c, toc_filename());
@@ -1114,12 +1151,48 @@ future<> sstable::read_toc(sstable_open_config cfg) noexcept {
     }
 }
 
+void sstable::resolve_version_from_toc(const std::vector<sstring>& components) {
+    const bool has_data = std::ranges::contains(components, sstable_version_constants::DATA_SUFFIX);
+    const bool has_parquet_data = std::ranges::contains(components, sstable_version_constants::PARQUET_DATA_SUFFIX);
+    if (has_data && has_parquet_data) {
+        throw_malformed_sstable_exception(seastar::format("TOC lists both {} and {}",
+                sstable_version_constants::DATA_SUFFIX, sstable_version_constants::PARQUET_DATA_SUFFIX), toc_filename());
+    }
+    version_types v;
+    try {
+        v = resolve_version(_disk_version, parquet_data_file(has_parquet_data));
+    } catch (const std::invalid_argument& e) {
+        throw_malformed_sstable_exception(e.what(), toc_filename());
+    }
+    if (_version && *_version != v) {
+        throw_malformed_sstable_exception(seastar::format("TOC lists the components of version {}, but the sstable has version {}", v, *_version),
+                toc_filename());
+    }
+    _version = v;
+}
+
+void sstable::on_unresolved_version() const {
+    on_internal_error(sstlog, seastar::format("the version of sstable {} is not resolved before its TOC is read", toc_filename()));
+}
+
+sstring sstable::component_name_of(component_type f) const {
+    if (_version) {
+        return sstable_version_constants::get_component_map(*_version).at(f);
+    }
+    if (f == component_type::Data) {
+        on_unresolved_version();
+    }
+    // Only the name of the Data component depends on whether the Data file
+    // is a Parquet file.
+    return sstable_version_constants::get_component_map(resolve_version(_disk_version, parquet_data_file::no)).at(f);
+}
+
 void sstable::generate_toc() {
     // Creating table of components.
     _recognized_components.insert(component_type::TOC);
     _recognized_components.insert(component_type::Statistics);
     _recognized_components.insert(component_type::Digest);
-    if (has_summary_and_index(_version)) {
+    if (has_summary_and_index(get_version())) {
         _recognized_components.insert(component_type::Index);
         _recognized_components.insert(component_type::Summary);
     } else {
@@ -1130,10 +1203,12 @@ void sstable::generate_toc() {
     if (_schema->bloom_filter_fp_chance() != 1.0) {
         _recognized_components.insert(component_type::Filter);
     }
-    if (!_schema->get_compressor_params().compression_enabled()) {
-        _recognized_components.insert(component_type::CRC);
-    } else {
-        _recognized_components.insert(component_type::CompressionInfo);
+    if (has_compression_info_or_crc(get_version())) {
+        if (!_schema->get_compressor_params().compression_enabled()) {
+            _recognized_components.insert(component_type::CRC);
+        } else {
+            _recognized_components.insert(component_type::CompressionInfo);
+        }
     }
     _recognized_components.insert(component_type::Scylla);
 }
@@ -1263,14 +1338,14 @@ thread_local std::array<std::vector<int>, downsampling::BASE_SAMPLING_LEVEL> dow
 thread_local std::array<std::vector<int>, downsampling::BASE_SAMPLING_LEVEL> downsampling::_original_index_cache;
 
 future<> sstable::do_read_simple(component_type type,
-                                 noncopyable_function<future<> (version_types, file&&, uint64_t sz)> read_component) {
+                                 noncopyable_function<future<> (file&&, uint64_t sz)> read_component) {
     auto component_name = filename(type);
-    sstlog.trace("Reading {} file {}", sstable_version_constants::get_component_map(_version).at(type), component_name);
+    sstlog.trace("Reading {} file {}", component_name_of(type), component_name);
     try {
         file fi = co_await new_sstable_component_file(_read_error_handler, type, open_flags::ro);
         uint64_t size = co_await fi.size();
 
-        co_await read_component(_version, std::move(fi), size);
+        co_await read_component(std::move(fi), size);
         _metadata_size_on_disk += size;
     }  catch (std::system_error& e) {
         if (e.code() == std::error_code(ENOENT, std::system_category())) {
@@ -1283,11 +1358,11 @@ future<> sstable::do_read_simple(component_type type,
 }
 
 future<> sstable::do_read_simple(component_type type,
-                                 noncopyable_function<future<> (version_types, file)> read_component) {
-    return do_read_simple(type, [read_component = std::move(read_component)] (version_types v, file&& f, uint64_t) -> future<> {
+                                 noncopyable_function<future<> (file)> read_component) {
+    return do_read_simple(type, [read_component = std::move(read_component)] (file&& f, uint64_t) -> future<> {
         std::exception_ptr ex;
         try {
-            co_await read_component(v, f);
+            co_await read_component(f);
         } catch (...) {
             ex = std::current_exception();
         }
@@ -1299,11 +1374,11 @@ future<> sstable::do_read_simple(component_type type,
 
 template <component_type Type, typename T>
 future<> sstable::read_simple(T& component) {
-    return do_read_simple(Type, [&] (version_types v, file&& f, uint64_t size) -> future<> {
+    return do_read_simple(Type, [&] (file&& f, uint64_t size) -> future<> {
         std::exception_ptr ex;
         auto r = file_random_access_reader(std::move(f), size, sstable_buffer_size);
         try {
-            co_await parse(*_schema, v, r, component);
+            co_await parse(*_schema, get_version(), r, component);
         } catch (...) {
             ex = std::current_exception();
         }
@@ -1316,11 +1391,11 @@ future<> sstable::read_simple(T& component) {
 template <component_type Type, typename T>
 future<std::optional<uint32_t>> sstable::read_simple_with_digest(T& component) {
     std::optional<uint32_t> digest;
-    co_await do_read_simple(Type, [&] (version_types v, file&& f, uint64_t size) -> future<> {
+    co_await do_read_simple(Type, [&] (file&& f, uint64_t size) -> future<> {
         std::exception_ptr ex;
         auto r = digest_file_random_access_reader(f, size, sstable_buffer_size);
         try {
-            co_await parse(*_schema, v, r, component);
+            co_await parse(*_schema, get_version(), r, component);
             digest = r.digest();
         } catch (...) {
             ex = std::current_exception();
@@ -1351,7 +1426,7 @@ future<> sstable::read_simple_and_verify_digest(T& comp) {
 
 void sstable::do_write_simple(file_writer& writer,
                               noncopyable_function<void (version_types, file_writer&)> write_component) {
-    write_component(_version, writer);
+    write_component(get_version(), writer);
     _metadata_size_on_disk += writer.offset();
     writer.close();
 }
@@ -1359,7 +1434,7 @@ void sstable::do_write_simple(file_writer& writer,
 void sstable::do_write_simple(component_type type,
         noncopyable_function<void (version_types version, file_writer& writer)> write_component, unsigned buffer_size) {
     auto file_path = filename(type);
-    sstlog.trace("Writing {} file {}", sstable_version_constants::get_component_map(_version).at(type), file_path);
+    sstlog.trace("Writing {} file {}", component_name_of(type), file_path);
 
     file_output_stream_options options;
     options.buffer_size = buffer_size;
@@ -1377,7 +1452,7 @@ void sstable::write_simple(const T& component) {
 uint32_t sstable::do_write_simple_with_digest(component_type type,
         noncopyable_function<void (version_types version, file_writer& writer)> write_component, unsigned buffer_size) {
     auto file_path = filename(type);
-    sstlog.trace("Writing {} file {}", sstable_version_constants::get_component_map(_version).at(type), file_path);
+    sstlog.trace("Writing {} file {}", component_name_of(type), file_path);
 
     file_output_stream_options options;
     options.buffer_size = buffer_size;
@@ -1761,7 +1836,7 @@ future<> sstable::read_partitions_db_footer() {
             _partitions_file = co_await open_file(component_type::Partitions, open_flags::ro);
             _partitions_file_size = co_await _partitions_file.size();
         }
-        _partitions_db_footer = co_await trie::read_bti_partitions_db_footer(*_schema, _version, _partitions_file, _partitions_file_size);
+        _partitions_db_footer = co_await trie::read_bti_partitions_db_footer(*_schema, get_version(), _partitions_file, _partitions_file_size);
     }
 }
 
@@ -1997,7 +2072,7 @@ void sstable::write_component_with_metadata_and_modifier(component_type type, st
         metadata.get_or_create_components_digests().map[type] = _components_digests.map[type];
     }
 
-    metadata.digest = serialized_checksum(_version, metadata.data);
+    metadata.digest = serialized_checksum(get_version(), metadata.data);
 
     write_simple<component_type::Scylla>(metadata);
 
@@ -2129,7 +2204,7 @@ future<> sstable::update_info_for_opened_data(sstable_open_config cfg) {
             _manager.get_cache_tracker().region(),
             size,
             component_name(*this, component_type::Partitions).format(),
-            trie::make_bti_page_verifier(_version, component_name(*this, component_type::Partitions).format())
+            trie::make_bti_page_verifier(get_version(), component_name(*this, component_type::Partitions).format())
         );
         _partitions_file = make_cached_seastar_file(*_cached_partitions_file);
         co_await read_partitions_db_footer();
@@ -2144,7 +2219,7 @@ future<> sstable::update_info_for_opened_data(sstable_open_config cfg) {
             _manager.get_cache_tracker().region(),
             size,
             component_name(*this, component_type::Rows).format(),
-            trie::make_bti_page_verifier(_version, component_name(*this, component_type::Rows).format())
+            trie::make_bti_page_verifier(get_version(), component_name(*this, component_type::Rows).format())
         );
         _rows_file = make_cached_seastar_file(*_cached_rows_file);
     }
@@ -2201,7 +2276,7 @@ future<> sstable::read_filter(sstable_open_config cfg) {
         read_simple_and_verify_digest<component_type::Filter>(filter).get();
         auto nr_bits = filter.buckets.elements.size() * std::numeric_limits<typename decltype(filter.buckets.elements)::value_type>::digits;
         large_bitset bs(nr_bits, std::move(filter.buckets.elements));
-        _components->filter = utils::filter::create_filter(filter.hashes, std::move(bs), get_filter_format(_version));
+        _components->filter = utils::filter::create_filter(filter.hashes, std::move(bs), get_filter_format(get_version()));
     });
 }
 
@@ -2264,7 +2339,7 @@ void sstable::maybe_rebuild_filter_from_index(uint64_t num_partitions) {
     };
 
     // Create a new filter that can optimally represent the given num_partitions.
-    auto optimal_filter = utils::i_filter::get_filter(num_partitions, _schema->bloom_filter_fp_chance(), get_filter_format(_version));
+    auto optimal_filter = utils::i_filter::get_filter(num_partitions, _schema->bloom_filter_fp_chance(), get_filter_format(get_version()));
     sstlog.info("Rebuilding bloom filter {}: resizing bitset from {} bytes to {} bytes. sstable origin: {}", filename(component_type::Filter), curr_bitset_size,
                 downcast_ptr<utils::filter::bloom_filter>(optimal_filter.get())->bits().memory_size(), _origin);
 
@@ -2302,7 +2377,7 @@ void sstable::maybe_rebuild_filter_from_index(uint64_t num_partitions) {
 }
 
 void sstable::build_delayed_filter(uint64_t num_partitions) {
-    auto optimal_filter = utils::i_filter::get_filter(num_partitions, _schema->bloom_filter_fp_chance(), get_filter_format(_version));
+    auto optimal_filter = utils::i_filter::get_filter(num_partitions, _schema->bloom_filter_fp_chance(), get_filter_format(get_version()));
     sstlog.debug("Building delayed bloom filter {}: {} filter bytes. sstable origin: {}", filename(component_type::Filter),
         downcast_ptr<utils::filter::bloom_filter>(optimal_filter.get())->bits().memory_size(), _origin);
 
@@ -2422,8 +2497,18 @@ void sstable::write_component(component_type type) {
 }
 
 
+// Reading and writing sstables with a Parquet Data file is not implemented yet.
+[[noreturn]] static void throw_parquet_not_supported(const sstable& sst, std::string_view operation) {
+    throw std::runtime_error(seastar::format("Cannot {} sstable {}: sstables of version {} are not supported yet",
+            operation, sst.toc_filename(), sst.get_version()));
+}
+
 future<> sstable::load_metadata(sstable_open_config cfg) noexcept {
     co_await read_toc(cfg);
+    // FIXME: read the Parquet footer here once the Parquet reader exists.
+    if (has_parquet_data_file(get_version())) {
+        throw_parquet_not_supported(*this, "load");
+    }
     // read scylla-meta after toc. Might need it to parse
     // rest (hint extensions)
     co_await read_scylla_metadata();
@@ -2486,8 +2571,7 @@ future<foreign_sstable_open_info> sstable::get_open_info() & {
             .partitions = _partitions_file ? std::optional<seastar::file_handle>(_partitions_file.dup()) : std::nullopt,
             .rows = _rows_file ? std::optional<seastar::file_handle>(_rows_file.dup()) : std::nullopt,
             .generation = _generation,
-            .version = _version,
-            .format = _format,
+            .version = get_version(),
             .uncompressed_data_size = data_size(),
             .metadata_size_on_disk = _metadata_size_on_disk
         };
@@ -2495,7 +2579,7 @@ future<foreign_sstable_open_info> sstable::get_open_info() & {
 }
 
 entry_descriptor sstable::get_descriptor(component_type c) const {
-    return entry_descriptor(_generation, _sstable_identifier, _version, _format, c);
+    return entry_descriptor(_generation, _sstable_identifier, _disk_version, c);
 }
 
 future<>
@@ -2726,11 +2810,11 @@ sstable::read_scylla_metadata() noexcept {
 
 future<std::unique_ptr<memory_data_sink_buffers>> sstable::serialize_scylla_metadata(scylla_metadata metadata) const {
     co_return co_await seastar::async([this, metadata = std::move(metadata)] mutable {
-        metadata.digest = serialized_checksum(_version, metadata.data);
+        metadata.digest = serialized_checksum(get_version(), metadata.data);
         auto bufs = std::make_unique<memory_data_sink_buffers>();
         auto out = data_sink(std::make_unique<memory_data_sink>(*bufs));
         auto w = file_writer(output_stream<char>(std::move(out), sstable_buffer_size), component_name(*this, component_type::Scylla));
-        write(_version, w, metadata);
+        write(get_version(), w, metadata);
         w.close();
         return bufs;
     });
@@ -2768,7 +2852,7 @@ sstable::write_scylla_metadata(shard_id shard, struct run_identifier identifier,
     _components->scylla_metadata->data.set<scylla_metadata_type::Sharding>(std::move(sm));
     // Note: data.set() wants an rvalue, so we have to make a copy. It's a uint64 anyway.
     _components->scylla_metadata->data.set<scylla_metadata_type::Features>(sstable_enabled_features(_features));
-    if (supports_incompatible_features(_version)) {
+    if (supports_incompatible_features(get_version())) {
         _components->scylla_metadata->data.set<scylla_metadata_type::IncompatibleFeatures>(sstable_incompatible_features{});
     }
     _components->scylla_metadata->data.set<scylla_metadata_type::RunIdentifier>(std::move(identifier));
@@ -2825,7 +2909,7 @@ sstable::write_scylla_metadata(shard_id shard, struct run_identifier identifier,
 
     _components->scylla_metadata->set_scrub_time(db_clock::now());
 
-    _components->scylla_metadata->digest = serialized_checksum(_version, _components->scylla_metadata->data);
+    _components->scylla_metadata->digest = serialized_checksum(get_version(), _components->scylla_metadata->data);
 
     write_simple<component_type::Scylla>(*_components->scylla_metadata);
 }
@@ -2950,7 +3034,10 @@ future<uint64_t> sstable::validate(reader_permit permit, abort_source& abort,
     }
     co_await utils::get_local_injector().inject("sstable_validate/pause", utils::wait_for_message(std::chrono::seconds(5)));
 
-    if (has_mx_data_file(_version)) {
+    if (has_parquet_data_file(get_version())) {
+        throw_parquet_not_supported(*this, "validate");
+    }
+    if (has_mx_data_file(get_version())) {
         co_return co_await mx::validate(shared_from_this(), std::move(permit), abort, std::move(error_handler), monitor);
     }
 
@@ -3150,11 +3237,11 @@ uint64_t sstable::ondisk_data_size() const {
 }
 
 bool sstable::uses_physical_positions() const {
-    return index_holds_physical_positions(_version) && has_component(component_type::CompressionInfo);
+    return index_holds_physical_positions(get_version()) && has_component(component_type::CompressionInfo);
 }
 
 framed_chunk_codec sstable::get_chunk_codec() const {
-    return framed_chunk_codec(_version, get_compression().uncompressed_chunk_length());
+    return framed_chunk_codec(get_version(), get_compression().uncompressed_chunk_length());
 }
 
 trie::bti_position_encoding sstable::get_bti_position_encoding() const {
@@ -3280,7 +3367,7 @@ bool sstable::has_component(component_type f) const {
 }
 
 std::optional<bool> sstable::originated_on_this_node() const {
-    if (!has_originating_host_id(_version)) {
+    if (!has_originating_host_id(get_version())) {
         // earlier formats do not store originating host id
         return std::nullopt;
     }
@@ -3306,7 +3393,7 @@ std::optional<bool> sstable::originated_on_this_node() const {
 }
 
 void sstable::validate_originating_host_id() const {
-    if (!has_originating_host_id(_version)) {
+    if (!has_originating_host_id(get_version())) {
         // earlier formats do not store originating host id
         return;
     }
@@ -3335,49 +3422,49 @@ void sstable::validate_originating_host_id() const {
     }
 }
 
-sstring sstable::component_basename(const sstring& ks, const sstring& cf, version_types version, generation_type generation,
-                                    format_types format, sstring component) {
+sstring sstable::component_basename(const sstring& ks, const sstring& cf, sstable_disk_version_types version, generation_type generation,
+                                    sstring component) {
     sstring v = fmt::to_string(version);
     sstring g = to_sstring(generation);
-    sstring f = fmt::to_string(format);
+    sstring f = fmt::to_string(sstable_format_types::big);
     switch (version) {
-    case sstable::version_types::ka:
+    case sstable_disk_version_types::ka:
         return ks + "-" + cf + "-" + v + "-" + g + "-" + component;
-    case sstable::version_types::la:
+    case sstable_disk_version_types::la:
         return v + "-" + g + "-" + f + "-" + component;
-    case sstable::version_types::mc:
-    case sstable::version_types::md:
-    case sstable::version_types::me:
-    case sstable::version_types::ms:
-    case sstable::version_types::mt:
-    case sstable::version_types::mu:
+    case sstable_disk_version_types::mc:
+    case sstable_disk_version_types::md:
+    case sstable_disk_version_types::me:
+    case sstable_disk_version_types::ms:
+    case sstable_disk_version_types::mt:
+    case sstable_disk_version_types::mu:
         return v + "-" + g + "-" + f + "-" + component;
     }
     on_internal_error(sstlog, seastar::format("invalid version {} for sstable: table={}.{}, generation={}, format={}, component={}",
-            static_cast<std::underlying_type<version_types>::type>(version), ks, cf, g, f, component));
+            std::to_underlying(version), ks, cf, g, f, component));
 }
 
 sstring sstable::component_basename(const sstring& ks, const sstring& cf, version_types version, generation_type generation,
-                          format_types format, component_type component) {
-    return component_basename(ks, cf, version, generation, format,
+                          component_type component) {
+    return component_basename(ks, cf, disk_version_of(version), generation,
             sstable_version_constants::get_component_map(version).at(component));
 }
 
 sstring sstable::filename(const sstring& dir, const sstring& ks, const sstring& cf, version_types version, generation_type generation,
-                          format_types format, component_type component) {
-    return dir + "/" + component_basename(ks, cf, version, generation, format, component);
+                          component_type component) {
+    return dir + "/" + component_basename(ks, cf, version, generation, component);
 }
 
-sstring sstable::filename(const sstring& dir, const sstring& ks, const sstring& cf, version_types version, generation_type generation,
-                          format_types format, sstring component) {
-    return dir + "/" + component_basename(ks, cf, version, generation, format, component);
+sstring sstable::filename(const sstring& dir, const sstring& ks, const sstring& cf, sstable_disk_version_types version, generation_type generation,
+                          sstring component) {
+    return dir + "/" + component_basename(ks, cf, version, generation, component);
 }
 
 std::vector<std::pair<component_type, sstring>> sstable::all_components() const {
     std::vector<std::pair<component_type, sstring>> all;
     all.reserve(_recognized_components.size() + _unrecognized_components.size());
     for (auto& c : _recognized_components) {
-        all.push_back(std::make_pair(c, sstable_version_constants::get_component_map(_version).at(c)));
+        all.push_back(std::make_pair(c, sstable_version_constants::get_component_map(get_version()).at(c)));
     }
     for (auto& c : _unrecognized_components) {
         all.push_back(std::make_pair(component_type::Unknown, c));
@@ -3433,7 +3520,10 @@ sstable::make_reader(
     auto index_caching = use_caching(global_cache_index_pages && !slice.options.contains(query::partition_slice::option::bypass_cache));
     auto index_reader = make_index_reader(permit, trace_state, index_caching, range.is_singular());
 
-    if (has_mx_data_file(_version) && (!reversed || range.is_singular())) {
+    if (has_parquet_data_file(get_version())) {
+        throw_parquet_not_supported(*this, "read");
+    }
+    if (has_mx_data_file(get_version()) && (!reversed || range.is_singular())) {
         return mx::make_reader(
             shared_from_this(),
             std::move(query_schema),
@@ -3454,7 +3544,7 @@ sstable::make_reader(
     // FIXME: remove this workaround eventually.
     auto max_result_size = permit.max_result_size();
 
-    if (has_mx_data_file(_version)) {
+    if (has_mx_data_file(get_version())) {
         // The only mx case falling through here is reversed multi-partition reader
         auto rd = make_reversing_reader(mx::make_reader(shared_from_this(), query_schema->make_reversed(), std::move(permit),
                 range, reverse_slice(*query_schema, slice), std::move(trace_state), streamed_mutation::forwarding::no, fwd_mr, mon,
@@ -3488,7 +3578,10 @@ sstable::make_full_scan_reader(
         tracing::trace_state_ptr trace_state,
         read_monitor& monitor,
         integrity_check integrity) {
-    if (has_mx_data_file(_version)) {
+    if (has_parquet_data_file(get_version())) {
+        throw_parquet_not_supported(*this, "read");
+    }
+    if (has_mx_data_file(get_version())) {
         return mx::make_full_scan_reader(shared_from_this(), std::move(schema), std::move(permit), std::move(trace_state), monitor, integrity);
     }
     return kl::make_full_scan_reader(shared_from_this(), std::move(schema), std::move(permit), std::move(trace_state), monitor, integrity);
@@ -3499,6 +3592,7 @@ static std::expected<std::tuple<entry_descriptor, sstring, sstring>, sstring> ma
     //   la-42-big-Data.db
     //   ka-42-big-Data.db
     //   me-3g8w_00qf_4pbog2i7h2c7am0uoe-big-Data.db
+    //   mu-3g8w_00qf_4pbog2i7h2c7am0uoe-big-Data.parquet
     static boost::regex la_mx("(la|m[cdestu])-([^-]+)-(\\w+)-(.*)");
     static boost::regex ka("(\\w+)-(\\w+)-ka-(\\d+)-(.*)");
 
@@ -3510,7 +3604,7 @@ static std::expected<std::tuple<entry_descriptor, sstring, sstring>, sstring> ma
 
     boost::smatch match;
 
-    sstable::version_types version;
+    sstable_disk_version_types version;
 
     const auto ks_cf_provided = provided_ks && provided_cf;
 
@@ -3552,7 +3646,7 @@ static std::expected<std::tuple<entry_descriptor, sstring, sstring>, sstring> ma
             ks = match[1].str();
             cf = match[2].str();
         }
-        version = sstable::version_types::ka;
+        version = sstable_disk_version_types::ka;
         format = sstring("big");
         generation = match[3].str();
         component = sstring(match[4].str());
@@ -3560,7 +3654,8 @@ static std::expected<std::tuple<entry_descriptor, sstring, sstring>, sstring> ma
         return std::unexpected{seastar::format("invalid version for file {}. Name doesn't match any known version.", fname)};
     }
     try {
-        return std::make_tuple(entry_descriptor(generation_type::from_string(generation), std::nullopt, version, format_from_string(format), sstable::component_from_sstring(version, component)), ks, cf);
+        format_from_string(format);
+        return std::make_tuple(entry_descriptor(generation_type::from_string(generation), std::nullopt, version, sstable::component_from_sstring(version, component)), ks, cf);
     } catch (const std::exception& e) {
         return std::unexpected{seastar::format("failed to parse sstable filename {}: {}", fname, e.what())};
     }
@@ -3578,7 +3673,7 @@ std::expected<entry_descriptor, sstring> parse_path(const std::filesystem::path&
     return std::get<0>(*full);
 }
 
-sstable_version_types version_from_string(std::string_view s) {
+sstable_disk_version_types version_from_string(std::string_view s) {
     try {
         return reverse_map(s, version_string);
     } catch (std::out_of_range&) {
@@ -3594,9 +3689,17 @@ sstable_format_types format_from_string(std::string_view s) {
     }
 }
 
-component_type sstable::component_from_sstring(version_types v, const sstring &s) {
+sstable_disk_version_types version_and_format_from_strings(std::string_view version, std::string_view format) {
+    format_from_string(format);
+    return version_from_string(version);
+}
+
+component_type sstable::component_from_sstring(sstable_disk_version_types v, const sstring &s) {
+    if (v == sstable_disk_version_types::mu && s == sstable_version_constants::PARQUET_DATA_SUFFIX) {
+        return component_type::Data;
+    }
     try {
-        return reverse_map(s, sstable_version_constants::get_component_map(v));
+        return reverse_map(s, sstable_version_constants::get_component_map(resolve_version(v, parquet_data_file::no)));
     } catch (std::out_of_range&) {
         return component_type::Unknown;
     }
@@ -3654,13 +3757,13 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
         // checksums (and the whole-file digest when `digest` is set). The
         // resulting decompressed byte stream is a plain input_stream fed to the
         // parsers through the seastar-input-stream adapter.
-        if (has_m_format_checksums(_version)) {
+        if (has_m_format_checksums(get_version())) {
             co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-                make_compressed_file_m_format_input_stream(stream_creator, &_components->compression, _version,
+                make_compressed_file_m_format_input_stream(stream_creator, &_components->compression, get_version(),
                     range, std::move(options), permit, digest));
         }
         co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
-            make_compressed_file_k_l_format_input_stream(stream_creator, &_components->compression, _version,
+            make_compressed_file_k_l_format_input_stream(stream_creator, &_components->compression, get_version(),
                 range, std::move(options), permit, digest));
     }
 
@@ -3670,7 +3773,7 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
     if (_components->checksum && integrity == integrity_check::yes) {
         auto checksum = get_checksum();
         auto file_len = data_size();
-        if (has_m_format_checksums(_version)) {
+        if (has_m_format_checksums(get_version())) {
              co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
                 make_checksummed_file_m_format_input_stream(stream_creator, file_len,
                     *checksum, pos, len, std::move(options), digest, error_handler));
@@ -3717,8 +3820,8 @@ future<input_stream<char>> sstable::data_stream_compressed_chunks(
     auto stream_creator = [this, f](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
         co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
     };
-    if (_components->compression && has_m_format_checksums(_version)) {
-        co_return make_compressed_raw_file_input_stream(stream_creator, &_components->compression, _version, std::move(options), permit, digest);
+    if (_components->compression && has_m_format_checksums(get_version())) {
+        co_return make_compressed_raw_file_input_stream(stream_creator, &_components->compression, get_version(), std::move(options), permit, digest);
     }
 
     uint64_t pos = 0;
@@ -3727,7 +3830,7 @@ future<input_stream<char>> sstable::data_stream_compressed_chunks(
         auto checksum = get_checksum();
         auto file_len = data_size();
 
-        if (has_m_format_checksums(_version)) {
+        if (has_m_format_checksums(get_version())) {
              co_return make_checksummed_file_m_format_input_stream(stream_creator, file_len,
                 *checksum, pos, len, std::move(options), digest, error_handler);
         } else {
@@ -4047,7 +4150,7 @@ future<std::optional<uint32_t>> sstable::read_digest() {
     }
     uint32_t digest;
 
-    co_await do_read_simple(component_type::Digest, [&] (version_types v, file digest_file) -> future<> {
+    co_await do_read_simple(component_type::Digest, [&] (file digest_file) -> future<> {
         digest = co_await read_digest_from_file(std::move(digest_file));
     });
 
@@ -4143,7 +4246,7 @@ future<lw_shared_ptr<checksum>> sstable::read_checksum() {
         co_return nullptr;
     }
     lw_shared_ptr<checksum> checksum;
-    co_await do_read_simple(component_type::CRC, [&checksum, this] (version_types v, file crc_file) -> future<> {
+    co_await do_read_simple(component_type::CRC, [&checksum, this] (file crc_file) -> future<> {
         checksum = co_await read_checksum_from_file(std::move(crc_file));
 
         if (!_components->checksum) {
@@ -4832,8 +4935,7 @@ sstable::sstable(schema_ptr schema,
         generation_type generation,
         optimized_optional<sstable_id> sstable_identifier,
         sstable_state state,
-        version_types v,
-        format_types f,
+        sstable_version_or_disk_version v,
         db::large_data_handler& large_data_handler,
         db::corrupt_data_handler& corrupt_data_handler,
         sstables_manager& manager,
@@ -4846,8 +4948,11 @@ sstable::sstable(schema_ptr schema,
     , _state(state)
     , _storage(make_storage(manager, _schema, *storage_handle->options(), _state))
     , _table_storage_handle(std::move(storage_handle))
-    , _version(v)
-    , _format(f)
+    , _disk_version(std::visit(overloaded_functor{
+            [] (version_types v) { return disk_version_of(v); },
+            [] (sstable_disk_version_types v) { return v; },
+        }, v))
+    , _version(std::holds_alternative<version_types>(v) ? std::optional(std::get<version_types>(v)) : std::nullopt)
     , _index_cache(std::make_unique<partition_index_cache>(
             manager.get_cache_tracker().get_lru(), manager.get_cache_tracker().region(), manager.get_cache_tracker().get_partition_index_cache_stats()))
     , _now(now)
@@ -4970,10 +5075,10 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
         // Formats the component name only if the format has page footers,
         // so that reads of other formats don't pay for it.
         auto page_verifier = [&] (component_type c) -> cached_file::page_verifier {
-            if (!trie::bti_index_has_page_footers(_version)) {
+            if (!trie::bti_index_has_page_footers(get_version())) {
                 return {};
             }
-            return trie::make_bti_page_verifier(_version, component_name(*this, c).format());
+            return trie::make_bti_page_verifier(get_version(), component_name(*this, c).format());
         };
         auto cached_partitions_file = caching == use_caching::yes
             ? _cached_partitions_file
@@ -5003,8 +5108,8 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
             _partitions_db_footer.value().trie_root_position,
             start_position(),
             end_position(),
-            _version,
-            canonical_nans_and_varints(index_keys_have_canonical_nans_and_varints(_version)),
+            get_version(),
+            canonical_nans_and_varints(index_keys_have_canonical_nans_and_varints(get_version())),
             _schema,
             get_bti_position_encoding(),
             std::move(permit),
@@ -5285,6 +5390,13 @@ private:
 public:
     future<output_stream<char>> output(const file_open_options& foptions, const file_output_stream_options& stream_options) override {
         SCYLLA_ASSERT(_type != component_type::TOC);
+        // The descriptor holds the disk version, and the name of the Data
+        // component depends on whether the Data file is a Parquet file. The
+        // TOC says that. Every sender streams the TOC first, and the sink
+        // writes it as TemporaryTOC, so it is there for every other component.
+        if (_type != component_type::TemporaryTOC) {
+            co_await _sst->read_toc(sstable_open_config{.unsealed_sstable = true});
+        }
         // TOC and scylla components are guaranteed not to depend on metadata. Ignore these (chicken, egg)
         bool load_save_meta = _type != component_type::TemporaryTOC && _type != component_type::Scylla;
 
@@ -5330,6 +5442,10 @@ public:
         if (!_sst) {
             co_return;
         }
+        if (_type == component_type::Data && !_sst->_version) {
+            // output() failed to resolve the version, so it wrote nothing.
+            co_return;
+        }
         // TODO: if we are the last component (or really always), should we remove all component files?
         // For now, this remains the responsibility of calling code (see handle_tablet_migration etc)
         co_await _sst->_storage->unlink_component(*_sst, _type);
@@ -5345,7 +5461,7 @@ public:
 };
 
 std::unique_ptr<sstable_stream_sink> create_stream_sink(schema_ptr schema, sstables_manager& sstm, table_storage_handle_ptr storage_handle, sstable_state state, const entry_descriptor& desc, sstable_stream_sink_cfg cfg) {
-    auto sst = sstm.make_sstable(schema, std::move(storage_handle), desc.generation, desc.sid, state, desc.version, desc.format);
+    auto sst = sstm.make_sstable(schema, std::move(storage_handle), desc.generation, desc.sid, state, desc.version);
 
     auto type = desc.component;
     // Don't write actual TOC. Write temp, if successful, storage::seal will rename this to actual

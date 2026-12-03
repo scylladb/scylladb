@@ -929,13 +929,15 @@ async def test_stream_sink_abort_on_object_storage(manager: ScyllaClusterManager
 
         # The aborted streaming attempt failed while writing the TOC,
         # so on object storage it left behind only
-        # a partial TOC.txt.tmp object and never wrote a Data.db.
+        # a partial TOC.txt object and never wrote a Data.db. The stream
+        # sink writes the TOC as the TOC.txt object, because object storage
+        # has no TemporaryTOC object.
         # A fully streamed sstable always has a
         # Data.db, so any generation in the bucket lacking one is an orphan.
         #
         # Poll until the bucket settles: the migrated-away source sstable may
         # still be mid-wipe, but soon disappears entirely.
-        # With the fix the leaked TOC.txt.tmp is gone so the condition converges;
+        # With the fix abort() deletes the leaked TOC.txt so the condition converges;
         # without it the orphan persists and wait_for times out.
         async def no_orphaned_objects():
             components, refs = get_components_and_refs()

@@ -223,8 +223,7 @@ public:
             generation_type generation,
             optimized_optional<sstable_id> sstable_identifier,
             sstable_state state,
-            version_types v,
-            format_types f,
+            sstable_version_or_disk_version v,
             db::large_data_handler& large_data_handler,
             db::corrupt_data_handler& corrupt_data_handler,
             sstables_manager& manager,
@@ -237,15 +236,18 @@ public:
 
     using disk_read_range = sstables::disk_read_range;
 
-    static component_type component_from_sstring(version_types version, const sstring& s);
+    // Accepts both names of the Data component of `mu`: Data.db and Data.parquet.
+    static component_type component_from_sstring(sstable_disk_version_types version, const sstring& s);
+    // A file name holds the disk version. The name of a component of the
+    // given type depends on the version: see sstable_version_constants.
     static sstring component_basename(const sstring& ks, const sstring& cf, version_types version, generation_type generation,
-                                      format_types format, component_type component);
-    static sstring component_basename(const sstring& ks, const sstring& cf, version_types version, generation_type generation,
-                                      format_types format, sstring component);
+                                      component_type component);
+    static sstring component_basename(const sstring& ks, const sstring& cf, sstable_disk_version_types version, generation_type generation,
+                                      sstring component);
     static sstring filename(const sstring& dir, const sstring& ks, const sstring& cf, version_types version, generation_type generation,
-                            format_types format, component_type component);
-    static sstring filename(const sstring& dir, const sstring& ks, const sstring& cf, version_types version, generation_type generation,
-                            format_types format, sstring component);
+                            component_type component);
+    static sstring filename(const sstring& dir, const sstring& ks, const sstring& cf, sstable_disk_version_types version, generation_type generation,
+                            sstring component);
 
     // load sstable using components shared by a shard
     future<> load(foreign_sstable_open_info info) noexcept;
@@ -442,12 +444,22 @@ public:
         return _components->filter->memory_size();
     }
 
+    // The version, resolved from the TOC (see read_toc()) unless the sstable
+    // was made with it. It is an internal error to ask before.
     version_types get_version() const {
-        return _version;
+        if (!_version) [[unlikely]] {
+            on_unresolved_version();
+        }
+        return *_version;
+    }
+
+    // The version in the file names, which is known before the TOC is read.
+    sstable_disk_version_types get_disk_version() const {
+        return _disk_version;
     }
 
     format_types get_format() const {
-        return _format;
+        return format_types::big;
     }
 
     // Returns the total bytes of all components.
@@ -468,7 +480,7 @@ public:
     int compare_by_max_timestamp(const sstable& other) const;
 
     sstring component_basename(component_type f) const {
-        return component_basename(_schema->ks_name(), _schema->cf_name(), _version, _generation, _format, f);
+        return component_basename(_schema->ks_name(), _schema->cf_name(), _disk_version, _generation, component_name_of(f));
     }
 
     component_name get_filename(component_type f = component_type::Data) const {
@@ -648,8 +660,10 @@ private:
     // that _storage can use them.
     table_storage_handle_ptr _table_storage_handle;
 
-    const version_types _version;
-    const format_types _format;
+    // A loader knows only the disk version. read_toc() resolves the version
+    // from it. A writer makes the sstable with the version.
+    const sstable_disk_version_types _disk_version;
+    std::optional<version_types> _version;
 
     filter_tracker _filter_tracker;
     std::unique_ptr<partition_index_cache> _index_cache;
@@ -752,10 +766,10 @@ private:
     template <component_type Type, typename T>
     future<> read_simple_and_verify_digest(T& comp);
     future<> do_read_simple(component_type type,
-                            noncopyable_function<future<> (version_types, file&&, uint64_t sz)> read_component);
+                            noncopyable_function<future<> (file&&, uint64_t sz)> read_component);
     // this variant closes the file on parse completion
     future<> do_read_simple(component_type type,
-                            noncopyable_function<future<> (version_types, file)> read_component);
+                            noncopyable_function<future<> (file)> read_component);
 
     template <component_type Type, typename T>
     void write_simple(const T& comp);
@@ -816,7 +830,17 @@ private:
 
     future<> update_info_for_opened_data(sstable_open_config cfg = {});
 
+    // Reads the TOC, and resolves the version from the name of the Data
+    // component that it lists.
     future<> read_toc(sstable_open_config cfg = {}) noexcept;
+    // Resolves the version from the components that the TOC lists, or checks
+    // that they agree with the version that the sstable was made with.
+    void resolve_version_from_toc(const std::vector<sstring>& components);
+    [[noreturn]] void on_unresolved_version() const;
+    // The name of the component of type `f`. Before the version is resolved,
+    // the name of every component but Data is known: only the name of the
+    // Data component depends on whether it is a Parquet file.
+    sstring component_name_of(component_type f) const;
     future<> read_summary() noexcept;
 
     void write_summary() {
@@ -1069,7 +1093,7 @@ public:
     }
 
     bool has_correct_max_deletion_time() const {
-        return sstables::has_correct_max_deletion_time(_version) || has_scylla_component();
+        return sstables::has_correct_max_deletion_time(get_version()) || has_scylla_component();
     }
 
     bool filter_has_key(const key& key) const {
@@ -1228,8 +1252,8 @@ public:
         return _stats;
     }
 
-    bool has_correct_min_max_column_names() const noexcept {
-        return sstables::has_correct_min_max_column_names(_version);
+    bool has_correct_min_max_column_names() const {
+        return sstables::has_correct_min_max_column_names(get_version());
     }
 
     // Return true if this sstable possibly stores clustering row(s) specified by ranges.
