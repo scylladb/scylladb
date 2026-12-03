@@ -42,12 +42,14 @@ namespace sstables {
 // Only reads go through the cache; other operations are forwarded to the
 // underlying file. The cache must outlive the returned file.
 file make_page_cached_file(object_storage_page_cache& cache, sstable_id sst, component_type component, file underlying,
-        populate_disk_cache populate);
+        populate_disk_cache populate, lw_shared_ptr<object_storage_page_cache_table_stats> table_stats = {});
 
 // Returns a seastar::file which reads the given file - a component's file on
 // the object store - and counts each of its reads as a request to the object
-// store, in the cache's statistics: for a reader which reads the pages which
-// aren't cached through a file of its own (see make_page_cached_chunk_source()).
-file make_object_read_counting_file(object_storage_page_cache& cache, file underlying);
+// store, in the cache's statistics, and in table_stats if given: for a reader
+// which reads the pages which aren't cached through a file of its own (see
+// make_page_cached_chunk_source()).
+file make_object_read_counting_file(object_storage_page_cache& cache, file underlying,
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats = {});
 
 } // namespace sstables

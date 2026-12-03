@@ -42,8 +42,10 @@ class page_cached_source_impl : public data_source_impl {
     std::optional<framed_chunk_stream_reader> _object_chunk_reader;
     object_storage_range_reader _read_object_range;
     populate_disk_cache _populate;
-    // The statistics of hits and misses of this kind of read.
+    // The statistics of hits and misses of this kind of read, and the
+    // statistics of the sstable's table (if given).
     object_storage_page_cache_read_stats& _read_stats;
+    lw_shared_ptr<object_storage_page_cache_table_stats> _table_stats;
     // The permit of the read which the source serves, if given, with which
     // the cursors read the cache.
     std::optional<reader_permit> _permit;
@@ -71,7 +73,8 @@ class page_cached_source_impl : public data_source_impl {
 public:
     page_cached_source_impl(object_storage_page_cache& cache, sstable_id sst, component_type component,
             shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
-            object_storage_range_reader read_range, populate_disk_cache populate, std::optional<reader_permit> permit)
+            object_storage_range_reader read_range, populate_disk_cache populate,
+            lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, std::optional<reader_permit> permit)
         : _cache(cache)
         , _sst(sst)
         , _component(component)
@@ -80,6 +83,7 @@ public:
         , _read_object_range(std::move(read_range))
         , _populate(populate)
         , _read_stats(populate ? cache.get_stats().populating : cache.get_stats().non_populating)
+        , _table_stats(std::move(table_stats))
         , _permit(std::move(permit))
         , _pos(offset)
         , _end(offset + length)
@@ -111,6 +115,10 @@ public:
                 co_await close_cursor();
                 _cache.get_stats().object_reads++;
                 _cache.get_stats().object_read_bytes += _pages_end - start;
+                if (_table_stats) {
+                    _table_stats->object_reads++;
+                    _table_stats->object_read_bytes += _pages_end - start;
+                }
                 _object = input_stream<char>(co_await _read_object_range(start, _pages_end - start));
                 _object_pos = start;
                 _cached_ahead.clear();
@@ -118,6 +126,9 @@ public:
                 _more_cached_ahead = bool(_populate);
             } else {
                 _read_stats.hits++;
+                if (_table_stats) {
+                    table_read_stats().hits++;
+                }
             }
         }
         if (_object) {
@@ -175,6 +186,10 @@ private:
         } catch (...) {
             return false;
         }
+    }
+
+    object_storage_page_cache_read_stats& table_read_stats() {
+        return &_read_stats == &_cache.get_stats().populating ? _table_stats->populating : _table_stats->non_populating;
     }
 
     // Returns the page which starts at the given offset from the cache, or an
@@ -249,6 +264,9 @@ private:
         }
         _object_pos = start + data.size();
         _read_stats.misses++;
+        if (_table_stats) {
+            table_read_stats().misses++;
+        }
         if (_populate && whole && !co_await already_cached(start, data.size())) {
             // A failure to cache the page doesn't fail the read, which has the
             // page anyway - but this source stops caching pages. A read
@@ -326,6 +344,7 @@ class page_cached_chunk_source_impl : public framed_chunk_source {
     std::unique_ptr<framed_chunk_source> _inner;
     populate_disk_cache _populate;
     object_storage_page_cache_read_stats& _read_stats;
+    lw_shared_ptr<object_storage_page_cache_table_stats> _table_stats;
     reader_permit _permit;
     // The range of the component which the reader reads.
     uint64_t _from;
@@ -341,13 +360,14 @@ class page_cached_chunk_source_impl : public framed_chunk_source {
 public:
     page_cached_chunk_source_impl(object_storage_page_cache& cache, sstable_id sst, framed_chunk_codec codec,
             uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, populate_disk_cache populate,
-            reader_permit permit)
+            lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, reader_permit permit)
         : _cache(cache)
         , _sst(sst)
         , _codec(codec)
         , _inner(std::move(inner))
         , _populate(populate)
         , _read_stats(populate ? cache.get_stats().populating : cache.get_stats().non_populating)
+        , _table_stats(std::move(table_stats))
         , _permit(std::move(permit))
         , _from(from)
         , _to(to)
@@ -371,7 +391,7 @@ public:
             co_return raw_chunk{chunk.compressed.size(), std::move(data)};
         }
         auto raw = co_await _inner->read_chunk(chunk_start, extent_hint, dir, forward_limit);
-        _read_stats.misses++;
+        count_miss();
         // The bytes of the chunk after its header are at the start of
         // raw.rest, which may extend past the chunk - or be shorter, if the
         // file ends before the chunk does, which its parser reports.
@@ -403,7 +423,7 @@ public:
             co_return raw_previous_chunk{std::move(data), chunk.compressed.size()};
         }
         auto raw = co_await _inner->read_previous_chunk(chunk_end);
-        _read_stats.misses++;
+        count_miss();
         // raw.front holds the bytes of the chunk before its footer - unless
         // the file starts after the chunk would, which its parser reports.
         uint64_t footer_len = _codec.frame_len(raw.compressed_len);
@@ -429,6 +449,17 @@ private:
         if (cursor) {
             co_await cursor->close();
             cursor.reset();
+        }
+    }
+
+    object_storage_page_cache_read_stats& table_read_stats() {
+        return &_read_stats == &_cache.get_stats().populating ? _table_stats->populating : _table_stats->non_populating;
+    }
+
+    void count_miss() {
+        _read_stats.misses++;
+        if (_table_stats) {
+            table_read_stats().misses++;
         }
     }
 
@@ -473,6 +504,9 @@ private:
             co_return std::nullopt;
         }
         _read_stats.hits++;
+        if (_table_stats) {
+            table_read_stats().hits++;
+        }
         auto units = _permit.consume_memory(page->data.size());
         co_return std::pair(chunk, make_tracked_temporary_buffer(std::move(page->data), std::move(units)));
     }
@@ -522,15 +556,17 @@ public:
 
 data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id sst, component_type component,
         shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
-        object_storage_range_reader read_range, populate_disk_cache populate, std::optional<reader_permit> permit) {
+        object_storage_range_reader read_range, populate_disk_cache populate,
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, std::optional<reader_permit> permit) {
     return data_source(std::make_unique<page_cached_source_impl>(cache, sst, component, std::move(geometry),
-            offset, length, std::move(read_range), populate, std::move(permit)));
+            offset, length, std::move(read_range), populate, std::move(table_stats), std::move(permit)));
 }
 
 std::unique_ptr<framed_chunk_source> make_page_cached_chunk_source(object_storage_page_cache& cache, sstable_id sst,
         framed_chunk_codec codec, uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, populate_disk_cache populate,
-        reader_permit permit) {
-    return std::make_unique<page_cached_chunk_source_impl>(cache, sst, codec, from, to, std::move(inner), populate, std::move(permit));
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, reader_permit permit) {
+    return std::make_unique<page_cached_chunk_source_impl>(cache, sst, codec, from, to, std::move(inner), populate, std::move(table_stats),
+            std::move(permit));
 }
 
 data_source make_permit_tracked_source(data_source source, reader_permit permit) {
