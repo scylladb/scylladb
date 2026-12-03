@@ -75,6 +75,10 @@ public:
                 _p = _ranges_walker.advance_to(mf.position(), _ranges_walker.current_tombstone());
                 _p.contained = true;
                 break;
+            case mutation_fragment_v2::kind::full_partition:
+                // can't happen
+                SCYLLA_ASSERT(false);
+                break;
         }
 
         for (auto&& rt : _p.rts) {
@@ -113,7 +117,8 @@ mutation_reader make_forwardable(mutation_reader m) {
             if (_next) {
                 co_return;
             }
-            _next = co_await _underlying();
+            // Forwarding works on the regular form of partitions.
+            _next = co_await read_in_regular_form(_underlying);
             if (!_next) {
                 maybe_emit_end_tombstone();
                 _end_of_stream = true;
@@ -242,6 +247,10 @@ mutation_reader make_slicing_filtering_reader(mutation_reader rd, const dht::par
                             push_mutation_fragment(std::move(mf));
                             break;
                         }
+                        case mutation_fragment_v2::kind::full_partition:
+                            // Slice the partition in the regular form, it is coalesced again when pushed.
+                            unpop_in_regular_form(_rd, std::move(mf).as_full_partition());
+                            break;
 
                         default:
                             _partition_slicer->apply(std::move(mf));
@@ -347,7 +356,8 @@ mutation_reader make_reversing_reader(mutation_reader original, query::max_resul
             bool have_partition = false;
 
             while (!have_partition) {
-                auto mf_opt = co_await _source();
+                // Reversing works on the regular form of partitions.
+                auto mf_opt = co_await read_in_regular_form(_source);
                 if (!mf_opt) {
                     break;
                 }
@@ -373,6 +383,8 @@ mutation_reader make_reversing_reader(mutation_reader original, query::max_resul
                         push_front(std::move(*mf_opt));
                         check_buffer_size(*pk);
                         break;
+                    case mutation_fragment_v2::kind::full_partition:
+                        on_internal_error(mrlog, "partition_reversing_mutation_reader: unexpected full_partition fragment from read_in_regular_form()");
                 }
             }
 
@@ -1024,16 +1036,23 @@ make_mutation_reader_from_fragments(schema_ptr schema, reader_permit permit, std
         dht::ring_position_comparator _cmp;
 
     private:
+        // The input may contain full_partition fragments.
+        static bool starts_partition(const mutation_fragment_v2& mf) {
+            return mf.is_partition_start() || mf.is_full_partition();
+        }
+        static const dht::decorated_key& partition_key_of(const mutation_fragment_v2& mf) {
+            return mf.is_partition_start() ? mf.as_partition_start().key() : mf.as_full_partition().key();
+        }
         bool end_of_range() const {
             return _fragments.empty() ||
-                (_pr && _fragments.front().is_partition_start() && _pr->after(_fragments.front().as_partition_start().key(), _cmp));
+                (_pr && starts_partition(_fragments.front()) && _pr->after(partition_key_of(_fragments.front()), _cmp));
         }
 
         void do_fast_forward_to(const dht::partition_range& pr) {
             clear_buffer();
             _pr = &pr;
             _fragments.erase(_fragments.begin(), std::find_if(_fragments.begin(), _fragments.end(), [this] (const mutation_fragment_v2& mf) {
-                return mf.is_partition_start() && !_pr->before(mf.as_partition_start().key(), _cmp);
+                return starts_partition(mf) && !_pr->before(partition_key_of(mf), _cmp);
             }));
             _end_of_stream = end_of_range();
         }
@@ -1057,7 +1076,7 @@ make_mutation_reader_from_fragments(schema_ptr schema, reader_permit permit, std
         virtual future<> next_partition() override {
             clear_buffer_to_next_partition();
             if (is_buffer_empty()) {
-                while (!(_end_of_stream = end_of_range()) && !_fragments.front().is_partition_start()) {
+                while (!(_end_of_stream = end_of_range()) && !starts_partition(_fragments.front())) {
                     _fragments.pop_front();
                 }
             }
@@ -1119,9 +1138,30 @@ std::deque<mutation_fragment_v2> reverse_fragments(const schema& schema, reader_
     return reversed_fragments;
 }
 
+static std::deque<mutation_fragment_v2> expand_full_partitions(const schema& schema, reader_permit permit, std::deque<mutation_fragment_v2> fragments) {
+    std::deque<mutation_fragment_v2> expanded;
+    for (auto& mf : fragments) {
+        if (!mf.is_full_partition()) {
+            expanded.push_back(std::move(mf));
+            continue;
+        }
+        auto fp = std::move(mf).as_full_partition();
+        expanded.emplace_back(schema, permit, std::move(fp.start()));
+        if (fp.has_clustering_row()) {
+            expanded.emplace_back(schema, permit, std::move(fp.row()));
+        }
+        expanded.emplace_back(schema, permit, partition_end{});
+    }
+    return expanded;
+}
+
 mutation_reader
 make_mutation_reader_from_fragments(schema_ptr schema, reader_permit permit, std::deque<mutation_fragment_v2> fragments,
         const dht::partition_range& pr, const query::partition_slice& slice) {
+    // Reversing and slicing work on the regular form of partitions.
+    if (std::ranges::any_of(fragments, std::mem_fn(&mutation_fragment_v2::is_full_partition))) {
+        fragments = expand_full_partitions(*schema, permit, std::move(fragments));
+    }
     const auto reversed = slice.is_reversed();
     if (reversed) {
         fragments = reverse_fragments(*schema, permit, std::move(fragments));
@@ -1164,7 +1204,7 @@ mutation_reader make_next_partition_adaptor(mutation_reader&& rd) {
                 co_return;
             }
             auto* next = co_await _underlying.peek();
-            while (next && !next->is_partition_start()) {
+            while (next && !next->is_partition_start() && !next->is_full_partition()) {
                 co_await _underlying();
                 next = co_await _underlying.peek();
             }
@@ -1426,7 +1466,7 @@ private:
 
     void maybe_push_partition_start() {
         if (_has_compacted_partition_start) {
-            push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, std::move(_last_uncompacted_partition_start)));
+            push_mutation_fragment(*_schema, _permit, std::move(_last_uncompacted_partition_start));
             _has_compacted_partition_start = false;
         }
     }
@@ -1449,7 +1489,7 @@ public: // Needed for CompactedFragmentsConsumer concept
     }
     stop_iteration consume(clustering_row&& cr, row_tombstone, bool) {
         maybe_push_partition_start();
-        push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, std::move(cr)));
+        push_mutation_fragment(*_schema, _permit, std::move(cr));
         return stop_iteration::no;
     }
     stop_iteration consume(range_tombstone_change&& rtc) {
@@ -1459,7 +1499,7 @@ public: // Needed for CompactedFragmentsConsumer concept
     }
     stop_iteration consume_end_of_partition() {
         maybe_push_partition_start();
-        push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, partition_end{}));
+        push_mutation_fragment(*_schema, _permit, partition_end{});
         return stop_iteration::no;
     }
     void consume_end_of_stream() {
@@ -1524,6 +1564,19 @@ public:
                     case mutation_fragment_v2::kind::partition_end:
                         _compactor.consume_end_of_partition(*this, _gc_consumer);
                         break;
+                    case mutation_fragment_v2::kind::full_partition: {
+                        auto fp = std::move(mf).as_full_partition();
+                        _last_uncompacted_partition_start = std::move(fp.start());
+                        _compactor.consume_new_partition(_last_uncompacted_partition_start.key());
+                        if (_last_uncompacted_partition_start.partition_tombstone()) {
+                            _compactor.consume(_last_uncompacted_partition_start.partition_tombstone(), *this, _gc_consumer);
+                        }
+                        if (fp.has_clustering_row()) {
+                            _compactor.consume(std::move(fp.row()), *this, _gc_consumer);
+                        }
+                        _compactor.consume_end_of_partition(*this, _gc_consumer);
+                        break;
+                    }
                     }
                 }
             });

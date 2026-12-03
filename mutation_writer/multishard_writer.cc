@@ -54,9 +54,11 @@ private:
     mutation_reader _producer;
     mutation_reader_consumer _consumer;
 private:
+    static dht::token token_of(const mutation_fragment_v2& mf) {
+        return mf.is_partition_start() ? mf.as_partition_start().key().token() : mf.as_full_partition().key().token();
+    }
     dht::shard_replica_set shard_for_mf(const mutation_fragment_v2& mf) {
-        auto token = mf.as_partition_start().key().token();
-        return _sharder.shard_for_writes(token);
+        return _sharder.shard_for_writes(token_of(mf));
     }
     future<> make_shard_writer(unsigned shard);
     future<stop_iteration> handle_mutation_fragment(mutation_fragment_v2 mf);
@@ -132,13 +134,13 @@ future<> multishard_writer::make_shard_writer(unsigned shard) {
 
 future<stop_iteration> multishard_writer::handle_mutation_fragment(mutation_fragment_v2 mf) {
     auto f = make_ready_future<>();
-    if (mf.is_partition_start()) {
+    if (mf.is_partition_start() || mf.is_full_partition()) {
         _consumed_partitions++;
         auto shards = shard_for_mf(mf);
         if (shards.empty()) [[unlikely]] {
             return make_exception_future<stop_iteration>(std::runtime_error(
                     format("multishard_writer: No shards for token {} of {}.{}",
-                           mf.as_partition_start().key().token(), _s->ks_name(), _s->cf_name())));
+                           token_of(mf), _s->ks_name(), _s->cf_name())));
         }
         if (shards != _current_shards) {
             _current_shards = shards;

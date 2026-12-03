@@ -307,6 +307,17 @@ frozen_mutation_fragment_v2 freeze(const schema& s, const mutation_fragment_v2& 
         },
         [&] (const partition_end& pe) {
             return std::move(writer).write_fragment_partition_end(pe);
+        },
+        [&] (const full_partition& fp) {
+            auto rows = std::move(writer).start_fragment_full_partition()
+                    .write_key(fp.key().key())
+                    .write_partition_tombstone(fp.partition_tombstone())
+                    .start_rows();
+            if (fp.has_clustering_row()) {
+                const auto& cr = fp.row();
+                write_row(rows.add(), s, cr.key(), cr.cells(), cr.marker(), cr.tomb()).end_deletable_row();
+            }
+            return std::move(rows).end_rows().end_full_partition();
         }
     )).end_mutation_fragment_v2();
     return frozen_mutation_fragment_v2(std::move(out));

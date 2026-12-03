@@ -863,8 +863,8 @@ SEASTAR_TEST_CASE(test_hash_is_cached) {
         {
             auto rd = mt->make_mutation_reader(s, semaphore.make_permit());
             auto close_rd = deferred_close(rd);
-            rd().get()->as_partition_start();
-            clustering_row row = std::move(*rd().get()).as_clustering_row();
+            read_in_regular_form(rd).get()->as_partition_start();
+            clustering_row row = std::move(*read_in_regular_form(rd).get()).as_clustering_row();
             BOOST_REQUIRE(!row.cells().cell_hash_for(0));
         }
 
@@ -873,16 +873,16 @@ SEASTAR_TEST_CASE(test_hash_is_cached) {
             slice.options.set<query::partition_slice::option::with_digest>();
             auto rd = mt->make_mutation_reader(s, semaphore.make_permit(), query::full_partition_range, slice);
             auto close_rd = deferred_close(rd);
-            rd().get()->as_partition_start();
-            clustering_row row = std::move(*rd().get()).as_clustering_row();
+            read_in_regular_form(rd).get()->as_partition_start();
+            clustering_row row = std::move(*read_in_regular_form(rd).get()).as_clustering_row();
             BOOST_REQUIRE(row.cells().cell_hash_for(0));
         }
 
         {
             auto rd = mt->make_mutation_reader(s, semaphore.make_permit());
             auto close_rd = deferred_close(rd);
-            rd().get()->as_partition_start();
-            clustering_row row = std::move(*rd().get()).as_clustering_row();
+            read_in_regular_form(rd).get()->as_partition_start();
+            clustering_row row = std::move(*read_in_regular_form(rd).get()).as_clustering_row();
             BOOST_REQUIRE(row.cells().cell_hash_for(0));
         }
 
@@ -892,8 +892,8 @@ SEASTAR_TEST_CASE(test_hash_is_cached) {
         {
             auto rd = mt->make_mutation_reader(s, semaphore.make_permit());
             auto close_rd = deferred_close(rd);
-            rd().get()->as_partition_start();
-            clustering_row row = std::move(*rd().get()).as_clustering_row();
+            read_in_regular_form(rd).get()->as_partition_start();
+            clustering_row row = std::move(*read_in_regular_form(rd).get()).as_clustering_row();
             BOOST_REQUIRE(!row.cells().cell_hash_for(0));
         }
 
@@ -902,16 +902,16 @@ SEASTAR_TEST_CASE(test_hash_is_cached) {
             slice.options.set<query::partition_slice::option::with_digest>();
             auto rd = mt->make_mutation_reader(s, semaphore.make_permit(), query::full_partition_range, slice);
             auto close_rd = deferred_close(rd);
-            rd().get()->as_partition_start();
-            clustering_row row = std::move(*rd().get()).as_clustering_row();
+            read_in_regular_form(rd).get()->as_partition_start();
+            clustering_row row = std::move(*read_in_regular_form(rd).get()).as_clustering_row();
             BOOST_REQUIRE(row.cells().cell_hash_for(0));
         }
 
         {
             auto rd = mt->make_mutation_reader(s, semaphore.make_permit());
             auto close_rd = deferred_close(rd);
-            rd().get()->as_partition_start();
-            clustering_row row = std::move(*rd().get()).as_clustering_row();
+            read_in_regular_form(rd).get()->as_partition_start();
+            clustering_row row = std::move(*read_in_regular_form(rd).get()).as_clustering_row();
             BOOST_REQUIRE(row.cells().cell_hash_for(0));
         }
     });

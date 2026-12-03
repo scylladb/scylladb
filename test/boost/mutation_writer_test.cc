@@ -84,8 +84,9 @@ SEASTAR_TEST_CASE(test_multishard_writer) {
                           return repeat([&sharder, &shards_after, &reader] () mutable {
                             return reader().then([&sharder, &shards_after] (mutation_fragment_v2_opt mf_opt) mutable {
                                 if (mf_opt) {
-                                    if (mf_opt->is_partition_start()) {
-                                        auto shard = sharder.shard_for_reads(mf_opt->as_partition_start().key().token());
+                                    if (mf_opt->is_partition_start() || mf_opt->is_full_partition()) {
+                                        const auto& key = mf_opt->is_partition_start() ? mf_opt->as_partition_start().key() : mf_opt->as_full_partition().key();
+                                        auto shard = sharder.shard_for_reads(key.token());
                                         BOOST_REQUIRE_EQUAL(shard, this_shard_id());
                                         shards_after[shard]++;
                                     }
@@ -155,8 +156,9 @@ SEASTAR_TEST_CASE(test_multishard_writer_producer_aborts) {
                           return repeat([&sharder, &reader] () mutable {
                             return reader().then([&sharder] (mutation_fragment_v2_opt mf_opt) mutable {
                                 if (mf_opt) {
-                                    if (mf_opt->is_partition_start()) {
-                                        auto shard = sharder.shard_for_reads(mf_opt->as_partition_start().key().token());
+                                    if (mf_opt->is_partition_start() || mf_opt->is_full_partition()) {
+                                        const auto& key = mf_opt->is_partition_start() ? mf_opt->as_partition_start().key() : mf_opt->as_full_partition().key();
+                                        auto shard = sharder.shard_for_reads(key.token());
                                         BOOST_REQUIRE_EQUAL(shard, this_shard_id());
                                     }
                                     return make_ready_future<stop_iteration>(stop_iteration::no);
@@ -600,14 +602,17 @@ SEASTAR_THREAD_TEST_CASE(test_partition_based_splitting_mutation_writer) {
             mutation_fragment_stream_validating_filter validator("test", *rd.schema(), mutation_fragment_stream_validation_level::clustering_key);
             while (auto mf_opt = rd().get()) {
                 if (mf_opt->is_partition_start()) {
-                    const auto& key = mf_opt->as_partition_start().key();
-                    validator(key);
+                    validator(mf_opt->as_partition_start().key());
+                } else if (mf_opt->is_full_partition()) {
+                    validator(mf_opt->as_full_partition().key());
                 }
                 validator(*mf_opt);
-                if (mf_opt->is_end_of_partition()) {
-                    output_mutations[index].emplace_back(*std::move(mut_builder).consume_end_of_stream());
-                } else {
+                const bool ends_partition = mf_opt->is_end_of_partition() || mf_opt->is_full_partition();
+                if (!mf_opt->is_end_of_partition()) {
                     std::move(*mf_opt).consume(mut_builder);
+                }
+                if (ends_partition) {
+                    output_mutations[index].emplace_back(*std::move(mut_builder).consume_end_of_stream());
                 }
             }
             validator.on_end_of_stream();

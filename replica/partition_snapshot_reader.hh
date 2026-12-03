@@ -22,7 +22,7 @@ namespace replica {
 template <bool Reversing, typename Accounter>
 class partition_snapshot_reader : public mutation_reader::impl, public Accounter {
     struct row_info {
-        mutation_fragment_v2 row;
+        clustering_row row;
         tombstone rt_for_row;
     };
 
@@ -31,7 +31,7 @@ class partition_snapshot_reader : public mutation_reader::impl, public Accounter
     // The range of the interval starts at the upper bound of the previous
     // interval and its end depends on the contents of info:
     //    - position_in_partition: holds the upper bound of the interval
-    //    - row_info: after_key(row_info::row.as_clustering_row().key())
+    //    - row_info: after_key(row_info::row.key())
     //    - monostate: upper bound is the end of the current clustering key range
     //
     // All positions in query schema domain.
@@ -41,7 +41,7 @@ class partition_snapshot_reader : public mutation_reader::impl, public Accounter
 
         // monostate means no more rows (end of range).
         // position_in_partition means there is no row, it is the upper bound of the interval.
-        // if row_info, the upper bound is after_key(row_info::row.as_clustering_row().key()).
+        // if row_info, the upper bound is after_key(row_info::row.key()).
         std::variant<row_info, position_in_partition, std::monostate> info;
     };
 
@@ -131,7 +131,7 @@ class partition_snapshot_reader : public mutation_reader::impl, public Accounter
 
                 tombstone rt_for_row = _cursor.range_tombstone_for_row();
                 mplog.trace("next_interval(): row, pos={}, rt={}, rt_for_row={}", _cursor.position(), rt_before_row, rt_for_row);
-                auto result = mutation_fragment_v2(_query_schema, _permit, _cursor.row());
+                auto result = _cursor.row();
                 _done = !_cursor.next();
                 return interval_info{rt_before_row, row_info{std::move(result), rt_for_row}};
             });
@@ -185,15 +185,17 @@ private:
         }
 
         std::visit(make_visitor([&] (row_info&& info) {
-            auto pos_view = info.row.as_clustering_row().position();
+            auto pos_view = info.row.position();
             _lower_bound = position_in_partition::after_key(*_schema, pos_view);
             if (info.rt_for_row != _current_tombstone) {
                 _current_tombstone = info.rt_for_row;
                 emplace_mutation_fragment(mutation_fragment_v2(*_schema, _permit,
                     range_tombstone_change(
-                        position_in_partition::before_key(info.row.as_clustering_row().key()), _current_tombstone)));
+                        position_in_partition::before_key(info.row.key()), _current_tombstone)));
             }
-            emplace_mutation_fragment(std::move(info.row));
+            accounter()(std::as_const(info.row));
+            // Not wrapped in a fragment here, so it can be absorbed into a full_partition fragment.
+            push_mutation_fragment(*_schema, _permit, std::move(info.row));
         }, [&] (position_in_partition&& pos) {
             _lower_bound = std::move(pos);
         }, [&] (std::monostate) {
@@ -215,7 +217,7 @@ private:
     void on_new_range() {
         if (_current_ck_range == _ck_range_end) {
             _end_of_stream = true;
-            push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, partition_end()));
+            push_mutation_fragment(*_schema, _permit, partition_end());
         } else {
             _lower_bound = position_in_partition_view::for_range_start(current_ck_range_query());
             _reader.on_new_range(*_lower_bound);

@@ -450,7 +450,7 @@ mutation_partition_view mutation_partition_view::from_view(ser::mutation_partiti
     return { v.v };
 }
 
-clustering_row read_clustered_row(const schema& s, ser::clustering_row_view crv) {
+static clustering_row read_deletable_row(const schema& s, ser::deletable_row_view drv) {
     class clustering_row_builder {
         clustering_row _row;
     public:
@@ -465,11 +465,15 @@ clustering_row read_clustered_row(const schema& s, ser::clustering_row_view crv)
         clustering_row get() && { return std::move(_row); }
     };
 
-    auto [key, marker, deleted_at, cells, shadowable_deleted_at] = crv.row().read_all();
+    auto [key, marker, deleted_at, cells, shadowable_deleted_at] = drv.read_all();
     auto t = row_tombstone(deleted_at, shadowable_tombstone(shadowable_deleted_at));
     clustering_row_builder builder(std::move(key), std::move(t), read_row_marker(marker));
     read_and_visit_row(cells, s.get_column_mapping(), column_kind::regular_column, builder);
     return std::move(builder).get();
+}
+
+clustering_row read_clustered_row(const schema& s, ser::clustering_row_view crv) {
+    return read_deletable_row(s, crv.row());
 }
 
 static_row read_static_row(const schema& s, ser::static_row_view sr) {
@@ -538,6 +542,13 @@ mutation_fragment_v2 frozen_mutation_fragment_v2::unfreeze(const schema& s, read
         },
         [&] (partition_end) {
             return mutation_fragment_v2(s, permit, partition_end());
+        },
+        [&] (ser::full_partition_view fpv) {
+            full_partition fp(partition_start(dht::decorate_key(s, fpv.key()), fpv.partition_tombstone()));
+            for (auto drv : fpv.rows()) {
+                fp.row_opt().emplace(read_deletable_row(s, drv));
+            }
+            return mutation_fragment_v2(s, permit, std::move(fp));
         },
         [] (ser::unknown_variant_type) -> mutation_fragment_v2 {
             throw std::runtime_error("Trying to deserialize unknown mutation fragment type");

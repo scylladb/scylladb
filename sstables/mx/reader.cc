@@ -545,8 +545,7 @@ public:
                     _mf_filter->apply(_in_progress_row->position()).action != mutation_fragment_filter::result::emit) {
                 return data_consumer::proceed(!_reader->is_buffer_full() && !need_preempt());
             }
-            _reader->push_mutation_fragment(mutation_fragment_v2(
-                    *_schema, permit(), *std::exchange(_in_progress_row, {})));
+            _reader->push_mutation_fragment(*_schema, permit(), *std::exchange(_in_progress_row, {}));
         }
 
         return data_consumer::proceed(!_reader->is_buffer_full() && !need_preempt());
@@ -585,7 +584,7 @@ public:
         _reader->_index_in_current_partition = false;
         _reader->_partition_finished = true;
         _reader->_before_partition = true;
-        _reader->push_mutation_fragment(mutation_fragment_v2(*_schema, permit(), partition_end()));
+        _reader->push_mutation_fragment(*_schema, permit(), partition_end());
         return data_consumer::proceed(!_reader->is_buffer_full() && !need_preempt());
     }
 
@@ -1619,7 +1618,7 @@ public:
         if (_fwd == streamed_mutation::forwarding::yes) {
             _end_of_stream = true;
         } else {
-            this->push_mutation_fragment(mutation_fragment_v2(*_schema, _permit, partition_end()));
+            this->push_mutation_fragment(*_schema, _permit, partition_end());
             _partition_finished = true;
         }
     }
@@ -2014,8 +2013,7 @@ data_consumer::proceed mp_row_consumer_reader_mx::on_next_partition(dht::decorat
     _before_partition = false;
     _end_of_stream = false;
     _current_partition_key = std::move(key);
-    push_mutation_fragment(
-            mutation_fragment_v2(*_schema, _permit, partition_start(*_current_partition_key, tomb)));
+    push_mutation_fragment(*_schema, _permit, partition_start(*_current_partition_key, tomb));
     _sst->get_stats().on_partition_read();
     return data_consumer::proceed::yes;
 }

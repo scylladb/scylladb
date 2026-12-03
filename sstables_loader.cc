@@ -29,6 +29,7 @@
 #include "gms/inet_address.hh"
 #include "gms/feature_service.hh"
 #include "streaming/stream_mutation_fragments_cmd.hh"
+#include "streaming/stream_mutation_fragments_reader.hh"
 #include "streaming/stream_reason.hh"
 #include "readers/mutation_fragment_v1_stream.hh"
 #include "locator/abstract_replication_strategy.hh"
@@ -510,25 +511,26 @@ future<> sstable_streamer::stream_sstable_mutations(streaming::plan_id ops_uuid,
     size_t num_partitions_processed = 0;
     size_t num_bytes_read = 0;
     auto permit = co_await _db.obtain_reader_permit(_table, "sstables_loader::load_and_stream()", db::no_timeout, {});
-    auto reader = mutation_fragment_v1_stream(_table.make_streaming_reader(s, std::move(permit), pr, sst_set, gc_clock::now()));
+    // Old nodes only understand v1 fragments.
+    const auto fragment_format = _db.features().stream_mutation_fragments_v2 ? streaming::stream_mutation_fragments_format::v2 : streaming::stream_mutation_fragments_format::v1;
+    auto reader = streaming::stream_mutation_fragments_reader(_table.make_streaming_reader(s, std::move(permit), pr, sst_set, gc_clock::now()), fragment_format);
     std::exception_ptr eptr;
     bool failed = false;
 
     try {
-        while (auto mf = co_await reader()) {
-            bool is_partition_start = mf->is_partition_start();
+        while (auto f = co_await reader()) {
+            bool is_partition_start = bool(f->partition_start_token);
             if (is_partition_start) {
                 ++num_partitions_processed;
-                auto& start = mf->as_partition_start();
-                const auto& current_dk = start.key();
+                const auto& token = *f->partition_start_token;
 
-                current_targets = get_endpoints(current_dk.token());
-                llog.trace("load_and_stream: ops_uuid={}, current_dk={}, current_targets={}", ops_uuid,
-                        current_dk.token(), current_targets);
+                current_targets = get_endpoints(token);
+                llog.trace("load_and_stream: ops_uuid={}, token={}, current_targets={}", ops_uuid,
+                        token, current_targets);
                 for (auto& node : current_targets) {
                     if (!metas.contains(node)) {
                         auto [sink, source] = co_await _ms.make_sink_and_source_for_stream_mutation_fragments(reader.schema()->version(),
-                                ops_uuid, cf_id, estimated_partitions, reason, service::default_session_id, node);
+                                ops_uuid, cf_id, estimated_partitions, reason, service::default_session_id, node, fragment_format);
                         bool abort_supported = _ms.supports_load_and_stream_abort_rpc_message();
                         llog.debug("load_and_stream: ops_uuid={}, make sink and source for node={}", ops_uuid, node);
                         metas.emplace(node, send_meta_data(node, std::move(sink), std::move(source), abort_supported));
@@ -536,7 +538,7 @@ future<> sstable_streamer::stream_sstable_mutations(streaming::plan_id ops_uuid,
                     }
                 }
             }
-            frozen_mutation_fragment fmf = freeze(*s, *mf);
+            const frozen_mutation_fragment& fmf = f->fragment;
             num_bytes_read += fmf.representation().size();
             co_await coroutine::parallel_for_each(current_targets, [&metas, &fmf, is_partition_start] (const locator::host_id& node) {
                 return metas.at(node).send(fmf, is_partition_start);

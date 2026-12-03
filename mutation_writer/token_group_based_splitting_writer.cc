@@ -94,6 +94,12 @@ public:
         return write(mutation_fragment_v2(*_schema, _permit, std::move(pe)));
     }
 
+    future<> consume(full_partition&& fp) {
+        return maybe_switch_to_new_writer(fp.key().token()).then([this, fp = std::move(fp)] () mutable {
+            return write(mutation_fragment_v2(*_schema, _permit, std::move(fp)));
+        });
+    }
+
     future<> consume_end_of_stream() {
         if (_current_writer) {
             return _current_writer->consume_end_of_stream();

@@ -21,6 +21,7 @@
 #include "test/lib/mutation_assertions.hh"
 #include "test/lib/mutation_source_test.hh"
 #include "test/lib/random_utils.hh"
+#include "test/lib/key_utils.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "types/map.hh"
 
@@ -126,6 +127,56 @@ SEASTAR_THREAD_TEST_CASE(test_frozen_mutation_fragment) {
             }
         }
     });
+}
+
+static void check_frozen_mutation_fragments_v2(const schema_ptr& s, tests::reader_concurrency_semaphore_wrapper& semaphore, utils::chunked_vector<mutation> muts,
+        size_t& full_partitions) {
+    auto rd = make_mutation_reader_from_mutations(s, semaphore.make_permit(), std::move(muts));
+    auto close_rd = deferred_close(rd);
+    auto permit = semaphore.make_permit();
+    while (auto mf = rd().get()) {
+        full_partitions += mf->is_full_partition();
+        auto refrozen_mf = freeze(*s, *mf).unfreeze(*s, permit);
+        if (!mf->equal(*s, refrozen_mf)) {
+            BOOST_FAIL(fmt::format("Expected {} got {}", mutation_fragment_v2::printer(*s, *mf), mutation_fragment_v2::printer(*s, refrozen_mf)));
+        }
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_frozen_mutation_fragment_v2) {
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    size_t full_partitions = 0;
+    for_each_mutation([&] (const mutation& m) {
+        check_frozen_mutation_fragments_v2(m.schema(), semaphore, {m}, full_partitions);
+    });
+
+    // Partitions of all shapes a schema without clustering columns allows,
+    // read as full_partition fragments.
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("pk", utf8_type, column_kind::partition_key)
+            .with_column("v", utf8_type)
+            .build();
+    const auto& v = *s->get_column_definition("v");
+    const auto empty_ck = clustering_key::make_empty();
+    auto keys = tests::generate_partition_keys(4, s);
+    utils::chunked_vector<mutation> muts;
+    // live row with marker
+    muts.emplace_back(s, keys[0]);
+    muts.back().partition().apply_insert(*s, empty_ck, 1);
+    muts.back().set_clustered_cell(empty_ck, v, atomic_cell::make_live(*utf8_type, 1, serialized("a")));
+    // row without marker, and partition tombstone
+    muts.emplace_back(s, keys[1]);
+    muts.back().partition().apply(tombstone(1, gc_clock::now()));
+    muts.back().set_clustered_cell(empty_ck, v, atomic_cell::make_live(*utf8_type, 2, serialized("b")));
+    // partition tombstone only
+    muts.emplace_back(s, keys[2]);
+    muts.back().partition().apply(tombstone(3, gc_clock::now()));
+    // row tombstone only
+    muts.emplace_back(s, keys[3]);
+    muts.back().partition().apply_delete(*s, empty_ck, tombstone(4, gc_clock::now()));
+    full_partitions = 0;
+    check_frozen_mutation_fragments_v2(s, semaphore, std::move(muts), full_partitions);
+    BOOST_REQUIRE_EQUAL(full_partitions, 4);
 }
 
 SEASTAR_TEST_CASE(test_deserialization_using_wrong_schema_throws) {

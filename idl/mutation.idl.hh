@@ -177,7 +177,13 @@ class mutation_fragment stub [[writable]] {
                    partition_start, partition_end> fragment;
 };
 
+class full_partition stub [[writable]] {
+    partition_key key;
+    tombstone partition_tombstone;
+    utils::chunked_vector<deletable_row> rows; // at most one, with an empty key
+};
+
 class mutation_fragment_v2 stub [[writable]] {
     std::variant<clustering_row, static_row, range_tombstone_change,
-                   partition_start, partition_end> fragment;
+                   partition_start, partition_end, full_partition> fragment;
 };

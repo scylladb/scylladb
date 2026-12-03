@@ -209,6 +209,9 @@ public:
     gms::feature cluster_config { *this, "CLUSTER_CONFIG"sv };
     // Restore persists tablet transitions and a topology request that older nodes fail to parse.
     gms::feature tablet_aware_restore { *this, "TABLET_AWARE_RESTORE"sv };
+    // STREAM_MUTATION_FRAGMENTS can carry v2 fragments (stream_mutation_fragments_format::v2),
+    // including full_partition ones.
+    gms::feature stream_mutation_fragments_v2 { *this, "STREAM_MUTATION_FRAGMENTS_V2"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

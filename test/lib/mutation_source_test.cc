@@ -2779,7 +2779,7 @@ void for_each_schema_change(std::function<void(schema_ptr, const utils::chunked_
 
 static bool compare_readers(const schema& s, mutation_reader& authority, mutation_reader_assertions& tested) {
     bool empty = true;
-    while (auto expected = authority().get()) {
+    while (auto expected = read_in_regular_form(authority).get()) {
         tested.produces(s, *expected);
         empty = false;
     }

@@ -81,6 +81,108 @@ struct fmt::formatter<range_tombstone_change> : fmt::formatter<string_view> {
     }
 };
 
+// Mutation fragment which represents an entire partition of a schema without
+// clustering columns. It is equivalent to the fragment sequence
+//
+//   partition_start clustering_row? partition_end
+//
+// where the optional clustering row has an empty clustering key.
+//
+// A partition of such a schema cannot hold anything else (no static row, no
+// range tombstones), so this fragment can carry all of its content. Emitting
+// one fragment instead of three saves the per-fragment costs of the stream:
+// allocation, memory accounting, buffering and consumer dispatch.
+//
+// Readers of schemas without clustering columns emit their partitions as
+// full_partition fragments, see mutation_reader. Consumers must be prepared to
+// see partitions of such schemas in both forms.
+class full_partition final {
+    partition_start _start;
+    std::optional<clustering_row> _row;
+public:
+    explicit full_partition(partition_start start)
+        : _start(std::move(start))
+    { }
+    full_partition(partition_start start, clustering_row row)
+        : _start(std::move(start))
+        , _row(std::move(row))
+    { }
+    full_partition(const schema& s, const full_partition& o)
+        : _start(o._start)
+    {
+        if (o._row) {
+            _row.emplace(s, *o._row);
+        }
+    }
+
+    partition_start& start() { return _start; }
+    const partition_start& start() const { return _start; }
+    partition_start&& take_start() && { return std::move(_start); }
+
+    dht::decorated_key& key() { return _start.key(); }
+    const dht::decorated_key& key() const { return _start.key(); }
+    tombstone& partition_tombstone() { return _start.partition_tombstone(); }
+    const tombstone& partition_tombstone() const { return _start.partition_tombstone(); }
+
+    bool has_clustering_row() const { return bool(_row); }
+    // Requirements: has_clustering_row()
+    clustering_row& row() { return *_row; }
+    const clustering_row& row() const { return *_row; }
+    std::optional<clustering_row>& row_opt() { return _row; }
+    const std::optional<clustering_row>& row_opt() const { return _row; }
+    std::optional<clustering_row>&& take_row() && { return std::move(_row); }
+
+    // Merges a clustering row into the partition.
+    // The row must have an empty clustering key.
+    void apply(const schema& s, clustering_row&& cr) {
+        if (_row) {
+            _row->apply(s, std::move(cr));
+        } else {
+            _row.emplace(std::move(cr));
+        }
+    }
+    void apply(const schema& s, full_partition&& o) {
+        _start.partition_tombstone().apply(o._start.partition_tombstone());
+        if (o._row) {
+            apply(s, std::move(*o._row));
+        }
+    }
+
+    position_in_partition_view position() const {
+        return _start.position();
+    }
+
+    size_t external_memory_usage(const schema& s) const {
+        return _start.external_memory_usage(s) + (_row ? _row->external_memory_usage(s) : 0);
+    }
+    size_t memory_usage(const schema& s) const {
+        return sizeof(full_partition) + external_memory_usage(s);
+    }
+
+    bool equal(const schema& s, const full_partition& o) const {
+        if (!_start.equal(s, o._start) || bool(_row) != bool(o._row)) {
+            return false;
+        }
+        return !_row || _row->equal(s, *o._row);
+    }
+
+    class printer {
+        const schema& _schema;
+        const full_partition& _full_partition;
+    public:
+        printer(const schema& s, const full_partition& fp) : _schema(s), _full_partition(fp) { }
+        printer(const printer&) = delete;
+        printer(printer&&) = delete;
+
+        friend fmt::formatter<printer>;
+    };
+    friend fmt::formatter<printer>;
+};
+
+template <> struct fmt::formatter<full_partition::printer> : fmt::formatter<string_view> {
+    auto format(const full_partition::printer&, fmt::format_context& ctx) const -> decltype(ctx.out());
+};
+
 template<typename T, typename ReturnType>
 concept MutationFragmentConsumerV2 =
     requires(T& t,
@@ -88,12 +190,14 @@ concept MutationFragmentConsumerV2 =
             clustering_row cr,
             range_tombstone_change rt_chg,
             partition_start ph,
-            partition_end pe) {
+            partition_end pe,
+            full_partition fp) {
         { t.consume(std::move(sr)) } -> std::same_as<ReturnType>;
         { t.consume(std::move(cr)) } -> std::same_as<ReturnType>;
         { t.consume(std::move(rt_chg)) } -> std::same_as<ReturnType>;
         { t.consume(std::move(ph)) } -> std::same_as<ReturnType>;
         { t.consume(std::move(pe)) } -> std::same_as<ReturnType>;
+        { t.consume(std::move(fp)) } -> std::same_as<ReturnType>;
     };
 
 template<typename T, typename ReturnType>
@@ -103,12 +207,14 @@ concept MutationFragmentVisitorV2 =
             const clustering_row& cr,
             const range_tombstone_change& rt,
             const partition_start& ph,
-            const partition_end& eop) {
+            const partition_end& eop,
+            const full_partition& fp) {
         { t(sr) } -> std::same_as<ReturnType>;
         { t(cr) } -> std::same_as<ReturnType>;
         { t(rt) } -> std::same_as<ReturnType>;
         { t(ph) } -> std::same_as<ReturnType>;
         { t(eop) } -> std::same_as<ReturnType>;
+        { t(fp) } -> std::same_as<ReturnType>;
     };
 
 class mutation_fragment_v2 {
@@ -119,24 +225,42 @@ public:
         range_tombstone_change,
         partition_start,
         partition_end,
+        full_partition,
     };
 private:
+    // Allocated with only as much room for the union as its active member
+    // needs (see allocate_data()), so small fragments (e.g. partition_end)
+    // don't pay for the largest member.
     struct data {
-        data(reader_permit permit, kind _kind) :  _memory(permit.consume_memory()), _kind(_kind) { }
+        data(reader_permit permit, kind _kind, uint16_t allocation_size)
+            : _memory(permit.consume_memory()), _kind(_kind), _allocation_size(allocation_size) { }
         ~data() { }
 
         reader_permit::resource_units _memory;
         kind _kind;
+        uint16_t _allocation_size;
         union {
             static_row _static_row;
             clustering_row _clustering_row;
             range_tombstone_change _range_tombstone_chg;
             partition_start _partition_start;
             partition_end _partition_end;
+            ::full_partition _full_partition;
         };
     };
+    struct data_deleter {
+        void operator()(data* d) const noexcept {
+            const auto size = d->_allocation_size;
+            d->~data();
+            // Sized deallocation: the allocation is not sizeof(data) bytes.
+            ::operator delete(static_cast<void*>(d), size);
+        }
+    };
+    using data_ptr = std::unique_ptr<data, data_deleter>;
+    static size_t allocation_size(kind k) noexcept;
+    static data_ptr allocate_data(reader_permit permit, kind k);
 private:
-    std::unique_ptr<data> _data;
+    data_ptr _data;
 
     mutation_fragment_v2() = default;
     explicit operator bool() const noexcept { return bool(_data); }
@@ -150,7 +274,7 @@ public:
 
     template<typename... Args>
     mutation_fragment_v2(clustering_row_tag_t, const schema& s, reader_permit permit, Args&&... args)
-        : _data(std::make_unique<data>(std::move(permit), kind::clustering_row))
+        : _data(allocate_data(std::move(permit), kind::clustering_row))
     {
         new (&_data->_clustering_row) clustering_row(std::forward<Args>(args)...);
         _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
@@ -161,9 +285,10 @@ public:
     mutation_fragment_v2(const schema& s, reader_permit permit, range_tombstone_change&& r);
     mutation_fragment_v2(const schema& s, reader_permit permit, partition_start&& r);
     mutation_fragment_v2(const schema& s, reader_permit permit, partition_end&& r);
+    mutation_fragment_v2(const schema& s, reader_permit permit, full_partition&& r);
 
     mutation_fragment_v2(const schema& s, reader_permit permit, const mutation_fragment_v2& o)
-        : _data(std::make_unique<data>(std::move(permit), o._data->_kind)) {
+        : _data(allocate_data(std::move(permit), o._data->_kind)) {
         switch (o._data->_kind) {
             case kind::static_row:
                 new (&_data->_static_row) static_row(s, o._data->_static_row);
@@ -179,6 +304,9 @@ public:
                 break;
             case kind::partition_end:
                 new (&_data->_partition_end) partition_end(o._data->_partition_end);
+                break;
+            case kind::full_partition:
+                new (&_data->_full_partition) full_partition(s, o._data->_full_partition);
                 break;
         }
         _data->_memory.reset_to(o._data->_memory.resources());
@@ -215,6 +343,7 @@ public:
     bool is_range_tombstone_change() const { return _data->_kind == kind::range_tombstone_change; }
     bool is_partition_start() const { return _data->_kind == kind::partition_start; }
     bool is_end_of_partition() const { return _data->_kind == kind::partition_end; }
+    bool is_full_partition() const { return _data->_kind == kind::full_partition; }
 
     void mutate_as_static_row(const schema& s, std::invocable<static_row&> auto&& fn) {
         fn(_data->_static_row);
@@ -232,18 +361,35 @@ public:
         fn(_data->_partition_start);
         _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
     }
+    void mutate_as_full_partition(const schema& s, std::invocable<full_partition&> auto&& fn) {
+        fn(_data->_full_partition);
+        _data->_memory.reset_to(reader_resources::with_memory(calculate_memory_usage(s)));
+    }
+
+    // Converts a full_partition fragment, in place, into the partition_start
+    // fragment of the regular form of the partition, and returns the clustering
+    // row (if any) that has to follow it. The partition_end is left to the caller.
+    // Requirements: is_full_partition()
+    std::optional<clustering_row> split_full_partition(const schema& s);
+
+    // Converts a partition_start fragment, in place, into a full_partition
+    // fragment with no clustering row.
+    // Requirements: is_partition_start()
+    void convert_to_full_partition(const schema& s);
 
     static_row&& as_static_row() && { return std::move(_data->_static_row); }
     clustering_row&& as_clustering_row() && { return std::move(_data->_clustering_row); }
     range_tombstone_change&& as_range_tombstone_change() && { return std::move(_data->_range_tombstone_chg); }
     partition_start&& as_partition_start() && { return std::move(_data->_partition_start); }
     partition_end&& as_end_of_partition() && { return std::move(_data->_partition_end); }
+    full_partition&& as_full_partition() && { return std::move(_data->_full_partition); }
 
     const static_row& as_static_row() const & { return _data->_static_row; }
     const clustering_row& as_clustering_row() const & { return _data->_clustering_row; }
     const range_tombstone_change& as_range_tombstone_change() const & { return _data->_range_tombstone_chg; }
     const partition_start& as_partition_start() const & { return _data->_partition_start; }
     const partition_end& as_end_of_partition() const & { return _data->_partition_end; }
+    const full_partition& as_full_partition() const & { return _data->_full_partition; }
 
     // Requirements: mergeable_with(mf)
     void apply(const schema& s, mutation_fragment_v2&& mf);
@@ -263,6 +409,8 @@ public:
             return consumer.consume(std::move(_data->_partition_start));
         case kind::partition_end:
             return consumer.consume(std::move(_data->_partition_end));
+        case kind::full_partition:
+            return consumer.consume(std::move(_data->_full_partition));
         }
         abort();
     }
@@ -281,6 +429,8 @@ public:
             return visitor(as_partition_start());
         case kind::partition_end:
             return visitor(as_end_of_partition());
+        case kind::full_partition:
+            return visitor(as_full_partition());
         }
         abort();
     }
@@ -308,6 +458,8 @@ public:
             return as_partition_start().equal(s, other.as_partition_start());
         case kind::partition_end:
             return as_end_of_partition().equal(s, other.as_end_of_partition());
+        case kind::full_partition:
+            return as_full_partition().equal(s, other.as_full_partition());
         }
         abort();
     }
@@ -342,7 +494,7 @@ public:
 
 private:
     size_t calculate_memory_usage(const schema& s) const {
-        return sizeof(data) + visit([&s] (auto& mf) -> size_t { return mf.external_memory_usage(s); });
+        return _data->_allocation_size + visit([&s] (auto& mf) -> size_t { return mf.external_memory_usage(s); });
     }
 };
 
@@ -371,6 +523,9 @@ template <> struct fmt::formatter<mutation_fragment_v2::kind> : fmt::formatter<s
             break;
         case mutation_fragment_v2::kind::partition_end:
             name = "partition end";
+            break;
+        case mutation_fragment_v2::kind::full_partition:
+            name = "full partition";
             break;
         }
         return formatter<string_view>::format(name, ctx);

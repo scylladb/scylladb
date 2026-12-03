@@ -41,6 +41,11 @@ public:     // consume() methods need to be visible to concepts like MutationFra
         _rt_assembler.on_end_of_stream();
         return wrap(std::move(mf));
     }
+    mutation_fragment_opt consume(full_partition fp) {
+        // mutation_fragment has no such kind: emit the partition in the regular form.
+        unpop_in_regular_form(_reader, std::move(fp));
+        return std::move(_reader.pop_mutation_fragment()).consume(*this);
+    }
 private:
     future<mutation_fragment_opt> read_from_underlying() {
         auto mfp = co_await _reader();

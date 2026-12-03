@@ -235,6 +235,11 @@ private:
     streamed_mutation::forwarding _fwd_sm;
     mutation_reader::forwarding _fwd_mr;
 private:
+    // Both partition_start and full_partition fragments start a partition.
+    static const dht::decorated_key& partition_key_of(const mutation_fragment_v2& mf) {
+        return mf.is_full_partition() ? mf.as_full_partition().key() : mf.as_partition_start().key();
+    }
+    void split_full_partition(reader_and_fragment& rf);
     future<mutation_fragment_batch_opt> maybe_produce_batch();
     void maybe_add_readers_at_partition_boundary();
     void maybe_add_readers(const std::optional<dht::ring_position_view>& pos);
@@ -330,6 +335,17 @@ void mutation_reader_merger::add_readers(std::vector<mutation_reader> new_reader
     }
 }
 
+// Converts the full_partition fragment into a partition_start, and puts back the
+// rest of the partition into the reader, so it can be merged with the other readers.
+void mutation_reader_merger::split_full_partition(reader_and_fragment& rf) {
+    auto row = rf.fragment.split_full_partition(*_schema);
+    auto& rd = *rf.reader;
+    rd.unpop_mutation_fragment(mutation_fragment_v2(*_schema, rd.permit(), partition_end{}));
+    if (row) {
+        rd.unpop_mutation_fragment(mutation_fragment_v2(*_schema, rd.permit(), std::move(*row)));
+    }
+}
+
 struct mutation_reader_merger::reader_heap_compare {
     const schema& s;
 
@@ -339,7 +355,7 @@ struct mutation_reader_merger::reader_heap_compare {
 
     bool operator()(const mutation_reader_merger::reader_and_fragment& a, const mutation_reader_merger::reader_and_fragment& b) {
         // Invert comparison as this is a max-heap.
-        return b.fragment.as_partition_start().key().less_compare(s, a.fragment.as_partition_start().key());
+        return partition_key_of(b.fragment).less_compare(s, partition_key_of(a.fragment));
     }
 };
 
@@ -368,7 +384,7 @@ void mutation_reader_merger::maybe_add_readers_at_partition_boundary() {
         if (_reader_heap.empty()) {
             maybe_add_readers(std::nullopt);
         } else {
-            maybe_add_readers(_reader_heap.front().fragment.as_partition_start().key());
+            maybe_add_readers(partition_key_of(_reader_heap.front().fragment));
         }
     }
 }
@@ -393,7 +409,7 @@ future<mutation_reader_merger::needs_merge> mutation_reader_merger::prepare_one(
         reader_and_last_fragment_kind rk, reader_galloping reader_galloping) {
     return (*rk.reader)().then([this, rk, reader_galloping] (mutation_fragment_v2_opt mfo) {
         if (mfo) {
-            if (mfo->is_partition_start()) {
+            if (mfo->is_partition_start() || mfo->is_full_partition()) {
                 _reader_heap.emplace_back(rk.reader, std::move(*mfo));
                 std::ranges::push_heap(_reader_heap, reader_heap_compare(*_schema));
             } else {
@@ -534,7 +550,7 @@ future<mutation_fragment_batch_opt> mutation_reader_merger::maybe_produce_batch(
         }
 
         auto key = [] (const merger_vector<reader_and_fragment>& heap) -> const dht::decorated_key& {
-            return heap.front().fragment.as_partition_start().key();
+            return partition_key_of(heap.front().fragment);
         };
 
         do {
@@ -545,6 +561,24 @@ future<mutation_fragment_batch_opt> mutation_reader_merger::maybe_produce_batch(
             _reader_heap.pop_back();
         }
         while (!_reader_heap.empty() && key(_fragment_heap).equal(*_schema, key(_reader_heap)));
+        if (std::ranges::all_of(_fragment_heap, [] (const reader_and_fragment& rf) { return rf.fragment.is_full_partition(); })) {
+            // Entire partitions from several readers: mutation_fragment_merger
+            // merges them into a single full_partition, no need to split them.
+            for (auto& rf : _fragment_heap) {
+                _current.emplace_back(std::move(rf.fragment), &*rf.reader);
+                _next.emplace_back(rf.reader, mutation_fragment_v2::kind::partition_end);
+            }
+            _fragment_heap.clear();
+            _gallop_mode_hits = 0;
+            return make_ready_future<mutation_fragment_batch_opt>(_current);
+        }
+        if (_fragment_heap.size() > 1) {
+            for (auto& rf : _fragment_heap) {
+                if (rf.fragment.is_full_partition()) {
+                    split_full_partition(rf);
+                }
+            }
+        }
         if (_fragment_heap.size() == 1) {
             _single_reader = { _fragment_heap.back().reader, mutation_fragment_v2::kind::partition_start };
             _current.emplace_back(std::move(_fragment_heap.back().fragment), &*_single_reader.reader);
@@ -895,6 +929,12 @@ class clustering_order_reader_merger {
                 return make_ready_future<>();
             }
 
+            if (mf->is_full_partition()) [[unlikely]] {
+                // This merger works on the regular form of partitions.
+                unpop_in_regular_form(it->reader, std::move(it->reader.pop_mutation_fragment()).as_full_partition());
+                return peek_reader(it);
+            }
+
             if (mf->is_partition_start()) {
                 // We assume there are no partition tombstones.
                 // This should have been checked before opening the reader.
@@ -955,10 +995,10 @@ class clustering_order_reader_merger {
         return _galloping_reader->reader.peek().then([this] (mutation_fragment_v2* mf) {
             bool erase = false;
             if (mf) {
-                if (mf->is_partition_start()) {
+                if (mf->is_partition_start() || mf->is_full_partition()) {
                     on_internal_error(mrlog, format(
                             "clustering_order_reader_merger: double `partition start' encountered"
-                            " in partition {} during read.", mf->as_partition_start().key()));
+                            " in partition {} during read.", mf->is_partition_start() ? mf->as_partition_start().key() : mf->as_full_partition().key()));
                 }
 
                 if (mf->is_static_row()) {

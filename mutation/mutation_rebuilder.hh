@@ -92,6 +92,14 @@ public:
     stop_iteration consume(partition_end) {
         return consume_end_of_partition();
     }
+    stop_iteration consume(full_partition fp) {
+        consume_new_partition(fp.key());
+        consume(fp.partition_tombstone());
+        if (fp.has_clustering_row()) {
+            consume(std::move(fp.row()));
+        }
+        return consume_end_of_partition();
+    }
     stop_iteration consume(mutation_fragment_v2&& mf) {
         return std::move(mf).consume(*this);
     }

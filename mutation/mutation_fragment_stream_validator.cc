@@ -102,19 +102,24 @@ mutation_fragment_stream_validator::validate(mutation_fragment_v2::kind kind, st
 
     auto valid = true;
 
+    // A full_partition fragment is an entire partition, so it is valid where a
+    // partition_start is, and after it the stream is where it is after a partition_end.
+    const auto starts_partition = kind == mutation_fragment_v2::kind::partition_start || kind == mutation_fragment_v2::kind::full_partition;
+
     // Check fragment kind order
     switch (_prev_kind) {
         case mutation_fragment_v2::kind::partition_start:
-            valid = kind != mutation_fragment_v2::kind::partition_start;
+            valid = !starts_partition;
             break;
         case mutation_fragment_v2::kind::static_row: // fall-through
         case mutation_fragment_v2::kind::clustering_row: // fall-through
         case mutation_fragment_v2::kind::range_tombstone_change:
-            valid = kind != mutation_fragment_v2::kind::partition_start &&
+            valid = !starts_partition &&
                     kind != mutation_fragment_v2::kind::static_row;
             break;
-        case mutation_fragment_v2::kind::partition_end:
-            valid = kind == mutation_fragment_v2::kind::partition_start;
+        case mutation_fragment_v2::kind::partition_end: // fall-through
+        case mutation_fragment_v2::kind::full_partition:
+            valid = starts_partition;
             break;
     }
     if (!valid) {
@@ -124,7 +129,7 @@ mutation_fragment_stream_validator::validate(mutation_fragment_v2::kind kind, st
                 _prev_kind));
     }
 
-    if (pos && _prev_kind != mutation_fragment_v2::kind::partition_end) {
+    if (pos && _prev_kind != mutation_fragment_v2::kind::partition_end && _prev_kind != mutation_fragment_v2::kind::full_partition) {
         auto cmp = position_in_partition::tri_compare(_schema);
         auto res = cmp(_prev_pos, *pos);
         if (_prev_kind == mutation_fragment_v2::kind::range_tombstone_change) {
@@ -143,7 +148,9 @@ mutation_fragment_stream_validator::validate(mutation_fragment_v2::kind kind, st
     }
 
     _prev_kind = kind;
-    if (pos) {
+    if (kind == mutation_fragment_v2::kind::full_partition) {
+        _prev_pos = position_in_partition(position_in_partition::end_of_partition_tag_t{});
+    } else if (pos) {
         _prev_pos = *pos;
     } else {
         switch (kind) {
@@ -160,7 +167,8 @@ mutation_fragment_stream_validator::validate(mutation_fragment_v2::kind kind, st
                     _prev_pos = position_in_partition(position_in_partition::before_clustering_row_tag_t{}, clustering_key::make_empty());
                 }
                 break;
-            case mutation_fragment_v2::kind::partition_end:
+            case mutation_fragment_v2::kind::partition_end: // fall-through
+            case mutation_fragment_v2::kind::full_partition:
                 _prev_pos = position_in_partition(position_in_partition::end_of_partition_tag_t{});
                 break;
         }
@@ -202,7 +210,7 @@ mutation_fragment_stream_validator::operator()(mutation_fragment::kind kind) {
 
 mutation_fragment_stream_validator::validation_result
 mutation_fragment_stream_validator::on_end_of_stream() {
-    if (_prev_kind == mutation_fragment_v2::kind::partition_end) {
+    if (_prev_kind == mutation_fragment_v2::kind::partition_end || _prev_kind == mutation_fragment_v2::kind::full_partition) {
         return validation_result::valid();
     }
     return validation_result::invalid(format("invalid end-of-stream, last partition{} was not closed, last fragment was {}",

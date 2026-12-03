@@ -150,6 +150,14 @@ public:
     future<> consume(clustering_row&& cr);
     future<> consume(range_tombstone_change&& rt);
     future<> consume(partition_end&& pe);
+    // Splits the partition by the regular form, the buckets coalesce it again.
+    future<> consume(full_partition fp) {
+        co_await consume(std::move(fp.start()));
+        if (fp.has_clustering_row()) {
+            co_await consume(std::move(fp.row()));
+        }
+        co_await consume(partition_end{});
+    }
 
     future<> consume_end_of_stream() {
         return parallel_for_each(_buckets, [] (auto& b) {

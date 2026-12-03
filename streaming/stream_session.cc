@@ -121,16 +121,19 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
     ms.register_stream_mutation_fragments([this, &as] (const rpc::client_info& cinfo, streaming::plan_id plan_id, table_schema_version schema_id, table_id cf_id, uint64_t estimated_partitions,
             rpc::optional<stream_reason> reason_opt,
             rpc::source<frozen_mutation_fragment, rpc::optional<stream_mutation_fragments_cmd>> source,
-            rpc::optional<service::session_id> session) {
+            rpc::optional<service::session_id> session,
+            rpc::optional<stream_mutation_fragments_format> format_opt) {
         auto from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
         auto cpu_id = cinfo.retrieve_auxiliary<uint32_t>("src_cpu_id");
 
         auto src = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
 
         auto reason = reason_opt ? *reason_opt: stream_reason::unspecified;
+        // Senders which don't pass the format send v1 fragments.
+        auto fragment_format = format_opt.value_or(stream_mutation_fragments_format::v1);
         service::frozen_topology_guard topo_guard = session.value_or(service::default_session_id);
         sslog.trace("Got stream_mutation_fragments from {} reason {}, session {}", from, int(reason), session);
-        return _mm.local().get_schema_for_write(schema_id, src, cpu_id, _ms.local(), as).then([this, from, estimated_partitions, plan_id, cf_id, source, reason, topo_guard, &as] (schema_ptr s) mutable {
+        return _mm.local().get_schema_for_write(schema_id, src, cpu_id, _ms.local(), as).then([this, from, estimated_partitions, plan_id, cf_id, source, reason, fragment_format, topo_guard, &as] (schema_ptr s) mutable {
             auto permit = _db.local().get_reader_concurrency_semaphore().make_tracking_only_permit(s, "stream-session", db::no_timeout, {});
             struct stream_mutation_fragments_cmd_status {
                 bool got_cmd = false;
@@ -148,9 +151,11 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
                 })));
             }
 
-            auto get_next_mutation_fragment = [guard = std::move(guard), &as, &sm = container(), &db = _db, source, plan_id, from, s, cmd_status, offstrategy_update, permit] () mutable {
+            // Returns the next fragment, still frozen in the format of the stream.
+            using frozen_fragment_opt = std::optional<frozen_mutation_fragment>;
+            auto get_next_frozen_fragment = [guard = std::move(guard), &as, &sm = container(), &db = _db, source, plan_id, from, cmd_status, offstrategy_update] () mutable {
                 guard.check();
-                return source().then([&sm, &db, &guard, &as, plan_id, from, s, cmd_status, offstrategy_update, permit] (std::optional<std::tuple<frozen_mutation_fragment, rpc::optional<stream_mutation_fragments_cmd>>> opt) mutable {
+                return source().then([&sm, &db, &guard, &as, plan_id, from, cmd_status, offstrategy_update] (std::optional<std::tuple<frozen_mutation_fragment, rpc::optional<stream_mutation_fragments_cmd>>> opt) mutable {
                     if (opt) {
                         auto cmd = std::get<1>(*opt);
                         if (cmd) {
@@ -159,19 +164,18 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
                             case stream_mutation_fragments_cmd::mutation_fragment_data:
                                 break;
                             case stream_mutation_fragments_cmd::error:
-                                return make_exception_future<mutation_fragment_opt>(std::runtime_error("Sender failed"));
+                                return make_exception_future<frozen_fragment_opt>(std::runtime_error("Sender failed"));
                             case stream_mutation_fragments_cmd::abort:
-                                return make_exception_future<mutation_fragment_opt>(rpc::canceled_error());
+                                return make_exception_future<frozen_fragment_opt>(rpc::canceled_error());
                             case stream_mutation_fragments_cmd::end_of_stream:
                                 cmd_status->got_end_of_stream = true;
-                                return make_ready_future<mutation_fragment_opt>();
+                                return make_ready_future<frozen_fragment_opt>();
                             default:
-                                return make_exception_future<mutation_fragment_opt>(std::runtime_error("Sender sent wrong cmd"));
+                                return make_exception_future<frozen_fragment_opt>(std::runtime_error("Sender sent wrong cmd"));
                             }
                         }
                         frozen_mutation_fragment& fmf = std::get<0>(*opt);
                         auto sz = fmf.representation().size();
-                        auto mf = fmf.unfreeze(*s, permit);
                         sm.local().update_progress(plan_id, from, progress_info::direction::IN, sz);
                         offstrategy_update->update();
 
@@ -184,7 +188,7 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
                                 co_await sleep_abortable(std::chrono::milliseconds(5), as_);
                             }
                             sslog.info("stream_mutation_fragments: released");
-                        }).then([mf = std::move(mf), &db] () mutable {
+                        }).then([fmf = std::move(fmf), &db] () mutable {
                             if (utils::get_local_injector().is_enabled("stream_mutation_fragments_rx_error")) {
                                 sslog.info("stream_mutation_fragments_rx_error: throw");
                                 throw std::runtime_error("stream_mutation_fragments_rx_error");
@@ -192,17 +196,40 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
                             if (db.local().is_in_critical_disk_utilization_mode()) {
                                 throw replica::critical_disk_utilization_exception("rejected streamed mutation fragment");
                             }
-                            return mutation_fragment_opt(std::move(mf));
+                            return frozen_fragment_opt(std::move(fmf));
                         });
                     } else {
                         // If the sender has sent stream_mutation_fragments_cmd it means it is
                         // a node that understands the new protocol. It must send end_of_stream
                         // before close the stream.
                         if (cmd_status->got_cmd && !cmd_status->got_end_of_stream) {
-                            return make_exception_future<mutation_fragment_opt>(std::runtime_error("Sender did not sent end_of_stream"));
+                            return make_exception_future<frozen_fragment_opt>(std::runtime_error("Sender did not sent end_of_stream"));
                         }
-                        return make_ready_future<mutation_fragment_opt>();
+                        return make_ready_future<frozen_fragment_opt>();
                     }
+                });
+            };
+            auto make_receiving_reader = [&] () -> mutation_reader {
+                if (fragment_format != stream_mutation_fragments_format::v1 && fragment_format != stream_mutation_fragments_format::v2) {
+                    throw std::runtime_error(format("Sender sent unknown fragment format {}", int(fragment_format)));
+                }
+                if (fragment_format == stream_mutation_fragments_format::v2) {
+                    return make_generating_reader(s, permit, [get_next_frozen_fragment = std::move(get_next_frozen_fragment), s, permit] () mutable {
+                        return get_next_frozen_fragment().then([s, permit] (frozen_fragment_opt fmf) -> mutation_fragment_v2_opt {
+                            if (!fmf) {
+                                return std::nullopt;
+                            }
+                            return frozen_mutation_fragment_v2(std::move(*fmf).representation()).unfreeze(*s, permit);
+                        });
+                    });
+                }
+                return make_generating_reader_v1(s, permit, [get_next_frozen_fragment = std::move(get_next_frozen_fragment), s, permit] () mutable {
+                    return get_next_frozen_fragment().then([s, permit] (frozen_fragment_opt fmf) -> mutation_fragment_opt {
+                        if (!fmf) {
+                            return std::nullopt;
+                        }
+                        return fmf->unfreeze(*s, permit);
+                    });
                 });
             };
           auto sink = _ms.local().make_sink_for_stream_mutation_fragments(source);
@@ -216,7 +243,7 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
             auto op = table.stream_in_progress();
             auto sharder_ptr = std::make_unique<dht::auto_refreshing_sharder>(table.shared_from_this());
             auto& sharder = *sharder_ptr;
-            auto result_handling_cont = [this, s, plan_id, from, sink, estimated_partitions, log_done, cf_id, sh_ptr = std::move(sharder_ptr)] (future<uint64_t> f) mutable -> future<> {
+            auto result_handling_cont = [this, s, plan_id, from, sink, estimated_partitions, log_done, cf_id, fragment_format, sh_ptr = std::move(sharder_ptr)] (future<uint64_t> f) mutable -> future<> {
                 auto& db = _db;
                 auto& mm = _mm;
                 auto status = stream_mutation_fragments_status::ok;
@@ -263,8 +290,9 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
                     received_partitions = f.get();
                 }
                 if (received_partitions) {
-                    sslog.info("[Stream #{}] Write to sstable for ks={}, cf={}, estimated_partitions={}, received_partitions={}",
-                            plan_id, s->ks_name(), s->cf_name(), estimated_partitions, received_partitions);
+                    sslog.info("[Stream #{}] Write to sstable for ks={}, cf={}, estimated_partitions={}, received_partitions={}, fragment_format={}",
+                            plan_id, s->ks_name(), s->cf_name(), estimated_partitions, received_partitions,
+                            fragment_format == stream_mutation_fragments_format::v2 ? "v2" : "v1");
                 }
                 if (status == stream_mutation_fragments_status::error) {
                     try {
@@ -282,7 +310,7 @@ void stream_manager::init_messaging_service_handler(abort_source& as) {
             //FIXME: discarded future.
             (void)do_with(std::move(result_handling_cont), [&] (auto& result_handling) {
                 return mutation_writer::distribute_reader_and_consume_on_shards(s, sharder,
-                    make_generating_reader_v1(s, permit, std::move(get_next_mutation_fragment)),
+                    make_receiving_reader(),
                     make_streaming_consumer(estimated_partitions, reason, topo_guard),
                     std::move(op)
                 ).then_wrapped(std::ref(result_handling)).handle_exception([s, plan_id, from, sink] (std::exception_ptr ep) mutable -> future<> {

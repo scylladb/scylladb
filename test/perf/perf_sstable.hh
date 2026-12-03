@@ -21,6 +21,8 @@
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/test_services.hh"
 #include "test/lib/random_utils.hh"
+#include "readers/generating.hh"
+#include "mutation/frozen_mutation.hh"
 #include <boost/accumulators/framework/accumulator_set.hpp>
 #include <boost/accumulators/framework/features.hpp>
 #include <boost/accumulators/statistics/mean.hpp>
@@ -99,6 +101,7 @@ public:
         sstring dir;
         compaction::compaction_strategy_type compaction_strategy;
         api::timestamp_type timestamp_range;
+        sstring stream_variant;
     };
 
 private:
@@ -178,18 +181,67 @@ private:
                                                         streamed_mutation::forwarding::no,
                                                         mutation_reader::forwarding::no);
         }
-        auto frag_stream = mutation_fragment_v1_stream{std::move(reader)};
         size_t num_partitions_processed = 0;
-        while (auto frag = co_await frag_stream()) {
-            if (frag->is_partition_start()) {
-                ++num_partitions_processed;
+        size_t frozen_bytes = 0;
+        if (_cfg.stream_variant == "read") {
+            co_await reader.consume_pausable([&] (mutation_fragment_v2 mf) {
+                num_partitions_processed += mf.is_partition_start() || mf.is_full_partition();
+                return stop_iteration::no;
+            });
+            co_await reader.close();
+        } else if (_cfg.stream_variant == "v1") {
+            // Sender and receiver of stream_mutation_fragments, without the RPC.
+            auto frag_stream = mutation_fragment_v1_stream{std::move(reader)};
+            auto permit = _env.make_reader_permit();
+            auto rx = make_generating_reader_v1(s, permit, [&] () -> future<mutation_fragment_opt> {
+                auto frag = co_await frag_stream();
+                if (!frag) {
+                    co_return std::nullopt;
+                }
+                if (frag->is_partition_start()) {
+                    ++num_partitions_processed;
+                }
+                auto fmf = freeze(*s, *frag);
+                frozen_bytes += fmf.representation().size();
+                co_return fmf.unfreeze(*s, permit);
+            });
+            co_await rx.consume_pausable([] (mutation_fragment_v2) { return stop_iteration::no; });
+            co_await rx.close();
+            co_await frag_stream.close();
+        } else if (_cfg.stream_variant == "v2-regular" || _cfg.stream_variant == "v2-full") {
+            const bool regular = _cfg.stream_variant == "v2-regular";
+            auto permit = _env.make_reader_permit();
+            auto rx = make_generating_reader(s, permit, [&] () -> future<mutation_fragment_v2_opt> {
+                auto frag = regular ? co_await read_in_regular_form(reader) : co_await reader();
+                if (!frag) {
+                    co_return std::nullopt;
+                }
+                if (frag->is_partition_start() || frag->is_full_partition()) {
+                    ++num_partitions_processed;
+                }
+                auto fmf = freeze(*s, *frag);
+                frozen_bytes += fmf.representation().size();
+                co_return fmf.unfreeze(*s, permit);
+            });
+            co_await rx.consume_pausable([] (mutation_fragment_v2) { return stop_iteration::no; });
+            co_await rx.close();
+            co_await reader.close();
+        } else {
+            auto frag_stream = mutation_fragment_v1_stream{std::move(reader)};
+            while (auto frag = co_await frag_stream()) {
+                if (frag->is_partition_start()) {
+                    ++num_partitions_processed;
+                }
+                auto frozen_frag = freeze(*s, *frag);
             }
-            auto frozen_frag = freeze(*s, *frag);
+            co_await frag_stream.close();
         }
-        co_await frag_stream.close();
 
         const auto end = perf_sstable_test_env::now();
         const auto duration = std::chrono::duration<double>(end - start).count();
+        if (frozen_bytes) {
+            fmt::print(std::cerr, "frozen bytes per partition: {:.1f}\n", double(frozen_bytes) / num_partitions_processed);
+        }
         co_return num_partitions_processed / duration;
     }
 
@@ -276,6 +328,8 @@ public:
                 tasks::task_manager tm;
                 auto cm = make_lw_shared<compaction::compaction_manager>(tm, compaction::compaction_manager::for_testing_tag{});
                 auto cf = make_lw_shared<replica::column_family>(s, env.make_table_config(), make_lw_shared<replica::storage_options>(), *cm, nullptr, env.manager(), cl_stats, tracker, nullptr);
+                auto stop_cm = defer([cm] () noexcept { cm->stop().get(); });
+                auto stop_cf = defer([cf] () noexcept { cf->stop().get(); });
 
                 auto start = perf_sstable_test_env::now();
 

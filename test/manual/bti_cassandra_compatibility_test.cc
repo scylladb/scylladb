@@ -475,6 +475,13 @@ void do_test(const test_config& cfg) {
                     _current_range_tombstone.reset();
                     _wr.consume_end_of_partition();
                 }
+                void consume(full_partition fp) {
+                    consume(std::move(fp.start()));
+                    if (fp.has_clustering_row()) {
+                        consume(std::move(fp.row()));
+                    }
+                    consume(partition_end{});
+                }
             };
             consumer c(wr, current_range_tombstone);
             std::move(*mfopt).consume(c);

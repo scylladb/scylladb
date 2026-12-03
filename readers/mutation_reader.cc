@@ -50,7 +50,7 @@ mutation_reader::~mutation_reader() {
 
 void mutation_reader::impl::clear_buffer_to_next_partition() {
     auto next_partition_start = std::find_if(_buffer.begin(), _buffer.end(), [] (const mutation_fragment_v2& mf) {
-        return mf.is_partition_start();
+        return mf.is_partition_start() || mf.is_full_partition();
     });
     _buffer.erase(_buffer.begin(), next_partition_start);
 
@@ -84,6 +84,15 @@ void mutation_reader::on_close_error(std::unique_ptr<impl> i, std::exception_ptr
     impl* ip = i.get();
     on_internal_error_noexcept(mrlog,
             format("Failed to close {} [{}]: permit {}: {}", typeid(*ip).name(), fmt::ptr(ip), ip->_permit.description(), ep));
+}
+
+void unpop_in_regular_form(mutation_reader& reader, full_partition fp) {
+    const auto& s = *reader.schema();
+    reader.unpop_mutation_fragment(mutation_fragment_v2(s, reader.permit(), partition_end{}));
+    if (fp.has_clustering_row()) {
+        reader.unpop_mutation_fragment(mutation_fragment_v2(s, reader.permit(), std::move(fp.row())));
+    }
+    reader.unpop_mutation_fragment(mutation_fragment_v2(s, reader.permit(), std::move(fp.start())));
 }
 
 future<mutation_opt> read_mutation_from_mutation_reader(mutation_reader& r) {

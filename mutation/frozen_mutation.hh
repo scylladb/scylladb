@@ -166,6 +166,7 @@ class frozen_mutation_fragment {
 public:
     explicit frozen_mutation_fragment(bytes_ostream bytes) : _bytes(std::move(bytes)) { }
     const bytes_ostream& representation() const { return _bytes; }
+    bytes_ostream&& representation() && { return std::move(_bytes); }
 
     mutation_fragment unfreeze(const schema& s, reader_permit permit);
 

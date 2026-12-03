@@ -32,6 +32,9 @@ public:
                             return _rd.next_partition();
                         }
                     }
+                    if (mf.is_full_partition() && !_filter(mf.as_full_partition().key())) {
+                        return make_ready_future<>();
+                    }
                     push_mutation_fragment(std::move(mf));
                     return make_ready_future<>();
                 }).then([this] {
