@@ -2546,6 +2546,16 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         return false;
     }
 
+    // Ends a node transition which can end a join. Only a join can preempt tablet migration,
+    // so go back to it while tablet transitions remain, otherwise clear the transition state.
+    void finish_node_transition(topology_mutation_builder& builder) const {
+        if (has_tablet_transitions()) {
+            builder.set_transition_state(topology::transition_state::tablet_migration);
+        } else {
+            builder.del_transition_state();
+        }
+    }
+
     // This function must not release and reacquire the guard, callers rely
     // on the fact that the block which calls this is atomic.
     std::variant<group0_guard, node_to_work_on> get_bootstrap_to_preempt_tablet_migration(group0_guard guard) {
@@ -4573,11 +4583,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     // Since after bootstrapping a new node some nodes lost some ranges they need to cleanup
                     muts = mark_nodes_as_cleanup_needed(node, false);
                     topology_mutation_builder builder(node.guard.write_timestamp());
-                    if (has_tablet_transitions()) {
-                        builder.set_transition_state(topology::transition_state::tablet_migration);
-                    } else {
-                        builder.del_transition_state();
-                    }
+                    finish_node_transition(builder);
                     builder.set_version(_topo_sm._topology.version + 1)
                            .with_node(node.id)
                            .set("node_state", node_state::normal);
@@ -4723,11 +4729,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
                     topology_mutation_builder builder(node.guard.write_timestamp());
                     cleanup_ignored_nodes_on_left(builder, node.id);
-                    if (has_tablet_transitions()) {
-                        builder.set_transition_state(topology::transition_state::tablet_migration);
-                    } else {
-                        builder.del_transition_state();
-                    }
+                    finish_node_transition(builder);
                     builder.with_node(node.id)
                             .set("node_state", node_state::left);
                     muts.push_back(builder.build());
