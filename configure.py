@@ -902,7 +902,7 @@ arg_parser.add_argument('--install-dependencies-only', action='store_true', defa
                         help="Install conan packages and exit")
 arg_parser.add_argument('--no-conan', dest='skip_conan', action='store_true', default=False,
                         help='Skip Conan and use the system-installed versions of the '
-                             'libraries it would provide; fail if any of them is missing')
+                             'libraries it would provide, whatever their version')
 arg_parser.add_argument('-h', '--help', action='store_true', help='show this help message and exit')
 args = arg_parser.parse_args()
 if args.help:
@@ -2167,13 +2167,6 @@ CONAN_PROXY_REMOTE_URL = 'https://nexus.scylladb.com/repository/scylladb-conan-p
 # Binary compatibility plugin, and where Conan loads it from in the Conan home.
 CONAN_COMPATIBILITY_PLUGIN = Path('dev/conan/compatibility.py')
 CONAN_COMPATIBILITY_PLUGIN_INSTALL_PATH = Path('extensions/plugins/compatibility/compatibility.py')
-# Conan packages that have no distribution package, and so no pkg-config file
-# to check when building without Conan: the libraries each of them provides.
-# For these, --no-conan only checks that every library can be found by
-# the compiler, as lib<name>.so or lib<name>.a; the version cannot be checked.
-CONAN_LIBRARY_ONLY_PACKAGES = {
-    'clock-bound': ['clockbound'],
-}
 
 
 def create_conan_home_dir() -> Path:
@@ -2301,75 +2294,7 @@ def install_conan_dependencies() -> ConanDependencies:
         })
 
 
-def conan_requirements():
-    """Return the (name, version) of every package that conanfile.py requires.
-
-    "conan inspect" only loads the recipe: it installs nothing and does not
-    contact the remotes.
-    """
-    inspect_result = subprocess.check_output(
-        [CONAN_EXECUTABLE, 'inspect', 'conanfile.py', '--format=json'],
-        cwd=curdir,
-        text=True)
-    requirements = []
-    for requirement in json.loads(inspect_result)['requires']:
-        # A reference is name/version[@user/channel][#revision].
-        name, _, version = requirement['ref'].partition('/')
-        requirements.append((name, re.split('[@#]', version)[0]))
-    return requirements
-
-
-def have_pkg_version(package, version):
-    """Check that pkg-config finds exactly this version of the package."""
-    return subprocess.call(['pkg-config', f'--exact-version={version}', package],
-                           stderr=subprocess.DEVNULL) == 0
-
-
-def have_system_library(library):
-    """Check that the compiler finds lib<library>.so or lib<library>.a."""
-    for extension in ('so', 'a'):
-        # The compiler prints the full path of a file found in its library
-        # search path, and the bare file name otherwise.
-        path = subprocess.check_output([args.cxx, f'-print-file-name=lib{library}.{extension}'], text=True).strip()
-        if os.path.isabs(path) and os.path.exists(path):
-            return True
-    return False
-
-
-def conan_system_packages():
-    """Return what replaces Conan's packages on the system: pkg-config names and bare libraries.
-
-    Fail unless every library Conan would provide is installed on the system.
-    A package is looked up through pkg-config and must be of the same version
-    that conanfile.py requires. A package in CONAN_LIBRARY_ONLY_PACKAGES has no
-    pkg-config file, so its libraries only have to be found by the compiler.
-    """
-    packages = []
-    libraries = []
-    rejected = []
-    for name, version in conan_requirements():
-        if name in CONAN_LIBRARY_ONLY_PACKAGES:
-            package_libraries = CONAN_LIBRARY_ONLY_PACKAGES[name]
-            missing = [library for library in package_libraries if not have_system_library(library)]
-            if missing:
-                rejected.append(f'{name} ({", ".join(f"lib{library}" for library in missing)})')
-            else:
-                libraries += package_libraries
-            continue
-        package = next((pkg for pkg in (name, f'lib{name}') if have_pkg_version(pkg, version)), None)
-        if package:
-            packages.append(package)
-        else:
-            rejected.append(f'{name} {version}')
-    if rejected:
-        print(f'--no-conan: system packages missing or of a different version: {", ".join(rejected)}',
-              file=sys.stderr)
-        sys.exit(1)
-    return packages, libraries
-
-
 if args.skip_conan:
-    system_packages, system_libraries = conan_system_packages()
     conan_dependencies = None
 else:
     conan_dependencies = install_conan_dependencies()
@@ -3005,7 +2930,9 @@ pkgs = ['libsystemd',
 # systems and by Lua on others.
 pkgs.append('lua53' if have_pkg('lua53') else 'lua')
 if args.skip_conan:
-    pkgs += system_packages
+    # The system's versions of the libraries that conanfile.py requires,
+    # whatever their version. Keep this list in sync with conanfile.py.
+    pkgs += ['libdeflate', 'libxxhash']
 
 
 libs = ' '.join([maybe_static(args.staticyamlcpp, '-lyaml-cpp'), '-latomic', '-lz', '-lsnappy', '-lcrypto',
@@ -3017,9 +2944,6 @@ libs = ' '.join([maybe_static(args.staticyamlcpp, '-lyaml-cpp'), '-latomic', '-l
                  maybe_static(args.staticboost, '-lboost_container'),
                  maybe_static(args.staticboost, '-lboost_date_time -lboost_regex -licuuc -licui18n'),
                 ])
-
-if args.skip_conan:
-    libs += ''.join(f' -l{library}' for library in system_libraries)
 
 user_cflags += " " + pkg_config('p11-kit-1', '--cflags')
 
