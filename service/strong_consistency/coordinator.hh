@@ -44,6 +44,7 @@ enum class read_type {
 
 struct need_redirect {
     locator::tablet_replica target;
+    int32_t required_replicas;
     locator::host_id_or_exception_callback on_forwarding_finished;
 };
 template <typename T = std::monostate>

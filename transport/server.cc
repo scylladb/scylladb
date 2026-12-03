@@ -690,7 +690,7 @@ future<forward_cql_execute_response> cql_forwarding_service::handle_forward_exec
 // does not answer, and on_forwarding_finished learns that `host` did not answer. Any other error
 // is returned unchanged.
 static std::exception_ptr translate_forwarding_error(std::exception_ptr eptr, locator::host_id host, bool is_write, db::consistency_level cl,
-        const locator::host_id_or_exception_callback& on_forwarding_finished) {
+        int32_t required_replicas, const locator::host_id_or_exception_callback& on_forwarding_finished) {
     if (try_catch<seastar::rpc::timeout_error>(eptr)) {
         clogger.debug("Forwarding CQL request to {} failed due to RPC timeout. Will return blanket timeout exception", host);
         if (on_forwarding_finished) {
@@ -698,9 +698,9 @@ static std::exception_ptr translate_forwarding_error(std::exception_ptr eptr, lo
         }
         return is_write
             ? std::make_exception_ptr(exceptions::mutation_write_timeout_exception(
-                format("Write request timed out while forwarding to {}", host), cl, 0, 1, db::write_type::SIMPLE))
+                format("Write request timed out while forwarding to {}", host), cl, 0, required_replicas, db::write_type::SIMPLE))
             : std::make_exception_ptr(exceptions::read_timeout_exception(
-                format("Read request timed out while forwarding to {}", host), cl, 0, 1, false));
+                format("Read request timed out while forwarding to {}", host), cl, 0, required_replicas, false));
     }
     if (try_catch<seastar::rpc::closed_error>(eptr)) {
         clogger.debug("Forwarding CQL request to {} failed due to RPC closed connection. Will return blanket failure exception", host);
@@ -709,9 +709,9 @@ static std::exception_ptr translate_forwarding_error(std::exception_ptr eptr, lo
         }
         return is_write
             ? std::make_exception_ptr(exceptions::mutation_write_failure_exception(
-                format("Write request failed while forwarding to {}", host), cl, 0, 1, 1, db::write_type::SIMPLE))
+                format("Write request failed while forwarding to {}", host), cl, 0, 1, required_replicas, db::write_type::SIMPLE))
             : std::make_exception_ptr(exceptions::read_failure_exception(
-                format("Read request failed while forwarding to {}", host), cl, 0, 1, 1, false));
+                format("Read request failed while forwarding to {}", host), cl, 0, 1, required_replicas, false));
     }
     clogger.debug("Forwarding CQL request to {} failed with an unexpected error: {}. Will return this error to the client", host, eptr);
     return eptr;
@@ -724,6 +724,7 @@ cql_processor::forward_cql(
     seastar::lowres_clock::time_point timeout,
     bool is_write,
     db::consistency_level cl,
+    int32_t required_replicas,
     uint16_t stream,
     tracing::trace_state_ptr trace_state,
     forward_cql_execute_request req,
@@ -740,7 +741,7 @@ cql_processor::forward_cql(
         auto response_fut = co_await coroutine::as_future(ser::forward_cql_rpc_verbs::send_forward_cql_execute(&_ms, current_host, timeout, current_shard, req));
 
         if (response_fut.failed()) {
-            co_return coroutine::exception(translate_forwarding_error(response_fut.get_exception(), current_host, is_write, cl, on_forwarding_finished));
+            co_return coroutine::exception(translate_forwarding_error(response_fut.get_exception(), current_host, is_write, cl, required_replicas, on_forwarding_finished));
         }
 
         auto response = response_fut.get();
@@ -787,7 +788,7 @@ cql_processor::forward_cql(
 
             auto prepare_fut = co_await coroutine::as_future(ser::forward_cql_rpc_verbs::send_forward_cql_prepare(&_ms, current_host, timeout, prepare_req));
             if (prepare_fut.failed()) {
-                co_return coroutine::exception(translate_forwarding_error(prepare_fut.get_exception(), current_host, is_write, cl, on_forwarding_finished));
+                co_return coroutine::exception(translate_forwarding_error(prepare_fut.get_exception(), current_host, is_write, cl, required_replicas, on_forwarding_finished));
             }
             auto [prepared_id, prepare_error] = prepare_fut.get();
 
@@ -2445,7 +2446,8 @@ cql_processor::process(uint16_t stream, request_reader in, service::client_state
 
             auto response = co_await forward_cql(
                 target_host, shard, (*bounce_msg)->timeout().value(), (*bounce_msg)->is_write().value(),
-                (*bounce_msg)->consistency().value(), stream, trace_state, std::move(req), get_abort_source(), (*bounce_msg)->on_forwarding_finished());
+                (*bounce_msg)->consistency().value(), (*bounce_msg)->required_replicas().value(), stream, trace_state, std::move(req),
+                get_abort_source(), (*bounce_msg)->on_forwarding_finished());
 
             co_return result_with_foreign_response_ptr(std::move(response));
         }
