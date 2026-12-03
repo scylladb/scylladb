@@ -1029,6 +1029,10 @@ sstring object_storage_snapshot_ref_name(std::string_view tag, generation_type g
     return fmt::format("refs/snapshot-{}/{}", tag, gen);
 }
 
+sstring object_storage_backup_ref_name(std::string_view backup_id, generation_type gen) {
+    return fmt::format("refs/backups/{}/{}", backup_id, gen);
+}
+
 future<> delete_object_storage_snapshot_ref(object_storage_client& client, object_name ref_name) {
     co_await client.delete_object(ref_name);
     sstlog.debug("Deleted snapshot reference {}", ref_name.str());
