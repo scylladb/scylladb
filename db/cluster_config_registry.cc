@@ -278,6 +278,20 @@ constexpr std::array registry_options = {
         .valid_range = integer_range{.min = 0, .max = int64_t(1) << 40},
     },
     option{
+        .name = option_name::object_storage_page_cache_hit_filter_size_in_kb,
+        .description = "The object storage page cache records the hits of its pages, for choosing which pages to evict. To save "
+                "writes, each shard records a page's hits only once in each round of eviction: it remembers the pages whose hits "
+                "it recorded in a Bloom filter, of about 1.2 bytes per page, sized for as many pages as its cache can hold - but "
+                "in at most this much memory, in KiB, per shard. The filter needs to hold the distinct pages which are hit in a "
+                "round of eviction; the hits of the pages beyond it are recorded every time. The filter is also emptied when it "
+                "is older than an eighth of the time for which the cache keeps a page which isn't read, so that a page which is "
+                "read all the time doesn't seem to have been hit long ago. 0 means to record every hit",
+        .scopes = node_oriented_scopes,
+        .default_value = int64_t(16384),
+        // At most 2^40 KiB, so that the filter's size in bits fits in 64 bits.
+        .valid_range = integer_range{.min = 0, .max = int64_t(1) << 40},
+    },
+    option{
         .name = option_name::object_storage_page_cache_space_amplification_limit,
         .description = "The most disk space which the object storage page cache's sstables take, as a multiple of the space which "
                 "its pages need, before the cache compacts them to free the space of the pages of deleted sstables. A lower limit "

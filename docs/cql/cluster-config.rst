@@ -409,6 +409,14 @@ Available options
        ``object_storage_page_cache_disk_fraction`` is set too, the lower limit applies. ``0``
        means no such limit. Default: ``0``. See
        :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
+   * - ``object_storage_page_cache_hit_filter_size_in_kb``
+     - integer
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The most memory, in KiB, in which each shard of the object storage page cache
+       remembers the pages whose reads it recorded, in about 1.2 bytes per page, so that it
+       records each page's read only once in a round of eviction. ``0`` records every read.
+       Default: ``16384`` (16 MiB). See
+       :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
    * - ``object_storage_page_cache_space_amplification_limit``
      - float
      - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
