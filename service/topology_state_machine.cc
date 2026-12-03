@@ -419,6 +419,12 @@ future<std::optional<utils::UUID>> topology_state_machine::find_queued_prepare_m
     });
 }
 
+future<bool> topology_state_machine::is_cdc_switch_to_tablet_streams_queued(db::system_keyspace& sys_ks) const {
+    auto id = co_await find_queued_global_request(_topology, sys_ks, global_topology_request::switch_cdc_logs_to_tablet_streams,
+            [] (const auto&) { return true; });
+    co_return id.has_value();
+}
+
 void topology_state_machine::generate_cancel_request_update(utils::chunked_vector<canonical_mutation>& muts,
                                                             gms::feature_service& features,
                                                             const group0_guard& guard,
