@@ -14,12 +14,14 @@
 #pragma once
 
 #include <optional>
+#include <set>
 #include <vector>
 #include <seastar/core/condition-variable.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/metrics_registration.hh>
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/shared_mutex.hh>
+#include "db/cluster_config_manager.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
 #include "sstables/component_type.hh"
@@ -94,6 +96,16 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // starts, and flushes pagecache_hits as needed (see flush_if_needed()).
     condition_variable _background_wakeup;
     std::optional<future<>> _background_fiber;
+
+    // The cluster config manager, from which caches_flushes() reads the
+    // object_storage_page_cache_populate_on_flush option of each table, while
+    // it is plugged in (see plug_cluster_config()).
+    cluster_config_manager* _cluster_config = nullptr;
+    // Logs each table's changes of the option, on shard 0: the tables for
+    // which it is true, by keyspace and name - so that a table which never
+    // set it, as most don't, isn't logged.
+    std::optional<cluster_config_manager::config_callback_registration> _populate_on_flush_logger;
+    std::set<std::pair<sstring, sstring>> _tables_caching_flushes;
     bool _stopping = false;
     // Whether the background fiber should recount the cache (see
     // recount_cache()), because evict_other_sstables() deleted pages without
@@ -172,6 +184,11 @@ public:
     void start(scheduling_group sg);
     future<> drain() noexcept;
     future<> stop() noexcept;
+    // Plugs in the cluster config manager, after it starts, and unplugs it,
+    // before it stops - on every shard. While it is plugged in,
+    // caches_flushes() reads the option of each table.
+    void plug_cluster_config(cluster_config_manager& ccm);
+    future<> unplug_cluster_config() noexcept;
 
     virtual future<> put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) override;
@@ -192,6 +209,11 @@ public:
     virtual future<> evict_sstable(sstables::sstable_id sst) override;
     virtual future<> evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) override;
     virtual future<> copy_sstable_from_shard(sstables::sstable_id sst, shard_id from) override;
+    // Whether the table's object_storage_page_cache_populate_on_flush option,
+    // which may be set for the table, its keyspace or the cluster, is true.
+    // False while the cluster config manager isn't plugged in - while the
+    // node starts, before the manager does, and while it stops.
+    virtual bool caches_flushes(const ::schema& s) const noexcept override;
 
     // The number of bytes in this shard's cache.
     uint64_t cached_bytes() const noexcept {

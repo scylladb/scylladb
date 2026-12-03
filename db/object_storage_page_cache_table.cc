@@ -19,6 +19,7 @@
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/core/metrics.hh>
 #include "db/object_storage_page_cache_table.hh"
+#include "db/cluster_config_registry.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db_clock.hh"
@@ -308,6 +309,54 @@ object_storage_page_cache_table::object_storage_page_cache_table(replica::databa
 
 object_storage_page_cache_table::~object_storage_page_cache_table() = default;
 
+bool object_storage_page_cache_table::caches_flushes(const ::schema& s) const noexcept {
+    if (!_cluster_config) {
+        return false;
+    }
+    try {
+        const auto* opt = cluster_config_registry::find(cluster_config_registry::option_name::object_storage_page_cache_populate_on_flush);
+        return _cluster_config->resolve_boolean_config(*opt, cluster_config_manager::lookup_context{
+                .keyspace_name = s.ks_name(),
+                .table_name = s.cf_name(),
+        });
+    } catch (...) {
+        // Not caching a flush is harmless.
+        pclogger.warn("Failed to read the object_storage_page_cache_populate_on_flush option of {}.{}: {}",
+                s.ks_name(), s.cf_name(), std::current_exception());
+        return false;
+    }
+}
+
+void object_storage_page_cache_table::plug_cluster_config(cluster_config_manager& ccm) {
+    _cluster_config = &ccm;
+    // The manager delivers each table's value of the option when it starts,
+    // and then whenever it changes - after it installed the new value, which
+    // caches_flushes() then reads. Logged on one shard, but each shard gets
+    // its own delivery.
+    if (this_shard_id() == 0) {
+        const auto* opt = cluster_config_registry::find(cluster_config_registry::option_name::object_storage_page_cache_populate_on_flush);
+        _populate_on_flush_logger = ccm.register_config_callback(sstring(opt->name),
+                [this] (const cluster_config_registry::option& opt, const cluster_config_manager::lookup_context& ctx, std::optional<sstring> value) {
+            auto table = std::make_pair(ctx.keyspace_name.value_or(""), ctx.table_name.value_or(""));
+            bool enabled = cluster_config_registry::to_boolean(opt, value);
+            if (enabled ? _tables_caching_flushes.insert(table).second : _tables_caching_flushes.erase(table) > 0) {
+                pclogger.info("Caching on flush to the object storage page cache is {} for {}.{}",
+                        enabled ? "enabled" : "disabled", table.first, table.second);
+            }
+            return make_ready_future<>();
+        });
+    }
+}
+
+future<> object_storage_page_cache_table::unplug_cluster_config() noexcept {
+    if (_populate_on_flush_logger) {
+        co_await _populate_on_flush_logger->stop();
+        _populate_on_flush_logger.reset();
+        _tables_caching_flushes.clear();
+    }
+    _cluster_config = nullptr;
+}
+
 // The cache writes its tables by applying mutations to them directly,
 // not with internal CQL statements: a statement adds the cost of its
 // execution, and of the coordinator's write path - in a benchmark, writing
@@ -350,9 +399,9 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
     // cache's disk is full - the write waits for memory, and so does the
     // read which caches the page, as a write would - until the read's
     // timeout, after which the page isn't cached. The pages which a
-    // compaction copies are written without memtables (see
-    // copied_pages_writer_impl): a flush may wait for compactions, so a
-    // compaction mustn't wait here for the memory which only flushes free.
+    // compaction or a memtable flush copies are written without memtables
+    // (see copied_pages_writer_impl), so a flush never waits here for the
+    // memory which only it can free.
     co_await apply(hits_mutation(this_shard(), sst.uuid(), component_code, int64_t(offset),
             int32_t(data.size()), std::nullopt), timeout);
     // If the page's write fails, the failure is passed on only after the
@@ -1269,6 +1318,12 @@ void object_storage_page_cache_table::register_metrics() {
                 sm::description("Bytes of the pages which compaction wrote and copied to the object storage page cache")).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.compaction_errors; },
                 sm::description("Failures of compaction to find which data of its input sstables was in the object storage page cache, or to copy pages to it"), {operation("compaction")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_flush_copies", [this] { return _stats.flush_copied_pages; },
+                sm::description("Pages which memtable flushes wrote and copied to the object storage page cache")).set_skip_when_empty(),
+        sm::make_counter("page_cache_flush_copied_bytes", [this] { return _stats.flush_copied_bytes; },
+                sm::description("Bytes of the pages which memtable flushes wrote and copied to the object storage page cache")).set_skip_when_empty(),
+        sm::make_counter("page_cache_errors", [this] { return _stats.flush_errors; },
+                sm::description("Failures of memtable flushes to copy pages to the object storage page cache"), {operation("flush")}).set_skip_when_empty(),
     });
 }
 

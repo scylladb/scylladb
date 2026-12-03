@@ -161,9 +161,9 @@ static temporary_buffer<char> make_page(char fill, size_t size = 4096) {
 }
 
 // Copies pages of the sstable's Data component to the cache, with the given
-// last hit, through a copied_pages_writer - as compaction does: "count"
-// pages of 4096 bytes filled with "fill", the first at "first", and each
-// one after the previous one.
+// last hit, through a copied_pages_writer - as compaction and caching on
+// flush do: "count" pages of 4096 bytes filled with "fill", the first at
+// "first", and each one after the previous one.
 static void copy_pages(db::object_storage_page_cache_table& cache, sstables::sstable_id sst, uint64_t first, size_t count,
         char fill, std::optional<db_clock::time_point> last_hit) {
     auto writer = cache.make_copied_pages_writer(sst, Data);
@@ -245,9 +245,9 @@ SEASTAR_TEST_CASE(test_page_cache_put_page_write_error_counts_hits_row) {
 // When the memory of user writes, in which the cache's tables are written,
 // is full, put_page() - and the read which caches the page - waits for it, as
 // a write would, until the read's timeout, and caches the page when there is
-// memory again. But a copied_pages_writer, which a compaction uses to cache
-// the pages it copies, doesn't wait: a flush, which frees this memory, may
-// wait for the compaction.
+// memory again. But a copied_pages_writer, which a memtable flush uses to
+// cache the pages it writes, doesn't wait: the flush would wait for the
+// memory which only it can free.
 SEASTAR_TEST_CASE(test_page_cache_put_page_waits_for_memory) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
@@ -1563,6 +1563,11 @@ public:
     virtual future<> copy_sstable_from_shard(sstables::sstable_id, shard_id) override {
         throw std::logic_error("unsupported operation on fake_page_cache");
     }
+    // Whether memtable flushes are cached.
+    bool flushes = true;
+    virtual bool caches_flushes(const schema&) const noexcept override {
+        return flushes;
+    }
 };
 
 // An object in a fake object store, which records the byte range of every
@@ -2798,8 +2803,8 @@ static std::set<std::string> table_files(replica::table& table) {
     return files;
 }
 
-// A copied_pages_writer writes the pages which compaction copies to the
-// cache directly to sstables of the cache's tables - one
+// A copied_pages_writer writes the pages which compaction and caching on
+// flush copy to the cache directly to sstables of the cache's tables - one
 // of pagecache and one of pagecache_hits - rather than through memtables
 // (see "Copies without memtables" in docs/dev/object_storage_page_cache.md).
 // The pages are cached only when it finishes; if it is closed before, none
@@ -3614,6 +3619,47 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_output_registry) {
     BOOST_REQUIRE(!sstables::page_cache_compaction_output::find(sst));
 }
 
+// A memtable flush copies all the pages of the sstable it writes to the
+// cache, with the last hit which it is given - and counts them as copied by a
+// flush, not by a compaction.
+SEASTAR_THREAD_TEST_CASE(test_page_cache_flush_copies_all_pages) {
+    auto s = compaction_test_schema();
+    auto keys = sorted_keys(*s, 2);
+    auto bytes = test_bytes(10000);
+    fake_page_cache cache;
+    auto flush = make_lw_shared<sstables::page_cache_compaction>(cache, s);
+    flush->set_all_hot(hit1);
+    auto output = flush->make_output(new_sstable_id());
+    BOOST_REQUIRE(output->is_flush());
+    // An uncompressed Data component, cached in 4 KiB pages.
+    output->set_data_compression(nullptr);
+    auto start = position_in_partition::for_partition_start();
+    auto end = position_in_partition::after_all_clustered_rows();
+    output->on_data_fragment(keys[0], start, 0);
+    output->on_data_fragment(keys[0], row(*s, 1), 100);
+    output->on_data_fragment(keys[0], end, 9000);
+    output->on_data_fragment(keys[1], start, 9100);
+    output->on_data_fragment(keys[1], end, 9900);
+    output->on_data_end(10000);
+    std::vector<temporary_buffer<char>> written;
+    write_and_close(sstables::make_page_cache_compaction_sink(data_sink(std::make_unique<seastar::util::memory_data_sink>(written)),
+            output, Data, nullptr, [] { return false; }), bytes);
+
+    // Check that all the bytes were written, and that every page was copied,
+    // with the flush's last hit, without looking up anything in the cache.
+    BOOST_REQUIRE(joined(written) == bytes);
+    BOOST_REQUIRE_EQUAL(cache.pages.size(), 3);
+    for (uint64_t offset : {0, 4096, 8192}) {
+        BOOST_REQUIRE(cache.data_page(offset) == bytes.substr(offset, 4096));
+        BOOST_REQUIRE(cache.data_last_hit(offset) == hit1);
+    }
+    BOOST_REQUIRE_EQUAL(cache.reads, 0);
+    // Check that the copies are counted as a flush's.
+    BOOST_REQUIRE_EQUAL(cache.get_stats().flush_copied_pages, 3);
+    BOOST_REQUIRE_EQUAL(cache.get_stats().flush_copied_bytes, 10000);
+    BOOST_REQUIRE_EQUAL(cache.get_stats().compaction_copied_pages, 0);
+}
+
 // A write monitor which gives the writer an output of the object storage
 // page cache.
 class page_cache_output_monitor final : public sstables::write_monitor {
@@ -3672,17 +3718,24 @@ SEASTAR_TEST_CASE(test_page_cache_output_keeps_sstable_contents) {
                 auto components = version == sstable_version_types::me
                         ? std::vector{Data, sstables::component_type::Index}
                         : std::vector{Data, sstables::component_type::Partitions, sstables::component_type::Rows};
-                // A compaction's output, of which nothing is hot.
-                fake_page_cache cache;
-                auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
-                page_cache_output_monitor monitor(compaction->make_output(new_sstable_id()));
-                auto with_output = write(&monitor);
-                // Check that the components are the same.
-                BOOST_REQUIRE_EQUAL(with_output->uses_physical_positions(),
-                        version == sstable_version_types::mu && compression.get_algorithm() != compression_parameters::algorithm::none);
-                for (auto type : components) {
-                    BOOST_REQUIRE_EQUAL(with_output->get_components_digests().map.at(type),
-                            without_output->get_components_digests().map.at(type));
+                // A compaction's output, of which nothing is hot, and a
+                // memtable flush's output, all of whose data is hot, so every
+                // index entry is marked.
+                for (bool flush : {false, true}) {
+                    fake_page_cache cache;
+                    auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
+                    if (flush) {
+                        compaction->set_all_hot(hit1);
+                    }
+                    page_cache_output_monitor monitor(compaction->make_output(new_sstable_id()));
+                    auto with_output = write(&monitor);
+                    // Check that the components are the same.
+                    BOOST_REQUIRE_EQUAL(with_output->uses_physical_positions(),
+                            version == sstable_version_types::mu && compression.get_algorithm() != compression_parameters::algorithm::none);
+                    for (auto type : components) {
+                        BOOST_REQUIRE_EQUAL(with_output->get_components_digests().map.at(type),
+                                without_output->get_components_digests().map.at(type));
+                    }
                 }
             }
         }

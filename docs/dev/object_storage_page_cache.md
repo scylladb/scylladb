@@ -20,9 +20,9 @@ crash is harmless.
   component is a `tinyint`, a fixed code of the sstable component (see
   `encode_component()`), in this table and in `pagecache_hits`. Each
   component of an sstable has a partition of its own: every lookup reads
-  pages of one component, and the pages which a compaction copies to the
-  cache are written to an sstable of this table for each component (see
-  "Copies without memtables"), which the bloom filters then keep the
+  pages of one component, and the pages which a compaction or a flush copies
+  to the cache are written to an sstable of this table for each component
+  (see "Copies without memtables"), which the bloom filters then keep the
   lookups of the other components from reading. Dropping the pages of an
   sstable takes a partition tombstone for each component.
 * `system_cache.pagecache_hits`: a small row for each cached page, with the
@@ -46,9 +46,9 @@ sstable is deleted:
   failure between the two writes leaves a row without a page, which is
   harmless - and the eviction of a page doesn't come between these two
   writes: pages are evicted only when their sstable is deleted, after the
-  reads which cache its pages ended. The pages which a compaction copies
-  are added in an sstable after the sstable of their rows (see "Copies
-  without memtables").
+  reads which cache its pages ended. The pages which a compaction or a
+  flush copies are added in an sstable after the sstable of their rows (see
+  "Copies without memtables").
 * A crash loses what the memtables hold, and when memtables take too much
   memory, the largest is flushed - almost always `pagecache`'s - so the rows
   of `pagecache_hits` could stay in memory for long, while their pages were
@@ -190,8 +190,8 @@ components read through a file which all the reads of the sstable share,
 which has no timeout, so they wait until there is memory.) A read which
 finds its pages in the cache records their hits in `pagecache_hits`, whose
 writes wait for memory in the same way - they are only memtable writes,
-which are flushed later, in the background. The pages which compactions copy
-don't use this memory (see "Copies without memtables").
+which are flushed later, in the background. The pages which compactions and
+flushes copy don't use this memory (see "Copies without memtables").
 
 ## Eviction
 
@@ -407,19 +407,80 @@ The copying is approximate, so the cache doesn't keep exactly what it held:
   which the compaction exhausted, and reads then cache, and hit, its pages
   directly. A compaction which replaces its inputs only when it ends, such as
   a major compaction of a large table, may lose more.
-* sstables which aren't written by compaction - by repair, streaming, or a
-  tablet's migration to another node - start with nothing cached.
+* sstables which aren't written by compaction, or by a memtable flush with
+  caching on flush enabled (see "Caching on flush" below) - by repair,
+  streaming, or a tablet's migration to another node - start with nothing
+  cached.
+
+## Caching on flush
+
+A workload which reads data soon after writing it would read it from the object
+store after every memtable flush: memtables are flushed directly to the object
+store. So with caching on flush, which is disabled by default, a flush caches
+all the pages of the sstable which it writes, as it writes them, with the same
+machinery as compaction-resistant caching: `make_page_cache_flush_output()`
+makes an output, which the flush's write monitor gives the sstable writer,
+whose data is all hot.
+
+The flushed pages are cached as if they were hit when the flush started
+(`make_page_cache_flush_output()`), as recently as the pages which reads hit
+then. A table caches flushes only because its reads are mostly of data
+written recently, so data written a minute ago is as likely to be read as data
+read a minute ago.
+
+It is enabled per table, by the `object_storage_page_cache_populate_on_flush`
+cluster config option (default false), which a table may take from its own
+setting, its keyspace's or the cluster's (see
+[cluster config](cluster_config.md)). Each flush reads the option of its table,
+through the cluster config manager, which is plugged into the cache after it
+starts and unplugged before it stops
+(`object_storage_page_cache_table::caches_flushes()`); while it isn't plugged
+in - while the node starts and stops - flushes aren't cached. The cache logs,
+on shard 0, when the option becomes true for a table, and when it becomes false
+again.
+
+The cost of caching on flush is local disk writes, which is why it is
+disabled by default. The cache copies all the
+data which flushes write, and since all the pages of the flushed sstables are
+cached, compaction-resistant caching then copies the output of each compaction
+of them as well. The cache's table is itself an LSM table, which writes each
+byte it caches several times: when its memtable is flushed, and in its own
+compactions, which rewrite it as evictions replace the cache's contents (see
+its compaction strategy). So a keyspace on object storage writes to the local
+disk several times as much as it would if it were on the local disk - in a
+benchmark of a bulk load, about 2.6 times as much, and the load, until its
+compactions finished, took more than twice as long. When the local disk can't
+keep up, the cache slows the flushes down, as it would a keyspace on the local
+disk: a flush writes the pages which it copies directly to sstables of the
+cache's tables, at the pace of the local disk (see "Copies without
+memtables"). Moreover, much of what is copied is wasted: in a benchmark of a
+bulk load, most of the pages copied to the cache were evicted again, before
+any read, when their sstable was compacted away. And the cache has no size
+limit, while compaction copies the flushed pages to the sstables which it
+writes, all of whose data is then cached - so the cache keeps all of the
+table's data. Without caching
+on flush, compaction still copies the pages which reads cached, so the cost
+of the cache grows with what reads cache, rather than with all that is written.
+
+So caching on flush suits workloads which mostly read data written recently -
+such as a message queue, whose messages are read soon after they are written,
+perhaps several times, or time series which read the last hours - and workloads
+which can't tolerate the reads from the object store, and the slow warm-up, of
+data right after it was loaded; it doesn't suit write-heavy workloads, bulk
+loads, and workloads which write much more than they read back.
 
 ## Copies without memtables
 
-The pages which a compaction copies to the cache aren't written through
-memtables, as the pages which reads cache are, but directly to sstables of
-the cache's tables (`object_storage_page_cache::copied_pages_writer`).
+The pages which a compaction or a flush copies to the cache aren't written
+through memtables, as the pages which reads cache are, but directly to sstables
+of the cache's tables (`object_storage_page_cache::copied_pages_writer`).
 Through memtables, they could deadlock: the cache's tables are written in the
 memory of user writes, in which a write waits when it is full, until flushes
-free some - and a flush may wait for its table's compactions, when the table
-has too many sstables
-(`compaction_manager::maybe_wait_for_sstable_count_reduction()`).
+free some. A flush which copies pages would wait for the memory which only it
+can free, holding the permit which the other flushes need; and a flush may also
+wait for its table's compactions, when the table has too many sstables
+(`compaction_manager::maybe_wait_for_sstable_count_reduction()`), whose copies
+would wait for that memory too.
 
 The pages of each component come in offset order - the order of the keys of
 both tables - so the copy of a component writes them, as they come, to two
@@ -427,11 +488,11 @@ sstables of one partition each: one of `pagecache_hits`, with the pages' rows,
 and one of `pagecache`, with the pages (this is why each component has a
 partition of its own in `pagecache`). It holds only the buffers of the two
 sstable writers, whatever the size of the component, and if the local disk is
-slower than the compaction, it slows it down. When the component ends, the
-copy adds the two sstables to their tables, the one of `pagecache_hits`
-first, so that no page is without its row. They are sealed only then, so a
-crash before leaves nothing of them, and a failure deletes them: either way,
-none of the component's pages are cached.
+slower than the compaction or the flush, it slows them down. When the
+component ends, the copy adds the two sstables to their tables, the one of
+`pagecache_hits` first, so that no page is without its row. They are sealed
+only then, so a crash before leaves nothing of them, and a failure deletes
+them: either way, none of the component's pages are cached.
 
 The cache counts the pages' bytes as they are written, and subtracts them if
 they aren't cached after all. A count of the cache's bytes which starts in the
