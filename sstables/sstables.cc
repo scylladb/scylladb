@@ -89,6 +89,8 @@
 #include "reader_concurrency_semaphore.hh"
 #include "readers/mutation_source.hh"
 #include "readers/reversing.hh"
+#include "sstables/parquet/file_summary.hh"
+#include "sstables/parquet/sstable_reader.hh"
 #include "readers/forwardable.hh"
 #include "sstables/trie/bti_index.hh"
 #include "sstables/trie/bti_page_footer.hh"
@@ -2182,6 +2184,9 @@ future<> sstable::update_info_for_opened_data(sstable_open_config cfg) {
     }
     _data_file_size = st.st_size;
     _data_file_write_time = db_clock::from_time_t(st.st_mtime);
+    if (has_parquet_data_file(get_version())) {
+        co_await open_parquet_data_file();
+    }
 
   if (_index_file) {
     auto size = co_await _index_file.size();
@@ -2235,6 +2240,83 @@ future<> sstable::update_info_for_opened_data(sstable_open_config cfg) {
     }
 }
 
+future<> sstable::open_parquet_data_file() {
+    // The reader takes the column names from the serialization header,
+    // which does not hold for a dense table.
+    if (_schema->is_compact_table()) {
+        throw std::runtime_error(seastar::format("Cannot open sstable {} of version {}: compact storage table {}.{} is not supported",
+                get_filename(), get_version(), _schema->ks_name(), _schema->cf_name()));
+    }
+    const auto* entry = _components->scylla_metadata ? _components->scylla_metadata->get_parquet_data_file() : nullptr;
+    if (!entry) {
+        throw_malformed_sstable_exception("Scylla.db has no entry for the Parquet Data file", filename(component_type::Scylla));
+    }
+    if (entry->file_size != _data_file_size) {
+        throw_malformed_sstable_exception(seastar::format("the Data file has {} bytes, Scylla.db says {}", _data_file_size, entry->file_size),
+                filename(component_type::Data));
+    }
+    // Another shard may have read the footer already. Then the components
+    // are that shard's, and they are only read here.
+    if (!_components->parquet_summary) {
+        // With ignore_component_digest_mismatch, a footer checksum mismatch
+        // is a warning, as a digest mismatch of another component is.
+        std::optional<uint32_t> expected_crc32;
+        if (!_ignore_component_digest_mismatch) {
+            expected_crc32 = entry->footer_crc32;
+        }
+        auto summary = co_await parquet::read_file_summary(_data_file, _data_file_size, expected_crc32);
+        if (summary.footer_crc32() != entry->footer_crc32) {
+            sstlog.warn("footer checksum mismatch in {}: expected {:#x}, computed {:#x}",
+                    filename(component_type::Data), entry->footer_crc32, summary.footer_crc32());
+        }
+        if (summary.rows() != entry->rows) {
+            throw_malformed_sstable_exception(seastar::format("the Data file has {} rows, Scylla.db says {}", summary.rows(), entry->rows),
+                    filename(component_type::Data));
+        }
+        _components->parquet_summary = std::make_unique<const parquet::file_summary>(std::move(summary));
+    }
+    try {
+        auto& tracker = _manager.get_cache_tracker();
+        _parquet = seastar::make_shared<parquet::sstable_read_state>(
+                parquet::open_mapping(get_serialization_header(), *_components->parquet_summary),
+                tracker.region(), tracker.get_lru(), tracker.get_parquet_metadata_cache_stats());
+    } catch (const malformed_sstable_exception& e) {
+        throw_malformed_sstable_exception(e.what(), filename(component_type::Data));
+    }
+}
+
+parquet::sstable_read_state& sstable::get_parquet_read_state() const {
+    if (!_parquet) [[unlikely]] {
+        on_internal_error(sstlog, fmt::format("sstable {} has no open Parquet Data file", get_filename()));
+    }
+    return *_parquet;
+}
+
+shareable_components::shareable_components() = default;
+shareable_components::~shareable_components() = default;
+
+const parquet::file_summary& sstable::get_parquet_file_summary() const {
+    if (!_components->parquet_summary) [[unlikely]] {
+        on_internal_error(sstlog, fmt::format("sstable {} has no Parquet file summary", get_filename()));
+    }
+    return *_components->parquet_summary;
+}
+
+file sstable::make_data_file_for_read(reader_permit permit, tracing::trace_state_ptr trace_state) const {
+    file f = make_tracked_file(_data_file, std::move(permit));
+    if (trace_state) {
+        f = tracing::make_traced_file(std::move(f), std::move(trace_state), format("{}:", get_filename()));
+    }
+    return f;
+}
+
+file sstable::make_untracked_data_file_for_read(tracing::trace_state_ptr trace_state) const {
+    if (trace_state) {
+        return tracing::make_traced_file(_data_file, std::move(trace_state), format("{}:", get_filename()));
+    }
+    return _data_file;
+}
+
 future<> sstable::create_data() noexcept {
     auto oflags = sstable_write_open_flags;
     file_open_options opt;
@@ -2256,6 +2338,9 @@ future<> sstable::drop_caches() {
         co_await _cached_rows_file->evict_gently();
     }
     co_await _index_cache->evict_gently();
+    if (_parquet) {
+        co_await _parquet->cache().evict_gently();
+    }
 }
 
 // Return the filter format for the given sstable version
@@ -2505,10 +2590,6 @@ void sstable::write_component(component_type type) {
 
 future<> sstable::load_metadata(sstable_open_config cfg) noexcept {
     co_await read_toc(cfg);
-    // FIXME: read the Parquet footer here once the Parquet reader exists.
-    if (has_parquet_data_file(get_version())) {
-        throw_parquet_not_supported(*this, "load");
-    }
     // read scylla-meta after toc. Might need it to parse
     // rest (hint extensions)
     co_await read_scylla_metadata();
@@ -3230,6 +3311,11 @@ bool sstable::is_shared() const {
 }
 
 uint64_t sstable::data_size() const {
+    if (has_parquet_data_file(get_version())) {
+        // FIXME: audit the users of the Data file size.
+        const auto* p = _components->scylla_metadata ? _components->scylla_metadata->get_parquet_data_file() : nullptr;
+        return p ? p->raw_size : _data_file_size;
+    }
     if (has_component(component_type::CompressionInfo)) {
         return _components->compression.uncompressed_file_length();
     }
@@ -3282,6 +3368,9 @@ sstable_position sstable::end_position() const {
         auto physical_end = ondisk_data_size();
         return sstable_position::from_physical(physical_end, 0, 0);
     }
+    if (has_parquet_data_file(get_version())) {
+        return sstable_position::from_logical(get_parquet_file_summary().rows());
+    }
     return sstable_position::from_logical(data_size());
 }
 
@@ -3303,7 +3392,9 @@ double sstable::approximate_file_fraction(sstable_positions_range range) const {
         return 0;
     }
     if (!start.is_physical()) {
-        return static_cast<double>(end.to_logical() - start.to_logical()) / data_size();
+        // The end position, rather than data_size(), because the positions of
+        // a Parquet Data file count rows.
+        return static_cast<double>(end.to_logical() - start.to_logical()) / end_position().to_logical();
     }
     const auto& physical_start = start.as_physical();
     const auto& physical_end = end.as_physical();
@@ -5003,6 +5094,9 @@ future<> sstable::destroy() {
     co_await _index_cache->evict_gently();
     if (_cached_index_file) {
         co_await _cached_index_file->evict_gently();
+    }
+    if (_parquet) {
+        co_await _parquet->cache().evict_gently();
     }
     co_await _storage->destroy(*this);
 

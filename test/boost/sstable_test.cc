@@ -1175,14 +1175,18 @@ BOOST_AUTO_TEST_CASE(test_mu_parquet_file_names) {
     BOOST_CHECK_EQUAL(mu_parquet_components.size() + 2, sstable_version_constants::get_component_map(mu).size());
 }
 
-// The Parquet reader does not exist yet. Writing a `mu_parquet` sstable
-// works, and loading it must fail with an exception, not crash.
-SEASTAR_TEST_CASE(test_mu_parquet_load_is_not_supported_yet) {
+// A `mu_parquet` sstable loads. A compact storage table cannot load it,
+// because the reader takes the column names from the serialization header,
+// which a dense table does not follow.
+SEASTAR_TEST_CASE(test_mu_parquet_load) {
     return test_env::do_with_async([] (test_env& env) {
-        simple_schema ss;
-        auto s = ss.schema();
-        auto mut = mutation(s, ss.make_pkey());
-        ss.add_row(mut, ss.make_ckey(0), "val");
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                .with_column("pk", int32_type, column_kind::partition_key)
+                .with_column("ck", int32_type, column_kind::clustering_key)
+                .with_column("v", int32_type)
+                .build();
+        auto mut = mutation(s, partition_key::from_single_value(*s, int32_type->decompose(1)));
+        mut.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(2)), "v", data_value(3), api::new_timestamp());
 
         auto sst = env.make_sstable(s, sstable_version_types::mu_parquet);
         BOOST_CHECK_EQUAL(sst->get_format(), sstable_format_types::big);
@@ -1191,7 +1195,12 @@ SEASTAR_TEST_CASE(test_mu_parquet_load_is_not_supported_yet) {
         sst->write_components(std::move(rd), 1, s, env.manager().configure_writer("test"), encoding_stats{}).get();
 
         auto sst2 = env.make_sstable(s, sst->generation(), sstable_version_types::mu_parquet);
-        BOOST_REQUIRE_THROW(sst2->load(s->get_sharder()).get(), std::runtime_error);
+        sst2->load(s->get_sharder()).get();
+
+        auto compact = schema_builder(s).with(schema_builder::compact_storage::yes).build();
+        auto sst3 = env.make_sstable(compact, sst->generation(), sstable_version_types::mu_parquet);
+        BOOST_REQUIRE_EXCEPTION(sst3->load(compact->get_sharder()).get(), std::runtime_error,
+                exception_predicate::message_contains("compact storage table"));
     });
 }
 
