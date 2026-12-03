@@ -554,8 +554,26 @@ async def test_small_table_optimization_node_ops_ignore_stale_data(manager: Scyl
         "allowed_repair_based_node_ops": "replace,removenode,rebuild,bootstrap",
     }
     property_file = {"dc": "dc1", "rack": "rack1"}
+
+    # The nodes get fixed tokens, so that which keys each node owns is the same in every run. With
+    # random tokens, a new node sometimes takes none of the keys which the test needs. node1 gets
+    # the token 0, and the 2nd node 2**62, so node1 loses (0, 2**62], which holds the deleted row,
+    # to the 2nd node (RF=1) or to the 3rd node (RF=2, below).
+    # * rebuild (RF=2): the 3rd node gets -2**62. node2 ends up a replica of (-2**62, 0] together
+    #   with node1, and of (0, 2**62] together with the 3rd node, so both participate in its rebuild.
+    # * bootstrap (RF=1): the 3rd node gets -2**62 and 2**62-1. It takes (2**62, -2**62] from
+    #   node1, so node1 participates, and (0, 2**62-1] from node2, so it writes the deleted row
+    #   if it syncs node1's stale copy.
+    tokens = iter([[0], [2**62], [-2**62] if operation == "rebuild" else [-2**62, 2**62 - 1]])
+
+    async def add_server() -> ServerInfo:
+        node_tokens = next(tokens)
+        return await manager.server_add(config=config | {"num_tokens": len(node_tokens),
+                                                         "initial_token": ", ".join(str(t) for t in node_tokens)},
+                                        cmdline=cmdline, property_file=property_file)
+
     rf = 2 if operation == "rebuild" else 1
-    servers = await manager.servers_add(rf, config=config, cmdline=cmdline, property_file=property_file)
+    servers = [await add_server() for _ in range(rf)]
     stale_node = servers[0]
 
     cql = manager.get_cql()
@@ -593,7 +611,7 @@ async def test_small_table_optimization_node_ops_ignore_stale_data(manager: Scyl
         for server in servers:
             await manager.api.keyspace_flush(server.ip_addr, ks, "tbl")
 
-        new_node = await manager.server_add(config=config, cmdline=cmdline, property_file=property_file)
+        new_node = await add_server()
 
         if operation == "rebuild":
             # Rows which node2 misses, written after node3 joined, so that its bootstrap doesn't sync them.
@@ -634,7 +652,7 @@ async def test_small_table_optimization_node_ops_ignore_stale_data(manager: Scyl
         else:
             stale_node_keys = [key for key in keys if stale_node.ip_addr in await endpoints(key)]
 
-            joining_node = await manager.server_add(config=config, cmdline=cmdline, property_file=property_file)
+            joining_node = await add_server()
             log = await manager.server_open_log(joining_node.server_id)
             mark = None
 
