@@ -3598,6 +3598,10 @@ future<> storage_service::raft_check_and_repair_cdc_streams() {
     while (true) {
         rtlogger.info("request check_and_repair_cdc_streams, refreshing topology");
         auto guard = co_await _group0->client().start_operation(_group0_as, raft_timeout{});
+        if (co_await _topology_state_machine.is_cdc_switch_to_tablet_streams_queued(_sys_ks.local())) {
+            throw std::runtime_error{"check_and_repair_cdc_streams: the CDC log tables of keyspaces migrated from vnodes to tablets"
+                    " are being switched to tablet streams, try again once system.cdc_timestamps lists their switches"};
+        }
         std::optional<global_topology_request> curr_req;
         if (_topology_state_machine._topology.global_request) {
             curr_req = *_topology_state_machine._topology.global_request;
@@ -7040,6 +7044,17 @@ future<join_node_request_result> storage_service::join_node_request_handler(join
             result.result = join_node_request_result::rejected{
                 .reason = "The node requested to join before but didn't finish the procedure. "
                           "Please clear the data directory and restart.",
+            };
+            co_return result;
+        }
+
+        if (!params.replaced_id && co_await _topology_state_machine.is_cdc_switch_to_tablet_streams_queued(_sys_ks.local())) {
+            rtlogger.warn("the node {} attempted to bootstrap while the CDC log tables of keyspaces migrated from vnodes to tablets"
+                    " are being switched to tablet streams. Rejecting the node", params.host_id);
+            result.result = join_node_request_result::rejected{
+                .reason = "Cannot bootstrap a node while the CDC log tables of keyspaces migrated from vnodes to tablets"
+                          " are being switched to tablet streams. Once system.cdc_timestamps lists their switches, clear the"
+                          " data directory of the node and start it again.",
             };
             co_return result;
         }
