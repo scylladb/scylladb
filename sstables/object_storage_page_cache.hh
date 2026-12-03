@@ -28,6 +28,8 @@
 #include "sstables/types_fwd.hh"
 #include "seastarx.hh"
 
+class reader_permit;
+
 namespace sstables {
 
 // An abstract interface to the object storage page cache: byte ranges ("pages")
@@ -119,8 +121,15 @@ public:
     // the cache, so they look missing to it; and it may return a page which
     // was evicted after it started. Both are harmless: the object store has
     // all the pages, and a page of an sstable never changes.
+    //
+    // If read_permit is given - the permit of the read which the cursor
+    // serves - it is charged, without waiting, for the memory which the
+    // cursor uses to read the cache (see db::object_storage_page_cache_table).
+    // If the read then uses more memory than its semaphore allows (its kill
+    // limit), the cursor fails with utils::memory_limit_reached - a failure
+    // of the read, not of the cache.
     virtual std::unique_ptr<page_cursor> read_pages(sstable_id sst, component_type component,
-            uint64_t from, uint64_t to, populate_disk_cache populate) = 0;
+            uint64_t from, uint64_t to, populate_disk_cache populate, reader_permit* read_permit = nullptr) = 0;
 
     // A read of the cached pages of a range of an sstable component
     // backwards (see read_pages_backwards()), which keeps its position in the
@@ -144,9 +153,10 @@ public:
     // knows where the page before the one it read ends, but not where it
     // starts (see make_page_cached_chunk_source()). With
     // populate_disk_cache::yes, the cursor records the hits of the pages it
-    // returns, like a cursor of read_pages().
+    // returns, like a cursor of read_pages(), and charges read_permit for
+    // its memory, like it.
     virtual std::unique_ptr<backward_page_cursor> read_pages_backwards(sstable_id sst, component_type component,
-            uint64_t from, uint64_t to, populate_disk_cache populate) = 0;
+            uint64_t from, uint64_t to, populate_disk_cache populate, reader_permit* read_permit = nullptr) = 0;
 
     // Drops all the cached pages of the sstable, of all its components.
     virtual future<> evict_sstable(sstable_id sst) = 0;

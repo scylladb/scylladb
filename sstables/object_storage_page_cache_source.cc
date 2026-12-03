@@ -20,6 +20,7 @@
 #include "sstables/decompressing_cursor.hh"
 #include "sstables/sstables_manager.hh"
 #include "utils/log.hh"
+#include "utils/memory_limit_reached.hh"
 
 namespace sstables {
 
@@ -46,6 +47,8 @@ class page_cached_source_impl : public data_source_impl {
     // statistics of the sstable's table (if given).
     object_storage_page_cache_read_stats& _read_stats;
     lw_shared_ptr<object_storage_page_cache_table_stats> _table_stats;
+    // The read's permit, if given, which the cursors charge for their memory.
+    std::optional<reader_permit> _permit;
     // The next byte to return, and the end of the requested range.
     uint64_t _pos;
     uint64_t _end;
@@ -71,7 +74,7 @@ public:
     page_cached_source_impl(object_storage_page_cache& cache, sstable_id sst, component_type component,
             shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
             object_storage_range_reader read_range, populate_disk_cache populate,
-            lw_shared_ptr<object_storage_page_cache_table_stats> table_stats)
+            lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, std::optional<reader_permit> permit)
         : _cache(cache)
         , _sst(sst)
         , _component(component)
@@ -81,6 +84,7 @@ public:
         , _populate(populate)
         , _read_stats(populate ? cache.get_stats().populating : cache.get_stats().non_populating)
         , _table_stats(std::move(table_stats))
+        , _permit(std::move(permit))
         , _pos(offset)
         , _end(offset + length)
         , _pages_end(length && !_codec ? _geometry->pages_covering(offset, offset + length).end : _end)
@@ -194,17 +198,25 @@ private:
     //
     // The object store holds all the pages, so a failure to read the cache
     // doesn't fail the read: the page is read from the object store, as if
-    // it wasn't cached.
+    // it wasn't cached - except when the read uses more memory than its
+    // semaphore allows, which fails the read.
     future<temporary_buffer<char>> get_cached_page(uint64_t start) {
         temporary_buffer<char> data;
         std::exception_ptr ex;
+        std::exception_ptr memory_limit;
         try {
             if (!_cursor) {
-                _cursor = _cache.read_pages(_sst, _component, start, _pages_end, _populate);
+                _cursor = _cache.read_pages(_sst, _component, start, _pages_end, _populate, _permit ? &*_permit : nullptr);
             }
             data = co_await _cursor->get_page(start);
+        } catch (const utils::memory_limit_reached&) {
+            memory_limit = std::current_exception();
         } catch (...) {
             ex = std::current_exception();
+        }
+        if (memory_limit) {
+            co_await close_cursor();
+            co_return coroutine::exception(std::move(memory_limit));
         }
         if (ex) {
             _cache.get_stats().read_errors++;
@@ -323,6 +335,7 @@ class page_cached_chunk_source_impl : public framed_chunk_source {
     populate_disk_cache _populate;
     object_storage_page_cache_read_stats& _read_stats;
     lw_shared_ptr<object_storage_page_cache_table_stats> _table_stats;
+    reader_permit _permit;
     // The range of the component which the reader reads.
     uint64_t _from;
     uint64_t _to;
@@ -337,7 +350,7 @@ class page_cached_chunk_source_impl : public framed_chunk_source {
 public:
     page_cached_chunk_source_impl(object_storage_page_cache& cache, sstable_id sst, framed_chunk_codec codec,
             uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, populate_disk_cache populate,
-            lw_shared_ptr<object_storage_page_cache_table_stats> table_stats)
+            lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, reader_permit permit)
         : _cache(cache)
         , _sst(sst)
         , _codec(codec)
@@ -345,6 +358,7 @@ public:
         , _populate(populate)
         , _read_stats(populate ? cache.get_stats().populating : cache.get_stats().non_populating)
         , _table_stats(std::move(table_stats))
+        , _permit(std::move(permit))
         , _from(from)
         , _to(to)
     {}
@@ -355,7 +369,7 @@ public:
                 co_await close_cursor(_forward);
             }
             if (!_forward) {
-                _forward = _cache.read_pages(_sst, component_type::Data, chunk_start, _to, _populate);
+                _forward = _cache.read_pages(_sst, component_type::Data, chunk_start, _to, _populate, &_permit);
             }
             _forward_last = chunk_start;
             auto data = co_await _forward->get_page(chunk_start);
@@ -388,7 +402,7 @@ public:
                 co_await close_cursor(_backward);
             }
             if (!_backward) {
-                _backward = _cache.read_pages_backwards(_sst, component_type::Data, _from, _to, _populate);
+                _backward = _cache.read_pages_backwards(_sst, component_type::Data, _from, _to, _populate, &_permit);
             }
             _backward_last = chunk_end;
             co_return co_await _backward->get_page_ending_at(chunk_end);
@@ -440,16 +454,21 @@ private:
     }
 
     // Looks up a chunk in the cache, with the given lookup, and returns it,
-    // parsed, with the buffer which holds it - or nothing if it isn't
-    // cached. A cached page which isn't a whole chunk can't be one of this
-    // component's chunks, so it is treated as missing. A failure to read the
-    // cache is treated as a miss too: the object store holds all the chunks.
+    // parsed, with the buffer which holds it, tracked by the read's permit -
+    // or nothing if it isn't cached. A cached page which isn't a whole chunk
+    // can't be one of this component's chunks, so it is treated as missing. A
+    // failure to read the cache is treated as a miss too: the object store
+    // holds all the chunks - except when the read uses more memory than its
+    // semaphore allows, which fails the read.
     template <typename Lookup>
     future<std::optional<std::pair<framed_chunk, temporary_buffer<char>>>> get_cached_chunk(Lookup lookup) {
         std::optional<object_storage_page_cache::page> page;
         bool failed = false;
+        std::exception_ptr memory_limit;
         try {
             page = co_await lookup();
+        } catch (const utils::memory_limit_reached&) {
+            memory_limit = std::current_exception();
         } catch (...) {
             failed = true;
             _cache.get_stats().read_errors++;
@@ -457,10 +476,13 @@ private:
                     "Failed to read the object storage page cache of Data component of sstable {}, reading from the object store: {}",
                     _sst, std::current_exception());
         }
-        if (failed) {
+        if (failed || memory_limit) {
             // The cursors start anew at the next lookup.
             co_await close_cursor(_forward);
             co_await close_cursor(_backward);
+        }
+        if (memory_limit) {
+            co_return coroutine::exception(std::move(memory_limit));
         }
         if (!page) {
             co_return std::nullopt;
@@ -475,7 +497,8 @@ private:
         if (_table_stats) {
             table_read_stats().hits++;
         }
-        co_return std::pair(chunk, std::move(page->data));
+        auto units = _permit.consume_memory(page->data.size());
+        co_return std::pair(chunk, make_tracked_temporary_buffer(std::move(page->data), std::move(units)));
     }
 
     // Caches a chunk which was read from the object store. A failure to
@@ -494,20 +517,46 @@ private:
     }
 };
 
+class permit_tracked_source_impl : public data_source_impl {
+    data_source _source;
+    reader_permit _permit;
+public:
+    permit_tracked_source_impl(data_source source, reader_permit permit)
+        : _source(std::move(source)), _permit(std::move(permit)) {}
+    virtual future<temporary_buffer<char>> get() override {
+        auto buf = co_await _source.get();
+        auto units = _permit.consume_memory(buf.size());
+        co_return make_tracked_temporary_buffer(std::move(buf), std::move(units));
+    }
+    virtual future<temporary_buffer<char>> skip(uint64_t n) override {
+        auto buf = co_await _source.skip(n);
+        auto units = _permit.consume_memory(buf.size());
+        co_return make_tracked_temporary_buffer(std::move(buf), std::move(units));
+    }
+    virtual future<> close() override {
+        return _source.close();
+    }
+};
+
 } // anonymous namespace
 
 data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id sst, component_type component,
         shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
         object_storage_range_reader read_range, populate_disk_cache populate,
-        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats) {
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, std::optional<reader_permit> permit) {
     return data_source(std::make_unique<page_cached_source_impl>(cache, sst, component, std::move(geometry),
-            offset, length, std::move(read_range), populate, std::move(table_stats)));
+            offset, length, std::move(read_range), populate, std::move(table_stats), std::move(permit)));
 }
 
 std::unique_ptr<framed_chunk_source> make_page_cached_chunk_source(object_storage_page_cache& cache, sstable_id sst,
         framed_chunk_codec codec, uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, populate_disk_cache populate,
-        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats) {
-    return std::make_unique<page_cached_chunk_source_impl>(cache, sst, codec, from, to, std::move(inner), populate, std::move(table_stats));
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, reader_permit permit) {
+    return std::make_unique<page_cached_chunk_source_impl>(cache, sst, codec, from, to, std::move(inner), populate, std::move(table_stats),
+            std::move(permit));
+}
+
+data_source make_permit_tracked_source(data_source source, reader_permit permit) {
+    return data_source(std::make_unique<permit_tracked_source_impl>(std::move(source), std::move(permit)));
 }
 
 } // namespace sstables

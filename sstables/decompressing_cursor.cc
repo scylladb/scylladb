@@ -565,7 +565,7 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
         }
         return sst->get_storage().make_data_or_index_source(
                 *sst, component_type::Data, std::move(f), source_start, source_len, std::move(options),
-                populate);
+                populate, permit);
     };
     return make_decompressing_cursor(decompressing_cursor_source_opener(std::move(opener)), range,
             sst->get_compression().get_compressor(), sst->get_chunk_codec(), file_size,
@@ -602,7 +602,7 @@ make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range rang
     if (cache) {
         source = make_page_cached_chunk_source(*cache, *sst->sstable_identifier(), codec, range_start,
                 source_end(range.end, file_size), std::move(source), populate,
-                std::move(table_stats));
+                std::move(table_stats), permit);
     }
     return std::make_unique<decompressing_cursor>(std::move(source), codec, sst->get_compression().get_compressor(),
             std::move(permit), file_size, range, std::nullopt);
