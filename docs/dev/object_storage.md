@@ -577,11 +577,13 @@ and safe on retake.
 A snapshot reference is an empty object at `{prefix}/{sid}/refs/snapshot-{name}/{gen}`
 which says that the snapshot has a claim too on this SSTable. `{name}` is the
 snapshot's catalog name: for a cluster snapshot it is `{tag}/{attempt}`, so the
-object is `refs/snapshot-{tag}/{attempt}/{gen}`; for a backup uploaded from a
-local table it is the plain tag (see "Attempts" below).
+object is `refs/snapshot-{tag}/{attempt}/{gen}` (see "Attempts" below).
 The nodes themselves (data) also have a claim on an SSTable via the refs at
 `refs/nodes/{host_id}/{generation}` (only a single copy exists on object storage).
-The union of these two refs sets is what governs the lifetime of the SSTable.
+A backup reference is an empty object at `{prefix}/{sid}/refs/backups/{tag}/{gen}`.
+A backup creates one for each SSTable of its manifest, so the backup has its own claim
+and does not depend on the snapshot references.
+The union of these refs sets is what governs the lifetime of the SSTable.
 No references at all, the SSTable gets destroyed. No nodes refs, but at least a snapshot ref,
 the components are kept and only the catalog rows know about them.
 
@@ -698,15 +700,15 @@ catalog (in this order):
 b) Backup
 The coordinator marks the destination in `snapshot_remote_locations` (state=being_backed_up) and fans out per-node upload requests.
 Each node uploads its snapshotted components into the refs-based layout under the destination prefix `bucket/bk/sstables/3gqe…tor/<component>`
-and creates a snapshot reference `bucket/bk/sstables/3gqe…tor/refs/snapshot-<tag>/<gen>` before uploading, so the uploaded sstable is pinned exactly like a native object-storage one. As uploads complete, the node's `snapshot_sstables` rows flip to state=remote_and_local (or remote, when the local snapshot files are removed after upload).
+and creates a backup reference `bucket/bk/sstables/3gqe…tor/refs/backups/<tag>/<gen>` before uploading, so the uploaded sstable is pinned exactly like a native object-storage one. As uploads complete, the node's `snapshot_sstables` rows flip to state=remote_and_local (or remote, when the local snapshot files are removed after upload).
 Finally one manifest per destination is written at `bucket/bk/snapshots/ks/t/tagalong/manifest.json` and `snapshot_remote_locations` flips to the final state.
-The snapshot ref is the uploaded SSTable's only claim; if multiple snapshots reference the SSTable, it is destroyed on object storage when the last ref goes.
+The backup ref is the uploaded SSTable's only claim; if multiple backups reference the SSTable, it is destroyed on object storage when the last ref goes.
 This mechanism doesn't touch `system.sstables` registry, that is only used for remote object storage tables. 
 On local disk nothing new appears; with --move-files the snapshot directory contents are removed.
 
 ~~~
 bucket (per sstable, the reference goes first):
-  backups/bk/sstables/3gqe…tor/refs/snapshot-tagalong/3gqe_1lnj_4sbpc2ezoscu9hhtor
+  backups/bk/sstables/3gqe…tor/refs/backups/tagalong/3gqe_1lnj_4sbpc2ezoscu9hhtor
       (empty object; the uploaded sstable's only claim, no node refs are created)
   backups/bk/sstables/3gqe…tor/me-3gqe_..._tor-big-Data.db
   backups/bk/sstables/3gqe…tor/me-3gqe_..._tor-big-*.db                     (all components)

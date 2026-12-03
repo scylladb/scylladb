@@ -198,9 +198,12 @@ sstring object_storage_prefix(const std::optional<sstring>& location);
 sstring object_storage_prefix(const data_dictionary::storage_options::object_storage& os);
 
 // Snapshot reference name, relative to "{prefix}/{sid}/". Single source
-// of the format for storage::snapshot(), the helpers below and
-// db/snapshot/cluster_backup.cc.
+// of the format for storage::snapshot() and the helpers below.
 sstring object_storage_snapshot_ref_name(std::string_view tag, generation_type gen);
+
+// Backup reference name, relative to "{prefix}/{sid}/". The backup's own
+// claim on an sstable, independent of the snapshot references.
+sstring object_storage_backup_ref_name(std::string_view backup_id, generation_type gen);
 
 // Deletes one snapshot reference object by its full object name. A missing
 // reference is not an error. Only for references on sstables known to be
