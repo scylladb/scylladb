@@ -10,6 +10,7 @@
 #include <seastar/coroutine/switch_to.hh>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <compare>
 #include <numeric>
 #include <optional>
@@ -24,8 +25,10 @@
 #include "sstables/sstables_registry.hh"
 #include "sstables/partition_index_cache.hh"
 #include "sstables/sstables.hh"
+#include "sstables/parquet/writer.hh"
 #include "object_storage_client.hh"
 #include "data_dictionary/data_dictionary.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "db/object_storage_endpoint_param.hh"
 #include "gms/feature.hh"
@@ -87,6 +90,15 @@ future<> atomic_deletion::execute() noexcept {
     }
 }
 
+// The default of the cluster config option parquet_writer_memory_fraction.
+static double default_parquet_writer_memory_fraction() {
+    const auto* opt = db::cluster_config_registry::find(db::cluster_config_registry::option_name::parquet_writer_memory_fraction);
+    if (!opt) {
+        on_internal_error(smlogger, "the cluster config option parquet_writer_memory_fraction is not registered");
+    }
+    return db::cluster_config_registry::to_floating_point(*opt, std::nullopt);
+}
+
 sstables_manager::sstables_manager(
     sstring name, db::large_data_handler& large_data_handler, db::corrupt_data_handler& corrupt_data_handler, struct config cfg, gms::feature_service& feat, cache_tracker& ct, directory_semaphore& dir_sem,
     noncopyable_function<locator::host_id()>&& resolve_host_id, sstable_compressor_factory& compressor_factory, const abort_source& abort, std::vector<file_io_extension*> file_io_extensions, scheduling_group maintenance_sg, storage_manager* shared)
@@ -115,7 +127,26 @@ sstables_manager::sstables_manager(
     , _abort(abort)
     , _signal_gate("sstables_manager::signal")
 {
+    set_parquet_writer_memory_fraction(default_parquet_writer_memory_fraction());
     _components_reloader_status = components_reclaim_reload_fiber();
+
+    if (_config.register_metrics) {
+        namespace sm = seastar::metrics;
+        const auto manager_label = sm::label("manager")(name);
+        _metrics.add_group("sstables_manager", {
+            sm::make_gauge("parquet_active_writers", [this] { return _active_parquet_writers; },
+                    sm::description("The number of writers of Parquet Data files that share the writer memory budget"), {manager_label}),
+            sm::make_gauge("parquet_writer_memory_budget", [this] { return parquet_writer_memory_budget(); },
+                    sm::description("The memory, in bytes, that the writers of Parquet Data files share for their row group buffers"), {manager_label}),
+            sm::make_gauge("parquet_writer_memory_used", [this] { return _parquet_writer_memory_used; },
+                    sm::description("The memory, in bytes, that the writers of Parquet Data files reported to hold"), {manager_label}),
+            sm::make_gauge("parquet_row_group_target", [this] {
+                        const parquet::writer_config defaults;
+                        return parquet_row_group_target(defaults.page_set_size, defaults.row_group_size);
+                    },
+                    sm::description("The row group target, in bytes, of a writer of Parquet Data files with the default sizes"), {manager_label}),
+        });
+    }
 }
 
 sstables_manager::~sstables_manager() {
@@ -672,6 +703,53 @@ sstable_writer_config sstables_manager::configure_writer(sstring origin) const {
 void sstables_manager::notify_components_memory_change() noexcept {
     _components_memory_changed = true;
     _components_memory_change_event.signal();
+}
+
+// Counts the writer as active, and its last memory report as used, for its lifetime.
+class sstables_manager::parquet_writer_memory_handle final : public parquet::writer_memory_handle {
+    sstables_manager& _manager;
+    const uint64_t _page_set_size;
+    const uint64_t _row_group_size;
+    uint64_t _reported = 0;
+public:
+    parquet_writer_memory_handle(sstables_manager& manager, uint64_t page_set_size, uint64_t row_group_size) noexcept
+        : _manager(manager)
+        , _page_set_size(page_set_size)
+        , _row_group_size(row_group_size)
+    {
+        ++_manager._active_parquet_writers;
+    }
+    ~parquet_writer_memory_handle() {
+        --_manager._active_parquet_writers;
+        _manager._parquet_writer_memory_used -= _reported;
+    }
+    uint64_t row_group_target() override {
+        return _manager.parquet_row_group_target(_page_set_size, _row_group_size);
+    }
+    void report_memory_usage(uint64_t bytes) noexcept override {
+        _manager._parquet_writer_memory_used = _manager._parquet_writer_memory_used - _reported + bytes;
+        _reported = bytes;
+    }
+};
+
+void sstables_manager::set_parquet_writer_memory_fraction(double fraction) noexcept {
+    // A stored value passed the range check of the option. This clamps one
+    // written out of band.
+    _parquet_writer_memory_fraction = std::isnan(fraction) ? 0.0 : std::clamp(fraction, 0.0, 1.0);
+}
+
+uint64_t sstables_manager::parquet_writer_memory_budget() const noexcept {
+    return uint64_t(double(_config.available_memory) * _parquet_writer_memory_fraction);
+}
+
+uint64_t sstables_manager::parquet_row_group_target(uint64_t page_set_size, uint64_t row_group_size) const noexcept {
+    const uint64_t share = parquet_writer_memory_budget() / std::max<uint64_t>(_active_parquet_writers, 1);
+    // The lower cap wins if the configuration puts it above the upper one.
+    return std::max(std::min(share, row_group_size), page_set_size);
+}
+
+std::unique_ptr<parquet::writer_memory_handle> sstables_manager::register_parquet_writer(uint64_t page_set_size, uint64_t row_group_size) {
+    return std::make_unique<parquet_writer_memory_handle>(*this, page_set_size, row_group_size);
 }
 
 void sstables_manager::increment_total_reclaimable_memory(sstable* sst) {

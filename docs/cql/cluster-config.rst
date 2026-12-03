@@ -342,6 +342,14 @@ Available options
        maintain, so that allocations do not have to reclaim memory synchronously. Must be ``0`` or
        greater; a value above the shard's memory is capped at it. ``0`` disables background
        reclaiming. Default: ``60``.
+   * - ``parquet_writer_memory_fraction``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The fraction of a shard's memory that the writers of Parquet SSTables on the shard share
+       for their row group buffers. A writer's row groups are at most this budget divided by the
+       number of such writers, and at least one page set. Nothing waits for the budget. ``0``
+       makes every row group one page set long. Range: ``0`` to ``1``. Default: ``0.05``. A
+       writer applies a change at its next page set boundary.
    * - ``compaction_controller``
      - text
      - ``CLUSTER``
