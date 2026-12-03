@@ -69,6 +69,7 @@ inline constexpr std::string_view auto_scrub_period_seconds = "auto_scrub_period
 inline constexpr std::string_view repair_hints_batchlog_flush_timeout_in_seconds = "repair_hints_batchlog_flush_timeout_in_seconds";
 inline constexpr std::string_view max_type_nesting = "max_type_nesting";
 inline constexpr std::string_view object_storage_page_cache_size_in_mb = "object_storage_page_cache_size_in_mb";
+inline constexpr std::string_view object_storage_page_cache_max_remembered_hits = "object_storage_page_cache_max_remembered_hits";
 
 }
 
