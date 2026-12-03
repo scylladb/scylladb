@@ -586,64 +586,64 @@ sstables::sstable::version_types sstables_manager::get_highest_supported_format(
 sstables::sstable::version_types sstables_manager::get_preferred_sstable_version() const {
     auto preferred_format = sstables::version_from_string(_config.format());
     auto mu_supported = bool(_features.mu_sstable);
-    if (mu_supported && preferred_format == sstable_version_types::mu) {
+    if (mu_supported && preferred_format == sstable_disk_version_types::mu) {
         return sstable_version_types::mu;
     }
     auto mt_supported = bool(_features.mt_sstable);
-    if (mt_supported && preferred_format == sstable_version_types::mt) {
+    if (mt_supported && preferred_format == sstable_disk_version_types::mt) {
         return sstable_version_types::mt;
     }
     // `mt` supersedes `ms` (it's just `ms`, but with a problem fixed), so
     // if `ms` is chosen, but `mt` is available, we assume that the user
     // wants `mt` and we silently pick that instead.
-    if (mt_supported && preferred_format == sstable_version_types::ms) {
+    if (mt_supported && preferred_format == sstable_disk_version_types::ms) {
         return sstable_version_types::mt;
     }
     // `mu` doesn't supersede `mt`, so `mt` is never silently changed to `mu`.
     // But if `mu` is chosen and not available yet (e.g. during a rolling upgrade),
     // fall back to `mt` rather than to `me`. Never fall back to `ms`, because `ms`
     // has the defect that `mt` fixes.
-    if (mt_supported && preferred_format == sstable_version_types::mu) {
+    if (mt_supported && preferred_format == sstable_disk_version_types::mu) {
         return sstable_version_types::mt;
     }
     auto ms_supported = bool(_features.ms_sstable);
-    if (ms_supported && preferred_format == sstable_version_types::ms) {
+    if (ms_supported && preferred_format == sstable_disk_version_types::ms) {
         return sstable_version_types::ms;
     }
     return sstable_version_types::me;
 }
 
-sstables::sstable::version_types sstables_manager::get_safe_sstable_version_for_rewrites(sstable_version_set existing_versions) const {
+sstables::sstable::version_types sstables_manager::get_safe_sstable_version_for_rewrites(sstable_disk_version_set existing_versions) const {
     auto preferred_format = sstables::version_from_string(_config.format());
     // An existing sstable proves that the cluster supports its version.
     // Support for `mu` implies support for `mt`, which Scylla supported first.
     // Support for `mt` implies support for `ms`, which `mt` supersedes.
-    auto mu_supported = bool(_features.mu_sstable) || existing_versions.contains(sstable_version_types::mu);
-    if (mu_supported && preferred_format == sstable_version_types::mu) {
+    auto mu_supported = bool(_features.mu_sstable) || existing_versions.contains(sstable_disk_version_types::mu);
+    if (mu_supported && preferred_format == sstable_disk_version_types::mu) {
         return sstable_version_types::mu;
     }
-    auto mt_supported = bool(_features.mt_sstable) || existing_versions.contains(sstable_version_types::mt)
-            || existing_versions.contains(sstable_version_types::mu);
-    if (mt_supported && preferred_format == sstable_version_types::mt) {
+    auto mt_supported = bool(_features.mt_sstable) || existing_versions.contains(sstable_disk_version_types::mt)
+            || existing_versions.contains(sstable_disk_version_types::mu);
+    if (mt_supported && preferred_format == sstable_disk_version_types::mt) {
         return sstable_version_types::mt;
     }
     // `mt` supersedes `ms` (it's just `ms`, but with a problem fixed), so
     // if `ms` is chosen, but `mt` is available, we assume that the user
     // wants `mt` and we silently pick that instead.
-    if (mt_supported && preferred_format == sstable_version_types::ms) {
+    if (mt_supported && preferred_format == sstable_disk_version_types::ms) {
         return sstable_version_types::mt;
     }
     // `mu` doesn't supersede `mt`, so `mt` is never silently changed to `mu`.
     // But if `mu` is chosen and not available yet (e.g. during a rolling upgrade),
     // fall back to `mt` rather than to `me`. Never fall back to `ms`, because `ms`
     // has the defect that `mt` fixes.
-    if (mt_supported && preferred_format == sstable_version_types::mu) {
+    if (mt_supported && preferred_format == sstable_disk_version_types::mu) {
         return sstable_version_types::mt;
     }
-    auto ms_supported = bool(_features.ms_sstable) || existing_versions.contains(sstable_version_types::ms)
-            || existing_versions.contains(sstable_version_types::mt)
-            || existing_versions.contains(sstable_version_types::mu);
-    if (ms_supported && preferred_format == sstable_version_types::ms) {
+    auto ms_supported = bool(_features.ms_sstable) || existing_versions.contains(sstable_disk_version_types::ms)
+            || existing_versions.contains(sstable_disk_version_types::mt)
+            || existing_versions.contains(sstable_disk_version_types::mu);
+    if (ms_supported && preferred_format == sstable_disk_version_types::ms) {
         return sstable_version_types::ms;
     }
     return sstable_version_types::me;
@@ -658,15 +658,14 @@ shared_sstable sstables_manager::make_sstable(schema_ptr schema,
         generation_type generation,
         optimized_optional<sstable_id> sid,
         sstable_state state,
-        sstable_version_types v,
-        sstable_format_types f,
+        sstable_version_or_disk_version v,
         db_clock::time_point now,
         io_error_handler_gen error_handler_gen,
         size_t buffer_size) {
     if (!storage_handle) {
         on_internal_error(smlogger, format("Making an sstable of table {} without a handle to its storage", schema->id()));
     }
-    return shared_sstable(new sstable(std::move(schema), std::move(storage_handle), generation, sid, state, v, f, get_large_data_handler(), get_corrupt_data_handler(), *this, now, std::move(error_handler_gen), buffer_size));
+    return shared_sstable(new sstable(std::move(schema), std::move(storage_handle), generation, sid, state, v, get_large_data_handler(), get_corrupt_data_handler(), *this, now, std::move(error_handler_gen), buffer_size));
 }
 
 sstable_writer_config sstables_manager::configure_writer(sstring origin) const {

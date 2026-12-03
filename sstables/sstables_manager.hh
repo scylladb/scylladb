@@ -335,8 +335,7 @@ public:
             generation_type generation,
             optimized_optional<sstable_id> sstable_identifier,
             sstable_state state = sstable_state::normal,
-            sstable_version_types v = get_highest_sstable_version(),
-            sstable_format_types f = sstable_format_types::big,
+            sstable_version_or_disk_version v = get_highest_sstable_version(),
             db_clock::time_point now = db_clock::now(),
             io_error_handler_gen error_handler_gen = default_io_error_handler_gen(),
             size_t buffer_size = default_sstable_buffer_size);
@@ -344,12 +343,11 @@ public:
             table_storage_handle_ptr storage_handle,
             generation_type generation,
             sstable_state state = sstable_state::normal,
-            sstable_version_types v = get_highest_sstable_version(),
-            sstable_format_types f = sstable_format_types::big,
+            sstable_version_or_disk_version v = get_highest_sstable_version(),
             db_clock::time_point now = db_clock::now(),
             io_error_handler_gen error_handler_gen = default_io_error_handler_gen(),
             size_t buffer_size = default_sstable_buffer_size) {
-        return make_sstable(std::move(schema), std::move(storage_handle), generation, std::nullopt, state, v, f, now, std::move(error_handler_gen), buffer_size);
+        return make_sstable(std::move(schema), std::move(storage_handle), generation, std::nullopt, state, v, now, std::move(error_handler_gen), buffer_size);
     }
 
     shared_ptr<object_storage_client> get_endpoint_client(sstring endpoint) const {
@@ -388,7 +386,7 @@ public:
     // during startup. At this point cluster features aren't known to `feature_service` yet.
     // But we must still pick some format compatible with the existing data.
     // So use existing sstables to infer the set of enabled features.
-    sstables::sstable::version_types get_safe_sstable_version_for_rewrites(sstable_version_set existing_versions) const;
+    sstables::sstable::version_types get_safe_sstable_version_for_rewrites(sstable_disk_version_set existing_versions) const;
 
     locator::host_id get_local_host_id() const;
 

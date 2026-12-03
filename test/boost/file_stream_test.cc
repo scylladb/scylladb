@@ -629,27 +629,40 @@ static future<> test_stream_sink_write(sstables::test_env_config cfg) {
             .with_column("v", utf8_type)
             .build();
 
-        auto generation = env.new_generation();
         auto& mgr = env.manager();
         auto s_opts = env.get_storage_options();
-        auto desc = sstables::entry_descriptor(generation, sstable_id(generation.as_uuid()),
-                get_highest_sstable_version(), sstable::format_types::big, component_type::TOC);
-
         std::visit(overloaded_functor {
             [&env] (data_dictionary::storage_options::local& o) { o.dir = env.tempdir().path().native(); },
             [] (data_dictionary::storage_options::object_storage& o) { o.location = std::nullopt; },
         }, s_opts.value);
 
-        auto sink = create_stream_sink(s, mgr, mgr.attach_table_storage(*s, s_opts), sstable_state::normal, desc, {});
+        // Streams `content` as the component `type` of the sstable `generation`.
+        auto stream = [&] (generation_type generation, component_type type, const sstring& content) {
+            auto desc = sstables::entry_descriptor(generation, sstable_id(generation.as_uuid()),
+                    disk_version_of(get_highest_sstable_version()), type);
+            auto sink = create_stream_sink(s, mgr, mgr.attach_table_storage(*s, s_opts), sstable_state::normal, desc, {});
+            // output() would succeed before the fix (wrapping the read-only file into a stream),
+            // but the write below would throw std::logic_error("unsupported operation on s3 readable file").
+            auto out = sink->output(file_open_options{}, file_output_stream_options{}).get();
+            out.write(content.data(), content.size()).get();
+            out.flush().get();
+            out.close().get();
+        };
 
-        // output() would succeed before the fix (wrapping the read-only file into a stream),
-        // but the write below would throw std::logic_error("unsupported operation on s3 readable file").
-        auto out = sink->output(file_open_options{}, file_output_stream_options{}).get();
-
-        auto data = tests::random::get_bytes(4096);
-        out.write(reinterpret_cast<const char*>(data.data()), data.size()).get();
-        out.flush().get();
-        out.close().get();
+        // The descriptor holds the disk version. The sink of a Data component
+        // reads the TOC that was streamed before it, so that it writes
+        // Data.parquet for a Parquet Data file.
+        for (const auto* data : {"Data.db", "Data.parquet"}) {
+            testlog.info("data={}", data);
+            auto generation = env.new_generation();
+            stream(generation, component_type::TOC, format("TOC.txt\n{}\n", data));
+            const auto bytes = tests::random::get_bytes(4096);
+            stream(generation, component_type::Data, sstring(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+            if (const auto* local = std::get_if<data_dictionary::storage_options::local>(&s_opts.value)) {
+                auto name = sstable::component_basename(s->ks_name(), s->cf_name(), disk_version_of(get_highest_sstable_version()), generation, data);
+                BOOST_REQUIRE(std::filesystem::exists(std::filesystem::path(local->dir) / name.c_str()));
+            }
+        }
     }, std::move(cfg));
 }
 
@@ -730,7 +743,7 @@ SEASTAR_THREAD_TEST_CASE(test_stream_sink_stamps_scrub_time_on_completion) {
         // Check what was persisted rather than what the sink left in memory.
         auto reopened = table.get_sstables_manager().make_sstable(schema, table.get_table_storage(),
                 received->generation(), *received->sstable_identifier(), sstable_state::normal,
-                received->get_version(), received->get_format());
+                received->get_version());
         reopened->load_metadata().get();
 
         auto scrub_time = reopened->get_scrub_time();

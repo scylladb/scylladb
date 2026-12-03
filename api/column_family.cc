@@ -484,7 +484,7 @@ sstable_info(sharded<replica::database>& db, std::unique_ptr<http::request> req)
                             info.data_size = sstable->ondisk_data_size();
                             info.index_size = sstable->index_size();
                             info.filter_size = sstable->filter_size();
-                            info.version = sstable->get_version();
+                            info.version = sstable->get_disk_version();
 
                             if (sstable->has_component(sstables::component_type::CompressionInfo)) {
                                 const auto& cp = sstable->get_compression().get_compressor();
