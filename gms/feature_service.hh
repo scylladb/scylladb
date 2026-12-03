@@ -220,6 +220,8 @@ public:
     // Nodes report the unrepaired size of each tablet replica in their load stats, and the
     // load balancer may trigger auto repair on it.
     gms::feature tablet_unrepaired_load_stats { *this, "TABLET_UNREPAIRED_LOAD_STATS"sv };
+    // Gates the migration of keyspaces with CDC tables from vnodes to tablets.
+    gms::feature cdc_vnodes_to_tablets_migration { *this, "CDC_VNODES_TO_TABLETS_MIGRATION"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a
