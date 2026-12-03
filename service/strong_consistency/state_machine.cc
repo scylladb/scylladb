@@ -51,6 +51,7 @@ class state_machine : public raft_state_machine {
     db::system_keyspace& _sys_ks;
     raft_groups_storage& _persistence;
     raft_resize_tracker& _resize_tracker;
+    state_machine_map& _state_machines;
     lw_shared_ptr<state_machine_stats> _stats;
 
     abort_source _as;
@@ -63,6 +64,7 @@ public:
         db::system_keyspace& sys_ks,
         raft_groups_storage& persistence,
         raft_resize_tracker& resize_tracker,
+        state_machine_map& state_machines,
         lw_shared_ptr<state_machine_stats> stats)
         : _tablet(tablet)
         , _group_id(gid)
@@ -71,8 +73,14 @@ public:
         , _sys_ks(sys_ks)
         , _persistence(persistence)
         , _resize_tracker(resize_tracker)
+        , _state_machines(state_machines)
         , _stats(std::move(stats))
     {
+        _state_machines.emplace(_group_id, this);
+    }
+
+    ~state_machine() {
+        _state_machines.erase(_group_id);
     }
 
     // Report a batch as applied when it never will be, because its table or
@@ -327,9 +335,11 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     db::system_keyspace& sys_ks,
     raft_groups_storage& persistence,
     raft_resize_tracker& resize_tracker,
+    state_machine_map& state_machines,
     lw_shared_ptr<state_machine_stats> stats)
 {
-    return std::make_unique<state_machine>(tablet, gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
+    return std::make_unique<state_machine>(tablet, gid, db, mm, sys_ks, persistence, resize_tracker, state_machines,
+            std::move(stats));
 }
 
 future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,

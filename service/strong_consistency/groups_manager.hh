@@ -13,6 +13,7 @@
 #include "locator/tablet_metadata_guard.hh"
 #include "message/messaging_service.hh"
 #include "service/raft/raft_group_registry.hh"
+#include "service/strong_consistency/state_machine.hh"
 #include "service/strong_consistency/table_metrics.hh"
 #include "service/topology_guard.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
@@ -201,6 +202,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     gms::gossiper& _gossiper;
     db::raft_commitlog_replay_buffer& _raft_replay_buffer;
     raft_resize_tracker& _resize_tracker;
+    state_machine_map _state_machines;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
     // with, so that two entries can never register colliding series.
