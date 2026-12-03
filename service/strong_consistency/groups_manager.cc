@@ -856,7 +856,7 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
             // fiber wakes up whenever this replica learns of a new leader of the parent. We set it on
             // every pass, not only when the leader differs from the one we set last, because
             // update() sets it too. set_priority_members() skips a list which did not change.
-            for (const auto child_gid : _resize_tracker.get_replacement_groups(gid)) {
+            for (const auto child_gid : _resize_tracker.get_children(gid)) {
                 // A child's deletion can complete ahead of its parent's, which erases its state.
                 if (const auto it = _raft_groups.find(child_gid); it != _raft_groups.end()) {
                     set_priority_members(it->second, child_gid,
@@ -1423,7 +1423,7 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             // reads every row of this shard anyway; then neither the start nor this order is needed.
             const auto* resize_info = tablet_map.has_raft_resize_info(tid) ? &tablet_map.get_raft_resize_info(tid) : nullptr;
             if (resize_info) {
-                _resize_tracker.set_replacement_groups(id, resize_info->new_gids);
+                _resize_tracker.set_children(id, resize_info->new_gids);
             }
 
             // During a migration within the rack, both the leaving and the pending replica may

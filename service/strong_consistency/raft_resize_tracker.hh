@@ -42,7 +42,7 @@ struct raft_resize_state {
     api::timestamp_type max_marker_timestamp = api::min_timestamp;
 
     // The children which replace the parent.
-    utils::small_vector<raft::group_id, 2> replacement_groups;
+    utils::small_vector<raft::group_id, 2> children;
 };
 
 // Owns the state of every tablet resize the groups hosted on this shard take part in.
@@ -69,7 +69,7 @@ public:
 
     // Records the children which replace `parent_gid` on this replica, as read from the tablet
     // metadata. Creates the state if there is none yet.
-    void set_replacement_groups(raft::group_id parent_gid, const utils::small_vector<raft::group_id, 2>& new_gids);
+    void set_children(raft::group_id parent_gid, const utils::small_vector<raft::group_id, 2>& child_gids);
 
     // Restores which markers the parent has already applied, and the timestamp of end_resize, from
     // its system.raft_groups row, which a replica restarting mid-resize needs. Creates the state if
@@ -90,8 +90,8 @@ public:
 
     // Called by groups_manager::update() once `child_gid` serves a tablet of its own, i.e. once
     // the resize which created it was finalized. Drops the child's mapping and the parent's
-    // children, so that get_replacement_groups() no longer returns them; the parent's markers
-    // stay until its teardown, which needs them. A no-op if `child_gid` is not a child here.
+    // children, so that get_children() no longer returns them; the parent's markers stay until
+    // its teardown, which needs them. A no-op if `child_gid` is not a child here.
     void finalize_resize(raft::group_id child_gid);
 
     // Returns true if this replica knows that the given group is being resized. False either
@@ -108,7 +108,7 @@ public:
 
     // Returns the children which replace `parent_gid`, or none if it is not being resized or its
     // resize was finalized.
-    utils::small_vector<raft::group_id, 2> get_replacement_groups(raft::group_id parent_gid) const;
+    utils::small_vector<raft::group_id, 2> get_children(raft::group_id parent_gid) const;
 };
 
 } // namespace service::strong_consistency
