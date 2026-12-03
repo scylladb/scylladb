@@ -143,6 +143,16 @@ struct cdc_stream_diff {
 
 using table_streams = std::map<api::timestamp_type, committed_stream_set>;
 
+// The timestamp of the vnode streams set of a CDC log table migrated from vnodes:
+// until the next stream set, its log writes use the vnode-based CDC generations.
+constexpr db_clock::time_point vnode_streams_timestamp{};
+
+stream_id vnode_streams_set_stream();
+
+inline bool is_vnode_streams_set(const committed_stream_set& s) {
+    return s.ts == vnode_streams_timestamp;
+}
+
 /*
  * Checks if the CDC generation is optimal, which is true if its `topology_description` is consistent
  * with `token_metadata`.

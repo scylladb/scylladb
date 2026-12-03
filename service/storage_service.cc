@@ -7763,7 +7763,14 @@ future<> storage_service::register_protocol_server(protocol_server& server, bool
 }
 
 std::vector<table_id> storage_service::get_tables_with_cdc_tablet_streams() const {
-    return _cdc_gens.local().get_cdc_metadata().get_tables_with_cdc_tablet_streams();
+    const auto& cdc_metadata = _cdc_gens.local().get_cdc_metadata();
+    return cdc_metadata.get_tables_with_cdc_tablet_streams()
+            | std::views::filter([&] (table_id table) {
+                // Tables of keyspaces being migrated have stream state before they use tablets.
+                auto t = _db.local().get_tables_metadata().get_table_if_exists(table);
+                return t && _db.local().find_keyspace(t->schema()->ks_name()).uses_tablets();
+            })
+            | std::ranges::to<std::vector<table_id>>();
 }
 
 future<> storage_service::query_cdc_timestamps(table_id table, bool ascending, noncopyable_function<future<>(db_clock::time_point)> f) {
