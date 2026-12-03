@@ -1361,6 +1361,9 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
         # Confirm the follower destroyed its raft group.
         await follower_log.wait_for("schedule_raft_group_deletion.*raft server.*is destroyed",
             from_mark=mark_follower, timeout=30)
+        logger.info("Waiting for the leader to abort its raft server, so the write can't reach its raft log")
+        await leader_log.wait_for("schedule_raft_group_deletion.*server aborted",
+            from_mark=mark_leader, timeout=30)
 
         # Resume both operations.
         await asyncio.gather(
@@ -1372,7 +1375,7 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
         # Both in-flight operations should expose their first missing-table response.
         # FallthroughRetryPolicy prevents a driver retry from replacing ServerError
         # with InvalidRequest from a new request.
-        # Use a timeout to detect the old buggy behavior (write stuck forever).
+        # Use a timeout to detect a write that hangs on the aborted raft server.
         missing_table_error = f"Table '{table}' does not exist"
         try:
             with pytest.raises(InvalidRequest, match=missing_table_error):
@@ -1381,9 +1384,8 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
             cql.cluster.shutdown()
             for s in servers:
                 await manager.server_stop(s.server_id, convict=True)
-            pytest.fail("SCYLLADB-2080: write is stuck waiting for quorum that can never "
-                        "be reached because the follower's raft group was already destroyed. "
-                        "The leader should abort the raft server to unblock the write.")
+            pytest.fail("The write hangs although the leader aborted its raft server "
+                        "before the write resumed.")
 
         with pytest.raises(InvalidRequest, match=missing_table_error):
             await read_fut

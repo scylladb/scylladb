@@ -577,6 +577,7 @@ auto coordinator::mutate(schema_ptr schema,
     // never print stale or uninitialized values.
     operation_ctx* op = nullptr;
     const raft_server::timestamp_with_term* ts_with_term = nullptr;
+    bool entry_may_commit = false;
 
     // Rendered only when a log line is actually emitted.
     const auto state_fmt = lambda_formatter([&] (fmt::format_context& ctx) {
@@ -591,6 +592,20 @@ auto coordinator::mutate(schema_ptr schema,
                     ts_with_term->term, ts_with_term->timestamp);
         }
     });
+
+    auto outcome_unknown_error = [&] (std::string_view reason) {
+        exceptions::replica_failure_map failed_replicas;
+        failed_replicas.add(locator::host_id{op->raft_server.server().id().uuid()}, exceptions::request_failure_reason::UNKNOWN);
+        return std::make_exception_ptr(exceptions::mutation_write_failure_exception(
+                seastar::format("Write to {}.{} may or may not have been applied: {}.", schema->ks_name(), schema->cf_name(), reason),
+                cl, 0, 1, 1, db::write_type::SIMPLE, std::move(failed_replicas)));
+    };
+
+    auto table_dropped_error = [&] {
+        return entry_may_commit
+                ? outcome_unknown_error("the table was dropped after the write was submitted to Raft")
+                : make_table_dropped_error(*schema);
+    };
 
     auto filter_error = [&] (std::exception_ptr ex) -> std::exception_ptr {
         tracing::trace(trace_state, "The strongly consistent write failed: {}", ex);
@@ -610,7 +625,7 @@ auto coordinator::mutate(schema_ptr schema,
                 || try_catch<raft::stopped_error>(ex)) {
             if (!_db.column_family_exists(schema->id())) {
                 ++get_stats().write_errors_table_dropped;
-                return make_table_dropped_error(*schema);
+                return table_dropped_error();
             }
             logger.debug("mutate(): request timed out with error {}, table {}.{}, token {}, {}",
                 ex, schema->ks_name(), schema->cf_name(), token, state_fmt);
@@ -634,7 +649,7 @@ auto coordinator::mutate(schema_ptr schema,
                 && !_db.column_family_exists(schema->id())) {
             logger.trace("mutate(): table {}.{} was dropped, token {}", schema->ks_name(), schema->cf_name(), token);
             ++get_stats().write_errors_table_dropped;
-            return make_table_dropped_error(*schema);
+            return table_dropped_error();
         } else if (auto* too_big = try_catch<raft::command_is_too_big_error>(ex)) {
             logger.trace("mutate(): command of {} bytes exceeds the limit of {}, table {}.{}, token {}",
                 too_big->command_size, too_big->limit, schema->ks_name(), schema->cf_name(), token);
@@ -760,6 +775,9 @@ auto coordinator::mutate(schema_ptr schema,
         tracing::trace(trace_state, "Adding an entry of {} bytes to raft group {} in term {} with timestamp {}",
             raft_cmd.size(), op->replicas.group_id(), ts_with_term->term, ts_with_term->timestamp);
 
+        // add_entry() can append the entry and then fail.
+        entry_may_commit = true;
+
         // CAUTION: If a preemption point gets added between `begin_mutate`
         // and `add_entry`, add an explicit check that the term has not
         // changed since `begin_mutate`.
@@ -792,6 +810,8 @@ auto coordinator::mutate(schema_ptr schema,
             } else {
                 ++get_stats().write_retries_dropped_entry;
             }
+            // Neither error leaves an entry of this write that can still commit.
+            entry_may_commit = false;
             continue;
         }
 
