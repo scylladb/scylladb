@@ -1368,38 +1368,47 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source) {
         return object.bytes(starts[i], starts[i + 1] - starts[i]);
     };
     using direction = sstables::framed_chunk_source::direction;
-    fake_page_cache cache;
-    int reads = 0;
-    auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads));
-    auto previous = source->read_previous_chunk(starts[3]).get();
-    auto front = object.bytes(starts[2], starts[3] - starts[2] - test_codec.frame_len(test_compressed_lens[2]));
-    BOOST_REQUIRE_EQUAL(sstring(previous.front.get(), previous.front.size()), front);
-    BOOST_REQUIRE_EQUAL(previous.compressed_len, test_compressed_lens[2]);
-    BOOST_REQUIRE_EQUAL(reads, 1);
-    // Check that the chunk was cached, whole, and that reading it again,
-    // backwards or forwards, is served from the cache.
-    BOOST_REQUIRE_EQUAL(cache.data_page(starts[2]), chunk(2));
-    previous = source->read_previous_chunk(starts[3]).get();
-    BOOST_REQUIRE_EQUAL(sstring(previous.front.get(), previous.front.size()), front);
-    auto next = source->read_chunk(starts[2], 0, direction::forward, starts.back()).get();
-    auto header_len = test_codec.frame_len(test_compressed_lens[2]);
-    BOOST_REQUIRE_EQUAL(sstring(next.rest.get(), next.rest.size()), object.bytes(starts[2] + header_len, starts[3] - starts[2] - header_len));
-    BOOST_REQUIRE_EQUAL(next.compressed_len, test_compressed_lens[2]);
-    BOOST_REQUIRE_EQUAL(reads, 1);
-    // Check that a chunk read forwards is cached too, and found by a read
-    // backwards.
-    source->read_chunk(starts[4], 0, direction::forward, starts.back()).get();
-    BOOST_REQUIRE_EQUAL(cache.data_page(starts[4]), chunk(4));
-    source->read_previous_chunk(starts[5]).get();
-    BOOST_REQUIRE_EQUAL(reads, 2);
-    // Check that a cached page which isn't a whole chunk is read again, and
-    // replaced.
-    cache.pages[{Data, starts[0]}] = chunk(0).substr(0, 50);
-    source->read_previous_chunk(starts[1]).get();
-    BOOST_REQUIRE_EQUAL(reads, 3);
-    BOOST_REQUIRE_EQUAL(cache.data_page(starts[0]), chunk(0));
-    source->close().get();
+    for (auto populate : {sstables::populate_disk_cache::yes, sstables::populate_disk_cache::no}) {
+        fake_page_cache cache;
+        int reads = 0;
+        auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
+                std::make_unique<fake_chunk_source>(object, reads), populate);
+        auto previous = source->read_previous_chunk(starts[3]).get();
+        auto front = object.bytes(starts[2], starts[3] - starts[2] - test_codec.frame_len(test_compressed_lens[2]));
+        BOOST_REQUIRE_EQUAL(sstring(previous.front.get(), previous.front.size()), front);
+        BOOST_REQUIRE_EQUAL(previous.compressed_len, test_compressed_lens[2]);
+        BOOST_REQUIRE_EQUAL(reads, 1);
+        if (!populate) {
+            // Check that a read which doesn't populate the cache caches
+            // nothing.
+            BOOST_REQUIRE(cache.pages.empty());
+            source->close().get();
+            continue;
+        }
+        // Check that the chunk was cached, whole, and that reading it again,
+        // backwards or forwards, is served from the cache.
+        BOOST_REQUIRE_EQUAL(cache.data_page(starts[2]), chunk(2));
+        previous = source->read_previous_chunk(starts[3]).get();
+        BOOST_REQUIRE_EQUAL(sstring(previous.front.get(), previous.front.size()), front);
+        auto next = source->read_chunk(starts[2], 0, direction::forward, starts.back()).get();
+        auto header_len = test_codec.frame_len(test_compressed_lens[2]);
+        BOOST_REQUIRE_EQUAL(sstring(next.rest.get(), next.rest.size()), object.bytes(starts[2] + header_len, starts[3] - starts[2] - header_len));
+        BOOST_REQUIRE_EQUAL(next.compressed_len, test_compressed_lens[2]);
+        BOOST_REQUIRE_EQUAL(reads, 1);
+        // Check that a chunk read forwards is cached too, and found by a
+        // read backwards.
+        source->read_chunk(starts[4], 0, direction::forward, starts.back()).get();
+        BOOST_REQUIRE_EQUAL(cache.data_page(starts[4]), chunk(4));
+        source->read_previous_chunk(starts[5]).get();
+        BOOST_REQUIRE_EQUAL(reads, 2);
+        // Check that a cached page which isn't a whole chunk is read again,
+        // and replaced.
+        cache.pages[{Data, starts[0]}] = chunk(0).substr(0, 50);
+        source->read_previous_chunk(starts[1]).get();
+        BOOST_REQUIRE_EQUAL(reads, 3);
+        BOOST_REQUIRE_EQUAL(cache.data_page(starts[0]), chunk(0));
+        source->close().get();
+    }
 }
 
 // The source of chunks reads a run of cached chunks backwards with a single
@@ -1413,7 +1422,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_backwards_with_one_cursor
     }
     int reads = 0;
     auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads));
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes);
     for (size_t i = test_compressed_lens.size(); i > 0; i--) {
         auto previous = source->read_previous_chunk(starts[i]).get();
         BOOST_REQUIRE_EQUAL(previous.compressed_len, test_compressed_lens[i - 1]);
@@ -1433,7 +1442,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_extent_hint) {
     fake_page_cache cache;
     int reads = 0;
     auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads));
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes);
     using direction = sstables::framed_chunk_source::direction;
     auto header_len = test_codec.frame_len(test_compressed_lens[1]);
     auto chunk = source->read_chunk(starts[1], starts[3] - starts[1], direction::forward, starts.back()).get();

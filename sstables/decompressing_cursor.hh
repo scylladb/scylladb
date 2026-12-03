@@ -179,10 +179,12 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
         file_input_stream_options options, std::optional<uint32_t> digest = std::nullopt,
         populate_disk_cache populate = populate_disk_cache::no);
 
-// Reads `range` of `sst`'s Data.db in both directions, through a file_cursor.
+// Reads `range` of `sst`'s Data.db in both directions, through a file_cursor
+// - through the object storage page cache, if the sstable uses it, which the
+// read populates only if `populate`.
 std::unique_ptr<decompressing_cursor>
 make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range range, reader_permit permit,
-        tracing::trace_state_ptr trace_state);
+        tracing::trace_state_ptr trace_state, populate_disk_cache populate = populate_disk_cache::no);
 
 // Reads `range` of the Data.db `f`, of size `file_size`, in both directions,
 // through a file_cursor. The cursor doesn't charge the permit for its I/O

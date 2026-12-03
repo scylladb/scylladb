@@ -872,6 +872,9 @@ protected:
     seastar::abort_source* abort_source() const {
         return _as;
     }
+    // The object storage page cache through which open_component() reads the
+    // given component, or nullptr if it reads it without the cache.
+    object_storage_page_cache* file_page_cache(const sstable& sst, component_type type) const;
     // A source of the given range of the sstable's component, which reads it
     // through the object storage page cache - or nothing, if it should not be
     // read through the cache.
@@ -903,6 +906,7 @@ public:
     void open(sstable& sst) override;
     future<> wipe(sstable& sst, const atomic_deletion* deletion = nullptr) noexcept override;
     future<file> open_component(const sstable& sst, component_type type, open_flags flags, file_open_options options, bool check_integrity) override;
+    future<std::optional<file>> open_non_populating_component(const sstable& sst, component_type type) override;
     future<data_sink> make_data_or_index_sink(sstable& sst, component_type type) override;
     future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt,
             populate_disk_cache populate) const override;
@@ -1220,21 +1224,42 @@ future<file> object_storage_base::open_component(const sstable& sst, component_t
     auto f = make_readable_file(make_object_name(sst, type));
     // The sstable index readers read the index components through this file -
     // and reversed reads of a compressed sstable of the `mu` format which
-    // encryption transformed read its Data through it, in 4 KiB pages of the
-    // encrypted bytes, as maybe_make_page_cached_source() caches it - so read
-    // them through the object storage page cache. (Reversed reads of an
-    // untransformed one read its chunks through the cache themselves, see
-    // chunk_page_cache().) The cache is below any file I/O extension (such as
-    // encryption), so it holds the bytes as they are stored in the object
-    // store.
-    if (_disk_cache == data_dictionary::storage_options::disk_cache_mode::pages
-            && (type == component_type::Index || type == component_type::Partitions || type == component_type::Rows
-                || (type == component_type::Data && sst.uses_physical_positions() && transformed(sst)))) {
-        if (auto cache = sst.manager().get_object_storage_page_cache()) {
-            f = make_page_cached_file(*cache, get_sstable_identifier(sst), type, std::move(f), populate_disk_cache::yes);
-        }
+    // encryption transformed read its Data through it (see file_page_cache())
+    // - so read them through the object storage page cache. The cache is
+    // below any file I/O extension (such as encryption), so it holds the bytes
+    // as they are stored in the object store.
+    if (auto* cache = file_page_cache(sst, type)) {
+        f = make_page_cached_file(*cache, get_sstable_identifier(sst), type, std::move(f), populate_disk_cache::yes);
     }
     return maybe_wrap_file(sst, type, flags, std::move(f));
+}
+
+object_storage_page_cache* object_storage_base::file_page_cache(const sstable& sst, component_type type) const {
+    // The Data component of a compressed `mu` sstable which encryption
+    // transformed is cached in 4 KiB pages of the encrypted bytes, as its file
+    // reads it (see maybe_make_page_cached_source()) - while that of an
+    // untransformed one is cached in its chunks, which its reversed reads read
+    // through the cache themselves (see chunk_page_cache()). The Data
+    // component of other sstables is only read through data_sources.
+    if (_disk_cache != data_dictionary::storage_options::disk_cache_mode::pages
+            || (type != component_type::Index && type != component_type::Partitions && type != component_type::Rows
+                && !(type == component_type::Data && sst.uses_physical_positions() && transformed(sst)))) {
+        return nullptr;
+    }
+    // The cache is plugged only while the database runs: not before its
+    // system keyspace is plugged (as in the sstable tools), nor after
+    // its shutdown starts.
+    return sst.manager().get_object_storage_page_cache();
+}
+
+future<std::optional<file>> object_storage_base::open_non_populating_component(const sstable& sst, component_type type) {
+    auto* cache = file_page_cache(sst, type);
+    if (!cache) {
+        co_return std::nullopt;
+    }
+    auto f = make_page_cached_file(*cache, get_sstable_identifier(sst), type, make_readable_file(make_object_name(sst, type)),
+            populate_disk_cache::no);
+    co_return co_await maybe_wrap_file(sst, type, open_flags::ro, std::move(f));
 }
 
 static future<data_sink> maybe_wrap_sink(const sstable& sst, component_type type, data_sink sink) {
