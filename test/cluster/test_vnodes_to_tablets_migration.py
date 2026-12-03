@@ -9,6 +9,7 @@ import json
 import time
 import uuid
 import psutil
+import datetime
 import pytest
 import asyncio
 import hashlib
@@ -17,7 +18,8 @@ import subprocess
 from uuid import UUID
 from collections import Counter
 from contextlib import asynccontextmanager
-from cassandra import OperationTimedOut, RequestExecutionException
+from cassandra import InvalidRequest, OperationTimedOut, RequestExecutionException
+from cassandra.policies import FallthroughRetryPolicy
 from cassandra.query import SimpleStatement, ConsistencyLevel
 from cassandra.cluster import NoHostAvailable, Session
 from cassandra.connection import ConnectionException
@@ -29,7 +31,7 @@ from test.pylib.internal_types import ServerInfo, ServerUpState
 from test.pylib.util import get_enabled_features, wait_for, wait_for_feature, wait_for_cql_and_get_hosts, wait_for_view
 from test.pylib.scylla_cluster import ReplaceConfig
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.cluster.util import create_new_test_keyspace, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected
+from test.cluster.util import create_new_test_keyspace, new_test_keyspace, reconnect_driver, ensure_group0_leader_on, trigger_stepdown, get_coordinator_host, wait_new_coordinator_elected, get_topology_coordinator
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 
 logger = logging.getLogger(__name__)
@@ -4837,3 +4839,468 @@ async def test_replace_during_migration_with_a_tablets_keyspace(manager: ScyllaC
         replicas = await get_all_tablet_replicas(manager, new_server, tablets_ks, "t")
         assert replicas and all(host != replaced_host_id for r in replicas for host, _ in r.replicas), \
             f"tablets of {tablets_ks}.t still have replicas on the replaced node: {replicas}"
+
+
+CDC_STREAM_STATE_CURRENT = 0  # cdc::stream_state::current
+CDC_STREAM_STATE_CLOSED = 1  # cdc::stream_state::closed
+CDC_STREAM_STATE_OPENED = 2  # cdc::stream_state::opened
+
+
+def timeuuid_to_micros(u: UUID) -> int:
+    # UUID v1 time counts 100ns intervals since 1582-10-15.
+    return (u.time - 0x01b21dd213814000) // 10
+
+
+def datetime_to_millis(dt: datetime.datetime) -> int:
+    return round(dt.replace(tzinfo=datetime.timezone.utc).timestamp() * 1000)
+
+
+async def get_cdc_tablet_stream_sets(cql, ks: str, table: str, host=None) -> dict[int, set[bytes]]:
+    """The tablet stream sets of the CDC log of ks.table by timestamp in ms, without the vnode streams set."""
+    rows = await cql.run_async(f"SELECT timestamp, stream_state, stream_id FROM system.cdc_streams "
+                               f"WHERE keyspace_name = '{ks}' AND table_name = '{table}'", host=host)
+    stream_sets: dict[int, set[bytes]] = {}
+    for r in rows:
+        if r.stream_state == CDC_STREAM_STATE_CURRENT and datetime_to_millis(r.timestamp) != 0:
+            stream_sets.setdefault(datetime_to_millis(r.timestamp), set()).add(r.stream_id)
+    return stream_sets
+
+
+async def verify_only_vnode_marker_published(cql, ks: str, table: str, host=None):
+    """Verify that the vnode streams set is the only published stream set of the CDC log of ks.table."""
+    rows = await cql.run_async(f"SELECT timestamp FROM system.cdc_timestamps "
+                               f"WHERE keyspace_name = '{ks}' AND table_name = '{table}'", host=host)
+    assert [datetime_to_millis(r.timestamp) for r in rows] == [0], f"Expected only the vnode streams set for {table}: {rows}"
+    rows = await cql.run_async(f"SELECT timestamp, stream_state, stream_id FROM system.cdc_streams "
+                               f"WHERE keyspace_name = '{ks}' AND table_name = '{table}'", host=host)
+    assert sorted((datetime_to_millis(r.timestamp), r.stream_state) for r in rows) == [(0, CDC_STREAM_STATE_CURRENT), (0, CDC_STREAM_STATE_OPENED)], \
+        f"Expected the single stream of the vnode streams set for {table}: {rows}"
+
+
+async def get_cdc_switch_time(cql, ks: str, table: str, host=None) -> int:
+    """The time of the switch of the CDC log of ks.table to tablet streams, in ms."""
+    rows = await cql.run_async(f"SELECT timestamp FROM system.cdc_timestamps "
+                               f"WHERE keyspace_name = '{ks}' AND table_name = '{table}'", host=host)
+    timestamps = sorted(datetime_to_millis(r.timestamp) for r in rows)
+    assert len(timestamps) >= 2 and timestamps[0] == 0, f"No published switch for {ks}.{table}: {timestamps}"
+    return timestamps[1]
+
+
+async def wait_for_cdc_switch(cql, ks: str, table: str, hosts: list[Host], deadline: float) -> int:
+    """Wait until every host lists the same switch of the CDC log of ks.table to tablet streams; return its time in ms."""
+    async def switch_listed():
+        switches = set()
+        for h in hosts:
+            rows = await cql.run_async(f"SELECT timestamp FROM system.cdc_timestamps "
+                                       f"WHERE keyspace_name = '{ks}' AND table_name = '{table}'", host=h)
+            timestamps = sorted(datetime_to_millis(r.timestamp) for r in rows)
+            assert timestamps and timestamps[0] == 0, f"The vnode streams set of {ks}.{table} isn't published: {timestamps}"
+            if len(timestamps) < 2:
+                return None
+            switches.add(timestamps[1])
+        assert len(switches) == 1, f"The nodes list different switches for {ks}.{table}: {switches}"
+        return switches.pop()
+    return await wait_for(switch_listed, deadline)
+
+
+async def verify_cdc_log_after_migration(cql, ks: str, table: str, expected_keys: list[int], switch_ms: int) -> tuple[int, int]:
+    """Verify that every write to ks.table is in its CDC log once: in a vnode stream before `switch_ms`, in the
+    tablet stream set in force at its timestamp after. Returns the numbers of log rows in vnode and tablet streams."""
+    tablet_sets = await get_cdc_tablet_stream_sets(cql, ks, table)
+    assert min(tablet_sets) == switch_ms, f"Unexpected tablet stream sets: {sorted(tablet_sets)}, switch at {switch_ms}"
+    all_tablet_streams = set().union(*tablet_sets.values())
+
+    stmt = SimpleStatement(f'SELECT pk, "cdc$stream_id" AS sid, "cdc$time" AS t FROM {ks}.{table}_scylla_cdc_log',
+                           consistency_level=ConsistencyLevel.QUORUM)
+    rows = await cql.run_async(stmt)
+    assert Counter(r.pk for r in rows) == Counter(expected_keys), "The CDC log doesn't hold each write exactly once"
+
+    vnode_rows = [r for r in rows if timeuuid_to_micros(r.t) < switch_ms * 1000]
+    tablet_rows = [r for r in rows if timeuuid_to_micros(r.t) >= switch_ms * 1000]
+
+    # The vnode-based CDC generations are published asynchronously.
+    async def vnode_streams_published():
+        res = await cql.run_async(SimpleStatement("SELECT streams FROM system_distributed.cdc_streams_descriptions_v2",
+                                                  consistency_level=ConsistencyLevel.ONE))
+        published = {sid for r in res for sid in r.streams}
+        return published if all(r.sid in published for r in vnode_rows) else None
+    vnode_streams = await wait_for(vnode_streams_published, time.time() + 60)
+    for r in vnode_rows:
+        assert r.sid not in all_tablet_streams, f"Key {r.pk} written before the switch is in a tablet stream"
+        assert r.sid in vnode_streams, f"Key {r.pk} written before the switch is in no published vnode-based CDC generation"
+
+    for r in tablet_rows:
+        set_ms = max(ts for ts in tablet_sets if ts * 1000 <= timeuuid_to_micros(r.t))
+        assert r.sid in tablet_sets[set_ms], \
+            f"Key {r.pk} written at {timeuuid_to_micros(r.t)}us is not in the tablet stream set of {set_ms}ms"
+
+    return len(vnode_rows), len(tablet_rows)
+
+
+async def upgrade_all_nodes_to_tablets(manager: ScyllaClusterManager, servers: list[ServerInfo], after_restart=None):
+    for s in servers:
+        logger.info(f"Upgrading node {s.server_id} to tablets and restarting it")
+        await manager.api.upgrade_node_to_tablets(s.ip_addr)
+        await manager.server_restart(s.server_id)
+        await reconnect_driver(manager)
+        cql, hosts = await manager.get_ready_cql(servers)
+        if after_restart:
+            await after_restart(cql, hosts)
+
+
+async def start_migration(manager: ScyllaClusterManager, server_ip, ks: str):
+    """Start the migration of ks, retrying while a CDC generation isn't published yet."""
+    deadline = time.time() + 60
+    while True:
+        try:
+            await manager.api.create_vnode_tablet_migration(server_ip, ks)
+            return
+        except HTTPError as e:
+            if "not all CDC generations are published" not in str(e) or time.time() > deadline:
+                raise
+        await asyncio.sleep(0.5)
+
+
+async def test_migration_with_cdc(manager: ScyllaClusterManager):
+    """Verify that the CDC log of a migrated table holds every write once: in vnode streams before
+    the switch to tablet streams, in tablet streams after it."""
+    num_nodes = 3
+    num_keys = 100
+    cfg = {'num_tokens': 8, 'ring_delay_ms': 20000, 'tablet_load_stats_refresh_interval_in_seconds': 1}
+    racks = [{'dc': 'dc1', 'rack': f'rack{i}'} for i in range(num_nodes)]
+    servers = await manager.servers_add(num_nodes, cmdline=['--smp', '2'], config=cfg, property_file=racks)
+    cql, _ = await manager.get_ready_cql(servers)
+
+    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {num_nodes}}} AND tablets = {{'enabled': false}}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}")
+        await cql.run_async(f"CREATE TABLE {ks}.detached (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}")
+        await cql.run_async(f"ALTER TABLE {ks}.detached WITH cdc = {{'enabled': false}}")
+
+        written: list[int] = []
+
+        async def write(keys, host=None, using_timestamp=None):
+            using = f" USING TIMESTAMP {using_timestamp}" if using_timestamp is not None else ""
+            stmt = SimpleStatement(f"INSERT INTO {ks}.test (pk, v) VALUES (%s, %s){using}",
+                                   consistency_level=ConsistencyLevel.QUORUM)
+            for k in keys:
+                # Restarts replace the driver session.
+                await manager.get_cql().run_async(stmt, [k, k], host=host)
+            written.extend(keys)
+
+        def next_keys(n):
+            start = max(written, default=-1) + 1
+            return list(range(start, start + n))
+
+        logger.info("Writing before the migration")
+        await write(next_keys(num_keys))
+
+        logger.info("Starting the migration")
+        await start_migration(manager, servers[0].ip_addr, ks)
+        for s in servers:
+            await read_barrier(manager.api, s.ip_addr)
+        for table in ('test', 'detached'):
+            base_id = await manager.get_table_id(ks, table)
+            log_id = await manager.get_table_id(ks, f"{table}_scylla_cdc_log")
+            assert await get_base_table(manager, log_id) == base_id, f"The CDC log of {table} is not co-located with it"
+        rows = await cql.run_async(f"SELECT * FROM system.cdc_timestamps WHERE keyspace_name = '{ks}' AND table_name = 'test'")
+        assert not rows, f"The CDC streams of a migrating table are published: {rows}"
+
+        async def write_through_every_node(cql, hosts):
+            for h in hosts:
+                await write(next_keys(10), host=h)
+        await upgrade_all_nodes_to_tablets(manager, servers, write_through_every_node)
+        cql = manager.get_cql()
+        hosts = [cql.cluster.metadata.get_host(s.ip_addr) for s in servers]
+
+        logger.info("Finalizing the migration")
+        logs = [await manager.server_open_log(s.server_id) for s in servers]
+        marks = [await log.mark() for log in logs]
+        finalize_ms = int(time.time() * 1000)
+        await manager.api.finalize_vnode_tablet_migration(servers[0].ip_addr, ks)
+        switch_ms = await wait_for_cdc_switch(cql, ks, 'test', hosts, time.time() + 60)
+        switch_listed_ms = int(time.time() * 1000)
+        async def switch_committed():
+            return [m for log, mark in zip(logs, marks)
+                    for m in await log.grep("Committed the switch of .* CDC log table", from_mark=mark)] or None
+        switch_commands = await wait_for(switch_committed, time.time() + 60)
+        assert len(switch_commands) == 1 and "switch of 2 CDC log table" in switch_commands[0][0], \
+            f"Expected the topology coordinator to switch both log tables at once: {switch_commands}"
+        # 2 * ring_delay + the 5s CDC generation leeway.
+        switch_delay_ms = 2 * cfg['ring_delay_ms'] + 5000
+        # The switch is generated after the finalization is requested and before it's listed.
+        assert finalize_ms + switch_delay_ms <= switch_ms <= switch_listed_ms + switch_delay_ms, \
+            f"Switch at {switch_ms}ms, finalization requested at {finalize_ms}ms, listed at {switch_listed_ms}ms"
+        rows = await cql.run_async(f"SELECT stream_state, stream_id FROM system.cdc_streams WHERE keyspace_name = '{ks}' "
+                                   f"AND table_name = 'test' AND timestamp = {switch_ms}")
+        current, closed, opened = ({r.stream_id for r in rows if r.stream_state == state}
+                                   for state in (CDC_STREAM_STATE_CURRENT, CDC_STREAM_STATE_CLOSED, CDC_STREAM_STATE_OPENED))
+        assert current and opened == current and len(closed) == 1, \
+            f"The switch doesn't close the stream of the vnode streams set and open all its streams: {rows}"
+
+        logger.info("Writing with a timestamp just before the switch")
+        # Writes more than 5s into the future are rejected.
+        async def switch_near():
+            return True if time.time() * 1000 > switch_ms - 4000 else None
+        await wait_for(switch_near, time.time() + 60)
+        just_before_switch = (switch_ms - 1) * 1000
+        just_before_keys = next_keys(len(hosts))
+        for k, h in zip(just_before_keys, hosts):
+            await write([k], host=h, using_timestamp=just_before_switch)
+
+        logger.info("Writing around the switch")
+        await write_through_every_node(cql, hosts)
+
+        logger.info("Writing with a timestamp just before the switch once it's in force")
+        # Accepted until 5s after the switch.
+        async def switch_in_force():
+            return True if time.time() * 1000 > switch_ms + 100 else None
+        await wait_for(switch_in_force, time.time() + 60)
+        in_force_keys = next_keys(len(hosts))
+        for k, h in zip(in_force_keys, hosts):
+            await write([k], host=h, using_timestamp=just_before_switch)
+
+        logger.info("Restarting a node after the finalization, and writing through it")
+        await manager.server_restart(servers[1].server_id)
+        cql = await reconnect_driver(manager)
+        await manager.get_ready_cql(servers)
+        await write(next_keys(10), host=cql.cluster.metadata.get_host(servers[1].ip_addr))
+        hosts = [cql.cluster.metadata.get_host(s.ip_addr) for s in servers]
+
+        logger.info("Waiting for the switch to be over")
+        async def switch_over():
+            return True if time.time() * 1000 > switch_ms + 5000 else None
+        await wait_for(switch_over, time.time() + 60)
+        await write_through_every_node(cql, hosts)
+        with pytest.raises(InvalidRequest, match="switched from the vnode-based CDC generations"):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (-1, -1) USING TIMESTAMP {just_before_switch}")
+
+        logger.info("Re-enabling CDC on a table whose log table was migrated without CDC")
+        await cql.run_async(f"ALTER TABLE {ks}.detached WITH cdc = {{'enabled': true}}")
+        await cql.run_async(SimpleStatement(f"INSERT INTO {ks}.detached (pk, v) VALUES (1, 1)",
+                                            consistency_level=ConsistencyLevel.QUORUM))
+        # The stream sets are read from any node.
+        for s in servers:
+            await read_barrier(manager.api, s.ip_addr)
+        detached_switch_ms = await get_cdc_switch_time(cql, ks, 'detached')
+        assert await verify_cdc_log_after_migration(cql, ks, 'detached', [1], detached_switch_ms) == (0, 1)
+
+        logger.info("Verifying the CDC log")
+        vnode_rows, tablet_rows = await verify_cdc_log_after_migration(cql, ks, 'test', written, switch_ms)
+        rows = await cql.run_async(SimpleStatement(f'SELECT pk, "cdc$time" AS t FROM {ks}.test_scylla_cdc_log',
+                                                   consistency_level=ConsistencyLevel.QUORUM))
+        assert {r.pk for r in rows if timeuuid_to_micros(r.t) == just_before_switch} == set(just_before_keys + in_force_keys)
+        assert vnode_rows >= num_keys + num_nodes * 10 * num_nodes + len(just_before_keys) + len(in_force_keys)
+        assert tablet_rows >= num_nodes * 10
+
+        logger.info("Waiting for pow2 convergence")
+        await wait_for_pow2_convergence(manager, servers[0], ks, 'test')
+        base_id = await manager.get_table_id(ks, 'test')
+        log_id = await manager.get_table_id(ks, 'test_scylla_cdc_log')
+        assert await get_base_table(manager, log_id) == base_id, "The CDC log is not co-located after pow2 convergence"
+        hosts = [cql.cluster.metadata.get_host(s.ip_addr) for s in servers]
+        for s in servers:
+            await read_barrier(manager.api, s.ip_addr)
+        await write_through_every_node(cql, hosts)
+        await verify_cdc_log_after_migration(cql, ks, 'test', written, switch_ms)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_migration_with_cdc_write_while_finalization_is_applied(manager: ScyllaClusterManager):
+    """Verify that a node can write to a CDC table between applying the finalization and reloading
+    the CDC streams."""
+    cfg = {'ring_delay_ms': 3000}
+    racks = [{'dc': 'dc1', 'rack': f'rack{i}'} for i in range(2)]
+    servers = await manager.servers_add(2, cmdline=['--smp', '2'], config=cfg, property_file=racks)
+    cql, _ = await manager.get_ready_cql(servers)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}")
+        await start_migration(manager, servers[0].ip_addr, ks)
+        await upgrade_all_nodes_to_tablets(manager, servers)
+        cql = manager.get_cql()
+        await ensure_group0_leader_on(manager, servers[0])
+        node = servers[1]
+        host = cql.cluster.metadata.get_host(node.ip_addr)
+        log_id = await manager.get_table_id(ks, 'test_scylla_cdc_log')
+
+        # Make the finalization the next group0 command the node applies.
+        coordinator_pause = "topology_coordinator_pause_before_processing_backlog"
+        await manager.api.enable_injection(servers[0].ip_addr, coordinator_pause, one_shot=True)
+        finalize = asyncio.create_task(manager.api.finalize_vnode_tablet_migration(servers[0].ip_addr, ks))
+        await manager.api.wait_for_injection_enter(servers[0].ip_addr, coordinator_pause, deadline=time.time() + 60)
+        async def finalization_queued():
+            rows = await cql.run_async("SELECT request_type, done FROM system.topology_requests")
+            return True if any(r.request_type == 'finalize_migration' and not r.done for r in rows) else None
+        await wait_for(finalization_queued, time.time() + 60)
+        await read_barrier(manager.api, node.ip_addr)
+        injection = "group0_state_machine_pause_before_reload_modules"
+        await manager.api.enable_injection(node.ip_addr, injection, one_shot=True)
+        await manager.api.message_injection(servers[0].ip_addr, coordinator_pause)
+        await manager.api.wait_for_injection_enter(node.ip_addr, injection, deadline=time.time() + 60)
+
+        res = await cql.run_async(f"SELECT initial_tablets FROM system_schema.scylla_keyspaces WHERE keyspace_name = '{ks}'", host=host)
+        assert res and res[0].initial_tablets is not None, "The node holds a group0 command from before the finalization"
+        rows = await cql.run_async(f"SELECT * FROM system.cdc_streams_history WHERE table_id = {log_id}", host=host)
+        assert not rows, f"The node holds a group0 command from after the finalization: {rows}"
+        await verify_only_vnode_marker_published(cql, ks, 'test', host=host)
+
+        logger.info("Writing through the node while it applies the finalization")
+        # The node is held for at most a minute.
+        stmt = SimpleStatement(f"INSERT INTO {ks}.test (pk, v) VALUES (1, 1)", consistency_level=ConsistencyLevel.ONE,
+                               retry_policy=FallthroughRetryPolicy())
+        await cql.run_async(stmt, host=host)
+
+        await manager.api.message_injection(node.ip_addr, injection)
+        await finalize
+
+        hosts = [cql.cluster.metadata.get_host(s.ip_addr) for s in servers]
+        switch_ms = await wait_for_cdc_switch(cql, ks, 'test', hosts, time.time() + 60)
+        assert await verify_cdc_log_after_migration(cql, ks, 'test', [1], switch_ms) == (1, 0)
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_migration_with_cdc_switch_written_after_finalization(manager: ScyllaClusterManager):
+    """Verify that the CDC logs use the vnode-based CDC generations after the finalization until the switches
+    are written, that vector indexes are refused meanwhile, and that a new topology coordinator writes them."""
+    ring_delay_ms = 3000
+    cfg = {'num_tokens': 8, 'ring_delay_ms': ring_delay_ms}
+    racks = [{'dc': 'dc1', 'rack': f'rack{i}'} for i in range(3)]
+    servers = await manager.servers_add(3, cmdline=['--smp', '2'], config=cfg, property_file=racks)
+    cql, _ = await manager.get_ready_cql(servers)
+    tables = ('t1', 't2')
+    hold = "delay_cdc_vnodes_to_tablets_switch"
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'enabled': false}") as ks:
+        for t in tables:
+            await cql.run_async(f"CREATE TABLE {ks}.{t} (pk int PRIMARY KEY, v int, e vector<float, 3>) WITH cdc = {{'enabled': true}}")
+        create_vector_index = f"CREATE CUSTOM INDEX ON {ks}.t1(e) USING 'vector_index'"
+        written: list[int] = []
+
+        async def write_through(hosts):
+            for h in hosts:
+                k = len(written)
+                for t in tables:
+                    stmt = SimpleStatement(f"INSERT INTO {ks}.{t} (pk, v) VALUES (%s, %s)", consistency_level=ConsistencyLevel.QUORUM)
+                    await manager.get_cql().run_async(stmt, [k, k], host=h)
+                written.append(k)
+
+        await write_through([None])
+        await start_migration(manager, servers[0].ip_addr, ks)
+        await upgrade_all_nodes_to_tablets(manager, servers)
+        for s in servers:
+            await manager.api.enable_injection(s.ip_addr, hold, one_shot=False)
+            await manager.api.enable_injection(s.ip_addr, "cdc_vnodes_to_tablets_switch_one_table_per_command", one_shot=False)
+
+        logger.info("Finalizing the migration with the switches held")
+        await manager.api.finalize_vnode_tablet_migration(servers[0].ip_addr, ks)
+        cql = manager.get_cql()
+        hosts = [cql.cluster.metadata.get_host(s.ip_addr) for s in servers]
+
+        async def verify_not_switched():
+            for s in servers:
+                await read_barrier(manager.api, s.ip_addr)
+            for h in hosts:
+                res = await cql.run_async(f"SELECT initial_tablets FROM system_schema.scylla_keyspaces WHERE keyspace_name = '{ks}'", host=h)
+                assert res and res[0].initial_tablets is not None, "The keyspace doesn't use tablets after the finalization"
+                for t in tables:
+                    await verify_only_vnode_marker_published(cql, ks, t, host=h)
+        await verify_not_switched()
+        await write_through(hosts)
+        with pytest.raises(InvalidRequest, match="still uses the vnode-based CDC generations"):
+            await cql.run_async(create_vector_index)
+
+        logger.info("Restarting a node before the switches are written, and writing through it")
+        await manager.server_update_config(servers[1].server_id, "error_injections_at_startup",
+                                           [hold, "cdc_vnodes_to_tablets_switch_one_table_per_command"])
+        await manager.server_restart(servers[1].server_id)
+        cql = await reconnect_driver(manager)
+        await manager.get_ready_cql(servers)
+        hosts = [cql.cluster.metadata.get_host(s.ip_addr) for s in servers]
+        await write_through([hosts[1]])
+        await verify_not_switched()
+
+        logger.info("Moving the topology coordinator and releasing the switches")
+        coordinator = await get_topology_coordinator(manager)
+        host_ids = {s.server_id: await manager.get_host_id(s.server_id) for s in servers}
+        new_coordinator = next(s for s in servers if host_ids[s.server_id] != coordinator)
+        await ensure_group0_leader_on(manager, new_coordinator)
+        await verify_not_switched()
+        log = await manager.server_open_log(new_coordinator.server_id)
+        mark = await log.mark()
+        released_ms = int(time.time() * 1000)
+        for s in servers:
+            await manager.api.disable_injection(s.ip_addr, hold)
+        with pytest.raises(InvalidRequest, match="still uses the vnode-based CDC generations"):
+            await cql.run_async(create_vector_index)
+
+        switches = {t: await wait_for_cdc_switch(cql, ks, t, hosts, time.time() + 60) for t in tables}
+        for t, switch_ms in switches.items():
+            assert switch_ms >= released_ms + 2 * ring_delay_ms + 5000, f"The switch of {t} at {switch_ms}ms, released at {released_ms}ms"
+        async def switches_committed():
+            commands = await log.grep("Committed the switch of .* CDC log table", from_mark=mark)
+            return commands if len(commands) >= len(tables) else None
+        commands = await wait_for(switches_committed, time.time() + 60)
+        assert len(commands) == len(tables) and all("switch of 1 CDC log table" in line for line, _ in commands), \
+            f"Expected a group0 command per switch, got: {commands}"
+        before_switch = len(written)
+
+        async def switches_over():
+            return True if time.time() * 1000 > max(switches.values()) + 5000 else None
+        await wait_for(switches_over, time.time() + 60)
+        await write_through(hosts)
+
+        for s in servers:
+            await read_barrier(manager.api, s.ip_addr)
+        for t, switch_ms in switches.items():
+            assert await verify_cdc_log_after_migration(cql, ks, t, written, switch_ms) == (before_switch, len(written) - before_switch)
+        await cql.run_async(create_vector_index)
+
+
+async def test_migration_with_cdc_rollback(manager: ScyllaClusterManager):
+    """Verify that a rollback drops the CDC stream state of the log table, and that the migration
+    can be started again."""
+    servers = await manager.servers_add(1, cmdline=['--smp', '2'], config={'num_tokens': 8, 'ring_delay_ms': 3000})
+    server = servers[0]
+    cql, _ = await manager.get_ready_cql(servers)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}")
+        log_id = await manager.get_table_id(ks, 'test_scylla_cdc_log')
+        stmt = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
+        await asyncio.gather(*(cql.run_async(stmt, [k, k]) for k in range(10)))
+
+        logger.info("Starting the migration and rolling it back")
+        await start_migration(manager, server.ip_addr, ks)
+        rows = await cql.run_async(f"SELECT stream_id FROM system.cdc_streams_state WHERE table_id = {log_id}")
+        assert rows, "Starting the migration didn't give the CDC log table its CDC stream state"
+        await manager.api.upgrade_node_to_tablets(server.ip_addr)
+        await manager.server_restart(server.server_id)
+        await reconnect_driver(manager)
+        await manager.api.downgrade_node_to_vnodes(server.ip_addr)
+        await manager.server_restart(server.server_id)
+        cql = await reconnect_driver(manager)
+        await manager.get_ready_cql(servers)
+        await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
+
+        for table in ('cdc_streams_state', 'cdc_streams_history'):
+            rows = await cql.run_async(f"SELECT * FROM system.{table} WHERE table_id = {log_id}")
+            assert not rows, f"The rollback left the CDC stream state of the log table in system.{table}: {rows}"
+        rows = await cql.run_async(f"SELECT * FROM system.tablets WHERE table_id = {log_id}")
+        assert not rows, "The rollback left the tablet map of the CDC log table"
+        stmt = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
+        await asyncio.gather(*(cql.run_async(stmt, [k, k]) for k in range(10, 20)))
+        rows = await cql.run_async(f"SELECT * FROM {ks}.test_scylla_cdc_log")
+        assert len(rows) == 20
+
+        logger.info("Starting the migration again and finalizing it")
+        await start_migration(manager, server.ip_addr, ks)
+        await upgrade_all_nodes_to_tablets(manager, servers)
+        cql = manager.get_cql()
+        await manager.api.finalize_vnode_tablet_migration(server.ip_addr, ks)
+        switch_ms = await wait_for_cdc_switch(cql, ks, 'test', [cql.cluster.metadata.get_host(server.ip_addr)], time.time() + 60)
+        async def switch_over():
+            return True if time.time() * 1000 > switch_ms else None
+        await wait_for(switch_over, time.time() + 60)
+        stmt = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
+        await asyncio.gather(*(cql.run_async(stmt, [k, k]) for k in range(20, 30)))
+        assert await verify_cdc_log_after_migration(cql, ks, 'test', list(range(30)), switch_ms) == (20, 10)
