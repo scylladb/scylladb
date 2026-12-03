@@ -19,8 +19,11 @@
 #include "sstables/object_storage_page_cache_file.hh"
 #include "sstables/object_storage_page_cache_geometry.hh"
 #include "sstables/object_storage_page_cache_source.hh"
+#include "utils/log.hh"
 
 namespace sstables {
+
+extern logging::logger sstlog;
 
 namespace {
 
@@ -130,6 +133,11 @@ public:
     // reads the sstable once to rewrite it, which should not be cached, and
     // the cache of another shard is out of reach anyway.
     virtual std::unique_ptr<file_handle_impl> dup() override {
+        // Count and log it, in case the duplicate is ever used for reads which
+        // should use the cache.
+        _cache.get_stats().dup_bypasses++;
+        sstlog.debug("{} component of sstable {} is duplicated for another shard, which will read it without the object storage page cache",
+                _component, _sst);
         return get_file_impl(_underlying_file)->dup();
     }
     virtual subscription<directory_entry> list_directory(std::function<future<> (directory_entry de)> next) override {
@@ -148,7 +156,77 @@ private:
     }
 };
 
+// Counts the reads of the underlying file (see make_object_read_counting_file()).
+class object_read_counting_file_impl : public layered_file_impl {
+    object_storage_page_cache& _cache;
+public:
+    object_read_counting_file_impl(object_storage_page_cache& cache, file underlying)
+        : layered_file_impl(std::move(underlying))
+        , _cache(cache)
+    {}
+
+    virtual future<temporary_buffer<uint8_t>> dma_read_bulk(uint64_t offset, size_t range_size, io_intent* intent) override {
+        count(range_size);
+        return get_file_impl(_underlying_file)->dma_read_bulk(offset, range_size, intent);
+    }
+    virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) override {
+        count(len);
+        return get_file_impl(_underlying_file)->read_dma(pos, buffer, len, intent);
+    }
+    virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) override {
+        size_t len = 0;
+        for (auto& v : iov) {
+            len += v.iov_len;
+        }
+        count(len);
+        return get_file_impl(_underlying_file)->read_dma(pos, std::move(iov), intent);
+    }
+    virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent* intent) override {
+        return get_file_impl(_underlying_file)->write_dma(pos, buffer, len, intent);
+    }
+    virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) override {
+        return get_file_impl(_underlying_file)->write_dma(pos, std::move(iov), intent);
+    }
+    virtual future<> flush() override {
+        return _underlying_file.flush();
+    }
+    virtual future<struct stat> stat() override {
+        return _underlying_file.stat();
+    }
+    virtual future<> truncate(uint64_t length) override {
+        return _underlying_file.truncate(length);
+    }
+    virtual future<> discard(uint64_t offset, uint64_t length) override {
+        return _underlying_file.discard(offset, length);
+    }
+    virtual future<> allocate(uint64_t position, uint64_t length) override {
+        return _underlying_file.allocate(position, length);
+    }
+    virtual future<uint64_t> size() override {
+        return _underlying_file.size();
+    }
+    virtual future<> close() override {
+        return _underlying_file.close();
+    }
+    virtual std::unique_ptr<file_handle_impl> dup() override {
+        return get_file_impl(_underlying_file)->dup();
+    }
+    virtual subscription<directory_entry> list_directory(std::function<future<> (directory_entry de)> next) override {
+        return _underlying_file.list_directory(std::move(next));
+    }
+
+private:
+    void count(uint64_t bytes) {
+        _cache.get_stats().object_reads++;
+        _cache.get_stats().object_read_bytes += bytes;
+    }
+};
+
 } // anonymous namespace
+
+file make_object_read_counting_file(object_storage_page_cache& cache, file underlying) {
+    return file(make_shared<object_read_counting_file_impl>(cache, std::move(underlying)));
+}
 
 file make_page_cached_file(object_storage_page_cache& cache, sstable_id sst, component_type component, file underlying,
         populate_disk_cache populate) {

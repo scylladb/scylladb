@@ -21,6 +21,7 @@
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/core/metrics.hh>
 #include "db/object_storage_page_cache_table.hh"
 #include "db/cluster_config_registry.hh"
 #include "cql3/query_processor.hh"
@@ -490,12 +491,14 @@ future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sst
     });
     if (no_memory || !co_await apply_if_memory(hits_mutation(this_shard(), sst.uuid(), component_name, int64_t(offset),
             int32_t(data.size()), last_hit))) {
+        _stats.unwritten_pages++;
         co_return;
     }
     co_await utils::get_local_injector().inject("object_storage_page_cache_put_page_between_writes",
             utils::wait_for_message(std::chrono::minutes(5)), false);
     if (!co_await apply_if_memory(page_mutation(this_shard(), sst.uuid(), component_name, int64_t(offset),
             bytes(reinterpret_cast<const int8_t*>(data.get()), data.size())))) {
+        _stats.unwritten_pages++;
         co_return;
     }
     _pages_written = true;
@@ -884,6 +887,7 @@ future<> object_storage_page_cache_table::record_hits(sstables::sstable_id sst, 
         });
     } catch (...) {
         static thread_local logging::logger::rate_limit rate_limit{std::chrono::minutes(1)};
+        _stats.hit_recording_errors++;
         pclogger.log(log_level::warn, rate_limit, "Failed to record hits in the object storage page cache: {}", std::current_exception());
     }
 }
@@ -1083,6 +1087,7 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
     // page which it is evicting, are subtracted by the hand - and it never
     // counted them on its current pass.
     const auto& evicted_by_hand = _sstables_being_evicted[sst.uuid()];
+    size_t evicted_here = 0;
     bool page_being_evicted = _page_being_evicted && _page_being_evicted->shard == this_shard()
             && _page_being_evicted->sstable == sst.uuid();
     for (const auto& row : rows) {
@@ -1092,6 +1097,7 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
             continue;
         }
         bytes += row.size;
+        evicted_here++;
         if (!end || !at_or_before(*end, end_partitions, component, row.offset)
                 || (!in_batch.empty() && in_batch.contains({component, row.offset}))) {
             continue;
@@ -1108,6 +1114,7 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
     _written_during_fetch.erase(std::remove_if(_written_during_fetch.begin(), _written_during_fetch.end(), evicted),
             _written_during_fetch.end());
     _bytes -= std::min(_bytes, bytes);
+    _stats.sstable_evictions += evicted_here;
 }
 
 future<> object_storage_page_cache_table::evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) {
@@ -1319,7 +1326,51 @@ db_clock::time_point object_storage_page_cache_table::eviction_cutoff(uint64_t t
 }
 
 void object_storage_page_cache_table::start(scheduling_group sg) {
+    register_metrics();
     _evictor = with_scheduling_group(sg, [this] { return evict_in_background(); });
+}
+
+void object_storage_page_cache_table::register_metrics() {
+    namespace sm = seastar::metrics;
+    auto reads = sm::label("reads");
+    auto reason = sm::label("reason");
+    auto operation = sm::label("operation");
+    _metrics.add_group("object_storage", {
+        sm::make_counter("page_cache_hits", [this] { return _stats.populating.hits; },
+                sm::description("Pages read from the object storage page cache, by reads which may populate it"), {reads("populating")}),
+        sm::make_counter("page_cache_hits", [this] { return _stats.non_populating.hits; },
+                sm::description("Pages read from the object storage page cache, by reads with BYPASS CACHE and background reads"), {reads("non_populating")}),
+        sm::make_counter("page_cache_misses", [this] { return _stats.populating.misses; },
+                sm::description("Pages read from the object store through the object storage page cache, by reads which may populate it"), {reads("populating")}),
+        sm::make_counter("page_cache_misses", [this] { return _stats.non_populating.misses; },
+                sm::description("Pages read from the object store through the object storage page cache, by reads with BYPASS CACHE and background reads"), {reads("non_populating")}),
+        sm::make_gauge("page_cache_bytes", [this] { return _bytes; },
+                sm::description("Bytes in the object storage page cache")),
+        sm::make_gauge("page_cache_capacity_bytes", [this] { return limit(); },
+                sm::description("The size limit of the object storage page cache, or 0 if unlimited")),
+        sm::make_counter("page_cache_object_reads", [this] { return _stats.object_reads; },
+                sm::description("Requests which reads through the object storage page cache sent to the object store")),
+        sm::make_counter("page_cache_object_read_bytes", [this] { return _stats.object_read_bytes; },
+                sm::description("Bytes which reads through the object storage page cache requested from the object store")),
+        sm::make_counter("page_cache_evictions", [this] { return _stats.capacity_evictions; },
+                sm::description("Pages evicted from the object storage page cache because it was full"), {reason("capacity")}),
+        sm::make_counter("page_cache_evictions", [this] { return _stats.sstable_evictions; },
+                sm::description("Pages evicted from the object storage page cache because their sstable was deleted"), {reason("sstable_deleted")}),
+        sm::make_counter("page_cache_errors", [this] { return _stats.read_errors; },
+                sm::description("Failures to read the object storage page cache, after which the object store was read instead"), {operation("read")}),
+        sm::make_counter("page_cache_errors", [this] { return _stats.write_errors; },
+                sm::description("Failures to write pages to the object storage page cache"), {operation("write")}),
+        sm::make_counter("page_cache_errors", [this] { return _stats.hit_recording_errors; },
+                sm::description("Failures to record hits of pages of the object storage page cache"), {operation("record_hits")}),
+        sm::make_counter("page_cache_unwritten_pages", [this] { return _stats.unwritten_pages; },
+                sm::description("Pages which weren't cached in the object storage page cache, because the memory in which its tables are written was full")),
+        sm::make_counter("page_cache_errors", [this] { return _stats.eviction_errors; },
+                sm::description("Failures to evict pages from the object storage page cache"), {operation("evict")}),
+        sm::make_counter("page_cache_bypasses", [this] { return _stats.dup_bypasses; },
+                sm::description("Index files of sstables which use the object storage page cache, duplicated for resharding, which read without it"), {reason("dup")}),
+        sm::make_counter("page_cache_bypasses", [this] { return _stats.transform_bypasses; },
+                sm::description("Reads of sstables which use the object storage page cache, transformed by a file I/O extension in a way which prevents it"), {reason("transform")}),
+    });
 }
 
 future<> object_storage_page_cache_table::drain() noexcept {
@@ -1327,6 +1378,7 @@ future<> object_storage_page_cache_table::drain() noexcept {
         // Drained, or being drained, by an earlier call.
         co_return;
     }
+    _metrics.clear();
     _stopping = true;
     _eviction_needed.broken();
     if (_evictor) {
@@ -1402,6 +1454,7 @@ future<> object_storage_page_cache_table::evict_in_background() {
         } catch (const broken_condition_variable&) {
             break;
         } catch (...) {
+            _stats.eviction_errors++;
             pclogger.warn("Failed to evict pages from the object storage page cache: {}", std::current_exception());
             failed = true;
         }
@@ -1424,7 +1477,12 @@ future<> object_storage_page_cache_table::evict_in_background() {
 // without its row in pagecache_hits:
 //
 // * A page's row in pagecache_hits is written before the page (put_page()),
+//   but when memtables take too much memory, the largest one is flushed -
+//   almost always pagecache's - so pagecache_hits' rows could stay in memory
+//   for long, while their pages are flushed.
 // * Evicting a page deletes it, and then its row in pagecache_hits - and a
+//   flush of pagecache_hits could persist the second deletion while the
+//   first is still in pagecache's memtable.
 //
 // So the background fiber flushes the tables every flush_period: after pages
 // were evicted, pagecache and then pagecache_hits - between evictions, so
@@ -1666,6 +1724,7 @@ future<> object_storage_page_cache_table::evict_page(int16_t shard, utils::UUID 
             utils::wait_for_message(std::chrono::minutes(5)), false);
     co_await apply(page_deletion(hits_schema(), shard, sstable, component, offset));
     _bytes -= std::min(_bytes, uint64_t(size));
+    _stats.capacity_evictions++;
     if (auto it = _sstables_being_evicted.find(sstable); it != _sstables_being_evicted.end() && shard == this_shard()) {
         it->second.emplace(component, offset);
     }
