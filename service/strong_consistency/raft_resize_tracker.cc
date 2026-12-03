@@ -8,6 +8,8 @@
 
 #include "service/strong_consistency/raft_resize_tracker.hh"
 
+#include <seastar/core/on_internal_error.hh>
+
 #include "cql3/untyped_result_set.hh"
 #include "cql3/query_processor.hh"
 #include "db/system_keyspace.hh"
@@ -112,6 +114,22 @@ void raft_resize_tracker::erase_group(raft::group_id gid) {
     // A child drops only its own mapping. Its parent is torn down on its own, together with it or
     // after it, and dropping the state is that teardown's part.
     logger.debug("group {}: dropped the mapping of its child {}", it->second, gid);
+    _child_to_parent.erase(it);
+}
+
+void raft_resize_tracker::finalize_resize(raft::group_id child_gid) {
+    const auto it = _child_to_parent.find(child_gid);
+    if (it == _child_to_parent.end()) {
+        return;
+    }
+    logger.debug("group {}: the resize of its parent {} is finalized", child_gid, it->second);
+    // The parent's teardown, which drops its state, is scheduled only by the update() which
+    // finalizes the resize, after this call.
+    const auto state_it = _resize_states.find(it->second);
+    if (state_it == _resize_states.end()) {
+        on_internal_error(logger, format("finalize_resize({}): its parent {} has no resize state", child_gid, it->second));
+    }
+    state_it->second.replacement_groups.clear();
     _child_to_parent.erase(it);
 }
 

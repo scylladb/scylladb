@@ -1308,15 +1308,13 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             }
             tablet_groups.push_back(tablet_group_info{tid, id, std::nullopt});
 
-            // The group serves a tablet of its own, so it is nobody's child any more: the resize
-            // which created it was finalized. The group is not deleted, so we drop the mapping
-            // here. We check this on its own rather than with the case below, because a single
+            // The group serves a tablet of its own, so if a resize created it, that resize was
+            // finalized. We check this on its own rather than with the case below, because a single
             // token metadata change can carry both the finalization of one resize and the start of
-            // another in which this group is the parent.
-            if (_resize_tracker.get_parent_group(id)) {
-                logger.debug("update(): group {} is no longer a child, dropping its mapping", id);
-                _resize_tracker.erase_group(id);
-            }
+            // another in which this group is the parent. It goes before the group gets its own
+            // priority members below: from then on, the parent finds no children to give its
+            // leader to.
+            _resize_tracker.finalize_resize(id);
 
             // A resize this replica has observed only ever ends by the tablet map being replaced,
             // which takes the parent's tablet away and has its teardown drop the state.
