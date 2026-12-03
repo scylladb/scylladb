@@ -187,7 +187,8 @@ public:
     std::unique_ptr<primary_index> make_primary_index(bool with_cache_tracker, bool cache_enabled);
 
     // Waits until each write that was accepted before the call is in the separator buffer of its
-    // group.
+    // group. The wait is for the writes of every group of the shard, so a flush of more than one
+    // group calls it one time before it flushes the separator buffers of the groups.
     future<> flush_to_separator();
 
     // Removes the state that the store keeps for `table` and that is not needed after the table is
