@@ -129,8 +129,9 @@ def cluster_op[**P, R](entry_point: ClusterAsyncFn[P, R] | None = None,
     for operations whose caller applies its own asyncio.timeout().
 
     A waiter that times out or is cancelled abandons the operation instead of
-    killing it: the operation is shielded, stays in tasks_history and
-    after_test() drains it from there.  Failures are logged with their
+    killing it: the operation is shielded and stays in tasks_history.
+    after_test() of a passed test drains it from there; the cluster's thread
+    cancels whatever is left when it ends.  Failures are logged with their
     traceback through the cluster's logger.
 
     No entry point works on a stopped cluster, so that is asserted here.
@@ -196,7 +197,8 @@ class ScyllaCluster:
     The cluster runs on its own thread (run_in_thread()) for as long as it
     serves its test or module, and the thread stops the servers when it ends;
     recycle() then disposes of the cluster.  In test/cluster, after_test()
-    drains what the test left running and reports what it leaked.
+    of a passed test drains what the test left running and reports what it
+    leaked.
 
     A method that awaits cluster or server internals must be a @cluster_op --
     those objects belong to the cluster's loop -- and the CQL driver, the REST
@@ -271,7 +273,8 @@ class ScyllaCluster:
         self._loop: asyncio.AbstractEventLoop | None = None
 
         # tasks_history holds the running test's operations: after_test()
-        # drains it, and whatever is left over is the leak it reports.
+        # of a passed test drains it, and whatever is left over is the leak
+        # it reports.
         self.tasks_history: dict[asyncio.Task, str] = {}
 
         self.logger.info("Created new cluster %s", self.name)
@@ -337,7 +340,8 @@ class ScyllaCluster:
                 await asyncio.get_running_loop().run_in_executor(None, stop_event.wait)
             finally:
                 # after_test() drains what the test left running, but not when
-                # the fixture never got that far or the drain ran out of time.
+                # the test failed, the fixture never got that far or the drain
+                # ran out of time.
                 # End those operations first, so that stop() sees every server
                 # they started.  Another operation can still arrive while they
                 # settle, so repeat until none is left.
@@ -643,8 +647,10 @@ class ScyllaCluster:
     async def after_test(self, success: bool, gather_io: bool = True) -> dict[str, Any]:
         """After-test hook of the manager fixture.
 
-        Drains the operations the test left running and returns what the test
-        leaked, plus this test's IO totals unless gather_io says otherwise.
+        For a passed test, drains the operations the test left running and
+        returns what the test leaked.  A failed test's operations are left to
+        the cluster's thread, which cancels them.  Also returns this test's IO
+        totals unless gather_io says otherwise.
         """
         tasks_leaked = ""
         self.logger.info(self.repr_tasks_history())
@@ -652,37 +658,48 @@ class ScyllaCluster:
         current = asyncio.current_task()
         assert current is not None  # ops always run as a task (see cluster_op)
         self.tasks_history.pop(current, None)
-        # Wait for the operations the test left running.  The budget has to
-        # outlast the longest of them, a graceful stop, because
-        # asyncio.wait_for() cancels the task when it expires -- and the task
-        # here is the operation itself, not the shield the caller awaited.
-        # They run concurrently, so they share one deadline: a batch add
-        # leaves an operation per server, and a budget each would let the
-        # batch outlast it.
-        loop = asyncio.get_running_loop()
-        drain_deadline = loop.time() + graceful_stop_timeout(self.mode) + 60
-        for task, descr in list(self.tasks_history.items()):
-            if not task.done():
-                self.logger.info("wait for task:%s, op:%s", task, descr)
-                try:
-                    await asyncio.wait_for(task, timeout=drain_deadline - loop.time())
-                except asyncio.TimeoutError:
-                    tasks_leaked = f"timed out waiting for coro {task.get_name()}"
-                    break
-                except Exception:
-                    # The operation failed after its caller went away.  It was
-                    # already logged by op_finished; completing is all the
-                    # drain needs.
-                    pass
+        if success:
+            # Wait for the operations the test left running.  The budget has to
+            # outlast the longest of them, a graceful stop, because
+            # asyncio.wait_for() cancels the task when it expires -- and the task
+            # here is the operation itself, not the shield the caller awaited.
+            # They run concurrently, so they share one deadline: a batch add
+            # leaves an operation per server, and a budget each would let the
+            # batch outlast it.
+            loop = asyncio.get_running_loop()
+            drain_deadline = loop.time() + graceful_stop_timeout(self.mode) + 60
+            for task, descr in list(self.tasks_history.items()):
+                if not task.done():
+                    self.logger.info("wait for task:%s, op:%s", task, descr)
+                    try:
+                        await asyncio.wait_for(task, timeout=drain_deadline - loop.time())
+                    except asyncio.TimeoutError:
+                        tasks_leaked = f"timed out waiting for coro {task.get_name()}"
+                        break
+                    except Exception:
+                        # The operation failed after its caller went away.  It was
+                        # already logged by op_finished; completing is all the
+                        # drain needs.
+                        pass
 
-        # check on tasks leakage: finished operations remove themselves from
-        # tasks_history, so anything left after the drain is a new operation
-        # started behind our back while the test was already over.
-        await asyncio.sleep(0.1)
-        if not tasks_leaked and self.tasks_history:
-            tasks_leaked = f"tasks leakage found  {self.tasks_history}"
-        if tasks_leaked:
-            self.logger.error("%s, test case %s", tasks_leaked, self.test_name)
+            # check on tasks leakage: finished operations remove themselves from
+            # tasks_history, so anything left after the drain is a new operation
+            # started behind our back while the test was already over.
+            await asyncio.sleep(0.1)
+            if not tasks_leaked and self.tasks_history:
+                tasks_leaked = f"tasks leakage found  {self.tasks_history}"
+            if tasks_leaked:
+                self.logger.error("%s, test case %s", tasks_leaked, self.test_name)
+        else:
+            # The verdict is in already and the leftovers of a failed test are
+            # not judged, so there is nothing to wait for: an operation the
+            # test left running can be waiting for a server which is paused on
+            # an error injection the test never released.  The cluster's
+            # thread cancels what is still running before it kills the
+            # servers (see run_in_thread()).
+            if self.tasks_history:
+                self.logger.info("Not waiting for the operations the failed test left running: %s",
+                                 ", ".join(self.tasks_history.values()))
         self.logger.info("Test %s %s, cluster: %s", self.test_name, "SUCCEEDED" if success else "FAILED", self)
 
         # Scrape before the fixture tears the cluster down: stopped servers

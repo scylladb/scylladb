@@ -211,6 +211,30 @@ async def test_leftover_operations_share_one_drain_budget(tmp_path: pathlib.Path
     assert result["message"].startswith("timed out waiting")
 
 
+async def test_failed_test_does_not_wait_for_leftover_operations(cluster) -> None:
+    """after_test() of a failed test returns while an operation is still running.
+
+    Such an operation can be waiting for a server which is paused on an error
+    injection the test never released, so the wait could take as long as the
+    injection's own timeout.  The leftovers of a failed test are not judged,
+    and the cluster's thread cancels them before its final stop().
+    """
+    cluster, stub, _ = cluster
+
+    with pytest.raises(asyncio.TimeoutError):
+        async with asyncio.timeout(0.2):
+            await cluster._server_stop(SERVER_ID, gracefully=False)
+    assert len(cluster.tasks_history) == 1, "operation was not left running"
+
+    # Nothing releases the stub, so a drain would wait out its whole budget.
+    async with asyncio.timeout(TIMEOUT):
+        result = await cluster.after_test(success=False, gather_io=False)
+
+    assert not result["tasks_leaked"]
+    assert len(cluster.tasks_history) == 1, "operation was waited for or cancelled"
+    assert not stub.stopped
+
+
 async def test_exception_keeps_its_type(cluster) -> None:
     """Failures arrive as themselves, not as an HTTP status turned into a string."""
     cluster, _, _ = cluster
