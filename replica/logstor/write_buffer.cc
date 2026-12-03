@@ -442,9 +442,14 @@ void write_buffer_ring::arm_head_flush_timer() {
     _head_flush_timer.arm(db::timeout_clock::now() + _sync_period);
 }
 
+void write_buffer_ring::wake_consumer() noexcept {
+    ++_consumer_wakeups;
+    _consumer_progress_cv.signal();
+}
+
 void write_buffer_ring::on_head_flush_timer() noexcept {
     _head_deadline_expired = true;
-    _consumer_progress_cv.signal();
+    wake_consumer();
 }
 
 void write_buffer_ring::cancel_head_flush_timer() noexcept {
@@ -470,7 +475,7 @@ bool write_buffer_ring::maybe_advance_head() noexcept {
     }
     cancel_head_flush_timer();
     ++_head;
-    _consumer_progress_cv.signal();
+    wake_consumer();
     return true;
 }
 
@@ -486,7 +491,7 @@ std::optional<future<record_location_with_holder>> write_buffer_ring::append_to_
     auto persisted = head_buf().write(std::move(writer), std::move(target));
     if (was_empty) {
         arm_head_flush_timer();
-        _consumer_progress_cv.signal();
+        wake_consumer();
     }
     return persisted;
 }
@@ -512,7 +517,7 @@ bool write_buffer_ring::try_dispatch_next_buffer() {
 future<> write_buffer_ring::run_dispatched_write(size_t idx) {
     auto& buf = _ring[idx % _ring_size];
     auto f = co_await coroutine::as_future(_flush_func(buf));
-    _consumer_progress_cv.signal();
+    wake_consumer();
     if (f.failed()) {
         co_await coroutine::return_exception_ptr(f.get_exception());
     }
@@ -593,6 +598,7 @@ future<> write_buffer_ring::stop() {
 
     // Wake the consumer so it can observe the closing gate and exit.
     auto close_fut = _async_gate.close();
+    ++_consumer_wakeups;
     _consumer_progress_cv.broadcast();
     co_await std::move(close_fut);
     co_await std::move(_consumer);
@@ -707,7 +713,7 @@ future<buffered_write_result> write_buffer_ring::queue_write(log_record_writer w
     _queued_write_bytes += write_size;
     ++_total_queued_writes;
     if (queue_was_empty) {
-        _consumer_progress_cv.signal();
+        wake_consumer();
     }
     return accepted;
 }
@@ -716,6 +722,8 @@ future<> write_buffer_ring::consumer_loop() {
     try {
         while (true) {
             bool progressed = false;
+            // The work below may yield, and a wakeup that comes meanwhile must not be missed.
+            auto wakeups = _consumer_wakeups;
 
             progressed |= co_await reclaim_completed_tails();
 
@@ -735,7 +743,7 @@ future<> write_buffer_ring::consumer_loop() {
             }
 
             if (!progressed) {
-                co_await _consumer_progress_cv.wait();
+                co_await _consumer_progress_cv.wait([&] { return _consumer_wakeups != wakeups; });
             }
 
             co_await coroutine::maybe_yield();
