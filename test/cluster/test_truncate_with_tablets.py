@@ -9,7 +9,7 @@ from cassandra.policies import FallthroughRetryPolicy
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import get_topology_coordinator, new_test_keyspace, FeatureConfig, feature_configs, \
     FeatureConfigurations, count_rows, trigger_stepdown
-from test.pylib.tablets import get_all_tablet_replicas, get_tablet_count
+from test.pylib.tablets import get_all_tablet_replicas, get_tablet_count, get_tablet_info, get_tablet_replicas
 from test.pylib.util import wait_for_cql_and_get_hosts, wait_for
 import time
 import pytest
@@ -650,3 +650,93 @@ async def test_truncate_waits_for_down_view_replica_host(manager: ScyllaClusterM
         row = await cql.run_async(SimpleStatement(f'SELECT COUNT(*) FROM {ks}.test', consistency_level=ConsistencyLevel.ALL))
         assert row[0].count == 0
         assert await view_keys(cql, ks, view) == set()
+
+
+@pytest.mark.parametrize("join_exit", ["zero_token_node", "join_not_accepted"])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_truncate_waits_for_migration_preempted_by_join(manager: ScyllaClusterManager, join_exit: str,
+                                                             scale_timeout: callable):
+    """
+    Reproduces https://scylladb.atlassian.net/browse/SCYLLADB-6621.
+
+    A join request preempts the tablet_migration transition state. If the join ends in its
+    zero-token exit, or is not accepted, the coordinator must go back to tablet migration.
+    Otherwise it is idle while a tablet is still migrating, and starts a queued TRUNCATE. TRUNCATE
+    goes to the tablet's current replicas only, so the pending replica, which already holds the
+    data and serves reads, keeps the rows. The idle path resumes the migration before it handles
+    global requests as a safety net, so the test also checks that the join itself goes back to
+    tablet migration, without that safety net.
+    """
+    cfg = {'tablets_mode_for_new_keyspaces': 'enabled',
+           # Wakes the coordinator up promptly once the migration is released.
+           'tablet_load_stats_refresh_interval_in_seconds': 1,
+           # The TRUNCATE waits for a node join and the migration.
+           'truncate_request_timeout_in_ms': 300000}
+    servers = await manager.servers_add(2, config=cfg)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                                          " AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+        keys = range(100)
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k})") for k in keys])
+
+        # Move the tablet to the other node and park the migration in the cleanup stage: the
+        # pending replica holds all the data, but is not among the tablet's replicas yet.
+        token = 0
+        src_host_id, src_shard = (await get_tablet_replicas(manager, servers[0], ks, 'test', token))[0]
+        host_ids = [await manager.get_host_id(s.server_id) for s in servers]
+        dst_host_id = host_ids[1] if host_ids[0] == src_host_id else host_ids[0]
+        await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, 'cleanup_tablet_wait', one_shot=False) for s in servers])
+        move_task = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, 'test', src_host_id, src_shard, dst_host_id, 0, token))
+
+        async def tablet_in_cleanup():
+            tinfo = await get_tablet_info(manager, servers[0], ks, 'test', token)
+            return True if tinfo.stage == 'cleanup' else None
+        await wait_for(tablet_in_cleanup, time.time() + scale_timeout(60))
+
+        coordinator = await manager.find_server_by_host_id(servers, await get_topology_coordinator(manager))
+        coordinator_host = (await wait_for_cql_and_get_hosts(cql, [coordinator], time.time() + scale_timeout(60)))[0]
+        coordinator_log = await manager.server_open_log(coordinator.server_id)
+
+        # Queue a TRUNCATE behind the migration.
+        truncate_future = cql.run_async(f"TRUNCATE TABLE {ks}.test", host=coordinator_host, timeout=300)
+
+        async def truncate_queued():
+            rows = await cql.run_async("SELECT global_requests FROM system.topology", host=coordinator_host)
+            return True if rows and rows[0].global_requests else None
+        await wait_for(truncate_queued, time.time() + scale_timeout(60))
+
+        # A join preempts the migration and leaves through the exit under test.
+        mark = await coordinator_log.mark()
+        if join_exit == "zero_token_node":
+            await manager.server_add(config=cfg | {'join_ring': False})
+        else:
+            # Kill the joining node after the coordinator accepted it, so that sending it the
+            # acceptance fails and the join is not accepted.
+            injection = 'topology_coordinator_pause_after_accept_node'
+            await manager.api.enable_injection(coordinator.ip_addr, injection, one_shot=True)
+            joining = await manager.server_add(start=False, config=cfg)
+            start_task = asyncio.create_task(manager.server_start(joining.server_id))
+            await manager.api.wait_for_injection_enter(coordinator.ip_addr, injection, deadline=time.time() + scale_timeout(60))
+            await manager.server_stop(joining.server_id, convict=False)
+            await manager.api.message_injection(coordinator.ip_addr, injection)
+            await coordinator_log.wait_for("node .* moved to left state", from_mark=mark, timeout=scale_timeout(60))
+            await asyncio.gather(start_task, return_exceptions=True)
+
+        # Right after the join the coordinator must resume the migration, not start the TRUNCATE,
+        # and the join must go back to it itself, not leave it to the safety net of the idle path.
+        mark, _ = await coordinator_log.wait_for("entered `join group0` transition state", from_mark=mark, timeout=scale_timeout(60))
+        _, matches = await coordinator_log.wait_for(
+            "TRUNCATE TABLE requested|Resuming tablet migration|entered `tablet migration` transition state",
+            from_mark=mark, timeout=scale_timeout(60))
+        assert "TRUNCATE TABLE requested" not in matches[0][0], "TRUNCATE started while a tablet was still migrating"
+        assert "Resuming tablet migration" not in matches[0][0], "the join did not go back to tablet migration"
+
+        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, 'cleanup_tablet_wait') for s in servers])
+        await move_task
+        await truncate_future
+
+        row = await cql.run_async(SimpleStatement(f"SELECT COUNT(*) FROM {ks}.test", consistency_level=ConsistencyLevel.ALL))
+        assert row[0].count == 0
