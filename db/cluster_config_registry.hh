@@ -78,6 +78,7 @@ inline constexpr std::string_view compaction_rate_matching_controller_achieved_w
 inline constexpr std::string_view compaction_rate_matching_controller_responsiveness = "compaction_rate_matching_controller_responsiveness";
 inline constexpr std::string_view compaction_rate_matching_controller_max_step = "compaction_rate_matching_controller_max_step";
 inline constexpr std::string_view object_storage_page_cache_size_in_mb = "object_storage_page_cache_size_in_mb";
+inline constexpr std::string_view object_storage_page_cache_max_remembered_hits = "object_storage_page_cache_max_remembered_hits";
 
 }
 

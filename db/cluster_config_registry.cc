@@ -212,6 +212,17 @@ constexpr std::array registry_options = {
         // At most 2^40 MiB (an exbibyte), so that the size in bytes fits in 64 bits.
         .valid_range = integer_range{.min = 0, .max = int64_t(1) << 40},
     },
+    option{
+        .name = option_name::object_storage_page_cache_max_remembered_hits,
+        .description = "The object storage page cache records the hits of its pages, for choosing which pages to evict. To save "
+                "writes, each shard records a page's hits only once in each round of eviction: it remembers the pages whose hits "
+                "it recorded in a Bloom filter, of about 1.2 bytes per page, sized for as many pages as its cache can hold - but "
+                "for at most this many pages. The hits of the pages beyond it are recorded every time. 0 means to record every hit",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(10000000),
+        // At most 2^50 pages, so that the filter's size in bits fits in 64 bits.
+        .valid_range = integer_range{.min = 0, .max = int64_t(1) << 50},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
