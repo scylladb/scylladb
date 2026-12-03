@@ -209,33 +209,31 @@ async def test_raft_voters_stop_leader_keeps_quorum(manager: ScyllaClusterManage
     drain_task = asyncio.create_task(
         manager.api.client.post("/storage_service/drain", host=leader.ip_addr))
 
-    try:
-        await manager.api.wait_for_injection_enter(leader.ip_addr, injection)
-        logging.info("Leader paused in the post-shutdown-announce window")
+    await manager.api.wait_for_injection_enter(leader.ip_addr, injection)
+    logging.info("Leader paused in the post-shutdown-announce window")
 
-        mark = await leader_log.mark()
+    mark = await leader_log.mark()
 
-        # In-window the tablet-load-stats refresher (1s) wakes the voter refresher; with the bug, update_nodes() runs
-        # with self absent and demotes a healthy node while the dead leader keeps its vote. Wait for two completed
-        # refreshes rather than a fixed timeout: refreshes are serialized by the voter lock, so the second one provably
-        # started - and read the gossiper live members - after the mark, i.e. inside the window, while the first one
-        # might have already been in flight when the window opened.
-        refresh_done = 'group0_voter_handler - Voter update done'
+    # In-window the tablet-load-stats refresher (1s) wakes the voter refresher; with the bug, update_nodes() runs
+    # with self absent and demotes a healthy node while the dead leader keeps its vote. Wait for two completed
+    # refreshes rather than a fixed timeout: refreshes are serialized by the voter lock, so the second one provably
+    # started - and read the gossiper live members - after the mark, i.e. inside the window, while the first one
+    # might have already been in flight when the window opened.
+    refresh_done = 'group0_voter_handler - Voter update done'
 
-        async def two_refreshes_done() -> bool | None:
-            return len(await leader_log.grep(refresh_done, from_mark=mark)) >= 2 or None
+    async def two_refreshes_done() -> bool | None:
+        return len(await leader_log.grep(refresh_done, from_mark=mark)) >= 2 or None
 
-        refresh_timeout = scale_timeout_by_mode(build_mode, 60)
-        await wait_for(two_refreshes_done, deadline=time.time() + refresh_timeout)
-        logging.info("Two voter refreshes completed inside the shutdown window")
+    refresh_timeout = scale_timeout_by_mode(build_mode, 60)
+    await wait_for(two_refreshes_done, deadline=time.time() + refresh_timeout)
+    logging.info("Two voter refreshes completed inside the shutdown window")
 
-        # A voter refresh provably ran inside the window, so with the bug the demotion is already committed by now.
-        assert await get_number_of_voters(manager, survivor) == 3, \
-            "Healthy node demoted during the leader shutdown window (SCYLLADB-3026 reproduced)"
-    finally:
-        # Release the pause; drain stops gossip and the peers mark the leader dead.
-        await manager.api.message_injection(leader.ip_addr, injection)
-        await drain_task
+    # A voter refresh provably ran inside the window, so with the bug the demotion is already committed by now.
+    assert await get_number_of_voters(manager, survivor) == 3, \
+        "Healthy node demoted during the leader shutdown window (SCYLLADB-3026 reproduced)"
+    # Release the pause; drain stops gossip and the peers mark the leader dead.
+    await manager.api.message_injection(leader.ip_addr, injection)
+    await drain_task
 
     # Stop the process so the cluster sees the leader as permanently down.
     await manager.server_stop_gracefully(leader.server_id)

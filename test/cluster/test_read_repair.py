@@ -421,11 +421,9 @@ async def write_dropped_by(manager: ScyllaClusterManager, cql: Session, node: Se
 
     await manager.api.enable_injection(node.ip_addr, "database_apply", one_shot=False,
                                        parameters={"ks_name": ks, "cf_name": "t", "what": "throw"})
-    try:
-        await cql.run_async(stmt, params)
-        await wait_for(node_failed_the_write, time.time() + 60)
-    finally:
-        await manager.api.disable_injection(node.ip_addr, "database_apply")
+    await cql.run_async(stmt, params)
+    await wait_for(node_failed_the_write, time.time() + 60)
+    await manager.api.disable_injection(node.ip_addr, "database_apply")
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')

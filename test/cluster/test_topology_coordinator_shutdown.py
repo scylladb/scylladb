@@ -59,14 +59,10 @@ async def test_coordinator_shutdown_fails_topology_command(manager: ScyllaCluste
         # handler fails its read barrier and the coordinator handles the failure
         # while the fiber is still held.
         await manager.api.wait_for_injection_enter(coordinator.ip_addr, "raft_state_monitor_fiber_pause_on_abort")
-        try:
-            await manager.api.message_injection(coordinator.ip_addr, "raft_topology_cmd_handler_pause_before_read_barrier")
-            await log.wait_for("topology change coordinator fiber got error", from_mark=mark, timeout=60)
-        finally:
-            # Release the fiber even if the line is missing, so that the test fails
-            # on the wait and not on a node held by the injection.
-            await manager.api.message_injection(coordinator.ip_addr, "raft_state_monitor_fiber_pause_on_abort")
-            await stop_task
+        await manager.api.message_injection(coordinator.ip_addr, "raft_topology_cmd_handler_pause_before_read_barrier")
+        await log.wait_for("topology change coordinator fiber got error", from_mark=mark, timeout=60)
+        await manager.api.message_injection(coordinator.ip_addr, "raft_state_monitor_fiber_pause_on_abort")
+        await stop_task
 
         assert await log.grep("WARN .* topology change coordinator fiber got error while being aborted", from_mark=mark)
         assert not await log.grep("ERROR .* topology change coordinator fiber got error", from_mark=mark)

@@ -656,18 +656,10 @@ async def test_mv_resurrected_rows_after_decommission_interrupt(
         logs = [await manager.server_open_log(server.server_id) for server in servers]
         marks = [await log.mark() for log in logs]
         decommission_task = asyncio.create_task(manager.decommission_node(decommissioned.server_id))
-        interrupted = False
-        try:
-            deadline = time.time() + 60
-            await manager.api.wait_for_injection_enter(decommissioned.ip_addr, injection, deadline=deadline)
-            assert not any([await log.grep("raft_topology - streaming completed", from_mark=mark) for log, mark in zip(logs, marks)]), "decommission streaming completed before the node was stopped"
-            await manager.server_stop(decommissioned.server_id, convict=True)
-            interrupted = True
-        finally:
-            if not interrupted:
-                await manager.api.disable_injection(decommissioned.ip_addr, injection)
-                decommission_task.cancel()
-                await asyncio.gather(decommission_task, return_exceptions=True)
+        deadline = time.time() + 60
+        await manager.api.wait_for_injection_enter(decommissioned.ip_addr, injection, deadline=deadline)
+        assert not any([await log.grep("raft_topology - streaming completed", from_mark=mark) for log, mark in zip(logs, marks)]), "decommission streaming completed before the node was stopped"
+        await manager.server_stop(decommissioned.server_id, convict=True)
 
         [decommission_result] = await asyncio.gather(decommission_task, return_exceptions=True)
         assert isinstance(decommission_result, Exception), "decommission unexpectedly completed after its node was stopped"

@@ -94,24 +94,22 @@ async def test_user_repair_records_no_repair_time_when_flush_fails(manager: Scyl
     assert all(v is None for v in before.values()), f"{before=}"
 
     await manager.api.enable_injection(servers[2].ip_addr, injection, one_shot=False)
-    try:
-        await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
+    await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
 
-        failed_rounds = sum(await count_in_logs(logs, FAILED_ROUND))
-        failed_repairs = sum(await count_in_logs(logs, FAILED_REPAIR))
-        unflushed_repairs = sum(await count_in_logs(logs, UNFLUSHED_REPAIR))
-        finished = sum(await count_in_logs(logs, FINISHED_REPAIR))
-        self_flush_requests = sum(await count_in_logs(logs, REPAIR_FLUSH_REQUESTED))
-        logger.info(f"{failed_rounds=} {failed_repairs=} {unflushed_repairs=} {finished=} {self_flush_requests=}")
-        assert failed_rounds > 0
-        assert failed_repairs == 0
-        assert unflushed_repairs == nr_tablets
-        assert finished == nr_tablets
-        assert self_flush_requests == 0
-        during = await load_tablet_repair_time(cql, hosts[0:1], table_id)
-        assert during == before, f"{before=} {during=}"
-    finally:
-        await manager.api.disable_injection(servers[2].ip_addr, injection)
+    failed_rounds = sum(await count_in_logs(logs, FAILED_ROUND))
+    failed_repairs = sum(await count_in_logs(logs, FAILED_REPAIR))
+    unflushed_repairs = sum(await count_in_logs(logs, UNFLUSHED_REPAIR))
+    finished = sum(await count_in_logs(logs, FINISHED_REPAIR))
+    self_flush_requests = sum(await count_in_logs(logs, REPAIR_FLUSH_REQUESTED))
+    logger.info(f"{failed_rounds=} {failed_repairs=} {unflushed_repairs=} {finished=} {self_flush_requests=}")
+    assert failed_rounds > 0
+    assert failed_repairs == 0
+    assert unflushed_repairs == nr_tablets
+    assert finished == nr_tablets
+    assert self_flush_requests == 0
+    during = await load_tablet_repair_time(cql, hosts[0:1], table_id)
+    assert during == before, f"{before=} {during=}"
+    await manager.api.disable_injection(servers[2].ip_addr, injection)
 
     await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
     after = await load_tablet_repair_time(cql, hosts[0:1], table_id)
@@ -134,20 +132,18 @@ async def test_auto_repair_fails_and_recovers_when_flush_fails(manager: ScyllaCl
     logs = await open_logs(manager, servers)
 
     await manager.api.enable_injection(servers[2].ip_addr, injection, one_shot=False)
-    try:
-        await cql.run_async(f"ALTER TABLE {ks}.test WITH auto_repair_enabled = true AND auto_repair_threshold_in_seconds = 1")
+    await cql.run_async(f"ALTER TABLE {ks}.test WITH auto_repair_enabled = true AND auto_repair_threshold_in_seconds = 1")
 
-        async def repair_failed():
-            failed_repairs = sum(await count_in_logs(logs, FAILED_REPAIR))
-            return True if failed_repairs >= nr_tablets else None
-        await wait_for(repair_failed, time.time() + 300)
+    async def repair_failed():
+        failed_repairs = sum(await count_in_logs(logs, FAILED_REPAIR))
+        return True if failed_repairs >= nr_tablets else None
+    await wait_for(repair_failed, time.time() + 300)
 
-        unflushed_repairs = sum(await count_in_logs(logs, UNFLUSHED_REPAIR))
-        assert unflushed_repairs == 0
-        during = await load_tablet_repair_time(cql, hosts[0:1], table_id)
-        assert all(v is None for v in during.values()), f"{during=}"
-    finally:
-        await manager.api.disable_injection(servers[2].ip_addr, injection)
+    unflushed_repairs = sum(await count_in_logs(logs, UNFLUSHED_REPAIR))
+    assert unflushed_repairs == 0
+    during = await load_tablet_repair_time(cql, hosts[0:1], table_id)
+    assert all(v is None for v in during.values()), f"{during=}"
+    await manager.api.disable_injection(servers[2].ip_addr, injection)
 
     async def all_repaired():
         times = await load_tablet_repair_time(cql, hosts[0:1], table_id)
@@ -208,10 +204,8 @@ async def test_repair_without_peers_needs_no_flush(manager: ScyllaClusterManager
             await asyncio.gather(*[cql.run_async(f"INSERT INTO {table} (pk, c) VALUES ({k}, {k});") for k in range(256)])
 
             await manager.api.enable_injection(servers[2].ip_addr, injection, one_shot=False)
-            try:
-                await manager.api.tablet_repair(servers[0].ip_addr, ks, table.split(".")[1], "all")
-            finally:
-                await manager.api.disable_injection(servers[2].ip_addr, injection)
+            await manager.api.tablet_repair(servers[0].ip_addr, ks, table.split(".")[1], "all")
+            await manager.api.disable_injection(servers[2].ip_addr, injection)
 
             finished = sum(await count_in_logs(logs, FINISHED_REPAIR))
             rounds = sum(await count_in_logs(logs, COORDINATOR_ROUND))
@@ -235,10 +229,8 @@ async def test_repair_flushes_itself_for_request_without_flush_mode(manager: Scy
     logs = await open_logs(manager, servers)
 
     await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, injection, one_shot=False) for s in servers])
-    try:
-        await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
-    finally:
-        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, injection) for s in servers])
+    await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
+    await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, injection) for s in servers])
 
     finished = sum(await count_in_logs(logs, FINISHED_REPAIR))
     self_flush_requests = sum(await count_in_logs(logs, REPAIR_FLUSH_REQUESTED))
@@ -270,11 +262,9 @@ async def test_user_repair_which_flushes_itself_records_no_repair_time_when_flus
 
     await asyncio.gather(*[manager.api.enable_injection(s.ip_addr, ignore_flush_mode, one_shot=False) for s in servers])
     await manager.api.enable_injection(servers[2].ip_addr, fail_flush, one_shot=False)
-    try:
-        await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
-    finally:
-        await manager.api.disable_injection(servers[2].ip_addr, fail_flush)
-        await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, ignore_flush_mode) for s in servers])
+    await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all")
+    await manager.api.disable_injection(servers[2].ip_addr, fail_flush)
+    await asyncio.gather(*[manager.api.disable_injection(s.ip_addr, ignore_flush_mode) for s in servers])
 
     finished = sum(await count_in_logs(logs, FINISHED_REPAIR))
     unflushed_repairs = sum(await count_in_logs(logs, UNFLUSHED_REPAIR))

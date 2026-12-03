@@ -220,16 +220,14 @@ async def test_add_view_after_view_build_flush_races_with_delete(manager: Scylla
 
         await log.wait_for("view_building_worker_pause_after_flush_before_recording_flushed_views: waiting for message", from_mark=mark, timeout=60)
 
-        try:
-            # The delete happens after the base-table flush used for view building, but before the
-            # second view exists. The first view gets a normal delete update; the second one must be
-            # built from a later flush, otherwise it can resurrect the deleted row from the flushed SSTable.
-            await cql.run_async(f"DELETE FROM {ks}.tab WHERE key = 0 AND c = 0")
-            await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv_cf_view2 AS SELECT * FROM {ks}.tab "
-                            "WHERE c IS NOT NULL and key IS NOT NULL AND v IS NOT NULL PRIMARY KEY (c, key, v) ")
-        finally:
-            await manager.api.disable_injection(server.ip_addr, "view_building_worker_pause_after_flush_before_recording_flushed_views")
-            await manager.api.disable_injection(server.ip_addr, "view_building_worker_pause_state_observer")
+        # The delete happens after the base-table flush used for view building, but before the
+        # second view exists. The first view gets a normal delete update; the second one must be
+        # built from a later flush, otherwise it can resurrect the deleted row from the flushed SSTable.
+        await cql.run_async(f"DELETE FROM {ks}.tab WHERE key = 0 AND c = 0")
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv_cf_view2 AS SELECT * FROM {ks}.tab "
+                        "WHERE c IS NOT NULL and key IS NOT NULL AND v IS NOT NULL PRIMARY KEY (c, key, v) ")
+        await manager.api.disable_injection(server.ip_addr, "view_building_worker_pause_after_flush_before_recording_flushed_views")
+        await manager.api.disable_injection(server.ip_addr, "view_building_worker_pause_state_observer")
 
         await wait_for_view(cql, 'mv_cf_view1', 1)
         await wait_for_view(cql, 'mv_cf_view2', 1)
@@ -1493,24 +1491,22 @@ async def test_observer_flush_does_not_block_group0_apply(manager: ScyllaCluster
         # Blocks the receiving side of the stream until message_injection() below,
         # so the table stays "stream in progress" and the observer's flush has to wait.
         await manager.api.enable_injection(dst.ip_addr, "stream_mutation_fragments", one_shot=False)
-        try:
-            move = asyncio.create_task(manager.api.move_tablet(src.ip_addr, ks, "tab", src_host, src_shard, dst_host, 0, 0))
-            await manager.api.wait_for_injection_enter(dst.ip_addr, "stream_mutation_fragments")
+        move = asyncio.create_task(manager.api.move_tablet(src.ip_addr, ks, "tab", src_host, src_shard, dst_host, 0, 0))
+        await manager.api.wait_for_injection_enter(dst.ip_addr, "stream_mutation_fragments")
 
-            # Creating a view makes the coordinator select the base table, so the
-            # observer on the destination flushes it and waits for the stream.
-            dst_log = await manager.server_open_log(dst.server_id)
-            mark = await dst_log.mark()
-            await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.tab WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)", host=src_cql_host)
-            await dst_log.wait_for("Awaiting penging writes and streams", from_mark=mark, timeout=60)
+        # Creating a view makes the coordinator select the base table, so the
+        # observer on the destination flushes it and waits for the stream.
+        dst_log = await manager.server_open_log(dst.server_id)
+        mark = await dst_log.mark()
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.tab WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)", host=src_cql_host)
+        await dst_log.wait_for("Awaiting penging writes and streams", from_mark=mark, timeout=60)
 
-            # A schema change made through the source node must still be applied on the destination.
-            await cql.run_async(f"CREATE TABLE {ks}.other (p int PRIMARY KEY)", host=src_cql_host)
-            async def applied_on_dst():
-                rows = await cql.run_async(f"SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'other'", host=dst_cql_host)
-                return True if rows else None
-            await wait_for(applied_on_dst, time.time() + 30)
-        finally:
-            await manager.api.message_injection(dst.ip_addr, "stream_mutation_fragments")
-            await manager.api.disable_injection(dst.ip_addr, "stream_mutation_fragments")
-            await move
+        # A schema change made through the source node must still be applied on the destination.
+        await cql.run_async(f"CREATE TABLE {ks}.other (p int PRIMARY KEY)", host=src_cql_host)
+        async def applied_on_dst():
+            rows = await cql.run_async(f"SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = 'other'", host=dst_cql_host)
+            return True if rows else None
+        await wait_for(applied_on_dst, time.time() + 30)
+        await manager.api.message_injection(dst.ip_addr, "stream_mutation_fragments")
+        await manager.api.disable_injection(dst.ip_addr, "stream_mutation_fragments")
+        await move

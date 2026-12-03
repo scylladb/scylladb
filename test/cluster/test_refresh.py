@@ -348,39 +348,36 @@ async def test_refresh_does_not_claim_sstables_created_by_another_shard(manager:
         await manager.api.enable_injection(server.ip_addr, pause_scan, one_shot=False, parameters={'shard': '1'})
         await manager.api.enable_injection(server.ip_addr, scan_done, one_shot=False)
         await manager.api.enable_injection(server.ip_addr, pause_rewrite, one_shot=False)
-        try:
-            refresh = asyncio.create_task(
-                manager.api.load_new_sstables(server.ip_addr, ks, cf, load_and_stream=False))
-            # Both shards enter the scan injection; only shard 1 parks in it.
-            await manager.api.wait_for_injection_enter(server.ip_addr, pause_scan, threshold=2)
-            # Shard 0 is free to run ahead and park inside its rewrites, leaving
-            # unsealed sstables -- a TemporaryTOC and no TOC -- in the upload
-            # directory.  That is the state shard 1 has to list, and every one of
-            # them is a chance for it to claim a generation that hashes to it, so
-            # wait for a good number rather than for the first.  With the listing
-            # and the processing properly separated shard 0 cannot get that far:
-            # it waits for shard 1 to finish listing first, so this times out.
-            def unsealed_sstables():
-                return [f for f in os.listdir(upload_dir) if f.endswith('-TOC.txt.tmp')]
+        refresh = asyncio.create_task(
+            manager.api.load_new_sstables(server.ip_addr, ks, cf, load_and_stream=False))
+        # Both shards enter the scan injection; only shard 1 parks in it.
+        await manager.api.wait_for_injection_enter(server.ip_addr, pause_scan, threshold=2)
+        # Shard 0 is free to run ahead and park inside its rewrites, leaving
+        # unsealed sstables -- a TemporaryTOC and no TOC -- in the upload
+        # directory.  That is the state shard 1 has to list, and every one of
+        # them is a chance for it to claim a generation that hashes to it, so
+        # wait for a good number rather than for the first.  With the listing
+        # and the processing properly separated shard 0 cannot get that far:
+        # it waits for shard 1 to finish listing first, so this times out.
+        def unsealed_sstables():
+            return [f for f in os.listdir(upload_dir) if f.endswith('-TOC.txt.tmp')]
 
-            async def enough_unsealed_sstables():
-                return True if len(unsealed_sstables()) >= 6 else None
-            with contextlib.suppress(AssertionError):  # times out on a fixed build
-                await wait_for(enough_unsealed_sstables, time.time() + 10)
-            logger.info(f'{len(unsealed_sstables())} unsealed sstables in the upload dir')
-            logger.info('Releasing the listing on shard 1')
-            await manager.api.message_injection(server.ip_addr, pause_scan)
-            # Shard 0 is done listing long before shard 1 is released, so both
-            # shards having reached the end of the listing means shard 1 has
-            # walked the directory the rewrites are parked in.  Only then let
-            # them complete and seal.
-            await manager.api.wait_for_injection_enter(server.ip_addr, scan_done, threshold=2)
-            await manager.api.disable_injection(server.ip_addr, pause_rewrite)
-            await refresh
-        finally:
-            await manager.api.disable_injection(server.ip_addr, pause_scan)
-            await manager.api.disable_injection(server.ip_addr, scan_done)
-            await manager.api.disable_injection(server.ip_addr, pause_rewrite)
+        async def enough_unsealed_sstables():
+            return True if len(unsealed_sstables()) >= 6 else None
+        with contextlib.suppress(AssertionError):  # times out on a fixed build
+            await wait_for(enough_unsealed_sstables, time.time() + 10)
+        logger.info(f'{len(unsealed_sstables())} unsealed sstables in the upload dir')
+        logger.info('Releasing the listing on shard 1')
+        await manager.api.message_injection(server.ip_addr, pause_scan)
+        # Shard 0 is done listing long before shard 1 is released, so both
+        # shards having reached the end of the listing means shard 1 has
+        # walked the directory the rewrites are parked in.  Only then let
+        # them complete and seal.
+        await manager.api.wait_for_injection_enter(server.ip_addr, scan_done, threshold=2)
+        await manager.api.disable_injection(server.ip_addr, pause_rewrite)
+        await refresh
+        await manager.api.disable_injection(server.ip_addr, pause_scan)
+        await manager.api.disable_injection(server.ip_addr, scan_done)
 
         assert {row.pk for row in cql.execute(f"SELECT pk FROM {ks}.{cf}")} == set(keys)
         await wait_for_upload_dir_empty(upload_dir)

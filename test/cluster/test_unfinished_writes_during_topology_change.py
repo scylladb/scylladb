@@ -75,61 +75,57 @@ async def test_unfinished_audit_write_during_topology_change(manager: ScyllaClus
                                        one_shot=False)
     barrier_paused = True
 
+    logger.info("Adding a node to trigger a topology change")
+    add_node_task = asyncio.create_task(
+        manager.server_add(property_file={"dc": "dc1", "rack": running[0].rack}))
+
+    await manager.api.wait_for_injection_enter(target_server.ip_addr,
+                                              "pause_before_barrier_and_drain")
+
+    logger.info(f"Pausing write responses on {other_server}")
+    await inject_error_on(manager, "storage_proxy_write_response_pause", [other_server])
+    write_paused = True
+
+    # CREATE SERVICE LEVEL carries no keyspace in its audit_info, so it is audited under
+    # the default audit configuration.
+    logger.info("Running an audited statement on the coordinator")
+    await cql.run_async(f"CREATE SERVICE LEVEL IF NOT EXISTS {SERVICE_LEVEL} WITH SHARES = 100",
+                        host=target_host)
+
+    # Make sure the audit write reached the other replica and is parked there; otherwise
+    # nothing pins a version and the test passes vacuously.
+    await manager.api.wait_for_injection_enter(other_server.ip_addr,
+                                              "storage_proxy_write_response_pause")
+
+    logger.info("Releasing the first barrier_and_drain")
+    await manager.api.message_injection(target_server.ip_addr, "pause_before_barrier_and_drain")
+
+    logger.info("Waiting for the second barrier_and_drain")
+    await manager.api.wait_for_injection_enter(target_server.ip_addr,
+                                              "pause_before_barrier_and_drain", threshold=2)
+
+    logger.info("Releasing barrier_and_drain so it reaches stale_versions_in_use()")
+    await release_barrier_pause()
+
     try:
-        logger.info("Adding a node to trigger a topology change")
-        add_node_task = asyncio.create_task(
-            manager.server_add(property_file={"dc": "dc1", "rack": running[0].rack}))
-
-        await manager.api.wait_for_injection_enter(target_server.ip_addr,
-                                                  "pause_before_barrier_and_drain")
-
-        logger.info(f"Pausing write responses on {other_server}")
-        await inject_error_on(manager, "storage_proxy_write_response_pause", [other_server])
-        write_paused = True
-
-        # CREATE SERVICE LEVEL carries no keyspace in its audit_info, so it is audited under
-        # the default audit configuration.
-        logger.info("Running an audited statement on the coordinator")
-        await cql.run_async(f"CREATE SERVICE LEVEL IF NOT EXISTS {SERVICE_LEVEL} WITH SHARES = 100",
-                            host=target_host)
-
-        # Make sure the audit write reached the other replica and is parked there; otherwise
-        # nothing pins a version and the test passes vacuously.
-        await manager.api.wait_for_injection_enter(other_server.ip_addr,
-                                                  "storage_proxy_write_response_pause")
-
-        logger.info("Releasing the first barrier_and_drain")
-        await manager.api.message_injection(target_server.ip_addr, "pause_before_barrier_and_drain")
-
-        logger.info("Waiting for the second barrier_and_drain")
-        await manager.api.wait_for_injection_enter(target_server.ip_addr,
-                                                  "pause_before_barrier_and_drain", threshold=2)
-
-        logger.info("Releasing barrier_and_drain so it reaches stale_versions_in_use()")
-        await release_barrier_pause()
-
-        try:
-            # Generous relative to the five-second audit write timeout, tight enough that
-            # the one-hour stall of the old behaviour fails the test rather than timing the
-            # suite out.
-            new_server = await asyncio.wait_for(add_node_task, timeout=180)
-        except asyncio.TimeoutError:
-            # Deadlock reproduced. Release the paused write and stop everything, including
-            # the half-joined node, so teardown does not wait out its own timeout on a
-            # cluster whose coordinator is wedged.
-            logger.info("Topology change did not complete; killing all servers")
-            await release_write_pause()
-            for s in await manager.all_servers() + await manager.starting_servers():
-                await manager.server_stop(s.server_id, convict=False)
-            pytest.fail("Topology change did not complete within 180s: the unfinished audit "
-                        "write pinned a stale token_metadata version and blocked barrier_and_drain")
-
-        logger.info(f"Topology change completed, new node {new_server}")
-    finally:
-        # Both injections park a fiber. Leaving either enabled keeps the coordinator wedged
-        # in barrier_and_drain, so teardown waits out the join's own timeout.
-        await release_barrier_pause()
+        # Generous relative to the five-second audit write timeout, tight enough that
+        # the one-hour stall of the old behaviour fails the test rather than timing the
+        # suite out.
+        new_server = await asyncio.wait_for(add_node_task, timeout=180)
+    except asyncio.TimeoutError:
+        # Deadlock reproduced. Release the paused write and stop everything, including
+        # the half-joined node, so teardown does not wait out its own timeout on a
+        # cluster whose coordinator is wedged.
+        logger.info("Topology change did not complete; killing all servers")
         await release_write_pause()
+        for s in await manager.all_servers() + await manager.starting_servers():
+            await manager.server_stop(s.server_id, convict=False)
+        pytest.fail("Topology change did not complete within 180s: the unfinished audit "
+                    "write pinned a stale token_metadata version and blocked barrier_and_drain")
+
+    logger.info(f"Topology change completed, new node {new_server}")
+    await release_barrier_pause()
+    await release_write_pause()
 
     # The join completing only means anything if an audit write is what pinned the version,
     # so check the statement really was audited. storage_proxy_write_response_pause parks

@@ -66,36 +66,34 @@ async def test_gossiper_coalescing_does_not_lose_application_states(manager: Scy
     cql = manager.get_cql()
 
     await manager.api.enable_injection(victim.ip_addr, STALL_INJECTION, one_shot=False)
-    try:
-        await manager.api.wait_for_injection_enter(victim.ip_addr, STALL_INJECTION)
+    await manager.api.wait_for_injection_enter(victim.ip_addr, STALL_INJECTION)
 
-        # Churn application states while the victim cannot apply anything, so
-        # the states queued behind the stall carry real values rather than
-        # bare heartbeats. A schema change bumps SCHEMA on every node.
-        await cql.run_async("CREATE KEYSPACE IF NOT EXISTS coalesce_ks WITH replication = "
-                            "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
-        deadline = time.time() + STALL_SECONDS
-        i = 0
-        while time.time() < deadline:
-            await cql.run_async(f"CREATE TABLE coalesce_ks.t{i} (pk int PRIMARY KEY, v int)")
-            i += 1
-            await asyncio.sleep(1)
+    # Churn application states while the victim cannot apply anything, so
+    # the states queued behind the stall carry real values rather than
+    # bare heartbeats. A schema change bumps SCHEMA on every node.
+    await cql.run_async("CREATE KEYSPACE IF NOT EXISTS coalesce_ks WITH replication = "
+                        "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    deadline = time.time() + STALL_SECONDS
+    i = 0
+    while time.time() < deadline:
+        await cql.run_async(f"CREATE TABLE coalesce_ks.t{i} (pk int PRIMARY KEY, v int)")
+        i += 1
+        await asyncio.sleep(1)
 
-        # The whole point of the test is the coalescing path; fail loudly
-        # rather than silently passing if it was never taken.
-        coalesced = await victim_log.grep("queue_state_apply: coalesced a state of",
-                                          from_mark=log_mark)
-        assert coalesced, ("no gossip state was coalesced on the victim; the test did not "
-                           "exercise the path it is meant to cover")
+    # The whole point of the test is the coalescing path; fail loudly
+    # rather than silently passing if it was never taken.
+    coalesced = await victim_log.grep("queue_state_apply: coalesced a state of",
+                                      from_mark=log_mark)
+    assert coalesced, ("no gossip state was coalesced on the victim; the test did not "
+                       "exercise the path it is meant to cover")
 
-        # Each peer is authoritative about itself, so its own entry is the
-        # truth the victim has to converge on.
-        expected: dict[str, dict[int, int]] = {}
-        for peer in peers:
-            expected[peer.ip_addr] = (await endpoint_states(manager, peer.ip_addr))[peer.ip_addr]
-    finally:
-        await manager.api.message_injection(victim.ip_addr, STALL_INJECTION)
-        await manager.api.disable_injection(victim.ip_addr, STALL_INJECTION)
+    # Each peer is authoritative about itself, so its own entry is the
+    # truth the victim has to converge on.
+    expected: dict[str, dict[int, int]] = {}
+    for peer in peers:
+        expected[peer.ip_addr] = (await endpoint_states(manager, peer.ip_addr))[peer.ip_addr]
+    await manager.api.message_injection(victim.ip_addr, STALL_INJECTION)
+    await manager.api.disable_injection(victim.ip_addr, STALL_INJECTION)
 
     async def behind() -> list[str]:
         """Application states the victim is still missing or stale on."""
@@ -154,47 +152,45 @@ async def test_gossiper_torn_merge_is_not_applied(manager: ScyllaClusterManager)
             await asyncio.sleep(1)
 
     await manager.api.enable_injection(victim.ip_addr, STALL_INJECTION, one_shot=False)
-    try:
-        await manager.api.wait_for_injection_enter(victim.ip_addr, STALL_INJECTION)
-        await cql.run_async("CREATE KEYSPACE IF NOT EXISTS torn_ks WITH replication = "
-                            "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    await manager.api.wait_for_injection_enter(victim.ip_addr, STALL_INJECTION)
+    await cql.run_async("CREATE KEYSPACE IF NOT EXISTS torn_ks WITH replication = "
+                        "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
 
-        # A merge only happens on a collision, so wait for coalescing:
-        # that guarantees a populated slot for the failure to tear.
-        await asyncio.wait_for(
-            churn_until("queue_state_apply: coalesced a state of"), timeout=120)
+    # A merge only happens on a collision, so wait for coalescing:
+    # that guarantees a populated slot for the failure to tear.
+    await asyncio.wait_for(
+        churn_until("queue_state_apply: coalesced a state of"), timeout=120)
 
-        # Fail exactly one merge, partway through.
-        await manager.api.enable_injection(victim.ip_addr, MERGE_FAIL_INJECTION, one_shot=True)
+    # Fail exactly one merge, partway through.
+    await manager.api.enable_injection(victim.ip_addr, MERGE_FAIL_INJECTION, one_shot=True)
 
-        # Match the injected exception's own text, not the generic prefix:
-        # routine transients log that same line and would satisfy the wait
-        # without a merge ever having torn.
-        await asyncio.wait_for(
-            churn_until("injected merge failure"), timeout=120)
+    # Match the injected exception's own text, not the generic prefix:
+    # routine transients log that same line and would satisfy the wait
+    # without a merge ever having torn.
+    await asyncio.wait_for(
+        churn_until("injected merge failure"), timeout=120)
 
-        # One torn merge is enough; with the fix the re-delivered slot
-        # would just fail again.
-        await manager.api.disable_injection(victim.ip_addr, MERGE_FAIL_INJECTION)
+    # One torn merge is enough; with the fix the re-delivered slot
+    # would just fail again.
+    await manager.api.disable_injection(victim.ip_addr, MERGE_FAIL_INJECTION)
 
-        # The regression check: without the fix the half-merged slot is
-        # left for the applier to pick up instead of being dropped.
-        dropped = await victim_log.grep(
-            "queue_state_apply: dropped a partially merged state of", from_mark=log_mark)
-        assert dropped, ("a merge failed partway through but the half-merged state was kept: "
-                         "applying it would advertise a max version above application states "
-                         "that were never received, and no peer re-sends those")
+    # The regression check: without the fix the half-merged slot is
+    # left for the applier to pick up instead of being dropped.
+    dropped = await victim_log.grep(
+        "queue_state_apply: dropped a partially merged state of", from_mark=log_mark)
+    assert dropped, ("a merge failed partway through but the half-merged state was kept: "
+                     "applying it would advertise a max version above application states "
+                     "that were never received, and no peer re-sends those")
 
-        # Each peer is authoritative about itself, so its own SCHEMA version is
-        # the truth the victim has to reach. Snapshot it before releasing the
-        # stall and issue no further DDL, so only re-delivery -- not a later
-        # bump of SCHEMA -- can bring the victim up to date.
-        expected: dict[str, int] = {}
-        for peer in peers:
-            expected[peer.ip_addr] = (await endpoint_states(manager, peer.ip_addr))[peer.ip_addr][SCHEMA]
-    finally:
-        await manager.api.message_injection(victim.ip_addr, STALL_INJECTION)
-        await manager.api.disable_injection(victim.ip_addr, STALL_INJECTION)
+    # Each peer is authoritative about itself, so its own SCHEMA version is
+    # the truth the victim has to reach. Snapshot it before releasing the
+    # stall and issue no further DDL, so only re-delivery -- not a later
+    # bump of SCHEMA -- can bring the victim up to date.
+    expected: dict[str, int] = {}
+    for peer in peers:
+        expected[peer.ip_addr] = (await endpoint_states(manager, peer.ip_addr))[peer.ip_addr][SCHEMA]
+    await manager.api.message_injection(victim.ip_addr, STALL_INJECTION)
+    await manager.api.disable_injection(victim.ip_addr, STALL_INJECTION)
 
     async def behind() -> list[str]:
         """Peers whose SCHEMA the victim is still missing or stale on."""

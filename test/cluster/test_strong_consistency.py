@@ -903,21 +903,19 @@ async def test_forward_cql_prepare_exception_passthrough(manager: ScyllaClusterM
 
         logger.info("Drop the table while the forwarding node doesn't apply schema changes")
         await manager.api.enable_injection(forwarder.ip_addr, "group0_state_machine::block_apply", one_shot=True)
-        try:
-            await cql.run_async(f"DROP TABLE {table}", host=target_host)
+        await cql.run_async(f"DROP TABLE {table}", host=target_host)
 
-            metrics = await manager.metrics.query(forwarder.ip_addr)
-            prepared_not_found_before = metrics.get('scylla_transport_requests_forwarded_prepared_not_found') or 0
+        metrics = await manager.metrics.query(forwarder.ip_addr)
+        prepared_not_found_before = metrics.get('scylla_transport_requests_forwarded_prepared_not_found') or 0
 
-            with pytest.raises(InvalidRequest, match=f"Table '{table}' does not exist"):
-                await cql.run_async(stmt, [0, 0], host=forwarder_host)
+        with pytest.raises(InvalidRequest, match=f"Table '{table}' does not exist"):
+            await cql.run_async(stmt, [0, 0], host=forwarder_host)
 
-            metrics = await manager.metrics.query(forwarder.ip_addr)
-            prepared_not_found_after = metrics.get('scylla_transport_requests_forwarded_prepared_not_found') or 0
-            logger.info(f"Forwarded requests whose statement was not prepared on the target: {prepared_not_found_before} -> {prepared_not_found_after}")
-            assert prepared_not_found_after > prepared_not_found_before
-        finally:
-            await manager.api.message_injection(forwarder.ip_addr, "group0_state_machine::block_apply")
+        metrics = await manager.metrics.query(forwarder.ip_addr)
+        prepared_not_found_after = metrics.get('scylla_transport_requests_forwarded_prepared_not_found') or 0
+        logger.info(f"Forwarded requests whose statement was not prepared on the target: {prepared_not_found_before} -> {prepared_not_found_after}")
+        assert prepared_not_found_after > prepared_not_found_before
+        await manager.api.message_injection(forwarder.ip_addr, "group0_state_machine::block_apply")
 
 
 @pytest.mark.skip_mode('release', "error injections aren't enabled in release mode")
@@ -963,19 +961,17 @@ async def test_forwarded_write_keeps_its_deadline(manager: ScyllaClusterManager,
     logger.info("Make the forwarding node send a wall-clock deadline an hour later, so that only the RPC timeout bounds the write")
     await manager.api.enable_injection(forwarder.ip_addr, shift_injection, one_shot=False, parameters={'value': 3600})
     await manager.api.enable_injection(leader.ip_addr, injection, one_shot=True)
-    try:
-        logger.info("Write through the forwarding node, held on the leader before the leader executes it")
-        write = asyncio.ensure_future(cql.run_async(statement, host=forwarder_host))
-        await manager.api.wait_for_injection_enter(leader.ip_addr, injection)
-        with pytest.raises(WriteTimeout, match="while forwarding"):
-            await write
+    logger.info("Write through the forwarding node, held on the leader before the leader executes it")
+    write = asyncio.ensure_future(cql.run_async(statement, host=forwarder_host))
+    await manager.api.wait_for_injection_enter(leader.ip_addr, injection)
+    with pytest.raises(WriteTimeout, match="while forwarding"):
+        await write
 
-        logger.info("Release the write after the leader's copy of its deadline has passed too")
-        await asyncio.sleep(timeout_ms / 1000)
-        await manager.api.message_injection(leader.ip_addr, injection)
-    finally:
-        await manager.api.disable_injection(leader.ip_addr, injection)
-        await manager.api.disable_injection(forwarder.ip_addr, shift_injection)
+    logger.info("Release the write after the leader's copy of its deadline has passed too")
+    await asyncio.sleep(timeout_ms / 1000)
+    await manager.api.message_injection(leader.ip_addr, injection)
+    await manager.api.disable_injection(leader.ip_addr, injection)
+    await manager.api.disable_injection(forwarder.ip_addr, shift_injection)
 
     logger.info("Wait until the leader has either timed the write out or applied it")
 
@@ -1022,14 +1018,12 @@ async def test_forwarded_request_arriving_after_its_deadline(manager: ScyllaClus
 
     timeouts_before = await leader_timeouts()
     await manager.api.enable_injection(forwarder.ip_addr, injection, one_shot=False, parameters={'value': -(timeout_s + 1)})
-    try:
-        logger.info(f"Send the {kind} through the forwarding node, which forwards it with a wall-clock deadline that passed a second ago")
-        start = time.time()
-        with pytest.raises(timeout_error, match=f"Query timed out for {table}"):
-            await cql.run_async(statement, host=forwarder_host)
-        elapsed = time.time() - start
-    finally:
-        await manager.api.disable_injection(forwarder.ip_addr, injection)
+    logger.info(f"Send the {kind} through the forwarding node, which forwards it with a wall-clock deadline that passed a second ago")
+    start = time.time()
+    with pytest.raises(timeout_error, match=f"Query timed out for {table}"):
+        await cql.run_async(statement, host=forwarder_host)
+    elapsed = time.time() - start
+    await manager.api.disable_injection(forwarder.ip_addr, injection)
 
     logger.info(f"The {kind} failed after {elapsed:.3f}s, check that the leader timed it out before its {timeout_s}s timeout")
     assert elapsed < timeout_s / 2
@@ -1086,20 +1080,18 @@ async def test_shard_bounced_request_keeps_its_deadline(manager: ScyllaClusterMa
         await cql.run_async(f"SELECT v FROM {table} WHERE pk = {pk}")
         timeout_ms = scale_timeout(1000)
         await manager.api.enable_injection(server.ip_addr, injection, one_shot=False)
-        try:
-            logger.info(f"Send the {kind} of pk={pk} to shard {connection_shard}, which bounces it to shard {shard_of(pk)}")
-            request = pinned_cql.run_async(SimpleStatement(
-                query.format(table=table, pk=pk, timeout_ms=timeout_ms),
-                consistency_level=consistency_level, retry_policy=FallthroughRetryPolicy()))
-            await manager.api.wait_for_injection_enter(server.ip_addr, injection)
+        logger.info(f"Send the {kind} of pk={pk} to shard {connection_shard}, which bounces it to shard {shard_of(pk)}")
+        request = pinned_cql.run_async(SimpleStatement(
+            query.format(table=table, pk=pk, timeout_ms=timeout_ms),
+            consistency_level=consistency_level, retry_policy=FallthroughRetryPolicy()))
+        await manager.api.wait_for_injection_enter(server.ip_addr, injection)
 
-            logger.info(f"Release the {kind} of pk={pk}, held before its bounce, after its deadline has passed")
-            await asyncio.sleep(2 * timeout_ms / 1000)
-            await manager.api.message_injection(server.ip_addr, injection)
-            with pytest.raises(timeout_error, match=f"Query timed out for {table}"):
-                await request
-        finally:
-            await manager.api.disable_injection(server.ip_addr, injection)
+        logger.info(f"Release the {kind} of pk={pk}, held before its bounce, after its deadline has passed")
+        await asyncio.sleep(2 * timeout_ms / 1000)
+        await manager.api.message_injection(server.ip_addr, injection)
+        with pytest.raises(timeout_error, match=f"Query timed out for {table}"):
+            await request
+        await manager.api.disable_injection(server.ip_addr, injection)
 
     if kind == 'insert':
         rows = await cql.run_async(SimpleStatement(f"SELECT v FROM {table} WHERE pk = {pk}",
@@ -1529,31 +1521,28 @@ async def test_abort_state_machine_apply_after_dropping_table(manager: ScyllaClu
         log = await manager.server_open_log(target_server.server_id)
         mark = await log.mark()
 
-        try:
-            # We won't wait for the follower to apply the state, so we can await this right away.
-            await cql.run_async(f"INSERT INTO {table} (pk, v) VALUES (0, 13)", host=leader_host)
+        # We won't wait for the follower to apply the state, so we can await this right away.
+        await cql.run_async(f"INSERT INTO {table} (pk, v) VALUES (0, 13)", host=leader_host)
 
-            # The follower doesn't find the schema of the mutation, so apply()
-            # waits for the group0 barrier, which is blocked.
-            await log.wait_for(rf"apply\(\): waiting for the group0 barrier for tablet \S+, group_id={group_id}",
-                               from_mark=mark)
-            await manager.api.wait_for_injection_enter(target_server.ip_addr, block_barrier_injection)
-            mark = await log.mark()
+        # The follower doesn't find the schema of the mutation, so apply()
+        # waits for the group0 barrier, which is blocked.
+        await log.wait_for(rf"apply\(\): waiting for the group0 barrier for tablet \S+, group_id={group_id}",
+                           from_mark=mark)
+        await manager.api.wait_for_injection_enter(target_server.ip_addr, block_barrier_injection)
+        mark = await log.mark()
 
-            # Coordinated by the leader: nothing on the target may need the
-            # blocked barrier to drop the table.
-            await cql.run_async(f"DROP TABLE {table}", host=leader_host)
-            # Verify that state_machine::apply was really aborted.
-            await log.wait_for(rf"apply\(\): execution for tablet \S+, group_id={group_id} aborted",
-                               from_mark=mark, timeout=120)
-            # And that the removal of the Raft group finished, still with the
-            # barrier blocked.
-            await log.wait_for(rf"schedule_raft_group_deletion\(\): raft server for group id {group_id} is destroyed",
-                               from_mark=mark, timeout=120)
-        finally:
-            # A shutdown waits for the group0 barrier.
-            await manager.api.message_injection(target_server.ip_addr, block_barrier_injection)
-            await manager.api.disable_injection(target_server.ip_addr, block_barrier_injection)
+        # Coordinated by the leader: nothing on the target may need the
+        # blocked barrier to drop the table.
+        await cql.run_async(f"DROP TABLE {table}", host=leader_host)
+        # Verify that state_machine::apply was really aborted.
+        await log.wait_for(rf"apply\(\): execution for tablet \S+, group_id={group_id} aborted",
+                           from_mark=mark, timeout=120)
+        # And that the removal of the Raft group finished, still with the
+        # barrier blocked.
+        await log.wait_for(rf"schedule_raft_group_deletion\(\): raft server for group id {group_id} is destroyed",
+                           from_mark=mark, timeout=120)
+        await manager.api.message_injection(target_server.ip_addr, block_barrier_injection)
+        await manager.api.disable_injection(target_server.ip_addr, block_barrier_injection)
 
 
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
@@ -1611,15 +1600,12 @@ async def test_abort_state_machine_apply_during_shutdown(manager: ScyllaClusterM
         mark = await log.mark()
 
         stop_task = asyncio.create_task(manager.server_stop_gracefully(target_server.server_id))
-        try:
-            # Wait until the Raft group has started being removed.
-            await log.wait_for(rf"schedule_raft_group_deletion\(\): group id {group_id}: starting", from_mark=mark)
-            mark = await log.mark()
-        finally:
-            # At this point, the Raft server should already be getting aborted,
-            # so we can resume state_machine::apply. If the wait failed, resume it
-            # anyway, so that the shutdown does not wait for it.
-            await manager.api.message_injection(target_server.ip_addr, wait_before_apply_injection)
+        # Wait until the Raft group has started being removed.
+        await log.wait_for(rf"schedule_raft_group_deletion\(\): group id {group_id}: starting", from_mark=mark)
+        mark = await log.mark()
+        # At this point, the Raft server should already be getting aborted,
+        # so we can resume state_machine::apply.
+        await manager.api.message_injection(target_server.ip_addr, wait_before_apply_injection)
 
         # Verify that state_machine::apply reached the group0 barrier and was aborted.
         await log.wait_for(rf"apply\(\): waiting for the group0 barrier for tablet \S+, group_id={group_id}",
@@ -1684,12 +1670,9 @@ async def test_write_resumed_during_shutdown_succeeds(manager: ScyllaClusterMana
     await manager.api.wait_for_injection_enter(target_server.ip_addr, wait_before_acquire_injection)
 
     stop_task = asyncio.create_task(manager.server_stop_gracefully(target_server.server_id))
-    try:
-        await log.wait_for("Shutting down native transport server", from_mark=mark)
-    finally:
-        # Resume the write while the CQL server stops, or, if the wait failed,
-        # so that the shutdown does not wait for it.
-        await manager.api.message_injection(target_server.ip_addr, wait_before_acquire_injection)
+    await log.wait_for("Shutting down native transport server", from_mark=mark)
+    # Resume the write while the CQL server stops.
+    await manager.api.message_injection(target_server.ip_addr, wait_before_acquire_injection)
 
     await write
     await stop_task
@@ -1960,20 +1943,16 @@ async def test_linearizable_read_waits_for_leader_apply(manager: ScyllaClusterMa
 
             logger.info("Parking the applier of the leader")
             await manager.api.enable_injection(leader_server.ip_addr, wait_before_apply_injection, one_shot=True)
-            # Release the applier even if a check below fails: the parked apply doesn't
-            # see the node's shutdown and would hold up its stop for 20 minutes.
-            try:
-                await cql.run_async(f"INSERT INTO {table} (pk, v) VALUES (1, 2)", host=leader_host)
-                await manager.api.wait_for_injection_enter(leader_server.ip_addr, wait_before_apply_injection)
+            await cql.run_async(f"INSERT INTO {table} (pk, v) VALUES (1, 2)", host=leader_host)
+            await manager.api.wait_for_injection_enter(leader_server.ip_addr, wait_before_apply_injection)
 
-                assert await read_on_leader(ConsistencyLevel.ONE) == 1, \
-                    "CL=ONE: expected the leader's table to lack the acked write while its applier is parked"
-                with pytest.raises(ReadTimeout):
-                    v = await read_on_leader(ConsistencyLevel.QUORUM, timeout="USING TIMEOUT 1s")
-                    pytest.fail(f"CL=QUORUM returned v={v} before the leader applied the acked write")
-            finally:
-                logger.info("Releasing the applier of the leader")
-                await manager.api.message_injection(leader_server.ip_addr, wait_before_apply_injection)
+            assert await read_on_leader(ConsistencyLevel.ONE) == 1, \
+                "CL=ONE: expected the leader's table to lack the acked write while its applier is parked"
+            with pytest.raises(ReadTimeout):
+                v = await read_on_leader(ConsistencyLevel.QUORUM, timeout="USING TIMEOUT 1s")
+                pytest.fail(f"CL=QUORUM returned v={v} before the leader applied the acked write")
+            logger.info("Releasing the applier of the leader")
+            await manager.api.message_injection(leader_server.ip_addr, wait_before_apply_injection)
             assert await read_on_leader(ConsistencyLevel.QUORUM) == 2
 
 
@@ -2166,13 +2145,11 @@ async def test_stale_leader_retries_metrics(manager: ScyllaClusterManager, scale
             read = f"SELECT * FROM {table} WHERE pk = 0"
 
             await manager.api.enable_injection(server.ip_addr, "sc_report_stale_leader", one_shot=False)
-            try:
-                await expect_retry_before_timeout(manager, server, write, WriteTimeout,
-                    'scylla_strong_consistency_coordinator_write_retries', 'stale_leader', scale_timeout)
-                await expect_retry_before_timeout(manager, server, read, ReadTimeout,
-                    'scylla_strong_consistency_coordinator_read_retries', 'stale_leader', scale_timeout)
-            finally:
-                await manager.api.disable_injection(server.ip_addr, "sc_report_stale_leader")
+            await expect_retry_before_timeout(manager, server, write, WriteTimeout,
+                'scylla_strong_consistency_coordinator_write_retries', 'stale_leader', scale_timeout)
+            await expect_retry_before_timeout(manager, server, read, ReadTimeout,
+                'scylla_strong_consistency_coordinator_read_retries', 'stale_leader', scale_timeout)
+            await manager.api.disable_injection(server.ip_addr, "sc_report_stale_leader")
 
 @pytest.mark.asyncio
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")

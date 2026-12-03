@@ -119,11 +119,9 @@ async def test_write_failure_retires_active_segment(manager: ScyllaClusterManage
         # guaranteed to fail rather than racing with background segment writes, but it
         # is disabled again immediately to keep the failure window to a single write.
         await manager.api.enable_injection(servers[0].ip_addr, inj, one_shot=False)
-        try:
-            with pytest.raises((WriteFailure, WriteTimeout, ServerError)):
-                await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (100, 'failed')")
-        finally:
-            await manager.api.disable_injection(servers[0].ip_addr, inj)
+        with pytest.raises((WriteFailure, WriteTimeout, ServerError)):
+            await cql.run_async(f"INSERT INTO {ks}.test (pk, v) VALUES (100, 'failed')")
+        await manager.api.disable_injection(servers[0].ip_addr, inj)
 
         await server_log.wait_for('retiring segment', from_mark=log_mark, timeout=60)
 
@@ -1085,15 +1083,13 @@ async def test_table_removal_during_logstor_compaction(manager: ScyllaClusterMan
         # both operations log "Truncating" since drop discards the data the same way.
         statement = "DROP TABLE" if operation == "drop" else "TRUNCATE TABLE"
         task = cql.run_async(f"{statement} {ks}.test")
-        try:
-            await server_log.wait_for(f"Truncating {ks}.test", from_mark=log_mark, timeout=60)
-            # the operation has reached the point where it waits for an ongoing compaction, which is
-            # the critical section under test. The paused compaction cannot get past the injection on
-            # its own, so the operation stays blocked until the message below is sent.
-            await asyncio.sleep(0.1)
-            assert not task.done(), f"{operation} did not wait for the ongoing compaction"
-        finally:
-            await manager.api.message_injection(server.ip_addr, inj)
+        await server_log.wait_for(f"Truncating {ks}.test", from_mark=log_mark, timeout=60)
+        # the operation has reached the point where it waits for an ongoing compaction, which is
+        # the critical section under test. The paused compaction cannot get past the injection on
+        # its own, so the operation stays blocked until the message below is sent.
+        await asyncio.sleep(0.1)
+        assert not task.done(), f"{operation} did not wait for the ongoing compaction"
+        await manager.api.message_injection(server.ip_addr, inj)
 
         await task
 

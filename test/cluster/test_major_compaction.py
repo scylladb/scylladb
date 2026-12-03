@@ -329,19 +329,21 @@ async def test_stop_compaction_stops_major_compaction(manager: ScyllaClusterMana
         compaction_task = asyncio.create_task(manager.api.keyspace_compaction(server.ip_addr, ks, cf))
         await manager.api.wait_for_injection_enter(server.ip_addr, injection)
 
-        try:
-            logger.info(f"Stopping compactions of type {stop_type}")
-            await manager.api.stop_compaction(server.ip_addr, stop_type)
+        logger.info(f"Stopping compactions of type {stop_type}")
+        await manager.api.stop_compaction(server.ip_addr, stop_type)
 
-            # The injection releases itself once a stop was requested, so the major
-            # compaction has to abort rather than complete.
-            await log.wait_for(f"Major compaction task .*: stopped, reason: Compaction for {ks}/{cf} was stopped due to: user request",
-                               from_mark=mark, timeout=60)
-        finally:
-            # Release the injection point, in case the compaction wasn't stopped after all.
-            await manager.api.message_injection(server.ip_addr, injection)
-            await manager.api.disable_injection(server.ip_addr, injection)
+        # The injection releases itself once a stop was requested, so the major
+        # compaction has to abort rather than complete.
+        await log.wait_for(f"Major compaction task .*: stopped, reason: Compaction for {ks}/{cf} was stopped due to: user request",
+                           from_mark=mark, timeout=60)
 
+        # The stop ended only the compaction which was running. The node compacts a
+        # tablet's sstables in three separate compactions, one after another: the
+        # unrepaired ones, the ones being repaired, and the repaired ones. So it goes
+        # on to the next compaction, which pauses on the same injection. Release it,
+        # or the compaction_task awaited below never completes.
+        await manager.api.message_injection(server.ip_addr, injection)
+        await manager.api.disable_injection(server.ip_addr, injection)
         await compaction_task
 
 
