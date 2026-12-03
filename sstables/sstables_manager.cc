@@ -45,6 +45,30 @@ namespace sstables {
 
 logging::logger smlogger("sstables_manager");
 
+// The table scope of a new sstable of the table with schema `s`. A view has no
+// table scope of its own (CQL rejects cluster config options on views), so it
+// follows the table scope of its base table. A secondary index is a view too.
+static db::cluster_config_manager::lookup_context table_lookup_context(const schema& s) {
+    return db::cluster_config_manager::lookup_context{
+        .keyspace_name = s.ks_name(),
+        .table_name = s.is_view() ? s.view_info()->base_name() : s.cf_name(),
+    };
+}
+
+// The size in bytes that the cluster config option `name`, in KiB, resolves to
+// in `ctx`. Without the cluster config manager, the option has its default.
+static uint64_t resolve_parquet_size(const db::cluster_config_manager* ccm, std::string_view name,
+        const db::cluster_config_manager::lookup_context& ctx) {
+    const auto* opt = db::cluster_config_registry::find(name);
+    if (!opt) {
+        on_internal_error(smlogger, fmt::format("the cluster config option {} is not registered", name));
+    }
+    const int64_t kib = ccm ? ccm->resolve_integer_config(*opt, ctx) : db::cluster_config_registry::to_integer(*opt, std::nullopt);
+    // A stored value passed the range check of the option. The writer clamps
+    // a larger value written out of band.
+    return uint64_t(std::max<int64_t>(kib, 0)) << 10;
+}
+
 const storage& atomic_deletion::get_storage(const std::vector<shared_sstable>& ssts) {
     auto& storage = ssts.front()->get_storage();
     for (const auto& sst : ssts | std::views::drop(1)) {
@@ -135,10 +159,13 @@ sstables_manager::sstables_manager(
             sm::make_gauge("parquet_writer_memory_used", [this] { return _parquet_writer_memory_used; },
                     sm::description("The memory, in bytes, that the writers of Parquet Data files reported to hold"), {manager_label}),
             sm::make_gauge("parquet_row_group_target", [this] {
-                        const parquet::writer_config defaults;
-                        return parquet_row_group_target(defaults.page_set_size, defaults.row_group_size);
+                        // An empty lookup context resolves at the cluster scope.
+                        const db::cluster_config_manager::lookup_context cluster{};
+                        return parquet_row_group_target(
+                                resolve_parquet_size(_cluster_config_manager, db::cluster_config_registry::option_name::parquet_page_set_size_in_kb, cluster),
+                                resolve_parquet_size(_cluster_config_manager, db::cluster_config_registry::option_name::parquet_row_group_size_in_kb, cluster));
                     },
-                    sm::description("The row group target, in bytes, of a writer of Parquet Data files with the default sizes"), {manager_label}),
+                    sm::description("The row group target, in bytes, of a writer of Parquet Data files of a table with the sizes of the cluster scope"), {manager_label}),
         });
     }
 }
@@ -450,14 +477,7 @@ bool sstables_manager::table_uses_parquet(const schema& s) const {
     if (!opt || !db::cluster_config_registry::is_supported(*opt, _features)) {
         return false;
     }
-    // A view has no table scope of its own (CQL rejects cluster config
-    // options on views), so it follows the table scope of its base table.
-    // A secondary index is a view too.
-    const auto& table_name = s.is_view() ? s.view_info()->base_name() : s.cf_name();
-    const auto value = _cluster_config_manager->resolve_config(opt->name, db::cluster_config_manager::lookup_context{
-        .keyspace_name = s.ks_name(),
-        .table_name = table_name,
-    });
+    const auto value = _cluster_config_manager->resolve_config(opt->name, table_lookup_context(s));
     // A stored value passed validation, so it is one of the two formats. A
     // value written out of band falls back to the native format.
     return value.value_or(_config.test_sstable_data_format_default()) == "parquet";
@@ -545,6 +565,20 @@ sstable_writer_config sstables_manager::configure_writer(sstring origin) const {
     cfg.large_data_records_per_sstable = _config.large_data_records_per_sstable();
 
     return cfg;
+}
+
+void sstables_manager::resolve_parquet_writer_tunables(const schema& s, sstable_writer_config& cfg) const {
+    namespace name = db::cluster_config_registry::option_name;
+    const auto ctx = table_lookup_context(s);
+    const auto resolve = [&] (std::optional<uint64_t>& size, std::string_view option) {
+        if (!size) {
+            size = resolve_parquet_size(_cluster_config_manager, option, ctx);
+        }
+    };
+    resolve(cfg.parquet_row_group_size, name::parquet_row_group_size_in_kb);
+    resolve(cfg.parquet_page_set_size, name::parquet_page_set_size_in_kb);
+    resolve(cfg.parquet_min_page_size, name::parquet_min_page_size_in_kb);
+    resolve(cfg.parquet_dictionary_page_limit, name::parquet_dictionary_page_size_limit_in_kb);
 }
 
 // Counts the writer as active, and its last memory report as used, for its lifetime.

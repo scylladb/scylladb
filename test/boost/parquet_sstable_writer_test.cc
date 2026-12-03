@@ -754,12 +754,29 @@ SEASTAR_THREAD_TEST_CASE(test_compression) {
 
 SEASTAR_THREAD_TEST_CASE(test_writer_config) {
     test_env::do_with_async([] (test_env& env) {
-        // The tunables that a writer config sets reach the writer.
+        const auto s = simple_table();
+        // configure_writer() leaves the tunables to the table. The test
+        // environment has no cluster config, so they get the defaults of
+        // their options.
         auto cfg = env.manager().configure_writer("test");
+        BOOST_REQUIRE(!cfg.parquet_row_group_size);
+        env.manager().resolve_parquet_writer_tunables(*s, cfg);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_row_group_size, 8u << 20);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_page_set_size, 128u << 10);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_min_page_size, 8u << 10);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_dictionary_page_limit, 4u << 10);
+
+        // The tunables that a writer config sets win over the table's.
+        cfg = env.manager().configure_writer("test");
         cfg.parquet_row_group_size = 1 << 20;
         cfg.parquet_page_set_size = 16 << 10;
         cfg.parquet_min_page_size = 2 << 10;
         cfg.parquet_dictionary_page_limit = 1 << 10;
+        env.manager().resolve_parquet_writer_tunables(*s, cfg);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_row_group_size, 1u << 20);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_page_set_size, 16u << 10);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_min_page_size, 2u << 10);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_dictionary_page_limit, 1u << 10);
 
         const auto wc = pq::make_writer_config(cfg, compression_parameters({
             {compression_parameters::SSTABLE_COMPRESSION, "ZstdCompressor"},

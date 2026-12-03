@@ -10,8 +10,10 @@
 // `sstable_data_format` cluster config option, its
 // resolution through the table, keyspace, and cluster scopes, the tables
 // that ignore it, the test-only default, and the paths that convert a
-// table: flush, compaction, and `upgradesstables`.
+// table: flush, compaction, and `upgradesstables`. Also tests of the
+// cluster config options of the tunables of the Parquet writer.
 
+#include <array>
 #include <set>
 
 #include <seastar/testing/test_case.hh>
@@ -368,4 +370,70 @@ SEASTAR_TEST_CASE(test_test_only_default) {
         e.execute_cql("CREATE TABLE tks.other (pk int PRIMARY KEY, v int)").get();
         BOOST_REQUIRE(chosen_format(e, "tks", "other") == sstable_format_types::big);
     }, make_config("parquet"));
+}
+
+namespace {
+
+// The tunables of the Parquet writer of a new sstable of a table, in KiB, as
+// the sstables manager resolves them: row group, page set, minimum page, and
+// dictionary page limit.
+std::array<uint64_t, 4> tunables_in_kb(cql_test_env& e, std::string_view ks, std::string_view cf) {
+    auto& t = e.local_db().find_column_family(ks, cf);
+    auto cfg = t.get_sstables_manager().configure_writer("test");
+    t.get_sstables_manager().resolve_parquet_writer_tunables(*t.schema(), cfg);
+    return {*cfg.parquet_row_group_size >> 10, *cfg.parquet_page_set_size >> 10,
+            *cfg.parquet_min_page_size >> 10, *cfg.parquet_dictionary_page_limit >> 10};
+}
+
+using kb = std::array<uint64_t, 4>;
+
+}
+
+// The tunables of the Parquet writer resolve through the table, its keyspace,
+// and the cluster, like the format, and a view follows its base table.
+SEASTAR_TEST_CASE(test_parquet_writer_tunables_resolution) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        create_keyspace_and_table(e);
+        e.execute_cql("CREATE MATERIALIZED VIEW tks.mv AS SELECT pk, v FROM tks.t WHERE v IS NOT NULL AND pk IS NOT NULL PRIMARY KEY (v, pk)").get();
+        e.execute_cql("CREATE TABLE tks.other (pk int PRIMARY KEY, v int)").get();
+        BOOST_REQUIRE(tunables_in_kb(e, "tks", "t") == (kb{8192, 128, 8, 4}));
+
+        alter(e, "ALTER CLUSTER WITH parquet_row_group_size_in_kb = 4096");
+        alter(e, "ALTER CLUSTER WITH parquet_page_set_size_in_kb = 64");
+        alter(e, "ALTER KEYSPACE tks WITH parquet_page_set_size_in_kb = 32 AND parquet_min_page_size_in_kb = 2");
+        alter(e, "ALTER TABLE tks.t WITH parquet_min_page_size_in_kb = 1 AND parquet_dictionary_page_size_limit_in_kb = 0");
+        BOOST_REQUIRE(tunables_in_kb(e, "tks", "t") == (kb{4096, 32, 1, 0}));
+        BOOST_REQUIRE(tunables_in_kb(e, "tks", "mv") == (kb{4096, 32, 1, 0}));
+        BOOST_REQUIRE(tunables_in_kb(e, "tks", "other") == (kb{4096, 32, 2, 4}));
+
+        // A value that a writer config sets wins over the table's.
+        auto& t = e.local_db().find_column_family("tks", "t");
+        auto cfg = t.get_sstables_manager().configure_writer("test");
+        cfg.parquet_page_set_size = 1;
+        t.get_sstables_manager().resolve_parquet_writer_tunables(*t.schema(), cfg);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_page_set_size, 1u);
+        BOOST_REQUIRE_EQUAL(*cfg.parquet_min_page_size, 1u << 10);
+
+        alter(e, "ALTER TABLE tks.t WITH parquet_min_page_size_in_kb = NULL AND parquet_dictionary_page_size_limit_in_kb = NULL");
+        alter(e, "ALTER KEYSPACE tks WITH parquet_page_set_size_in_kb = NULL AND parquet_min_page_size_in_kb = NULL");
+        alter(e, "ALTER CLUSTER WITH parquet_row_group_size_in_kb = NULL");
+        alter(e, "ALTER CLUSTER WITH parquet_page_set_size_in_kb = NULL");
+        BOOST_REQUIRE(tunables_in_kb(e, "tks", "t") == (kb{8192, 128, 8, 4}));
+    }, make_config());
+}
+
+SEASTAR_TEST_CASE(test_parquet_writer_tunables_reject_values_out_of_range) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        create_keyspace_and_table(e);
+        const auto out_of_range = exception_predicate::message_contains("expected an integer between 0 and");
+        for (const auto& [option, max] : {std::pair{"parquet_row_group_size_in_kb", 1048576}, {"parquet_page_set_size_in_kb", 1024},
+                {"parquet_min_page_size_in_kb", 1024}, {"parquet_dictionary_page_size_limit_in_kb", 1024}}) {
+            for (const auto value : {-1, max + 1}) {
+                BOOST_REQUIRE_EXCEPTION(e.execute_cql(seastar::format("ALTER TABLE tks.t WITH {} = {}", option, value)).get(), std::exception, out_of_range);
+            }
+            e.execute_cql(seastar::format("ALTER TABLE tks.t WITH {} = {}", option, max)).get();
+        }
+        alter(e, "ALTER TABLE tks.t WITH parquet_row_group_size_in_kb = 0");
+        BOOST_REQUIRE(tunables_in_kb(e, "tks", "t") == (kb{0, 1024, 1024, 1024}));
+    }, make_config());
 }

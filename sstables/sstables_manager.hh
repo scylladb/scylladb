@@ -200,8 +200,9 @@ private:
     reader_concurrency_semaphore _sstable_metadata_concurrency_sem;
     directory_semaphore& _dir_semaphore;
     std::unique_ptr<sstables::sstables_registry> _sstables_registry;
-    // The source of the `sstable_data_format` option. Null until the cluster
-    // config manager starts, and in the tools.
+    // The source of the `sstable_data_format` option and of the tunables of
+    // the Parquet writer. Null until the cluster config manager starts, and in
+    // the tools.
     const db::cluster_config_manager* _cluster_config_manager = nullptr;
     // This function is bound to token_metadata.get_my_id() in the database constructor,
     // it can return unset value (bool(host_id) == false) until host_id is loaded
@@ -273,6 +274,16 @@ public:
     }
 
     virtual sstable_writer_config configure_writer(sstring origin) const;
+    // Sets each tunable of the Parquet writer that `cfg` leaves unset to the
+    // value of its cluster config option for the table with schema `s`:
+    // parquet_row_group_size_in_kb, parquet_page_set_size_in_kb,
+    // parquet_min_page_size_in_kb, and parquet_dictionary_page_size_limit_in_kb.
+    // Like the `sstable_data_format` option, they resolve through the table,
+    // its keyspace, and the cluster, and a materialized view or a secondary
+    // index follows its base table. The writer of a Parquet Data file calls it
+    // when it starts, so a change takes effect on the next sstable. Without
+    // the cluster config manager, every option has its default.
+    void resolve_parquet_writer_tunables(const schema& s, sstable_writer_config& cfg) const;
     const config& get_config() const noexcept { return _config; }
 
     // The writer memory budget of the Parquet writers.
@@ -361,9 +372,11 @@ public:
     // names whose Parquet names are longer than a reader accepts.
     static bool may_use_parquet(const schema& s) noexcept;
 
-    // Connects choose_sstable_version() to the `sstable_data_format` option.
+    // Connects choose_sstable_version() to the `sstable_data_format` option,
+    // and resolve_parquet_writer_tunables() to the options of the tunables.
     // Until then, and after unplug_cluster_config_manager(), no table gets
-    // Parquet. The manager must stay alive until it is unplugged.
+    // Parquet, and the tunables have their defaults. The manager must stay
+    // alive until it is unplugged.
     void plug_cluster_config_manager(const db::cluster_config_manager& ccm) noexcept;
     void unplug_cluster_config_manager() noexcept;
 
