@@ -81,6 +81,7 @@ inline constexpr std::string_view auto_repair_threshold_size_fraction = "auto_re
 inline constexpr std::string_view auto_repair_threshold_min_size_in_bytes = "auto_repair_threshold_min_size_in_bytes";
 inline constexpr std::string_view object_storage_page_cache_size_in_mb = "object_storage_page_cache_size_in_mb";
 inline constexpr std::string_view object_storage_page_cache_max_remembered_hits = "object_storage_page_cache_max_remembered_hits";
+inline constexpr std::string_view object_storage_page_cache_populate_on_flush = "object_storage_page_cache_populate_on_flush";
 
 }
 
