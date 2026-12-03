@@ -961,6 +961,9 @@ public:
     // If the sstable is not compressed (or not version mc+), the stream
     // falls back to the integrity-checked decompressed stream when a
     // checksum is available, or a plain stream otherwise.
+    //
+    // A Parquet Data file has neither checksums nor compressed chunks, so
+    // the stream checks only the digest of the whole file.
     future<input_stream<char>> data_stream_compressed_chunks(
             reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
             file_input_stream_options options,
@@ -1445,6 +1448,12 @@ private:
 // Digest component.
 // `has_checksum` is `true` if the sstable is compressed or has a CRC
 // component.
+//
+// A Parquet Data file (has_parquet_data_file()) has neither: its pages carry
+// their own checksums. For it, this function validates the digests of the
+// components and the digest of the whole Data file, but not the checksums
+// of the pages. `has_checksum` is then `false`. The status is `valid` or
+// `invalid` by the digest, and `no_checksum` if Digest.crc32 is missing.
 //
 // Validation errors are logged individually.
 enum class validate_checksums_status {

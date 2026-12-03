@@ -3832,6 +3832,16 @@ future<input_stream<char>> sstable::data_stream_compressed_chunks(
     auto stream_creator = [this, f](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
         co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
     };
+    if (has_parquet_data_file(_version)) {
+        // A Parquet Data file has neither CRC.db nor compressed chunks. Its
+        // pages carry their own checksums, which are not decoded here. The
+        // digest covers the whole file, which this stream reads.
+        auto stream = co_await stream_creator(0, ondisk_data_size(), std::move(options));
+        if (digest) {
+            co_return make_digest_checked_input_stream(std::move(stream), *digest, std::move(error_handler));
+        }
+        co_return stream;
+    }
     if (_components->compression && has_m_format_checksums(_version)) {
         co_return make_compressed_raw_file_input_stream(stream_creator, &_components->compression, _version, std::move(options), permit, digest);
     }
@@ -4274,6 +4284,35 @@ future<lw_shared_ptr<checksum>> sstable::read_checksum() {
     co_return std::move(checksum);
 }
 
+// Validates the digest of a Parquet Data file, by reading the whole file.
+// The checksums of the pages are not validated: that is left for later.
+static future<validate_checksums_result> validate_parquet_data_file_digest(shared_sstable sst, reader_permit permit,
+        std::optional<uint32_t> digest, validate_checksums_result ret) {
+    if (!digest) {
+        sstlog.warn("No digest available for SSTable: {}", sst->get_filename());
+        ret.status = validate_checksums_status::no_checksum;
+        co_return ret;
+    }
+    file_input_stream_options options;
+    options.buffer_size = default_sstable_buffer_size;
+    options.read_ahead = 4;
+    auto stream = co_await sst->data_stream_compressed_chunks(permit, nullptr, nullptr, std::move(options),
+            integrity_check::yes, [&ret] (sstring msg) {
+                sstlog.error("{}", msg);
+                ret.status = validate_checksums_status::invalid;
+            });
+    std::exception_ptr ex;
+    try {
+        while (!(co_await stream.read()).empty()) {
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await stream.close();
+    maybe_rethrow_exception(std::move(ex));
+    co_return ret;
+}
+
 future<validate_checksums_result> validate_checksums_and_digests(shared_sstable sst, reader_permit permit) {
     auto valid = true;
     std::exception_ptr ex;
@@ -4304,6 +4343,9 @@ future<validate_checksums_result> validate_checksums_and_digests(shared_sstable 
     }
 
     const auto digest = co_await sst->read_digest();
+    if (has_parquet_data_file(sst->get_version())) {
+        co_return co_await validate_parquet_data_file_digest(sst, std::move(permit), digest, ret);
+    }
     auto checksum = co_await sst->read_checksum();
     if (!checksum && !sst->get_compression()) {
         sstlog.warn("No checksums available for SSTable: {}", sst->get_filename());
