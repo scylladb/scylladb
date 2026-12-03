@@ -4872,8 +4872,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 if (!accepted) {
                     topology_mutation_builder builder(node.guard.write_timestamp());
                     topology_request_tracking_mutation_builder rtbuilder(node.rs->request_id);
-                    builder.del_transition_state()
-                           .with_node(node.id)
+                    finish_node_transition(builder);
+                    builder.with_node(node.id)
                            .mark_left();
                     rtbuilder.done("join is not accepted");
                     auto reason = ::format("bootstrap: failed to accept {}", node.id);
@@ -4900,8 +4900,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         // random tokens and prepare a new CDC generation.
                         if (num_tokens == 0 && tokens_string.empty()) {
                             topology_request_tracking_mutation_builder rtbuilder(node.rs->request_id);
-                            builder.del_transition_state()
-                                   .with_node(node.id)
+                            finish_node_transition(builder);
+                            builder.with_node(node.id)
                                    .set("node_state", node_state::normal);
                             rtbuilder.done();
                             auto reason = ::format("bootstrap: joined a zero-token node {}", node.id);

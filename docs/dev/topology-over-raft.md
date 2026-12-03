@@ -246,7 +246,9 @@ operation to start.
 The exception is a pending join request. Bootstrap can preempt the tablet migration
 track and take over the state machine before all active tablet transitions finish.
 The tablet transitions remain recorded in tablet metadata and the state machine
-returns to the tablet migration track after bootstrap if any tablet transitions are still pending.
+returns to the tablet migration track when the join ends, if any tablet transitions are still
+pending. This holds for every way the join can end: the node finishes bootstrapping, joins as a
+zero-token node, is not accepted, or is rolled back.
 Other node operations still wait for the tablet migration track to finish before they
 can take over the state machine.
 
