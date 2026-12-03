@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import random
 import time
 import pytest
 import shutil
@@ -1470,3 +1471,67 @@ async def test_registry_sealed_state_survives_ungraceful_restart(manager: Scylla
         res = await cql.run_async(
             SimpleStatement(f"SELECT * FROM {ks}.test;", consistency_level=ConsistencyLevel.ONE), host=host)
         assert {r.name: r.value for r in res} == rows, 'Unexpected table content after restart'
+
+
+async def read_requests(manager: ScyllaClusterManager, server, object_storage):
+    '''The number of read requests which the server has sent to the object store.'''
+    metrics = await manager.metrics.query(server.ip_addr)
+    return metrics.get('scylla_object_storage_total_read_requests', {'type': object_storage.type.lower()}) or 0
+
+
+# A read of a partition of 10 MiB should send a few requests: the streaming
+# download of an S3 object reads it in parts of up to 5 MiB. A request for each
+# buffer of 128 KiB which the sstable reader reads would be about 80.
+few_requests = 10
+
+
+async def read_partition_requests(manager: ScyllaClusterManager, s3_storage, which):
+    '''Writes two partitions of 10 MiB to one sstable on S3, and returns how
+    many requests a read of one of them - the first in the sstable, or the
+    second - sends to the object store.'''
+    cfg = {'object_storage_endpoints': s3_storage.create_endpoint_conf()}
+    server = await manager.server_add(config=cfg)
+    cql = manager.get_cql()
+    storage_opts = format_tuples(type=s3_storage.type, endpoint=s3_storage.address, bucket=s3_storage.bucket_name)
+    # One tablet, so that both partitions are in the same sstable.
+    ks_opts = (f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}"
+               f" AND tablets = {{'initial': 1}} AND STORAGE = {storage_opts}")
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        # Without the row cache, every read reads the sstable.
+        await cql.run_async(f"CREATE TABLE {ks}.test (p int, c int, v blob, PRIMARY KEY (p, c)) WITH caching = {{'enabled': 'false'}}")
+        rows = 10 * 1024
+        insert = cql.prepare(f'INSERT INTO {ks}.test (p, c, v) VALUES (?, ?, ?)')
+        # Random values, which don't compress.
+        rand = random.Random(1)
+        for p in [0, 1]:
+            for i in range(0, rows, 1000):
+                await asyncio.gather(*[cql.run_async(insert, [p, c, rand.randbytes(1024)]) for c in range(i, min(i + 1000, rows))])
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+        # The partitions are in the sstable in the order of their tokens.
+        first, second = (row.p for row in sorted(cql.execute(f'SELECT DISTINCT p, token(p) AS t FROM {ks}.test'), key=lambda row: row.t))
+        p = first if which == 'first' else second
+        # Read the first row of the partition, which brings the sstable's index
+        # pages which a read of the partition needs into memory, so that the
+        # requests which are counted below read only the partition's data.
+        assert len(cql.execute(f'SELECT v FROM {ks}.test WHERE p = {p} AND c = 0').one().v) == 1024
+        requests_before = await read_requests(manager, server, s3_storage)
+        assert len(list(cql.execute(f'SELECT c FROM {ks}.test WHERE p = {p}'))) == rows
+        return await read_requests(manager, server, s3_storage) - requests_before
+
+
+async def test_read_first_partition_requests(manager: ScyllaClusterManager, s3_storage):
+    '''A read of a large partition at the start of an sstable on S3 reads it
+    with few requests - not a request for each buffer which the sstable reader
+    reads.'''
+    # Check that the read sent a few requests.
+    assert await read_partition_requests(manager, s3_storage, 'first') <= few_requests
+
+
+@pytest.mark.xfail(reason='SCYLLADB-5858: a read from the middle of an S3 object sends a request for each buffer')
+async def test_read_second_partition_requests(manager: ScyllaClusterManager, s3_storage):
+    '''A read of a large partition in the middle of an sstable on S3 reads it
+    with few requests, as a read of a partition at the start of the sstable
+    does (see test_read_first_partition_requests) - not a request for each
+    buffer which the sstable reader reads.'''
+    # Check that the read sent a few requests.
+    assert await read_partition_requests(manager, s3_storage, 'second') <= few_requests
