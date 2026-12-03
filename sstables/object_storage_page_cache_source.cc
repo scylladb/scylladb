@@ -207,6 +207,7 @@ class page_cached_chunk_source_impl : public framed_chunk_source {
     sstable_id _sst;
     framed_chunk_codec _codec;
     std::unique_ptr<framed_chunk_source> _inner;
+    populate_disk_cache _populate;
     // The range of the component which the reader reads.
     uint64_t _from;
     uint64_t _to;
@@ -220,11 +221,12 @@ class page_cached_chunk_source_impl : public framed_chunk_source {
     uint64_t _backward_last = 0;
 public:
     page_cached_chunk_source_impl(object_storage_page_cache& cache, sstable_id sst, framed_chunk_codec codec,
-            uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner)
+            uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, populate_disk_cache populate)
         : _cache(cache)
         , _sst(sst)
         , _codec(codec)
         , _inner(std::move(inner))
+        , _populate(populate)
         , _from(from)
         , _to(to)
     {}
@@ -252,7 +254,7 @@ public:
         // file ends before the chunk does, which its parser reports.
         uint64_t header_len = _codec.frame_len(raw.compressed_len);
         uint64_t extent = _codec.extent(raw.compressed_len);
-        if (raw.rest.size() >= extent - header_len) {
+        if (_populate && raw.rest.size() >= extent - header_len) {
             temporary_buffer<char> page(extent);
             _codec.write_header(page.get_write(), raw.compressed_len);
             std::copy_n(raw.rest.get(), extent - header_len, page.get_write() + header_len);
@@ -282,7 +284,7 @@ public:
         // the file starts after the chunk would, which its parser reports.
         uint64_t footer_len = _codec.frame_len(raw.compressed_len);
         uint64_t extent = _codec.extent(raw.compressed_len);
-        if (raw.front.size() == extent - footer_len && extent <= chunk_end) {
+        if (_populate && raw.front.size() == extent - footer_len && extent <= chunk_end) {
             temporary_buffer<char> page(extent);
             std::copy_n(raw.front.get(), raw.front.size(), page.get_write());
             _codec.write_frames(page.get_write(), raw.compressed_len);
@@ -336,8 +338,8 @@ data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id
 }
 
 std::unique_ptr<framed_chunk_source> make_page_cached_chunk_source(object_storage_page_cache& cache, sstable_id sst,
-        framed_chunk_codec codec, uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner) {
-    return std::make_unique<page_cached_chunk_source_impl>(cache, sst, codec, from, to, std::move(inner));
+        framed_chunk_codec codec, uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, populate_disk_cache populate) {
+    return std::make_unique<page_cached_chunk_source_impl>(cache, sst, codec, from, to, std::move(inner), populate);
 }
 
 } // namespace sstables

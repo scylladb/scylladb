@@ -94,7 +94,8 @@ data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id
 // format, whose cached pages are its chunks (see framed_chunk_page_geometry),
 // which reads them through the object storage page cache: it looks up each
 // chunk in the cache, and reads the chunks which aren't cached from "inner" -
-// which reads them from the object store - and caches them.
+// which reads them from the object store - and caches them, unless "populate"
+// is populate_disk_cache::no.
 //
 // It is for the readers which read the chunks one by one, in either
 // direction, in the range [from, to) of the component: the reversed reads (see
@@ -108,6 +109,6 @@ data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id
 //
 // The cache must outlive the returned source.
 std::unique_ptr<framed_chunk_source> make_page_cached_chunk_source(object_storage_page_cache& cache, sstable_id sst,
-        framed_chunk_codec codec, uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner);
+        framed_chunk_codec codec, uint64_t from, uint64_t to, std::unique_ptr<framed_chunk_source> inner, populate_disk_cache populate);
 
 } // namespace sstables

@@ -389,6 +389,13 @@ public:
     file get_data_file() const {
         return _data_file;
     }
+    // The same, for a read which may populate the object storage page cache
+    // only if `populate` (see populate_disk_cache). Only the Data component of
+    // a compressed sstable of the `mu` format which encryption transformed is
+    // read through the cache by its file (see storage::open_component()).
+    file get_data_file(populate_disk_cache populate) const {
+        return !populate && _non_populating_data_file ? _non_populating_data_file : _data_file;
+    }
 
     // Returns uncompressed size of data component.
     uint64_t data_size() const;
@@ -431,9 +438,17 @@ public:
     file& index_file() {
         return _index_file;
     }
-    file uncached_index_file();
-    file uncached_partitions_file();
-    file uncached_rows_file();
+    // The index files without the in-memory cache of index pages - and with
+    // populate_disk_cache::no, files which don't populate the object storage
+    // page cache.
+    file uncached_index_file(populate_disk_cache populate);
+    file uncached_partitions_file(populate_disk_cache populate);
+    file uncached_rows_file(populate_disk_cache populate);
+    // The use_caching of a read of the index, given the read's use_caching and
+    // populate_disk_cache: the in-memory caches of the index read their misses
+    // through the index files, which populate the object storage page cache, so
+    // a read which must not populate it can't use them.
+    use_caching index_caching(use_caching caching, populate_disk_cache populate) const;
     // Returns size of bloom filter data.
     uint64_t filter_size() const;
 
@@ -615,6 +630,14 @@ private:
     std::optional<trie::bti_partitions_db_footer> _partitions_db_footer;
     file _rows_file;
     seastar::shared_ptr<cached_file> _cached_rows_file;
+    // If the index files above read through the object storage page cache, the
+    // same index files, but without populating the object storage page cache,
+    // for the reads which must not populate it (see populate_disk_cache).
+    file _non_populating_index_file;
+    file _non_populating_partitions_file;
+    file _non_populating_rows_file;
+    // The same, for the data file (see get_data_file()).
+    file _non_populating_data_file;
     uint64_t _data_file_size;
     uint64_t _index_file_size = 0;
     uint64_t _partitions_file_size = 0;
@@ -1008,6 +1031,7 @@ private:
     }
 
     future<> open_or_create_data(open_flags oflags, file_open_options options = {}) noexcept;
+    future<> open_non_populating_files();
     // runs in async context (called from storage::open)
     void write_toc(std::unique_ptr<crc32_digest_file_writer> w);
     static future<uint32_t> read_digest_from_file(file f);
@@ -1337,7 +1361,8 @@ public:
         reader_permit permit,
         tracing::trace_state_ptr trace_state = {},
         use_caching caching = use_caching::yes,
-        bool single_partition_read = false);
+        bool single_partition_read = false,
+        populate_disk_cache populate = populate_disk_cache::no);
 
     // Allow the test cases from sstable_test.cc to test private methods. We use
     // a placeholder to avoid cluttering this class too much. The sstable_test class
