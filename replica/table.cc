@@ -4749,23 +4749,33 @@ future<> database::snapshot_table_on_all_shards(sharded<database>& sharded_db, c
             auto& tm = erm->get_token_metadata().tablets().get_tablet_map(s->id());
             tablet_count = tm.tablet_count();
             tablet_layout = tm.get_layout();
+            auto add_tablet = [&] (locator::tablet_id tid, const locator::tablet_info& tinfo) {
+                if (tids.emplace(tid.id).second) {
+                    tablets.emplace_back(db::snapshot_tablet_entry{
+                        .tablet_id = tid.id,
+                        .first_token = tm.get_first_token(tid),
+                        .last_token = tm.get_last_token(tid),
+                        .repair_time = tinfo.repair_time,
+                        .repaired_at = tinfo.sstables_repaired_at,
+                    });
+                }
+            };
             for (auto& ssts : sstable_sets) {
                 for (auto& sst : *ssts) {
                     auto tok = sst.first_token;
                     auto tid = tm.get_tablet_id(dht::token::from_int64(tok));
                     sst.tablet_id = tid.id;
-                    if (tids.emplace(tid.id).second) {
-                        auto& tinfo = tm.get_tablet_info(tid);
-                        tablets.emplace_back(db::snapshot_tablet_entry{
-                            .tablet_id = tid.id,
-                            .first_token = tm.get_first_token(tid),
-                            .last_token = tm.get_last_token(tid),
-                            .repair_time = tinfo.repair_time,
-                            .repaired_at = tinfo.sstables_repaired_at,
-                        });
-                    }
+                    add_tablet(tid, tm.get_tablet_info(tid));
                 }
             }
+            // A tablet with no sstables is still a tablet of the snapshot. The cluster backup
+            // takes the manifest's tablet_count from the tablets all the nodes recorded.
+            co_await tm.for_each_tablet([&] (locator::tablet_id tid, const locator::tablet_info& tinfo) {
+                if (locator::contains(tinfo.replicas, me)) {
+                    add_tablet(tid, tinfo);
+                }
+                return make_ready_future<>();
+            });
         }
         co_await writer->write_manifest(topology, sstable_sets, tablets, dir_name, opts, s,
                                         tablet_count, tablet_layout).handle_exception([&] (std::exception_ptr ptr) {
