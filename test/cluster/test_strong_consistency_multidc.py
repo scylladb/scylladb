@@ -122,6 +122,11 @@ async def wait_until_leaderless(manager: ScyllaClusterManager, node: Node, group
     await wait_for(leaderless, time.time() + 60)
 
 
+def required_replicas(e: WriteTimeout | WriteFailure | ReadTimeout | ReadFailure | Unavailable) -> int:
+    """How many replicas the failed request required, as its error reports it."""
+    return e.required_replicas if isinstance(e, Unavailable) else e.required_responses
+
+
 def cl_name(cl: ConsistencyLevel) -> str:
     return ConsistencyLevel.value_to_name[cl]
 
@@ -259,6 +264,9 @@ async def test_majority_dc_loss(manager: ScyllaClusterManager):
     to it. The second is asked once it reports no leader: its requests wait for one that dc2 cannot
     elect and time out. Then dc1 is started again, and after a read barrier on a dc2 node QUORUM
     reads there must return the ten keys and none of the two failed writes.
+
+    Whichever way the requests fail, they report 3 required replicas, a majority of the 5 voters
+    (SCYLLADB-6612).
     """
     config = {'write_request_timeout_in_ms': 5000, 'read_request_timeout_in_ms': 5000}
     cql, dc1, dc2 = await two_dc_cluster(manager, config=config)
@@ -278,9 +286,11 @@ async def test_majority_dc_loss(manager: ScyllaClusterManager):
                 with pytest.raises((WriteTimeout, WriteFailure, Unavailable)) as e:
                     await write(cql, insert, node, KEYS + i, KEYS + i)
                 logger.info(f"write via {node.server} failed with {e.value!r}")
+                assert required_replicas(e.value) == 3
                 with pytest.raises((ReadTimeout, ReadFailure, Unavailable)) as e:
                     await read(cql, select, node, 0, cl)
                 logger.info(f"{cl_name(cl)} read via {node.server} failed with {e.value!r}")
+                assert required_replicas(e.value) == 3
                 for pk in range(KEYS):
                     got = await read(cql, select, node, pk, ConsistencyLevel.LOCAL_ONE)
                     assert got == pk, f"LOCAL_ONE on {node.server} without a leader"
