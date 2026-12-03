@@ -114,6 +114,8 @@ public:
 
     bool has_only_vnode_streams_set(table_id tid) const;
 
+    bool may_write_to_vnode_generations(table_id tid) const;
+
     static future<utils::chunked_vector<stream_id>> construct_next_stream_set(
         const utils::chunked_vector<cdc::stream_id>& prev_stream_set,
         utils::chunked_vector<cdc::stream_id> opened,

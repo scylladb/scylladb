@@ -351,6 +351,15 @@ bool cdc::metadata::has_only_vnode_streams_set(table_id tid) const {
     return it != _tablet_streams.end() && it->second->size() == 1 && is_vnode_streams_set(it->second->begin()->second);
 }
 
+bool cdc::metadata::may_write_to_vnode_generations(table_id tid) const {
+    auto it = _tablet_streams.find(tid);
+    if (it == _tablet_streams.end() || it->second->empty() || !is_vnode_streams_set(it->second->begin()->second)) {
+        return false;
+    }
+    auto next_it = std::next(it->second->begin());
+    return next_it == it->second->end() || api::new_timestamp() < next_it->first + get_generation_leeway().count();
+}
+
 future<cdc::cdc_stream_diff> cdc::metadata::generate_stream_diff(const utils::chunked_vector<stream_id>& before, const utils::chunked_vector<stream_id>& after) {
     utils::chunked_vector<stream_id> closed, opened;
 
