@@ -907,15 +907,10 @@ future<> groups_manager::leader_info_updater(raft_group_state& state, table_id t
 
             const auto last_timestamp = schema->table().get_max_timestamp_for_token_range(range);
             if (!last_timestamp) {
-                // This shard stores nothing for the group, so there is no clock here to seed
-                // the term from. The tablet is not served here any more - the storage goes
-                // when it leaves - and the group's own teardown follows. We end the fiber
-                // rather than hand out timestamps this replica cannot back.
-                logger.debug("leader_info_updater({}, group_id={}): the range is not stored by this shard, stopping",
-                    tablet, gid);
-                state.leader_info = std::nullopt;
-                state.leader_info_cond.broadcast();
-                co_return;
+                // storage_service::cleanup_tablet() removes the storage of a tablet only after
+                // cleanup_group() saw the group torn down, and the teardown waits for this fiber.
+                on_internal_error(logger, ::format("leader_info_updater({}, group_id={}): the range is not stored by this shard",
+                        tablet, gid));
             }
             const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
             // The leadership may have changed during the barrier. The next pass re-checks
