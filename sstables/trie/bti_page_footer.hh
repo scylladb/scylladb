@@ -56,7 +56,8 @@ inline uint64_t bti_max_table_chunk_position(unsigned block_count_bits) {
 // This depends on the format version, not on the position encoding:
 // an uncompressed `mu` sstable uses logical positions, but has footers.
 inline bool bti_index_has_page_footers(sstable_version_types v) {
-    return v >= sstable_version_types::mu;
+    using enum sstable_version_types;
+    return version_is_one_of(v, {mu});
 }
 
 // A chunk table entry: the chunk position C in the high bits, and the block
