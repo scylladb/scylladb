@@ -5353,6 +5353,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_random_load) {
         for (int i = 0; i < n_hosts; ++i) {
             auto rack = racks[(i + 1) % racks.size()];
             auto h = topo.add_node(node_state::normal, shard_count, rack);
+            hosts.push_back(h);
             if (i) {
                 // Leave the first host empty by making it invisible to allocation algorithm.
                 hosts_by_rack[rack.rack].push_back(h);
