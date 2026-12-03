@@ -473,7 +473,7 @@ SEASTAR_TEST_CASE(test_page_cache_read_fails_at_kill_limit) {
                 [] (uint64_t, uint64_t) -> future<data_source> {
             BOOST_FAIL("unexpected read from the object store");
             return make_exception_future<data_source>(std::runtime_error("unreachable"));
-        }, sstables::populate_disk_cache::no, permit));
+        }, sstables::populate_disk_cache::no, {}, permit));
         // Check that the read fails, without reading from the object store,
         // and that this isn't counted as a failure of the cache.
         BOOST_REQUIRE_THROW(in.read().get(), utils::memory_limit_reached);
@@ -1787,6 +1787,30 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_source_stats) {
     BOOST_REQUIRE_EQUAL(stats.populating.hits, 3);
 }
 
+// When the source is given the statistics of the sstable's table, it counts
+// its hits, misses and requests there too.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_source_table_stats) {
+    fake_page_cache cache;
+    fake_object object(10000);
+    auto geometry = make_shared<sstables::fixed_size_page_geometry>(10000);
+    auto table_stats = make_lw_shared<sstables::object_storage_page_cache_table_stats>();
+    auto read = [&] (sstables::populate_disk_cache populate) {
+        auto in = input_stream<char>(sstables::make_page_cached_source(cache, test_sstable, Data, geometry,
+                0, 10000, object.reader(), populate, table_stats));
+        return read_to_end(in);
+    };
+    read(sstables::populate_disk_cache::yes);
+    read(sstables::populate_disk_cache::yes);
+    read(sstables::populate_disk_cache::no);
+    BOOST_REQUIRE_EQUAL(table_stats->populating.misses, 3);
+    BOOST_REQUIRE_EQUAL(table_stats->populating.hits, 3);
+    BOOST_REQUIRE_EQUAL(table_stats->non_populating.hits, 3);
+    BOOST_REQUIRE_EQUAL(table_stats->object_reads, 1);
+    BOOST_REQUIRE_EQUAL(table_stats->object_read_bytes, 10000);
+    // Check that the cache's statistics count the same.
+    BOOST_REQUIRE_EQUAL(cache.get_stats().populating.hits, 3);
+}
+
 // A long cached range is read from the cache with a single cursor, without
 // any request to the object store, and the source closes the cursor.
 SEASTAR_THREAD_TEST_CASE(test_page_cached_source_many_cached_pages) {
@@ -2221,7 +2245,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source) {
         int reads = 0;
         auto permit = semaphore.make_permit();
         auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-                std::make_unique<fake_chunk_source>(object, reads), populate, permit);
+                std::make_unique<fake_chunk_source>(object, reads), populate, {}, permit);
         auto previous = source->read_previous_chunk(starts[3]).get();
         auto front = object.bytes(starts[2], starts[3] - starts[2] - test_codec.frame_len(test_compressed_lens[2]));
         BOOST_REQUIRE_EQUAL(sstring(previous.front.get(), previous.front.size()), front);
@@ -2278,7 +2302,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_backwards_with_one_cursor
     int reads = 0;
     tests::reader_concurrency_semaphore_wrapper semaphore;
     auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, semaphore.make_permit());
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {}, semaphore.make_permit());
     for (size_t i = test_compressed_lens.size(); i > 0; i--) {
         auto previous = source->read_previous_chunk(starts[i]).get();
         BOOST_REQUIRE_EQUAL(previous.compressed_len, test_compressed_lens[i - 1]);
@@ -2299,7 +2323,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_extent_hint) {
     int reads = 0;
     tests::reader_concurrency_semaphore_wrapper semaphore;
     auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, semaphore.make_permit());
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {}, semaphore.make_permit());
     using direction = sstables::framed_chunk_source::direction;
     auto header_len = test_codec.frame_len(test_compressed_lens[1]);
     auto chunk = source->read_chunk(starts[1], starts[3] - starts[1], direction::forward, starts.back()).get();
@@ -2351,7 +2375,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_put_timeout) {
     const auto timeout = db::timeout_clock::now() + std::chrono::hours(1);
     permit.set_timeout(timeout);
     auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, permit);
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {}, permit);
     using direction = sstables::framed_chunk_source::direction;
     // Check that the chunk is cached with the permit's timeout.
     source->read_chunk(starts[0], starts[1] - starts[0], direction::forward, starts.back()).get();
@@ -2383,7 +2407,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_cache_fails) {
     int reads = 0;
     tests::reader_concurrency_semaphore_wrapper semaphore;
     auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, semaphore.make_permit());
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {}, semaphore.make_permit());
     // Check that a chunk is read when the cache can't be read, or written.
     cache.fail_gets = true;
     auto previous = source->read_previous_chunk(starts[3]).get();
