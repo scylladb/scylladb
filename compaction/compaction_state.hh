@@ -104,8 +104,10 @@ public:
     // Raised by any function running under run_with_compaction_disabled();
     long compaction_disabled_counter = 0;
 
-    // Signaled whenever a compaction task completes.
+    // Signaled whenever a compaction task completes, and the number of tasks that
+    // completed, so that a waiter can tell whether one completed while it wasn't waiting.
     condition_variable compaction_done;
+    uint64_t compactions_done = 0;
 
     // Cleanup tracking is used only with vnodes (never with tablets) and only
     // while a cleanup is in progress. To avoid paying for it on every

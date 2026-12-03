@@ -130,6 +130,9 @@ private:
 
     std::optional<future<>> _waiting_reevaluation;
     condition_variable _postponed_reevaluation;
+    // Set with each signal of _postponed_reevaluation, so that the fiber doesn't miss one
+    // that comes while it isn't waiting.
+    bool _postponed_reevaluation_requested = false;
     // tables that wait for compaction but had its submission postponed due to ongoing compaction.
     std::unordered_set<compaction::compaction_group_view*> _postponed;
     // tracks taken weights of ongoing compactions, only one compaction per weight is allowed.

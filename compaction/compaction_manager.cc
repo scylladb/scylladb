@@ -1111,6 +1111,7 @@ void compaction_task_executor::finish_compaction(state finish_state) noexcept {
     if (finish_state != state::failed) {
         _compaction_retry.reset();
     }
+    ++_compaction_state.compactions_done;
     _compaction_state.compaction_done.signal();
 }
 
@@ -1281,7 +1282,8 @@ std::function<void()> compaction_manager::compaction_submission_callback() {
 
 future<> compaction_manager::postponed_compactions_reevaluation() {
      while (true) {
-        co_await _postponed_reevaluation.when();
+        co_await _postponed_reevaluation.when([this] { return _postponed_reevaluation_requested; });
+        _postponed_reevaluation_requested = false;
         if (is_disabled()) {
             _postponed.clear();
             co_return;
@@ -1308,6 +1310,7 @@ future<> compaction_manager::postponed_compactions_reevaluation() {
 }
 
 void compaction_manager::reevaluate_postponed_compactions() noexcept {
+    _postponed_reevaluation_requested = true;
     _postponed_reevaluation.signal();
 }
 
@@ -1749,8 +1752,14 @@ future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_g
     auto start = db_clock::now();
     auto& cstate = get_compaction_state(&t);
     try {
-        while (can_perform_regular_compaction(t) && co_await num_runs_for_compaction() > threshold) {
-            co_await cstate.compaction_done.when();
+        while (true) {
+            // Counting the runs may yield, and a compaction that completes meanwhile
+            // must end the wait below.
+            auto done = cstate.compactions_done;
+            if (!can_perform_regular_compaction(t) || co_await num_runs_for_compaction() <= threshold) {
+                break;
+            }
+            co_await cstate.compaction_done.when([&] { return cstate.compactions_done != done; });
         }
     } catch (const broken_condition_variable&) {
         co_return;
