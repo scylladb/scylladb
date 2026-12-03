@@ -396,6 +396,28 @@ future<sstring> topology_state_machine::wait_for_request_completion(db::system_k
     co_return sstring();
 }
 
+static future<std::optional<utils::UUID>> find_queued_global_request(const topology& topo, db::system_keyspace& sys_ks,
+        global_topology_request type, noncopyable_function<bool(const db::system_keyspace::topology_requests_entry&)> matches) {
+    const auto queue = topo.global_requests_queue;
+    for (const auto request_id : queue) {
+        auto entry = co_await sys_ks.get_topology_request_entry(request_id);
+        const auto* req = std::get_if<global_topology_request>(&entry.request_type);
+        if (req && *req == type && matches(entry)) {
+            co_return request_id;
+        }
+    }
+    co_return std::nullopt;
+}
+
+future<std::optional<utils::UUID>> topology_state_machine::find_queued_prepare_migration(db::system_keyspace& sys_ks,
+        std::optional<std::string_view> ks) const {
+    // A prepare_migration request always goes through the queue, never through
+    // global_request_id.
+    return find_queued_global_request(_topology, sys_ks, global_topology_request::prepare_migration, [ks] (const auto& entry) {
+        return !ks || (entry.prepare_migration_ks_name && std::string_view(*entry.prepare_migration_ks_name) == *ks);
+    });
+}
+
 void topology_state_machine::generate_cancel_request_update(utils::chunked_vector<canonical_mutation>& muts,
                                                             gms::feature_service& features,
                                                             const group0_guard& guard,
