@@ -268,6 +268,18 @@ topology_mutation_builder& topology_mutation_builder::drop_first_global_topology
     }
 }
 
+topology_mutation_builder& topology_mutation_builder::replace_first_global_topology_request_id(const std::vector<utils::UUID>& values,
+        const utils::UUID& id, const utils::UUID& new_id) {
+    std::vector<utils::UUID> ids;
+    if (!values.empty() && values[0] == id) {
+        ids.assign(values.begin() + 1, values.end());
+    } else {
+        ids = values;
+    }
+    ids.push_back(new_id);
+    return apply_set("global_requests", collection_apply_mode::overwrite, ids);
+}
+
 topology_mutation_builder& topology_mutation_builder::drop_first_global_topology_request_ids(const std::vector<utils::UUID>& queue,
         const std::vector<utils::UUID>& ids) {
     if (ids.empty()) {
