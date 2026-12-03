@@ -181,9 +181,10 @@ HARNESS_CONFTEST = textwrap.dedent("""\
 
 
 class LogWritingCluster:
-    """Stands in for ScyllaCluster: one server, whose directory and log are named after the module, and a record of
-    the server logs already on disk when each cluster is created."""
+    """Stands in for ScyllaCluster: one server, whose directory and log are named after the module.
 
+    Records the cluster's lifecycle calls, and the server logs already on disk when each cluster is created.
+    """
     save_log_on_success = False
 
     def __init__(self, events: list[str], exit_status: int | None, logger, vardir: pathlib.Path, **kwargs) -> None:
@@ -205,9 +206,14 @@ class LogWritingCluster:
 
     @asynccontextmanager
     async def run_in_thread(self) -> AsyncIterator[LogWritingCluster]:
-        yield self
+        self.events.append(f"start the thread of {self.name}")
+        try:
+            yield self
+        finally:
+            self.events.append(f"stop the thread of {self.name}")
 
     async def recycle(self) -> None:
+        self.events.append(f"recycle {self.name}")
         for server in self.running.values():
             server.cmd.returncode = -signal.SIGKILL if self.exit_status is None else self.exit_status
 
@@ -233,10 +239,11 @@ def run_with_stub_clusters(pytester: pytest.Pytester, monkeypatch: pytest.Monkey
 
 def test_failed_teardown_keeps_the_logs_of_a_recycled_cluster(pytester: pytest.Pytester,
                                                               monkeypatch: pytest.MonkeyPatch) -> None:
-    """A module whose last teardown fails after its cluster was recycled gets
-    the server log in failed_test/; a passing module's cluster is deleted
-    before the next module's cluster is created, and the failed one after
-    its log is copied."""
+    """A module whose last teardown fails after its cluster was recycled gets the server log in failed_test/.
+
+    A passing module's cluster is deleted before the next module's cluster is created, and the failed one after its log
+    is copied. A cluster's thread runs from before its server is added until the cluster is recycled.
+    """
     result, events, failed_test_dir = run_with_stub_clusters(
         pytester, monkeypatch,
         test_a="def test_a(scylla_cluster): pass\n",
@@ -256,7 +263,10 @@ def test_failed_teardown_keeps_the_logs_of_a_recycled_cluster(pytester: pytest.P
     assert sorted(p.name for p in failed_test_dir.iterdir()) == ["test_b"]
     assert (failed_test_dir / "test_b" / "test_b.log").read_text() == "server log\n"
     assert "deliberate teardown failure" in (failed_test_dir / "test_b" / "stacktrace.txt").read_text()
-    assert events == ["create test_a next to []", "create test_b next to []"]
+    assert events == [
+        "start the thread of test_a", "create test_a next to []", "stop the thread of test_a", "recycle test_a",
+        "start the thread of test_b", "create test_b next to []", "stop the thread of test_b", "recycle test_b",
+    ]
     assert sorted(p.name for p in failed_test_dir.parent.iterdir()) == ["failed_test"]
 
 

@@ -1,0 +1,121 @@
+#
+# Copyright (C) 2026-present ScyllaDB
+#
+# SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+#
+
+"""A stand-in for ScyllaCluster, for tests of the fixtures and hooks around a cluster."""
+
+import pathlib
+import shutil
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+from test.pylib.internal_types import IPAddress, ServerInfo, ServerNum
+
+# In the current directory, which run_with_cluster_fixtures() makes the inner session's own.
+EVENTS = pathlib.Path("events.log")
+
+
+def record_event(event: str) -> None:
+    with EVENTS.open("a") as events:
+        events.write(f"{event}\n")
+
+
+def recorded_events() -> list[str]:
+    return EVENTS.read_text().splitlines() if EVENTS.exists() else []
+
+
+class StubCluster:
+    """Records the calls it gets in events.log, in order, and answers them from attributes a test can set."""
+
+    save_log_on_success = False
+
+    def __init__(self, test_name: str, vardir: pathlib.Path, mode: str, **kwargs: Any) -> None:
+        self.name = f"cluster{sum(' created for ' in event for event in recorded_events()) + 1}"
+        self.test_name = test_name
+        self.vardir = vardir
+        self.mode = mode
+        self.servers: dict[ServerNum, SimpleNamespace] = {}
+        self.cql: object | None = None
+        self.port = 9042
+        self.use_ssl = False
+        self.auth_provider: Any = None
+
+        # What a test sets to script the answers.
+        self.found_errors: dict[ServerInfo, dict[str, list[str] | str]] = {}
+        self.leak = ""
+        self.driver_close_error: Exception | None = None
+        self.record(f"created for {test_name}")
+
+    def record(self, event: str) -> None:
+        record_event(f"{self.name} {event}")
+
+    @asynccontextmanager
+    async def run_in_thread(self) -> AsyncIterator[StubCluster]:
+        self.record("thread started")
+        try:
+            yield self
+        finally:
+            self.record("thread stopped")
+
+    async def servers_add(self, servers_num: int = 1, **kwargs: Any) -> list[ServerInfo]:
+        self.record(f"servers_add({", ".join([str(servers_num), *(f"{k}={v!r}" for k, v in kwargs.items())])})")
+        self.vardir.mkdir(parents=True, exist_ok=True)
+        added = []
+        for _ in range(servers_num):
+            server_id = ServerNum(len(self.servers) + 1)
+            workdir = self.vardir / f"{self.name}-server{server_id}"
+            log = workdir.with_suffix(".log")
+            log.write_text(f"log of server {server_id} of {self.name}\n")
+            self.servers[server_id] = SimpleNamespace(server_id=server_id, workdir=workdir, log_filename=log)
+            added.append(self.server_info(server_id))
+        return added
+
+    @staticmethod
+    def server_info(server_id: ServerNum) -> ServerInfo:
+        ip_addr = IPAddress(f"127.0.0.{server_id}")
+        return ServerInfo(server_id, ip_addr, ip_addr, "dc1", "rack1", 1000 + server_id)
+
+    async def running_servers(self) -> list[ServerInfo]:
+        return [self.server_info(server_id) for server_id in self.servers]
+
+    async def driver_connect(self) -> None:
+        self.record(f"driver_connect(port={self.port}, ssl={self.use_ssl},"
+                    f" auth={getattr(self.auth_provider, "username", None)})")
+        self.cql = object()
+
+    def driver_close(self) -> None:
+        self.record("driver_close")
+        self.cql = None
+        if self.driver_close_error is not None:
+            raise self.driver_close_error
+
+    async def check_all_errors(self, all_errors: bool = False) -> dict[ServerInfo, dict[str, list[str] | str]]:
+        self.record(f"check_all_errors(all_errors={all_errors})")
+        return self.found_errors
+
+    async def gather_related_logs(self, failed_test_path_dir: pathlib.Path) -> None:
+        self.record(f"gather_related_logs({failed_test_path_dir.name})")
+        for server in self.servers.values():
+            shutil.copyfile(server.log_filename, failed_test_path_dir / server.log_filename.name)
+
+    async def after_test(self, success: bool, gather_io: bool = True) -> dict[str, Any]:
+        self.record(f"after_test(success={success}, gather_io={gather_io})")
+        return {
+            "cluster_str": self.name,
+            "tasks_leaked": bool(self.leak),
+            "message": self.leak,
+            "seastar_io": {"io_queue_total_operations": len(self.servers)} if gather_io else None,
+        }
+
+    async def stop(self) -> None:
+        self.record("stopped")
+
+    async def recycle(self) -> None:
+        self.record("recycled")
+
+    def __str__(self) -> str:
+        return self.name
