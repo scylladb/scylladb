@@ -3737,6 +3737,12 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
         file_input_stream_options options,
         integrity_check integrity,
         integrity_error_handler error_handler) {
+    // The stream does not decode the pages of a Parquet Data file, so it
+    // can check nothing. Such a stream must not pass for a checked one.
+    if (has_parquet_data_file(_version) && integrity == integrity_check::yes) {
+        on_internal_error(sstlog, seastar::format("sstable {}: the integrity of a range [{}, {}) of a Parquet Data file cannot be checked",
+                get_filename(), range.start, range.end));
+    }
     std::optional<uint32_t> digest;
     if (integrity == integrity_check::yes) {
         digest = get_digest();

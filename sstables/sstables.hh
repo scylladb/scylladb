@@ -935,6 +935,11 @@ public:
     // When created with `integrity_check::yes`, the integrity mechanisms
     // of the underlying data streams will be enabled.
     //
+    // A Parquet Data file is streamed as-is: its pages carry their own
+    // compression and checksums, and the stream does not decode them, so it
+    // can check nothing. Asking for a stream of it with `integrity_check::yes`
+    // is an internal error. data_stream_compressed_chunks() checks its digest.
+    //
     // The `error_handler` parameter allows to customize the error handling
     // logic when a checksum or digest mismatch is detected on an
     // integrity-checked stream with no compression. The parameter is ignored
@@ -963,8 +968,9 @@ public:
     // falls back to the integrity-checked decompressed stream when a
     // checksum is available, or a plain stream otherwise.
     //
-    // A Parquet Data file has neither checksums nor compressed chunks, so
-    // the stream checks only the digest of the whole file.
+    // A Parquet Data file has neither checksums nor compressed chunks. With
+    // `integrity_check::yes`, the stream checks the digest of the whole
+    // file, if the sstable has read it (read_digest()).
     future<input_stream<char>> data_stream_compressed_chunks(
             reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
             file_input_stream_options options,
