@@ -513,6 +513,67 @@ BOOST_AUTO_TEST_CASE(test_election_two_nodes) {
     BOOST_CHECK(!reply.vote_granted);
 }
 
+BOOST_AUTO_TEST_CASE(test_no_leader_for) {
+
+    discrete_failure_detector fd;
+
+    server_id id1 = id(), id2 = id(), id3 = id();
+
+    raft::configuration cfg = config_from_ids({id1, id2, id3});
+    raft::log log{raft::snapshot_descriptor{.config = cfg}};
+
+    auto fsm = create_follower(id1, std::move(log), fd);
+
+    // A follower that has heard from no leader counts from its first tick.
+    fsm.tick();
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+    fsm.tick();
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 1);
+
+    // Becoming a candidate doesn't restart the count.
+    election_timeout(fsm);
+    BOOST_CHECK(fsm.is_candidate());
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 22);  // 2 + 21 ticks, counted from the first one
+
+    // A leader is known at once, before the next tick.
+    auto output = fsm.get_output();
+    fsm.step(id2, raft::vote_reply{output.term_and_vote->first, true});
+    BOOST_CHECK(fsm.is_leader());
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+
+    // A leader that loses its followers steps down, and the count starts again.
+    fd.mark_all_dead();
+    while (fsm.is_leader()) {
+        fsm.tick();
+    }
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+    fsm.tick();
+    BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 1);
+
+    // A leader that comes and goes between two ticks restarts the count too.
+    auto lose_leader_before_next_tick = [&] {
+        BOOST_CHECK(fsm.current_leader());
+        fsm.step(id3, raft::vote_request{fsm.get_current_term() + term_t{1}});
+        BOOST_CHECK(!fsm.current_leader());
+        fsm.tick();
+        BOOST_CHECK_EQUAL(fsm.no_leader_for().count(), 0);
+    };
+
+    // The leader is learned from a message of a newer term.
+    fsm.step(id2, raft::append_request{fsm.get_current_term() + term_t{1}});
+    lose_leader_before_next_tick();
+
+    // The leader is learned from a message of the current term.
+    fsm.step(id2, raft::append_request{fsm.get_current_term()});
+    lose_leader_before_next_tick();
+
+    // This server becomes the leader.
+    election_timeout(fsm);
+    fsm.step(id2, raft::vote_reply{fsm.get_current_term(), true});
+    BOOST_CHECK(fsm.is_leader());
+    lose_leader_before_next_tick();
+}
+
 BOOST_AUTO_TEST_CASE(test_election_four_nodes) {
 
     discrete_failure_detector fd;
