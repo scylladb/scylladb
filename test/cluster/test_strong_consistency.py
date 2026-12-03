@@ -2584,7 +2584,7 @@ async def test_write_in_raft_log_of_dropped_table_is_write_failure(manager: Scyl
                 await asyncio.wait_for(write, timeout=15)
             e = error.value
             assert (e.consistency, e.required_responses, e.received_responses, e.failures, e.write_type) == \
-                (ConsistencyLevel.LOCAL_QUORUM, 1, 0, 1, WriteType.SIMPLE)
+                (ConsistencyLevel.LOCAL_QUORUM, 2, 0, 1, WriteType.SIMPLE)
         finally:
             await manager.api.disable_injection(leader.ip_addr, injection)
             await manager.api.disable_injection(follower.ip_addr, drop_entries)

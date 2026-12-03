@@ -43,6 +43,7 @@ enum class read_type {
 
 struct need_redirect {
     locator::tablet_replica target;
+    int32_t required_replicas;
     locator::host_id_or_exception_callback on_forwarding_finished;
 };
 template <typename T = std::monostate>
@@ -98,11 +99,15 @@ private:
     // it may not run here, which replica it is redirected to: a request needing the
     // leader can go to any replica that could be the leader, a local read only to one
     // that holds the tablet's data.
+    //
+    // The tablet's replicas are selected into `selected_replicas` before the returned
+    // future can fail with a timeout, and the returned operation_ctx refers to them.
     future<value_or_redirect<operation_ctx>> create_operation_ctx(const schema& schema,
         const dht::token& token,
         db::consistency_level cl,
         abort_source& as,
         bool needs_leader,
+        std::optional<replica_selector>& selected_replicas,
         const tracing::trace_state_ptr& trace_state);
 public:
     coordinator(groups_manager& groups_manager, replica::database& db, gms::gossiper& gossiper,
