@@ -31,6 +31,7 @@ class migration_manager;
 namespace service::strong_consistency {
 
 class raft_resize_tracker;
+class state_machine;
 
 struct state_machine_stats {
     utils::time_estimated_histogram apply_latency;
@@ -82,6 +83,10 @@ struct raft_command {
 // hosted on `shard`.
 mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker);
 
+// The state machines of the strongly consistent Raft groups on this shard. A state machine adds
+// itself when it is created and removes itself when it is destroyed.
+using state_machine_map = std::unordered_map<raft::group_id, state_machine*>;
+
 std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id tablet,
     raft::group_id gid,
     replica::database& db,
@@ -89,6 +94,7 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     db::system_keyspace& sys_ks,
     raft_groups_storage& storage,
     raft_resize_tracker& resize_tracker,
+    state_machine_map& state_machines,
     lw_shared_ptr<state_machine_stats> stats);
 
 // Applies the truncate_command `tc`, committed at `idx` in the log of the group `gid`, which
