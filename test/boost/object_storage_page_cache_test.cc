@@ -37,6 +37,7 @@
 #include "sstables/sstables_manager.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
+#include "test/lib/reader_concurrency_semaphore.hh"
 #include "tombstone_gc_options.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/error_injection.hh"
@@ -3055,11 +3056,13 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source) {
         return object.bytes(starts[i], starts[i + 1] - starts[i]);
     };
     using direction = sstables::framed_chunk_source::direction;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
     for (auto populate : {sstables::populate_disk_cache::yes, sstables::populate_disk_cache::no}) {
         fake_page_cache cache;
         int reads = 0;
+        auto permit = semaphore.make_permit();
         auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-                std::make_unique<fake_chunk_source>(object, reads), populate, {});
+                std::make_unique<fake_chunk_source>(object, reads), populate, {}, permit);
         auto previous = source->read_previous_chunk(starts[3]).get();
         auto front = object.bytes(starts[2], starts[3] - starts[2] - test_codec.frame_len(test_compressed_lens[2]));
         BOOST_REQUIRE_EQUAL(sstring(previous.front.get(), previous.front.size()), front);
@@ -3077,6 +3080,11 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source) {
         BOOST_REQUIRE_EQUAL(cache.data_page(starts[2]), chunk(2));
         previous = source->read_previous_chunk(starts[3]).get();
         BOOST_REQUIRE_EQUAL(sstring(previous.front.get(), previous.front.size()), front);
+        // Check that the permit tracks the memory of the chunk read from the
+        // cache.
+        BOOST_REQUIRE_EQUAL(permit.consumed_resources().memory, starts[3] - starts[2]);
+        previous = {};
+        BOOST_REQUIRE_EQUAL(permit.consumed_resources().memory, 0);
         auto next = source->read_chunk(starts[2], 0, direction::forward, starts.back()).get();
         auto header_len = test_codec.frame_len(test_compressed_lens[2]);
         BOOST_REQUIRE_EQUAL(sstring(next.rest.get(), next.rest.size()), object.bytes(starts[2] + header_len, starts[3] - starts[2] - header_len));
@@ -3109,8 +3117,9 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_backwards_with_one_cursor
         cache.pages[{Data, starts[i]}] = object.bytes(starts[i], starts[i + 1] - starts[i]);
     }
     int reads = 0;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
     auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {});
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {}, semaphore.make_permit());
     for (size_t i = test_compressed_lens.size(); i > 0; i--) {
         auto previous = source->read_previous_chunk(starts[i]).get();
         BOOST_REQUIRE_EQUAL(previous.compressed_len, test_compressed_lens[i - 1]);
@@ -3129,8 +3138,9 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_extent_hint) {
     auto starts = write_framed_chunks(object, test_compressed_lens);
     fake_page_cache cache;
     int reads = 0;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
     auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {});
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {}, semaphore.make_permit());
     using direction = sstables::framed_chunk_source::direction;
     auto header_len = test_codec.frame_len(test_compressed_lens[1]);
     auto chunk = source->read_chunk(starts[1], starts[3] - starts[1], direction::forward, starts.back()).get();
@@ -3153,8 +3163,9 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_cache_fails) {
     };
     fake_page_cache cache;
     int reads = 0;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
     auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
-            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {});
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {}, semaphore.make_permit());
     // Check that a chunk is read when the cache can't be read, or written.
     cache.fail_gets = true;
     auto previous = source->read_previous_chunk(starts[3]).get();
@@ -3172,6 +3183,32 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_cache_fails) {
     BOOST_REQUIRE_EQUAL(cache.pages.size(), 1);
     BOOST_REQUIRE_EQUAL(cache.data_page(starts[2]), object.bytes(starts[2], starts[3] - starts[2]));
     source->close().get();
+}
+
+// make_permit_tracked_source() tracks the memory of the buffers it returns in
+// the given permit, as long as the buffers live, without waiting for memory.
+SEASTAR_THREAD_TEST_CASE(test_permit_tracked_source) {
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    std::vector<temporary_buffer<char>> bufs;
+    bufs.emplace_back(1000);
+    bufs.emplace_back(3000);
+    auto src = sstables::make_permit_tracked_source(data_source(std::make_unique<util::memory_data_source>(std::move(bufs))), permit);
+    auto memory = [&] { return permit.consumed_resources().memory; };
+    BOOST_REQUIRE_EQUAL(memory(), 0);
+    auto buf1 = src.get().get();
+    BOOST_REQUIRE_EQUAL(buf1.size(), 1000);
+    // Check that the permit tracks the returned buffer.
+    BOOST_REQUIRE_EQUAL(memory(), 1000);
+    auto buf2 = src.get().get();
+    BOOST_REQUIRE_EQUAL(memory(), 4000);
+    // Check that freeing a buffer releases its memory.
+    buf1 = {};
+    BOOST_REQUIRE_EQUAL(memory(), 3000);
+    buf2 = {};
+    BOOST_REQUIRE_EQUAL(memory(), 0);
+    BOOST_REQUIRE(src.get().get().empty());
+    src.close().get();
 }
 
 // A file on a fake object store, whose dma_read_bulk() is one request to read
