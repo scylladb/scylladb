@@ -4895,13 +4895,13 @@ sstable::sstable(schema_ptr schema,
     , _format(f)
     , _index_cache(std::make_unique<partition_index_cache>(
             manager.get_cache_tracker().get_lru(), manager.get_cache_tracker().region(), manager.get_cache_tracker().get_partition_index_cache_stats()))
+    , _ignore_component_digest_mismatch(manager.get_config().ignore_component_digest_mismatch)
     , _now(now)
     , _error_handlers(error_handler_gen())
     , _large_data_handler(large_data_handler)
     , _corrupt_data_handler(corrupt_data_handler)
     , _manager(manager)
     , _sstable_identifier(std::move(sstable_identifier))
-    , _ignore_component_digest_mismatch(_manager.get_config().ignore_component_digest_mismatch)
 {
     manager.add(this);
 }

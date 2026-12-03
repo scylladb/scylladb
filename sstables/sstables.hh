@@ -688,6 +688,8 @@ private:
     schema_ptr _schema;
     generation_type _generation{0};
     sstable_state _state;
+    // TOC CRC32, set by write_toc()/read_toc() and checked against ComponentsDigests on load.
+    uint32_t _toc_digest{};
     sstable_enabled_features _features = {};
 
     std::unique_ptr<storage> _storage;
@@ -725,6 +727,7 @@ private:
     // a rewrite, not a fresh write. In this case it should ignore schema/config
     // and strictly obey scylla_metadata.
     bool _created_by_component_rewrite = false;
+    const bool _ignore_component_digest_mismatch;
 
     db_clock::time_point _now;
 
@@ -756,7 +759,6 @@ private:
     // Total memory reclaimed so far from this sstable
     size_t _total_memory_reclaimed{0};
     std::optional<db_clock::time_point> _unlinked_at;
-    const bool _ignore_component_digest_mismatch;
 
     // The mutate semaphore is used to serialize operations like rewrite_statistics
     // with linking or moving the sstable between directories.
@@ -769,8 +771,6 @@ private:
         return *_mutate_sem;
     }
     std::unique_ptr<sstring> _cloned_to_sstable_filename;
-    // TOC CRC32, set by write_toc()/read_toc() and checked against ComponentsDigests on load.
-    uint32_t _toc_digest{};
 public:
     bool has_component(component_type f) const;
     template<typename Func>
