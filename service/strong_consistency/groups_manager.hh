@@ -25,7 +25,6 @@
 
 #include <deque>
 #include <source_location>
-#include <unordered_set>
 
 namespace cql3 {
 class query_processor;
@@ -157,6 +156,9 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // So `server` is the live server of the current `gate` iff
     // `server_control_op` is available. Dereference it only via
     // try_acquire_server(), acquire_server(), or from a control operation.
+    // The exception is reading the leader a non-null `server` knows of, which
+    // may be an older incarnation's: the deletion destroys the server and
+    // resets `server` without yielding in between.
     struct raft_group_state : public boost::intrusive::list_base_hook<boost::intrusive::link_mode<boost::intrusive::auto_unlink>> {
         bool has_tablet = false;
         lw_shared_ptr<gate> gate = nullptr;
@@ -170,7 +172,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         shared_future<> server_control_op = make_ready_future<>();
 
         // The priority members of the raft server; refreshed by update(), and for a child of
-        // a resize by colocate_leader().
+        // a resize by the leader_info_updater() of its parent.
         std::vector<raft::server_id> priority_members;
         // While armed, the raft server gets no priority members; see maybe_reset_priority_members().
         timer<lowres_clock> priority_members_hold;
@@ -222,14 +224,6 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // Ask table `id` to flush, in the background. `pos` only decides whether the
     // table skips the request.
     void request_flush(db::cf_id_type id, db::replay_position pos);
-
-    // The children of a resize whose priority members have to be set to the leader of their
-    // parent, as soon as they are added or again on the next tick.
-    std::unordered_set<raft::group_id> _colocation_pending;
-    // Signalled when _colocation_pending gains a group whose priority members are to be set
-    // without waiting for the next tick, and broken when the shard stops.
-    condition_variable _colocation_cond;
-    future<> _leader_colocator = make_ready_future<>();
     // LeaseGuard clock backend, shared by all raft groups on this shard. Reads
     // bounded-uncertainty time from the selected source (kernel NTP state via
     // adjtimex, or the AWS ClockBound daemon), chosen once at construction from
@@ -320,25 +314,6 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // Replaces the priority members of the group's raft server. A started or starting server
     // gets them after the control operation in flight, if any.
     static void set_priority_members(raft_group_state& state, raft::group_id gid, std::vector<raft::server_id> members);
-
-    // Sets the priority members of `child_gid`, a child of a resize, to the leader of its
-    // parent, or to none if its parent has no leader.
-    // Changes nothing if the resize is over on this replica.
-    //
-    // Returns false if it could not read the parent's leader, which is while an operation on
-    // the raft server of the parent, such as its start, is in progress. The caller must then
-    // call it again later, because nothing reports the end of that operation.
-    bool colocate_leader(raft::group_id child_gid);
-
-    // Queues the children of `gid`, if it is the parent of a resize, to have their priority
-    // members set to the leader of `gid`. To be called when the leader of `gid` changes.
-    void notify_leader_change(raft::group_id gid);
-
-    // Keeps the leader of every child of a resize co-located with the leader of its parent.
-    // Runs as one fiber per shard until the shard stops. Sets the priority members of a child
-    // to the leader of its parent as soon as the child is queued, repeats that once per raft
-    // tick for the children which remain queued, and sleeps when there are none.
-    future<> leader_colocator();
 
     void init_messaging_service();
 
