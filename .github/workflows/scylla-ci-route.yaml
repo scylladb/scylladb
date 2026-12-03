@@ -31,7 +31,8 @@ jobs:
     # 1. PR events (opened/reopened/synchronize/ready_for_review) for non-draft PRs
     # 2. PR unlabeled event when 'conflicts' label is removed
     # 3. issue_comment event when a non-bot org member comments an @scylladbbot
-    #    command: 'trigger-ci', 'trigger-thin-ci' (thin CI on a draft PR) or 'help'
+    #    command: 'trigger-ci', 'trigger-thin-ci' (thin CI on a draft PR),
+    #    'trigger-failed' (re-run what the last full CI did not pass) or 'help'
     # 4. workflow_dispatch (manual trigger for testing, and conflict_reminder.yaml
     #    after it removes a stale 'conflicts' label, since a label removed with
     #    GITHUB_TOKEN starts no 'unlabeled' run)
@@ -136,6 +137,7 @@ jobs:
 
           # Supported commands:
           #   @scylladbbot trigger-thin-ci - thin CI on a draft PR
+          #   @scylladbbot trigger-failed  - re-run only what the last full CI did not pass
           #   @scylladbbot help            - list the available commands
           #   @scylladbbot trigger-ci      - full CI (loosely matched, as before)
           # 'run-for-draft', the old name of 'trigger-thin-ci', is still
@@ -144,6 +146,9 @@ jobs:
           # steps which command was requested.
           if echo "$CLEAN_BODY" | grep -qiE '@scylladbbot[[:space:]]+(trigger-thin-ci|run-for-draft)\b'; then
             echo "command=trigger-thin-ci" >> "$GITHUB_OUTPUT"
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+          elif echo "$CLEAN_BODY" | grep -qiE '@scylladbbot[[:space:]]+trigger-failed\b'; then
+            echo "command=trigger-failed" >> "$GITHUB_OUTPUT"
             echo "valid=true" >> "$GITHUB_OUTPUT"
           elif echo "$CLEAN_BODY" | grep -qiE '@scylladbbot[[:space:]]+/?help\b'; then
             echo "command=help" >> "$GITHUB_OUTPUT"
@@ -174,6 +179,7 @@ jobs:
           |---------|-------------|
           | `@scylladbbot trigger-ci` | Trigger a full CI run for this PR. |
           | `@scylladbbot trigger-thin-ci` | Trigger a thin CI run (dev-mode build + unit tests, no dtest or artifact tests) for a **draft** PR. Runs once per comment; comment again after pushing new changes. |
+          | `@scylladbbot trigger-failed` | Re-run only what the PR's last full CI run did not pass: its failed stages and the ones that never ran after them. Runs full CI instead when the code changed since that run or its failure may be caused by the PR. |
           | `@scylladbbot help` | Show this message. |
           HELP_EOF
           )
@@ -248,6 +254,15 @@ jobs:
             echo "::warning::PR #$PR_NUMBER is not a draft; ignoring '@scylladbbot trigger-thin-ci'"
             post_bot_reply "$PR_REPO" "$PR_NUMBER" \
               "@${COMMENT_ACTOR} this PR is not a draft, so \`trigger-thin-ci\` does not apply. Use \`@scylladbbot trigger-ci\` to run full CI."
+            echo "should_continue=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 'trigger-failed' re-runs a full CI run, which a draft PR does not get.
+          if [ "$EVENT_NAME" = "issue_comment" ] && [ "$COMMENT_COMMAND" = "trigger-failed" ] && [ "$PR_DRAFT" = "true" ]; then
+            echo "::warning::PR #$PR_NUMBER is a draft; ignoring '@scylladbbot trigger-failed'"
+            post_bot_reply "$PR_REPO" "$PR_NUMBER" \
+              "@${COMMENT_ACTOR} this PR is a draft, so \`trigger-failed\` does not apply: it re-runs a full CI run. Use \`@scylladbbot trigger-thin-ci\` for a thin CI run, or mark the PR ready for review."
             echo "should_continue=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -380,6 +395,11 @@ jobs:
           echo "base_branch=$BASE_BRANCH" >> "$GITHUB_OUTPUT"
           echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
           echo "thin_ci=$THIN_CI" >> "$GITHUB_OUTPUT"
+          RERUN_FAILED=false
+          if [ "$EVENT_NAME" = "issue_comment" ] && [ "$COMMENT_COMMAND" = "trigger-failed" ]; then
+            RERUN_FAILED=true
+          fi
+          echo "rerun_failed=$RERUN_FAILED" >> "$GITHUB_OUTPUT"
 
       - name: Check if docs-only PR
         if: steps.resolve-pr.outputs.should_continue == 'true'
@@ -879,6 +899,10 @@ jobs:
           PR_NUMBER: ${{ steps.resolve-pr.outputs.pr_number }}
           PR_REPO: ${{ steps.resolve-pr.outputs.pr_repo }}
           PR_SHA: ${{ steps.resolve-pr.outputs.pr_sha }}
+          COMMENT_ACTOR: ${{ github.event.comment.user.login }}
+          # Only a 'trigger-failed' comment replies here, so don't expose the
+          # token to other events
+          BOT_TOKEN: ${{ github.event_name == 'issue_comment' && secrets.AUTO_BACKPORT_TOKEN || '' }}
         run: |
           TARGET_FOLDER="${{ steps.target-folder.outputs.folder }}"
           RUN_DTEST="${{ steps.required-checks.outputs.dtest_required }}"
@@ -890,6 +914,7 @@ jobs:
           PYTEST_EXTRA_OPTIONS="${{ steps.pr-details.outputs.pytest_extra_options }}"
           THIN_CI="${{ steps.resolve-pr.outputs.thin_ci }}"
           BUILD_PRIORITY="${{ steps.pr-details.outputs.build_priority }}"
+          RERUN_FAILED="${{ steps.resolve-pr.outputs.rerun_failed }}"
 
           echo "Routing to $TARGET_FOLDER/scylla-ci with:"
           echo "  PR_NUMBER=$PR_NUMBER"
@@ -902,8 +927,25 @@ jobs:
           echo "  PYTEST_EXTRA_COMMANDLINE_OPTIONS=$PYTEST_EXTRA_OPTIONS"
           echo "  THIN_CI=$THIN_CI"
           echo "  BUILD_PRIORITY=${BUILD_PRIORITY:-<job default>}"
+          echo "  RERUN_FAILED=$RERUN_FAILED"
 
           JOB_PATH="$TARGET_FOLDER/job/scylla-ci"
+
+          # Jenkins drops a parameter the job does not define, so on a job without
+          # RERUN_FAILED (a release branch, or before the job first ran with it)
+          # 'trigger-failed' would silently run full CI. Tell the commenter instead.
+          RERUN_ARGS=()
+          if [ "$RERUN_FAILED" = "true" ]; then
+            JOB_PARAMS=$(curl -s -g --fail --max-time 30 --user "$JENKINS_USER:$JENKINS_API_TOKEN" \
+              "$JENKINS_URL/job/$JOB_PATH/api/json?tree=property[parameterDefinitions[name]]" 2>/dev/null || true)
+            if ! jq -e 'any(.property[]?.parameterDefinitions[]?; .name == "RERUN_FAILED")' <<< "$JOB_PARAMS" >/dev/null 2>&1; then
+              echo "::warning::$JOB_PATH has no RERUN_FAILED parameter (or Jenkins could not be read); not triggering CI"
+              post_bot_reply "$PR_REPO" "$PR_NUMBER" \
+                "@${COMMENT_ACTOR} \`trigger-failed\` is not available for this PR's CI job ($TARGET_FOLDER/scylla-ci), or Jenkins could not be reached. Use \`@scylladbbot trigger-ci\` to run full CI."
+              exit 0
+            fi
+            RERUN_ARGS=(--data-urlencode "RERUN_FAILED=true")
+          fi
 
           # Only pass BUILD_PRIORITY when the PR has a priority label
           PRIORITY_ARGS=()
@@ -925,6 +967,7 @@ jobs:
             --data-urlencode "PYTEST_EXTRA_COMMANDLINE_OPTIONS=$PYTEST_EXTRA_OPTIONS" \
             --data-urlencode "THIN_CI=$THIN_CI" \
             "${PRIORITY_ARGS[@]}" \
+            "${RERUN_ARGS[@]}" \
             -w "\n%{http_code}")
 
           HTTP_CODE=$(echo "$RESPONSE" | tail -1)
