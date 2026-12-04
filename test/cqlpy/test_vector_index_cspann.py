@@ -29,3 +29,24 @@ def test_cspann_ann_finds_rows_written_before_and_after_index(cql, test_keyspace
 
         # Nearest first: pk 3 ([0, 0, 1]), then pk 2 ([0, 1, 0]), then pk 1 ([1, 0, 0]).
         assert [row.pk for row in rows] == [3, 2, 1]
+
+
+# DROP INDEX drops the tree table, and CREATE INDEX with the same name creates
+# it again; the new tree must be built and searched like the first one.
+def test_cspann_ann_finds_rows_after_index_is_recreated(cql, test_keyspace, scylla_only, skip_without_tablets):
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v vector<float, 3>") as table:
+        cql.execute(f"INSERT INTO {table} (pk, v) VALUES (1, [1, 0, 0])")
+        cql.execute(f"INSERT INTO {table} (pk, v) VALUES (2, [0, 1, 0])")
+        index = unique_name()
+        cql.execute(f"CREATE CUSTOM INDEX {index} ON {table}(v) USING 'vector_index'")
+        # Wait until the build of the first index has indexed both rows.
+        wait_for_vector_search(cql, f"SELECT pk FROM {table} ORDER BY v ANN OF [1, 0, 0] LIMIT 2",
+                               lambda rows: len(rows) == 2, "the first index did not find the rows")
+
+        cql.execute(f"DROP INDEX {test_keyspace}.{index}")
+        cql.execute(f"CREATE CUSTOM INDEX {index} ON {table}(v) USING 'vector_index'")
+
+        # Wait until the build of the second index has indexed both rows.
+        rows = wait_for_vector_search(cql, f"SELECT pk FROM {table} ORDER BY v ANN OF [1, 0, 0] LIMIT 2",
+                                      lambda rows: len(rows) == 2, "the second index did not find the rows")
+        assert sorted(row.pk for row in rows) == [1, 2]

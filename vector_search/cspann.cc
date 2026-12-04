@@ -47,6 +47,7 @@ constexpr size_t build_beam = 8;
 constexpr size_t default_search_beam = 128;
 constexpr size_t insert_concurrency = 32;
 constexpr size_t build_batch_size = 1024;
+constexpr size_t build_page_size = 1000;
 
 sstring tree_table_name(const sstring& index_name) {
     return index_name + "_cspann";
@@ -205,7 +206,7 @@ class tree {
     const index_info& _idx;
 
     future<::shared_ptr<cql3::untyped_result_set>> execute(std::string_view statement, query_data_vector values) {
-        return _qp.execute_internal(_idx.query(statement), db::consistency_level::ONE, values, cql3::query_processor::cache_internal::yes);
+        return _qp.execute_internal(_idx.query(statement), db::consistency_level::ONE, values, cql3::query_processor::cache_internal::no);
     }
 
 public:
@@ -364,7 +365,7 @@ public:
         }
         auto query = seastar::format("SELECT {} FROM {}.{} WHERE {}", cql3::util::maybe_quote(_idx.column), cql3::util::maybe_quote(_idx.ks_name),
                 cql3::util::maybe_quote(_idx.table_name), fmt::join(where, " AND "));
-        auto rs = co_await _qp.execute_internal(query, db::consistency_level::ONE, values, cql3::query_processor::cache_internal::yes);
+        auto rs = co_await _qp.execute_internal(query, db::consistency_level::ONE, values, cql3::query_processor::cache_internal::no);
         if (rs->empty()) {
             co_return std::nullopt;
         }
@@ -609,10 +610,22 @@ future<> cspann_service::build(lw_shared_ptr<index_info> idx) {
         auto columns = idx->partition_key_columns;
         columns.insert(columns.end(), idx->clustering_key_columns.begin(), idx->clustering_key_columns.end());
         columns.push_back(cql3::util::maybe_quote(idx->column));
-        auto scan = seastar::format(
-                "SELECT {} FROM {}.{}", fmt::join(columns, ", "), cql3::util::maybe_quote(idx->ks_name), cql3::util::maybe_quote(idx->table_name));
+        auto scan = seastar::format("SELECT {} FROM {}.{} WHERE token({})", fmt::join(columns, ", "), cql3::util::maybe_quote(idx->ks_name),
+                cql3::util::maybe_quote(idx->table_name), fmt::join(idx->partition_key_columns, ", "));
+        auto scan_page = seastar::format("{} > ? LIMIT {}", scan, build_page_size);
+        auto scan_token = seastar::format("{} = ?", scan);
         auto s = _db.find_schema(idx->ks_name, idx->table_name);
 
+        auto partition_key_of = [&](const cql3::untyped_result_set_row& row) {
+            std::vector<bytes> pk;
+            for (const auto& c : s->partition_key_columns()) {
+                pk.push_back(row.get_blob_unfragmented(c.name_as_text()));
+            }
+            return partition_key::from_exploded(pk);
+        };
+        auto token_of = [&](const cql3::untyped_result_set_row& row) {
+            return dht::token::to_int64(dht::get_token(*s, partition_key_of(row)));
+        };
         std::vector<std::pair<bytes, cspann::vector>> batch;
         size_t count = 0;
         auto flush = [&]() -> future<> {
@@ -623,28 +636,42 @@ future<> cspann_service::build(lw_shared_ptr<index_info> idx) {
             batch.clear();
             co_await split_oversized(_qp, _db, *w);
         };
-        co_await _qp.query_internal(scan, db::consistency_level::ONE, {}, 1000, [&](const cql3::untyped_result_set_row& row) -> future<stop_iteration> {
-            if (w->dropped) {
-                co_return stop_iteration::yes;
-            }
+        auto add = [&](const cql3::untyped_result_set_row& row) -> future<> {
             auto v = decode_cql_vector(row.get_view_opt(idx->column), idx->quantizer.dims());
             if (!v) {
-                co_return stop_iteration::no;
-            }
-            std::vector<bytes> pk;
-            for (const auto& c : s->partition_key_columns()) {
-                pk.push_back(row.get_blob_unfragmented(c.name_as_text()));
+                co_return;
             }
             std::vector<bytes> ck;
             for (const auto& c : s->clustering_key_columns()) {
                 ck.push_back(row.get_blob_unfragmented(c.name_as_text()));
             }
-            batch.emplace_back(leaf_child(partition_key::from_exploded(pk), clustering_key_prefix::from_exploded(ck)), idx->quantizer.to_tree_space(*v));
+            batch.emplace_back(leaf_child(partition_key_of(row), clustering_key_prefix::from_exploded(ck)), idx->quantizer.to_tree_space(*v));
             if (batch.size() >= build_batch_size) {
                 co_await flush();
             }
-            co_return stop_iteration::no;
-        });
+        };
+        // A full page can end inside a partition, so the rows of its last token are read by token.
+        auto after = std::numeric_limits<int64_t>::min();
+        while (!w->dropped) {
+            auto page = co_await _qp.execute_internal(scan_page, db::consistency_level::ONE, {after}, cql3::query_processor::cache_internal::no);
+            if (page->size() < build_page_size) {
+                for (const auto& row : *page) {
+                    co_await add(row);
+                }
+                break;
+            }
+            after = token_of(page->back());
+            for (const auto& row : *page) {
+                if (token_of(row) == after) {
+                    break;
+                }
+                co_await add(row);
+            }
+            auto last = co_await _qp.execute_internal(scan_token, db::consistency_level::ONE, {after}, cql3::query_processor::cache_internal::no);
+            for (const auto& row : *last) {
+                co_await add(row);
+            }
+        }
         co_await flush();
         cslog.info("{}: built from {} rows", idx->key(), count);
     } catch (...) {
