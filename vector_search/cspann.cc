@@ -433,6 +433,9 @@ future<leaf_partition> find_leaf(tree t, cspann::vector v) {
 
 future<> insert(cql3::query_processor& qp, lw_shared_ptr<writer> w, bytes child, cspann::vector v) {
     auto holder = co_await w->lock.hold_read_lock();
+    if (w->dropped) {
+        co_return;
+    }
     auto t = tree(qp, *w->idx);
     auto [leaf, centroid] = co_await find_leaf(t, v);
     co_await t.add(leaf, std::move(child), w->idx->quantizer.encode(centroid, v));
@@ -712,10 +715,10 @@ future<> cspann_service::build(lw_shared_ptr<index_info> idx) {
                 co_await add(row);
             }
         }
-        co_await flush();
         if (w->dropped) {
             cslog.info("{}: build stopped after {} rows", idx->key(), count);
         } else {
+            co_await flush();
             cslog.info("{}: built from {} rows", idx->key(), count);
         }
     } catch (...) {
@@ -736,6 +739,10 @@ future<> cspann_service::insert_from_write(sstring writer_key, bytes child, cspa
         it = _writers.emplace(writer_key, std::move(w)).first;
     }
     auto w = it->second;
+    if (v.size() != w->idx->quantizer.dims()) {
+        cslog.debug("{}: skipping a write with {} dimensions, the index has {}", writer_key, v.size(), w->idx->quantizer.dims());
+        co_return;
+    }
     try {
         co_await insert(_qp, w, std::move(child), w->idx->quantizer.to_tree_space(v));
         if (!w->oversized.empty()) {
