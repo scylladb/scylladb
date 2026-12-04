@@ -20,6 +20,7 @@ from cassandra.query import SimpleStatement  # type: ignore
 logger = logging.getLogger(__name__)
 
 PAUSE_VIEW_BUILDER_INJECTION = "view_builder_pause_before_mark_success"
+MIN_TOKEN = -2**63
 
 async def mark_server_logs(manager: ManagerClient, servers) -> dict:
     marks = {}
@@ -304,10 +305,9 @@ async def test_interrupt_build_with_resharding(manager: ManagerClient, smp_befor
             await manager.api.enable_injection(server.ip_addr, "delay_finishing_build_step", one_shot=False)
             await manager.api.disable_injection(server.ip_addr, "dont_start_build_step")
 
-            min_token = str(-2**63)
             async def mv2_wrapped_around():
                 rows = await mv2_rows()
-                return (len(rows) == smp_before and all(r.next_token == min_token for r in rows)) or None
+                return (len(rows) == smp_before and all(r.next_token == str(MIN_TOKEN) for r in rows)) or None
             await wait_for(mv2_wrapped_around, time.time() + 120)
 
             await manager.api.enable_injection(server.ip_addr, "dont_start_build_step", one_shot=False)
@@ -350,6 +350,52 @@ async def test_interrupt_build_with_resharding(manager: ManagerClient, smp_befor
             await wait_for_view(cql, 'mv2', 1)
             view_rows = set(await cql.run_async(f"SELECT key, c, v FROM {ks}.mv2"))
             assert view_rows == base_rows, f"View mv2 has {len(view_rows)} rows, base has {len(base_rows)} rows"
+
+# Tests that a view build resumes after resharding when the build ranges of the old shards
+# have only one token in common. Such a state can occur after two reshards: all shards
+# resume at the same token, and a new view registers at that token.
+# The test writes the build progress of the old shards directly.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("statuses", [
+    # Shard 0 built [0, +inf), shard 1 built [2^62, +inf) and (-inf, 0].
+    [(0, MIN_TOKEN), (2**62, 0)],
+    # Shard 0 built [-2^62, 0], shard 1 built [0, +inf).
+    [(-2**62, 0), (0, MIN_TOKEN)],
+    # Shard 0 built [0, +inf), shard 1 built [-2^62, 0].
+    [(0, MIN_TOKEN), (-2**62, 0)],
+], ids=["wrapped", "unwrapped_first", "unwrapped_last"])
+async def test_reshard_with_single_common_build_token(manager: ManagerClient, statuses):
+    server = await manager.server_add(cmdline=['--smp', '2', '--logger-log-level', 'view=debug'])
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tab (key int PRIMARY KEY, v int)")
+        await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.tab (key, v) VALUES ({i}, {i})") for i in range(100)])
+
+        # Register the view on both shards, but do not let it make progress.
+        await manager.api.enable_injection(server.ip_addr, "dont_start_build_step", one_shot=False)
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.tab "
+                            "WHERE key IS NOT NULL AND v IS NOT NULL PRIMARY KEY (v, key)")
+
+        async def registered():
+            rows = await cql.run_async(
+                f"SELECT first_token FROM system.scylla_views_builds_in_progress WHERE keyspace_name = '{ks}' AND view_name = 'mv'")
+            return (len(rows) == 2 and all(r.first_token is not None for r in rows)) or None
+        await wait_for(registered, time.time() + 60)
+
+        for cpu_id, (first_token, next_token) in enumerate(statuses):
+            await cql.run_async("INSERT INTO system.scylla_views_builds_in_progress (keyspace_name, view_name, cpu_id, first_token, next_token) "
+                                f"VALUES ('{ks}', 'mv', {cpu_id}, '{first_token}', '{next_token}')")
+
+        await manager.server_stop_gracefully(server.server_id)
+        await manager.server_start(server.server_id, cmdline_options_override=['--smp', '1'])
+        cql = await reconnect_driver(manager)
+        await wait_for_cql_and_get_hosts(cql, [server], time.time() + 60)
+
+        await wait_for_view(cql, 'mv', 1, timeout=60)
+        base_rows = set(await cql.run_async(f"SELECT key, v FROM {ks}.tab"))
+        view_rows = set(await cql.run_async(f"SELECT key, v FROM {ks}.mv"))
+        assert view_rows == base_rows, f"View has {len(view_rows)} rows, base has {len(base_rows)} rows"
 
 # It may happen that a node fails to process an RPC request from the coordinator.
 # In that case, we would like to prevent sending more requests to it because
