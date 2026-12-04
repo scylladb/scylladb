@@ -541,6 +541,12 @@ future<> split(cql3::query_processor& qp, replica::database& db, lw_shared_ptr<w
     w->sizes.erase(node);
     w->sizes[left] = live.size() - right_count;
     w->sizes[right] = right_count;
+    if (live.size() - right_count > max_partition_size) {
+        w->oversized.insert(left);
+    }
+    if (right_count > max_partition_size) {
+        w->oversized.insert(right);
+    }
     cslog.debug("{}: split partition {} into {} and {}", w->idx->key(), node, left, right);
 }
 
