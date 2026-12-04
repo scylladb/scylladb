@@ -106,6 +106,9 @@ If the backup was taken from a keyspace or a table with a different name than th
 
 #. After the restore completes, run a full repair of the restored table with :doc:`nodetool cluster repair </operating-scylla/nodetool-commands/cluster/repair>`
    on any single node, for example ``nodetool cluster repair mykeyspace team_roster``.
+   The restore clears the repair time of the table's tablets, so under ``tombstone_gc = {'mode': 'repair'}``
+   no tombstone of the table is purged until this repair records a new one. A table with a replication factor of 1
+   is the exception: its tombstones are purged without a repair.
 
 .. note::
 
