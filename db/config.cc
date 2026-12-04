@@ -1785,6 +1785,13 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , auth_superuser_salted_password(this, "auth_superuser_salted_password", value_status::Used, "", 
         "Initial authentication super user salted password. Create using mkpassword or similar. The hashing algorithm used must be available on the node host. "
         "Ignored if authentication tables already contain a super user password.")
+    , initial_cluster_config(this, "initial_cluster_config", value_status::Used, "",
+        "Cluster config a new cluster is created with: ALTER CLUSTER, ALTER DATACENTER and ALTER RACK statements separated by semicolons. "
+        "Used only by the node that creates the cluster, which stores the settings before any node serves clients. "
+        "Ignored by a node that joins an existing cluster and on every later start; change the configuration of an existing cluster with CQL. "
+        "A node whose initial config differs from the one the cluster was created with logs a warning.")
+    , initial_cluster_config_file(this, "initial_cluster_config_file", value_status::Used, "",
+        "A file with statements for a new cluster's config, in the format of initial_cluster_config and applied after that option's statements.")
     , auth_certificate_role_queries(this, "auth_certificate_role_queries", value_status::Used, { { { "source", "SUBJECT" }, {"query", "CN=([^,]+)" } } },
         "Regular expression used by CertificateAuthenticator to extract role name from an accepted transport authentication certificate subject info.")
     , enable_create_table_with_compact_storage(this, "enable_create_table_with_compact_storage", liveness::LiveUpdate, value_status::Used, false, "Enable the deprecated feature of CREATE TABLE WITH COMPACT STORAGE.  This feature will eventually be removed in a future version.")

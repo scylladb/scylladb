@@ -4,6 +4,7 @@ target_sources(db
     cluster_config_db_config_bridge.cc
     cluster_config_manager.cc
     cluster_config_registry.cc
+    initial_cluster_config.cc
     consistency_level.cc
     system_keyspace.cc
     virtual_table.cc

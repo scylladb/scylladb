@@ -681,6 +681,13 @@ public:
         v2 = 20,
     };
 
+    // The `initial_cluster_config` key of `system.scylla_local`: the initial cluster config
+    // the cluster was created with, as initial_cluster_config::fingerprint() renders it.
+    // Written by the node that creates the cluster and part of the group 0 snapshot.
+    future<std::optional<mutation>> get_initial_cluster_config_mutation();
+    future<mutation> make_initial_cluster_config_mutation(api::timestamp_type ts, const sstring& fingerprint);
+    future<std::optional<sstring>> get_initial_cluster_config();
+
     future<std::optional<mutation>> get_view_builder_version_mutation();
     future<mutation> make_view_builder_version_mutation(api::timestamp_type ts, view_builder_version_t version);
     future<view_builder_version_t> get_view_builder_version();

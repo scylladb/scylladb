@@ -334,9 +334,14 @@ void utils::config_file::named_value<T>::add_command_line_option(boost::program_
     // NOTE. We are not adding default values. We could, but must in that case manually (in some way) generate the textual
     // version, since the available ostream operators for things like pairs and collections don't match what we can deal with parser-wise.
     // See removed ostream operators above.
-    init(hyphenated_name.data(), value_ex<T>()->notifier([this](T new_val) {
+    //
+    // A string option is read as std::string: program_options reads an sstring
+    // with operator>>, which stops at the first space and so rejects a value
+    // that contains one.
+    using cmdline_type = std::conditional_t<std::is_same_v<T, sstring>, std::string, T>;
+    init(hyphenated_name.data(), value_ex<cmdline_type>()->notifier([this](cmdline_type new_val) {
         try {
-            set(std::move(new_val), config_source::CommandLine);
+            set(T(std::move(new_val)), config_source::CommandLine);
         } catch (const std::invalid_argument& e) {
             throw bpo::invalid_option_value(e.what());
         }
@@ -344,7 +349,9 @@ void utils::config_file::named_value<T>::add_command_line_option(boost::program_
 
     if (!alias().empty()) {
         const auto alias_desc = fmt::format("Alias for {}", hyphenated_name);
-        init(hyphenate(alias()).data(), value_ex<T>()->notifier([this](T new_val) { set(std::move(new_val), config_source::CommandLine); }), alias_desc.data());
+        init(hyphenate(alias()).data(), value_ex<cmdline_type>()->notifier([this](cmdline_type new_val) {
+            set(T(std::move(new_val)), config_source::CommandLine);
+        }), alias_desc.data());
     }
 }
 

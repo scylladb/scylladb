@@ -365,6 +365,26 @@ The proposed manager behavior is to handle this automatically:
 
 Operators do not need to manually remove overrides for decommissioned targets, and resolution never has to account for overrides addressed to a non-existent target.
 
+### Initial Cluster Config
+
+The `initial_cluster_config` and `initial_cluster_config_file` options of `db::config` give a new cluster its first overrides. They hold `ALTER CLUSTER`, `ALTER DATACENTER` and `ALTER RACK` statements; `db::initial_cluster_config` parses them and checks each one against the registry. The user-facing rules are in `docs/cql/cluster-config.rst`.
+
+How it is applied:
+
+- every node that has no group0 yet loads and validates the options before it creates or joins group0; an invalid config fails the start of the node that creates the cluster, before any cluster state is written, and is logged as a warning by a node that joins, which would ignore it anyway; the recovery procedure, in which existing members also have no group0, does not load them
+- the node that creates the cluster adds the override rows to the write that creates the cluster's initial state (`storage_service::raft_initialize_discovery_leader()`), with the same timestamp, so no cluster exists without them and a later `ALTER` always wins
+- the same write records the settings under the `initial_cluster_config` key of `system.scylla_local`, one per line as `initial_cluster_config::fingerprint()` renders them; the key is part of the group0 snapshot
+- a node that joins, a node that restarts and a node in the recovery procedure do not apply their own initial config; once the node is a member and has an initial config, it compares it with the recorded one and logs a warning if they differ or if the cluster has no record
+- `main` waits for a cluster config refresh after `join_cluster()`, so everything started after that point, the protocol servers in particular, sees the config the node created the cluster with or joined
+
+Compatibility: the record is one more `system.scylla_local` row in the group0 snapshot. A node of a version without this feature applies it with the rest of the snapshot and never reads it, so a mixed-version cluster and a downgrade need no handling. A cluster created by a version without this feature has no record, so a node of it that sets one of the two options logs the "no record" warning on every start until the options are removed.
+
+A datacenter or rack named in the initial config does not have to exist, because the cluster has no nodes yet. [Orphaned Override Cleanup](#orphaned-override-cleanup) therefore has to tell a target that ceased to exist from one that has not joined yet. `ALTER NODE` is rejected because host IDs do not exist either.
+
+All of the creating node's features are enabled by the creation write, so every option it knows is supported and no feature check is needed.
+
+Known limit: if the creating node stops after the creation write but before it persists the group0 ID, the next start repeats the write with a newer timestamp. Like the rest of that write, the second attempt adds to the first; an override that was removed from the initial config in between stays stored, while the record describes the second config only.
+
 ### Resolution Precedence
 
 `resolve_config()` resolves through the domain chains from [Scope Hierarchy](#scope-hierarchy) — `table -> keyspace -> cluster` for a table target, `node -> rack -> datacenter -> cluster` for a node target. Since each option's scopes are constrained to one domain at registration (see [Option Registry](#option-registry)), every key resolves through exactly one chain, with `cluster` as the shared last scope.

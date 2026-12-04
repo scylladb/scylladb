@@ -1165,6 +1165,22 @@ SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoints_command_line) {
     }
 }
 
+// Checks that a string option given on the command line keeps a value with
+// spaces whole, and that a value without spaces is read as before.
+SEASTAR_THREAD_TEST_CASE(test_string_option_with_spaces_command_line) {
+    namespace bpo = boost::program_options;
+    for (const char* value : {"Test Cluster", " two  spaces ", "NoSpaces"}) {
+        auto cfg = std::make_unique<config>();
+        auto opts = cfg->get_options_description();
+        const char* argv[] = {"scylla", "--cluster-name", value};
+        bpo::variables_map vm;
+        bpo::store(bpo::parse_command_line(std::size(argv), argv, opts), vm);
+        bpo::notify(vm);
+        BOOST_CHECK_EQUAL(cfg->cluster_name(), value);
+        BOOST_CHECK(cfg->cluster_name.source() == utils::config_file::config_source::CommandLine);
+    }
+}
+
 // Checks that a config that isn't broadcast to all shards can be used on a
 // shard other than 0, even after another config was broadcast on that shard.
 SEASTAR_THREAD_TEST_CASE(test_config_not_broadcast_on_other_shard) {
