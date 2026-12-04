@@ -164,18 +164,24 @@ future<raft::add_entry_reply> raft_rpc::send_modify_config(raft::server_id id,
     return two_way_rpc(sloc::current(), id, std::move(l), add, del);
 }
 
-future<raft::read_barrier_reply> raft_rpc::execute_read_barrier_on_leader(raft::server_id id) {
+future<raft::read_barrier_reply> raft_rpc::execute_read_barrier_on_leader(raft::server_id id, seastar::abort_source* as) {
     if (!_failure_detector->is_alive(id)) {
         co_await coroutine::return_exception(raft::destination_not_alive_error(id));
     }
+    // For a request sent without an abort source.
+    seastar::abort_source never_aborted;
     auto f = co_await coroutine::as_future(ser::raft_rpc_verbs::send_raft_execute_read_barrier_on_leader(&_messaging,
-            locator::host_id{id.uuid()}, db::no_timeout, _group_id, _my_id, id));
+            locator::host_id{id.uuid()}, db::no_timeout, as ? *as : never_aborted, _group_id, _my_id, id));
     if (f.failed()) {
         auto ex = std::move(f).get_exception();
         if (const auto* e = try_catch<seastar::rpc::closed_error>(ex)) {
             const auto msg = fmt::format("Failed to execute {}, destination {}: {}", sloc::current().function_name(), id, *e);
             rlogger.trace("{}", msg);
             co_await coroutine::return_exception(raft::transport_error(msg));
+        }
+        if (try_catch<abort_requested_exception>(ex)) {
+            co_await coroutine::return_exception(raft::request_aborted(
+                    fmt::format("Aborted while waiting for the read barrier on leader {}", id)));
         }
         co_await coroutine::return_exception_ptr(std::move(ex));
     }
