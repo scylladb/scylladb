@@ -1884,7 +1884,8 @@ const storage_group_map& table::storage_groups() const {
     return _sg_manager->storage_groups();
 }
 
-future<> table::for_each_sstable_in_storage_snapshot(dht::token_range tr, noncopyable_function<future<>(const sstables::shared_sstable&)> func) {
+future<> table::for_each_sstable_in_storage_snapshot(dht::token_range tr, noncopyable_function<future<>(const sstables::shared_sstable&)> func,
+        noncopyable_function<void()> on_snapshot) {
     for (auto& sg : storage_groups_for_token_range(tr)) {
         co_await utils::get_local_injector().inject("take_storage_snapshot", utils::wait_for_message(60s));
 
@@ -1902,18 +1903,23 @@ future<> table::for_each_sstable_in_storage_snapshot(dht::token_range tr, noncop
         auto deletion_guard = co_await get_sstable_list_permit();
         // It's vital that we build a set on the storage group level, since sstables
         // might move across compaction groups in the background.
-        co_await sg->make_sstable_set()->for_each_sstable_gently([&func] (const sstables::shared_sstable& sst) { return func(sst); });
+        const auto set = sg->make_sstable_set();
+        if (on_snapshot) {
+            on_snapshot();
+        }
+        co_await set->for_each_sstable_gently([&func] (const sstables::shared_sstable& sst) { return func(sst); });
     }
 }
 
-future<utils::chunked_vector<sstables::sstable_files_snapshot>> table::take_storage_snapshot(dht::token_range tr) {
+future<utils::chunked_vector<sstables::sstable_files_snapshot>> table::take_storage_snapshot(dht::token_range tr,
+        noncopyable_function<void()> on_snapshot) {
     utils::chunked_vector<sstables::sstable_files_snapshot> ret;
     co_await for_each_sstable_in_storage_snapshot(tr, [&] (const sstables::shared_sstable& sst) -> future<> {
         ret.push_back({
             .sst = sst,
             .files = co_await sst->readable_file_for_all_components(),
         });
-    });
+    }, std::move(on_snapshot));
     co_return std::move(ret);
 }
 

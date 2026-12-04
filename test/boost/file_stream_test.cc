@@ -767,6 +767,36 @@ SEASTAR_THREAD_TEST_CASE(test_storage_sstables_snapshot) {
     }).get();
 }
 
+SEASTAR_THREAD_TEST_CASE(test_storage_snapshot_callback) {
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& db = env.local_db();
+        env.execute_cql("CREATE KEYSPACE ks_snap_cb WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'initial': 1};").get();
+        env.execute_cql("CREATE TABLE ks_snap_cb.cf (pk text PRIMARY KEY, v int);").get();
+        for (int i = 0; i < 10; i++) {
+            env.execute_cql(format("INSERT INTO ks_snap_cb.cf (pk, v) VALUES ('key_{}', {});", i, i * 10)).get();
+        }
+        auto& table = db.find_column_family("ks_snap_cb", "cf");
+        const auto range = dht::token_range::make_open_ended_both_sides();
+
+        // One tablet, so one storage group. The data is still in a memtable: the callback
+        // comes after the flush, when the sstable is already in the list.
+        size_t calls = 0;
+        size_t sstables_at_callback = 0;
+        auto snapshot = table.take_storage_snapshot(range, [&] {
+            ++calls;
+            sstables_at_callback = table.get_sstables()->size();
+        }).get();
+        BOOST_REQUIRE_EQUAL(calls, 1);
+        BOOST_REQUIRE_GT(snapshot.size(), 0);
+        BOOST_REQUIRE_EQUAL(sstables_at_callback, snapshot.size());
+
+        BOOST_REQUIRE_THROW(table.take_storage_snapshot(range, [] {
+            throw std::runtime_error("refused");
+        }).get(), std::runtime_error);
+    }).get();
+}
+
 // S3 variants: exercise reading SSTables from object storage.  Corruption
 // tests are omitted because the corruption helpers use local-filesystem I/O.
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_compressed_s3, *boost::unit_test::precondition(tests::has_scylla_test_env)
