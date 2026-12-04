@@ -25,6 +25,7 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_fixture.hh>
+#include <seastar/testing/on_internal_error.hh>
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
 #include "replica/database.hh"
@@ -7409,7 +7410,11 @@ namespace {
 // real one looks like from the compaction's point of view: an exception out of
 // consumption and into compaction::run()'s handler. `fail_after` is the number of
 // sstables that get created before that happens.
-compaction_output_census compact_interrupted_after_sealing(test_env& env, size_t fail_after) {
+//
+// `before_failure`, if given, runs in the compaction's thread right before the
+// failing creation, with the table and the sstables created so far.
+compaction_output_census compact_interrupted_after_sealing(test_env& env, size_t fail_after,
+        std::function<void(table_for_tests&, const std::vector<shared_sstable>&)> before_failure = {}) {
     auto s = schema_builder(1, "tests", "interrupted_compaction")
             .with_column("id", utf8_type, column_kind::partition_key)
             .with_column("value", int32_type)
@@ -7422,6 +7427,9 @@ compaction_output_census compact_interrupted_after_sealing(test_env& env, size_t
     std::vector<shared_sstable> created;
     auto sst_gen = [&] {
         if (created.size() >= fail_after) {
+            if (before_failure) {
+                before_failure(cf, created);
+            }
             throw std::runtime_error("test: sstable creation failed");
         }
         auto sst = base_sst_gen();
@@ -7545,6 +7553,59 @@ SEASTAR_TEST_CASE(test_interrupted_compaction_sstable_deletion_is_crash_safe) {
         (void) eventually_true([&] { return census.orphaned().empty(); });
         BOOST_REQUIRE_MESSAGE(census.orphaned().empty(),
                 "the sealed output was not deleted after its deletion failed to commit");
+    });
+}
+
+// Deleting the unattached sstables synchronously is less forgiving than the
+// in-memory mark: if the compaction's bookkeeping ever left an sstable that is in
+// the table's sstable set on its unattached lists, a committed deletion would
+// unlink files that reads still use. Play that bug by attaching one of the sealed
+// outputs behind the compaction's back right before it is interrupted, and check
+// that the attached sstable is left alone while the rest still goes away.
+SEASTAR_TEST_CASE(test_interrupted_compaction_does_not_delete_attached_sstable) {
+    return test_env::do_with_async([] (test_env& env) {
+        // The violation is reported through on_internal_error_noexcept(), which
+        // aborts by default in tests. Let it log and continue, as in production.
+        seastar::testing::scoped_no_abort_on_internal_error no_abort;
+
+        constexpr size_t fail_after = 3;
+        shared_sstable attached;
+        sstring attached_toc;
+        auto census = compact_interrupted_after_sealing(env, fail_after,
+                [&] (table_for_tests& cf, const std::vector<shared_sstable>& created) {
+            attached = created.front();
+            attached_toc = sstring(fmt::to_string(attached->toc_filename()));
+            column_family_test(cf).add_sstable(attached).get();
+        });
+        BOOST_REQUIRE_EQUAL(census.created.size(), fail_after);
+        BOOST_REQUIRE(attached);
+
+        // Checked on the object, which this test keeps alive: a mark would only
+        // unlink the files once the last reference is gone.
+        BOOST_REQUIRE_MESSAGE(!attached->marked_for_deletion(),
+                fmt::format("{} is in the sstable set, yet the interrupted compaction marked it for deletion", attached_toc));
+        BOOST_REQUIRE_MESSAGE(fs::exists(fs::path(std::string(attached_toc))),
+                fmt::format("{} is in the sstable set, yet the interrupted compaction deleted it", attached_toc));
+
+        auto pending_delete_dir = fs::path(std::string(attached_toc)).parent_path() / sstables::pending_delete_dir;
+        if (fs::exists(pending_delete_dir)) {
+            auto name = std::string(fs::path(std::string(attached_toc)).filename());
+            for (const auto& entry : fs::directory_iterator(pending_delete_dir)) {
+                auto text = seastar::util::read_entire_file_contiguous(entry.path()).get();
+                BOOST_REQUIRE_MESSAGE(text.find(name) == std::string::npos,
+                        fmt::format("{} names {}, so a restart would delete an attached sstable", entry.path(), name));
+            }
+        }
+
+        // The rest of the batch falls back to the mark, so it still goes away.
+        auto only_attached_left = [&] {
+            auto left = census.orphaned();
+            return left.size() == 1 && left.front().toc == attached_toc;
+        };
+        (void) eventually_true(only_attached_left);
+        BOOST_REQUIRE_MESSAGE(only_attached_left(),
+                fmt::format("expected only {} to be left, found: [{}]", attached_toc,
+                            fmt::join(census.orphaned() | std::views::transform([] (const auto& info) { return info.toc; }), ", ")));
     });
 }
 
