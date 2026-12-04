@@ -60,9 +60,23 @@ future<::shared_ptr<result_message>> select_statement::do_execute(query_processo
         query_id::create_null_id(),
         query::is_first_page::no,
         options.get_timestamp(state));
+    // The replica can't filter, so with the limits it would return the first rows of the
+    // slice rather than the first rows that match. A read that filters rows takes the whole
+    // slice, and process_results() applies the limits after the filter. A filter on static
+    // columns alone keeps or drops the whole partition, so the replica applies the limits.
+    const bool filters_regular_columns = std::ranges::any_of(_restrictions->get_non_pk_restriction() | std::views::keys,
+            [] (const column_definition* col) { return col->is_regular(); });
+    const bool filters_rows = needs_post_filtering()
+            && (filters_regular_columns || _restrictions->ck_restrictions_need_filtering());
+    auto replica_command = read_command;
+    if (filters_rows) {
+        replica_command = make_lw_shared<query::read_command>(*read_command);
+        replica_command->set_row_limit(query::max_rows);
+        replica_command->slice.set_partition_row_limit(query::max_rows);
+    }
     const auto timeout = request_deadline(options, get_timeout(state.get_client_state(), options));
     auto [coordinator, holder] = qp.acquire_strongly_consistent_coordinator();
-    auto result_or_redirect = co_await coordinator.get().query(_query_schema, *read_command,
+    auto result_or_redirect = co_await coordinator.get().query(_query_schema, *replica_command,
         key_ranges, options.get_consistency(), state.get_trace_state(), timeout, state.get_client_state().get_abort_source(),
         tablet_version_block_for(state, options, may_use_token_aware_routing()));
 
