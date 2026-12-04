@@ -6,6 +6,7 @@ import math
 
 import cassandra.concurrent
 import pytest
+from cassandra.cluster import Session
 from cassandra.query import BatchStatement
 
 from .util import new_test_table, ScyllaMetrics
@@ -13,10 +14,10 @@ from .util import new_test_table, ScyllaMetrics
 
 # Test that executing CQL requests with client-provided timestamps
 # updates the client timestamp drift histogram metric.
-# The Python driver sends client timestamps by default (protocol v3+),
-# so any normal query should contribute to this metric.
+# test/conftest.py turns client timestamps off.
 # Reproduces: https://scylladb.atlassian.net/browse/SCYLLADB-1946
-def test_client_timestamp_drift_metric(cql, test_keyspace, scylla_only):
+def test_client_timestamp_drift_metric(cql, test_keyspace, scylla_only, monkeypatch):
+    monkeypatch.setattr(Session, 'use_client_timestamp', True)
     schema = 'k int, v int, primary key (k)'
     with new_test_table(cql, test_keyspace, schema) as table:
         # Get metrics before executing queries
@@ -44,6 +45,7 @@ def test_client_timestamp_drift_metric(cql, test_keyspace, scylla_only):
 # bound to the sum.
 # Reproduces SCYLLADB-3882.
 def test_client_timestamp_drift_metric_extreme_timestamps(cql, test_keyspace, scylla_only, monkeypatch):
+    monkeypatch.setattr(Session, 'use_client_timestamp', True)
     timestamps = [-2**63 + 1, 2**63 - 1]
     schema = 'k int, v int, primary key (k)'
     with new_test_table(cql, test_keyspace, schema) as table:

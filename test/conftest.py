@@ -7,6 +7,7 @@
 import _pytest
 import allure
 import pytest
+from cassandra.cluster import Session
 from test import TEST_RUNNER
 from test.pylib.report_plugin import ReportPlugin
 from test.pylib.skip_reason_plugin import SkipReasonPlugin
@@ -16,6 +17,9 @@ from test.pylib.skip_types import SkipType
 # TODO: remove test.pylib.xdist_stop (and its test) once a pytest-xdist release
 # with pytest-dev/pytest-xdist#1395 is pinned in test/pyproject.toml.
 pytest_plugins = ["test.pylib.xdist_stop"]
+
+# Strongly consistent writes reject client-side timestamps (SCYLLADB-4215).
+Session.use_client_timestamp = False
 
 def dynamic_scope() -> _pytest.scope._ScopeName:
     """Dynamic scope for fixtures which rely on a current test.py suite/test.

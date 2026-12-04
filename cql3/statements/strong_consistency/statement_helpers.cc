@@ -55,6 +55,13 @@ void validate_write_consistency_level(const db::consistency_level& cl) {
     }
 }
 
+void validate_no_protocol_timestamp(const query_options& options) {
+    if (options.get_specific_options().timestamp != api::missing_timestamp) {
+        throw exceptions::invalid_request_exception("Strongly consistent queries don't support user-provided timestamps, "
+                "including the client-side timestamps a driver sends on its own");
+    }
+}
+
 std::optional<locator::tablet_version_block> tablet_version_block_for(const service::query_state& qs,
         const query_options& options, bool may_use_token_aware_routing) {
     return may_use_token_aware_routing

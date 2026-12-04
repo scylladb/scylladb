@@ -59,6 +59,7 @@ batch_executor::commit(const batch_statement& batch, query_processor& qp, servic
     }
 
     validate_write_consistency_level(options.get_consistency());
+    validate_no_protocol_timestamp(options);
 
     auto timeout = request_deadline(options, batch.get_timeout(qs.get_client_state(), options));
 
