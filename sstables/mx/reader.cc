@@ -564,6 +564,14 @@ public:
                 sstlog.trace("mp_row_consumer_m {}: on_end_of_stream(), emitting last tombstone: {}", fmt::ptr(this), rt);
                 _reader->push_mutation_fragment(mutation_fragment_v2(*_schema, permit(), std::move(rt)));
             }
+            if (_fwd) {
+                // The data range ended inside the tombstone. Don't call
+                // consume_partition_end(), because it would reset the filter,
+                // and the filter is the only place that knows the tombstone.
+                // Later fast-forward ranges under the tombstone need it.
+                _reader->_end_of_stream = true;
+                return;
+            }
         }
         if (!_reader->_partition_finished) {
             consume_partition_end();
