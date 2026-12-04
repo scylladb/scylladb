@@ -1170,6 +1170,43 @@ protected:
         if (ssts.empty()) {
             return;
         }
+        std::vector<sstables::shared_sstable> live;
+        try {
+            live = sstables_in_sstable_set(ssts);
+        } catch (...) {
+            // Without knowing which of them, if any, are live, they get the mark,
+            // as before the pending deletion log was used: a live one is then only
+            // unlinked once nothing references it any more.
+            for (auto& sst : ssts) {
+                sst->mark_for_deletion();
+            }
+            try {
+                log_warning("Failed to check that sstable(s) [{}] never attached are not in the sstable set: {}."
+                        " Marked them for deletion instead.",
+                        fmt::join(ssts | std::views::transform([] (auto sst) { return to_string(sst, true); }), ","),
+                        std::current_exception());
+            } catch (...) {
+            }
+            return;
+        }
+        if (!live.empty()) {
+            // Committing would unlink files that reads still use. Leave those
+            // alone, and give the rest of the batch, which is no longer trusted
+            // with a committed deletion, the mark.
+            for (auto& sst : live) {
+                try {
+                    on_internal_error_noexcept(clogger, fmt::format("Compaction was about to delete sstable {} (origin: \"{}\"),"
+                            " which is in the table's sstable set. Leaving it alone.", sst->get_filename(), sst->get_origin()));
+                } catch (...) {
+                }
+            }
+            for (auto& sst : ssts) {
+                if (std::ranges::find(live, sst) == live.end()) {
+                    sst->mark_for_deletion();
+                }
+            }
+            return;
+        }
         try {
             log_debug("Deleting sstable(s) [{}] that were created but never attached",
                     fmt::join(ssts | std::views::transform([] (auto sst) { return to_string(sst, true); }), ","));
@@ -1194,6 +1231,20 @@ protected:
             } catch (...) {
             }
         }
+    }
+
+    // Returns those of ssts that are in the table's sstable set, as seen through
+    // this compaction's view: delete_unattached_sstables() must never be given
+    // one, since it would unlink the files of an sstable that reads still use.
+    std::vector<sstables::shared_sstable> sstables_in_sstable_set(const std::vector<sstables::shared_sstable>& ssts) {
+        std::unordered_set<sstables::shared_sstable> candidates(ssts.begin(), ssts.end());
+        std::vector<sstables::shared_sstable> ret;
+        _table_s.for_each_sstable([&] (const sstables::shared_sstable& sst) {
+            if (candidates.erase(sst)) {
+                ret.push_back(sst);
+            }
+        }).get();
+        return ret;
     }
 
     template <typename... Args>
