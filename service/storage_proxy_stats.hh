@@ -226,6 +226,10 @@ struct global_write_stats {
  *  Following the convention of stats and write_stats
  */
 struct global_stats : public global_write_stats {
+    // The number of read repairs that still run after their read has answered the client.
+    // The CQL and Alternator servers count each of them as a request in flight,
+    // in the limit that max_concurrent_requests_per_shard sets.
+    uint64_t detached_read_repairs = 0;
     void register_stats();
 };
 
