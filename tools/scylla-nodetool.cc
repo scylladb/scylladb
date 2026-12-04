@@ -1602,6 +1602,13 @@ void netstats_operation(scylla_rest_client& client, const bpo::variables_map& vm
 
     fmt::print(std::cout, "Mode: {}\n", mode);
 
+    // The REST API omits empty lists, so a session preparing to stream has
+    // summaries but no files yet.
+    const auto empty_files = rjson::empty_array();
+    auto get_files = [&empty_files] (const rjson::value& session, const char* name) -> const rjson::value& {
+        return session.HasMember(name) ? session[name] : empty_files;
+    };
+
     const auto streams_res = client.get("/stream_manager/");
     if (streams_res.GetArray().Empty()) {
         fmt::print(std::cout, "Not sending any streams.\n");
@@ -1618,10 +1625,10 @@ void netstats_operation(scylla_rest_client& client, const bpo::variables_map& vm
                 }
                 fmt::print(std::cout, "\n");
                 if (session.HasMember("receiving_summaries")) {
-                    print_stream_session(session["receiving_summaries"], session["receiving_files"], "Receiving", "received", "from", human_readable);
+                    print_stream_session(session["receiving_summaries"], get_files(session, "receiving_files"), "Receiving", "received", "from", human_readable);
                 }
                 if (session.HasMember("sending_summaries")) {
-                    print_stream_session(session["sending_summaries"], session["sending_files"], "Sending", "sent", "to", human_readable);
+                    print_stream_session(session["sending_summaries"], get_files(session, "sending_files"), "Sending", "sent", "to", human_readable);
                 }
             }
         }
