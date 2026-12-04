@@ -1050,7 +1050,7 @@ private:
             _auth_cache.start(std::ref(_qp), std::ref(abort_sources)).get();
             auto stop_auth_cache = defer_verbose_shutdown("auth cache", [this] { _auth_cache.stop().get(); });
 
-            _raft_resize_tracker.start(std::ref(_sys_ks)).get();
+            _raft_resize_tracker.start().get();
             auto stop_raft_resize_tracker = defer_verbose_shutdown("Raft resize tracker", [this] { _raft_resize_tracker.stop().get(); });
 
             _raft_replay_buffer.start().get();

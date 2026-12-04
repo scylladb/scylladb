@@ -260,10 +260,6 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
     void schedule_raft_groups_deletion(group_deletion_reason reason);
 
-    // Erases this shard's rows of the groups it doesn't host, with their replayed entries:
-    // what a crash during a teardown, or an older version, left behind.
-    future<> erase_rows_of_unhosted_groups();
-
     // Queues a start or deletion of the group's raft::server behind the
     // previous one; at most one control operation runs per group. `op` is
     // kept alive until it completes.

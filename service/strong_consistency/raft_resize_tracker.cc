@@ -10,10 +10,6 @@
 
 #include <seastar/core/on_internal_error.hh>
 
-#include "cql3/untyped_result_set.hh"
-#include "cql3/query_processor.hh"
-#include "db/system_keyspace.hh"
-
 namespace service::strong_consistency {
 
 static logging::logger logger("raft_resize_tracker");
@@ -31,35 +27,22 @@ void raft_resize_tracker::set_children(raft::group_id parent_gid, const utils::s
     }
 }
 
-future<> raft_resize_tracker::restore_applied_markers(raft::group_id parent_gid) {
-    // The caller has established from the tablet metadata that the parent is being resized. After
-    // a restart this is the first we hear of it, so we create the state.
-    _resize_states.try_emplace(parent_gid);
-
-    // The markers live in the parent's own row, which is on the shard hosting it - this one. A
-    // marker's cell carries the marker's timestamp as its write time, so the row gives back the
-    // markers as they were applied.
-    static const auto load_cql = format("SELECT start_resize, end_resize, WRITETIME(start_resize) AS start_ts, "
-            "WRITETIME(end_resize) AS end_ts FROM system.{} WHERE shard = ? AND group_id = ? LIMIT 1",
-            db::system_keyspace::RAFT_GROUPS);
-    auto rs = co_await _sys_ks.query_processor().execute_internal(load_cql,
-            {int16_t(this_shard_id()), parent_gid.id}, cql3::query_processor::cache_internal::yes);
-    if (rs->empty()) {
-        // No marker applied yet, the resize is still in its first phase.
-        co_return;
+void raft_resize_tracker::restore_markers(raft::group_id parent_gid, std::optional<api::timestamp_type> start_resize,
+        std::optional<api::timestamp_type> end_resize) {
+    if (!start_resize && !end_resize) {
+        return;
     }
-
-    const auto& row = rs->one();
-    if (row.has("start_resize")) {
+    _resize_states.try_emplace(parent_gid);
+    if (start_resize) {
         mark_resize_phase(parent_gid, resize_marker{
             .kind = resize_marker_kind::start_resize,
-            .timestamp = row.get_as<api::timestamp_type>("start_ts"),
+            .timestamp = *start_resize,
         });
     }
-    if (row.has("end_resize")) {
+    if (end_resize) {
         mark_resize_phase(parent_gid, resize_marker{
             .kind = resize_marker_kind::end_resize,
-            .timestamp = row.get_as<api::timestamp_type>("end_ts"),
+            .timestamp = *end_resize,
         });
     }
 }
@@ -97,7 +80,8 @@ void raft_resize_tracker::erase_resize_state(raft::group_id parent_gid) {
         return;
     }
     if (!it->second.end_resize) {
-        // The resize ended early: the node is shutting down, or the table was dropped.
+        // The resize ended early: the node is shutting down, the table was dropped, or the parent
+        // left this shard while the node was down.
         logger.debug("group {}: resize ended before end_resize was applied", parent_gid);
     }
     _resize_states.erase(it);
@@ -131,10 +115,6 @@ void raft_resize_tracker::finalize_resize(raft::group_id child_gid) {
     }
     state_it->second.children.clear();
     _child_to_parent.erase(it);
-}
-
-bool raft_resize_tracker::is_resizing(raft::group_id parent_gid) const {
-    return _resize_states.contains(parent_gid);
 }
 
 api::timestamp_type raft_resize_tracker::max_marker_timestamp(raft::group_id parent_gid) const {
