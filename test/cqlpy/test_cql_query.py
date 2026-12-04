@@ -2004,7 +2004,7 @@ def test_alter_table_column_type(cql, test_keyspace, scylla_only):
         blob = bytes.fromhex('1234567812345678')
         assert list(cql.execute(f"select * from {table}")) == [(1, 2, 3, 4, blob)]
         cql.execute(f"alter table {table} drop r2")
-        cql.execute(f"alter table {table} add r2 int")
+        cql.execute(f"alter table {table} add r2 blob")
         assert list(cql.execute(f"select * from {table}")) == [(1, 2, 3, 4, None)]
 
 
