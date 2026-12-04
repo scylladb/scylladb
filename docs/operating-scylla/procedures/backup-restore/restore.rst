@@ -66,7 +66,8 @@ Restore a cluster backup
 Use this method to restore a backup made with :doc:`nodetool cluster backup </operating-scylla/nodetool-commands/cluster/backup>` into a tablet-based table.
 The restore runs as a topology operation: the replicas of each tablet download the SSTables that belong to the tablet
 directly from object storage and attach them, so no data is streamed between nodes. SSTables of repaired data, which the backup
-stored as a single copy, are re-replicated to all replicas. A full repair is still required after the restore.
+stored as a single copy, are re-replicated to all replicas. After the restore, nothing in the table counts as repaired for
+incremental repair, so the next incremental repair compares all of its data.
 
 The object storage endpoint must be configured on the nodes, as described in :ref:`Configuring Object Storage <object-storage-configuration>`.
 
@@ -83,6 +84,14 @@ the backup in the location by the snapshot name.
 
 If the backup was taken from a keyspace or a table with a different name than the destination, also pass
 ``source_keyspace`` with the original keyspace name, ``source_table`` with the original table name, or both.
+
+The optional ``repair`` query parameter says whether to repair each tablet once it is restored: ``full``, the default,
+runs a full repair of the tablet, and ``disabled`` leaves it unrepaired; with ``disabled``, run a full repair of the
+table after the restore. The repair needs every node to support the ``TABLET_RESTORE_REPAIR`` cluster feature. Until
+then the restore does not repair, and its task fails once the data is restored. A tablet whose repair fails, for
+example because one of its replicas is down, stays restored, and the restore task fails with an error naming it. In
+both cases the data is in place: repair the table, or run the restore again, which skips the SSTables it already
+downloaded and repairs the tablets.
 
 **Procedure**
 
