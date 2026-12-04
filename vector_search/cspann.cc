@@ -587,6 +587,9 @@ future<> cspann_service::stop() {
 
 void cspann_service::refresh_indexes(const schema& s, bool start_builds) {
     auto indexes = vector_indexes_of(s);
+    std::erase_if(indexes, [this](const auto& idx) {
+        return !has_tree(_db, idx->ks_name, idx->name);
+    });
     if (start_builds && this_shard_id() == 0) {
         auto old = _indexes.find(s.id());
         for (const auto& idx : indexes) {
