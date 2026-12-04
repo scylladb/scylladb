@@ -9,6 +9,7 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/cql_assertions.hh"
+#include "test/lib/exception_utils.hh"
 #include "streaming/stream_blob.hh"
 #include "message/messaging_service.hh"
 #include "test/lib/error_injection.hh"
@@ -18,6 +19,7 @@
 #include "sstables/open_info.hh"
 #include "sstables/sstables.hh"
 #include "utils/overloaded_functor.hh"
+#include "utils/UUID_gen.hh"
 #include "schema/schema_builder.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/sstable_test_env.hh"
@@ -765,6 +767,51 @@ SEASTAR_THREAD_TEST_CASE(test_storage_sstables_snapshot) {
             BOOST_REQUIRE(expected.contains(sst));
         }
     }).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_storage_snapshot_callback) {
+    cql_test_config cfg;
+    cfg.db_config->experimental_features({db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES},
+            db::config::config_source::CommandLine);
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("CREATE KEYSPACE ks_snap_cb WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'initial': 1} AND consistency = 'global';").get();
+        env.execute_cql("CREATE TABLE ks_snap_cb.cf (pk text PRIMARY KEY, v int);").get();
+        for (int i = 0; i < 10; i++) {
+            env.execute_cql(format("INSERT INTO ks_snap_cb.cf (pk, v) VALUES ('key_{}', {});", i, i * 10),
+                    std::make_unique<cql3::query_options>(db::consistency_level::QUORUM, std::vector<cql3::raw_value>{})).get();
+        }
+        // A write returns once its raft entry is committed, which may be before it is applied.
+        // A QUORUM read does a read barrier, which waits for that.
+        env.execute_cql("SELECT v FROM ks_snap_cb.cf WHERE pk = 'key_0';",
+                std::make_unique<cql3::query_options>(db::consistency_level::QUORUM, std::vector<cql3::raw_value>{})).get();
+        const auto table_id = env.local_db().find_schema("ks_snap_cb", "cf")->id();
+        const auto& tmap = env.local_db().get_token_metadata().tablets().get_tablet_map(table_id);
+        const auto shard = tmap.get_tablet_info(tmap.first_tablet()).replicas[0].shard;
+        const auto gid = tmap.get_tablet_raft_info(tmap.first_tablet()).group_id;
+
+        env.db().invoke_on(shard, [table_id, gid] (replica::database& db) -> future<> {
+            auto& table = db.find_column_family(table_id);
+            // The data is still in a memtable: the callback comes after the flush, when the
+            // sstable is already in the list.
+            size_t calls = 0;
+            size_t sstables_at_callback = 0;
+            const auto snapshot = co_await table.take_storage_snapshot(gid, [&] {
+                ++calls;
+                sstables_at_callback = table.get_sstables()->size();
+            });
+            BOOST_REQUIRE_EQUAL(calls, 1);
+            BOOST_REQUIRE_GT(snapshot.size(), 0);
+            BOOST_REQUIRE_EQUAL(sstables_at_callback, snapshot.size());
+
+            BOOST_REQUIRE_EXCEPTION(co_await table.take_storage_snapshot(gid, [] {
+                throw std::runtime_error("refused");
+            }), std::runtime_error, exception_predicate::message_equals("refused"));
+            // A group which the table doesn't know.
+            BOOST_REQUIRE_EXCEPTION(co_await table.take_storage_snapshot(raft::group_id(utils::UUID_gen::get_time_UUID()), [] {}),
+                    std::runtime_error, exception_predicate::message_contains("this shard holds no data of it"));
+        }).get();
+    }, cfg).get();
 }
 
 // S3 variants: exercise reading SSTables from object storage.  Corruption

@@ -1659,8 +1659,10 @@ private:
     void refresh_pending_compactions_stat() noexcept;
 
     compaction_group* try_get_compaction_group_with_static_sharding() const;
-    // Flushes and visits the sstables of the storage groups overlapping tr, under the sstable list permit.
-    future<> for_each_sstable_in_storage_snapshot(dht::token_range tr, noncopyable_function<future<>(const sstables::shared_sstable&)> func);
+    // Flushes and visits the sstables of the storage groups, under the sstable list permit.
+    // on_snapshot: see take_storage_snapshot().
+    future<> for_each_sstable_in_storage_snapshot(utils::chunked_vector<storage_group_ptr> sgs,
+            noncopyable_function<future<>(const sstables::shared_sstable&)> func, noncopyable_function<void()> on_snapshot = {});
 public:
     void update_off_strategy_trigger();
     void enable_off_strategy_trigger();
@@ -1685,6 +1687,16 @@ public:
     // all compaction groups that overlap with a given token range. The output is
     // a list of SSTables that represent the snapshot.
     future<utils::chunked_vector<sstables::sstable_files_snapshot>> take_storage_snapshot(dht::token_range tr);
+    // Same as above, for the tablet which the given raft group of a strongly consistent table
+    // serves. Fails if this shard holds no data of the group, or if the group is a child of a
+    // resize which is not finalized.
+    //
+    // on_snapshot is called at the moment the list of sstables is taken, with no yield in
+    // between, so nothing changes the list between the two. The flush comes earlier: a write
+    // applied after it is in a memtable, not in the snapshot, though the callback may already
+    // see its effects elsewhere.
+    future<utils::chunked_vector<sstables::sstable_files_snapshot>> take_storage_snapshot(raft::group_id gid,
+            noncopyable_function<void()> on_snapshot);
     // Same as take_storage_snapshot(), without opening the component files.
     future<utils::chunked_vector<sstables::shared_sstable>> take_storage_sstables_snapshot(dht::token_range tr);
 
