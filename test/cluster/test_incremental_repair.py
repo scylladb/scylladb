@@ -78,7 +78,13 @@ def get_sstables_repaired_at(m, token):
 def get_sstables(workdir, ks, table):
     base_pattern = os.path.join(workdir, "data", f"{ks}*", f"{table}-*","*-Data.db")
     sstables = glob.glob(base_pattern)
-    return sstables
+    # Leave out unsealed sstables, which have a TOC.txt.tmp. For example, a node
+    # stopped during an intra-node tablet migration may leave behind sstables
+    # that the migration cloned but didn't seal yet. They are not part of the
+    # node's data (the node deletes them on its next boot), and scylla-sstable
+    # refuses to load them. An sstable with neither TOC.txt nor TOC.txt.tmp is
+    # a bug, so it is kept, and fails the dump.
+    return [sst for sst in sstables if not os.path.exists(sst.removesuffix('-Data.db') + '-TOC.txt.tmp')]
 
 async def get_sst_status(run, log, from_mark=None):
     sst_add = await log.grep(rf'.*Added sst.*for incremental repair', from_mark=from_mark)
