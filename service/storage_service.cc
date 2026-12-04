@@ -4678,7 +4678,15 @@ future<> storage_service::process_tablet_split_candidate(table_id table) noexcep
             } else {
                 release_guard(std::move(guard));
                 co_await split_all_compaction_groups();
+                // Don't spin on groups which can't be split yet, e.g. while they hold
+                // sstables pending stream completion.
+                if (!co_await all_compaction_groups_split()) {
+                    co_await sleep_abortable(std::chrono::seconds(1), _group0_as);
+                }
             }
+        } catch (const seastar::sleep_aborted& ex) {
+            slogger.warn("Failed to complete splitting of table {} due to {:t}", table, ex);
+            break;
         } catch (const locator::no_such_tablet_map& ex) {
             slogger.warn("Failed to complete splitting of table {} due to {:t}", table, ex);
             break;
@@ -5724,6 +5732,16 @@ future<> storage_service::stream_tablet(locator::global_tablet_id tablet) {
                 co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes{1});
                 slogger.info("pause_after_streaming_tablet_before_fetch_column_mappings: message received");
             }
+        });
+
+        utils::get_local_injector().inject("stream_tablet_fail_after_streaming", [] {
+            throw std::runtime_error("stream_tablet failed after streaming due to error injection");
+        });
+
+        // All the sstables arrived, from all the source replicas. Not reached if streaming
+        // fails: the sstables then wait for the retry, or for cleanup to delete them.
+        co_await _db.invoke_on(pending_replica->shard, [table_id = tablet.table, range] (replica::database& db) {
+            return db.find_column_family(table_id).integrate_streamed_sstables(range);
         });
 
         // After streaming completes, sync column mapping history from the source replicas

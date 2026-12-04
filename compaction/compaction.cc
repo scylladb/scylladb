@@ -116,7 +116,7 @@ auto fmt::formatter<max_purgeable>::format(max_purgeable mp, fmt::format_context
 namespace compaction {
 
 bool is_eligible_for_compaction(const sstables::shared_sstable& sst) noexcept {
-    return !sst->requires_view_building() && !sst->is_quarantined();
+    return !sst->requires_view_building() && !sst->is_quarantined() && !sst->is_pending_stream_completion();
 }
 
 bool is_eligible_for_compaction(const sstables::frozen_sstable_run& run) noexcept {

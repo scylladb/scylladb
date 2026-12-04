@@ -1391,6 +1391,13 @@ future<> storage_group::split(compaction::compaction_type_options::split opt, ta
         if (cg->async_gate().is_closed()) {
             continue;
         }
+        // Sstables pending stream completion can't be split, so the group can't become
+        // split-ready until streaming completes. The split monitor retries.
+        if (cg->has_sstables_pending_stream_completion()) {
+            tlogger.debug("Not splitting group {} of {}.{} yet: it holds sstables of a tablet which is still being streamed",
+                    cg->group_id(), cg->schema()->ks_name(), cg->schema()->cf_name());
+            continue;
+        }
         auto holder = cg->async_gate().hold();
         co_await cg->flush();
         co_await cg->split(opt, tablet_split_task_info);
@@ -2855,6 +2862,63 @@ compaction_group::merge_sstables_from(compaction_group& group) {
     _t.rebuild_statistics();
     // No large data index update needed: SSTables just moved between
     // compaction groups within the same table, and the index is table-wide.
+}
+
+future<bool>
+compaction_group::integrate_streamed_sstables() {
+    // The permit keeps both sets from being replaced while the new ones are built.
+    auto permit = co_await _t.get_sstable_list_permit();
+    table::sstable_list_builder builder(_t, std::move(permit));
+
+    auto streamed = *_maintenance_sstables->all()
+            | std::views::filter(std::mem_fn(&sstables::sstable::is_pending_stream_completion))
+            | std::ranges::to<std::vector>();
+    if (streamed.empty()) {
+        co_return false;
+    }
+    auto new_main = co_await builder.build_new_list(*main_sstables(), make_main_sstable_set(), streamed, {});
+    auto new_maintenance = co_await builder.build_new_list(*maintenance_sstables(), std::move(*make_maintenance_sstable_set()), {}, streamed);
+    // Nothing below can be undone, so it mustn't fail halfway. Like in merge_sstables_from().
+    std::invoke([&] noexcept {
+        set_main_sstables(std::move(new_main.new_sstable_set));
+        set_maintenance_sstables(std::move(new_maintenance.new_sstable_set));
+        // The data is unchanged, so the cache needs no invalidation.
+        _t.refresh_compound_sstable_set();
+        _t.get_row_cache().refresh_snapshot();
+        for (auto& sst : streamed) {
+            sst->set_stream_state(sstables::sstable::stream_state::completed);
+        }
+        // The maintenance set isn't tracked.
+        // FIXME: backlog adjustment is not exception safe.
+        backlog_tracker_adjust_charges({}, streamed);
+    });
+    tlogger.debug("Integrated {} streamed sstables into the main set of group {} of {}.{}",
+            streamed.size(), group_id(), schema()->ks_name(), schema()->cf_name());
+    co_return true;
+}
+
+bool compaction_group::has_sstables_pending_stream_completion() const {
+    return std::ranges::any_of(*_maintenance_sstables->all(), std::mem_fn(&sstables::sstable::is_pending_stream_completion));
+}
+
+future<> table::integrate_streamed_sstables(dht::token_range tr) {
+    auto holder = async_gate().hold();
+    for (auto& sg : storage_groups_for_token_range(tr)) {
+        auto sg_holder = try_hold_gate(sg->async_gate());
+        if (!sg_holder) {
+            continue;
+        }
+        // Sstables streamed in split mode are in the split-ready groups.
+        for (auto& cg : sg->compaction_groups_immediate()) {
+            auto cg_holder = try_hold_gate(cg->async_gate());
+            if (!cg_holder) {
+                continue;
+            }
+            if (co_await cg->integrate_streamed_sstables()) {
+                cg->trigger_compaction();
+            }
+        }
+    }
 }
 
 future<>

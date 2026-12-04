@@ -2043,11 +2043,13 @@ private:
 
         // Filter out sstables that require view building, to avoid a race between off-strategy
         // and view building. Refs: #11882
+        // Also filter out file-streamed sstables, which streaming integrates itself. The ones it
+        // already integrated may still be in the snapshot of the maintenance set taken here.
         auto get_reshape_candidates = [&t] () -> future<std::vector<sstables::shared_sstable>> {
             auto maintenance_set = co_await t.maintenance_sstable_set();
             co_return *maintenance_set->all()
                 | std::views::filter([](const sstables::shared_sstable &sst) {
-                        return !sst->requires_view_building();
+                        return !sst->requires_view_building() && !sst->is_file_streamed();
                 })
                 | std::ranges::to<std::vector>();
         };
@@ -2102,9 +2104,12 @@ private:
         }
     }
 
+    // Doesn't count file-streamed sstables, which off-strategy leaves alone.
     future<size_t> maintenance_set_size() const {
         auto maintenance_set = co_await _compacting_table->maintenance_sstable_set();
-        co_return maintenance_set->size();
+        co_return std::ranges::count_if(*maintenance_set->all(), [] (const sstables::shared_sstable& sst) {
+            return !sst->is_file_streamed();
+        });
     }
 protected:
     virtual future<compaction_manager::compaction_stats_opt> do_run() override {
