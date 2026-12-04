@@ -71,6 +71,8 @@ public:
 
     void on_write(const schema_ptr& s, const frozen_mutation& m) override;
 
+    bool serves(const schema& s, const sstring& index_name) const;
+
 private:
     lw_shared_ptr<index_info> find_index(const sstring& key) const;
     void refresh_indexes(const schema& s, bool start_builds);

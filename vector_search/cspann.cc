@@ -621,6 +621,10 @@ lw_shared_ptr<cspann_service::index_info> cspann_service::find_index(const sstri
     return nullptr;
 }
 
+bool cspann_service::serves(const schema& s, const sstring& index_name) const {
+    return find_index(s.ks_name() + "." + index_name) != nullptr;
+}
+
 future<> cspann_service::build(lw_shared_ptr<index_info> idx) {
     auto w = make_lw_shared<writer>();
     w->idx = idx;
