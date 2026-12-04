@@ -14,6 +14,7 @@
 #include "message/messaging_service.hh"
 #include "service/raft/raft_group_registry.hh"
 #include "service/strong_consistency/table_metrics.hh"
+#include "service/strong_consistency/write_batcher.hh"
 #include "service/topology_guard.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
 #include "utils/hash.hh"
@@ -189,6 +190,10 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         // coordinator retries a failed attempt on every replica, and the retry supersedes
         // the calls of the previous attempt that are still running.
         lw_shared_ptr<abort_source> migration_rpc_as;
+
+        // Batches the writes this replica coordinates as the group's leader. Shared, so an
+        // entry in flight can reach it after the coordinator that appended it is gone.
+        lw_shared_ptr<write_batcher> batcher = make_lw_shared<write_batcher>();
     };
 
     netw::messaging_service& _ms;
@@ -455,6 +460,15 @@ public:
         return *_state.server;
     }
 
+    write_batcher& batcher() const {
+        return *_state.batcher;
+    }
+
+    // Keeps the group from being torn down, like this raft_server does.
+    gate::holder hold_gate() const noexcept {
+        return _holder;
+    }
+
     // Can be null only after the table is dropped.
     lw_shared_ptr<table_request_stats> table_stats() const {
         return _state.metrics ? _state.metrics->request_stats() : nullptr;
@@ -473,6 +487,14 @@ public:
     };
     using begin_mutate_result = std::variant<timestamp_with_term, raft::not_a_leader, need_wait_for_leader>;
     begin_mutate_result begin_mutate(abort_source&);
+    // begin_mutate() for the write batcher: nullopt where begin_mutate() would redirect
+    // or wait. Never suspends.
+    std::optional<timestamp_with_term> try_begin_mutate();
+private:
+    // The current term, when this replica leads the group and leader_info describes it.
+    std::optional<raft::term_t> leading_term() const;
+    timestamp_with_term next_timestamp(raft::term_t term);
+public:
 
     // Possible results:
     //   ok - this node is the leader, proceed with read_barrier() locally

@@ -3953,7 +3953,7 @@ async def test_write_paused_across_leadership_change(manager: ScyllaClusterManag
             assert rows[0].v == 2
 
             # Assert that there was a retry on the previously-paused leader.
-            await leader_log.wait_for("add_entry, got retriable error.*Not a leader",
+            await leader_log.wait_for("add_entry, got retriable error not_a_leader",
                                       from_mark=mark, timeout=60)
 
             # Assert that no forwarding to a different node took place
@@ -4612,7 +4612,10 @@ async def test_truncate_in_one_batch_with_writes_survives_replay(manager: Scylla
     writes. Nothing is written after it and every node is killed: the replay floor from the
     batch headers is below the truncate, and the record alone has to keep the writes from
     going back to raft and being applied again."""
-    servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
+    # Enough entries in flight for every write to be appended before the truncate. With fewer,
+    # the writes queued for a batch would be appended after it, and survive it.
+    config = {"strongly_consistent_write_batch_max_in_flight": 100}
+    servers = await manager.servers_add(3, config=config, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
     (cql, hosts) = await manager.get_ready_cql(servers)
     host_ids = {await manager.get_host_id(s.server_id): s for s in servers}
 
@@ -4774,3 +4777,42 @@ async def test_repair_refused(manager: ScyllaClusterManager):
     for (log, mark), server in zip(zip(logs, marks), servers):
         matches = await log.grep(f"tablet repair .* tablet={sc_table_id}:", from_mark=mark)
         assert not matches, f"Repair for table_id={sc_table_id} on {server.ip_addr}"
+
+
+WRITE_BATCHES = 'scylla_strong_consistency_coordinator_write_batches'
+WRITE_BATCHED_WRITES = 'scylla_strong_consistency_coordinator_write_batched_writes'
+
+
+async def write_batch_counts(manager: ScyllaClusterManager, servers: list[ServerInfo]) -> Tuple[float, float]:
+    """The committed raft entries of writes appended on `servers`, and the writes in them."""
+    metrics = await gather_safely(*(manager.metrics.query(server.ip_addr) for server in servers))
+    return (sum(server_metrics.get(WRITE_BATCHES) or 0 for server_metrics in metrics),
+            sum(server_metrics.get(WRITE_BATCHED_WRITES) or 0 for server_metrics in metrics))
+
+
+async def test_concurrent_writes_are_batched(manager: ScyllaClusterManager):
+    """Concurrent writes to one raft group are appended several to an entry, and each
+    of them is applied with the value it wrote."""
+    servers = await manager.servers_add(3, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
+    cql, _ = await manager.get_ready_cql(servers)
+    writes = 300
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
+                                          "AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+        insert = cql.prepare(f"INSERT INTO {ks}.test (pk, c) VALUES (?, ?)")
+        batches_before, batched_before = await write_batch_counts(manager, servers)
+
+        # All in flight at once, while the leader keeps at most a few entries in flight.
+        await gather_safely(*(cql.run_async(insert, [pk, pk * 10]) for pk in range(writes)))
+
+        batches_after, batched_after = await write_batch_counts(manager, servers)
+        batches = batches_after - batches_before
+        batched = batched_after - batched_before
+        logger.info(f"{batched} writes in {batches} raft entries")
+        # Counted when the entry commits, so every acknowledged write is in the count.
+        assert batched >= writes
+        assert batches < writes, "no raft entry carried more than one write"
+
+        select = cql.prepare(f"SELECT c FROM {ks}.test WHERE pk = ?")
+        rows = await gather_safely(*(cql.run_async(select, [pk]) for pk in range(writes)))
+        assert [[row.c for row in result] for result in rows] == [[pk * 10] for pk in range(writes)]

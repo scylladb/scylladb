@@ -283,7 +283,7 @@ is recovered by replay.
 ### Truncate
 
 `TRUNCATE TABLE` on a strongly consistent table is serialized in each tablet's Raft log as
-a `truncate_command`, the alternative of `raft_command` next to `write_mutation`. The
+a `truncate_command`, the alternative of `raft_command` next to the writes. The
 group's leader stamps it with a write timestamp from the same generator as the writes
 (`truncated_at`). The entry's position in the log is the linearization point: applying it
 drops every write ordered before it and keeps every write ordered after it, which `apply()`
@@ -483,6 +483,47 @@ destroys the handles instead of detaching them, so the use counts drop and the
 segments can be reclaimed (SCYLLADB-3827). The same deletion then erases the
 group's row in `system.raft_groups`.
 
+# Write batching
+
+The leader of a raft group appends the writes it coordinates in batches: one raft entry,
+a `write_batch` alternative of `raft_command`, carries the frozen mutations of several
+writes. A batch amortizes the per-entry cost of raft and of the commitlog over its writes.
+The `write_batcher` of the group (`service/strong_consistency/write_batcher.hh`) forms
+the batches:
+
+- While fewer than `strongly_consistent_write_batch_max_in_flight` entries of the group are
+  appended and not committed, a write yields once and is then appended, with the writes
+  queued before it and during the yield. Each such write yields itself rather than wait for
+  another coordinator, which may run in a starved scheduling group.
+- Otherwise it is queued. When an entry commits, the coordinator of the first queued write
+  appends the queue as one entry, up to `strongly_consistent_write_batch_max_writes`
+  writes and `strongly_consistent_write_batch_max_bytes` bytes. A write that would take a
+  batch over the byte limit becomes an entry of its own, appended right after the batch.
+- The batcher takes the timestamp of each write right before it generates the write's
+  mutation, and appends the entry with nothing in between that suspends. So the log order
+  of the writes is their timestamp order, as for a write appended alone.
+
+The three options are live-updatable `scylla.yaml` options. `max_in_flight` defaults to 2.
+With 1, a write that finds an entry in flight waits for its commit before its own entry
+is appended. Above 2, the writes of a busy group spread over more entries: in local
+measurements the batches got smaller and the throughput lower than with 2.
+
+A batch shares its fate. An entry that is lost to a leadership change (`not_a_leader`,
+`dropped_entry`) sends all its writes back to their coordinators, which retry them with
+new timestamps. An entry whose outcome is unknown, or which fails, fails all its writes
+with the same error. A coordinator that times out while its write is queued drops the
+write, which is then never appended. One that times out after its write was appended
+reports a timeout, as for a write appended alone, and the write may still be committed.
+
+The coordinator that appends a batch generates the mutations of the other writes in it,
+in its own scheduling group. The entry is appended without an abort source, as it is not
+owned by any single write.
+
+Apply and commitlog replay apply the writes of a `write_batch` in order, each with its own
+schema. A node of a version before batching cannot decode a `write_batch` entry, so a
+cluster with strongly consistent tables can be neither mixed-version nor downgraded across
+this change. Strongly consistent tables are experimental.
+
 # Failed writes and driver retries
 
 A strongly consistent write that fails with a timeout, a server error or
@@ -521,15 +562,21 @@ The coordinator exports its metrics per scheduling group, under the
     the leader to be ready;
   - `stale_leader`: the local raft server names a leader that can't lead at the
     tablet's stage;
-  - `not_a_leader` and `dropped_entry`, writes only: `add_entry()` was refused.
+  - `not_a_leader` and `dropped_entry`, writes only: the raft entry of the write was refused
+    or lost;
+  - `lost_leadership`, writes only: this node lost the leadership while the write was
+    queued for a batch.
+- `write_batches` and `write_batched_writes`, the committed raft entries of writes, and the
+  writes in them, counted in the scheduling group of the coordinator that appended the
+  entry. Their ratio is the average number of writes per entry.
 - `write_node_bounces`, `write_shard_bounces`, `read_node_bounces` and
   `read_shard_bounces`, the requests redirected to another node or shard.
 
 The latency histograms are summed over the shards of a node. The summaries, counters and
 gauges are per shard.
 
-Each raft log entry that a state machine applies counts in `scylla_database_total_writes`,
-or in `scylla_database_total_writes_failed` if its apply fails.
+Each write of a raft log entry that a state machine applies counts in
+`scylla_database_total_writes`, or in `scylla_database_total_writes_failed` if its apply fails.
 
 The raft servers and RPC modules of a table's tablets on a shard share one set of
 counters, exported under the `scylla_strong_consistency_raft_` prefix with the `ks` and
@@ -583,7 +630,7 @@ log order like any write. They are *not* carried as mutations, though: each mark
 as a column of the group's own row in `system.raft_groups`, whose partition key contains
 the shard hosting the group, and replicas may host the same group on different shards. A single
 mutation could therefore not serve all of them, so `raft_command` is a variant
-(`write_mutation`, `resize_marker`) and every replica builds its own mutation when it applies
+(`write_batch`, `resize_marker`, ...) and every replica builds its own mutation when it applies
 the entry. The marker carries the timestamp of its cell, taken by the leader which appended it,
 so every replica and every replay writes the same cell. The kind of resize in progress comes from
 the tablet metadata, not from the markers.

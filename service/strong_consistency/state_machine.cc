@@ -86,6 +86,30 @@ public:
         }
     }
 
+    future<> apply_write(schema_store& schemas, frozen_mutation& mut, raft::index_t idx) {
+        utils::latency_counter apply_timer;
+        apply_timer.start();
+        auto schema = co_await schemas.resolve_and_upgrade(mut);
+        // Taken after the schema resolution, which may yield on the
+        // group0 barrier.
+        auto commitlog_pin = _persistence.pin_target_table_for_apply(idx);
+        if (utils::get_local_injector().enter("strong_consistency_state_machine_abort_before_apply_in_memory")) {
+            throw std::runtime_error("strong_consistency_state_machine_abort_before_apply_in_memory");
+        }
+        // Concurrent apply_in_memory() calls can complete out of order under memory pressure
+        // (suspended at run_when_memory_available()), making mutations visible out of Raft log order.
+        // Therefore we must await each apply_in_memory() sequentially to preserve Raft log order.
+        // apply_in_memory() skips the write counters of database::apply(), so count here.
+        try {
+            co_await _db.apply_in_memory(mut, std::move(schema), std::move(commitlog_pin), db::no_timeout, db::noop_large_data_guardrail::instance());
+        } catch (...) {
+            ++_db.get_stats().total_writes_failed;
+            throw;
+        }
+        ++_db.get_stats().total_writes;
+        _stats->apply_latency.add(apply_timer.stop().latency());
+    }
+
     future<> apply(raft::log_entry_ptr_list command) override {
         static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
         try {
@@ -106,8 +130,6 @@ public:
             // E.g., for writes A-B-C-D, a reader must observe
             // them in that order and never see A-C or A-D skipping intermediate values.
             for (size_t i = 0; i < command.size(); ++i) {
-                utils::latency_counter lc;
-                lc.start();
                 auto cmd = detail::deserialize_raft_command(command[i]);
                 if (const auto* marker = std::get_if<resize_marker>(&cmd.change)) {
                     logger.log(log_level::trace, rate_limit, "apply(): applying the {} marker of group {}",
@@ -130,26 +152,14 @@ public:
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
-                auto& mut = std::get<write_mutation>(cmd.change).mutation;
-                auto schema = co_await schemas.resolve_and_upgrade(mut);
-                // Taken after the schema resolution, which may yield on the
-                // group0 barrier.
-                auto commitlog_pin = _persistence.pin_target_table_for_apply(command[i]->idx);
-                if (utils::get_local_injector().enter("strong_consistency_state_machine_abort_before_apply_in_memory")) {
-                    throw std::runtime_error("strong_consistency_state_machine_abort_before_apply_in_memory");
+                if (auto* write = std::get_if<write_mutation>(&cmd.change)) {
+                    co_await apply_write(schemas, write->mutation, command[i]->idx);
+                } else {
+                    // The writes of one entry, applied in order like consecutive entries.
+                    for (auto& mut : std::get<write_batch>(cmd.change).mutations) {
+                        co_await apply_write(schemas, mut, command[i]->idx);
+                    }
                 }
-                // Concurrent apply_in_memory() calls can complete out of order under memory pressure
-                // (suspended at run_when_memory_available()), making mutations visible out of Raft log order.
-                // Therefore we must await each apply_in_memory() sequentially to preserve Raft log order.
-                // apply_in_memory() skips the write counters of database::apply(), so count here.
-                try {
-                    co_await _db.apply_in_memory(mut, std::move(schema), std::move(commitlog_pin), db::no_timeout, db::noop_large_data_guardrail::instance());
-                } catch (...) {
-                    ++_db.get_stats().total_writes_failed;
-                    throw;
-                }
-                ++_db.get_stats().total_writes;
-                _stats->apply_latency.add(lc.stop().latency());
                 _persistence.note_applied(command[i]->idx);
             }
         } catch (replica::no_such_column_family&) {

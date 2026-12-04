@@ -186,8 +186,8 @@ auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
     if (leader != _state.server->id()) {
         return raft::not_a_leader{leader};
     }
-    const auto term = _state.server->get_current_term();
-    if (!_state.leader_info || _state.leader_info->term != term) {
+    const auto term = leading_term();
+    if (!term) {
         // We are the leader, but the leader_info_updater fiber hasn't processed
         // the state change yet (leader_info is either empty or stale).
         //
@@ -203,9 +203,36 @@ auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
         // so callers wait on leader_info_cond until their own deadline fires.
         return need_wait_for_leader{wait_with_abort_source(_state.leader_info_cond, as)};
     }
+    return next_timestamp(*term);
+}
+
+std::optional<raft::term_t> raft_server::leading_term() const {
+    if (injected_stale_leader()) {
+        return std::nullopt;
+    }
+    const auto leader = _state.server->current_leader();
+    if (!leader || leader != _state.server->id()) {
+        return std::nullopt;
+    }
+    const auto term = _state.server->get_current_term();
+    if (!_state.leader_info || _state.leader_info->term != term) {
+        return std::nullopt;
+    }
+    return term;
+}
+
+auto raft_server::next_timestamp(raft::term_t term) -> timestamp_with_term {
     const auto new_ts = std::max(leader_clock_now(), _state.leader_info->last_timestamp + 1);
     _state.leader_info->last_timestamp = new_ts;
     return timestamp_with_term{new_ts, term};
+}
+
+auto raft_server::try_begin_mutate() -> std::optional<timestamp_with_term> {
+    const auto term = leading_term();
+    if (!term) {
+        return std::nullopt;
+    }
+    return next_timestamp(*term);
 }
 
 auto raft_server::begin_read(abort_source& as) -> begin_read_result {
@@ -444,6 +471,9 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         }
         _raft_gr.destroy_server(id);
         state.server = nullptr;
+        // The gate waited for the entries of the aborted server, but the batcher may not
+        // have counted their completion yet. It must not count in the next incarnation.
+        state.batcher = make_lw_shared<write_batcher>();
         // The hold is for the server which bounced; a restarted one starts clean.
         state.priority_members_hold.cancel();
         state.leadership_gains.clear();
