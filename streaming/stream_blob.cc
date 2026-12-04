@@ -824,6 +824,10 @@ tablet_stream_files(netw::messaging_service& ms, std::list<stream_blob_info> sou
 
 
 future<stream_files_response> tablet_stream_files_handler(replica::database& db, db::view::view_building_worker& vbw, netw::messaging_service& ms, streaming::stream_files_request req) {
+    return tablet_stream_files_handler(db, ms, std::move(req), {});
+}
+
+future<stream_files_response> tablet_stream_files_handler(replica::database& db, netw::messaging_service& ms, streaming::stream_files_request req, storage_snapshot_fn take_snapshot) {
     stream_files_response resp;
     auto& table = db.find_column_family(req.table);
     auto table_stream_op = table.stream_in_progress();
@@ -834,6 +838,9 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
     bool is_logstor_table = table.uses_logstor();
 
     if (is_logstor_table) {
+        if (take_snapshot) {
+            throw std::runtime_error(format("stream_logstor_segments[{}] The segments of a logstor table can't be picked by the caller", req.ops_id));
+        }
         auto segments = co_await table.take_logstor_snapshot(req.range);
         // Tests hold this across topology operations; an expired wait aborts the node.
         co_await utils::get_local_injector().inject("wait_before_tablet_stream_files_after_snapshot", utils::wait_for_message(std::chrono::minutes(5)));
@@ -848,7 +855,12 @@ future<stream_files_response> tablet_stream_files_handler(replica::database& db,
         blogger.debug("stream_logstor_segments[{}] Started sending segment_nr={} range={}",
                 req.ops_id, segments.size(), req.range);
     } else {
-        auto sstables = co_await table.take_storage_snapshot(req.range);
+        utils::chunked_vector<sstables::sstable_files_snapshot> sstables;
+        if (take_snapshot) {
+            sstables = co_await take_snapshot(table, req.range);
+        } else {
+            sstables = co_await table.take_storage_snapshot(req.range);
+        }
         co_await utils::get_local_injector().inject("wait_before_tablet_stream_files_after_snapshot", utils::wait_for_message(std::chrono::minutes(5)));
         if (auto shadowed_file = utils::get_local_injector().inject_parameter<std::string_view>("order_sstables_for_streaming", "shadowed_file");
                 shadowed_file && sstables.size() == 3) {

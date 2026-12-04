@@ -797,6 +797,41 @@ SEASTAR_THREAD_TEST_CASE(test_storage_snapshot_callback) {
     }).get();
 }
 
+SEASTAR_THREAD_TEST_CASE(test_stream_files_picked_by_caller) {
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& db = env.local_db();
+        env.execute_cql("CREATE KEYSPACE ks_snap_pick WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'initial': 1};").get();
+        env.execute_cql("CREATE TABLE ks_snap_pick.cf (pk text PRIMARY KEY, v int);").get();
+        for (int i = 0; i < 10; i++) {
+            env.execute_cql(format("INSERT INTO ks_snap_pick.cf (pk, v) VALUES ('key_{}', {});", i, i * 10)).get();
+        }
+        auto& table = db.find_column_family("ks_snap_pick", "cf");
+        table.flush().get();
+        const auto schema = table.schema();
+
+        streaming::stream_files_request req;
+        req.ops_id = streaming::file_stream_id::create_random_id();
+        req.keyspace_name = schema->ks_name();
+        req.table_name = schema->cf_name();
+        req.table = schema->id();
+        req.range = dht::token_range::make_open_ended_both_sides();
+        req.targets = {streaming::node_and_shard{db.get_token_metadata().get_my_id(), 0}};
+        req.topo_guard = service::null_topology_guard;
+
+        // The caller picks nothing, so none of the table's sstables is sent.
+        bool asked = false;
+        const auto resp = streaming::tablet_stream_files_handler(db, env.get_messaging_service().local(), req,
+                [&] (replica::table& t, dht::token_range) -> future<utils::chunked_vector<sstables::sstable_files_snapshot>> {
+            BOOST_REQUIRE(&t == &table);
+            asked = true;
+            co_return utils::chunked_vector<sstables::sstable_files_snapshot>();
+        }).get();
+        BOOST_REQUIRE(asked);
+        BOOST_REQUIRE_EQUAL(resp.stream_bytes, 0);
+    }).get();
+}
+
 // S3 variants: exercise reading SSTables from object storage.  Corruption
 // tests are omitted because the corruption helpers use local-filesystem I/O.
 SEASTAR_THREAD_TEST_CASE(test_sstable_stream_compressed_s3, *boost::unit_test::precondition(tests::has_scylla_test_env)

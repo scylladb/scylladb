@@ -16,7 +16,9 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/future.hh>
 #include <seastar/rpc/rpc_types.hh>
+#include <seastar/util/noncopyable_function.hh>
 #include "utils/UUID.hh"
+#include "utils/chunked_vector.hh"
 #include "dht/i_partitioner.hh"
 #include "bytes.hh"
 #include "replica/database_fwd.hh"
@@ -36,6 +38,10 @@ namespace db {
 namespace view {
 class view_building_worker;
 }
+}
+
+namespace sstables {
+struct sstable_files_snapshot;
 }
 
 namespace streaming {
@@ -201,6 +207,13 @@ public:
 // For object-storage tables, it takes a snapshot and sends per-SSTable
 // CLONE_SSTABLE RPCs instead of byte-streaming via STREAM_BLOB.
 future<stream_files_response> tablet_stream_files_handler(replica::database& db, db::view::view_building_worker& vbw, netw::messaging_service& ms, streaming::stream_files_request req);
+
+// Takes the sstables which a file stream of the range sends.
+using storage_snapshot_fn = noncopyable_function<future<utils::chunked_vector<sstables::sstable_files_snapshot>>(replica::table&, dht::token_range)>;
+
+// Same as above, for a caller which serves a verb of its own: sends the sstables which
+// take_snapshot returns in place of every sstable of req.range.
+future<stream_files_response> tablet_stream_files_handler(replica::database& db, netw::messaging_service& ms, streaming::stream_files_request req, storage_snapshot_fn take_snapshot);
 
 // The handler for the CLONE_SSTABLE verb. The destination node performs a
 // server-side S3/GCS CopyObject for a single SSTable and loads the clone.
