@@ -703,7 +703,7 @@ future<> cspann_service::build(lw_shared_ptr<index_info> idx) {
         }
         co_await flush();
         if (w->dropped) {
-            cslog.info("{}: build stopped after {} rows, the index was dropped", idx->key(), count);
+            cslog.info("{}: build stopped after {} rows", idx->key(), count);
         } else {
             cslog.info("{}: built from {} rows", idx->key(), count);
         }
