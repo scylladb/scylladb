@@ -8,9 +8,7 @@
 
 #include "service/strong_consistency/raft_resize_tracker.hh"
 
-#include "cql3/untyped_result_set.hh"
-#include "cql3/query_processor.hh"
-#include "db/system_keyspace.hh"
+#include <seastar/core/on_internal_error.hh>
 
 namespace service::strong_consistency {
 
@@ -22,42 +20,29 @@ future<> raft_resize_tracker::stop() {
     return make_ready_future<>();
 }
 
-void raft_resize_tracker::set_replacement_groups(raft::group_id parent_gid, const utils::small_vector<raft::group_id, 2>& new_gids) {
-    _resize_states.try_emplace(parent_gid).first->second.replacement_groups = new_gids;
-    for (const auto new_gid : new_gids) {
-        _child_to_parent[new_gid] = parent_gid;
+void raft_resize_tracker::set_children(raft::group_id parent_gid, const utils::small_vector<raft::group_id, 2>& child_gids) {
+    _resize_states.try_emplace(parent_gid).first->second.children = child_gids;
+    for (const auto child_gid : child_gids) {
+        _child_to_parent[child_gid] = parent_gid;
     }
 }
 
-future<> raft_resize_tracker::restore_applied_markers(raft::group_id parent_gid) {
-    // The caller has established from the tablet metadata that the parent is being resized. After
-    // a restart this is the first we hear of it, so we create the state.
-    _resize_states.try_emplace(parent_gid);
-
-    // The markers live in the parent's own row, which is on the shard hosting it - this one. A
-    // marker's cell carries the marker's timestamp as its write time, so the row gives back the
-    // markers as they were applied.
-    static const auto load_cql = format("SELECT start_resize, end_resize, WRITETIME(start_resize) AS start_ts, "
-            "WRITETIME(end_resize) AS end_ts FROM system.{} WHERE shard = ? AND group_id = ? LIMIT 1",
-            db::system_keyspace::RAFT_GROUPS);
-    auto rs = co_await _sys_ks.query_processor().execute_internal(load_cql,
-            {int16_t(this_shard_id()), parent_gid.id}, cql3::query_processor::cache_internal::yes);
-    if (rs->empty()) {
-        // No marker applied yet, the resize is still in its first phase.
-        co_return;
+void raft_resize_tracker::restore_markers(raft::group_id parent_gid, std::optional<api::timestamp_type> start_resize,
+        std::optional<api::timestamp_type> end_resize) {
+    if (!start_resize && !end_resize) {
+        return;
     }
-
-    const auto& row = rs->one();
-    if (row.has("start_resize")) {
+    _resize_states.try_emplace(parent_gid);
+    if (start_resize) {
         mark_resize_phase(parent_gid, resize_marker{
             .kind = resize_marker_kind::start_resize,
-            .timestamp = row.get_as<api::timestamp_type>("start_ts"),
+            .timestamp = *start_resize,
         });
     }
-    if (row.has("end_resize")) {
+    if (end_resize) {
         mark_resize_phase(parent_gid, resize_marker{
             .kind = resize_marker_kind::end_resize,
-            .timestamp = row.get_as<api::timestamp_type>("end_ts"),
+            .timestamp = *end_resize,
         });
     }
 }
@@ -95,7 +80,8 @@ void raft_resize_tracker::erase_resize_state(raft::group_id parent_gid) {
         return;
     }
     if (!it->second.end_resize) {
-        // The resize ended early: the node is shutting down, or the table was dropped.
+        // The resize ended early: the node is shutting down, the table was dropped, or the parent
+        // left this shard while the node was down.
         logger.debug("group {}: resize ended before end_resize was applied", parent_gid);
     }
     _resize_states.erase(it);
@@ -115,8 +101,20 @@ void raft_resize_tracker::erase_group(raft::group_id gid) {
     _child_to_parent.erase(it);
 }
 
-bool raft_resize_tracker::is_resizing(raft::group_id parent_gid) const {
-    return _resize_states.contains(parent_gid);
+void raft_resize_tracker::finalize_resize(raft::group_id child_gid) {
+    const auto it = _child_to_parent.find(child_gid);
+    if (it == _child_to_parent.end()) {
+        return;
+    }
+    logger.debug("group {}: the resize of its parent {} is finalized", child_gid, it->second);
+    // The parent's teardown, which drops its state, is scheduled only by the update() which
+    // finalizes the resize, after this call.
+    const auto state_it = _resize_states.find(it->second);
+    if (state_it == _resize_states.end()) {
+        on_internal_error(logger, format("finalize_resize({}): its parent {} has no resize state", child_gid, it->second));
+    }
+    state_it->second.children.clear();
+    _child_to_parent.erase(it);
 }
 
 api::timestamp_type raft_resize_tracker::max_marker_timestamp(raft::group_id parent_gid) const {
@@ -132,10 +130,10 @@ std::optional<raft::group_id> raft_resize_tracker::get_parent_group(raft::group_
     return std::nullopt;
 }
 
-utils::small_vector<raft::group_id, 2> raft_resize_tracker::get_replacement_groups(raft::group_id parent_gid) const {
+utils::small_vector<raft::group_id, 2> raft_resize_tracker::get_children(raft::group_id parent_gid) const {
     auto it = _resize_states.find(parent_gid);
     if (it != _resize_states.end()) {
-        return it->second.replacement_groups;
+        return it->second.children;
     }
     return {};
 }

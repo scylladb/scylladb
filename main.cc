@@ -2152,7 +2152,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             checkpoint(stop_signal, "initializing Raft resize tracker");
             sharded<service::strong_consistency::raft_resize_tracker> raft_resize_tracker;
-            raft_resize_tracker.start(std::ref(sys_ks)).get();
+            raft_resize_tracker.start().get();
             auto stop_raft_resize_tracker = defer_verbose_shutdown("Raft resize tracker", [&] {
                 raft_resize_tracker.stop().get();
             });

@@ -8,14 +8,11 @@
 
 #pragma once
 
+#include <optional>
 #include <unordered_map>
 #include "raft/raft.hh"
 #include "schema/schema_fwd.hh"
 #include "service/strong_consistency/state_machine.hh"
-
-namespace db {
-class system_keyspace;
-}
 
 namespace service::strong_consistency {
 
@@ -42,7 +39,7 @@ struct raft_resize_state {
     api::timestamp_type max_marker_timestamp = api::min_timestamp;
 
     // The children which replace the parent.
-    utils::small_vector<raft::group_id, 2> replacement_groups;
+    utils::small_vector<raft::group_id, 2> children;
 };
 
 // Owns the state of every tablet resize the groups hosted on this shard take part in.
@@ -52,30 +49,25 @@ struct raft_resize_state {
 // reach it without depending on the raft servers being up.
 class raft_resize_tracker {
     // Maps every child recorded on this replica to its parent. Each entry is owned by the child
-    // group alone. It is dropped by the child's own teardown, or by update() observing that the
-    // group now serves a tablet of its own, i.e. that the resize was finalized. Erasing a parent's
-    // state leaves the mappings of its children to their owners.
+    // group alone. It is dropped by the child's own teardown, or by finalize_resize(). Erasing a
+    // parent's state leaves the mappings of its children to their owners.
     std::unordered_map<raft::group_id, raft::group_id> _child_to_parent;
     std::unordered_map<raft::group_id, raft_resize_state> _resize_states;
-    db::system_keyspace& _sys_ks;
 
     void erase_resize_state(raft::group_id parent_gid);
 
 public:
-    raft_resize_tracker(db::system_keyspace& sys_ks)
-        : _sys_ks(sys_ks)
-    {}
-
     future<> stop();
 
     // Records the children which replace `parent_gid` on this replica, as read from the tablet
     // metadata. Creates the state if there is none yet.
-    void set_replacement_groups(raft::group_id parent_gid, const utils::small_vector<raft::group_id, 2>& new_gids);
+    void set_children(raft::group_id parent_gid, const utils::small_vector<raft::group_id, 2>& child_gids);
 
-    // Restores which markers the parent has already applied, and the timestamp of end_resize, from
-    // its system.raft_groups row, which a replica restarting mid-resize needs. Creates the state if
-    // there is none yet.
-    future<> restore_applied_markers(raft::group_id parent_gid);
+    // Restores the markers the parent `parent_gid` applied before a restart, as read from its
+    // system.raft_groups row by groups_manager::start() before any group starts. Creates the state
+    // if any marker was applied: a parent with no marker applied gets it from set_children().
+    void restore_markers(raft::group_id parent_gid, std::optional<api::timestamp_type> start_resize,
+            std::optional<api::timestamp_type> end_resize);
 
     // Records that the parent `parent_gid` reached the resize phase `marker.kind`, stamped with
     // `marker.timestamp`. A marker of a resize with no state here is ignored rather than creating
@@ -86,14 +78,14 @@ public:
     void mark_resize_phase(raft::group_id parent_gid, const resize_marker& marker);
 
     // Drops `gid`'s part in its resize: a parent's whole state, or a child's mapping to its parent.
-    // Called by the group's teardown, and by groups_manager::update() once a child serves a tablet
-    // of its own.
+    // Called by the group's teardown.
     void erase_group(raft::group_id gid);
 
-    // Returns true if this replica knows that the given group is being resized. False either
-    // because the group is not being resized, or because this replica has not learnt of the resize
-    // yet. The caller cannot tell the two apart and must treat both as "not ready".
-    bool is_resizing(raft::group_id parent_gid) const;
+    // Called by groups_manager::update() once `child_gid` serves a tablet of its own, i.e. once
+    // the resize which created it was finalized. Drops the child's mapping and the parent's
+    // children, so that get_children() no longer returns them; the parent's markers stay until
+    // its teardown, which needs them. A no-op if `child_gid` is not a child here.
+    void finalize_resize(raft::group_id child_gid);
 
     // Returns the highest timestamp of a marker `parent_gid` has applied here, or api::min_timestamp
     // if it applied none or is not being resized.
@@ -102,8 +94,9 @@ public:
     // Returns the parent of `child_gid`, or nullopt if it is not a child of a resize.
     std::optional<raft::group_id> get_parent_group(raft::group_id child_gid) const;
 
-    // Returns the children which replace `parent_gid`, or none if it is not being resized.
-    utils::small_vector<raft::group_id, 2> get_replacement_groups(raft::group_id parent_gid) const;
+    // Returns the children which replace `parent_gid`, or none if it is not being resized or its
+    // resize was finalized.
+    utils::small_vector<raft::group_id, 2> get_children(raft::group_id parent_gid) const;
 };
 
 } // namespace service::strong_consistency

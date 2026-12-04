@@ -184,6 +184,24 @@ future<> raft_groups_storage::erase_persisted_state(cql3::query_processor& qp, r
     rgslog.info("erase_persisted_state: erased the persisted raft state of group {} on shard {}", gid, shard);
 }
 
+future<utils::chunked_vector<raft_groups_storage::group_boot_state>> raft_groups_storage::load_group_boot_states(
+        cql3::query_processor& qp, shard_id shard) {
+    static const auto load_cql = format("SELECT group_id, WRITETIME(start_resize) AS start_ts, WRITETIME(end_resize) AS end_ts "
+            "FROM system.{} WHERE shard = ? ALLOW FILTERING",
+            db::system_keyspace::RAFT_GROUPS);
+    const auto rows = co_await qp.execute_internal(load_cql, {int16_t(shard)}, cql3::query_processor::cache_internal::yes);
+    utils::chunked_vector<group_boot_state> ret;
+    ret.reserve(rows->size());
+    for (const auto& row : *rows) {
+        ret.push_back(group_boot_state{
+            .group_id = raft::group_id{row.get_as<utils::UUID>("group_id")},
+            .start_resize_timestamp = row.get_opt<api::timestamp_type>("start_ts"),
+            .end_resize_timestamp = row.get_opt<api::timestamp_type>("end_ts"),
+        });
+    }
+    co_return ret;
+}
+
 future<truncate_record> raft_groups_storage::load_truncate_record(cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     co_return (co_await load_descriptor(qp, gid, shard)).truncate;
 }

@@ -589,12 +589,12 @@ so every replica and every replay writes the same cell. The kind of resize in pr
 the tablet metadata, not from the markers.
 
 `service::strong_consistency::raft_resize_tracker` holds, per shard, which markers the parent of
-every resize the replica takes part in has applied. It is reloaded from `system.raft_groups`
-before the parent's Raft server is created: after a restart the parent's committed entries are
-applied by commitlog replay rather than by `state_machine::apply()`, so nothing else would record
-the markers. The state is created when the replica learns of the resize, from the tablet
-metadata or from the markers after a restart, and dropped by the teardown of the parent's Raft
-server.
+every resize the replica takes part in has applied. `groups_manager::start()` reloads it from
+`system.raft_groups` before any Raft server is created: after a restart the parent's committed
+entries are applied by commitlog replay rather than by `state_machine::apply()`, so nothing else
+would record the markers. The state is created when the replica learns of the resize, from the
+tablet metadata or from the markers after a restart, and dropped by the teardown of the parent's
+Raft server.
 
 # Leader placement
 
@@ -716,17 +716,19 @@ which timestamped the writes already in the parent's log.
 
 For as long as the resize is in progress, a child therefore has a single preferred leader, which
 is the leader of its parent. A child has no preferred leader while its parent has no leader.
-`groups_manager::colocate_leader()` sets it.
 
 No tablet migration runs during a resize, so a child has the replicas of its parent, and the
 parent's leader can always lead the child.
 
 `groups_manager::update()` sets the preferred leader before it starts a child, because the
-preferred leader of a fresh group starts as a candidate right away. From then on a fiber per
-shard, `groups_manager::leader_colocator()`, sets the preferred leaders of the children of a
-parent whenever the leader of the parent changes. The fiber cannot read the leader of the parent
-while an operation on the Raft server of the parent, such as its start, is in progress. It then
-tries again on every tick until it can.
+preferred leader of a fresh group starts as a candidate right away. It reads the leader of the
+parent from the parent's Raft server, if the parent has one. From then on the
+`leader_info_updater()` fiber of the parent sets the preferred leaders of the children whenever
+it wakes up, which it does whenever the replica learns of a new leader of the parent. That also
+covers a parent whose server was not started yet when `update()` started the children: the first
+pass of the fiber of the started parent sets them. Once `update()` sees the resize finalized, it
+drops the children of the parent from the tracker before it gives them preferred leaders of
+their own, so the fiber no longer sets them.
 
 The guard which withdraws the list of a group whose leadership keeps moving back and forth
 skips the children. The leadership of a child without a preferred leader stays on the replica
