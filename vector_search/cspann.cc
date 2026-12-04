@@ -12,6 +12,7 @@
 #include "cql3/util.hh"
 #include "db/schema_tables.hh"
 #include "dht/i_partitioner.hh"
+#include "exceptions/exceptions.hh"
 #include "index/secondary_index_manager.hh"
 #include "index/vector_index.hh"
 #include "mutation/frozen_mutation.hh"
@@ -49,6 +50,7 @@ constexpr size_t build_batch_size = 1024;
 constexpr size_t build_page_size = 1000;
 constexpr size_t read_concurrency = 16;
 constexpr size_t ann_concurrency = 4;
+const sstring tree_comment = "C-SPANN tree of a vector index";
 
 sstring tree_table_name(const sstring& index_name) {
     return index_name + "_cspann";
@@ -64,7 +66,12 @@ schema_ptr make_tree_schema(const sstring& ks_name, const sstring& index_name) {
             .with_column("root", long_type, column_kind::static_column)
             .with_column("next_node", long_type, column_kind::static_column)
             .with_column("code", bytes_type)
+            .set_comment(tree_comment)
             .build();
+}
+
+bool has_tree(const replica::database& db, const sstring& ks_name, const sstring& index_name) {
+    return db.has_schema(ks_name, tree_table_name(index_name)) && db.find_schema(ks_name, tree_table_name(index_name))->comment() == tree_comment;
 }
 
 bytes node_to_bytes(int64_t node) {
@@ -743,8 +750,12 @@ void cspann_service::on_before_update_column_family(
     auto old_indexes = vector_indexes_of(old_schema);
     auto& ksm = *_db.find_keyspace(new_schema.ks_name()).metadata();
     for (const auto& idx : new_indexes) {
-        if (has_index_named(old_indexes, idx->name) || _db.has_schema(idx->ks_name, tree_table_name(idx->name))) {
+        if (has_index_named(old_indexes, idx->name)) {
             continue;
+        }
+        if (_db.has_schema(idx->ks_name, tree_table_name(idx->name))) {
+            throw exceptions::invalid_request_exception(seastar::format("Cannot create the C-SPANN tree of index {}.{} because a table of name {}.{} already exists",
+                    idx->ks_name, idx->name, idx->ks_name, tree_table_name(idx->name)));
         }
         auto tree_schema = make_tree_schema(idx->ks_name, idx->name);
         auto muts = db::schema_tables::make_create_table_mutations(tree_schema, ts);
@@ -752,7 +763,7 @@ void cspann_service::on_before_update_column_family(
         _db.get_notifier().before_create_column_family_in_notification(ksm, *tree_schema, mutations, ts);
     }
     for (const auto& idx : old_indexes) {
-        if (has_index_named(new_indexes, idx->name) || !_db.has_schema(idx->ks_name, tree_table_name(idx->name))) {
+        if (has_index_named(new_indexes, idx->name) || !has_tree(_db, idx->ks_name, idx->name)) {
             continue;
         }
         auto tree_schema = _db.find_schema(idx->ks_name, tree_table_name(idx->name));
@@ -764,7 +775,7 @@ void cspann_service::on_before_update_column_family(
 
 void cspann_service::on_before_drop_column_family(const schema& s, utils::chunked_vector<mutation>& mutations, api::timestamp_type ts) {
     for (const auto& idx : vector_indexes_of(s)) {
-        if (!_db.has_schema(idx->ks_name, tree_table_name(idx->name))) {
+        if (!has_tree(_db, idx->ks_name, idx->name)) {
             continue;
         }
         auto tree_schema = _db.find_schema(idx->ks_name, tree_table_name(idx->name));
