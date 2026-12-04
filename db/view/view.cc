@@ -2450,6 +2450,11 @@ void view_builder::reshard(
         if (!opt_range) {
             continue; // Treat it as a new table.
         }
+        if (opt_range->start() && opt_range->end() && opt_range->start()->value() == opt_range->end()->value()) {
+            // The old shards built only one token in common. load_view_status() reads
+            // first_token == next_token as a completed build, so start over.
+            continue;
+        }
         auto start_bound = opt_range->start() ? std::move(opt_range->start()->value()) : dht::minimum_token();
         auto end_bound = opt_range->end() ? std::move(opt_range->end()->value()) : dht::minimum_token();
         auto s = view_build_init_status{std::move(view), std::move(start_bound), std::move(end_bound)};
