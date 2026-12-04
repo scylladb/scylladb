@@ -50,9 +50,10 @@ private:
     std::unordered_map<sstring, lw_shared_ptr<writer>> _writers;
     gate _gate;
     semaphore _ann_semaphore;
+    vector_store_client& _vsc;
 
 public:
-    cspann_service(cql3::query_processor& qp, replica::database& db, service::migration_notifier& mn);
+    cspann_service(cql3::query_processor& qp, replica::database& db, service::migration_notifier& mn, vector_store_client& vsc);
     ~cspann_service();
 
     future<> start();

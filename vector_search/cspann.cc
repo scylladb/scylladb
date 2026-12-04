@@ -540,11 +540,12 @@ future<> split_oversized(cql3::query_processor& qp, replica::database& db, write
 
 } // namespace
 
-cspann_service::cspann_service(cql3::query_processor& qp, replica::database& db, service::migration_notifier& mn)
+cspann_service::cspann_service(cql3::query_processor& qp, replica::database& db, service::migration_notifier& mn, vector_store_client& vsc)
     : _qp(qp)
     , _db(db)
     , _mn(mn)
-    , _ann_semaphore(ann_concurrency) {
+    , _ann_semaphore(ann_concurrency)
+    , _vsc(vsc) {
 }
 
 cspann_service::~cspann_service() = default;
@@ -572,7 +573,7 @@ void cspann_service::refresh_indexes(const schema& s, bool start_builds) {
     if (start_builds && this_shard_id() == 0) {
         auto old = _indexes.find(s.id());
         for (const auto& idx : indexes) {
-            if (old == _indexes.end() || !has_index_named(old->second, idx->name)) {
+            if ((old == _indexes.end() || !has_index_named(old->second, idx->name)) && _vsc.is_disabled()) {
                 (void)with_gate(_gate, [this, idx] {
                     return build(idx);
                 });
@@ -717,7 +718,7 @@ future<> cspann_service::insert_from_write(sstring writer_key, bytes child, cspa
 
 void cspann_service::on_write(const schema_ptr& s, const frozen_mutation& fm) {
     auto it = _indexes.find(s->id());
-    if (it == _indexes.end()) {
+    if (it == _indexes.end() || !_vsc.is_disabled()) {
         return;
     }
     auto m = fm.unfreeze(s);
@@ -754,7 +755,7 @@ void cspann_service::on_before_update_column_family(
     auto old_indexes = vector_indexes_of(old_schema);
     auto& ksm = *_db.find_keyspace(new_schema.ks_name()).metadata();
     for (const auto& idx : new_indexes) {
-        if (has_index_named(old_indexes, idx->name)) {
+        if (has_index_named(old_indexes, idx->name) || !_vsc.is_disabled()) {
             continue;
         }
         if (_db.has_schema(idx->ks_name, tree_table_name(idx->name))) {

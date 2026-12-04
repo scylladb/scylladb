@@ -2492,7 +2492,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             static sharded<vector_search::cspann_service> cspann;
             if (vector_store_client.local().is_disabled()) {
                 checkpoint(stop_signal, "starting C-SPANN vector indexes");
-                cspann.start(std::ref(qp), std::ref(db), std::ref(mm_notifier)).get();
+                cspann.start(std::ref(qp), std::ref(db), std::ref(mm_notifier), std::ref(vector_store_client)).get();
                 cspann.invoke_on_all(&vector_search::cspann_service::start).get();
                 vector_store_client.invoke_on_all([] (vector_search::vector_store_client& vsc) {
                     vsc.plug_cspann(&cspann.local());
