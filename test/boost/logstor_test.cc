@@ -2553,8 +2553,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_needing_more_outputs_than_the_r
         .segment_size = segment_size,
         .disk_size = segment_count * segment_size,
     });
-    // A space floor of a quarter of the disk lets a compaction take 32 segments.
-    cfg.segment_manager_cfg.compaction_space_floor = utils::updateable_value<double>(0.25);
 
     shared_logstor_cache cache;
     logstor ls(std::move(cfg), cache.shared_tracker);
