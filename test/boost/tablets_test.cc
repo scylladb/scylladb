@@ -3587,6 +3587,8 @@ SEASTAR_THREAD_TEST_CASE(test_no_intranode_migration_on_draining_node) {
 
         abort_source as;
         auto guard = e.get_raft_group0_client().start_operation(as).get();
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+        size_t migrations = 0;
         rebalance_tablets_as_in_progress(e, topo.get_shared_load_stats(), [&] (const migration_plan& plan) {
             // Verify no intra-node migrations on the draining host.
             for (auto&& mig : plan.migrations()) {
@@ -3594,9 +3596,11 @@ SEASTAR_THREAD_TEST_CASE(test_no_intranode_migration_on_draining_node) {
                 if (mig.src->host == host1) {
                     BOOST_REQUIRE_NE(mig.dst->host, host1);
                 }
+                ++migrations;
             }
             return false;
         });
+        BOOST_REQUIRE_GT(migrations, 0);
 
         // Restore consistency between stm and system tables before releasing group0 guard.
         save_tablet_metadata(e.local_db(), stm.get()->tablets(), guard.write_timestamp()).get();
