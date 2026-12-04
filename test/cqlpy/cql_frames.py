@@ -193,12 +193,17 @@ def _recv_exactly(sock: socket.socket, n: int) -> bytes:
         data += chunk
     return bytes(data)
 
+# Reads exactly one whole frame, without interpreting its body: (opcode, flags, body).
+def read_raw_frame(sock: socket.socket) -> tuple[int, int, bytes]:
+    _, flags, _, opcode, length = struct.unpack("!BBHBI", _recv_exactly(sock, 9))
+    return opcode, flags, _recv_exactly(sock, length)
+
 # Unlike recv_frame(), reads exactly one whole frame.
 def read_frame(sock: socket.socket) -> Response:
-    _, flags, _, opcode, length = struct.unpack("!BBHBI", _recv_exactly(sock, 9))
+    opcode, flags, body = read_raw_frame(sock)
     # FIXME: Support compressed frames.
     assert not flags & COMPRESSION_FLAG, "Compressed frames aren't supported"
-    return Response(opcode, flags, _recv_exactly(sock, length))
+    return Response(opcode, flags, body)
 
 # Sends a request and returns the response to it.
 def request(sock: socket.socket, opcode: int, body: bytes, version: int = 4) -> Response:

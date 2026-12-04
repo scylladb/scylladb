@@ -235,6 +235,15 @@ Available options
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
        those types. A type nested much deeper can crash a node.
+   * - ``cql_response_compression_threshold_in_bytes``
+     - integer
+     - ``CLUSTER``
+     - CQL responses with a body smaller than this are sent uncompressed, even on connections that
+       negotiated compression; compressing small bodies costs CPU and saves few or no bytes. ``0``
+       compresses every response of 32 bytes or more; shorter ones only grow. On links where
+       packet count matters more than bytes, set it near the MTU payload (for example ``1400``, or
+       ``8900`` with jumbo frames) so only responses spanning several packets are compressed. Must
+       be between ``0`` and ``1048576`` (1 MiB). Default: ``256``.
 
 .. _cql-cluster-config-yaml-options:
 
