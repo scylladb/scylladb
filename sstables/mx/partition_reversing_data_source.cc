@@ -806,6 +806,11 @@ public:
                     last_row_size = _row_skipping_context->row_size();
                     current_row_start = _row_skipping_context->position();
                     co_await _row_skipping_context->consume_input();
+                    // No progress: the data ended or a skip hit the range end before the end of partition flag.
+                    if (!_row_skipping_context->end_of_partition() && _row_skipping_context->position() == current_row_start) {
+                        throw_malformed_sstable_exception(format("partition_reversing_data_source: no end of partition before {}",
+                                _partition_end), _sst->get_filename());
+                    }
                 }
                 _row_end = current_row_start;
                 _row_start = last_row_start;
@@ -826,11 +831,10 @@ public:
                 // row's size must be the header's size. Checking the size
                 // needs no read, unlike finding the row's start.
                 if (_row_skipping_context->prev_len() != _partition_header_context->header_size()) {
-                    on_internal_error(sstlog, format(
-                        "partition_reversing_data_source: invariant broken: _row_end({}) <= _clustering_range_start({})"
-                        ", but _row_skipping_context->prev_len()({}) != header_size({})",
-                        _row_end, *_clustering_range_start, _row_skipping_context->prev_len(),
-                        _partition_header_context->header_size()));
+                    throw_malformed_sstable_exception(format(
+                        "partition_reversing_data_source: row end {} is at or before the clustering range start {}"
+                        ", but the previous row size {} doesn't lead to the partition start {} (corrupt index or row size)",
+                        _row_end, *_clustering_range_start, _row_skipping_context->prev_len(), _partition_start), _sst->get_filename());
                 }
                 _row_start = *_clustering_range_start;
                 _state = state::FINISHED;
@@ -843,6 +847,11 @@ public:
         case state::ROWS: {
             auto row = co_await _cursor->read_backwards(_row_end, _row_size);
             _row_start = row.start;
+            // A corrupt row size can reach into the partition header.
+            if (_row_start < *_clustering_range_start) {
+                throw_malformed_sstable_exception(format("partition_reversing_data_source: previous row start {} is before the clustering range start {}",
+                        _row_start, *_clustering_range_start), _sst->get_filename());
+            }
             auto ret = std::move(row.data);
             co_await parse_row_in_memory(ret);
             if (_row_skipping_context->current_tombstone_reversing_info()) {
