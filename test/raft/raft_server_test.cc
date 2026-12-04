@@ -2497,3 +2497,50 @@ SEASTAR_THREAD_TEST_CASE(test_full_follower_with_everything_applied_does_not_dea
 
     cluster.connect_all();
 }
+
+// A read barrier on a follower that can't reach the leader waits for a tick
+// before it tries again.
+//
+// Reproduces SCYLLADB-6921.
+SEASTAR_THREAD_TEST_CASE(test_read_barrier_waits_for_a_tick_when_the_leader_is_unreachable) {
+    auto cluster = raft_cluster<std::chrono::steady_clock>{
+        test_case{.nodes = 2},
+        ::apply_changes,
+        0,
+        0,
+        0, false, tick_delay, rpc_config{.transport_errors = {.read_barrier = true}}
+    };
+    cluster.start_all().get();
+    auto stop = defer([&cluster] noexcept { cluster.stop_all().get(); });
+
+    auto& follower = cluster.get_server(1);
+    // The follower learns who the leader is.
+    follower.read_barrier(nullptr).get();
+
+    // Without ticks, the follower keeps taking node 0 for the leader.
+    cluster.pause_tickers();
+    // Node 0 doesn't get the follower's requests.
+    cluster.block_receive(0, 1);
+
+    abort_source as;
+    const auto sent = cluster.requests_sent(1).read_barrier;
+    auto barrier = follower.read_barrier(&as);
+    BOOST_REQUIRE(eventually_true([&] { return cluster.requests_sent(1).read_barrier > sent; }));
+    // Give the read barrier a chance to send more requests.
+    for (int i = 0; i < 10; ++i) {
+        yield().get();
+    }
+    BOOST_CHECK_EQUAL(cluster.requests_sent(1).read_barrier, sent + 1);
+
+    // After a tick, it tries once more.
+    cluster.tick({1}).get();
+    BOOST_REQUIRE(eventually_true([&] { return cluster.requests_sent(1).read_barrier > sent + 1; }));
+    for (int i = 0; i < 10; ++i) {
+        yield().get();
+    }
+    BOOST_CHECK_EQUAL(cluster.requests_sent(1).read_barrier, sent + 2);
+
+    as.request_abort();
+    BOOST_CHECK_THROW(barrier.get(), raft::request_aborted);
+    cluster.connect_all();
+}
