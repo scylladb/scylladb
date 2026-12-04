@@ -3329,7 +3329,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         if (valid && is_filter_off) {
                             auto sched_time = tinfo.repair_task_info->sched_time;
                             auto time = tablet_state.repair_time;
-                            update.set_repair_time(last_token, time);
+                            // A user repair which could not flush hints and batchlog returns
+                            // the repair time the tablet already has: there is nothing to record.
+                            if (time != tinfo.repair_time) {
+                                update.set_repair_time(last_token, time);
+                            }
                             auto repaired_at = sstring("None");
                             if (_feature_service.tablet_incremental_repair && incremental) {
                                 auto sstables_repaired_at = tinfo.sstables_repaired_at + 1;
