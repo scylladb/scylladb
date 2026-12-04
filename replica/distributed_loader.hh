@@ -71,13 +71,13 @@ class distributed_loader {
             compaction::owned_ranges_ptr owned_ranges_ptr = nullptr, bool vnodes_resharding = false, tasks::task_info parent_info = tasks::make_empty_task_info());
     static future<> process_sstable_dir(sharded<sstables::sstable_directory>& dir, sstables::sstable_directory::process_flags flags);
     static future<> lock_table(global_table_ptr&, sharded<sstables::sstable_directory>& dir);
-    static future<size_t> make_sstables_available(sstables::sstable_directory& dir,
-            sharded<replica::database>& db, sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw,
-            db::view::sstable_destination_decision needs_view_update, sstring ks, sstring cf);
+    static future<size_t> make_sstables_available(sstables::sstable_directory& dir, replica::table& table,
+            sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw,
+            db::view::sstable_destination_decision needs_view_update);
     static future<> populate_keyspace(sharded<replica::database>& db, sharded<db::system_keyspace>& sys_ks, keyspace& ks, sstring ks_name,
             std::optional<service::storage_mode> storage_mode = std::nullopt);
-    static future<std::tuple<table_id, std::vector<std::vector<sstables::shared_sstable>>>>
-        get_sstables_from(sharded<replica::database>& db, sstring ks, sstring cf, sstables::sstable_open_config cfg,
+    static future<std::vector<std::vector<sstables::shared_sstable>>>
+        get_sstables_from(sharded<replica::database>& db, table_id id, sstables::sstable_open_config cfg,
         noncopyable_function<future<>(global_table_ptr&, sharded<sstables::sstable_directory>&)> start_dir,
         bool need_mutate_level);
 
@@ -89,16 +89,15 @@ public:
     // Scan sstables under upload directory. Return a vector with this_smp_shard_count() entries.
     // Each entry with index of idx should be accessed on shard idx only.
     // Each entry contains a vector of sstables for this shard.
-    // The table UUID is returned too.
-    static future<std::tuple<table_id, std::vector<std::vector<sstables::shared_sstable>>>>
-            get_sstables_from_upload_dir(sharded<replica::database>& db, sstring ks, sstring cf, sstables::sstable_open_config cfg);
+    static future<std::vector<std::vector<sstables::shared_sstable>>>
+            get_sstables_from_upload_dir(sharded<replica::database>& db, table_id id, sstables::sstable_open_config cfg);
     // Returns the storage options to open the sstables with. Called on every shard,
     // so that each shard can give its options its own abort source.
     using storage_options_maker = std::function<data_dictionary::storage_options()>;
-    static future<std::tuple<table_id, std::vector<std::vector<sstables::shared_sstable>>>>
-            get_sstables_from_object_store(sharded<replica::database>& db, sstring ks, sstring cf, std::vector<sstring> sstables,
+    static future<std::vector<std::vector<sstables::shared_sstable>>>
+            get_sstables_from_object_store(sharded<replica::database>& db, table_id id, std::vector<sstring> sstables,
                     storage_options_maker make_storage_options, sstables::sstable_open_config cfg);
-    static future<> process_upload_dir(sharded<replica::database>& db, sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, sstring ks_name, sstring cf_name, bool skip_cleanup, bool skip_reshape);
+    static future<> process_upload_dir(sharded<replica::database>& db, sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, table_id id, bool skip_cleanup, bool skip_reshape);
 };
 
 }

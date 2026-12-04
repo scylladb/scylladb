@@ -312,6 +312,18 @@ def test_storage_service_keyspace_bad_param(cql, this_dc, rest_api):
         resp = rest_api.send("GET", f"storage_service/keyspace_scrub", { "keyspace": "{keyspace}" })
         assert resp.status_code == requests.codes.not_found
 
+# Loading or restoring sstables into a table that does not exist is a bad
+# request, not an internal server error.
+def test_storage_service_load_sstables_no_such_table(cql, this_dc, rest_api):
+    with new_test_keyspace(cql, f"WITH REPLICATION = {{ 'class' : 'NetworkTopologyStrategy', '{this_dc}' : 1 }}") as keyspace:
+        resp = rest_api.send("POST", f"storage_service/sstables/{keyspace}", { "cf": "no_such_table" })
+        assert resp.status_code == requests.codes.bad_request
+
+        resp = rest_api.send("POST", "storage_service/restore", { "endpoint": "no_such_endpoint", "bucket": "no_such_bucket",
+                                                                   "prefix": "no_such_prefix", "keyspace": keyspace, "table": "no_such_table" },
+                             json_body=[])
+        assert resp.status_code == requests.codes.bad_request
+
 
 # Reproduce issue #9061, where if we have a partition key with characters
 # that need escaping in JSON, the toppartitions response failed to escape

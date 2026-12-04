@@ -138,10 +138,8 @@ distributed_loader::reshape(sharded<sstables::sstable_directory>& dir, sharded<r
 
 // Loads SSTables into the main directory (or staging) and returns how many were loaded
 future<size_t>
-distributed_loader::make_sstables_available(sstables::sstable_directory& dir, sharded<replica::database>& db,
-        sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, db::view::sstable_destination_decision needs_view_update, sstring ks, sstring cf) {
-
-    auto& table = db.local().find_column_family(ks, cf);
+distributed_loader::make_sstables_available(sstables::sstable_directory& dir, replica::table& table,
+        sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, db::view::sstable_destination_decision needs_view_update) {
     auto new_sstables = std::vector<sstables::shared_sstable>();
 
     co_await dir.do_for_each_sstable([&table, needs_view_update, &new_sstables] (sstables::shared_sstable sst) -> future<> {
@@ -177,14 +175,16 @@ distributed_loader::make_sstables_available(sstables::sstable_directory& dir, sh
 }
 
 future<>
-distributed_loader::process_upload_dir(sharded<replica::database>& db, sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, sstring ks, sstring cf, bool skip_cleanup, bool skip_reshape) {
-    const auto& rs = db.local().find_keyspace(ks).get_replication_strategy();
+distributed_loader::process_upload_dir(sharded<replica::database>& db, sharded<db::view::view_builder>& vb, sharded<db::view::view_building_worker>& vbw, table_id id, bool skip_cleanup, bool skip_reshape) {
+    const auto& rs = db.local().find_keyspace(db.local().find_schema(id)->ks_name()).get_replication_strategy();
     if (rs.is_per_table()) {
         on_internal_error(dblog, "process_upload_dir is not supported with tablets");
     }
 
-    return seastar::async([&db, &vb, &vbw, ks = std::move(ks), cf = std::move(cf), skip_cleanup, skip_reshape] {
-        auto global_table = get_table_on_all_shards(db, ks, cf).get();
+    return seastar::async([&db, &vb, &vbw, id, skip_cleanup, skip_reshape] {
+        auto global_table = get_table_on_all_shards(db, id).get();
+        const auto& ks = global_table->schema()->ks_name();
+        const auto& cf = global_table->schema()->cf_name();
 
         sharded<sstables::sstable_directory> directory;
         directory.start(global_table.as_sharded_parameter(),
@@ -229,31 +229,31 @@ distributed_loader::process_upload_dir(sharded<replica::database>& db, sharded<d
         // Move to staging directory to avoid clashes with future uploads. Unique generation number ensures no collisions.
         const auto use_view_update_path = db::view::check_needs_view_update_path(vb.local(), erm->get_token_metadata_ptr(), *global_table, streaming::stream_reason::repair).get();
 
-        size_t loaded = directory.map_reduce0([&db, ks, cf, use_view_update_path, &vb, &vbw] (sstables::sstable_directory& dir) {
-            return make_sstables_available(dir, db, vb, vbw, use_view_update_path, ks, cf);
+        size_t loaded = directory.map_reduce0([&global_table, use_view_update_path, &vb, &vbw] (sstables::sstable_directory& dir) {
+            return make_sstables_available(dir, *global_table, vb, vbw, use_view_update_path);
         }, size_t(0), std::plus<size_t>()).get();
 
         dblog.info("Loaded {} SSTables", loaded);
     });
 }
 
-future<std::tuple<table_id, std::vector<std::vector<sstables::shared_sstable>>>>
-distributed_loader::get_sstables_from_upload_dir(sharded<replica::database>& db, sstring ks, sstring cf, sstables::sstable_open_config cfg) {
+future<std::vector<std::vector<sstables::shared_sstable>>>
+distributed_loader::get_sstables_from_upload_dir(sharded<replica::database>& db, table_id id, sstables::sstable_open_config cfg) {
     bool need_mutate_level = true;
-    return get_sstables_from(db, ks, cf, cfg, [] (auto& global_table, auto& directory) {
+    return get_sstables_from(db, id, cfg, [] (auto& global_table, auto& directory) {
         return directory.start(global_table.as_sharded_parameter(),
             sstables::sstable_state::upload, &error_handler_gen_for_upload_dir
         );
     }, need_mutate_level);
 }
 
-future<std::tuple<table_id, std::vector<std::vector<sstables::shared_sstable>>>>
-distributed_loader::get_sstables_from_object_store(sharded<replica::database>& db, sstring ks, sstring cf, std::vector<sstring> sstables,
+future<std::vector<std::vector<sstables::shared_sstable>>>
+distributed_loader::get_sstables_from_object_store(sharded<replica::database>& db, table_id id, std::vector<sstring> sstables,
         storage_options_maker make_storage_options, sstables::sstable_open_config cfg) {
     // Do not mutate the source sstable's level.
     // The sstable level would be mutated to 0, if needed, later on by download_sstable.
     bool need_mutate_level = false;
-    return get_sstables_from(db, ks, cf, cfg, [sstables = std::move(sstables), make_storage_options = std::move(make_storage_options)] (auto& global_table, auto& directory) {
+    return get_sstables_from(db, id, cfg, [sstables = std::move(sstables), make_storage_options = std::move(make_storage_options)] (auto& global_table, auto& directory) {
         return directory.start(global_table.as_sharded_parameter(),
             sharded_parameter([make_storage_options] {
                 return make_lw_shared<const data_dictionary::storage_options>(make_storage_options());
@@ -263,13 +263,12 @@ distributed_loader::get_sstables_from_object_store(sharded<replica::database>& d
     }, need_mutate_level);
 }
 
-future<std::tuple<table_id, std::vector<std::vector<sstables::shared_sstable>>>>
-distributed_loader::get_sstables_from(sharded<replica::database>& db, sstring ks, sstring cf, sstables::sstable_open_config cfg,
+future<std::vector<std::vector<sstables::shared_sstable>>>
+distributed_loader::get_sstables_from(sharded<replica::database>& db, table_id id, sstables::sstable_open_config cfg,
         noncopyable_function<future<>(global_table_ptr&, sharded<sstables::sstable_directory>&)> start_dir,
         bool need_mutate_level) {
-    return seastar::async([&db, ks = std::move(ks), cf = std::move(cf), start_dir = std::move(start_dir), cfg, need_mutate_level] {
-        auto global_table = get_table_on_all_shards(db, ks, cf).get();
-        auto table_id = global_table->schema()->id();
+    return seastar::async([&db, id, start_dir = std::move(start_dir), cfg, need_mutate_level] {
+        auto global_table = get_table_on_all_shards(db, id).get();
         auto allow_numerical_generations = !global_table->get_storage_options().is_object_storage_type();
 
         sharded<sstables::sstable_directory> directory;
@@ -290,7 +289,7 @@ distributed_loader::get_sstables_from(sharded<replica::database>& db, sstring ks
             sstables_on_shards[this_shard_id()] = d.get_unsorted_sstables();
         }).get();
 
-        return std::make_tuple(table_id, std::move(sstables_on_shards));
+        return sstables_on_shards;
     });
 }
 
