@@ -113,7 +113,8 @@ std::vector<column_translation::column_info> column_translation::state::build(
         const schema& s,
         const utils::chunked_vector<serialization_header::column_desc>& src,
         const sstable_enabled_features& features,
-        bool is_static) {
+        bool is_static,
+        bool columns_in_schema_order) {
     std::vector<column_info> cols;
     if (s.is_dense()) {
         const column_definition& col = is_static ? *s.static_begin() : *s.regular_begin();
@@ -158,7 +159,9 @@ std::vector<column_translation::column_info> column_translation::state::build(
                 schema_mismatch
             });
         }
-        std::ranges::stable_partition(cols, [](const column_info& column) { return !column.is_collection; });
+        if (!columns_in_schema_order) {
+            std::ranges::stable_partition(cols, [](const column_info& column) { return !column.is_collection; });
+        }
     }
     return cols;
 }

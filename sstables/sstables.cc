@@ -3630,6 +3630,13 @@ bool supports_incompatible_features(sstable_version_types v) {
     return v >= sstable_version_types::mu;
 }
 
+// Whether the cells of a row are in the order of the columns in the
+// serialization header. Earlier formats follow Cassandra and put all simple
+// columns before all complex (multi-cell) ones.
+bool writes_columns_in_schema_order(sstable_version_types v) {
+    return v >= sstable_version_types::mu;
+}
+
 component_type sstable::component_from_sstring(version_types v, const sstring &s) {
     try {
         return reverse_map(s, sstable_version_constants::get_component_map(v));
