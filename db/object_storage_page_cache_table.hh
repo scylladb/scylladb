@@ -92,6 +92,16 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // Whether _bytes was counted (see recount_cache()): before that, it is
     // zero, and doesn't tell how much to lower _disk_limit.
     bool _bytes_counted = false;
+    // From start() until the background fiber deletes the record of the
+    // previous clean shutdown (see check_clean_shutdown()), the cache adds no
+    // pages: a crash before the deletion could lose their rows in
+    // pagecache_hits, while the record says that the shutdown was clean.
+    bool _clearing_clean_shutdown = false;
+    // Whether every page of this shard's cache which a crash may leave has
+    // its row in pagecache_hits: the previous shutdown was clean, or
+    // reconcile() completed since. Only then does drain() record a clean
+    // shutdown.
+    bool _reconciled = false;
     // On shard 0, tells every shard's cache of the local disk's usage after
     // each poll of the disk space monitor (see plug_disk_space_monitor()).
     utils::disk_space_monitor::signal_connection_type _disk_space_listener;
@@ -374,6 +384,17 @@ public:
     // option of each table.
     void plug_cluster_config(cluster_config_manager& ccm);
     future<> unplug_cluster_config() noexcept;
+    // Whether the cache may add pages now (see _disk_full and
+    // _clearing_clean_shutdown). Public for tests, which wait until the
+    // database's cache, which they use, starts adding pages.
+    bool adds_pages() const noexcept {
+        return !_disk_full && !_clearing_clean_shutdown;
+    }
+    // Adds the missing rows in pagecache_hits of this shard's pages - which
+    // a crash may leave (see check_clean_shutdown()). Reads all of this
+    // shard's pages. Called by the background fiber, after a startup which
+    // found no record of a clean shutdown, and by tests.
+    future<> reconcile();
     // Plugs in the disk space monitor of the node's local disk, on shard 0,
     // which tells the caches of all the shards of the disk's usage, until
     // drain() (see apply_disk_space()).
@@ -498,6 +519,10 @@ private:
     // This shard's share of the configured size, in bytes, or 0 if the
     // cache is unlimited.
     uint64_t configured_limit() const noexcept;
+    // Returns whether this shard's previous shutdown was recorded as clean,
+    // and deletes the record. drain() records a clean shutdown.
+    future<bool> check_clean_shutdown();
+    future<> record_clean_shutdown() noexcept;
     // Whether this shard's cache is larger than its limit, and should evict
     // pages - not before its size is known (see _size_known).
     bool over_limit() const noexcept;

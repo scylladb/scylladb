@@ -60,7 +60,8 @@ struct object_storage_page_cache_stats {
     // in progress.
     uint64_t unrecorded_hits = 0;
     // Pages which weren't cached, because the memory in which the cache's
-    // tables are written was full.
+    // tables are written was full, or the local disk was almost full, or the
+    // cache was starting.
     uint64_t unwritten_pages = 0;
     // Reads of a component of an sstable whose keyspace has the
     // 'disk_cache' option, which don't use the cache: through a duplicate of
