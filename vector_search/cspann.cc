@@ -781,7 +781,7 @@ void cspann_service::on_before_update_column_family(
         const schema& new_schema, const schema& old_schema, utils::chunked_vector<mutation>& mutations, api::timestamp_type ts) {
     auto new_indexes = vector_indexes_of(new_schema);
     auto old_indexes = vector_indexes_of(old_schema);
-    auto& ksm = *_db.find_keyspace(new_schema.ks_name()).metadata();
+    auto ksm = _db.find_keyspace(new_schema.ks_name()).metadata();
     for (const auto& idx : new_indexes) {
         if (has_index_named(old_indexes, idx->name) || !_vsc.is_disabled()) {
             continue;
@@ -793,7 +793,7 @@ void cspann_service::on_before_update_column_family(
         auto tree_schema = make_tree_schema(idx->ks_name, idx->name);
         auto muts = db::schema_tables::make_create_table_mutations(tree_schema, ts);
         mutations.insert(mutations.end(), std::make_move_iterator(muts.begin()), std::make_move_iterator(muts.end()));
-        _db.get_notifier().before_create_column_family_in_notification(ksm, *tree_schema, mutations, ts);
+        _db.get_notifier().before_create_column_family_in_notification(*ksm, *tree_schema, mutations, ts);
     }
     for (const auto& idx : old_indexes) {
         if (has_index_named(new_indexes, idx->name) || !has_tree(_db, idx->ks_name, idx->name)) {
