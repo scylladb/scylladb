@@ -8288,7 +8288,9 @@ SEASTAR_THREAD_TEST_CASE(test_ensure_node_for_load_sketch) {
         topo.set_node_state(host1, node_state::removing);
 
         auto& talloc = e.get_tablet_allocator().local();
-        talloc.balance_tablets(e.local_token_metadata_ptr(), nullptr, nullptr, topo.get_shared_load_stats().get()).get();
+        topo.get_shared_load_stats().set_default_tablet_sizes(e.local_token_metadata_ptr());
+        auto plan = talloc.balance_tablets(e.local_token_metadata_ptr(), nullptr, nullptr, topo.get_shared_load_stats().get()).get();
+        BOOST_REQUIRE(!plan.migrations().empty());
     }).get();
 }
 
