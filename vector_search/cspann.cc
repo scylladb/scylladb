@@ -444,6 +444,10 @@ future<> split(cql3::query_processor& qp, replica::database& db, writer& w, int6
     co_await max_concurrent_for_each(std::views::iota(size_t(0), p->children.size()), insert_concurrency, [&](size_t i) -> future<> {
         full[i] = p->level == leaf_level ? co_await t.base_vector(*base_schema, p->children[i]) : co_await t.centroid(node_from_bytes(p->children[i]));
     });
+    if (p->level == leaf_level && std::ranges::any_of(full, [](const auto& v) { return !v; })) {
+        cslog.debug("{}: not splitting partition {}, a base row of its entries is missing", w.idx->key(), node);
+        co_return;
+    }
     std::vector<size_t> live;
     for (size_t i = 0; i < full.size(); ++i) {
         if (full[i]) {
