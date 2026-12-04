@@ -49,6 +49,7 @@
 #include "utils/UUID_gen.hh"
 #include "utils/disk_space_monitor.hh"
 #include "utils/error_injection.hh"
+#include "utils/memory_limit_reached.hh"
 
 BOOST_AUTO_TEST_SUITE(object_storage_page_cache_test)
 
@@ -276,6 +277,75 @@ SEASTAR_TEST_CASE(test_page_cache_read_pages_backwards) {
         BOOST_REQUIRE(!read(101, 400, {150})[0]);
         BOOST_REQUIRE(read(100, 400, {150})[0]);
         BOOST_REQUIRE(!read(0, 300, {310})[0]);
+    }, page_cache_config());
+}
+
+// A cursor of read_pages() or read_pages_backwards() which is given the
+// permit of the read which it serves charges it, without waiting for memory,
+// for the memory of its reader of the cache's table, until it closes the
+// reader.
+SEASTAR_TEST_CASE(test_page_cache_cursor_charges_read_permit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
+        auto sst = new_sstable_id();
+        for (int i = 0; i < 4; i++) {
+            cache.put_page(sst, Data, i * 4096, make_page('a' + i)).get();
+        }
+        tests::reader_concurrency_semaphore_wrapper semaphore;
+        auto permit = semaphore.make_permit();
+        auto memory = [&] { return permit.consumed_resources().memory; };
+
+        auto cursor = cache.read_pages(sst, Data, 0, 4 * 4096, no_hits, &permit);
+        BOOST_REQUIRE_EQUAL(cursor->get_page(0).get().size(), 4096);
+        // Check that the permit is charged for the reader's memory - which
+        // holds at least the page after the one returned, which it read
+        // ahead.
+        BOOST_REQUIRE_GE(memory(), 4096);
+        // Check that it is released when the reader is closed.
+        cursor->close().get();
+        BOOST_REQUIRE_EQUAL(memory(), 0);
+
+        // Check the same for a cursor which reads backwards.
+        auto backward = cache.read_pages_backwards(sst, Data, 0, 4 * 4096, no_hits, &permit);
+        BOOST_REQUIRE(backward->get_page_ending_at(4 * 4096).get());
+        BOOST_REQUIRE_GE(memory(), 4096);
+        backward->close().get();
+        BOOST_REQUIRE_EQUAL(memory(), 0);
+    }, page_cache_config());
+}
+
+// When a read through the cache uses more memory than its semaphore allows
+// (its kill limit), with the memory which its cursor charges, the read fails
+// - rather than reading the page from the object store, as it does after a
+// failure of the cache.
+SEASTAR_TEST_CASE(test_page_cache_read_fails_at_kill_limit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
+        auto sst = new_sstable_id();
+        for (int i = 0; i < 4; i++) {
+            cache.put_page(sst, Data, i * 4096, make_page('a' + i)).get();
+        }
+        // A semaphore of 1 KiB, whose kill limit is 2 KiB, which a read
+        // already exceeds.
+        reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, "test", 1, 1024,
+                std::numeric_limits<size_t>::max(), utils::updateable_value(std::numeric_limits<uint32_t>::max()),
+                utils::updateable_value<uint32_t>(2));
+        auto stop_semaphore = deferred_stop(semaphore);
+        auto permit = semaphore.make_tracking_only_permit(nullptr, "test", db::no_timeout, {});
+        auto units = permit.consume_memory(4096);
+
+        auto read_errors = cache.get_stats().read_errors;
+        auto in = input_stream<char>(sstables::make_page_cached_source(cache, sst, Data,
+                make_shared<sstables::fixed_size_page_geometry>(4 * 4096), 0, 4096,
+                [] (uint64_t, uint64_t) -> future<data_source> {
+            BOOST_FAIL("unexpected read from the object store");
+            return make_exception_future<data_source>(std::runtime_error("unreachable"));
+        }, sstables::populate_disk_cache::no, {}, permit));
+        // Check that the read fails, without reading from the object store,
+        // and that this isn't counted as a failure of the cache.
+        BOOST_REQUIRE_THROW(in.read().get(), utils::memory_limit_reached);
+        in.close().get();
+        BOOST_REQUIRE_EQUAL(cache.get_stats().read_errors, read_errors);
     }, page_cache_config());
 }
 
@@ -2671,7 +2741,7 @@ public:
         }
     };
     virtual std::unique_ptr<page_cursor> read_pages(sstables::sstable_id, sstables::component_type component,
-            uint64_t from, uint64_t to, sstables::populate_disk_cache populate) override {
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit*) override {
         cursors++;
         open_cursors++;
         return std::make_unique<cursor>(*this, component, from, to, populate);
@@ -2713,7 +2783,7 @@ public:
     // How many backward cursors read_pages_backwards() returned.
     int backward_cursors = 0;
     virtual std::unique_ptr<backward_page_cursor> read_pages_backwards(sstables::sstable_id, sstables::component_type component,
-            uint64_t from, uint64_t to, sstables::populate_disk_cache populate) override {
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit*) override {
         backward_cursors++;
         open_cursors++;
         return std::make_unique<backward_cursor>(*this, component, from, to, populate);

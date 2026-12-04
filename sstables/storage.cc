@@ -1304,11 +1304,11 @@ future<data_sink> object_storage_base::make_data_or_index_sink(sstable& sst, com
 static data_source make_cached_object_source(object_storage_page_cache& cache, sstable_id sid, component_type type,
         shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t len,
         shared_ptr<object_storage_client> client, object_name name, seastar::abort_source* as, populate_disk_cache populate,
-        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats) {
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, reader_permit permit) {
     return make_page_cached_source(cache, sid, type, std::move(geometry), offset, len,
             [client = std::move(client), name = std::move(name), as] (uint64_t offset, uint64_t length) {
         return make_ready_future<data_source>(client->make_ranged_download_source(name, offset, length, as));
-    }, populate, std::move(table_stats));
+    }, populate, std::move(table_stats), std::move(permit));
 }
 
 future<std::optional<data_source>>
@@ -1360,10 +1360,11 @@ object_storage_base::maybe_make_page_cached_source(const sstable& sst, component
         // read, so its geometry ends at "size", like that of the file which
         // reads its index (see open_component()).
         auto src = co_await transformer->wrap_ranged_source(sst, type, offset, len, size,
-                [cache, sid, type, client = _client, name = make_object_name(sst, type), as = abort_source(), populate, table_stats, size]
+                [cache, sid, type, client = _client, name = make_object_name(sst, type), as = abort_source(), populate, table_stats, size, permit]
                 (uint64_t offset, uint64_t length) {
             return make_ready_future<data_source>(make_cached_object_source(*cache, sid, type,
-                    make_shared<fixed_size_page_geometry>(std::max(offset + length, size)), offset, length, client, name, as, populate, table_stats));
+                    make_shared<fixed_size_page_geometry>(std::max(offset + length, size)), offset, length, client, name, as, populate,
+                    table_stats, permit));
         });
         if (!src) {
             // The extension can't read a range of the component through the
@@ -1390,7 +1391,7 @@ object_storage_base::maybe_make_page_cached_source(const sstable& sst, component
         geometry = make_shared<fixed_size_page_geometry>(sst.ondisk_data_size());
     }
     auto src = make_cached_object_source(*cache, sid, type, std::move(geometry), offset, len,
-            _client, make_object_name(sst, type), abort_source(), populate, std::move(table_stats));
+            _client, make_object_name(sst, type), abort_source(), populate, std::move(table_stats), permit);
     co_return make_permit_tracked_source(std::move(src), std::move(permit));
 }
 

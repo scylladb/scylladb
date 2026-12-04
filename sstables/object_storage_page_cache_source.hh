@@ -92,13 +92,15 @@ constexpr uint64_t max_read_through_skip = 1024 * 1024;
 // The buffers which the source returns are not tracked by any permit: their
 // holder tracks them, for example with make_permit_tracked_source(). The
 // cache tracks the memory of its cursors itself (see
-// db::object_storage_page_cache_table).
+// db::object_storage_page_cache_table) - and if the read's permit is given,
+// the cursors charge it for their memory too (see
+// object_storage_page_cache::read_pages()).
 //
 // The cache must outlive the returned source.
 data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id sst, component_type component,
         shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
         object_storage_range_reader read_range, populate_disk_cache populate,
-        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats = {});
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats = {}, std::optional<reader_permit> permit = {});
 
 // Returns a source of the chunks of a compressed Data component of the `mu`
 // format, whose cached pages are its chunks (see framed_chunk_page_geometry),
@@ -110,7 +112,8 @@ data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id
 // requests to the object store (see make_object_read_counting_file()). The
 // memory of the chunks which it reads from the cache is tracked by the read's
 // permit, like that of a source of make_permit_tracked_source() (the inner
-// source tracks that of the others).
+// source tracks that of the others), and so is that of its cursors (see
+// object_storage_page_cache::read_pages()).
 //
 // It is for the readers which read the chunks one by one, in either
 // direction, in the range [from, to) of the component: the reversed reads (see
