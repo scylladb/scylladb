@@ -10,13 +10,15 @@ import time
 from pathlib import Path
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.cluster.util import new_test_keyspace
-from cassandra import WriteFailure, WriteTimeout
+from cassandra import ConsistencyLevel, WriteFailure, WriteTimeout
+from cassandra.query import SimpleStatement
 from cassandra.protocol import ConfigurationException, ServerError
 import pytest
 import logging
 from test.pylib.tablets import get_tablet_count, get_tablet_replica
 from test.pylib.util import wait_for
 from test.pylib.rest_client import ScyllaMetricsLine
+from test.cluster.test_hints import await_sync_point, create_sync_point, get_hint_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -1605,3 +1607,80 @@ async def test_cache(manager: ScyllaClusterManager):
             for i in range(num_keys):
                 rows = await cql.run_async(f"SELECT pk, v FROM {ks}.test_no_cache WHERE pk = {i}")
                 assert rows[0].v == i * 10, f"unexpected value for pk={i}"
+
+
+async def test_full_shard_rejects_writes(manager: ScyllaClusterManager):
+    """
+    Check what the cluster does with a node whose logstor shard is over its space level:
+    a write that needs the node fails with the critical disk utilization reason, a write
+    that reaches its consistency level on the other nodes succeeds and leaves a hint for
+    the node, and the hint replays when the level is raised again.
+    """
+    cfg = {
+        'logstor_disk_size_in_mb': 8,
+        'logstor_file_size_in_mb': 1,
+    }
+    servers = await manager.servers_add(3, cmdline=['--smp=1'], config=cfg, auto_rack_dc="dc1")
+    full, coordinator = servers[0], servers[1]
+    cql = manager.get_cql()
+    full_host_id = await manager.get_host_id(full.server_id)
+    rejection = f"{full_host_id} \\(CRITICAL_DISK_UTILIZATION\\)"
+
+    full_log = await manager.server_open_log(full.server_id)
+
+    async def set_level(level: float) -> None:
+        mark = await full_log.mark()
+        await manager.server_update_config(full.server_id, 'logstor_critical_disk_utilization_level', level)
+        await full_log.wait_for(f"Updating the critical disk utilization level to {level}", from_mark=mark, timeout=60)
+
+    async def full_node_metric(name: str) -> float:
+        metrics = await manager.metrics.query(full.ip_addr)
+        return metrics.get(f"scylla_{name}") or 0
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
+        insert = cql.prepare(f"INSERT INTO {ks}.test (pk, v) VALUES (?, ?)")
+        insert.consistency_level = ConsistencyLevel.ALL
+        value = 'x' * 2000
+        await asyncio.gather(*[cql.run_async(insert, [pk, value]) for pk in range(100)])
+
+        # The usable store is the 64 segments of the disk less the compaction reserve, about
+        # 6 MiB, so 1% of it is less than the 200 KB of the live records.
+        await set_level(0.01)
+        live_records_before = await full_node_metric("logstor_sm_live_record_count")
+        rejecting_mark = await full_log.mark()
+
+        with pytest.raises(WriteFailure, match=rejection) as failure:
+            await cql.run_async(insert, [1000, value])
+        assert "logstor store at" in str(failure.value), str(failure.value)
+        # A delete is a write of a tombstone, and the level rejects it too.
+        with pytest.raises(WriteFailure, match=rejection):
+            await cql.run_async(SimpleStatement(f"DELETE FROM {ks}.test WHERE pk = 0", consistency_level=ConsistencyLevel.ALL))
+
+        # The write reaches CL=ONE on the other nodes, and the coordinator keeps a hint for the
+        # full node, which rejects its copy.
+        coordinator_cql = await manager.get_cql_exclusive(coordinator)
+        hints_written = await get_hint_metrics(manager.metrics, coordinator.ip_addr, "written") or 0
+        await coordinator_cql.run_async(SimpleStatement(f"INSERT INTO {ks}.test (pk, v) VALUES (2000, 'hinted')", consistency_level=ConsistencyLevel.ONE))
+
+        async def hint_written() -> bool | None:
+            return (await get_hint_metrics(manager.metrics, coordinator.ip_addr, "written") or 0) > hints_written or None
+        await wait_for(hint_written, time.time() + 60)
+        sync_point = await create_sync_point(manager.api.client, coordinator.ip_addr)
+
+        assert await full_node_metric("logstor_writes_rejected_space") >= 3
+        for server in servers[1:]:
+            metrics = await manager.metrics.query(server.ip_addr)
+            assert (metrics.get("scylla_logstor_writes_rejected_space") or 0) == 0
+        # The shard logs one warning for all its rejections, and no warning for each rejected write.
+        assert len(await full_log.grep("Rejecting writes, because", from_mark=rejecting_mark)) == 1
+        assert not await full_log.grep("Failed to apply mutation", from_mark=rejecting_mark)
+
+        # The hint replays when the full node is under its level again, and the first write that
+        # the shard accepts logs that it accepts writes again.
+        await set_level(0.9)
+        assert await await_sync_point(manager.api.client, coordinator.ip_addr, sync_point, timeout=60)
+        assert await full_node_metric("logstor_sm_live_record_count") == live_records_before + 1
+        await full_log.wait_for("Accepting writes again", from_mark=rejecting_mark, timeout=60)
+
+        await cql.run_async(insert, [1000, value])
