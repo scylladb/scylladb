@@ -26,7 +26,6 @@ class database;
 } // namespace replica
 
 struct minimal_sst_info {
-    shard_id shard;
     sstables::generation_type generation;
     sstables::sstable_version_types version;
     sstables::sstable_format_types format;
