@@ -4377,6 +4377,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_skiplist) {
         BOOST_REQUIRE_EQUAL(load.get_avg_tablet_count(host3), 0);
     }
 
+    topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
     rebalance_tablets(e, &topo.get_shared_load_stats(), {host3});
 
     {
@@ -4384,6 +4385,15 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_skiplist) {
         load.populate().get();
         BOOST_REQUIRE_EQUAL(load.get_load(host3), 0);
         BOOST_REQUIRE_EQUAL(load.get_avg_tablet_count(host3), 0);
+    }
+
+    // Check that the skiplist is what keeps host3 empty.
+    rebalance_tablets(e, &topo.get_shared_load_stats());
+
+    {
+        load_sketch load(stm.get());
+        load.populate().get();
+        BOOST_REQUIRE_GT(load.get_avg_tablet_count(host3), 0);
     }
   }).get();
 }
@@ -5354,6 +5364,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_random_load) {
         for (int i = 0; i < n_hosts; ++i) {
             auto rack = racks[(i + 1) % racks.size()];
             auto h = topo.add_node(node_state::normal, shard_count, rack);
+            hosts.push_back(h);
             if (i) {
                 // Leave the first host empty by making it invisible to allocation algorithm.
                 hosts_by_rack[rack.rack].push_back(h);
@@ -5395,7 +5406,8 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_with_random_load) {
 
         check_tablet_invariants(stm.get()->tablets());
 
-        rebalance_tablets(e);
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+        rebalance_tablets(e, &topo.get_shared_load_stats());
 
         check_tablet_invariants(stm.get()->tablets());
 
