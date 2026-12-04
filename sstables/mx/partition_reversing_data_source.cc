@@ -501,10 +501,17 @@ public:
 // reads in both directions share its physical position and its buffers.
 class physical_reversing_cursor final : public reversing_source_cursor {
     std::unique_ptr<decompressing_cursor> _cursor;
+    shared_sstable _sst;
+    reader_permit _permit;
+    // Backward reads never go below this position (the partition start).
+    sstable_position _lower_bound;
 
 public:
-    explicit physical_reversing_cursor(std::unique_ptr<decompressing_cursor> cursor)
+    physical_reversing_cursor(std::unique_ptr<decompressing_cursor> cursor, shared_sstable sst, reader_permit permit, sstable_position partition_start)
         : _cursor(std::move(cursor))
+        , _sst(std::move(sst))
+        , _permit(std::move(permit))
+        , _lower_bound(partition_start)
     {}
 
     future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>>
@@ -545,8 +552,40 @@ public:
     future<backward_read>
     read_backwards(sstable_position end, size_t size) override {
         _cursor->seek(end);
-        auto data = co_await _cursor->read_backwards_exactly(size);
-        co_return backward_read{_cursor->stream_position().position, std::move(data)};
+        auto fail = [&] {
+            throw_malformed_sstable_exception(format(
+                    "partition_reversing_data_source: backward read of {} bytes ending at {} starts before the partition start {}",
+                    size, end, _lower_bound), _sst->get_filename());
+        };
+        // Each fragment is copied on arrival, so a corrupt size neither pins the chunks it passes nor
+        // allocates `size` bytes before failing at the partition start. The data fills `out` from its end.
+        constexpr size_t initial_capacity = 64 * 1024;
+        // The permit is charged for each buffer before it is allocated.
+        auto units = _permit.consume_memory(std::min(size, initial_capacity));
+        auto out = temporary_buffer<char>(std::min(size, initial_capacity));
+        size_t filled = 0;
+        for (size_t left = size; left; ) {
+            // The next read would load the chunk before the partition start.
+            if (_cursor->stream_position().position <= _lower_bound) {
+                fail();
+            }
+            auto frag = co_await _cursor->read_backwards_up_to(left);
+            if (frag.empty() || _cursor->stream_position().position < _lower_bound) {
+                fail();
+            }
+            if (filled + frag.size() > out.size()) {
+                const auto new_size = std::min(size, std::max(out.size() * 2, filled + frag.size()));
+                auto new_units = _permit.consume_memory(new_size);
+                auto bigger = temporary_buffer<char>(new_size);
+                std::memcpy(bigger.get_write() + bigger.size() - filled, out.get() + out.size() - filled, filled);
+                out = std::move(bigger);
+                units = std::move(new_units);
+            }
+            filled += frag.size();
+            std::memcpy(out.get_write() + out.size() - filled, frag.get(), frag.size());
+            left -= frag.size();
+        }
+        co_return backward_read{_cursor->stream_position().position, make_tracked_temporary_buffer(std::move(out), std::move(units))};
     }
 
     void trim_read_ahead(sstable_position) override {
@@ -712,7 +751,7 @@ private:
             tracing::trace_state_ptr trace_state, sstable_position partition_start, sstable_position partition_end) {
         if (sst->uses_physical_positions()) {
             return std::make_unique<physical_reversing_cursor>(make_bidirectional_decompressing_cursor(
-                    sst, disk_read_range(partition_start, partition_end), permit, std::move(trace_state)));
+                    sst, disk_read_range(partition_start, partition_end), permit, std::move(trace_state)), sst, permit, partition_start);
         }
         return std::make_unique<logical_reversing_cursor>(sst, std::move(permit), std::move(trace_state),
                 partition_start);
