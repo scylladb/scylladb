@@ -2196,6 +2196,10 @@ class client::download_source final : public seastar::data_source_impl {
     sstring _object_name;
     seastar::abort_source* _as;
     range _range;
+    // The transport doesn't retry the requests of request_body() (see there):
+    // get() retries them itself, with _retry_strategy.
+    seastar::http::no_retry_strategy _no_retry;
+    aws::default_aws_retry_strategy _retry_strategy;
 
     struct external_body {
         input_stream<char>& b;
@@ -2214,6 +2218,7 @@ public:
         , _object_name(std::move(object_name))
         , _as(as)
         , _range(std::move(download_range))
+        , _retry_strategy(aws::default_aws_retry_strategy::default_max_retries, *_client->_request_limiter)
         , _bg("s3::client::download_source")
     {
     }
@@ -2246,6 +2251,12 @@ auto client::download_source::request_body() -> future<external_body> {
     auto& p = *bp;
     future<external_body> f = p->get_future();
 
+    // The transport mustn't retry this request: once the handler handed the
+    // reply's body to get(), a retry would call the handler again, after p was
+    // reset, to wait for a done which nobody resolves - so close(), which waits
+    // for the request, would wait forever. get() retries instead, both a request
+    // which fails before its body is handed out and a body which fails to read.
+    // The failure reaches get() as it is, for its retry strategy to classify.
     (void)_client->make_request(std::move(req), [this, &p, asked = _range] (group_client& gc, const http::reply& rep, input_stream<char>&& in_) mutable -> future<> {
         s3l.trace("GET {} got the body ({} {} bytes)", _object_name, rep._status, rep.content_length);
         if (asked != s3::full_range) {
@@ -2257,7 +2268,7 @@ auto client::download_source::request_body() -> future<external_body> {
         p->set_value(std::move(xb));
         p.reset();
         co_await std::move(f);
-    }, whole_or_ranged_object, _as).handle_exception([&p] (auto ex) {
+    }, _no_retry, [] (std::exception_ptr ex) { std::rethrow_exception(std::move(ex)); }, whole_or_ranged_object, _as).handle_exception([&p] (auto ex) {
         if (p.has_value()) {
             p->set_exception(std::move(ex));
         }
@@ -2267,7 +2278,12 @@ auto client::download_source::request_body() -> future<external_body> {
 }
 
 future<temporary_buffer<char>> client::download_source::get() {
+    // The failed attempts to read the next buffer: requests which failed, and
+    // bodies which failed to read - after which the next request asks for the
+    // rest of the range.
+    unsigned retries = 0;
     while (true) {
+        std::exception_ptr failure;
         if (_body.has_value()) {
             try {
                 temporary_buffer<char> buf = co_await _body->b.read_up_to(_range.length());
@@ -2279,14 +2295,24 @@ future<temporary_buffer<char>> client::download_source::get() {
                 }
                 co_return std::move(buf);
             } catch (...) {
-                s3l.trace("GET {} error reading body, completing it and re-trying", _object_name);
-                _body->done.set_exception(std::current_exception());
+                failure = std::current_exception();
+                s3l.trace("GET {} error reading body: {}", _object_name, failure);
+                _body->done.set_exception(failure);
                 _body.reset();
             }
+        } else {
+            try {
+                auto xb = co_await request_body();
+                _body.emplace(std::move(xb));
+                continue;
+            } catch (...) {
+                failure = std::current_exception();
+            }
         }
-
-        auto xb = co_await request_body();
-        _body.emplace(std::move(xb));
+        // Out here because a catch block can't co_await.
+        if (!co_await _retry_strategy.should_retry(failure, retries++)) {
+            map_s3_client_exception(std::move(failure));
+        }
     }
 }
 
