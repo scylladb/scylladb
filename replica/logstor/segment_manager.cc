@@ -379,6 +379,10 @@ public:
         return _segments.size();
     }
 
+    size_t reserved_for_compaction() const noexcept {
+        return _reserved_for_compaction;
+    }
+
     const stats& get_stats() const noexcept {
         return _stats;
     }
@@ -420,6 +424,7 @@ class segment_manager_impl {
         uint64_t separator_bytes_written{0};
         uint64_t separator_data_bytes_written{0};
         uint64_t live_record_bytes{0};
+        uint64_t live_padded_record_bytes{0};
         uint64_t live_record_count{0};
         uint64_t separator_task_failures{0};
         uint64_t kept_segments{0};
@@ -614,6 +619,21 @@ public:
 
     uint64_t get_segment_size() const noexcept {
         return _cfg.segment_size;
+    }
+
+    uint64_t live_padded_record_bytes() const noexcept {
+        return _stats.live_padded_record_bytes;
+    }
+
+    uint64_t usable_capacity() const noexcept {
+        const uint64_t segment_count = _geometry.segment_count();
+        const uint64_t reserved = _segment_pool.reserved_for_compaction();
+        return segment_count > reserved ? (segment_count - reserved) * _cfg.segment_size : 0;
+    }
+
+    double space_utilization() const noexcept {
+        const uint64_t capacity = usable_capacity();
+        return capacity ? double(_stats.live_padded_record_bytes) / double(capacity) : 0;
     }
 
     sstring get_segment_file_path(log_segment_id segment_id) const {
@@ -907,6 +927,9 @@ segment_manager_impl::segment_manager_impl(segment_manager_config config)
                        sm::description("Counts the durable live record bytes currently referenced by the primary index.")),
         sm::make_gauge("live_record_count", [this] { return _stats.live_record_count; },
                    sm::description("Counts the durable live records currently referenced by the primary index.")),
+        sm::make_gauge("space_utilization", [this] { return space_utilization(); },
+                       sm::description("Fraction of the usable capacity of the shard that the padded live record bytes take. "
+                                       "The usable capacity leaves out the segments that logstor keeps for compaction.")),
         sm::make_gauge("segment_pool_size", [this] { return _segment_pool.size(); },
                        sm::description("Counts number of segments in the segment pool.")),
         sm::make_counter("segment_pool_segments_put", _segment_pool.get_stats().segments_put,
@@ -1232,6 +1255,7 @@ void segment_manager_impl::on_add_record(record_location location) noexcept {
     }
     desc.on_write(location);
     _stats.live_record_bytes += location.size;
+    _stats.live_padded_record_bytes += ondisk::padded_frame_size(location.size);
     _stats.live_record_count++;
 }
 
@@ -1239,6 +1263,7 @@ void segment_manager_impl::on_free_record(record_location location) noexcept {
     auto& desc = get_segment_descriptor(location);
     desc.on_free(location);
     _stats.live_record_bytes -= location.size;
+    _stats.live_padded_record_bytes -= ondisk::padded_frame_size(location.size);
     _stats.live_record_count--;
     if (desc.owner) {
         desc.owner->update_segment(desc, location.size);
@@ -1259,6 +1284,8 @@ void segment_manager_impl::on_move_record(record_location from, record_location 
     to_desc.on_write(to);
     _stats.live_record_bytes += to.size;
     _stats.live_record_bytes -= from.size;
+    _stats.live_padded_record_bytes += ondisk::padded_frame_size(to.size);
+    _stats.live_padded_record_bytes -= ondisk::padded_frame_size(from.size);
 }
 
 future<log_record> segment_manager_impl::read(record_location location) noexcept {
@@ -2594,6 +2621,18 @@ const compaction_manager& segment_manager::get_compaction_manager() const noexce
 
 uint64_t segment_manager::get_segment_size() const noexcept {
     return _impl->get_segment_size();
+}
+
+uint64_t segment_manager::live_padded_record_bytes() const noexcept {
+    return _impl->live_padded_record_bytes();
+}
+
+uint64_t segment_manager::usable_capacity() const noexcept {
+    return _impl->usable_capacity();
+}
+
+double segment_manager::space_utilization() const noexcept {
+    return _impl->space_utilization();
 }
 
 shard_segment_totals& segment_manager::shard_segment_stats() noexcept {

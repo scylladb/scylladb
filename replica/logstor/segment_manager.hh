@@ -179,6 +179,23 @@ public:
 
     uint64_t get_segment_size() const noexcept;
 
+    // Returns the bytes that the frames of the live records of this shard take in their chunks,
+    // with the padding of each frame to record_alignment, the records that the separator did not
+    // move yet included.
+    uint64_t live_padded_record_bytes() const noexcept;
+
+    // Returns the bytes that the live records of this shard can take: the configured segments less
+    // the segments that the segment pool keeps for compaction. The writes cannot take the kept
+    // segments, so the records that fill the store fill this capacity.
+    // Returns 0 when the disk holds no more segments than the compaction reserve.
+    uint64_t usable_capacity() const noexcept;
+
+    // Returns live_padded_record_bytes() as a fraction of usable_capacity(), or 0 when the usable capacity
+    // is 0.
+    // After a shrink of the disk size, the segments above the configured count hold records until
+    // they are retired, so the fraction can be above 1.
+    double space_utilization() const noexcept;
+
     // The statistics of the segments that the compaction groups of this shard own, with their
     // distribution by utilization. The segment_set of each group adds its changes to them. A group
     // gives a pointer to them to the constructor of its segment_set.

@@ -14,6 +14,7 @@
 #include <span>
 #include <variant>
 
+#include <seastar/core/align.hh>
 #include <seastar/core/simple-stream.hh>
 
 #include "dht/token.hh"
@@ -415,6 +416,11 @@ constexpr size_t record_frame_size(size_t header_size, size_t value_size) noexce
 
 inline size_t record_frame_size(const log_record& r) noexcept {
     return record_frame_size(record_header_size(r.header), r.value.size());
+}
+
+// Returns the bytes that a record frame of `frame_size` takes in a chunk, its padding included.
+constexpr size_t padded_frame_size(size_t frame_size) noexcept {
+    return seastar::align_up(frame_size, record_alignment);
 }
 
 template <typename Output>
