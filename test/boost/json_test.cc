@@ -13,6 +13,7 @@
 
 #include <seastar/core/sstring.hh>
 
+#include "bytes_ostream.hh"
 #include "utils/rjson.hh"
 
 using namespace seastar;
@@ -44,6 +45,41 @@ BOOST_AUTO_TEST_CASE(test_value_to_quoted_string) {
 
     for (size_t i = 0; i < input.size(); ++i) {
         BOOST_CHECK_EQUAL(rjson::quote_json_string(input[i]), expected[i]);
+    }
+}
+
+// escape_json_string() escapes as quote_json_string() does, also when a string is escaped in
+// slices, as the Vector Store client escapes large documents.
+BOOST_AUTO_TEST_CASE(test_escaped_string_matches_quoted_string) {
+    std::vector<sstring> input = {
+            "\"\\\b\f\n\r\t",
+            "regular string",
+            "mixed\t\t\t\ba\f \007 string \002 fgh \x7f",
+            "chào mọi người 123!",
+            "大家好",
+            ""
+    };
+    auto every_byte = sstring(sstring::initialized_later{}, 256);
+    for (int i = 0; i < 256; ++i) {
+        every_byte[i] = static_cast<char>(i);
+    }
+    input.push_back(every_byte);
+
+    for (const auto& value : input) {
+        auto expected = rjson::quote_json_string(value);
+        for (size_t slice = 1; slice <= 7; ++slice) {
+            auto out = bytes_ostream{};
+            out.write("\"", 1);
+            for (size_t pos = 0; pos < value.size(); pos += slice) {
+                rjson::escape_json_string(out, std::string_view(value).substr(pos, slice));
+            }
+            out.write("\"", 1);
+            auto written = sstring{};
+            for (bytes_view fragment : out.fragments()) {
+                written += sstring(reinterpret_cast<const char*>(fragment.data()), fragment.size());
+            }
+            BOOST_CHECK_EQUAL(written, expected);
+        }
     }
 }
 

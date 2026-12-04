@@ -189,12 +189,19 @@ HTML-escaped, so the fragment can be inserted into an HTML document as returned.
 The value is ``null`` for a row in which no fragment could be found, as happens
 when the query consists only of stop words. Such a row is still returned.
 
-A query that asks for an excerpt costs one additional round trip to the
-full-text index, made after the matching rows have been read, carrying the text
-of the highlighted column of those rows. In a query that ranks the rows by
-several searches, only the rows the full-text search returned are sent, and the
-others get a ``null`` excerpt. Queries that do not ask for an excerpt are
-unaffected.
+A query that asks for an excerpt costs additional requests to the full-text
+index, made after the matching rows have been read, carrying the text of the
+highlighted column of those rows. The rows are grouped into requests of up to
+about 1 MiB of text, so a query whose rows hold more text than that makes
+several requests, which different nodes of the full-text index can serve at
+once. A row larger than that goes in a request of its own. In a query that
+ranks the rows by several searches, only the rows the full-text search returned
+are sent, and the others get a ``null`` excerpt. Queries that do not ask for an
+excerpt are unaffected.
+
+The text of one row is never split between requests, so a row whose
+highlighted column holds more than 100 MiB of text cannot be highlighted: the
+query fails with an error from the full-text index.
 
 Filtering support
 ~~~~~~~~~~~~~~~~~

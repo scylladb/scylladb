@@ -40,7 +40,7 @@ public:
             truststore& truststore);
 
     seastar::future<request_result> request(
-            seastar::httpd::operation_type method, seastar::sstring path, std::optional<seastar::sstring> content, seastar::abort_source& as);
+            seastar::httpd::operation_type method, seastar::sstring path, std::optional<request_body> content, seastar::abort_source& as);
 
     seastar::future<> handle_changed(const std::vector<uri>& uris, const dns::host_address_map& addrs);
 
