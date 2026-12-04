@@ -9,6 +9,7 @@
 
 #include <compare>
 #include <cstdint>
+#include <limits>
 #include <fmt/format.h>
 
 // The identifiers and positions of segments and of the records in them. They depend on nothing
@@ -41,6 +42,22 @@ struct record_location {
 
     bool operator==(const record_location& other) const noexcept = default;
 };
+
+// The primary index packs a record_location into these bit widths (offset in record-alignment
+// units), which bound the geometry of a shard.
+inline constexpr unsigned indexed_segment_bits = 30;
+inline constexpr unsigned indexed_offset_bits = 14;
+inline constexpr unsigned indexed_size_bits = 17;
+inline constexpr uint32_t indexed_offset_unit = 8;
+
+inline constexpr uint64_t max_indexed_segment_count = uint64_t(1) << indexed_segment_bits;
+inline constexpr uint64_t max_indexed_segment_size = (uint64_t(1) << indexed_offset_bits) * indexed_offset_unit;
+
+// A frame is smaller than its segment, so the size field must hold max_indexed_segment_size - 1.
+static_assert((uint64_t(1) << indexed_size_bits) >= max_indexed_segment_size);
+static_assert(indexed_segment_bits <= std::numeric_limits<decltype(log_segment_id::value)>::digits);
+// The append offset equals the segment size after the last append, so the offset type must hold it.
+static_assert(max_indexed_segment_size <= std::numeric_limits<decltype(segment_position::offset)>::max());
 
 struct segment_sequence {
     uint64_t value;

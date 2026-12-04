@@ -153,8 +153,11 @@ BOOST_AUTO_TEST_CASE(test_segment_geometry_refuses_an_invalid_configuration) {
     BOOST_REQUIRE_THROW(segment_geometry(2 * segment_size, segment_size, 2 * segment_size), exceptions::configuration_exception);
     BOOST_REQUIRE_THROW(segment_geometry(segment_size, 2 * segment_size, segment_size), exceptions::configuration_exception);
 
-    constexpr uint64_t max_segment_size = 4 * 1024 * 1024 * 1024ull - ondisk::block_alignment;
+    constexpr uint64_t max_segment_size = max_indexed_segment_size;
     BOOST_REQUIRE_THROW(segment_geometry(max_segment_size + ondisk::block_alignment, 2 * max_segment_size, 2 * max_segment_size), exceptions::configuration_exception);
+    constexpr uint64_t block = ondisk::block_alignment;
+    BOOST_REQUIRE_THROW(segment_geometry(block, block, (max_indexed_segment_count + 1) * block), exceptions::configuration_exception);
+    BOOST_REQUIRE_EQUAL(segment_geometry(block, block, max_indexed_segment_count * block).segment_count(), max_indexed_segment_count);
 
     const segment_geometry geometry(segment_size, segment_size, segment_size);
     BOOST_REQUIRE_EQUAL(geometry.segment_count(), 1);

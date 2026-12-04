@@ -131,12 +131,13 @@ public:
     // a mutation in between. The index entry has only the hash of the key, so a point read compares
     // the key it gets with its own. The schema is taken by reference, because only a hit that
     // upgrades the entry needs a reference to it. Never yields.
-    std::optional<keyed_single_row_partition> read_partition(const primary_index_entry&, const schema& target_schema);
+    // The entry does not store its token, so the caller passes the token of the entry's key.
+    std::optional<keyed_single_row_partition> read_partition(const primary_index_entry&, dht::token token, const schema& target_schema);
 
     // For introspection: a snapshot of the cached partition as a mutation, taken without
     // touching the LRU, without counting a hit or a miss and without upgrading the cached
     // entry in place - the snapshot is upgraded instead.
-    std::optional<mutation> peek(const primary_index_entry&, schema_ptr);
+    std::optional<mutation> peek(const primary_index_entry&, dht::token token, schema_ptr);
 
 private:
     logalloc::region& region() noexcept {

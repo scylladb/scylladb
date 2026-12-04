@@ -641,6 +641,17 @@ public:
         }
 
         bool operator==(const iterator_base& o) const noexcept { return is_end() ? o.is_end() : _data == o._data; }
+
+        // Returns the key of the element. The iterator must not be end().
+        const Key& key() const noexcept {
+            SCYLLA_ASSERT(!is_end());
+            const node* leaf = _data->_leaf;
+            kid_index i = _idx;
+            if (i > leaf->_num_keys || leaf->_kids[i].d != _data) {
+                i = leaf->index_for(_data);
+            }
+            return leaf->_keys[i - 1].v;
+        }
     };
 
     using iterator_base_const = iterator_base<true>;
