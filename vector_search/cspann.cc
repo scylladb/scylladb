@@ -184,12 +184,12 @@ std::vector<lw_shared_ptr<index_info>> vector_indexes_of(const schema& s) {
         auto cdef = s.get_column_definition(to_bytes(column));
         auto vtype = cdef ? dynamic_cast<const vector_type_impl*>(cdef->type.get()) : nullptr;
         if (!vtype) {
-            cslog.warn("index {}.{}: target column {} is not a vector", s.ks_name(), im.name(), column);
+            cslog.debug("index {}.{}: target column {} is not a vector", s.ks_name(), im.name(), column);
             continue;
         }
         auto similarity = im.options().contains("similarity_function") ? im.options().at("similarity_function") : sstring("cosine");
         if (boost::iequals(similarity, "dot_product")) {
-            cslog.warn("index {}.{}: dot_product similarity is not supported", s.ks_name(), im.name());
+            cslog.debug("index {}.{}: dot_product similarity is not supported", s.ks_name(), im.name());
             continue;
         }
         auto beam = im.options().contains("search_beam_width") ? std::stoul(im.options().at("search_beam_width")) : default_search_beam;
