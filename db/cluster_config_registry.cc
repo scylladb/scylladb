@@ -126,6 +126,12 @@ constexpr std::array registry_options = {
         // 0 would reject every collection, tuple, vector and user type.
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<unsigned>::max()},
     },
+    option{
+        .name = option_name::auto_replication_enabled,
+        .description = "Whether the topology coordinator adjusts the replication of the audit and system_traces keyspaces to the racks the other tablets keyspaces use (auto-RF). When off, it starts no new adjustment; one in progress completes",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = true,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

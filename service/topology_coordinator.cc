@@ -65,6 +65,8 @@
 #include "service/tablet_allocator.hh"
 #include "service/tablet_operation.hh"
 #include "service/topology_state_machine.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "service/hints_batchlog_flusher.hh"
 #include "db/view/view_building_coordinator.hh"
 #include "topology_mutation.hh"
@@ -208,11 +210,28 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     // has just started. The reconciler's own pass clears both.
     bool _auto_rf_needed = false;
     bool _auto_rf_needed_stale = true;
+    // The value of auto_replication_enabled as of the last check, see auto_rf_switch_on().
+    bool _auto_rf_switch_seen = true;
 
     // Auto-RF runs where rack lists are enforced: only there are its keyspaces created
     // on tablets, and every keyspace they follow names its racks.
     bool auto_rf_enabled() const {
         return _feature_service.auto_replication_factor && _db.get_config().enforce_rack_list();
+    }
+
+    // Whether the auto_replication_enabled cluster config option lets the reconciler
+    // schedule changes. It only gates scheduling: a change already queued or running
+    // completes, and quiesce still waits for it. A change of the value makes the
+    // reconciler re-evaluate.
+    bool auto_rf_switch_on() {
+        const bool on = service::auto_rf_switch_on(_cluster_config, _feature_service);
+        if (on != _auto_rf_switch_seen) {
+            _auto_rf_switch_seen = on;
+            _auto_rf_needed_stale = true;
+            rtlogger.info("auto-rf: auto_replication_enabled is {}, {} auto-RF changes", on ? "on" : "off",
+                    on ? "scheduling" : "not scheduling");
+        }
+        return on;
     }
 
     // Whether a keyspace_rf_change request is the reconciler's: it sets initiating_host
@@ -258,6 +277,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     topology_coordinator_cmd_rpc_tracker& _topology_cmd_rpc_tracker;
 
     hints_batchlog_flusher _hints_batchlog_flusher;
+
+    db::cluster_config_manager& _cluster_config;
+    db::cluster_config_manager::config_callback_registration _auto_rf_switch_callback;
 
     const locator::token_metadata& get_token_metadata() const noexcept {
         return *_shared_tm.get();
@@ -2217,7 +2239,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     // Whether auto-RF has a change to make, regardless of backoff, ongoing changes
     // and dead nodes.
     bool auto_rf_change_needed() {
-        if (!auto_rf_enabled()) {
+        if (!auto_rf_enabled() || !auto_rf_switch_on()) {
             return false;
         }
         const auto racks = get_auto_rf_racks(_db, _topo_sm._topology);
@@ -2253,6 +2275,10 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         "auto-rf: {} use tablets but enforce_rack_list is not set on this node, so their replication is not managed",
                         fmt::join(unmanaged, ", "));
             }
+            co_return std::nullopt;
+        }
+        if (!auto_rf_switch_on()) {
+            rtlogger.debug("auto-rf: auto_replication_enabled is off, skipping auto RF change check");
             co_return std::nullopt;
         }
         const auto racks = get_auto_rf_racks(_db, _topo_sm._topology);
@@ -4930,6 +4956,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             return std::make_pair(true, std::move(guard));
         }
 
+        // Marks the answer stale when auto_replication_enabled changed.
+        auto_rf_switch_on();
         if (_auto_rf_needed_stale) {
             _auto_rf_needed = auto_rf_change_needed();
             _auto_rf_needed_stale = false;
@@ -6504,7 +6532,7 @@ public:
             endpoint_lifecycle_notifier& lifecycle_notifier,
             qos::service_level_controller& sl_controller,
             topology_coordinator_cmd_rpc_tracker& topology_cmd_rpc_tracker,
-            const db::cluster_config_manager& cluster_config)
+            db::cluster_config_manager& cluster_config)
         : _sys_dist_ks(sys_dist_ks), _gossiper(gossiper), _messaging(messaging)
         , _shared_tm(shared_tm), _sys_ks(sys_ks), _db(db)
         , _tablet_load_stats_refresh_interval_in_seconds(db.get_config().tablet_load_stats_refresh_interval_in_seconds)
@@ -6526,8 +6554,17 @@ public:
         , _voter_handler(group0, topo_sm._topology, gossiper, feature_service)
         , _topology_cmd_rpc_tracker(topology_cmd_rpc_tracker)
         , _hints_batchlog_flusher(_gossiper, _messaging, _shared_tm, db.get_config().repair_hints_batchlog_flush_cache_time_in_ms, cluster_config, _as)
+        , _cluster_config(cluster_config)
         , _async_gate("topology_coordinator")
     {
+        // ALTER CLUSTER is a schema change, which does not wake the coordinator up: the
+        // callback does, so that turning auto-RF back on takes effect while it is idle.
+        _auto_rf_switch_callback = cluster_config.register_config_callback(
+                sstring(db::cluster_config_registry::option_name::auto_replication_enabled),
+                [this] (const db::cluster_config_manager::lookup_context&, std::optional<sstring>) {
+            _topo_sm.event.broadcast();
+            return make_ready_future<>();
+        });
         _lifecycle_notifier.register_subscriber(this);
         _db.get_notifier().register_listener(this);
         // When the delay_cdc_stream_finalization error injection is disabled
@@ -7089,6 +7126,7 @@ future<> topology_coordinator::run() {
 
 future<> topology_coordinator::stop() {
     _auto_rf_retry_timer.cancel();
+    co_await _auto_rf_switch_callback.stop();
     co_await _db.get_notifier().unregister_listener(this);
     utils::get_local_injector().unregister_on_disable("delay_cdc_stream_finalization");
     utils::get_local_injector().unregister_on_disable("trigger_tablet_load_stats_refresh");
@@ -7150,7 +7188,7 @@ future<> run_topology_coordinator(
         gms::feature_service& feature_service,
         qos::service_level_controller& sl_controller,
         topology_coordinator_cmd_rpc_tracker& topology_cmd_rpc_tracker,
-        const db::cluster_config_manager& cluster_config) {
+        db::cluster_config_manager& cluster_config) {
 
     topology_coordinator coordinator{
             sys_dist_ks, gossiper, messaging, shared_tm,

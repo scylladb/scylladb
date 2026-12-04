@@ -18,7 +18,7 @@ from test.pylib.rest_client import read_barrier
 from test.pylib.util import wait_for
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import (create_new_test_keyspace, get_topology_coordinator, parse_replication_options,
-                               wait_for_cql_and_get_hosts)
+                               set_cluster_config, wait_for_cql_and_get_hosts)
 
 
 logger = logging.getLogger(__name__)
@@ -152,12 +152,21 @@ async def assert_no_pending_rf_change(cql, ks: str) -> None:
     assert not rows, f"Unexpected pending RF change requests for keyspace {ks}: {rows}"
 
 
+async def set_auto_rf_option(manager: ScyllaClusterManager, servers: list[ServerInfo], name: str, value: str) -> None:
+    """Set an auto-RF cluster config option and wait until every node in `servers` uses it."""
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    await set_cluster_config(manager, cql, servers, hosts, name, value)
+
+
 async def add_servers_and_update_map(manager: ScyllaClusterManager, servers: list[ServerInfo],
                                      host_to_dc_rack: dict[HostID, tuple[str, str]], count: int,
                                      property_file: list[dict[str, str]] | dict[str, str],
                                      config: dict[str, str] | None = None) -> list[ServerInfo]:
     """Add multiple servers and update the host_to_dc_rack map incrementally."""
-    new_servers = await manager.servers_add(count, property_file=property_file, config=config)
+    # set_cluster_config() waits for a debug message of the cluster config manager.
+    new_servers = await manager.servers_add(count, property_file=property_file, config=config,
+                                            cmdline=["--logger-log-level", "cluster_config_manager=debug"])
     servers.extend(new_servers)
     for server in new_servers:
         host_id = await manager.get_host_id(server.server_id)
@@ -1233,3 +1242,47 @@ async def test_auto_rf_does_not_run_without_enforce_rack_list(manager: ScyllaClu
     # Whichever node was the coordinator when the reconciler looked.
     logs = [await manager.server_open_log(s.server_id) for s in servers]
     assert any([await log.grep(f"auto-rf: {AUDIT_KS}, {SYSTEM_TRACES_KS} use tablets but enforce_rack_list is not set") for log in logs])
+
+
+@pytest.mark.asyncio
+async def test_auto_rf_switch(manager: ScyllaClusterManager):
+    """
+    With auto_replication_enabled off, auto-RF schedules nothing: quiesce does not wait
+    for the due change, and a manual change of audit is kept. Turned on again, auto-RF
+    follows the keyspaces without any other event to wake the coordinator up.
+    """
+    servers = []
+    host_to_dc_rack = {}
+    await add_servers_and_update_map(manager, servers, host_to_dc_rack, 3, [
+        {"dc": "dc1", "rack": "r1"}, {"dc": "dc1", "rack": "r2"}, {"dc": "dc1", "rack": "r3"}], AUDIT_CFG)
+    cql = manager.get_cql()
+    anchor_ks = await create_rack_anchor_keyspace(cql, {'dc1': ['r1']})
+    await wait_for_auto_rf_settled(manager, time.time() + 120)
+
+    coordinator = await manager.find_server_by_host_id(servers, await get_topology_coordinator(manager))
+    coordinator_log = await manager.server_open_log(coordinator.server_id)
+    mark = await coordinator_log.mark()
+    logger.info("Switch auto-RF off")
+    await set_auto_rf_option(manager, servers, "auto_replication_enabled", "false")
+    await coordinator_log.wait_for("auto-rf: auto_replication_enabled is off", from_mark=mark, timeout=60)
+
+    logger.info("Make r2 and r3 eligible: nothing changes")
+    await set_anchor_racks(cql, anchor_ks, {'dc1': ['r1', 'r2']})
+    await set_anchor_racks(cql, anchor_ks, {'dc1': ['r1', 'r2', 'r3']})
+    await wait_for_auto_rf_settled(manager, time.time() + 120)
+    for ks, _, _ in AUTO_RF_KEYSPACES:
+        assert sorted_racks(await _replication(cql, ks)) == {'dc1': ['r1']}
+        await assert_no_pending_rf_change(cql, ks)
+
+    logger.info("A manual change of audit is kept while auto-RF is off")
+    await cql.run_async(f"ALTER KEYSPACE {AUDIT_KS} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2']}}")
+    await wait_for_auto_rf_settled(manager, time.time() + 120)
+    assert sorted_racks(await _replication(cql, AUDIT_KS)) == {'dc1': ['r1', 'r2']}
+
+    logger.info("Switch auto-RF on again: it follows the anchor on its own")
+    mark = await coordinator_log.mark()
+    await set_auto_rf_option(manager, servers, "auto_replication_enabled", "true")
+    await coordinator_log.wait_for("auto-rf: auto_replication_enabled is on", from_mark=mark, timeout=60)
+    for ks, tables, _ in AUTO_RF_KEYSPACES:
+        expected = {'dc1': ['r1', 'r2', 'r3']} if ks == AUDIT_KS else {'dc1': ['r1', 'r2']}
+        await verify_schema(cql, manager, servers, host_to_dc_rack, ks, tables, expected, timeout=180)

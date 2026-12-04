@@ -23,6 +23,11 @@
 
 namespace db {
 class system_keyspace;
+class cluster_config_manager;
+}
+
+namespace gms {
+class feature_service;
 }
 
 namespace data_dictionary {
@@ -85,5 +90,8 @@ seastar::lw_shared_ptr<data_dictionary::keyspace_metadata> auto_rf_keyspace_meta
 std::optional<locator::replication_strategy_config_options> next_auto_rf_change(
         const data_dictionary::keyspace_metadata& ks_md, size_t goal, const auto_rf_racks& racks);
 
+// Whether the auto_replication_enabled cluster config option lets auto-RF schedule
+// changes. On until every node knows the option, which is its default.
+bool auto_rf_switch_on(const db::cluster_config_manager& ccm, const gms::feature_service& features);
 
 }

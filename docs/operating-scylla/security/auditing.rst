@@ -440,6 +440,16 @@ excluded. It does not pause while tablet load balancing is disabled. As with any
 factor change, a tablet rebuild which fails in that state is retried once balancing is enabled
 again.
 
+To stop the automatic management, for example to change the replication by hand, turn it off for
+the cluster; a step already in progress completes:
+
+.. code-block:: cql
+
+   ALTER CLUSTER WITH auto_replication_enabled = false;
+
+Set it back to ``true`` (or ``NULL``, the default) to turn it on again; the audit table is then brought
+in line with the rules below.
+
 The node that creates the keyspace decides how it is created, so set ``enforce_rack_list`` on
 every node, before the first node of the cluster starts, and on every node added later. The
 replication is managed only while the option stays set on the node that coordinates the
@@ -448,7 +458,9 @@ topology, which can be any node.
 Changing the replication by hand
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Manual changes are kept as long as they agree with the rules above, and undone where they do not:
+While the automatic management is off (``auto_replication_enabled = false``), manual changes are
+kept as they are. While it is on, they are kept as long as they agree with the rules above, and
+undone where they do not:
 
 * A rack that no application keyspace uses is removed again.
 * While the audit table is below its goal in an eligible data center, it is extended again, not

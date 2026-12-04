@@ -9,12 +9,15 @@
 
 #include "service/topology_utils.hh"
 
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/system_keyspace.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/database.hh"
 #include "service/auto_rf_keyspaces.hh"
 #include "service/topology_coordinator.hh"
 #include "service/topology_state_machine.hh"
+#include "utils/on_internal_error.hh"
 
 #include <algorithm>
 
@@ -193,6 +196,17 @@ std::optional<locator::replication_strategy_config_options> next_auto_rf_change(
         }
     }
     return std::nullopt;
+}
+
+bool auto_rf_switch_on(const db::cluster_config_manager& ccm, const gms::feature_service& features) {
+    const auto* option = db::cluster_config_registry::find(db::cluster_config_registry::option_name::auto_replication_enabled);
+    if (!option) {
+        on_internal_error(rtlogger, "auto_replication_enabled is not a registered cluster config option");
+    }
+    if (!db::cluster_config_registry::is_supported(*option, features) || !ccm.is_ready()) {
+        return true;
+    }
+    return ccm.resolve_boolean_config(*option, {});
 }
 
 }
