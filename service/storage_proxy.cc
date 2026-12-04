@@ -6108,9 +6108,24 @@ protected:
             }
         });
     }
+    // The timeout of the reconciliation reads after their start: the timeout of the read's
+    // kind, single-partition or range.
+    std::chrono::milliseconds reconcile_read_timeout() const {
+        return std::chrono::milliseconds(_partition_range.is_singular()
+                ? _proxy->_timeout_config.read_timeout_in_ms()
+                : _proxy->_timeout_config.range_read_timeout_in_ms());
+    }
+    // `timeout` is the read's deadline.
     void do_reconcile(db::consistency_level cl, storage_proxy::clock_type::time_point timeout, lw_shared_ptr<query::read_command> cmd) {
         adjust_targets_for_reconciliation();
-        data_resolver_ptr data_resolver = ::make_shared<data_read_resolver>(_schema, cl, _targets.size(), timeout);
+        // The reconciliation reads and the repair write continue after the read's deadline. A
+        // repair that ends saves the reconciliation of the next reads of the partition. The
+        // timeout of the reconciliation reads is the later of the read's deadline and
+        // reconcile_read_timeout(), counted from now. The read answers at its deadline, if the
+        // read repair has not given it a result before.
+        auto reconcile_timeout = std::max(timeout, clock_type::now() + reconcile_read_timeout());
+        answer_at_deadline(timeout);
+        data_resolver_ptr data_resolver = ::make_shared<data_read_resolver>(_schema, cl, _targets.size(), reconcile_timeout);
         auto exec = shared_from_this();
 
         if (_proxy->features().empty_replica_mutation_pages) {
@@ -6118,7 +6133,7 @@ protected:
         }
 
         // Waited on indirectly.
-        make_mutation_data_requests(cmd, data_resolver, _targets.begin(), _targets.end(), timeout);
+        make_mutation_data_requests(cmd, data_resolver, _targets.begin(), _targets.end(), reconcile_timeout);
 
         // Waited on indirectly.
         (void)data_resolver->done().then_wrapped([this, exec_ = std::move(exec), data_resolver_ = std::move(data_resolver), cmd_ = std::move(cmd), cl_ = cl, timeout_ = timeout] (future<result<>> f) mutable -> future<> {
@@ -6143,17 +6158,25 @@ protected:
                 // than the total number of column we are interested in (which may be < count on a retry).
                 // So in particular, if no host returned count live columns, we know it's not a short read due to
                 // row or partition limits being exhausted and retry is not needed.
-                if (rr_opt && (rr_opt->is_short_read()
-                               || data_resolver->all_reached_end()
-                               || rr_opt->row_count() >= original_row_limit()
-                               || data_resolver->live_partition_count() >= original_partition_limit())
-                        && !data_resolver->any_partition_short_read()) {
+                //
+                // After the read's deadline, the client needs no rows. Then the read does not build
+                // the client's result and does not retry a short read. It repairs what this round
+                // found.
+                if (rr_opt && (_answered
+                               || ((rr_opt->is_short_read()
+                                    || data_resolver->all_reached_end()
+                                    || rr_opt->row_count() >= original_row_limit()
+                                    || data_resolver->live_partition_count() >= original_partition_limit())
+                                   && !data_resolver->any_partition_short_read()))) {
                     tracing::trace(_trace_state, "Read stage is done for read-repair");
                     mlogger.trace("reconciled: {}", rr_opt->pretty_printer(_schema));
 
-                    auto result = ::make_foreign(::make_lw_shared<query::result>(
-                            co_await to_data_query_result(std::move(*rr_opt), _schema, _cmd->slice, _cmd->get_row_limit(), _cmd->partition_limit)));
-                    qlogger.trace("reconciled: {}", result->pretty_printer(_schema, _cmd->slice));
+                    foreign_ptr<lw_shared_ptr<query::result>> result;
+                    if (!_answered) {
+                        result = ::make_foreign(::make_lw_shared<query::result>(
+                                co_await to_data_query_result(std::move(*rr_opt), _schema, _cmd->slice, _cmd->get_row_limit(), _cmd->partition_limit)));
+                        qlogger.trace("reconciled: {}", result->pretty_printer(_schema, _cmd->slice));
+                    }
 
                     // Un-reverse mutations for reversed queries. When a mutation comes from a node in mixed-node cluster
                     // it is reversed in make_mutation_data_request(). So we always deal here with reversed mutations for
@@ -6183,11 +6206,10 @@ protected:
                     // a slow replica after the client has stopped waiting.
                     auto repair_timeout = std::max(timeout,
                             clock_type::now() + std::chrono::milliseconds(_proxy->_timeout_config.write_timeout_in_ms()));
-                    answer_at_deadline(timeout);
                     // Waited on indirectly.
                     (void)_proxy->schedule_repair(_effective_replication_map_ptr, std::move(diffs), _cl, _trace_state, _permit, repair_timeout).then(
                             utils::result_wrap([this, result = std::move(result), timeout] () mutable {
-                        if (clock_type::now() < timeout) {
+                        if (result && clock_type::now() < timeout) {
                             answer(std::move(result));
                         } else {
                             answer(read_repair_timeout());
@@ -6208,6 +6230,11 @@ protected:
                         end_read_repair();
                         on_read_resolved();
                     });
+                } else if (_answered) {
+                    // A replica's reply stopped early, so this round could not reconcile.
+                    tracing::trace(_trace_state, "Read deadline reached, no retry for read-repair");
+                    end_read_repair();
+                    on_read_resolved();
                 } else {
                     tracing::trace(_trace_state, "Not enough data, need a retry for read-repair");
                     _proxy->get_stats().read_retries++;
