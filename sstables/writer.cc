@@ -67,7 +67,7 @@ stop_iteration sstable_writer::consume_end_of_partition() {
 
 void sstable_writer::consume_end_of_stream() {
     _impl->_validator.on_end_of_stream();
-    if (_impl->_c_stats.capped_local_deletion_time) {
+    if (_impl->_collector.capped_local_deletion_time()) {
         _impl->_sst.get_stats().on_capped_local_deletion_time();
     }
     return _impl->consume_end_of_stream();
