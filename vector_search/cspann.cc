@@ -849,7 +849,8 @@ future<std::expected<vector_store_client::primary_keys, vector_store_client::ann
     auto error = [](sstring message) {
         return std::unexpected{vector_store_client::ann_error{service_error{http::reply::status_type::bad_request, std::move(message)}}};
     };
-    if (!filter.IsObject() || filter.MemberCount() != 0) {
+    auto restrictions = filter.IsObject() ? rjson::find(filter, "restrictions") : nullptr;
+    if (!filter.IsObject() || (restrictions && (!restrictions->IsArray() || !restrictions->Empty()))) {
         co_return error("cspann: filtering is not supported");
     }
     auto idx = find_index(schema->ks_name() + "." + index_name);
