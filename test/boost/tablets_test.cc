@@ -3875,6 +3875,56 @@ SEASTAR_THREAD_TEST_CASE(test_replica_allocation_with_rack_list_rf) {
     }, cfg).get();
 }
 
+// Tablet replica placement for rack-list RF must avoid excluded and draining nodes,
+// even when they are the least loaded nodes of their rack. The test adds a rack with
+// ALTER KEYSPACE and creates a table, then checks that no new replica lands on such a
+// node. It also checks that a rack whose only node is excluded still gets its replica.
+//
+// Reproducer for SCYLLADB-6917.
+SEASTAR_THREAD_TEST_CASE(test_rack_list_allocation_skips_ineligible_nodes) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto dc = topo.dc();
+        auto rack1 = topo.rack();
+        auto rack2 = topo.start_new_rack();
+        auto rack3 = topo.start_new_rack();
+
+        topo.add_node(node_state::normal, 1, rack1);
+        topo.add_node(node_state::normal, 1, rack2);
+        // More shards make the ineligible nodes the least loaded ones.
+        auto excluded = topo.add_node(node_state::normal, 8, rack2);
+        auto draining = topo.add_node(node_state::normal, 8, rack2);
+        auto lost = topo.add_node(node_state::normal, 1, rack3);
+
+        auto ks1 = add_keyspace_racks(e, {{dc, {rack1.rack}}}, 8);
+        auto table1 = add_table(e, ks1).get();
+        auto ks2 = add_keyspace_racks(e, {{dc, {rack1.rack, rack3.rack}}}, 8);
+
+        e.get_storage_service().local().mark_excluded({excluded, lost}).get();
+        topo.add_draining_request(draining);
+        std::set<host_id> bad_nodes{excluded, draining};
+
+        auto tablet_map_of = [&] (table_id table) {
+            return e.local_token_metadata_ptr()->tablets().get_tablet_map(table).clone_gently().get();
+        };
+        auto tmptr = e.local_token_metadata_ptr();
+        auto& tm_topo = tmptr->get_topology();
+
+        // ALTER KEYSPACE from [rack1] to [rack1, rack2].
+        auto [new_tablet_map, new_opts] = alter_replication(e, ks1, table1, {{dc, rack_list{rack1.rack, rack2.rack}}});
+        check_rack_list(tm_topo, new_tablet_map, dc, {rack1.rack, rack2.rack}, bad_nodes);
+
+        // CREATE TABLE.
+        auto ks3 = add_keyspace_racks(e, {{dc, {rack1.rack, rack2.rack}}}, 8);
+        auto table3 = add_table(e, ks3).get();
+        check_rack_list(tm_topo, tablet_map_of(table3), dc, {rack1.rack, rack2.rack}, bad_nodes);
+
+        // A rack with no eligible node falls back to an ineligible one.
+        auto table2 = add_table(e, ks2).get();
+        check_rack_list(tm_topo, tablet_map_of(table2), dc, {rack1.rack, rack3.rack});
+    }, tablet_cql_test_config()).get();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_per_shard_count_respected_with_rack_list) {
     cql_test_config cfg{};
     cfg.db_config->tablets_initial_scale_factor.set(10);
