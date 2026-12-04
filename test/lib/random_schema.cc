@@ -137,6 +137,43 @@ data_type type_generator::operator()(std::mt19937& engine, is_multi_cell multi_c
 
 namespace {
 
+// The most elements generate_random_mutations() puts in a collection.
+constexpr size_t max_multi_cell_collection_size = 16;
+constexpr size_t max_frozen_collection_size = 4;
+
+// Each level of nesting (collection, tuple, UDT or vector) multiplies the
+// number of values in a cell, so with deeply nested types, even a few random
+// mutations can take hundreds of megabytes. So we reject column types whose
+// cells can hold more than this many simple values. This still allows deeply
+// nested types, as long as their collections, tuples, UDTs and vectors are
+// small.
+constexpr size_t max_simple_values_per_cell = 1024;
+
+// The largest number of simple values that generate_random_mutations() can
+// put in a cell of the given type, or limit + 1 if that is larger than limit.
+size_t max_simple_values(const abstract_type& type, size_t limit) {
+    const auto saturate = [limit] (size_t n) { return std::min(n, limit + 1); };
+    const size_t max_elements = type.is_multi_cell() ? max_multi_cell_collection_size : max_frozen_collection_size;
+    if (auto map_type = dynamic_cast<const map_type_impl*>(&type)) {
+        return saturate(max_elements * saturate(max_simple_values(*map_type->get_keys_type(), limit)
+                + max_simple_values(*map_type->get_values_type(), limit)));
+    }
+    if (auto listlike_type = dynamic_cast<const listlike_collection_type_impl*>(&type)) {
+        return saturate(max_elements * max_simple_values(*listlike_type->get_elements_type(), limit));
+    }
+    if (auto tuple_type = dynamic_cast<const tuple_type_impl*>(&type)) { // including UDTs
+        size_t n = 0;
+        for (const auto& field_type : tuple_type->all_types()) {
+            n = saturate(n + max_simple_values(*field_type, limit));
+        }
+        return n;
+    }
+    if (auto vector_type = dynamic_cast<const vector_type_impl*>(&type)) {
+        return saturate(vector_type->get_dimension() * max_simple_values(*vector_type->get_elements_type(), limit));
+    }
+    return 1;
+}
+
 class default_random_schema_specification : public random_schema_specification {
     std::unordered_set<unsigned> _used_table_ids;
     std::unordered_set<unsigned> _used_udt_ids;
@@ -169,7 +206,11 @@ private:
 
         const auto count = count_dist(engine);
         for (size_t c = 0; c < count; ++c) {
-            auto type = _type_generator(engine, type_generator::is_multi_cell(bool(multi_cell_dist(engine))));
+            const auto column_multi_cell = type_generator::is_multi_cell(bool(multi_cell_dist(engine)));
+            data_type type;
+            do {
+                type = _type_generator(engine, column_multi_cell);
+            } while (max_simple_values(*type, max_simple_values_per_cell) > max_simple_values_per_cell);
             if (reversed_dist(engine)) {
                 types.emplace_back(make_shared<reversed_type_impl>(std::move(type)));
             } else {
@@ -322,7 +363,7 @@ data_model::mutation_description::collection generate_collection(std::mt19937& e
     auto key_generator = val_gen.get_atomic_value_generator(key_type);
     auto value_generator = val_gen.get_atomic_value_generator(value_type);
 
-    auto size_dist = std::uniform_int_distribution<size_t>(0, 16);
+    auto size_dist = std::uniform_int_distribution<size_t>(0, max_multi_cell_collection_size);
     const auto size = size_dist(engine);
 
     std::map<bytes, md::atomic_value, serialized_compare> collection{key_type.as_less_comparator()};
@@ -345,7 +386,7 @@ std::vector<data_value> generate_frozen_list(std::mt19937& engine, const abstrac
         size_t min_size_in_bytes, size_t max_size_in_bytes) {
     auto value_generator = val_gen.get_atomic_value_generator(value_type);
 
-    auto size_dist = std::uniform_int_distribution<size_t>(0, 4);
+    auto size_dist = std::uniform_int_distribution<size_t>(0, max_frozen_collection_size);
     const auto size = std::min(size_dist(engine), max_size_in_bytes / std::max(val_gen.min_size(value_type), size_t(1)));
 
     std::vector<data_value> collection;
@@ -368,7 +409,7 @@ std::vector<data_value> generate_frozen_set(std::mt19937& engine, const abstract
         size_t min_size_in_bytes, size_t max_size_in_bytes) {
     auto key_generator = val_gen.get_atomic_value_generator(key_type);
 
-    auto size_dist = std::uniform_int_distribution<size_t>(0, 4);
+    auto size_dist = std::uniform_int_distribution<size_t>(0, max_frozen_collection_size);
     const auto size = std::min(size_dist(engine), max_size_in_bytes / std::max(val_gen.min_size(key_type), size_t(1)));
 
     std::map<bytes, data_value, serialized_compare> collection{key_type.as_less_comparator()};
@@ -399,7 +440,7 @@ std::vector<std::pair<data_value, data_value>> generate_frozen_map(std::mt19937&
     auto key_generator = val_gen.get_atomic_value_generator(key_type);
     auto value_generator = val_gen.get_atomic_value_generator(value_type);
 
-    auto size_dist = std::uniform_int_distribution<size_t>(0, 4);
+    auto size_dist = std::uniform_int_distribution<size_t>(0, max_frozen_collection_size);
     const auto min_item_size_in_bytes = val_gen.min_size(key_type) + val_gen.min_size(value_type);
     const auto size = std::min(size_dist(engine), max_size_in_bytes / std::max(min_item_size_in_bytes, size_t(1)));
 
