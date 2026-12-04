@@ -376,3 +376,113 @@ def test_aggregates_and_column_together(cql, test_keyspace):
         first = list(cql.execute(f'SELECT a FROM {table} WHERE b > 2 ALLOW FILTERING'))[0].a
         assert list(cql.execute(f'SELECT sum(c), avg(b), min(c), a FROM {table} WHERE b > 2 ALLOW FILTERING')) == [(25, 6, 6, first)]
         assert list(cql.execute(f'SELECT count(c), max(b) FROM {table} WHERE a = 3')) == [(2, 8)]
+
+# The column types of a result, as CQL type names (text is called "varchar").
+def column_types(rs):
+    return [t.cql_parameterized_type() for t in rs.column_types]
+
+# now() gives each row a distinct timeuuid; sum() keeps its argument's type
+# while count() is a bigint; a value may be cast to its own type.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_now_sum_count_and_cast(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p text, c int, tu timeuuid, PRIMARY KEY (p, c)") as table:
+        for c in [1, 2, 3]:
+            cql.execute(f"insert into {table} (p, c, tu) values ('key1', {c}, now())")
+        tus = [r.tu for r in cql.execute(f"select tu from {table} where p in ('key1')")]
+        assert len(tus) == 3 and len(set(tus)) == 3
+        rs = cql.execute(f"select sum(c), count(c) from {table} where p = 'key1'")
+        assert column_types(rs) == ['int', 'bigint'] and list(rs) == [(6, 3)]
+        for count in ['count(*)', 'count(1)']:
+            rs = cql.execute(f"select {count} from {table} where p = 'key1'")
+            assert column_types(rs) == ['bigint'] and list(rs) == [(3,)]
+        cql.execute(f"insert into {table} (p, c) values ((text)'key2', 7)")
+        assert list(cql.execute(f"select c from {table} where p = 'key2'")) == [(7,)]
+
+# Column type -> CQL literals of its values, in ascending order.
+ORDERED_VALUES = {
+    'tinyint': ['1', '2', '3'],
+    'smallint': ['1', '2', '3'],
+    'int': ['1', '2', '3'],
+    'bigint': ['1', '2', '3'],
+    'varint': ['1', '2', '3'],
+    'decimal': ['1.0', '2.0', '3.0'],
+    'float': ['1.0', '2.0', '3.0'],
+    'double': ['1.0', '2.0', '3.0'],
+    'text': ["'abcd'", "'efgh'", "'ijkl'"],
+    'blob': ['0x61626364', '0x65666768', '0x696a6b6c'],
+    'ascii': ["'abcd'", "'efgh'", "'ijkl'"],
+    # Raw day numbers, at the bottom of the range (the epoch is 2^31).
+    'date': ["'1'", "'2'", "'3'"],
+    'timestamp': ["'2024-01-01 00:00:00+0000'", "'2024-01-01 00:00:01+0000'", "'2024-01-01 00:00:02+0000'"],
+    'time': ["'08:12:53'", "'08:12:54'", "'08:12:55'"],
+    'uuid': ['00000000-0000-1000-0000-000000000000', '00000000-0000-1000-0000-000000000001', '00000000-0000-1000-0000-000000000002'],
+    'boolean': ['false', 'true'],
+    # inet orders by its bytes, so an IPv4 address sorts before any IPv6 one with the same prefix.
+    'inet': ["'0.0.0.0'", "'::'", "'::1'", "'0.0.0.1'", "'1::1'", "'1.0.0.1'"],
+    'frozen<list<int>>': ['[1, 2, 3]', '[1, 2, 4]', '[2, 2, 3]'],
+    'frozen<set<int>>': ['{1, 2, 3}', '{1, 2, 4}', '{2, 3, 4}'],
+    'frozen<tuple<int, text>>': ["(1, 'aaa')", "(1, 'bbb')", "(2, 'aaa')"],
+    'frozen<map<int, text>>': ["{1: 'asdf'}", "{2: 'asdf'}", "{2: 'bsdf'}"],
+    'vector<int, 3>': ['[1, 2, 3]', '[1, 2, 4]', '[2, 2, 3]'],
+}
+
+def column_name(cql_type):
+    return 'v_' + ''.join(c if c.isalnum() else '_' for c in cql_type)
+
+@pytest.fixture(scope="module")
+def table_all_types(cql, test_keyspace):
+    columns = ', '.join(f'{column_name(t)} {t}' for t in [*ORDERED_VALUES, 'timeuuid'])
+    with new_test_table(cql, test_keyspace, f"p int, c int, {columns}, PRIMARY KEY (p, c)") as table:
+        yield table
+
+def insert_values(cql, table, column, values):
+    p = unique_key_int()
+    # Descending clustering order, so min/max can't just pick the first/last row.
+    for c, value in enumerate(reversed(values)):
+        cql.execute(f"insert into {table} (p, c, {column}) values ({p}, {c}, {value})")
+    return p
+
+# min() and max() return the smallest and largest value, of the column's type,
+# and count() returns the number of values as a bigint.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+@pytest.mark.parametrize('cql_type', ORDERED_VALUES.keys())
+def test_min_max_count_types(cql, test_keyspace, table_all_types, cql_type):
+    assert table_all_types.startswith(test_keyspace + '.')
+    v = column_name(cql_type)
+    values = ORDERED_VALUES[cql_type]
+    p = insert_values(cql, table_all_types, v, values)
+    rs = cql.execute(f"select {v} from {table_all_types} where p = {p}")
+    expected_type = column_types(rs)
+    stored = [r[0] for r in rs]
+    for f, expected in [('min', stored[-1]), ('max', stored[0])]:
+        rs = cql.execute(f"select {f}({v}) from {table_all_types} where p = {p}")
+        assert column_types(rs) == expected_type
+        # str() also compares the decimal scale.
+        assert [(str(x),) for (x,) in rs] == [(str(expected),)]
+    rs = cql.execute(f"select count({v}) from {table_all_types} where p = {p}")
+    assert column_types(rs) == ['bigint'] and list(rs) == [(len(values),)]
+
+# As in the C++ original, only count() is checked for timeuuid.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+def test_count_timeuuid(cql, test_keyspace, table_all_types):
+    assert table_all_types.startswith(test_keyspace + '.')
+    p = insert_values(cql, table_all_types, 'v_timeuuid', [
+        '00000000-0000-1000-0000-000000000000', '00000000-0000-1000-0000-000000000001', '00000000-0000-1000-0000-000000000002'])
+    rs = cql.execute(f"select count(v_timeuuid) from {table_all_types} where p = {p}")
+    assert column_types(rs) == ['bigint'] and list(rs) == [(3,)]
+
+# sum() and avg() of 1, 2, 3 return 6 and 2 of the column's own type. The
+# decimal result keeps the arguments' scale.
+@pytest.mark.parametrize('test_keyspace', ['tablets', 'vnodes'], indirect=True)
+@pytest.mark.parametrize('cql_type', ['tinyint', 'smallint', 'int', 'bigint', 'varint', 'decimal', 'float', 'double'])
+def test_sum_avg_types(cql, test_keyspace, table_all_types, cql_type):
+    assert table_all_types.startswith(test_keyspace + '.')
+    v = column_name(cql_type)
+    p = insert_values(cql, table_all_types, v, ORDERED_VALUES[cql_type])
+    for f, expected in [('sum', 6), ('avg', 2)]:
+        rs = cql.execute(f"select {f}({v}) from {table_all_types} where p = {p}")
+        assert column_types(rs) == [cql_type]
+        [(result,)] = list(rs)
+        assert result == expected
+        if cql_type == 'decimal':
+            assert str(result) == f'{expected}.0'
