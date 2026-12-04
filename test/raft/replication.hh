@@ -298,6 +298,14 @@ extern raft::snapshot_id delay_apply_snapshot;
 // sending of a snapshot with that id will be delayed until snapshot_sync is signaled
 extern raft::snapshot_id delay_send_snapshot;
 
+// How many requests of each kind a server tried to send to other servers.
+struct rpc_requests_sent {
+    uint64_t send_snapshot = 0;
+    uint64_t add_entry = 0;
+    uint64_t modify_config = 0;
+    uint64_t read_barrier = 0;
+};
+
 // Test connectivity configuration
 struct rpc_config {
     bool drops = false;
@@ -387,6 +395,7 @@ public:
     void check_rpc_added(::check_rpc_added expected) const;
     void check_rpc_removed(::check_rpc_removed expected) const;
     void rpc_reset_counters(::rpc_reset_counters nodes);
+    rpc_requests_sent requests_sent(size_t id) const;
     future<> reconfigure_all();
     future<> partition(::partition p);
     future<> tick(::tick t);
@@ -581,6 +590,7 @@ class raft_cluster<Clock>::rpc : public raft::rpc {
     raft::server_address_set _known_peers;
     uint32_t _servers_added = 0;
     uint32_t _servers_removed = 0;
+    rpc_requests_sent _requests_sent;
     // Used to ensure that when `abort()` returns there are
     // no more in-progress methods running on this object.
     seastar::gate _gate;
@@ -625,7 +635,7 @@ public:
 
     future<raft::snapshot_reply> send_snapshot(raft::server_id id,
         const raft::install_snapshot& snap, seastar::abort_source& as) override {
-
+        ++_requests_sent.send_snapshot;
         if (!_net.count(id)) {
             throw std::runtime_error("trying to send a message to an unknown node");
         }
@@ -761,6 +771,7 @@ public:
         }
     }
     future<raft::read_barrier_reply> execute_read_barrier_on_leader(raft::server_id id) override {
+        ++_requests_sent.read_barrier;
         if (!_net.count(id)) {
             return make_exception_future<raft::read_barrier_reply>(std::runtime_error("trying to send a message to an unknown node"));
         }
@@ -778,12 +789,14 @@ public:
         }
     }
     future<raft::add_entry_reply> send_add_entry(raft::server_id id, const raft::command& cmd) override {
+        ++_requests_sent.add_entry;
         check_known_and_connected(id);
         return _net[id]->_client->execute_add_entry(_id, cmd, nullptr);
     }
     future<raft::add_entry_reply> send_modify_config(raft::server_id id,
         const std::vector<raft::config_member>& add,
         const std::vector<raft::server_id>& del) override {
+        ++_requests_sent.modify_config;
         check_known_and_connected(id);
         return _net[id]->_client->execute_modify_config(_id, add, del, nullptr);
     }
@@ -809,6 +822,9 @@ public:
     }
     uint32_t servers_removed() const {
         return _servers_removed;
+    }
+    const rpc_requests_sent& requests_sent() const {
+        return _requests_sent;
     }
 };
 
@@ -1298,6 +1314,11 @@ void raft_cluster<Clock>::rpc_reset_counters(::rpc_reset_counters nodes) {
     for (auto node: nodes) {
         _servers[node.id].rpc->reset_counters();
     }
+}
+
+template <typename Clock>
+rpc_requests_sent raft_cluster<Clock>::requests_sent(size_t id) const {
+    return _servers[id].rpc->requests_sent();
 }
 
 template <typename Clock>
