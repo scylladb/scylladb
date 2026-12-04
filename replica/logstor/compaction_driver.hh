@@ -142,20 +142,16 @@ private:
     bool _stopping{false};
     driver_stats _stats;
 
-    // compaction_space_floor() for this disk, and the limits derived from it. set_space_floor()
-    // computes them again when the configuration changes.
+    // compaction_space_floor() for this disk. set_space_floor() computes it again when the
+    // configuration changes.
     uint64_t _space_floor{0};
-    compaction_limits _limits{};
     std::optional<utils::observer<double>> _space_floor_observer;
 
     // The future of run(), which starts once and runs for the lifetime of the shard.
     shared_future<> _completion{make_ready_future<>()};
     // The slots of the automatic jobs. The size is max_auto_compaction_parallelism, which leaves
-    // compaction buffers for a split compaction. The driver holds back the difference between the
-    // size and the parallelism that the space floor allows, so that the jobs in flight do not hold
-    // more than the space floor.
+    // compaction buffers for a split compaction.
     seastar::semaphore _job_slots{max_auto_compaction_parallelism};
-    semaphore_units<> _held_back{consume_units(_job_slots, 0)};
     // The scores of the automatic jobs in flight, for the marginal admission gate.
     std::list<compaction_candidate_score> _jobs_in_flight;
 
@@ -183,7 +179,6 @@ private:
         uint64_t set_changes;
         double utilization_threshold;
         size_t min_batch;
-        size_t batch_cap;
 
         bool operator==(const ranking_inputs&) const noexcept = default;
     };
