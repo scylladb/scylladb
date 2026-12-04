@@ -250,6 +250,14 @@ returns to the tablet migration track after bootstrap if any tablet transitions 
 Other node operations still wait for the tablet migration track to finish before they
 can take over the state machine.
 
+A cluster-wide vnodes cleanup at the head of the global request queue is also started
+from within the tablet migration track, without leaving it. It cleans only vnode-based
+keyspaces and doesn't use the transition state, so it doesn't wait for tablet transitions.
+Other global requests wait for the tablet migration track to finish, and so does a cleanup
+while a node request is pending or while tablets are drained for a decommission or removenode.
+The cleanup's barrier still waits for whatever pins an old token metadata version, such as
+a mutation-based tablet stream or a user repair of a vnode keyspace.
+
 The reason why the load balancer is part of the main state machine and excludes with other topology
 changes is that we want to share the infrastructure for fencing between vnode-based topology
 changes and tablet migration. This calls for some way to mutually exclude the two so that they

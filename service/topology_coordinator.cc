@@ -2598,7 +2598,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         }, std::move(work));
     }
 
-    // Returns std::nullopt if preemption consumed the guard and started a node transition.
+    // Returns std::nullopt if preemption consumed the guard and started a node transition or a vnodes cleanup.
     future<std::optional<group0_guard>> maybe_preempt_now(group0_guard guard) {
         auto ts = guard.write_timestamp();
         auto work = get_bootstrap_to_preempt_tablet_migration(std::move(guard));
@@ -2617,7 +2617,33 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             // so that tablet metadata reading and updates are atomic.
             on_internal_error(rtlogger, "get_bootstrap_to_preempt_tablet_migration() retook the guard");
         }
+        // Vnodes cleanup doesn't touch tablets or the transition state, so don't make it wait for migrations.
+        if (auto req_id = co_await next_global_request_if_cleanup()) {
+            co_await start_vnodes_cleanup_on_dirty_nodes(std::move(guard), *req_id);
+            co_return std::nullopt;
+        }
         co_return std::move(guard);
+    }
+
+    // The id of the next global request if it's a vnodes cleanup.
+    future<std::optional<utils::UUID>> next_global_request_if_cleanup() {
+        const auto& topo = _topo_sm._topology;
+        // Any pending node request keeps cleanup waiting, which is stricter than outside tablet_migration.
+        if (!topo.requests.empty()) {
+            co_return std::nullopt;
+        }
+        // A legacy (pre-queue) request goes first.
+        if (topo.global_request || topo.global_requests_queue.empty()) {
+            co_return std::nullopt;
+        }
+        auto req_id = topo.global_requests_queue[0];
+        // Don't throw here on a bad entry: handle_global_request() reports it once the migrations are done.
+        auto entry = co_await _sys_ks.get_topology_request_entry_opt(req_id);
+        auto* type = entry ? std::get_if<global_topology_request>(&entry->request_type) : nullptr;
+        if (!type || *type != global_topology_request::cleanup) {
+            co_return std::nullopt;
+        }
+        co_return req_id;
     }
 
     // When "drain" is true, we migrate tablets only as long as there are nodes to drain
