@@ -330,7 +330,7 @@ cql_server::cql_server(sharded<cql3::query_processor>& qp, auth::service& auth_s
         maintenance_socket_enabled used_by_maintenance_socket,
         netw::messaging_service& ms,
         db::cluster_config_manager& ccm)
-    : server("CQLServer", clogger, generic_server::config{std::move(config.uninitialized_connections_semaphore_cpu_concurrency), config.request_timeout_on_shutdown_in_seconds})
+    : server("CQLServer", clogger, generic_server::config{std::move(config.uninitialized_connections_semaphore_cpu_concurrency), config.request_timeout_on_shutdown_in_seconds, config.listen_backlog})
     , _query_processor(qp)
     , _ms(ms)
     , _config(std::move(config))
