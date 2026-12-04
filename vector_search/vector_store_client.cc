@@ -7,6 +7,7 @@
  */
 
 #include "vector_store_client.hh"
+#include "cspann.hh"
 #include "dns.hh"
 #include "clients.hh"
 #include "uri.hh"
@@ -501,6 +502,7 @@ struct vector_store_client::impl {
     truststore _truststore;
     clients _primary_clients;
     clients _secondary_clients;
+    cspann_service* _cspann = nullptr;
 
     impl(utils::config_file::named_value<sstring> primary_uris, utils::config_file::named_value<sstring> secondary_uris,
             utils::config_file::named_value<uint32_t> unreachable_node_detection_time_in_ms,
@@ -630,6 +632,9 @@ struct vector_store_client::impl {
 
     auto ann(keyspace_name keyspace, index_name name, schema_ptr schema, vs_vector vs_vector, limit limit, const rjson::value& filter, abort_source& as,
             bool routing, std::vector<std::string> return_columns) -> future<std::expected<primary_keys, ann_error>> {
+        if (_cspann && is_disabled() && _cspann->serves(*schema, name)) {
+            co_return co_await _cspann->ann(schema, name, std::move(vs_vector), limit, rjson::copy(filter), as);
+        }
         auto content = co_await post_to_index("ann", format("/api/v1/indexes/{}/{}/ann", keyspace, name),
                 write_ann_json(std::move(vs_vector), limit, filter, routing, return_columns), as);
         if (!content) {
@@ -805,6 +810,10 @@ auto vector_store_client::stop() -> future<> {
 
 auto vector_store_client::is_disabled() const -> bool {
     return _impl->is_disabled();
+}
+
+void vector_store_client::plug_cspann(cspann_service* cspann) {
+    _impl->_cspann = cspann;
 }
 
 auto vector_store_client::get_index_status(keyspace_name keyspace, index_name name, abort_source& as) -> future<index_status> {
