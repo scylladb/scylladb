@@ -21,6 +21,7 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/sstring.hh>
 #include "clocks-impl.hh"
+#include "db/object_storage_page_cache_table.hh"
 #include "db/view/view_building_worker.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/inet_address.hh"
@@ -1618,6 +1619,12 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             auto stop_sys_ks = defer_verbose_shutdown("system keyspace", [] {
                 sys_ks.stop().get();
             });
+            // The object storage page cache, which the database creates when
+            // the system keyspace is plugged into it, follows the local
+            // disk's usage (see object_storage_page_cache_table::apply_disk_space()).
+            if (auto* cache = db.local().get_object_storage_page_cache()) {
+                cache->plug_disk_space_monitor(*disk_space_monitor_shard0);
+            }
 
             // Initialization of a keyspace is done by shard 0 only. For system
             // keyspace, the procedure  will go through the hardcoded column

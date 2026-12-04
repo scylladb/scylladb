@@ -24,6 +24,7 @@
 #include <seastar/core/metrics.hh>
 #include "db/object_storage_page_cache_table.hh"
 #include "db/cluster_config_registry.hh"
+#include "db/config.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db_clock.hh"
@@ -572,12 +573,96 @@ future<> object_storage_page_cache_table::set_max_remembered_hits(uint64_t max_r
     });
 }
 
-uint64_t object_storage_page_cache_table::limit() const noexcept {
+uint64_t object_storage_page_cache_table::configured_limit() const noexcept {
     return _size_in_mb() * 1024 * 1024 / this_smp_shard_count();
 }
 
+uint64_t object_storage_page_cache_table::limit() const noexcept {
+    auto configured = configured_limit();
+    if (_disk_limit && (!configured || *_disk_limit < configured)) {
+        return *_disk_limit;
+    }
+    return configured;
+}
+
 bool object_storage_page_cache_table::over_limit() const noexcept {
-    return _size_known && limit() && _bytes > limit();
+    // A limit because the disk is almost full applies even before the
+    // configured size is known.
+    return (_size_known || _disk_limit) && limit() && _bytes > limit();
+}
+
+void object_storage_page_cache_table::plug_disk_space_monitor(utils::disk_space_monitor& dsm) {
+    _disk_space_listener = dsm.listen([this] (const utils::disk_space_monitor& dsm) -> future<> {
+        // drain() disconnects the listener, and waits for this.
+        auto operation = _operations.try_hold();
+        if (!operation) {
+            co_return;
+        }
+        co_await _db.container().invoke_on_all([space = dsm.space()] (replica::database& db) {
+            if (auto* cache = db.get_object_storage_page_cache()) {
+                cache->apply_disk_space(space);
+            }
+        });
+    });
+}
+
+// The cache is usually the largest user of the local disk of a node whose
+// data is in object storage, and it may take about 1.5 times its size on
+// disk (see the compaction of its tables). If it is configured too large
+// for the disk, or the disk is shared with other data, the disk may reach
+// critical_disk_utilization_level - at which the node rejects user writes,
+// and stops all compaction. Evicting pages then frees no space: eviction
+// writes tombstones, and only compaction drops them with the pages. So the
+// cache acts before that, when the disk's utilization is within
+// disk_full_margin of that level: it stops adding pages, and lowers its
+// limit below what it holds - by its share of the space used beyond that
+// point - so that the hand evicts pages, and compaction frees their space.
+// But compaction frees it only some time later, so the limit is lowered
+// again, if the disk is still that full, only after
+// disk_limit_lowering_period - not on every poll of the disk, which would
+// evict the whole cache before the space of the first evictions is freed.
+// When the utilization falls disk_full_hysteresis lower, the cache adds
+// pages again, up to the lowered limit; and when it falls as much lower
+// again, the configured size applies again. Before the cache's bytes are
+// counted, when the node starts, it doesn't know how much it holds, so it
+// only stops adding pages, and lowers its limit after the count.
+static constexpr float disk_full_margin = 0.05;
+static constexpr float disk_full_hysteresis = 0.02;
+static constexpr auto disk_limit_lowering_period = std::chrono::minutes(1);
+
+void object_storage_page_cache_table::apply_disk_space(const std::filesystem::space_info& space) noexcept {
+    if (!space.capacity) {
+        return;
+    }
+    float utilization = float(space.capacity - space.available) / space.capacity;
+    float full = _db.get_config().critical_disk_utilization_level() - disk_full_margin;
+    if (utilization >= full) {
+        if (!_disk_full && this_shard_id() == 0) {
+            pclogger.warn("The local disk is {:.1f}% full: the object storage page cache stops adding pages, and shrinks",
+                    utilization * 100);
+        }
+        _disk_full = true;
+        auto now = lowres_clock::now();
+        if (_bytes_counted && (!_disk_limit || now >= _disk_limit_lowered_at + disk_limit_lowering_period)) {
+            auto excess = uint64_t((utilization - full) * space.capacity) / this_smp_shard_count();
+            auto held = std::min(_bytes, _disk_limit.value_or(_bytes));
+            // At least 1: a limit of 0 means no limit.
+            _disk_limit = std::max<uint64_t>(held - std::min(held, excess), 1);
+            _disk_limit_lowered_at = now;
+            _eviction_needed.signal();
+        }
+    } else if (utilization < full - 2 * disk_full_hysteresis) {
+        _disk_full = false;
+        if (_disk_limit) {
+            if (this_shard_id() == 0) {
+                pclogger.info("The local disk is {:.1f}% full: the object storage page cache's configured size applies again",
+                        utilization * 100);
+            }
+            _disk_limit.reset();
+        }
+    } else if (utilization < full - disk_full_hysteresis) {
+        _disk_full = false;
+    }
 }
 
 future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sstables::component_type component,
@@ -657,6 +742,11 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
     auto operation = _operations.try_hold();
     if (!operation) {
         // The cache was drained (see drain()). Not caching a page is harmless.
+        co_return false;
+    }
+    if (_disk_full) {
+        // See apply_disk_space().
+        _stats.unwritten_pages++;
         co_return false;
     }
     auto component_name = fmt::to_string(component);
@@ -1285,7 +1375,7 @@ uint64_t object_storage_page_cache_table::hit_filter_pages() const noexcept {
     // none of its pages.
     constexpr uint64_t average_page_size = 2048;
     constexpr uint64_t min_pages = 64 * 1024;
-    auto pages = limit() ? std::max(limit() / average_page_size + 1, min_pages) : std::numeric_limits<uint64_t>::max();
+    auto pages = configured_limit() ? std::max(configured_limit() / average_page_size + 1, min_pages) : std::numeric_limits<uint64_t>::max();
     return std::min(pages, _max_remembered_hits());
 }
 
@@ -1604,9 +1694,10 @@ static std::optional<sstables::component_type> component_type_of(std::string_vie
 
 future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::sstable_id sst, shard_id from) {
     auto operation = _operations.try_hold();
-    if (!operation) {
-        // The cache was drained (see drain()). The pages which aren't copied
-        // will be read again from the object store.
+    if (!operation || _disk_full) {
+        // The cache was drained (see drain()), or the disk is almost full
+        // (see apply_disk_space()). The pages which aren't copied will be
+        // read again from the object store.
         co_return;
     }
     // See _sstables_being_copied. Only a page whose eviction already started
@@ -1635,6 +1726,11 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
         if (being_evicted(component, offset)) {
             co_return stop_iteration::no;
         }
+        if (_disk_full) {
+            // The disk became almost full during the copy (see
+            // apply_disk_space()).
+            co_return stop_iteration::yes;
+        }
         co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, size, row.get_opt<db_clock::time_point>("last_hit")));
         _bytes += size;
         _bytes_added += size;
@@ -1653,6 +1749,9 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
     // limits each of its pages of results to the page size in bytes (1 MiB
     // by default), so many cached pages can be read at a time.
     for (const auto& component_name : cached_component_names()) {
+        if (_disk_full) {
+            break;
+        }
         co_await _qp.query_internal(select, db::consistency_level::ONE, {int16_t(from), sst.uuid(), component_name},
                 cql3::query_processor::default_internal_page_size,
                 [&] (const cql3::untyped_result_set_row& row) -> future<stop_iteration> {
@@ -1661,6 +1760,11 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
             }
             co_await utils::get_local_injector().inject("object_storage_page_cache_copy_page",
                     utils::wait_for_message(std::chrono::minutes(5)), false);
+            if (_disk_full) {
+                // As above. The pages copied so far have rows in pagecache_hits,
+                // and the rows without a page are harmless (see put_page()).
+                co_return stop_iteration::yes;
+            }
             co_await apply(page_mutation(this_shard(), sst.uuid(), row.get_as<sstring>("component"), row.get_as<int64_t>("offset"),
                     row.get_blob_unfragmented("page")));
             _pages_written = true;
@@ -1738,6 +1842,7 @@ future<> object_storage_page_cache_table::recount_cache() {
     // cache grow beyond its limit. They were cached after the count started,
     // so they weren't hit since.
     _bytes = bytes + (_bytes_added - added_before);
+    _bytes_counted = true;
     add_to_histogram(ages, std::nullopt, _bytes_added - added_before);
     _ages = std::move(ages);
     // A count scans all of the shard's pagecache_hits, which may take long in
@@ -1885,7 +1990,7 @@ void object_storage_page_cache_table::register_metrics() {
         sm::make_gauge("page_cache_hit_writes_in_progress", [this] { return _hit_writes_in_progress; },
                 sm::description("Hits of pages of the object storage page cache which are being recorded, in the background")),
         sm::make_counter("page_cache_unwritten_pages", [this] { return _stats.unwritten_pages; },
-                sm::description("Pages which weren't cached in the object storage page cache, because the memory in which its tables are written was full")).set_skip_when_empty(),
+                sm::description("Pages which weren't cached in the object storage page cache, because the memory in which its tables are written was full, or the local disk was almost full")).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.eviction_errors; },
                 sm::description("Failures to evict pages from the object storage page cache"), {operation("evict")}).set_skip_when_empty(),
         sm::make_counter("page_cache_bypasses", [this] { return _stats.dup_bypasses; },
@@ -1914,6 +2019,7 @@ future<> object_storage_page_cache_table::drain() noexcept {
     }
     _metrics.clear();
     _stopping = true;
+    _disk_space_listener.disconnect();
     _eviction_needed.broken();
     if (_evictor) {
         co_await std::exchange(_evictor, std::nullopt).value();
@@ -2055,7 +2161,7 @@ uint64_t object_storage_page_cache_table::eviction_target() const noexcept {
     // A little less than the limit, so that the cache doesn't need to evict
     // again for every new page. Without a limit - as over_limit() decides -
     // nothing is evicted.
-    if (!_size_known || !limit()) {
+    if (!(_size_known || _disk_limit) || !limit()) {
         return std::numeric_limits<uint64_t>::max();
     }
     return limit() / 10 * 9;

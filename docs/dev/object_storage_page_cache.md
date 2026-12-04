@@ -244,6 +244,24 @@ cache.
   in the background (`recount_cache()`) - and the evictions, which subtract
   the pages they evict from the count, wait for the scan, which may have
   counted these pages.
+* When the node's local disk is almost full, the cache shrinks below its
+  configured size (`apply_disk_space()`). At `critical_disk_utilization_level`
+  the node rejects user writes and drains all compaction, so evicting pages
+  could free no space then: eviction writes tombstones, and only compaction
+  drops them with the pages. So the cache acts before that: shard 0 listens
+  to every poll of the disk space monitor, and tells every shard's cache of
+  the disk's usage. When the utilization is within 5 points of the critical
+  level, a shard adds no pages, and lowers its limit below the bytes it
+  holds by its share of the space used beyond that point - again at most
+  once a minute, while compaction frees the space of the evicted pages,
+  which otherwise would evict the whole cache before the first evictions
+  free anything. 2 points lower, it adds pages again, up to the lowered
+  limit, and 4 points lower, its configured size applies again - so a disk
+  whose utilization hovers around one of these points doesn't switch the
+  cache back and forth on every poll. When the node starts, a shard lowers
+  its limit only after it counted its bytes: until then it doesn't know how
+  much it holds, and it only stops adding pages. The filter of pages hit in
+  a pass stays sized for the configured size.
 
 ## Compaction-resistant caching
 
@@ -672,6 +690,21 @@ small to keep it until it is read. The pages of a tablet which moves to
 another shard are copied to the new shard's estimate too, at their last hits,
 as they are to its cache. The estimate forgets the pages of deleted sstables.
 
+The estimate is kept only in memory, while the cache persists across
+restarts: after a node restarts, the first read of each page is counted as a
+miss of every size, although the cache hits it - so until the workload read
+its pages again, the estimated misses are far more than the cache's, at every
+size, and don't tell which size would be better. Similarly, when the cache's
+limit is lowered - when the local disk is almost full, or its size is
+changed - the pages which no longer fit in its largest size are dropped from
+the estimate, and their next reads are counted as misses of every size, even
+after the limit is raised again. And the sample's threshold is never raised:
+the precision lost when there were many pages isn't regained when they are
+fewer, until the node restarts. A page which the cache doesn't write -
+because the memory of writes is full, or the local disk almost full (see
+`unwritten_pages`) - is still in the estimate, which then counts as hits its
+next reads, which the cache misses.
+
 ### What the cache costs
 
 * `compaction_copied_bytes` is the bytes which compactions copied to the cache,
@@ -694,6 +727,7 @@ as they are to its cache. The estimate forgets the pages of deleted sstables.
   read which misses, a flush or a compaction doesn't wait for memory to cache
   its pages. It should be small compared to `misses` and the copied pages; if
   it isn't, writes are faster than memtables are flushed, or the cache's disk
-  is full.
+  is full. It also counts the pages which weren't cached because the local
+  disk was almost full (see "Eviction").
 * `bypasses` counts reads which couldn't use the cache; they are expected to be
   rare.

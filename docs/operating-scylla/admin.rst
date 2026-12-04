@@ -672,9 +672,20 @@ but the cache takes about 1.5 times as much disk space, and more for short
 periods. For example, if the data directory has 1 TB of free space, a cache of
 1 TB - or even of 900 GB - would fill the disk; a cache of about 500 GB leaves
 room for the cache's space amplification, and for some growth of the other
-data on the disk. The cache doesn't adapt its size to the free disk space yet:
-it doesn't evict pages, or compact its tables sooner, when the disk is nearly
-full.
+data on the disk.
+
+If the disk nevertheless fills up, the cache shrinks before the node reaches
+``critical_disk_utilization_level`` (by default 98%), at which it rejects user
+writes and stops all compaction - so that evicting pages could no longer free
+their space. When the disk's utilization is within 5 percentage points of that
+level, the cache stops adding pages, and lowers its limit below what it holds,
+by the space used beyond that point, so that it evicts pages while compaction
+can still free their space; it lowers the limit again, if needed, at most once
+a minute, while compaction frees the space. When the utilization falls 2
+points lower, the cache adds pages again, up to its lowered limit, and when it
+falls 4 points lower, its configured size applies again. The
+``scylla_object_storage_page_cache_capacity_bytes`` metric shows the limit in
+effect, and the node logs when the cache starts and stops shrinking.
 
 Metrics
 -------
@@ -757,6 +768,7 @@ The object storage page cache reports these metrics, per shard:
        tables are written - the memory of user writes - was full: the cache
        doesn't make reads, flushes or compactions wait for it. Many unwritten pages mean that writes
        are faster than memtables are flushed, or that the cache's disk is full.
+       Pages aren't cached either while the local disk is almost full.
    * - ``scylla_object_storage_page_cache_bypasses``
      - Reads of SSTables of keyspaces with the object storage page cache which
        didn't use it, by ``reason``: of a duplicate of an SSTable's index for

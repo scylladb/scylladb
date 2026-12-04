@@ -12,6 +12,7 @@
 #include <seastar/util/defer.hh>
 #include <boost/test/unit_test.hpp>
 #include "gms/generation-number.hh"
+#include "db/object_storage_page_cache_table.hh"
 #include "db/view/view_building_worker.hh"
 #include "replica/database_fwd.hh"
 #include "test/lib/cql_test_env.hh"
@@ -863,6 +864,12 @@ private:
             const gms::inet_address listen("127.0.0.1");
 
             _sys_ks.start(std::ref(_qp), std::ref(_db)).get();
+            // The object storage page cache, which the database creates when
+            // the system keyspace is plugged into it, follows the local
+            // disk's usage (see object_storage_page_cache_table::apply_disk_space()).
+            if (auto* cache = _db.local().get_object_storage_page_cache()) {
+                cache->plug_disk_space_monitor(*_disk_space_monitor_shard0);
+            }
             auto stop_sys_kd = defer_verbose_shutdown("system keyspace", [this] {
                 _sys_ks.stop().get();
             });

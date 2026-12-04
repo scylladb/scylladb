@@ -16,6 +16,7 @@
 #include <array>
 #include <compare>
 #include <deque>
+#include <filesystem>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -34,6 +35,7 @@
 #include "sstables/object_storage_page_cache.hh"
 #include "utils/UUID.hh"
 #include "utils/chunked_vector.hh"
+#include "utils/disk_space_monitor.hh"
 #include "utils/miss_ratio_estimator.hh"
 #include "utils/updateable_value.hh"
 
@@ -80,6 +82,19 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // Follows the cluster config option which is the cache's size, on shard
     // 0, which sets it on every shard (see plug_cluster_config()).
     std::optional<cluster_config_manager::config_callback_registration> _size_in_mb_registration;
+    // While the node's local disk is almost full, a lower limit of this
+    // shard's cache, in bytes, than its configured size - see
+    // apply_disk_space() - and when it was last lowered.
+    std::optional<uint64_t> _disk_limit;
+    lowres_clock::time_point _disk_limit_lowered_at;
+    // Whether the local disk is so full that the cache adds no pages.
+    bool _disk_full = false;
+    // Whether _bytes was counted (see recount_cache()): before that, it is
+    // zero, and doesn't tell how much to lower _disk_limit.
+    bool _bytes_counted = false;
+    // On shard 0, tells every shard's cache of the local disk's usage after
+    // each poll of the disk space monitor (see plug_disk_space_monitor()).
+    utils::disk_space_monitor::signal_connection_type _disk_space_listener;
     // The number of bytes in this shard's cache: the sum of the sizes of its
     // pages. It is counted in memory, as pages are cached and evicted, and
     // recounted whenever the hand which evicts pages completes a pass -
@@ -380,6 +395,23 @@ public:
     // option of each table.
     void plug_cluster_config(cluster_config_manager& ccm);
     future<> unplug_cluster_config() noexcept;
+    // Plugs in the disk space monitor of the node's local disk, on shard 0,
+    // which tells the caches of all the shards of the disk's usage, until
+    // drain() (see apply_disk_space()).
+    void plug_disk_space_monitor(utils::disk_space_monitor& dsm);
+    // Lowers this shard's limit, or restores it, and stops adding pages, or
+    // resumes, by the local disk's usage. Called by the disk space monitor
+    // (see plug_disk_space_monitor()), and by tests.
+    void apply_disk_space(const std::filesystem::space_info& space) noexcept;
+    // This shard's limit, in bytes, or 0 if the cache is unlimited: its share
+    // of the configured size - or less, while the local disk is almost full.
+    // For metrics, and tests.
+    uint64_t limit() const noexcept;
+    // Whether this shard's bytes were counted since the cache started (see
+    // recount_cache()). For tests.
+    bool bytes_counted() const noexcept {
+        return _bytes_counted;
+    }
     // Makes the cursors of read_pages() (and get_pages()) record the hits of
     // the pages which they return in the background, rather than wait for
     // their writes: a read which finds its pages in the cache shouldn't wait
@@ -490,16 +522,17 @@ private:
     // plug_cluster_config()).
     future<> set_size_in_mb(uint64_t size_in_mb);
     future<> set_max_remembered_hits(uint64_t max_remembered_hits);
-    // This shard's limit, in bytes, or 0 if the cache is unlimited.
-    uint64_t limit() const noexcept;
+    // This shard's share of the configured size, in bytes, or 0 if the
+    // cache is unlimited.
+    uint64_t configured_limit() const noexcept;
     // Whether this shard's cache is larger than its limit, and should evict
     // pages - not before its size is known (see _size_known).
     bool over_limit() const noexcept;
     void register_metrics();
     future<> evict_in_background();
     // The size to which the hand evicts the cache. The limit may change while
-    // the hand evicts - with the configured size - so the hand reads it again
-    // before each eviction.
+    // the hand evicts - with the configured size, or with the local disk's
+    // free space - so the hand reads it again before each eviction.
     uint64_t eviction_target() const noexcept;
     // Moves the hand, evicting pages, until the cache holds at most
     // eviction_target() bytes.
