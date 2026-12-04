@@ -780,6 +780,9 @@ The object storage page cache reports these metrics, per shard:
        extension in a way which prevents it (``transform``). They are expected
        to be rare.
 
+The ``errors`` and ``bypasses`` metrics, and those of caching on flush, are
+reported only once they aren't zero.
+
 When per-table metrics are enabled (``enable_keyspace_column_family_metrics``),
 each table also reports its own ``scylla_column_family_page_cache_hits``,
 ``scylla_column_family_page_cache_misses``,

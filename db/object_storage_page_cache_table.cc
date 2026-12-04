@@ -1783,6 +1783,10 @@ void object_storage_page_cache_table::register_metrics() {
                 {size(fmt::format("{}x", estimated_size_ratios[i]))}));
     }
     _metrics.add_group("object_storage", estimated_misses);
+    // The counters of errors, of reads which bypass the cache, and of caching
+    // on flush - which is disabled by default - are zero on most nodes, so
+    // they are exported only once they aren't, to save series: every shard
+    // exports each of its metrics.
     _metrics.add_group("object_storage", {
         sm::make_counter("page_cache_hits", [this] { return _stats.populating.hits; },
                 sm::description("Pages read from the object storage page cache, by reads which may populate it"), {reads("populating")}),
@@ -1809,11 +1813,11 @@ void object_storage_page_cache_table::register_metrics() {
         sm::make_counter("page_cache_evictions", [this] { return _stats.sstable_evictions; },
                 sm::description("Pages evicted from the object storage page cache because their sstable was deleted"), {reason("sstable_deleted")}),
         sm::make_counter("page_cache_errors", [this] { return _stats.read_errors; },
-                sm::description("Failures to read the object storage page cache, after which the object store was read instead"), {operation("read")}),
+                sm::description("Failures to read the object storage page cache, after which the object store was read instead"), {operation("read")}).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.write_errors; },
-                sm::description("Failures to write pages to the object storage page cache"), {operation("write")}),
+                sm::description("Failures to write pages to the object storage page cache"), {operation("write")}).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.hit_recording_errors; },
-                sm::description("Failures to record hits of pages of the object storage page cache"), {operation("record_hits")}),
+                sm::description("Failures to record hits of pages of the object storage page cache"), {operation("record_hits")}).set_skip_when_empty(),
         sm::make_counter("page_cache_unrecorded_hits", [this] { return _stats.unrecorded_hits; },
                 sm::description("Hits of pages of the object storage page cache which weren't recorded, because too many recordings of hits were in progress")),
         sm::make_gauge("page_cache_hit_writes_in_progress", [this] { return _hit_writes_in_progress; },
@@ -1821,23 +1825,23 @@ void object_storage_page_cache_table::register_metrics() {
         sm::make_counter("page_cache_unwritten_pages", [this] { return _stats.unwritten_pages; },
                 sm::description("Pages which weren't cached in the object storage page cache, because the memory in which its tables are written was full, or the local disk was almost full, or the cache was starting")),
         sm::make_counter("page_cache_errors", [this] { return _stats.eviction_errors; },
-                sm::description("Failures to evict pages from the object storage page cache"), {operation("evict")}),
+                sm::description("Failures to evict pages from the object storage page cache"), {operation("evict")}).set_skip_when_empty(),
         sm::make_counter("page_cache_bypasses", [this] { return _stats.dup_bypasses; },
-                sm::description("Index files of sstables which use the object storage page cache, duplicated for resharding, which read without it"), {reason("dup")}),
+                sm::description("Index files of sstables which use the object storage page cache, duplicated for resharding, which read without it"), {reason("dup")}).set_skip_when_empty(),
         sm::make_counter("page_cache_bypasses", [this] { return _stats.transform_bypasses; },
-                sm::description("Reads of sstables which use the object storage page cache, transformed by a file I/O extension in a way which prevents it"), {reason("transform")}),
+                sm::description("Reads of sstables which use the object storage page cache, transformed by a file I/O extension in a way which prevents it"), {reason("transform")}).set_skip_when_empty(),
         sm::make_counter("page_cache_compaction_copies", [this] { return _stats.compaction_copied_pages; },
                 sm::description("Pages which compaction wrote and copied to the object storage page cache, because their data was cached in its input sstables")),
         sm::make_counter("page_cache_compaction_copied_bytes", [this] { return _stats.compaction_copied_bytes; },
                 sm::description("Bytes of the pages which compaction wrote and copied to the object storage page cache")),
         sm::make_counter("page_cache_errors", [this] { return _stats.compaction_errors; },
-                sm::description("Failures of compaction to find which data of its input sstables was in the object storage page cache, or to copy pages to it"), {operation("compaction")}),
+                sm::description("Failures of compaction to find which data of its input sstables was in the object storage page cache, or to copy pages to it"), {operation("compaction")}).set_skip_when_empty(),
         sm::make_counter("page_cache_flush_copies", [this] { return _stats.flush_copied_pages; },
-                sm::description("Pages which memtable flushes wrote and copied to the object storage page cache")),
+                sm::description("Pages which memtable flushes wrote and copied to the object storage page cache")).set_skip_when_empty(),
         sm::make_counter("page_cache_flush_copied_bytes", [this] { return _stats.flush_copied_bytes; },
-                sm::description("Bytes of the pages which memtable flushes wrote and copied to the object storage page cache")),
+                sm::description("Bytes of the pages which memtable flushes wrote and copied to the object storage page cache")).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.flush_errors; },
-                sm::description("Failures of memtable flushes to copy pages to the object storage page cache"), {operation("flush")}),
+                sm::description("Failures of memtable flushes to copy pages to the object storage page cache"), {operation("flush")}).set_skip_when_empty(),
     });
 }
 
