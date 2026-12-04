@@ -400,6 +400,7 @@ add_scylla_test(combined_tests
     hints_batchlog_flusher_test.cc
     index_with_paging_test.cc
     json_cql_query_test.cc
+    striped_semaphore_test.cc
     large_data_guardrail_test.cc
     large_paging_state_test.cc
     largest_k_test.cc
