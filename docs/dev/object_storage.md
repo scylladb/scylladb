@@ -499,9 +499,9 @@ An object storage can copy an object only inside one endpoint. So the backup and
 
 The restore recognizes a backup in the unified layout when the backup has the same endpoint, bucket and prefix as the table. The object names of such a backup do not contain the generation. The restore takes the `sstable_id` from `system_distributed.snapshot_sstables`, and the generation, version and format from the `toc_name` of the manifest.
 
-The snapshot can be dropped while the restore runs. So after the restore creates the node reference of a shared SSTable, the restore checks that the snapshot still has its reference `refs/snapshot-{tag}/{generation}`. If not, the restore removes the node reference and the entry, and fails. The components are deleted if no other reference is left.
+The backup can be dropped while the restore runs. So after the restore creates the node reference of a shared SSTable, the restore checks that the backup still has its reference `refs/backups/{tag}/{generation}`. If not, the restore removes the node reference and the entry, and fails. The components are deleted if no other reference is left.
 
-No backup writes the unified layout yet. `/storage_service/backup` and the cluster backup keep the generation in the component names. So today every restore copies.
+Only the in-place backup of a table on object storage is in the unified layout. `/storage_service/backup` and the cluster backup of a local table keep the generation in the component names, so a restore of those works by copying.
 
 The restore creates each entry with the `creating` status, before it writes any object. The entry gets the `sealed` status when the restored SSTable is attached to the table. So after a failed or aborted restore, the entries which are not `sealed` are left. Boot time garbage collection removes them and their objects. For a shared SSTable, garbage collection removes only the node reference. The components stay while another reference exists.
 
@@ -591,11 +591,13 @@ and safe on retake.
 A snapshot reference is an empty object at `{prefix}/{sid}/refs/snapshot-{name}/{gen}`
 which says that the snapshot has a claim too on this SSTable. `{name}` is the
 snapshot's catalog name: for a cluster snapshot it is `{tag}/{attempt}`, so the
-object is `refs/snapshot-{tag}/{attempt}/{gen}`; for a backup uploaded from a
-local table it is the plain tag (see "Attempts" below).
+object is `refs/snapshot-{tag}/{attempt}/{gen}` (see "Attempts" below).
 The nodes themselves (data) also have a claim on an SSTable via the refs at
 `refs/nodes/{host_id}/{generation}` (only a single copy exists on object storage).
-The union of these two refs sets is what governs the lifetime of the SSTable.
+A backup reference is an empty object at `{prefix}/{sid}/refs/backups/{tag}/{gen}`.
+A backup creates one for each SSTable of its manifest, so the backup has its own claim
+and does not depend on the snapshot references.
+The union of these refs sets is what governs the lifetime of the SSTable.
 No references at all, the SSTable gets destroyed. No nodes refs, but at least a snapshot ref,
 the components are kept and only the catalog rows know about them.
 
@@ -651,7 +653,7 @@ Restoring into the cluster where the snapshot still lives must not let the resto
 Restore writes its working rows (`snapshot_sstables`, `snapshot_remote_locations`, `snapshot_tables`) under the snapshot name of the restore request,
 with a 3-day TTL so that crashed restores and currently even successful restores clean up their rows automatically.
 The snapshot's rows live under the attempt name `{tag}/{attempt}`, so the restore never touches them, and the snapshot's references keep the components alive while cloning.
-The `snapshot_remote_locations` row of a backup is keyed by the plain tag like the restore's, so an in-place restore of a backup overwrites it with a TTL'd row.
+A backup keys its `snapshot_remote_locations` rows by the attempt name as well, so the restore's TTL'd row under the plain tag does not replace them.
 
 ### Crashing behavior
 
@@ -670,9 +672,27 @@ a) Collection of failed attempts, done by the coordinator after the commit. For 
 stopped being replicas since. A failed request collects its own attempt the same way. A crash between the group0 write of the
 attempt and its snapshot_attempts row leaves an attempt named only in the request entry.
 b) Boot GC, it's node local, it reaps the registry entries of sstables whose creation or removal did not complete, deleting their refs and components if the last ref was dropped.
-c) (future work) `clearsnapshot --force` it's operator driven which is able to delete garbage if no re-take happens for a previously crashed tag.
+c) `nodetool cluster clearsnapshot`, operator driven. It collects every attempt of the tag the same way, the committed one included, and with `--force` the residue of a tag that never committed, when no re-take is wanted. See "Clearing a snapshot" below.
 d) (future work) background healing operation as a last resort process: cleaning refs whose rows are gone, also covers some edge cases like
 departed nodes or tables dropped in a particular bad moment. It'll also do automatic expiration of snapshots.
+
+### Clearing a snapshot
+
+`nodetool cluster clearsnapshot -t tag` runs as a task on the node that gets the request. It reads the marker, the
+`snapshot_attempts` catalog and the schema rows of every attempt, and
+rejects the request (HTTP 400) when the tag is unknown, when a backup or a snapshot of it is in progress, and, unless
+`--force`, when the tag has no marker (the residue of a failed attempt). Then, in this order:
+
+1. the committed attempt is flipped to `committed=false`, so a backup started from now on finds no committed attempt instead of writing under a tag going away;
+2. for every attempt: the snapshot directories of local tables on the nodes of its `snapshot_nodes` rows, then its references and rows through the collector the coordinator uses for failed attempts, its schema rows, its location rows and its catalog row;
+3. the marker last.
+
+A backup of the tag is not touched: its manifests, its `refs/backups/{tag}/{gen}` references and the components they
+hold stay in the bucket, and it can still be restored. Only its location rows go, with the rest of the catalog.
+
+A crash anywhere leaves the marker, so the clear is accepted again with the same flags and resumes from whatever is left;
+until the marker is gone the tag cannot be retaken. Nodes that left the cluster keep their snapshot directories, and a
+dropped table's references can only be reclaimed by bucket healing.
 
 ### Layout examples for local and remote tables
 
@@ -710,17 +730,17 @@ catalog (in this order):
 ~~~
 
 b) Backup
-The coordinator marks the destination in `snapshot_remote_locations` (state=being_backed_up) and fans out per-node upload requests.
+The coordinator marks the destination in `snapshot_remote_locations` under the committed attempt name (state=being_backed_up) and fans out per-node upload requests.
 Each node uploads its snapshotted components into the refs-based layout under the destination prefix `bucket/bk/sstables/3gqe…tor/<component>`
-and creates a snapshot reference `bucket/bk/sstables/3gqe…tor/refs/snapshot-<tag>/<gen>` before uploading, so the uploaded sstable is pinned exactly like a native object-storage one. As uploads complete, the node's `snapshot_sstables` rows flip to state=remote_and_local (or remote, when the local snapshot files are removed after upload).
+and creates a backup reference `bucket/bk/sstables/3gqe…tor/refs/backups/<tag>/<gen>` before uploading, so the uploaded sstable is pinned exactly like a native object-storage one. As uploads complete, the node's `snapshot_sstables` rows flip to state=remote_and_local (or remote, when the local snapshot files are removed after upload).
 Finally one manifest per destination is written at `bucket/bk/snapshots/ks/t/tagalong/manifest.json` and `snapshot_remote_locations` flips to the final state.
-The snapshot ref is the uploaded SSTable's only claim; if multiple snapshots reference the SSTable, it is destroyed on object storage when the last ref goes.
+The backup ref is the uploaded SSTable's only claim; if multiple backups reference the SSTable, it is destroyed on object storage when the last ref goes.
 This mechanism doesn't touch `system.sstables` registry, that is only used for remote object storage tables. 
 On local disk nothing new appears; with --move-files the snapshot directory contents are removed.
 
 ~~~
 bucket (per sstable, the reference goes first):
-  backups/bk/sstables/3gqe…tor/refs/snapshot-tagalong/3gqe_1lnj_4sbpc2ezoscu9hhtor
+  backups/bk/sstables/3gqe…tor/refs/backups/tagalong/3gqe_1lnj_4sbpc2ezoscu9hhtor
       (empty object; the uploaded sstable's only claim, no node refs are created)
   backups/bk/sstables/3gqe…tor/me-3gqe_..._tor-big-Data.db
   backups/bk/sstables/3gqe…tor/me-3gqe_..._tor-big-*.db                     (all components)
@@ -728,7 +748,7 @@ bucket (per destination, last):
   backups/bk/snapshots/ks/t/tagalong/manifest.json
 
 catalog:
-  snapshot_remote_locations ('tagalong','dc1') -> endpoint, 'backups', 'bk',
+  snapshot_remote_locations ('tagalong/<attempt>','dc1') -> endpoint, 'backups', 'bk',
                             state: being_backed_up -> remote_and_local
                             (remote with --move-files)
   snapshot_sstables         row of 3gqe…tor rewritten with state=remote_and_local,
@@ -787,19 +807,26 @@ catalog: the same writes as the local snapshot, same order, under the attempt
 b) Backup
 This is mostly an in-place promotion.
 The components are already in the table's own bucket and pinned by the snapshot references since snapshot time,
-so nothing is uploaded and no new references are created.
+so nothing is uploaded.
+Each node creates one backup reference per sstable it backs up, `bucket/sstables/3gqe…tor/refs/backups/<tag>/<gen>`.
+The backup references cover exactly the sstables of the manifest, and they are the backup's own claim on the components,
+independent of the snapshot references.
+The destination named in the backup request must be the table's own location (endpoint, bucket and prefix),
+any other destination is rejected before the backup starts.
 The `snapshot_remote_locations` catalog rows flip state to `remote`.
 For the `snapshot_sstables` catalog, the per-node handler rewrites each uploaded sstable's row with the state promoted.
-The only new created object on remote is the manifest at `scylla-bucket/sstables/snapshots/ks/t/<tag>/manifest.json`.
+The only new created objects on remote are the backup references and the manifest at `scylla-bucket/sstables/snapshots/ks/t/<tag>/manifest.json`.
 
 ~~~
 bucket:
+  scylla-bucket/sstables/3gqe…tor/refs/backups/tagalong/3gqe_1lnj_...
+      (one empty object per sstable of the manifest, created before the row
+       is promoted)
   scylla-bucket/sstables/snapshots/ks/t/tagalong/manifest.json
-      (the only new object; the components are already in place, pinned by the
-       snapshot references since snapshot time)
+      (the components are already in place, nothing is copied)
 
 catalog:
-  snapshot_remote_locations ('tagalong','dc1') -> endpoint, 'scylla-bucket',
+  snapshot_remote_locations ('tagalong/<attempt>','dc1') -> endpoint, 'scylla-bucket',
                             'sstables', state=remote
   snapshot_sstables         rows rewritten with state=remote
 ~~~
@@ -812,8 +839,8 @@ the target table's sstables are cloned by reference sharing, each node creates i
 ~~~
 bucket:
   scylla-bucket/sstables/3gqe…tor/refs/nodes/aaaa0001/<clone generation>
-      (the clone's node ref, created after verifying that the snapshot
-       reference still exists; the clone is undone if the snapshot vanished
+      (the clone's node ref, created after verifying that the backup
+       reference still exists; the clone is undone if the backup vanished
        mid-restore)
   no components are copied; a backup elsewhere on the same endpoint is
   byte-copied under a fresh sstable id; a backup on another endpoint is rejected

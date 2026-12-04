@@ -2427,7 +2427,7 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     assert not missing, f"manifest references sstables that were not uploaded: {[(sst['node'], sst['toc_name']) for sst in missing]}"
 
     for ss in servers:
-        locations = read(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{snapshot_name}' AND datacenter = '{ss.datacenter}'")
+        locations = read(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{snapshot_rows_name(cql, snapshot_name)}' AND datacenter = '{ss.datacenter}'")
         assert len(locations) == 1
         assert locations[0].state >= 3
         assert locations[0].endpoint == object_storage.address
@@ -2436,7 +2436,7 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
 
         sstables = read(f"""
                     SELECT * FROM system_distributed.snapshot_sstables WHERE 
-                    snapshot_name = '{snapshot_name}' AND \"keyspace\" = '{ks}' AND
+                    snapshot_name = '{snapshot_rows_name(cql, snapshot_name)}' AND \"keyspace\" = '{ks}' AND
                     \"table\" = '{cf}' AND datacenter = '{ss.datacenter}' AND
                     rack = '{ss.rack}'
                     """)
@@ -3042,19 +3042,19 @@ def sstable_refs(object_storage, sid):
 
 def craft_in_place_backup(object_storage, backup_prefix, manifest_key, tag):
     '''Create by hand a backup in the unified layout, like a backup of a table on object
-    storage: the components under sstables/{sstable_id}/{component}, and a snapshot
-    reference sstables/{sstable_id}/refs/snapshot-{tag}/{generation} for each sstable.
+    storage: the components under sstables/{sstable_id}/{component}, and a backup
+    reference sstables/{sstable_id}/refs/backups/{tag}/{generation} for each sstable.
     The manifest still names each sstable by its TOC name, which gives the generation,
     version and format.
 
     The components are copied from a backup of a local table, whose component names
-    contain the generation. Returns the components, the snapshot references, and the
+    contain the generation. Returns the components, the backup references, and the
     key of the manifest relative to the sstables/ prefix.'''
     resource = object_storage.get_resource()
     bucket = resource.Bucket(object_storage.bucket_name)
     manifest = json.load(bucket.Object(manifest_key).get()['Body'])
     components = {}
-    snapshot_refs = set()
+    backup_refs = set()
     for sst in manifest['sstables']:
         # 'me-{generation}-big-TOC.txt' gives the prefix of the component names and the generation
         stem = sst['toc_name'].removesuffix('TOC.txt')
@@ -3064,9 +3064,9 @@ def craft_in_place_backup(object_storage, backup_prefix, manifest_key, tag):
             resource.Object(object_storage.bucket_name, key).copy_from(
                     CopySource={'Bucket': object_storage.bucket_name, 'Key': o.key})
             components[key] = o.size
-        ref = f"sstables/{sst['id']}/refs/snapshot-{tag}/{generation}"
+        ref = f"sstables/{sst['id']}/refs/backups/{tag}/{generation}"
         resource.Object(object_storage.bucket_name, ref).put(Body=b'')
-        snapshot_refs.add(ref)
+        backup_refs.add(ref)
 
     # The restore reads the manifest relative to the location it is given, and that
     # location is the location of the table itself, which is what says the components
@@ -3074,7 +3074,7 @@ def craft_in_place_backup(object_storage, backup_prefix, manifest_key, tag):
     in_place_manifest = f'sstables/{manifest_key}'
     resource.Object(object_storage.bucket_name, in_place_manifest).copy_from(
             CopySource={'Bucket': object_storage.bucket_name, 'Key': manifest_key})
-    return components, snapshot_refs, manifest_key
+    return components, backup_refs, manifest_key
 
 
 @pytest.mark.parametrize("topology", [
@@ -3087,7 +3087,7 @@ async def test_restore_tablets_shares_components_left_in_place(build_mode: str, 
     '''Restore of a backup in the unified layout, in the location of the restored table,
     copies nothing. The restore registers each sstable with the sstable_id of the backup
     sstable and adds a node reference. Each replica which restores an sstable adds one
-    node reference. After the drop of the restored keyspace, the snapshot reference
+    node reference. After the drop of the restored keyspace, the backup reference
     keeps the components.
 
     The test creates the backup by hand, because no backup writes the unified layout
@@ -3107,13 +3107,13 @@ async def test_restore_tablets_shares_components_left_in_place(build_mode: str, 
                                                   f"WITH tablets = {{'min_tablet_count': {tablet_count}}}", num_keys)
 
     crafted = {}
-    snapshot_refs = set()
+    backup_refs = set()
     manifests = []
     for s in servers:
         components, refs, manifest = craft_in_place_backup(object_storage, f'{s.server_id}/{snap_name}',
                                                            f'{s.server_id}/{snap_name}/manifest.json', snap_name)
         crafted |= components
-        snapshot_refs |= refs
+        backup_refs |= refs
         manifests.append(manifest)
     assert crafted, 'The backup lists no sstable'
     backup_ids = backup_sstable_ids(object_storage, [f'sstables/{m}' for m in manifests])
@@ -3146,36 +3146,36 @@ async def test_restore_tablets_shares_components_left_in_place(build_mode: str, 
                       if '/refs/' not in key and not key.endswith('manifest.json')}
         assert components == crafted, 'The restore copied components which were already in place'
 
-        # Every replica which restored an sstable references it, next to the snapshot
-        # reference of the backup. A replica which restored it is a registry entry, so
+        # Every replica which restored an sstable references it, next to the backup
+        # reference. A replica which restored it is a registry entry, so
         # the two counts have to match.
         for sid, replicas in Counter(str(r.sstable_id) for r in live).items():
             refs = sstable_refs(object_storage, sid)
             node_refs = {r for r in refs if r.startswith('nodes/')}
             assert len(node_refs) == replicas, f'sstable {sid} has {len(node_refs)} node references for {replicas} replicas: {sorted(refs)}'
-            assert refs - node_refs, f'sstable {sid} lost the snapshot reference of the backup: {sorted(refs)}'
+            assert refs - node_refs, f'sstable {sid} lost the backup reference: {sorted(refs)}'
 
         restored = {x.pk: x.value for x in await cql.run_async(f"SELECT pk, value FROM {ks}.{cf};")}
         assert restored == {str(i): i for i in range(num_keys)}, f'Unexpected contents after restore: {len(restored)} rows'
 
     # Leaving the context dropped the restored keyspace. It only owned node references, so
-    # the drop has to remove those and leave the components alone: the snapshot reference
-    # of the backup still holds them. The drop deletes them in the background, hence the wait.
+    # the drop has to remove those and leave the components alone: the backup reference
+    # still holds them. The drop deletes them in the background, hence the wait.
     async def node_refs_gone():
         return all(not any(r.startswith('nodes/') for r in sstable_refs(object_storage, sid)) for sid in restored_ids) or None
     await wait_for(node_refs_gone, time.time() + 120)
 
     left = bucket_objects(object_storage)
     assert_objects_intact(crafted, left, 'drop of the restored keyspace')
-    assert snapshot_refs <= left.keys(), f'The drop removed snapshot references of the backup: {sorted(snapshot_refs - left.keys())}'
+    assert backup_refs <= left.keys(), f'The drop removed backup references: {sorted(backup_refs - left.keys())}'
 
 
-async def test_restore_tablets_fails_when_the_snapshot_does_not_hold_the_components(build_mode: str, manager: ScyllaClusterManager, s3_storage):
-    '''Restore of a backup in the unified layout shares the components, so the snapshot
-    of the backup must hold them. Here only another snapshot holds them. A restore sees
-    the same when its snapshot is dropped while the restore runs. The restore must fail
+async def test_restore_tablets_fails_when_the_backup_does_not_hold_the_components(build_mode: str, manager: ScyllaClusterManager, s3_storage):
+    '''Restore of a backup in the unified layout shares the components, so the backup
+    must hold them. Here only another backup holds them. A restore sees
+    the same when its backup is dropped while the restore runs. The restore must fail
     and remove its node references and registry entries. The components must stay,
-    because the other snapshot holds them.
+    because the other backup holds them.
 
     S3 only: the test creates the backup with the S3 API, and the GCS server of the
     tests does not provide the S3 API.'''
@@ -3193,12 +3193,12 @@ async def test_restore_tablets_fails_when_the_snapshot_does_not_hold_the_compone
         snap_name, _ = await populate_and_backup(manager, cql, servers, object_storage, src_ks, cf,
                                                   f"WITH tablets = {{'min_tablet_count': {tablet_count}}}", num_keys)
 
-    other_snapshot = unique_name('other_')
+    other_backup = unique_name('other_')
     crafted = {}
     manifests = []
     for s in servers:
         components, _, manifest = craft_in_place_backup(object_storage, f'{s.server_id}/{snap_name}',
-                                                        f'{s.server_id}/{snap_name}/manifest.json', other_snapshot)
+                                                        f'{s.server_id}/{snap_name}/manifest.json', other_backup)
         crafted |= components
         manifests.append(manifest)
     assert crafted, 'The backup lists no sstable'
@@ -3262,7 +3262,8 @@ def snapshot_ref_attempts(keys, tag):
     return attempts
 
 def snapshot_attempt_rows(cql, tag):
-    return list(cql.execute(f"SELECT attempt, committed FROM system_distributed.snapshot_attempts WHERE tag = '{tag}'"))
+    return list(cql.execute(SimpleStatement(f"SELECT attempt, committed FROM system_distributed.snapshot_attempts WHERE tag = '{tag}'",
+                                            consistency_level=ConsistencyLevel.QUORUM)))
 
 def snapshot_rows_name(cql, tag):
     """The name the tag's catalog rows are written under: the committed
@@ -3773,3 +3774,572 @@ async def test_snapshot_ttl_via_nodetool(manager: ScyllaClusterManager):
         assert len(res) == 1, f'Expected one expiration of snapshot expiring, found {res}'
         for tag in ['seconds', 'hours', 'no_ttl']:
             assert snapshot_exists(ks, tag), f'Snapshot {tag} was deleted'
+
+
+async def take_in_place_backup(manager, server, object_storage, ks, cf, tag):
+    """Snapshot ks.cf and back it up in place. An object-storage table accepts
+    only its own location as the destination. Returns the manifest key,
+    relative to the unified layout prefix the restore read the backup from."""
+    await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+    tid = await manager.api.backup_cluster_snapshot(server.ip_addr, ks, tag, server.datacenter,
+                                                    object_storage.address, object_storage.bucket_name,
+                                                    'sstables', tables=[cf])
+    status = await manager.api.wait_task(server.ip_addr, tid)
+    assert status is not None and status.get('state') == 'done', f'Backup failed: {status}'
+    return f'snapshots/{ks}/{cf}/{tag}/manifest.json'
+
+
+# A backup's reference: "refs/backups/{tag}/{gen}".
+backup_ref_regex = re.compile(r'sstables/(?P<sid>[^/]+)/refs/backups/(?P<tag>[^/]+)/(?P<gen>[^/]+)')
+
+
+def backup_ref_keys(keys, tag):
+    """Map key -> sid for all backup references of the given tag."""
+    refs = dict()
+    for k in keys:
+        m = backup_ref_regex.fullmatch(k)
+        if m and m.group('tag') == tag:
+            refs[k] = m.group('sid')
+    return refs
+
+
+async def test_object_storage_backup_in_place(manager: ScyllaClusterManager, object_storage):
+    """Backing up an object-storage table just promotes a previously taken snapshot to a "backup".
+    The backup promotes the catalog rows, takes its own reference on each promoted sstable and
+    writes one manifest under the unified layout prefix."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+
+            before = bucket_objects(object_storage)
+            tid = await manager.api.backup_cluster_snapshot(server.ip_addr, ks, tag, server.datacenter,
+                                                            object_storage.address, object_storage.bucket_name,
+                                                            'sstables', tables=[cf])
+            status = await manager.api.wait_task(server.ip_addr, tid)
+            assert status is not None and status.get('state') == 'done', f'Backup failed: {status}'
+
+            # The only new objects are the manifest and the backup references, and nothing was touched.
+            after = bucket_objects(object_storage)
+            manifest_key = f'sstables/snapshots/{ks}/{cf}/{tag}/manifest.json'
+            backup_refs = backup_ref_keys(after, tag)
+            assert set(after) - set(before) == {manifest_key} | set(backup_refs), f'Backup created data objects: {set(after) - set(before)}'
+            assert_objects_intact(before, after, 'backup')
+
+            # The coordinator dedups repaired data to one replica copy per
+            # tablet, so the promoted rows are a subset; the manifest
+            # enumerates exactly that subset, and so do the backup references.
+            rows = snapshot_catalog_sstable_rows(cql, tag, ks, cf, servers)
+            promoted = {str(r.sstable_id) for r in rows if r.state == 3}
+            assert promoted, f'No rows promoted: {[(str(r.sstable_id), r.state) for r in rows]}'
+            assert backup_sstable_ids(object_storage, [manifest_key]) == promoted
+            assert sorted(backup_refs.values()) == sorted(promoted), f'Backup references do not match the promoted rows: {sorted(backup_refs)}'
+
+            locations = list(cql.execute(f"SELECT * FROM system_distributed.snapshot_remote_locations"
+                                         f" WHERE snapshot_name = '{snapshot_rows_name(cql, tag)}' AND datacenter = '{server.datacenter}'"))
+            assert len(locations) == 1 and locations[0].state >= 3
+            assert (locations[0].endpoint, locations[0].bucket, locations[0].prefix) == (object_storage.address, object_storage.bucket_name, 'sstables')
+
+            # Re-run: recognized as already backed up, changes nothing.
+            tid = await manager.api.backup_cluster_snapshot(server.ip_addr, ks, tag, server.datacenter,
+                                                            object_storage.address, object_storage.bucket_name,
+                                                            'sstables', tables=[cf])
+            status = await manager.api.wait_task(server.ip_addr, tid)
+            assert status is not None and status.get('state') == 'done', f'Backup re-run failed: {status}'
+            assert bucket_objects(object_storage) == after, 'Backup re-run changed the bucket'
+
+
+async def test_object_storage_backup_restore_end_to_end(manager: ScyllaClusterManager, object_storage):
+    """A real in-place backup restores through the reference-sharing path:
+    the restored keyspace shares the backed-up components, nothing is copied,
+    and the source table and its backup stay intact."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "pk text primary key, value int") as tbl:
+            cf = tbl.split('.')[1]
+            insert_stmt = cql.prepare(f"INSERT INTO {tbl} (pk, value) VALUES (?, ?)")
+            insert_stmt.consistency_level = ConsistencyLevel.ALL
+            await asyncio.gather(*(cql.run_async(insert_stmt, (str(i), i)) for i in range(50)))
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            # Repaired data is deduplicated to one replica copy per tablet.
+            await manager.api.repair(server.ip_addr, ks, cf)
+            manifest = await take_in_place_backup(manager, server, object_storage, ks, cf, tag)
+
+            # The backup is deduplicated: it promoted a strict subset of the
+            # snapshot rows, and the manifest enumerates exactly that subset.
+            rows = snapshot_catalog_sstable_rows(cql, tag, ks, cf, servers)
+            promoted = {str(r.sstable_id) for r in rows if r.state == 3}
+            assert promoted and len(promoted) < len(rows), f'backup was not deduplicated: {len(promoted)}/{len(rows)}'
+            assert backup_sstable_ids(object_storage, [f'sstables/{manifest}']) == promoted
+            backup_refs = backup_ref_keys(object_storage_keys(object_storage), tag)
+            assert sorted(backup_refs.values()) == sorted(promoted), f'Backup references do not match the promoted rows: {sorted(backup_refs)}'
+
+            # The same tablet count as the backup, so the restore does not resize.
+            async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks2:
+                async with new_test_table(manager, ks2, "pk text primary key, value int") as tbl2:
+                    cf2 = tbl2.split('.')[1]
+                    before = bucket_objects(object_storage)
+                    tid = await manager.api.restore_tablets(server.ip_addr, ks2, cf2, tag, server.datacenter,
+                                                            object_storage.address, object_storage.bucket_name,
+                                                            [manifest], 'sstables')
+                    status = await manager.api.wait_task(server.ip_addr, tid)
+                    assert status is not None and status.get('state') == 'done', f'Restore failed: {status}'
+
+                    # Reference install only: the restore added node references
+                    # and copied no components.
+                    after = bucket_objects(object_storage)
+                    added = set(after) - set(before)
+                    assert added, 'The restore created nothing'
+                    non_refs = sorted(k for k in added if '/refs/nodes/' not in k)
+                    assert not non_refs, f'The restore copied objects: {non_refs}'
+                    assert_objects_intact(before, after, 'restore')
+
+                    # Re-duplication: the manifest's single copy was fanned
+                    # out, so every key is replicated rf times again.
+                    await check_mutation_replicas(cql, manager, servers, range(50), topology, logger, ks2, cf2)
+
+                    # The restore writes its own location row under the plain
+                    # tag, with a TTL. The backup's row lives under the attempt
+                    # name and is left alone.
+                    rows = list(cql.execute(f"SELECT state, TTL(state) AS ttl FROM system_distributed.snapshot_remote_locations"
+                                            f" WHERE snapshot_name = '{snapshot_rows_name(cql, tag)}' AND datacenter = '{server.datacenter}'"))
+                    assert len(rows) == 1 and rows[0].state >= 3 and rows[0].ttl is None, f'The restore touched the backup location row: {rows}'
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_object_storage_backup_failure_resume(manager: ScyllaClusterManager, object_storage):
+    """A backup attempt failing mid-promotion resumes: the re-run skips the
+    rows already promoted and promotes the rest."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            before = bucket_objects(object_storage)
+
+            await asyncio.gather(*(manager.api.enable_injection(s.ip_addr, 'cluster_backup_object_storage_flip', one_shot=True)
+                                   for s in servers))
+            tid = await manager.api.backup_cluster_snapshot(server.ip_addr, ks, tag, server.datacenter,
+                                                            object_storage.address, object_storage.bucket_name,
+                                                            'sstables', tables=[cf])
+            status = await manager.api.wait_task(server.ip_addr, tid)
+            assert status is not None and status.get('state') == 'failed', f'Expected the backup to fail: {status}'
+
+            # The re-run promotes what the failed attempt left behind.
+            tid = await manager.api.backup_cluster_snapshot(server.ip_addr, ks, tag, server.datacenter,
+                                                            object_storage.address, object_storage.bucket_name,
+                                                            'sstables', tables=[cf])
+            status = await manager.api.wait_task(server.ip_addr, tid)
+            assert status is not None and status.get('state') == 'done', f'Backup re-run failed: {status}'
+
+            rows = snapshot_catalog_sstable_rows(cql, tag, ks, cf, servers)
+            promoted = {str(r.sstable_id) for r in rows if r.state == 3}
+            assert promoted, f'No rows promoted: {[(str(r.sstable_id), r.state) for r in rows]}'
+            manifest_key = f'sstables/snapshots/{ks}/{cf}/{tag}/manifest.json'
+            after = bucket_objects(object_storage)
+            backup_refs = backup_ref_keys(after, tag)
+            assert set(after) - set(before) == {manifest_key} | set(backup_refs)
+            assert sorted(backup_refs.values()) == sorted(promoted), f'Backup references do not match the promoted rows: {sorted(backup_refs)}'
+
+
+async def test_object_storage_backup_survives_table_drop(manager: ScyllaClusterManager, object_storage):
+    """Dropping the backed-up table keeps the backup usable. The drop destroys
+    the live sstables, which removes their node references and registry
+    entries, but the snapshot references keep the components, the catalog and
+    the manifest survive, and the backup restores into a new keyspace without
+    its source table."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        cf = unique_name('test_cf')
+        await cql.run_async(f"CREATE TABLE {ks}.{cf} (pk text primary key, value int)")
+        insert_stmt = cql.prepare(f"INSERT INTO {ks}.{cf} (pk, value) VALUES (?, ?)")
+        insert_stmt.consistency_level = ConsistencyLevel.ALL
+        await asyncio.gather(*(cql.run_async(insert_stmt, (str(i), i)) for i in range(50)))
+        await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+        manifest = await take_in_place_backup(manager, server, object_storage, ks, cf, tag)
+
+        table_id = str(await manager.get_table_or_view_id(ks, cf))
+        sids = {str(r.sstable_id) for r in snapshot_catalog_sstable_rows(cql, tag, ks, cf, servers)}
+        assert sids
+        before = bucket_objects(object_storage)
+
+        await cql.run_async(f"DROP TABLE {ks}.{cf}")
+        # destroy() of the dropped table's sstables runs asynchronously.
+        await wait_node_refs_gone(object_storage, sids)
+
+        # The node references are the only objects the drop removed.
+        after = bucket_objects(object_storage)
+        gone = set(before) - set(after)
+        assert gone and all('/refs/nodes/' in k for k in gone), f'The drop removed backup objects: {sorted(k for k in gone if "/refs/nodes/" not in k)}'
+        assert not (set(after) - set(before))
+        assert_objects_intact({k: v for k, v in before.items() if k in after}, after, 'drop')
+
+        # The drop also removed the registry entries of the dropped table: destroy()
+        # deletes the entry after the node reference, so wait for it. system.sstables
+        # is node-local, so ask every host.
+        for srv in servers:
+            host = (await wait_for_cql_and_get_hosts(cql, [srv], time.time() + 30))[0]
+            async def no_registry_rows():
+                rows = await cql.run_async(f"SELECT table_id FROM system.sstables WHERE table_id = {table_id} ALLOW FILTERING", host=host)
+                return None if rows else True
+            await wait_for(no_registry_rows, time.time() + 60)
+
+        # The committed attempt's references are what keeps the components.
+        attempts = snapshot_attempt_rows(cql, tag)
+        committed = [r.attempt for r in attempts if r.committed]
+        assert len(committed) == 1, f'unexpected attempts for {tag}: {attempts}'
+        ref_attempts = snapshot_ref_attempts(object_storage_keys(object_storage), tag)
+        assert ref_attempts == {str(committed[0])}, f'references of {tag} after the drop belong to {ref_attempts}'
+
+        # The catalog still commits and enumerates the snapshot.
+        assert len(snapshot_commit_rows(cql, tag)) == 1
+        assert {str(r.sstable_id) for r in snapshot_catalog_sstable_rows(cql, tag, ks, cf, servers)} == sids
+
+        # The backup restores without its source table.
+        async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks2:
+            async with new_test_table(manager, ks2, "pk text primary key, value int") as tbl2:
+                cf2 = tbl2.split('.')[1]
+                tid = await manager.api.restore_tablets(server.ip_addr, ks2, cf2, tag, server.datacenter,
+                                                        object_storage.address, object_storage.bucket_name,
+                                                        [manifest], 'sstables')
+                status = await manager.api.wait_task(server.ip_addr, tid)
+                assert status is not None and status.get('state') == 'done', f'Restore failed: {status}'
+                await check_mutation_replicas(cql, manager, servers, range(50), topology, logger, ks2, cf2)
+
+
+def get_snapshot_catalog_rows(cql, name, ks, cf, servers):
+    rows = list(cql.execute(f"SELECT * FROM system_distributed.snapshot_tables WHERE snapshot_name = '{name}'"))
+    rows += list(cql.execute(f"SELECT * FROM system_distributed.snapshot_nodes WHERE snapshot_name = '{name}'"))
+    for dc, rack in {(s.datacenter, s.rack) for s in servers}:
+        rows += list(cql.execute(f"""
+                    SELECT * FROM system_distributed.snapshot_sstables WHERE
+                    snapshot_name = '{name}' AND \"keyspace\" = '{ks}' AND
+                    \"table\" = '{cf}' AND datacenter = '{dc}' AND rack = '{rack}'
+                    """))
+    return rows
+
+
+def snapshot_location_rows(cql, names):
+    rows = []
+    for name in names:
+        rows += list(cql.execute(f"SELECT * FROM system_distributed.snapshot_remote_locations WHERE snapshot_name = '{name}'"))
+    return rows
+
+
+def assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers, backed_up=False):
+    """No snapshot refs, no orphaned components, no catalog rows.
+    Every remaining sid is claimed by a reference. The manifest of
+    a backed-up tag stays."""
+    keys = object_storage_keys(object_storage)
+    leftover_refs = [k for k in keys if f'/refs/snapshot-{tag}/' in k]
+    assert not leftover_refs, f'Snapshot references survived the clear: {leftover_refs}'
+    component_sids = {k.split('/')[1] for k in keys
+                      if k.startswith('sstables/') and not k.endswith('/') and '/refs/' not in k and not k.startswith('sstables/snapshots/')}
+    claimed_sids = {k.split('/')[1] for k in keys if '/refs/' in k}
+    orphans = component_sids - claimed_sids
+    assert not orphans, f'Orphaned components after the clear: {sorted(orphans)}'
+    manifests = [k for k in keys if k.endswith(f'/{tag}/manifest.json')]
+    assert bool(manifests) == backed_up, f'The manifests of {tag} after the clear: {manifests}'
+    assert not snapshot_commit_rows(cql, tag), 'The commit marker survived the clear'
+    assert not snapshot_attempt_rows(cql, tag), 'The attempts survived the clear'
+    assert not snapshot_location_rows(cql, names), 'The backup locations survived the clear'
+    for name in names:
+        rows = get_snapshot_catalog_rows(cql, name, ks, cf, servers)
+        assert not rows, f'Catalog rows under {name} survived the clear: {rows}'
+
+
+def snapshot_names(cql, tag):
+    """The names the tag's catalog rows are written under"""
+    return [f'{tag}/{r.attempt}' for r in snapshot_attempt_rows(cql, tag)]
+
+
+async def clear_cluster_snapshot(manager, server, tag, expect='done', force=False):
+    tid = await manager.api.clear_cluster_snapshot(server.ip_addr, tag, force=force)
+    status = await manager.api.wait_task(server.ip_addr, tid)
+    assert status is not None and status.get('state') == expect, f'Clear of {tag}: expected {expect}, got {status}'
+
+
+async def local_snapshot_dirs(manager, servers, ks, tag):
+    """The snapshot directories of the tag on every node, those that exist."""
+    dirs = []
+    for s in servers:
+        workdir = await manager.server_get_workdir(s.server_id)
+        if not os.path.isdir(f'{workdir}/data/{ks}'):
+            continue
+        for cf_dir in os.listdir(f'{workdir}/data/{ks}'):
+            path = f'{workdir}/data/{ks}/{cf_dir}/snapshots/{tag}'
+            if os.path.isdir(path):
+                dirs.append(path)
+    return dirs
+
+
+@pytest.mark.parametrize("storage", ["object_storage", "local"])
+async def test_clear_snapshot(manager: ScyllaClusterManager, object_storage, storage):
+    """Clearing a snapshot deletes its catalog rows and, for a table on object storage, its references
+    and the components if they are no longer referenced by any snapshot or live table, for a local
+    table its snapshot directories."""
+    remote = storage == 'object_storage'
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+    if remote:
+        ks_opts = keyspace_options(object_storage, rf=topology.rf)
+    else:
+        ks_opts = f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}"
+
+    async with new_test_keyspace(manager, ks_opts + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            names = snapshot_names(cql, tag)
+            if remote:
+                snapshotted = assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
+            else:
+                assert len(snapshot_commit_rows(cql, tag)) == 1
+                assert get_snapshot_catalog_rows(cql, names[0], ks, cf, servers)
+                assert len(await local_snapshot_dirs(manager, servers, ks, tag)) == len(servers)
+
+            # Compact the snapshotted sstables away, so the snapshot is the
+            # only claim left on their components.
+            await prepare_write_workload(cql, tbl, flush=False)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await asyncio.gather(*(manager.api.keyspace_compaction(s.ip_addr, ks) for s in servers))
+            if remote:
+                await wait_node_refs_gone(object_storage, snapshotted)
+                keys = object_storage_keys(object_storage)
+                assert all(any(k.startswith(f'sstables/{sid}/') and '/refs/' not in k for k in keys) for sid in snapshotted), \
+                    'The snapshotted components should still be pinned by the snapshot'
+            else:
+                assert all(any(f.endswith('TOC.txt') for f in os.listdir(d)) for d in await local_snapshot_dirs(manager, servers, ks, tag)), \
+                    'The snapshotted sstables should still be held by the snapshot hardlinks'
+
+            await clear_cluster_snapshot(manager, server, tag)
+
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers)
+            if remote:
+                assert not any(k.startswith(f'sstables/{sid}/') for sid in snapshotted for k in object_storage_keys(object_storage)), \
+                    'The components the snapshot was the last claim on survived the clear'
+            assert not await local_snapshot_dirs(manager, servers, ks, tag), 'A snapshot directory survived the clear'
+            assert len(list(cql.execute(f"SELECT key FROM {tbl}"))) == 100
+
+            # Clearing an unknown tag fails cleanly.
+            with pytest.raises(HTTPError, match='No snapshot named') as e:
+                await manager.api.clear_cluster_snapshot(server.ip_addr, tag)
+            assert e.value.code == 400
+
+
+async def test_object_storage_clear_snapshot_shared_sstables(manager: ScyllaClusterManager, object_storage):
+    """Two snapshots pin the same sstables. Clearing one releases only its own
+    references, the other keeps its refs, its data and its catalog rows."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag_a = unique_name('snap_a_')
+    tag_b = unique_name('snap_b_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag_a, tables=[cf])
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag_b, tables=[cf])
+            refs_b = assert_snapshot_committed_and_consistent(cql, object_storage, tag_b, ks, cf, servers)
+            names_a = snapshot_names(cql, tag_a)
+            names_b = snapshot_names(cql, tag_b)
+            before = bucket_objects(object_storage)
+
+            await clear_cluster_snapshot(manager, server, tag_a)
+
+            # Only tag_a's references disappeared.
+            after = bucket_objects(object_storage)
+            gone = set(before) - set(after)
+            assert gone and all(f'/refs/snapshot-{tag_a}/' in k for k in gone), f'Clear of {tag_a} removed: {sorted(gone)}'
+            assert_objects_intact({k: v for k, v in before.items() if k in after}, after, 'clear')
+            assert_snapshot_cleared(cql, object_storage, tag_a, names_a, ks, cf, servers)
+            assert snapshot_ref_gens(object_storage_keys(object_storage), tag_b)[0] == refs_b
+            assert_snapshot_committed_and_consistent(cql, object_storage, tag_b, ks, cf, servers)
+
+            # Clearing the second snapshot releases everything.
+            await clear_cluster_snapshot(manager, server, tag_b)
+            assert_snapshot_cleared(cql, object_storage, tag_b, names_b, ks, cf, servers)
+            assert len(list(cql.execute(f"SELECT key FROM {tbl}"))) == 50
+
+
+@pytest.mark.parametrize("storage", ["object_storage", "local"])
+async def test_clear_backed_up_snapshot(manager: ScyllaClusterManager, object_storage, storage):
+    """Clearing a backed-up snapshot removes the snapshot only: its references (a table on object
+    storage) or its snapshot directories (a local table), and its catalog rows. The backup stays, its
+    manifest, its references and the components they hold, and it still restores."""
+    remote = storage == 'object_storage'
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+    prefix = 'sstables' if remote else unique_name('bk_')
+    if remote:
+        ks_opts = keyspace_options(object_storage, rf=topology.rf)
+    else:
+        ks_opts = f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}"
+    ks_opts += " AND tablets = {'initial': 4}"
+    schema = "key int, c1 text, c2 text, PRIMARY KEY (key)"
+
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        async with new_test_table(manager, ks, schema) as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            if remote:
+                await take_in_place_backup(manager, server, object_storage, ks, cf, tag)
+            else:
+                await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+                await run_cluster_backup(object_storage, prefix, manager, tag, ks, cf, servers)
+            manifest = f'{prefix}/snapshots/{ks}/{cf}/{tag}/manifest.json'
+            names = snapshot_names(cql, tag)
+            assert snapshot_location_rows(cql, names)
+            assert len(await local_snapshot_dirs(manager, servers, ks, tag)) == (0 if remote else len(servers))
+
+            backed_up = set()
+            if remote:
+                # Compact the backed-up sstables away, so the snapshot and the
+                # backup are the only claims left on their components.
+                backup_refs = backup_ref_keys(object_storage_keys(object_storage), tag)
+                backed_up = set(backup_refs.values())
+                assert backed_up
+                await prepare_write_workload(cql, tbl, flush=False)
+                await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+                await asyncio.gather(*(manager.api.keyspace_compaction(s.ip_addr, ks) for s in servers))
+                await wait_node_refs_gone(object_storage, backed_up)
+            before = bucket_objects(object_storage)
+            assert manifest in before
+
+            await clear_cluster_snapshot(manager, server, tag)
+
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers, backed_up=True)
+            assert not await local_snapshot_dirs(manager, servers, ks, tag), 'A snapshot directory survived the clear'
+
+            # Only snapshot references are gone, and components no backup reference holds.
+            after = bucket_objects(object_storage)
+            lost = sorted(k for k in set(before) - set(after)
+                          if f'/refs/snapshot-{tag}/' not in k and (not remote or k.split('/')[1] in backed_up))
+            assert not lost, f'The clear removed objects of the backup: {lost}'
+            assert manifest in after
+            if remote:
+                assert backup_ref_keys(after, tag) == backup_refs
+
+            async with new_test_keyspace(manager, ks_opts) as ks2:
+                async with new_test_table(manager, ks2, schema) as tbl2:
+                    tid = await manager.api.restore_tablets(server.ip_addr, ks2, tbl2.split('.')[1], tag, server.datacenter,
+                                                            object_storage.address, object_storage.bucket_name, prefix=prefix,
+                                                            source_ks=ks, source_cf=cf)
+                    status = await manager.api.wait_task(server.ip_addr, tid)
+                    assert status is not None and status.get('state') == 'done', f'Restore of the backup failed after the clear: {status}'
+                    assert len(list(cql.execute(f"SELECT key FROM {tbl2}"))) == 50
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_object_storage_clear_snapshot_failure_resume(manager: ScyllaClusterManager, object_storage):
+    """A clear that fails midway leaves the catalog rows in place, so
+    re-running it converges to a fully cleared snapshot."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            refs = assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
+            names = snapshot_names(cql, tag)
+
+            await manager.api.enable_injection(server.ip_addr, 'cluster_clear_snapshot_collect', one_shot=True)
+            await clear_cluster_snapshot(manager, server, tag, expect='failed')
+
+            # The rows go last, so the failed clear left them for the re-run.
+            assert len(snapshot_commit_rows(cql, tag)) == 1
+            assert [r.committed for r in snapshot_attempt_rows(cql, tag)] == [False]
+            assert snapshot_ref_gens(object_storage_keys(object_storage), tag)[0] == refs
+
+            await clear_cluster_snapshot(manager, server, tag)
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers)
+            assert len(list(cql.execute(f"SELECT key FROM {tbl}"))) == 50
+
+
+async def test_object_storage_clear_snapshot_force_uncommitted(manager: ScyllaClusterManager, object_storage):
+    """A snapshot that failed before writing its commit marker leaves catalog
+    rows and bucket references behind. Clearing such a tag is rejected without
+    force, with force the references are released and the rows deleted."""
+    topology = topo(rf=3, nodes=3, racks=3, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    await manager.disable_tablet_balancing()
+    cql = manager.get_cql()
+    server = servers[0]
+    tag = unique_name('snap_')
+
+    async with new_test_keyspace(manager, keyspace_options(object_storage, rf=topology.rf) + " AND tablets = {'initial': 4}") as ks:
+        async with new_test_table(manager, ks, "key int, c1 text, c2 text, PRIMARY KEY (key)") as tbl:
+            cf = tbl.split('.')[1]
+            await prepare_write_workload(cql, tbl, flush=False, n=50)
+            await asyncio.gather(*(manager.api.flush_keyspace(s.ip_addr, ks) for s in servers))
+            await manager.api.take_cluster_snapshot(server.ip_addr, ks, tag=tag, tables=[cf])
+            refs = assert_snapshot_committed_and_consistent(cql, object_storage, tag, ks, cf, servers)
+            names = snapshot_names(cql, tag)
+
+            # Fabricate the residue of an attempt that failed right before the
+            # commit marker: delete only the marker of a complete snapshot.
+            cql.execute(SimpleStatement(f"DELETE FROM system_distributed.snapshots WHERE name = '{tag}'",
+                                        consistency_level=ConsistencyLevel.QUORUM))
+            assert not snapshot_commit_rows(cql, tag)
+
+            # Without force a markerless tag is rejected and nothing is touched.
+            with pytest.raises(HTTPError, match='not committed') as e:
+                await manager.api.clear_cluster_snapshot(server.ip_addr, tag)
+            assert e.value.code == 400
+            assert snapshot_ref_gens(object_storage_keys(object_storage), tag)[0] == refs
+
+            await clear_cluster_snapshot(manager, server, tag, force=True)
+            assert_snapshot_cleared(cql, object_storage, tag, names, ks, cf, servers)
+            assert len(list(cql.execute(f"SELECT key FROM {tbl}"))) == 50

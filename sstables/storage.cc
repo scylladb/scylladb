@@ -1029,6 +1029,10 @@ sstring object_storage_snapshot_ref_name(std::string_view tag, generation_type g
     return fmt::format("refs/snapshot-{}/{}", tag, gen);
 }
 
+sstring object_storage_backup_ref_name(std::string_view backup_id, generation_type gen) {
+    return fmt::format("refs/backups/{}/{}", backup_id, gen);
+}
+
 future<> delete_object_storage_snapshot_ref(object_storage_client& client, object_name ref_name) {
     co_await client.delete_object(ref_name);
     sstlog.debug("Deleted snapshot reference {}", ref_name.str());
@@ -1525,15 +1529,16 @@ future<entry_descriptor> object_storage_base::clone_from(sstable& src, generatio
     co_await create_reference(sid, gen, node_owner);
 
     if (share_components) {
-        // The snapshot can be dropped before this node reference is created. Then the
+        // The backup can be dropped before this node reference is created. Then the
         // drop can delete the components, and the clone would point to missing objects.
-        // So check that the snapshot still has its reference. If not, undo the clone:
+        // So check that the backup still has its reference. If not, undo the clone:
         // remove the node reference with remove_by_registry_entry(), which deletes the
         // components when no reference is left, remove the registry entry, and fail.
-        if (!co_await _client->object_exists(make_snapshot_ref_object_name(sid, src.generation(), cfg.snapshot_tag), as)) {
+        auto backup_ref = object_name(_bucket, prefix(), sid, object_storage_backup_ref_name(cfg.snapshot_tag, src.generation()));
+        if (!co_await _client->object_exists(std::move(backup_ref), as)) {
             co_await remove_by_registry_entry(desc, node_owner);
             co_await src.manager().sstables_registry().delete_entry(owner(), node_owner, gen);
-            co_await coroutine::return_exception(std::runtime_error(fmt::format("Cannot restore {}: snapshot {} does not hold the components of sstable_id={}",
+            co_await coroutine::return_exception(std::runtime_error(fmt::format("Cannot restore {}: backup {} does not hold the components of sstable_id={}",
                     src.get_filename(), cfg.snapshot_tag, sid)));
         }
     } else {
