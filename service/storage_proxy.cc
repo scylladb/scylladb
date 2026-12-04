@@ -3422,7 +3422,20 @@ struct read_repair_mutation {
     locator::effective_replication_map_ptr ermp;
 };
 
+// The partition that a read repair repairs: its table and the token of its partition key.
+struct read_repair_key {
+    table_id table;
+    dht::token token;
+    bool operator==(const read_repair_key&) const = default;
+};
+
 }
+
+template <> struct std::hash<service::read_repair_key> {
+    size_t operator()(const service::read_repair_key& k) const noexcept {
+        return utils::hash_combine(std::hash<table_id>()(k.table), std::hash<dht::token>()(k.token));
+    }
+};
 
 template <> struct fmt::formatter<service::hint_wrapper> : fmt::formatter<string_view> {
     auto format(const service::hint_wrapper& h, fmt::format_context& ctx) const {
@@ -3446,6 +3459,13 @@ struct fmt::formatter<service::read_repair_mutation> : fmt::formatter<string_vie
 namespace service {
 
 using namespace std::literals::chrono_literals;
+
+// The locks that allow one read repair of a partition at a time on this shard.
+// The read repair of a single-partition read holds the lock of its partition from the
+// start of its reconciliation until its repair write ends. Another read that must
+// repair the same partition waits for the lock, until its own deadline. So concurrent
+// reads of the partition do not read it from the replicas and repair it in parallel.
+static thread_local paxos::key_lock_map<read_repair_key> read_repair_locks(false);
 
 storage_proxy::~storage_proxy() {
     SCYLLA_ASSERT(!_remote);
@@ -5854,11 +5874,12 @@ private:
         _deadline_timer.rearm(deadline);
     }
 
-    // Ends the read repair of the read: cancels the deadline timer, and removes the read
-    // from detached_read_repairs.
+    // Ends the read repair of the read: cancels the deadline timer, removes the read
+    // from detached_read_repairs, and releases the lock of the partition.
     void end_read_repair() noexcept {
         _deadline_timer.cancel();
         _detached.reset();
+        _repair_lock.reset();
     }
 
     const locator::topology& get_topology() const noexcept {
@@ -6057,7 +6078,37 @@ protected:
         return _cmd->partition_limit;
     }
     virtual void adjust_targets_for_reconciliation() {}
+    // Reconciles the replicas' versions of the read's data, and repairs the replicas.
+    // A single-partition read first takes the lock of its partition in read_repair_locks.
     void reconcile(db::consistency_level cl, storage_proxy::clock_type::time_point timeout, lw_shared_ptr<query::read_command> cmd) {
+        // A retry after a short read already holds the lock.
+        if (_repair_lock || !_partition_range.is_singular()) {
+            do_reconcile(cl, timeout, std::move(cmd));
+            return;
+        }
+        _repair_lock.emplace(read_repair_locks, read_repair_key{_schema->id(), _partition_range.start()->value().token()});
+        auto exec = shared_from_this();
+        // Waited on indirectly.
+        (void)_repair_lock->lock(timeout).then_wrapped([this, exec = std::move(exec), cl, timeout, cmd = std::move(cmd)] (future<> f) mutable {
+            if (f.failed()) {
+                // Another read repair of the partition did not end before this read's deadline.
+                f.ignore_ready_future();
+                tracing::trace(_trace_state, "Read deadline reached while another read repair of the partition runs");
+                answer(read_repair_timeout());
+                end_read_repair();
+                on_read_resolved();
+                return;
+            }
+            try {
+                do_reconcile(cl, timeout, std::move(cmd));
+            } catch (...) {
+                answer(std::current_exception());
+                end_read_repair();
+                on_read_resolved();
+            }
+        });
+    }
+    void do_reconcile(db::consistency_level cl, storage_proxy::clock_type::time_point timeout, lw_shared_ptr<query::read_command> cmd) {
         adjust_targets_for_reconciliation();
         data_resolver_ptr data_resolver = ::make_shared<data_read_resolver>(_schema, cl, _targets.size(), timeout);
         auto exec = shared_from_this();
@@ -6345,6 +6396,9 @@ private:
     timer<clock_type> _deadline_timer;
     // Engaged from the answer of the read at its deadline until the end of its read repair.
     std::optional<detached_read_repair> _detached;
+    // The lock of the partition in read_repair_locks. Engaged from the start of the wait
+    // for the lock until the end of the read repair.
+    std::optional<paxos::key_lock_map<read_repair_key>::guard> _repair_lock;
 };
 
 class never_speculating_read_executor : public abstract_read_executor {

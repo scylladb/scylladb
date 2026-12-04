@@ -67,6 +67,51 @@ public:
         semaphore& sem() { return _entry->second.sem; }
     };
 };
+template <typename Key>
+key_lock_map<Key>::key_lock_map(bool preallocate) {
+    if (preallocate) {
+        // preallocate 8K pointers and set max_load_factor to 8 to support around 1M outstanding requests
+        // without re-allocations
+        _locks.reserve(8 * 1024);
+        _locks.max_load_factor(8);
+    }
+}
+
+template <typename Key>
+key_lock_map<Key>::guard::guard(key_lock_map<Key>& map, const Key& key)
+    : _map(map._locks)
+    , _entry(&*_map.try_emplace(key).first)
+    , _locked(false)
+{
+    ++_entry->second.refs;
+}
+
+template <typename Key>
+key_lock_map<Key>::guard::guard(guard&& o) noexcept
+    : _map(o._map)
+    , _entry(std::exchange(o._entry, nullptr))
+    , _locked(std::exchange(o._locked, false))
+{
+}
+
+template <typename Key>
+key_lock_map<Key>::guard::~guard() {
+    if (!_entry) {
+        return;
+    }
+    if (_locked) {
+        sem().signal(1);
+    }
+    if (--_entry->second.refs == 0) {
+        _map.erase(key());
+    }
+}
+
+template <typename Key>
+future<> key_lock_map<Key>::guard::lock(clock_type::time_point timeout) {
+    return sem().wait(timeout, 1).then([this] { _locked = true; });
+}
+
 using token_lock_map = key_lock_map<dht::token>;
 using token_guard = token_lock_map::guard;
 
