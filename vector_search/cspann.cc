@@ -863,7 +863,7 @@ void cspann_service::on_drop_column_family(const sstring& ks_name, const sstring
 }
 
 future<std::expected<vector_store_client::primary_keys, vector_store_client::ann_error>> cspann_service::ann(
-        schema_ptr schema, sstring index_name, std::vector<float> query, size_t limit, rjson::value filter) {
+        schema_ptr schema, sstring index_name, std::vector<float> query, size_t limit, rjson::value filter, abort_source& as) {
     auto error = [](sstring message) {
         return std::unexpected{vector_store_client::ann_error{service_error{http::reply::status_type::bad_request, std::move(message)}}};
     };
@@ -879,7 +879,7 @@ future<std::expected<vector_store_client::primary_keys, vector_store_client::ann
         co_return error(seastar::format("cspann: query has {} dimensions, index has {}", query.size(), idx->quantizer.dims()));
     }
 
-    auto units = co_await get_units(_ann_semaphore, 1);
+    auto units = co_await get_units(_ann_semaphore, 1, as);
     auto t = tree(_qp, *idx);
     auto q = idx->quantizer.to_tree_space(query);
     auto leaves = co_await t.descend(q, idx->beam, leaf_level);
