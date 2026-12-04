@@ -612,7 +612,10 @@ support it.
 
 The cache is stored in the node-local ``system_cache`` keyspace, whose writes
 skip the commitlog: it holds only copies of data which the object store holds,
-so a crash may lose recently cached pages, but never data.
+so a crash may lose recently cached pages, but never data. For the same reason,
+a snapshot or backup of all keyspaces leaves out ``system_cache``, and its
+tables are never backed up incrementally, even with ``incremental_backups``
+enabled.
 
 The cache has no size limit: a page stays in it until its SSTable is deleted -
 for example, when compaction replaces it - so the cache may grow as large as
