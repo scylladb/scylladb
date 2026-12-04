@@ -11,8 +11,10 @@
 #include <chrono>
 #include <fmt/ranges.h>
 #include <seastar/util/closeable.hh>
+#include <seastar/util/defer.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/testing/on_internal_error.hh>
 #include "test/lib/scylla_test_case.hh"
 #include "test/lib/test_utils.hh"
 #include "locator/token_metadata.hh"
@@ -301,6 +303,150 @@ SEASTAR_THREAD_TEST_CASE(test_replace_node_with_same_endpoint) {
     BOOST_REQUIRE_EQUAL(erm->get_natural_replicas(dht::token::from_int64(1)),
         host_id_vector_replica_set{e1_id1});
     BOOST_REQUIRE_EQUAL(token_metadata->get_endpoint(t1), e1_id1);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_topology_change_info_survives_clone) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const replication_strategy_config_options opts{{"replication_factor", "1"}};
+
+    for (bool leaving : {false, true}) {
+        semaphore sem(1);
+        auto tm_cfg = create_token_metadata_config(e1_id);
+        shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+        auto stop_stm = deferred_stop(stm);
+        auto token_metadata = stm.make_token_metadata_ptr();
+        token_metadata->update_topology(e1_id, get_dc_rack(e1_id), node::state::normal);
+        token_metadata->update_topology(e2_id, get_dc_rack(e2_id), node::state::normal);
+        token_metadata->update_normal_tokens({dht::token::from_int64(1)}, e1_id).get();
+        if (leaving) {
+            token_metadata->update_normal_tokens({dht::token::from_int64(100)}, e2_id).get();
+            token_metadata->add_leaving_endpoint(e2_id);
+        } else {
+            token_metadata->add_bootstrap_token(dht::token::from_int64(100), e2_id);
+        }
+
+        // Without the topology change info the map would silently lack pending replicas.
+        {
+            auto strategy = seastar::make_shared<simple_strategy>(
+                    replication_strategy_params(opts, std::nullopt, std::nullopt), &token_metadata->get_topology());
+            seastar::testing::scoped_no_abort_on_internal_error abort_guard;
+            auto degraded = calculate_vnode_effective_replication_map(std::move(strategy), token_metadata).get();
+            BOOST_REQUIRE(degraded->get_pending_replicas(dht::token::from_int64(50)).empty());
+        }
+
+        auto erm = create_erm<simple_strategy>(token_metadata, opts);
+        auto clone = stm.make_token_metadata_ptr(token_metadata->clone_async().get());
+        BOOST_REQUIRE(clone->get_topology_change_info());
+        auto strategy = seastar::make_shared<simple_strategy>(replication_strategy_params(opts, std::nullopt, std::nullopt), &clone->get_topology());
+        auto clone_erm = calculate_vnode_effective_replication_map(std::move(strategy), clone).get();
+        const auto token = dht::token::from_int64(50);
+        BOOST_REQUIRE(!erm->get_pending_replicas(token).empty());
+        BOOST_REQUIRE_EQUAL(clone_erm->get_pending_replicas(token), erm->get_pending_replicas(token));
+        clone->set_read_new(token_metadata::read_new_t::yes);
+        BOOST_REQUIRE(clone->get_topology_change_info()->read_new == token_metadata::read_new_t::yes);
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_replace_without_topology_change_info) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto e3_id = gen_id(3);
+    const auto token = dht::token::from_int64(50);
+    const replication_strategy_config_options opts{{"replication_factor", "1"}};
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto token_metadata = stm.make_token_metadata_ptr();
+    token_metadata->update_topology(e1_id, get_dc_rack(e1_id), node::state::normal);
+    token_metadata->update_topology(e2_id, get_dc_rack(e2_id), node::state::being_replaced);
+    token_metadata->update_normal_tokens({dht::token::from_int64(1)}, e1_id).get();
+    token_metadata->update_normal_tokens({dht::token::from_int64(100)}, e2_id).get();
+    token_metadata->add_replacing_endpoint(e2_id, e3_id);
+
+    auto calculate_reports_error = [&] {
+        auto strategy = seastar::make_shared<simple_strategy>(
+                replication_strategy_params(opts, std::nullopt, std::nullopt), &token_metadata->get_topology());
+        std::ostringstream log;
+        seastar::testing::scoped_no_abort_on_internal_error abort_guard;
+        auto erm = [&] {
+            seastar::logger::set_ostream(log);
+            auto restore_ostream = defer([] noexcept { seastar::logger::set_ostream(std::cerr); });
+            return calculate_vnode_effective_replication_map(std::move(strategy), token_metadata).get();
+        }();
+        BOOST_REQUIRE(erm->get_pending_replicas(token).empty());
+        return log.str().find("no topology change info") != std::string::npos;
+    };
+    // Before its ring is known the replacing node isn't in the topology and has no pending replicas.
+    BOOST_REQUIRE(!calculate_reports_error());
+    token_metadata->update_topology(e3_id, get_dc_rack(e3_id), node::state::replacing);
+    BOOST_REQUIRE(calculate_reports_error());
+    auto erm = create_erm<simple_strategy>(token_metadata, opts);
+    BOOST_REQUIRE_EQUAL(erm->get_pending_replicas(token), host_id_vector_topology_change{e3_id});
+}
+
+SEASTAR_THREAD_TEST_CASE(test_cross_shard_clone_drops_topology_change_info) {
+    if (this_smp_shard_count() < 2) {
+        BOOST_TEST_MESSAGE("skipped: needs smp >= 2");
+        return;
+    }
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    semaphore sem(1);
+    auto tm_cfg = create_token_metadata_config(e1_id);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+    auto stop_stm = deferred_stop(stm);
+    auto token_metadata = stm.make_token_metadata_ptr();
+    token_metadata->update_topology(e1_id, get_dc_rack(e1_id), node::state::normal);
+    token_metadata->update_topology(e2_id, get_dc_rack(e2_id), node::state::normal);
+    token_metadata->update_normal_tokens({dht::token::from_int64(1)}, e1_id).get();
+    token_metadata->add_bootstrap_token(dht::token::from_int64(100), e2_id);
+    dc_rack_fn get_dc_rack_fn = get_dc_rack;
+    token_metadata->update_topology_change_info(get_dc_rack_fn).get();
+    auto same_shard = token_metadata->clone_async().get();
+    BOOST_REQUIRE(same_shard.get_topology_change_info());
+    // Other shards get pending replicas by cloning shard 0's maps, not from the cloned info.
+    BOOST_REQUIRE(!smp::submit_to(1, [&] () -> future<bool> {
+        auto other_shard = co_await token_metadata->clone_async();
+        co_return other_shard.get_topology_change_info().has_value();
+    }).get());
+}
+
+// A cloned topology change info is stale once the ring changes, so every ring mutator drops it.
+SEASTAR_THREAD_TEST_CASE(test_ring_mutators_drop_topology_change_info) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto e3_id = gen_id(3);
+    const auto token = [] (int64_t t) { return dht::token::from_int64(t); };
+    const std::vector<std::pair<const char*, std::function<void(token_metadata&)>>> mutators{
+        {"update_normal_tokens", [&] (token_metadata& tm) { tm.update_normal_tokens({token(2)}, e1_id).get(); }},
+        {"add_bootstrap_tokens", [&] (token_metadata& tm) { tm.add_bootstrap_token(token(101), e2_id); }},
+        {"remove_bootstrap_tokens", [&] (token_metadata& tm) { tm.remove_bootstrap_tokens({token(100)}); }},
+        {"add_leaving_endpoint", [&] (token_metadata& tm) { tm.add_leaving_endpoint(e1_id); }},
+        {"del_leaving_endpoint", [&] (token_metadata& tm) { tm.del_leaving_endpoint(e1_id); }},
+        {"add_replacing_endpoint", [&] (token_metadata& tm) { tm.add_replacing_endpoint(e1_id, e3_id); }},
+        {"del_replacing_endpoint", [&] (token_metadata& tm) { tm.del_replacing_endpoint(e1_id); }},
+        {"remove_endpoint", [&] (token_metadata& tm) { tm.remove_endpoint(e2_id); }},
+    };
+    for (const auto& [name, mutate] : mutators) {
+        semaphore sem(1);
+        auto tm_cfg = create_token_metadata_config(e1_id);
+        shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); }, tm_cfg);
+        auto stop_stm = deferred_stop(stm);
+        auto token_metadata = stm.make_token_metadata_ptr();
+        for (auto id : {e1_id, e2_id, e3_id}) {
+            token_metadata->update_topology(id, get_dc_rack(id), node::state::normal);
+        }
+        token_metadata->update_normal_tokens({token(1)}, e1_id).get();
+        token_metadata->add_bootstrap_token(token(100), e2_id);
+        dc_rack_fn get_dc_rack_fn = get_dc_rack;
+        token_metadata->update_topology_change_info(get_dc_rack_fn).get();
+        auto clone = token_metadata->clone_async().get();
+        BOOST_REQUIRE_MESSAGE(clone.get_topology_change_info(), name);
+        mutate(clone);
+        BOOST_REQUIRE_MESSAGE(!clone.get_topology_change_info(), name);
+    }
 }
 
 SEASTAR_THREAD_TEST_CASE(test_stale_version_notification) {
