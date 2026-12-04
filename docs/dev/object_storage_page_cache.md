@@ -186,14 +186,13 @@ compaction (`maybe_compact_pages()`, `compact_pages()`), when:
   10% of the sstables' disk space is outside their largest run - so the
   lookups of a cache which was filled and is now read read one sstable.
 
-The last two wait until no other compaction of the table runs. Unlike a
-user's major compaction, none of them waits for
+The last two wait until no other compaction of the table runs, unless the local
+disk is almost full. Unlike a user's major compaction, none of them waits for
 the shard's only slot for maintenance operations
 (`compaction::take_maintenance_slot`), which a user's major compaction may hold
-for hours. Nor do they postpone the regular compactions of
-the shard's other tables which merge fewer sstables
-(`compaction::postpone_smaller_compactions`): they may run often, and the user's
-tables shouldn't wait for them. The
+for hours. Nor do they postpone the regular compactions of the shard's other
+tables which merge fewer sstables (`compaction::postpone_smaller_compactions`):
+they may run often, and the user's tables shouldn't wait for them. The
 [administration guide](../operating-scylla/admin.rst) explains these choices,
 and the disk space which the cache takes.
 
@@ -354,6 +353,30 @@ flushes copy don't use this memory (see "Copies without memtables").
   least recently hit, approximately, until it takes
   `object_storage_page_cache_eviction_target` (85% by default) of its limit
   (see below).
+* When the node's local disk is almost full, the cache shrinks below its
+  configured limit (`apply_disk_space()`). At `critical_disk_utilization_level`
+  the node rejects user writes and drains all compaction, so the cache couldn't
+  evict pages then, or free the space of deleted ones: both take a
+  compaction. So the cache acts before that: shard 0 listens
+  to every poll of the disk space monitor, and tells every shard's cache of
+  the disk's usage. When the utilization is within 5 points of the critical
+  level, a shard adds no pages, and lowers its limit below the disk space
+  which its tables take, by its share of the space used beyond that point.
+  While the disk stays that full, it lowers the limit again at most once a
+  minute - again from the space which its tables take, not from the lowered
+  limit: compaction frees the space of evicted pages only as it goes, so
+  lowering the limit from itself would lower it by the same share again and
+  again, until the whole cache is evicted. If this happens while the cache is
+  already evicting pages, it evicts more (see below). While its limit is
+  lowered, it also flushes `pagecache` once a minute, if sstables were
+  evicted: only after a flush can compaction drop their pages. When the
+  utilization falls 2 points lower, the cache adds pages again, up to the
+  lowered limit, and 4 points lower, its configured limit applies again - so a disk
+  whose utilization hovers around one of these points doesn't switch the
+  cache back and forth on every poll. When the node starts, a shard lowers
+  its limit only after it counted its bytes: until then it evicts nothing
+  anyway, and it only stops adding pages. The filter of pages hit in a pass
+  stays sized for the configured limit.
 
 ### The limit
 
@@ -965,28 +988,28 @@ of its component: it is treated as missing, and a read which populates the
 cache replaces it with the page which it reads from the object store.
 
 A cached page is a copy, on the local disk, of bytes which the object store
-holds, and may get corrupt. A reader of the Data which finds that a chunk
-which it read through the cache fails its checksum reads the chunk again from
-the object store (`storage::reread_data()`), and checks the chunk again: it
-fails, as before, only if the chunk fails its checksum again. Only a reader
-which populates the cache also replaces the cached pages which hold the
-chunk, and only while the cache adds pages, which it doesn't while it starts
-(see "The tables"). Otherwise - for example, after a read
-with `BYPASS CACHE`, or compaction's read - the corrupt pages stay cached,
-and later reads read the chunk again from the object store too, until a
-reader replaces the pages or they are evicted. The `errors` metric counts these, as the operation
-`checksum`. This uses the checksums which the sstables already have, and adds
-none: the checksum of each compressed chunk, which every read checks, and the
-CRC component of an uncompressed sstable, which only the reads which check the
-sstable's integrity check - compaction, scrub and streaming. User reads of an
-uncompressed sstable, and reads of the index components, which have no
-checksums, don't notice a corrupt page. Nor is a chunk read again if the
+holds, and may get corrupt. A reader of the Data which finds that a chunk which
+it read through the cache fails its checksum reads the chunk again from the
+object store (`storage::reread_data()`), and checks the chunk again: it fails,
+as before, only if the chunk fails its checksum again. Only a reader which
+populates the cache also replaces the cached pages which hold the chunk, and
+only while the cache adds pages, which it doesn't while the local disk is
+almost full (see "Eviction"). Otherwise - for example, after a read with
+`BYPASS CACHE`, or compaction's read - the corrupt pages stay cached, and later
+reads read the chunk again from the object store too, until a reader replaces
+the pages or they are evicted. The `errors` metric counts these, as the
+operation `checksum`. This uses the checksums which the sstables already have,
+and adds none: the checksum of each compressed chunk, which every read checks,
+and the CRC component of an uncompressed sstable, which only the reads which
+check the sstable's integrity check - compaction, scrub and streaming. User
+reads of an uncompressed sstable, and reads of the index components, which have
+no checksums, don't notice a corrupt page. Nor is a chunk read again if the
 corrupt byte is in one of the lengths which frame a chunk of an encrypted
 compressed sstable of the `mu` format: the reader finds that the chunk is
-malformed before it checks its checksum, and fails the read, as it does
-without the cache. (In an unencrypted `mu` sstable, whose pages are its
-chunks, the cache checks a chunk's framing when it reads it, and reads a chunk
-whose framing is corrupt from the object store, as if it weren't cached.)
+malformed before it checks its checksum, and fails the read, as it does without
+the cache. (In an unencrypted `mu` sstable, whose pages are its chunks, the
+cache checks a chunk's framing when it reads it, and reads a chunk whose
+framing is corrupt from the object store, as if it weren't cached.)
 
 The checks of an sstable's integrity, which a corrupt page in the cache would
 fail although the sstable is intact, read from the object store instead
@@ -1156,13 +1179,13 @@ restarts: after a node restarts, the first read of each page is counted as a
 miss of every size, although the cache hits it - so until the workload read
 its pages again, the estimated misses are far more than the cache's, at every
 size, and don't tell which size would be better. Similarly, when the cache's
-limit is lowered - when its size is
+limit is lowered - when the local disk is almost full, or its size is
 changed - the pages which no longer fit in its largest size are dropped from
 the estimate, and their next reads are counted as misses of every size, even
 after the limit is raised again. And the sample's threshold is never raised:
 the precision lost when there were many pages isn't regained when they are
 fewer, until the node restarts. A page which the cache doesn't write -
-because the cache is starting (see `unwritten_pages`) - is still in
+because the local disk is almost full (see `unwritten_pages`) - is still in
 the estimate, which then counts as hits its
 next reads, which the cache misses.
 
@@ -1179,7 +1202,7 @@ next reads, which the cache misses.
 
 * `errors`, by operation, counts the failures of the cache, which don't fail
   any read but are logged: they should be zero.
-* `unwritten_pages` counts the pages which weren't cached because the cache was
-  starting (see "The tables").
+* `unwritten_pages` counts the pages which weren't cached because the local
+  disk was almost full (see "Eviction"), or the cache was starting.
 * `bypasses` counts reads which couldn't use the cache; they are expected to be
   rare.

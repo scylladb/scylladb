@@ -117,9 +117,15 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // The capacity of the local disk, from the disk space monitor (see
     // plug_disk_space_monitor()) - 0 until it tells it.
     uint64_t _disk_capacity = 0;
+    // While the node's local disk is almost full, a lower limit of the disk
+    // space of this shard's cache's tables, in bytes, than the configured
+    // limit - see apply_disk_space() - and when it was last lowered.
+    std::optional<uint64_t> _disk_limit;
+    lowres_clock::time_point _disk_limit_lowered_at;
+    // Whether the local disk is so full that the cache adds no pages.
+    bool _disk_full = false;
     // Whether _bytes was counted (see recount_cache()): before that, it is
-    // zero, and doesn't tell whether to compact the cache's sstables (see
-    // maybe_compact_pages()).
+    // zero, and doesn't tell how much to lower _disk_limit.
     bool _bytes_counted = false;
     // From start() until the background fiber deletes the record of the
     // previous clean shutdown (see check_clean_shutdown()), the cache adds no
@@ -604,11 +610,11 @@ public:
     // option of each table.
     void plug_cluster_config(cluster_config_manager& ccm);
     future<> unplug_cluster_config() noexcept;
-    // Whether the cache may add pages now (see _clearing_clean_shutdown).
-    // Public for tests, which wait until the database's cache, which they
-    // use, starts adding pages.
+    // Whether the cache may add pages now (see _disk_full and
+    // _clearing_clean_shutdown). Public for tests, which wait until the
+    // database's cache, which they use, starts adding pages.
     bool adds_pages() const noexcept {
-        return !_clearing_clean_shutdown;
+        return !_disk_full && !_clearing_clean_shutdown;
     }
     // Adds the missing rows in pagecache_hits of this shard's pages - which
     // a crash may leave (see check_clean_shutdown()). Reads only the
@@ -628,13 +634,18 @@ public:
     // drain() (see apply_disk_space()).
     void plug_disk_space_monitor(utils::disk_space_monitor& dsm);
     // Follows the local disk's capacity - which the limit, and the size of
-    // the filter of the pages whose hits were recorded, depend on. Called by
-    // the disk space monitor (see plug_disk_space_monitor()), and by tests.
+    // the filter of the pages whose hits were recorded, depend on - and
+    // lowers this shard's limit, or restores it, and stops adding pages, or
+    // resumes, by the disk's usage. Called by the disk space monitor (see
+    // plug_disk_space_monitor()), and by tests.
     future<> apply_disk_space(const std::filesystem::space_info& space);
     // This shard's limit of the disk space of the cache's tables, in bytes,
     // or 0 if the cache is unlimited: its share of the lower of the
-    // configured limits (see _size_in_mb). For metrics, and tests.
+    // configured limits (see _size_in_mb) - or less, while the local disk is
+    // almost full. For metrics, and tests.
     uint64_t disk_limit() const noexcept;
+    // disk_limit(), unless the local disk is almost full.
+    uint64_t configured_disk_limit() const noexcept;
     // The disk space which this shard's sstables of the cache's tables take
     // - 0 if the cache doesn't measure it (see _measures_disk). For metrics,
     // and tests.
@@ -770,7 +781,8 @@ public:
     // Flushes this shard's memtable of pagecache, if pages were evicted since
     // it was last flushed - by evict_sstable() or evict_other_sstables(),
     // whose deletions free disk space only once they are flushed and
-    // compacted. Called by compact_pages(), and by tests.
+    // compacted. Called by compact_pages(), by flush_if_needed() while the
+    // local disk is almost full, and by tests.
     future<> flush_evictions();
     // Starts a compaction of all of this shard's pagecache sstables, in the
     // background, if the cache is larger than its limit, to evict pages, or if
@@ -870,8 +882,9 @@ private:
     void register_metrics();
     future<> evict_in_background();
     // The size to which an eviction pass evicts the cache. The limit may
-    // change during a pass - with the configured size - so the pass reads it
-    // again for each page (see should_evict()).
+    // change during a pass - with the configured limits, or with the local
+    // disk's usage - so the pass reads it again for each page (see
+    // should_evict()).
     uint64_t eviction_target() const noexcept;
     // Adds a page to a histogram, or removes it.
     static void add_to_histogram(age_histogram& h, std::optional<db_clock::time_point> last_hit, int64_t size);
@@ -907,7 +920,7 @@ private:
     void count_cached_page(sstables::sstable_id sst, int8_t component_code, uint64_t offset, uint64_t size,
             std::optional<db_clock::time_point> last_hit);
     // Implements put_page(). Returns whether it wrote the page - which it
-    // doesn't while the cache starts, for example.
+    // doesn't when the local disk is almost full, for example.
     future<bool> do_put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout);
 };

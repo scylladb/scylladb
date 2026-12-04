@@ -28,6 +28,7 @@
 #include <seastar/core/metrics.hh>
 #include "db/object_storage_page_cache_table.hh"
 #include "db/cluster_config_registry.hh"
+#include "db/config.hh"
 #include "db/system_keyspace.hh"
 #include "compaction/compaction_group_view.hh"
 #include "compaction/compaction_manager.hh"
@@ -555,7 +556,7 @@ future<> object_storage_page_cache_table::set_eviction_target(double eviction_ta
     });
 }
 
-uint64_t object_storage_page_cache_table::disk_limit() const noexcept {
+uint64_t object_storage_page_cache_table::configured_disk_limit() const noexcept {
     uint64_t node_limit = 0;
     auto lower_to = [&node_limit] (uint64_t l) {
         if (l && (!node_limit || l < node_limit)) {
@@ -572,6 +573,16 @@ uint64_t object_storage_page_cache_table::disk_limit() const noexcept {
     }
     // At least 1: 0 means no limit.
     return node_limit ? std::max<uint64_t>(node_limit / this_smp_shard_count(), 1) : 0;
+}
+
+uint64_t object_storage_page_cache_table::disk_limit() const noexcept {
+    // A limit because the disk is almost full applies even before the
+    // configured limits are known.
+    auto configured = configured_disk_limit();
+    if (_disk_limit && (!configured || *_disk_limit < configured)) {
+        return *_disk_limit;
+    }
+    return configured;
 }
 
 // The disk space of this shard's sstables of one of the cache's tables -
@@ -638,7 +649,76 @@ void object_storage_page_cache_table::plug_disk_space_monitor(utils::disk_space_
     });
 }
 
+// The cache is usually the largest user of the local disk of a node whose data
+// is in object storage, and it may take about
+// object_storage_page_cache_space_amplification_limit times its size on disk,
+// and more for short periods (see maybe_compact_pages()). If it is configured
+// too large for the disk, or the disk is shared with other data, the disk may
+// reach critical_disk_utilization_level - at which the node rejects user
+// writes, and stops all compaction - and then the cache can neither evict
+// pages nor free the space of the pages of deleted sstables, which both take a
+// compaction. So the cache acts before that, when the disk's utilization is
+// within disk_full_margin of that level: it stops adding pages, and lowers its
+// limit below the disk space which its tables take - by its share of the space
+// used beyond that point - so that it evicts pages, in a compaction which
+// frees their space. But the compaction frees it only as it goes, and the
+// deletions of sstables only when they are flushed and compacted. So while the
+// disk stays that full, the limit is lowered again from the space which the
+// tables take - not from the lowered limit, which they may not have reached
+// yet, or the cache would lower it by the same excess again, until it evicts
+// all of its pages - and only after disk_limit_lowering_period, not on every
+// poll of the disk. When the utilization falls disk_full_hysteresis lower, the
+// cache adds pages again, up to the lowered limit; and when it falls as much
+// lower again, the configured limit applies again. Before the cache's bytes
+// are counted, when the node starts, it evicts nothing anyway, so it only
+// stops adding pages, and lowers its limit after the count.
+static constexpr float disk_full_margin = 0.05;
+static constexpr float disk_full_hysteresis = 0.02;
+// Tests shorten it.
+static std::chrono::milliseconds disk_limit_lowering_period() {
+    if (auto ms = utils::get_local_injector().inject_parameter<int64_t>("object_storage_page_cache_compaction_timing", "lowering_ms")) {
+        return std::chrono::milliseconds(*ms);
+    }
+    return std::chrono::minutes(1);
+}
+
 future<> object_storage_page_cache_table::apply_disk_space(const std::filesystem::space_info& space) {
+    if (!space.capacity) {
+        return make_ready_future<>();
+    }
+    float utilization = float(space.capacity - space.available) / space.capacity;
+    float full = _db.get_config().critical_disk_utilization_level() - disk_full_margin;
+    if (utilization >= full) {
+        if (!_disk_full && this_shard_id() == 0) {
+            pclogger.warn("The local disk is {:.1f}% full: the object storage page cache stops adding pages, and shrinks",
+                    utilization * 100);
+        }
+        _disk_full = true;
+        auto now = lowres_clock::now();
+        if (_bytes_counted && (!_disk_limit || now >= _disk_limit_lowered_at + disk_limit_lowering_period())) {
+            auto excess = uint64_t((utilization - full) * space.capacity) / this_smp_shard_count();
+            // A cache which doesn't measure its disk space limits the bytes
+            // of its pages (see _measures_disk).
+            auto usage = _measures_disk ? disk_usage() : _bytes;
+            // At least 1: a limit of 0 means no limit.
+            auto lowered = std::max<uint64_t>(usage - std::min(usage, excess), 1);
+            _disk_limit = std::min(lowered, _disk_limit.value_or(lowered));
+            _disk_limit_lowered_at = now;
+            _eviction_needed.signal();
+        }
+    } else if (utilization < full - disk_full_hysteresis) {
+        bool was_full = std::exchange(_disk_full, false);
+        if (utilization < full - 2 * disk_full_hysteresis && _disk_limit) {
+            if (this_shard_id() == 0) {
+                pclogger.info("The local disk is {:.1f}% full: the object storage page cache's configured limit applies again",
+                        utilization * 100);
+            }
+            _disk_limit.reset();
+        } else if (was_full && this_shard_id() == 0) {
+            pclogger.info("The local disk is {:.1f}% full: the object storage page cache adds pages again{}",
+                    utilization * 100, _disk_limit ? ", up to its lowered limit" : "");
+        }
+    }
     if (space.capacity == _disk_capacity) {
         return make_ready_future<>();
     }
@@ -731,7 +811,7 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
         co_return false;
     }
     if (!adds_pages()) {
-        // See check_clean_shutdown().
+        // See apply_disk_space() and check_clean_shutdown().
         _stats.unwritten_pages++;
         co_return false;
     }
@@ -971,7 +1051,7 @@ public:
             throw std::runtime_error("object_storage_page_cache_put_page: injected error");
         });
         if (!_cache.adds_pages()) {
-            // See check_clean_shutdown().
+            // See apply_disk_space() and check_clean_shutdown().
             _cache.get_stats().unwritten_pages++;
             co_return false;
         }
@@ -1622,7 +1702,7 @@ uint64_t object_storage_page_cache_table::hit_filter_pages() const noexcept {
     // pages: if the workload hits fewer pages in a pass, they all fit. If it
     // hits more, the hits of the pages beyond the filter are recorded every
     // time.
-    auto disk = disk_limit();
+    auto disk = configured_disk_limit();
     auto pages = disk ? std::max(disk / average_page_size + 1, min_pages) : std::numeric_limits<uint64_t>::max();
     return std::min(pages, _hit_filter_size_in_kb * 1024 * 8 / hit_filter_bits_per_page);
 }
@@ -1792,8 +1872,8 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
     for (const auto& component : cached_component_codes()) {
         co_await apply(component_deletion(this_shard(), sst.uuid(), component));
     }
-    // The deletions free space only once they are flushed (see
-    // flush_evictions()).
+    // While the local disk is almost full, the deletions are flushed soon,
+    // so they free space (see flush_if_needed()).
     _pages_evicted = true;
     co_await apply(hits_sstable_deletion(this_shard(), sst.uuid()));
     recount.cancel();
@@ -1833,9 +1913,10 @@ future<> object_storage_page_cache_table::evict_other_sstables(const std::unorde
             cql3::query_processor::default_internal_page_size, [&] (const cql3::untyped_result_set_row& row) -> future<stop_iteration> {
         if (orphan(row)) {
             co_await apply(component_deletion(row.get_as<int16_t>("shard"), row.get_as<utils::UUID>("sstable"), row.get_as<int8_t>("component")));
-            // As in evict_sstable(). Set after each deletion: a flush while the
-            // deletion was applied may have cleared it, without flushing the
-            // deletion.
+            // While the local disk is almost full, the deletions are flushed
+            // soon, so they free space (see flush_if_needed()). Set after each
+            // deletion: a flush while the deletion was applied may have cleared
+            // it, without flushing the deletion.
             _pages_evicted = true;
         }
         co_return stop_iteration::no;
@@ -2437,7 +2518,7 @@ void object_storage_page_cache_table::register_metrics() {
         sm::make_counter("page_cache_errors", [this] { return _stats.hit_recording_errors; },
                 sm::description("Failures to record hits of pages of the object storage page cache"), {operation("record_hits")}).set_skip_when_empty(),
         sm::make_counter("page_cache_unwritten_pages", [this] { return _stats.unwritten_pages; },
-                sm::description("Pages which weren't cached in the object storage page cache, because the cache was starting")).set_skip_when_empty(),
+                sm::description("Pages which weren't cached in the object storage page cache, because the local disk was almost full, or the cache was starting")).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.eviction_errors; },
                 sm::description("Failures to evict pages from the object storage page cache"), {operation("evict")}).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.checksum_errors; },
@@ -2894,19 +2975,20 @@ future<> object_storage_page_cache_table::reconcile() {
 // is flushed - almost always pagecache's - so pagecache_hits' rows could stay
 // in memory for long, while their pages are flushed.
 //
-// So the background fiber, every flush_period, flushes pagecache_hits if
-// pages were written since it was last flushed, and pagecache's memtable was
-// sealed, to be flushed, after the first of them was written. Flushing it at other
-// times would protect no page - until pagecache's memtable is flushed, a
-// crash loses the pages in it along with their rows - and would write tiny
-// sstables, and compact them, even when the cache writes only a few pages,
-// as when nearly all reads hit it. Then a crash leaves without their rows
-// only pages which flushes of pagecache in about the last flush_period
-// before it wrote. Recorded hits don't require a flush: losing them is
-// harmless. pagecache, whose memtable is large, is flushed only when it
-// fills, and when an eviction pass starts (see compact_pages()) - flushing
-// it often would make its sstables small, and the compactions which merge
-// them would rewrite the cache's pages more times.
+// So the background fiber, every flush_period, flushes pagecache_hits if pages
+// were written since it was last flushed, and pagecache's memtable was sealed,
+// to be flushed, after the first of them was written. Flushing it at other
+// times would protect no page - until pagecache's memtable is flushed, a crash
+// loses the pages in it along with their rows - and would write tiny sstables,
+// and compact them, even when the cache writes only a few pages, as when
+// nearly all reads hit it. Then a crash leaves without their rows only pages
+// which flushes of pagecache in about the last flush_period before it wrote.
+// Recorded hits don't require a flush: losing them is harmless. pagecache,
+// whose memtable is large, is flushed only when it fills, and when an eviction
+// pass starts (see compact_pages()) - flushing it often would make its
+// sstables small, and the compactions which merge them would rewrite the
+// cache's pages more times. Only while the local disk is almost full is it
+// flushed every flush_period after evictions, so they free space.
 //
 // After the flush, the cache records in system.scylla_local a timestamp
 // taken before it (see next_timestamp()): the rows of the pages written
@@ -2924,6 +3006,13 @@ future<> object_storage_page_cache_table::flush_if_needed(bool now) {
         co_return;
     }
     _last_flush = lowres_clock::now();
+    if (_disk_limit) {
+        // While the local disk is almost full, the evicted pages free their
+        // space only when their deletions are flushed, and compacted (see
+        // apply_disk_space()) - so pagecache is flushed every flush_period
+        // too.
+        co_await flush_evictions();
+    }
     auto switches = _db.find_column_family(SYSTEM_CACHE, PAGECACHE).get_stats().memtable_switch_count;
     if (!_pages_written || switches == _pages_memtable_switches) {
         co_return;
@@ -3003,8 +3092,10 @@ future<> object_storage_page_cache_table::flush_evictions() {
 // Either compaction starts only when no other compaction of pagecache runs
 // on this shard: while one does, its input and output both take disk space,
 // and the cache's compactions would run back to back with those of a cache
-// which changes a lot. It is a major compaction, which runs in the
-// maintenance scheduling group, and drain() stops it.
+// which changes a lot. Only while the local disk is almost full does the
+// cache compact as soon as it needs to, so that the pages which it evicts
+// free their space (see apply_disk_space()). It is a major compaction, which
+// runs in the maintenance scheduling group, and drain() stops it.
 static constexpr double min_garbage_of_limit = 0.01;
 static constexpr double quiet_fraction = 0.01;
 static constexpr double spread_fraction = 0.1;
@@ -3070,7 +3161,7 @@ bool object_storage_page_cache_table::maybe_compact_pages() {
     if (!too_large && !spread && !evict) {
         return false;
     }
-    if (!evict) {
+    if (!_disk_full && !evict) {
         auto id = table.schema()->id();
         auto compacting = table.get_compaction_manager().get_compactions([id] (const compaction::compaction_group_view* v) {
             return v->schema()->id() == id;
@@ -3652,8 +3743,9 @@ void object_storage_page_cache_table::choose_cutoffs(eviction_pass& pass) {
     set_keeps_hits_since();
 }
 
-// While an eviction pass runs, pages are cached, and the limit may be lowered,
-// so the pass may need to evict more pages than it expected when it started. The longer it ran, the fewer pages are
+// While an eviction pass runs, pages are cached, and the limit may be lowered
+// - as when the local disk fills up - so the pass may need to evict more pages
+// than it expected when it started. The longer it ran, the fewer pages are
 // left for it to read, and it can only evict those. So it chooses its cutoffs
 // again each time it reads 1/choices_per_pass of the cache.
 //
@@ -3724,7 +3816,8 @@ void object_storage_page_cache_table::advance_pass(eviction_pass& pass, uint64_t
 
 bool object_storage_page_cache_table::should_evict(const eviction_pass& pass, std::optional<db_clock::time_point> last_hit,
         db_clock::time_point cached_at) const {
-    // The limit may change during the pass, with the configured size.
+    // The limit may change during the pass - with the configured limits, or
+    // with the local disk's usage.
     if (!pass.evicts || _bytes <= eviction_target()) {
         return false;
     }

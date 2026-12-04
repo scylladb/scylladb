@@ -59,6 +59,7 @@
 #include "test/lib/sstable_utils.hh"
 #include "tombstone_gc_options.hh"
 #include "utils/UUID_gen.hh"
+#include "utils/disk_space_monitor.hh"
 #include "utils/error_injection.hh"
 #include "utils/memory_limit_reached.hh"
 
@@ -1528,7 +1529,9 @@ SEASTAR_TEST_CASE(test_page_cache_timestamps_after_tables) {
 // memtables, leaves few pages without their rows in pagecache_hits - and
 // nothing if nothing changed. It doesn't flush pagecache, whose memtable is
 // large: flush_evictions(), which an eviction pass calls when it starts,
-// flushes it only after pages were evicted.
+// flushes it only after pages were evicted. But while the local disk is
+// almost full, flush_if_needed() flushes pagecache after evictions too, so
+// the evicted pages free their space.
 SEASTAR_TEST_CASE(test_page_cache_flushes_tables_when_needed) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), hit_filter_kb());
@@ -1548,8 +1551,9 @@ SEASTAR_TEST_CASE(test_page_cache_flushes_tables_when_needed) {
         };
         const size_t limit_pages = small_shard_limit() / 4096;
         auto sst = new_sstable_id();
-        // An sstable whose pages are evicted below.
-        auto evicted = new_sstable_id();
+        // Sstables whose pages are evicted below.
+        auto evicted1 = new_sstable_id();
+        auto evicted2 = new_sstable_id();
 
         auto flush_if_needed = [&] { return cache.flush_if_needed(true); };
         auto flush_evictions = [&] { return cache.flush_evictions(); };
@@ -1561,8 +1565,10 @@ SEASTAR_TEST_CASE(test_page_cache_flushes_tables_when_needed) {
         for (size_t i = 0; i < limit_pages / 2; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a')).get();
         }
-        for (size_t i = 0; i < 10; i++) {
-            cache.put_page(evicted, Data, i * 4096, make_page('b')).get();
+        for (auto evicted : {evicted1, evicted2}) {
+            for (size_t i = 0; i < 10; i++) {
+                cache.put_page(evicted, Data, i * 4096, make_page('b')).get();
+            }
         }
         check_flushes(false, false, flush_if_needed);
         check_flushes(true, false, flush_pages);
@@ -1592,23 +1598,32 @@ SEASTAR_TEST_CASE(test_page_cache_flushes_tables_when_needed) {
         for (size_t i = limit_pages / 2; i < limit_pages / 2 + 10; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a')).get();
         }
-        cache.evict_sstable(evicted).get();
-        BOOST_REQUIRE_EQUAL(cached_page_count(cache, evicted), 0);
+        cache.evict_sstable(evicted1).get();
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, evicted1), 0);
         check_flushes(false, false, flush_if_needed);
         check_flushes(true, false, flush_evictions);
         check_flushes(false, false, flush_evictions);
         check_flushes(false, true, flush_if_needed);
-        // Check that flush_evictions() flushes pagecache after the deletions
-        // of the pages of sstables which no longer exist too, which the node
-        // evicts when it starts - here a page without a row, as a crash may
-        // leave.
+        // Check that while the local disk is almost full - 97%, while the
+        // tests' critical_disk_utilization_level is 1.0, so the cache shrinks
+        // at 95% - flush_if_needed() flushes pagecache after evictions.
+        cache.recount_cache().get();
+        const uint64_t capacity = 1024 * 1024 * 1024;
+        const uint64_t available = capacity * 3 / 100;
+        cache.apply_disk_space(std::filesystem::space_info{.capacity = capacity, .free = available, .available = available}).get();
+        cache.evict_sstable(evicted2).get();
+        check_flushes(true, false, flush_if_needed);
+        check_flushes(false, false, flush_if_needed);
+        // Check that so are the deletions of the pages of sstables which no
+        // longer exist, which the node evicts when it starts - here a page
+        // without a row, as a crash may leave.
         auto orphan = new_sstable_id();
         env.local_qp().execute_internal(
                 "INSERT INTO system_cache.pagecache (shard, sstable, component, offset, page) VALUES (?, ?, ?, ?, ?)",
                 {int16_t(this_shard_id()), orphan.uuid(), data_code, int64_t(0), data_value(bytes(1, int8_t('c')))},
                 cql3::query_processor::cache_internal::no).get();
         cache.evict_other_sstables({sst}).get();
-        check_flushes(true, false, flush_evictions);
+        check_flushes(true, false, flush_if_needed);
     });
 }
 
@@ -1711,6 +1726,48 @@ SEASTAR_TEST_CASE(test_page_cache_eviction_keeps_rows_of_sstable_being_copied) {
         for (size_t i = 0; i < copied_pages; i++) {
             BOOST_REQUIRE(sizes.at(int64_t(i * 4096)) == 4096);
         }
+    });
+}
+
+// copy_sstable_from_shard() stops copying when the cache stops adding pages
+// in the middle of the copy - say, because the local disk became almost full.
+SEASTAR_TEST_CASE(test_page_cache_copy_stops_when_disk_is_almost_full) {
+    if (this_smp_shard_count() < 2) {
+        std::cerr << "Cannot run test " << get_name() << " with less than 2 shards" << std::endl;
+        return make_ready_future<>();
+    }
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        auto sst = new_sstable_id();
+        smp::submit_to(1, [&env, sst] {
+            return seastar::async([&env, sst] {
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited(), hit_filter_kb());
+                for (size_t i = 0; i < 10; i++) {
+                    cache.put_page(sst, Data, i * 4096, make_page('a')).get();
+                }
+            });
+        }).get();
+
+        // Copy the sstable's pages from shard 1, pausing after the first
+        // page's row in pagecache_hits was copied, and make the local disk 97%
+        // full. The tests' critical_disk_utilization_level is 1.0, so the
+        // cache stops adding pages at 95%.
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), hit_filter_kb());
+        const auto copy_page = "object_storage_page_cache_copy_page";
+        auto& injector = utils::get_local_injector();
+        injector.enable(copy_page, false);
+        auto copy = paused_operation(copy_page, cache.copy_sstable_from_shard(sst, 1));
+        wait_for_injection(copy_page);
+        BOOST_REQUIRE_EQUAL(hits(env, sst).size(), 1);
+        const uint64_t capacity = 1024 * 1024 * 1024;
+        const uint64_t available = capacity * 3 / 100;
+        cache.apply_disk_space(std::filesystem::space_info{.capacity = capacity, .free = available, .available = available}).get();
+        injector.disable(copy_page);
+        copy.get();
+
+        // Check that only the first page, whose copy had started, was copied,
+        // with its row.
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst), 1);
+        BOOST_REQUIRE_EQUAL(hits(env, sst).size(), 1);
     });
 }
 
@@ -2224,6 +2281,91 @@ SEASTAR_TEST_CASE(test_page_cache_not_backed_up_incrementally) {
             BOOST_REQUIRE(!db.find_column_family(db::object_storage_page_cache_table::SYSTEM_CACHE, table).incremental_backups_enabled());
         }
     }, std::move(cfg));
+}
+
+// When the local disk is almost full - its utilization within 5 points of
+// critical_disk_utilization_level, at which the node rejects user writes and
+// stops all compaction - the cache stops adding pages, and lowers its limit
+// below what it holds, by its share of the space used beyond that point, so
+// that it evicts pages while compaction can still free their space. It
+// lowers the limit again only a minute later, when compaction may have freed
+// that space. 2 points below that point, it adds pages again, up to the
+// lowered limit, and 4 points below it, its configured limit applies again.
+SEASTAR_TEST_CASE(test_page_cache_shrinks_when_disk_is_almost_full) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // The database's cache, which follows the disk space monitor.
+        auto* cache = &database_cache(env);
+        // The test checks the bytes of the pages, not the disk space of the
+        // cache's tables, which their sstables' fixed sizes add to.
+        cache->set_measures_disk(false);
+        const auto configured = cache->limit();
+        // Wait until the cache counted its bytes, as it does when the node
+        // starts: until then, it doesn't lower its limit (see
+        // test_page_cache_almost_full_disk_before_count).
+        BOOST_REQUIRE(eventually_true([&] { return cache->bytes_counted(); }));
+        auto sst = new_sstable_id();
+        for (size_t i = 0; i < 100; i++) {
+            cache->put_page(sst, Data, i * 4096, make_page('a')).get();
+        }
+        const auto held = cache->cached_bytes();
+
+        // A disk whose utilization is read from "space". The tests'
+        // critical_disk_utilization_level is 1.0, so the cache acts at 95%:
+        // at 97%, this shard's share of the space used beyond that point is
+        // half of what its cache holds.
+        const uint64_t capacity = held * this_smp_shard_count() * 25;
+        std::filesystem::space_info space{.capacity = capacity, .free = capacity, .available = capacity};
+        unsigned polls = 0;
+        auto space_source = env.disk_space_monitor().set_space_source([&] {
+            ++polls;
+            return make_ready_future<std::filesystem::space_info>(space);
+        });
+        // Sets the disk's utilization, and waits until the cache follows it:
+        // a poll of the disk calls its listeners only after those of the
+        // previous poll are done, so those of the first poll which sees the
+        // new utilization are done when the poll after its next one starts.
+        auto set_utilization = [&] (double utilization) {
+            space.available = space.free = uint64_t(capacity * (1 - utilization));
+            auto target = polls + 3;
+            while (polls < target) {
+                env.disk_space_monitor().trigger_poll();
+                sleep(std::chrono::milliseconds(1)).get();
+            }
+        };
+
+        // Check that the cache lowers its limit by its share of the space used
+        // beyond 95% - half of what it holds - and evicts pages until it is
+        // within it.
+        set_utilization(0.97);
+        const auto lowered = cache->limit();
+        BOOST_REQUIRE_GT(lowered, held / 4);
+        BOOST_REQUIRE_LT(lowered, held / 4 * 3);
+        BOOST_REQUIRE(eventually_true([&] { return cache->cached_bytes() <= lowered; }));
+        // Check that it doesn't add pages.
+        auto other = new_sstable_id();
+        cache->put_page(other, Data, 0, make_page('b')).get();
+        BOOST_REQUIRE_EQUAL(cached_page_count(*cache, other), 0);
+        // Check that it doesn't lower its limit again less than a minute
+        // later.
+        set_utilization(0.97);
+        BOOST_REQUIRE_EQUAL(cache->limit(), lowered);
+
+        // Check that just below 95%, it still doesn't add pages, so that a
+        // disk whose utilization hovers around that point doesn't switch it
+        // on and off.
+        set_utilization(0.94);
+        BOOST_REQUIRE_EQUAL(cache->limit(), lowered);
+        cache->put_page(other, Data, 0, make_page('b')).get();
+        BOOST_REQUIRE_EQUAL(cached_page_count(*cache, other), 0);
+        // Check that below 93%, it adds pages again - but keeps its limit.
+        set_utilization(0.92);
+        BOOST_REQUIRE_EQUAL(cache->limit(), lowered);
+        cache->put_page(other, Data, 0, make_page('b')).get();
+        BOOST_REQUIRE_EQUAL(cached_page_count(*cache, other), 1);
+        // Check that below 91%, its configured limit applies again.
+        set_utilization(0.90);
+        BOOST_REQUIRE_EQUAL(cache->limit(), configured);
+    });
 }
 
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
@@ -3672,6 +3814,94 @@ SEASTAR_TEST_CASE(test_page_cache_compaction_keeps_row_of_page_being_put) {
         check_pages(cache.get_pages(ssts[0], Data, 0, 4096, 1, no_hits).get(), {{0, 'b'}});
         check_pages(cache.get_pages(ssts[0], Data, pages * 4096, (pages + 1) * 4096, 1, no_hits).get(), {{pages * 4096, 'b'}});
         check_count(env, cache, ssts);
+    });
+}
+#endif
+
+// A cache which starts when the local disk is almost full evicts nothing
+// until it counts its bytes - and if it limits the bytes of its pages, as
+// here, it doesn't know how much it holds until then - so until then it only
+// stops adding pages, and lowers its limit by its share of the space used
+// beyond that point only after the count, rather than to almost nothing,
+// which would evict the whole cache.
+SEASTAR_TEST_CASE(test_page_cache_almost_full_disk_before_count) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), hit_filter_kb());
+        auto sst = new_sstable_id();
+        for (size_t i = 0; i < 100; i++) {
+            cache.put_page(sst, Data, i * 4096, make_page('a')).get();
+        }
+        // The same pages, in a cache which didn't count them yet - as when
+        // the node starts.
+        db::object_storage_page_cache_table started(env.local_db(), env.local_qp(), small_size_in_mb(), hit_filter_kb());
+        const auto configured = started.limit();
+        const auto held = cache.cached_bytes();
+        BOOST_REQUIRE_EQUAL(started.cached_bytes(), 0);
+        // A disk 97% full. The tests' critical_disk_utilization_level is 1.0,
+        // so the cache acts at 95%, and this shard's share of the space used
+        // beyond that point is half of what it holds.
+        const uint64_t capacity = held * this_smp_shard_count() * 25;
+        const uint64_t available = capacity * 3 / 100;
+        const std::filesystem::space_info space{.capacity = capacity, .free = available, .available = available};
+
+        // Check that before the count, the cache stops adding pages, but
+        // keeps its limit.
+        started.apply_disk_space(space).get();
+        BOOST_REQUIRE_EQUAL(started.limit(), configured);
+        auto other = new_sstable_id();
+        started.put_page(other, Data, 0, make_page('b')).get();
+        BOOST_REQUIRE_EQUAL(cached_page_count(started, other), 0);
+        // Check that after the count, it lowers its limit by its share of the
+        // space used beyond 95%.
+        started.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(started.cached_bytes(), held);
+        started.apply_disk_space(space).get();
+        BOOST_REQUIRE_GT(started.limit(), held / 4);
+        BOOST_REQUIRE_LT(started.limit(), held / 4 * 3);
+    });
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// While the local disk stays almost full, the cache lowers its limit again
+// after each disk_limit_lowering_period - from the space which its pages take,
+// by its share of the space used beyond that point. Not from its lowered
+// limit, while its evictions didn't free their space yet: that would lower it
+// by the same share again, each time, until the cache evicted all its pages.
+SEASTAR_TEST_CASE(test_page_cache_almost_full_disk_lowers_limit_from_usage) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // Lower the limit again right away, rather than after a minute.
+        auto& injector = utils::get_local_injector();
+        const auto timing = "object_storage_page_cache_compaction_timing";
+        injector.enable(timing, false, {{"lowering_ms", "0"}});
+        auto disable_timing = defer([&] () noexcept { injector.disable(timing); });
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), hit_filter_kb());
+        auto sst = new_sstable_id();
+        for (size_t i = 0; i < 100; i++) {
+            cache.put_page(sst, Data, i * 4096, make_page('a')).get();
+        }
+        cache.recount_cache().get();
+        const auto held = cache.cached_bytes();
+        // A disk 97% full. The tests' critical_disk_utilization_level is 1.0,
+        // so the cache acts at 95%, and this shard's share of the space used
+        // beyond that point is half of what it holds.
+        const uint64_t capacity = held * this_smp_shard_count() * 25;
+        auto space = [&] (uint64_t percent_full) {
+            const uint64_t available = capacity * (100 - percent_full) / 100;
+            return std::filesystem::space_info{.capacity = capacity, .free = available, .available = available};
+        };
+        cache.apply_disk_space(space(97)).get();
+        const auto lowered = cache.limit();
+        BOOST_REQUIRE_GT(lowered, held / 4);
+        BOOST_REQUIRE_LT(lowered, held / 4 * 3);
+
+        // Check that the same disk usage, without evictions, keeps the limit.
+        cache.apply_disk_space(space(97)).get();
+        BOOST_REQUIRE_EQUAL(cache.limit(), lowered);
+        // Check that a fuller disk lowers it further: this shard's share of
+        // the space used beyond 95% is now three quarters of what it holds.
+        cache.apply_disk_space(space(98)).get();
+        BOOST_REQUIRE_GT(cache.limit(), held / 8);
+        BOOST_REQUIRE_LT(cache.limit(), held / 8 * 3);
     });
 }
 #endif

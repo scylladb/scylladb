@@ -61,7 +61,8 @@ struct object_storage_page_cache_stats {
     // object store, replacing the pages which held them - which may have been
     // corrupt (see storage::reread_data()).
     uint64_t checksum_errors = 0;
-    // Pages which weren't cached, because the cache was starting.
+    // Pages which weren't cached, because the local disk was almost full, or
+    // the cache was starting.
     uint64_t unwritten_pages = 0;
     // Reads of a component of an sstable whose keyspace has the
     // 'disk_cache' option, which don't use the cache: through a duplicate of

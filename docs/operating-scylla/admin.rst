@@ -638,8 +638,10 @@ which apply to every node, and take effect without a restart. For example:
   yet, and the output of the compaction which evicts pages. The rest of the
   disk holds the node's other data, such as the commitlog, and tables which
   aren't on object storage - so if the disk holds much of it, lower the
-  fraction. ``0`` means no limit by the disk's size. Like the options below, it
-  can also be set for a datacenter, a rack or a node, for example
+  fraction. Above about 0.9, the cache and the other data may fill the disk to
+  where the cache shrinks below its limit (see below). ``0`` means no limit by
+  the disk's size. Like the options below, it can also be set for a
+  datacenter, a rack or a node, for example
   ``ALTER NODE <host id> WITH object_storage_page_cache_disk_fraction = 0.5``.
 * ``object_storage_page_cache_size_in_mb`` (default 0): the most disk space, in
   MiB, which each node's cache may take, in the same way. If both options are
@@ -745,8 +747,8 @@ when a checksum finds it. Every read of a compressed SSTable checks the checksum
 of each chunk, but the Data of an uncompressed SSTable is checked only by
 compaction, scrub and streaming, and the index components have no checksums - as
 for SSTables on the local disk. A read which may populate the cache also tries
-to replace the corrupt cached page, which the cache may refuse - say, while the
-node starts; compaction, and reads with ``BYPASS CACHE``, leave it
+to replace the corrupt cached page, which the cache may refuse - say, when the
+local disk is almost full; compaction, and reads with ``BYPASS CACHE``, leave it
 cached. In the ``mu`` format, a corrupt byte in one of the lengths which frame
 each compressed chunk is found before the chunk's checksum is checked, so it
 fails the read, as a corrupt SSTable on the local disk does, rather than being
@@ -830,6 +832,20 @@ it finds without their rows. The node logs when it does so, and how many such
 pages it found.
 
 
+If the disk nevertheless fills up, the cache shrinks before the node reaches
+``critical_disk_utilization_level`` (by default 98%), at which it rejects user
+writes and stops all compaction - which the cache needs for evicting pages and
+freeing their space. When the disk's utilization is within 5 percentage points
+of that level, the cache stops adding pages, and lowers its limit below the
+disk space which it takes, by the space used beyond that point, so that it
+evicts pages while it can still free their space; it lowers the limit again, if
+needed, at most once a minute, while compaction frees the space. When the
+utilization falls 2 points lower, the cache adds pages again, up to its lowered
+limit, and when it falls 4 points lower, its configured limit applies again.
+The ``scylla_object_storage_page_cache_capacity_bytes`` metric shows the limit
+in effect, and the node logs when the cache stops adding pages, when it adds
+them again, and when its configured limit applies again.
+
 Metrics
 -------
 
@@ -908,7 +924,8 @@ The object storage page cache reports these metrics, per shard:
        this cache does. It samples the pages which reads read, as described in
        ``docs/dev/object_storage_page_cache.md``.
    * - ``scylla_object_storage_page_cache_unwritten_pages``
-     - Pages which weren't cached, because the cache was starting.
+     - Pages which weren't cached, because the local disk was almost full, or
+       the cache was starting.
    * - ``scylla_object_storage_page_cache_bypasses``
      - Reads of SSTables of keyspaces with the object storage page cache which
        didn't use it, by ``reason``: of a duplicate of an SSTable's index for
