@@ -992,6 +992,17 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "Whether or not to start when commitlog replay could not read a segment in full while this shard hosts strongly consistent raft groups. "
         "The unread bytes may have held raft batches the node already acknowledged, so starting can drop committed entries and diverge the replica from the quorum. "
         "Set it only to recover a node that cannot start because an intact segment is reported damaged.\n")
+    , strongly_consistent_write_batch_max_in_flight(this, "strongly_consistent_write_batch_max_in_flight", liveness::LiveUpdate, value_status::Used, 2,
+        "The number of raft entries of strongly consistent writes a raft group leader keeps appended and not yet committed. "
+        "A write arriving below that number is appended after one yield, together with the writes that arrived meanwhile. "
+        "Writes arriving while that many are in flight wait, and are appended together as one entry once one commits. "
+        "A higher value makes a write wait for a commit less often, and spreads the writes over more and smaller entries. "
+        "Values below 1 are treated as 1.")
+    , strongly_consistent_write_batch_max_writes(this, "strongly_consistent_write_batch_max_writes", liveness::LiveUpdate, value_status::Used, 256,
+        "The maximum number of strongly consistent writes appended as one raft entry. Clamped to the range 1 to 1024.")
+    , strongly_consistent_write_batch_max_bytes(this, "strongly_consistent_write_batch_max_bytes", liveness::LiveUpdate, value_status::Used, 64 * 1024,
+        "The maximum size in bytes of the strongly consistent writes appended as one raft entry. "
+        "A larger write is appended as an entry of its own. Clamped below the raft command size limit.")
     /**
     * @Group Compaction settings
     * @GroupDescription Related information: Configuring compaction

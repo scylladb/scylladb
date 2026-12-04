@@ -801,3 +801,40 @@ async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
         for pk in (0, rows // 2, rows - 1):
             got = await cql.run_async(f"SELECT c FROM {ks}.test WHERE pk = {pk}")
             assert len(got) == 1 and got[0].c == pk * 10, f"pk={pk} did not survive the crash"
+
+
+@pytest.mark.asyncio
+async def test_batched_writes_survive_crash(manager: ScyllaClusterManager):
+    """Writes appended several to a raft entry are recovered from the commitlog after a crash."""
+    config = {
+        # Prevent automatic memtable flushes so data stays in the commitlog.
+        'commitlog_total_space_in_mb': 10000,
+    }
+    server = await manager.server_add(config=config)
+    cql, _ = await manager.get_ready_cql([server])
+    writes = 200
+
+    async def counts():
+        metrics = await manager.metrics.query(server.ip_addr)
+        return (metrics.get('scylla_strong_consistency_coordinator_write_batches') or 0,
+                metrics.get('scylla_strong_consistency_coordinator_write_batched_writes') or 0)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
+        insert = cql.prepare(f"INSERT INTO {ks}.test (pk, c) VALUES (?, ?)")
+        batches_before, batched_before = await counts()
+        await asyncio.gather(*(cql.run_async(insert, [pk, pk * 10]) for pk in range(writes)))
+        batches_after, batched_after = await counts()
+        assert batches_after - batches_before < batched_after - batched_before, \
+            "no raft entry carried more than one write"
+
+        # Crash the node (non-graceful stop, no flush)
+        await manager.server_stop(server.server_id, convict=False)
+        await manager.server_start(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+
+        select = cql.prepare(f"SELECT c FROM {ks}.test WHERE pk = ?")
+        rows = await asyncio.gather(*(cql.run_async(select, [pk]) for pk in range(writes)))
+        assert [[row.c for row in result] for result in rows] == [[pk * 10] for pk in range(writes)]
+
+    await manager.server_stop_gracefully(server.server_id)

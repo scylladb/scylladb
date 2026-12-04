@@ -471,6 +471,9 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         }
         _raft_gr.destroy_server(id);
         state.server = nullptr;
+        // The gate waited for the entries of the aborted server, but the batcher may not
+        // have counted their completion yet. It must not count in the next incarnation.
+        state.batcher = make_lw_shared<write_batcher>();
         // The hold is for the server which bounced; a restarted one starts clean.
         state.priority_members_hold.cancel();
         state.leadership_gains.clear();

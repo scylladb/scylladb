@@ -72,8 +72,9 @@ struct truncate_command {
     utils::UUID request_id;
 };
 
-// Writes to the table of the tablet this Raft group serves, in one entry. Applied in
-// order, like consecutive write_mutation entries.
+// Writes to the table of the tablet this Raft group serves, appended as one entry by the
+// coordinator's write_batcher. Applied in order, like consecutive write_mutation entries.
+// The coordinator appends only these; write_mutation entries come from older versions.
 struct write_batch {
     std::vector<frozen_mutation> mutations;
 };
