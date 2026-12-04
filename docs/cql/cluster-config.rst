@@ -266,3 +266,52 @@ node's own value on every node it applies to:
      - The goal for the maximum number of tablet replicas per shard that the tablet load balancer
        tries to keep; see :doc:`Tablets </architecture/tablets>`. Range: 1 to 4294967295. Without
        a stored value, each node uses its ``scylla.yaml`` value (default ``100``).
+   * - ``compaction_controller``
+     - text
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - Which controller sets the shares of regular compaction: ``backlog_proportional`` sets
+       them from the compaction backlog, ``rate_matching`` so that compaction keeps up with
+       the work ingestion creates. A node switches as soon as its value changes, so a cluster
+       can move to the other controller one node at a time. Default: ``backlog_proportional``.
+   * - ``compaction_rate_matching_controller_shadow_mode``
+     - boolean
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - For testing the ``rate_matching`` compaction controller only. While the
+       ``backlog_proportional`` controller sets the shares of regular compaction, also run the
+       ``rate_matching`` one, without setting them, and log the shares it would set and what led
+       to them. Default: ``false``.
+   * - ``compaction_rate_matching_controller_rate_window_in_seconds``
+     - integer
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The window, in seconds, over which the rate-matching compaction controller averages the
+       flushes and compactions its target is based on. A longer window smooths out bursts of
+       flushes, but follows a change in the workload more slowly. Applies to the compaction
+       groups created after it changes. Range: at least 60. Default: ``1800``.
+   * - ``compaction_rate_matching_controller_achieved_window_in_seconds``
+     - integer
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The window, in seconds, over which the rate-matching compaction controller averages the
+       rate regular compaction runs at, which it compares with its target, and the reads and
+       writes of each table. Shorter than the rate window, so the comparison uses what
+       compaction does now. Applies to the compaction groups and tables created after it
+       changes. Range: at least 60. Default: ``300``.
+   * - ``compaction_rate_matching_controller_responsiveness``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - How strongly each update of the rate-matching compaction controller moves the shares of
+       regular compaction toward its target: it scales them by
+       (target rate / achieved rate)^responsiveness. Lower values move the shares more
+       gradually. Range: greater than 0, at most 1. Default: ``0.3``.
+   * - ``compaction_rate_matching_controller_max_step``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The most the rate-matching compaction controller can change the shares of regular
+       compaction by in one update, as a factor, either way. Range: greater than 1.
+       Default: ``2``.
+   * - ``compaction_normalization_factor``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The normalized backlog (backlog divided by the shard's memory) at which the
+       ``backlog_proportional`` compaction controller reaches the maximum shares. Lower values
+       make compaction more aggressive, favoring reads over writes. Range: greater than 1.5.
+       Default: ``30``.

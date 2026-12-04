@@ -600,7 +600,7 @@ void backlog_controller::update_controller(float shares) {
     _scheduling_group.set_shares(shares);
 }
 
-void compaction_controller::set_max_shares(float max_shares) {
+void backlog_proportional_compaction_controller::set_max_shares(float max_shares) {
     // second-last control point dictates the minimum max shares, since the config
     // should only cap the output of the last control point (i.e. the max shares).
     float minimum_max_shares = (_control_points.rbegin() + 1)->output;
@@ -610,6 +610,138 @@ void compaction_controller::set_max_shares(float max_shares) {
         max_shares = minimum_max_shares;
     }
     _control_points.back().output = max_shares;
+}
+
+bool backlog_proportional_compaction_controller::valid_normalization_factor(float normalization_factor) noexcept {
+    return std::isfinite(normalization_factor) && normalization_factor > (default_control_points.rbegin() + 1)->input;
+}
+
+void backlog_proportional_compaction_controller::validate_normalization_factor(float normalization_factor) {
+    if (!valid_normalization_factor(normalization_factor)) {
+        throw std::invalid_argument(fmt::format("The compaction normalization factor must be greater than {}, got {}",
+                (default_control_points.rbegin() + 1)->input, normalization_factor));
+    }
+}
+
+void rate_matching_compaction_controller::config::validate() const {
+    if (rate_window < std::chrono::seconds(60)) {
+        throw std::invalid_argument(fmt::format("The window of the compaction rates must be at least 60 seconds, got {} seconds", rate_window.count()));
+    }
+    if (achieved_window < std::chrono::seconds(60)) {
+        throw std::invalid_argument(fmt::format("The window of the achieved compaction rate must be at least 60 seconds, got {} seconds", achieved_window.count()));
+    }
+    if (!(gain() > 0 && gain() <= 1)) {
+        throw std::invalid_argument(fmt::format("The responsiveness (gain) of the rate-matching compaction controller must be in (0, 1], got {}", gain()));
+    }
+    if (!(std::isfinite(max_step()) && max_step() > 1)) {
+        throw std::invalid_argument(fmt::format("The step limit of the rate-matching compaction controller must be greater than 1, got {}", max_step()));
+    }
+}
+
+rate_matching_compaction_controller::rate_matching_compaction_controller(config cfg, scheduling_group sg, float static_shares, std::optional<float> max_shares,
+        std::chrono::milliseconds interval, std::function<compaction::compaction_rates()> current_rates, dry_run dry_run)
+    : _config(std::move(cfg))
+    , _scheduling_group(std::move(sg))
+    , _current_rates(std::move(current_rates))
+    , _static_shares(static_shares)
+    , _dry_run(dry_run)
+    , _update_timer([this] { adjust(); })
+{
+    if (max_shares) {
+        set_max_shares(*max_shares);
+    }
+    _update_timer.arm_periodic(interval);
+}
+
+future<> rate_matching_compaction_controller::shutdown() {
+    _update_timer.cancel();
+    return make_ready_future<>();
+}
+
+future<> rate_matching_compaction_controller::update_static_shares(float static_shares) {
+    _static_shares = static_shares;
+    return make_ready_future<>();
+}
+
+void rate_matching_compaction_controller::set_max_shares(float max_shares) {
+    if (max_shares < min_shares) {
+        dblog.warn("The maximum compaction shares of {} is too low and can degrade performance. Increasing it to the minimum {}",
+                   max_shares, min_shares);
+        max_shares = min_shares;
+    }
+    _max_shares = max_shares;
+    _shares = std::min(_shares, _max_shares);
+}
+
+float rate_matching_compaction_controller::next_shares(const config& cfg, float shares, const compaction::compaction_rates& rates, float max_shares) {
+    auto target = rates.target.per_second();
+    auto achieved = rates.achieved.per_second();
+    auto achieved_long = rates.achieved_long.per_second();
+    double step = 1;
+    if (std::isinf(target)) {
+        // The pending work is unknown because a tracker failed: use the maximum, as the
+        // backlog controller does for an unknown backlog.
+        return max_shares;
+    } else if (target <= 0) {
+        // Nothing pending.
+        step = 1 / cfg.max_step();
+    } else if (achieved <= 0) {
+        // Nothing running, for the shares to speed up.
+        step = 1;
+    } else if (target > std::max(achieved, achieved_long)) {
+        // Behind now and over the rate window.
+        step = std::min(std::pow(target / std::max(achieved, achieved_long), cfg.gain()), cfg.max_step());
+    } else if (target < std::min(achieved, achieved_long)) {
+        // Ahead now and over the rate window.
+        step = std::max(std::pow(target / std::min(achieved, achieved_long), cfg.gain()), 1 / cfg.max_step());
+    }
+    // Otherwise the windows disagree, and the shares stay.
+    return std::clamp(float(shares * step), min_shares, max_shares);
+}
+
+void rate_matching_compaction_controller::adjust() {
+    if (_static_shares > 0) {
+        if (!_dry_run) {
+            _scheduling_group.set_shares(_static_shares);
+        }
+        return;
+    }
+    compaction::compaction_rates rates;
+    auto previous_shares = _shares;
+    try {
+        // The rates are computed even when the shares aren't updated, so the logs and the
+        // metrics show what the controller sees.
+        rates = _current_rates();
+        _last_rates = rates;
+        // gain and max_step can change at runtime, e.g. from scylla.yaml, which doesn't check
+        // them: out of range, the shares stay.
+        _config.validate();
+        _shares = next_shares(_config, _shares, rates, _max_shares);
+    } catch (...) {
+        // The shares are left as they are.
+        dblog.warn("Failed to compute the compaction rates, leaving compaction shares at {}: {}", _shares, std::current_exception());
+    }
+    // Log the ratio the step comes from, so a step held back by the limits can be told
+    // apart from no error.
+    auto ratio = rates.achieved.per_second() > 0 ? rates.target.per_second() / rates.achieved.per_second() : std::numeric_limits<double>::infinity();
+    if (_dry_run) {
+        dblog.log(log_level::info, _dry_run_log_limit,
+                "rate-matching compaction controller dry run: would set shares from {:.1f} to {:.1f}, while they are {:.1f}; "
+                "target {:.0f} bytes/s over {:.0f}s, achieved {:.0f} bytes/s over {:.0f}s and {:.0f} bytes/s over {:.0f}s, target/achieved {:.2f}",
+                previous_shares, _shares, _scheduling_group.get_shares(),
+                rates.target.per_second(), rates.target.interval().count(),
+                rates.achieved.per_second(), rates.achieved.interval().count(),
+                rates.achieved_long.per_second(), rates.achieved_long.interval().count(), ratio);
+        return;
+    }
+    // On the compaction_rates logger, so enabling it shows each decision with its inputs.
+    compaction::compaction_rates_logger.debug("rate-matching compaction controller: setting shares from {:.1f} to {:.1f}; "
+            "target {:.0f} bytes/s over {:.0f}s, achieved {:.0f} bytes/s over {:.0f}s and {:.0f} bytes/s over {:.0f}s, target/achieved {:.2f}",
+            previous_shares, _shares,
+            rates.target.per_second(), rates.target.interval().count(),
+            rates.achieved.per_second(), rates.achieved.interval().count(),
+            rates.achieved_long.per_second(), rates.achieved_long.interval().count(), ratio);
+    _scheduling_group.set_shares(_shares);
 }
 
 namespace replica {

@@ -47,6 +47,7 @@
 #include "view_info.hh"
 #include "db/data_listeners.hh"
 #include "memtable-sstable.hh"
+#include "compaction/compaction.hh"
 #include "compaction/compaction_manager.hh"
 #include "compaction/compaction_group_view.hh"
 #include "sstables/sstable_directory.hh"
@@ -116,7 +117,7 @@ table::make_sstable_reader(schema_ptr s,
     // regardless of what the fwd_mr parameter says.
     if (pr.is_singular() && pr.start()->value().has_key()) {
         return sstables->create_single_key_sstable_reader(const_cast<column_family*>(this), std::move(s), std::move(permit),
-                _stats.estimated_sstable_per_read, pr, slice, std::move(trace_state), fwd, fwd_mr, predicate, integrity);
+                sstables::read_stats{_stats.estimated_sstable_per_read}, pr, slice, std::move(trace_state), fwd, fwd_mr, predicate, integrity);
     } else {
         return sstables->make_local_shard_sstable_reader(std::move(s), std::move(permit), pr, slice,
                 std::move(trace_state), fwd, fwd_mr, sstables::default_read_monitor_generator(), predicate, nullptr, integrity);
@@ -666,7 +667,9 @@ const lw_shared_ptr<sstables::sstable_set>& compaction_group::main_sstables() co
 sstables::sstable_set compaction_group::make_main_sstable_set() const {
     // Uses view for unrepaired data, but doesn't really matter since this is only building an empty set,
     // and will get through the view info like group id and token range.
-    return _t._compaction_strategy.make_sstable_set(view_for_unrepaired_data());
+    auto set = _t._compaction_strategy.make_sstable_set(view_for_unrepaired_data());
+    // The reads of keys owned by this group are served from its main set.
+    return sstables::sstable_set(std::move(set), _point_read_amplification);
 }
 
 void compaction_group::set_main_sstables(lw_shared_ptr<sstables::sstable_set> new_main_sstables) {
@@ -1939,6 +1942,7 @@ table::do_add_sstable_and_update_cache(compaction_group& cg, sstables::shared_ss
         } else {
             add_maintenance_sstable(cg, sst);
         }
+        cg.maybe_store_rates_from(*sst);
         update_stats_for_new_sstable(sst);
         _large_data_guardrail->register_sstable(sst);
         if (trigger_compaction) {
@@ -2385,12 +2389,16 @@ table::try_flush_memtable_to_sstable(compaction_group& cg, lw_shared_ptr<memtabl
         co_await _compaction_manager.maybe_wait_for_sstable_count_reduction(cg.view_for_unrepaired_data());
     }
 
-    auto consumer = _compaction_strategy.make_interposer_consumer(metadata, [this, old, permit, &newtabs, estimated_partitions, &cg] (mutation_reader reader) mutable -> future<> {
+    // The group's rates before this flush, so they survive a restart, or a move of the
+    // sstables to another node.
+    auto rates = cg.make_rates_metadata();
+    auto consumer = _compaction_strategy.make_interposer_consumer(metadata, [this, old, permit, &newtabs, estimated_partitions, &cg, &rates] (mutation_reader reader) mutable -> future<> {
       std::exception_ptr ex;
       try {
         sstables::sstable_writer_config cfg = get_sstables_manager().configure_writer("memtable");
         // FIXME: incremental backups are deprecated; remove support for them in a future release (SCYLLADB-5498).
         cfg.backup = incremental_backups_enabled();
+        cfg.rates = rates;
 
         auto newtab = make_sstable();
         newtabs.push_back(newtab);
@@ -2424,6 +2432,7 @@ table::try_flush_memtable_to_sstable(compaction_group& cg, lw_shared_ptr<memtabl
         });
 
         co_await update_cache(cg, old, newtabs);
+        cg.on_memtable_flushed(newtabs);
 
         co_await utils::get_local_injector().inject("replica_post_flush_after_update_cache", [this] (auto& handler) -> future<> {
             const auto this_table_name = format("{}.{}", _schema->ks_name(), _schema->cf_name());
@@ -3573,8 +3582,9 @@ public:
             return _t.schema()->min_compaction_threshold();
         }
     }
-    bool compaction_enforce_min_threshold() const noexcept override {
-        return _t.get_config().compaction_enforce_min_threshold || _t._is_bootstrap_or_replace;
+    unsigned effective_compaction_min_threshold() const noexcept override {
+        return compaction::effective_min_threshold(min_compaction_threshold(),
+                _t.get_config().compaction_enforce_min_threshold || _t._is_bootstrap_or_replace);
     }
     future<lw_shared_ptr<const sstables::sstable_set>> main_sstable_set() const override {
         return make_sstable_set_for_this_view(_cg.main_sstables(), [this] { return _cg.make_main_sstable_set(); });
@@ -3686,6 +3696,14 @@ public:
             _cg.trigger_compaction();
         }
     }
+    void add_compacted_bytes(uint64_t bytes) noexcept override {
+        _cg._compacted_bytes.add(bytes);
+        _cg._compacted_bytes_long.add(bytes);
+    }
+    void add_completed_compaction(uint64_t bytes_in, uint64_t bytes_out) noexcept override {
+        _cg._completed_input_bytes.add(bytes_in);
+        _cg._completed_output_bytes.add(bytes_out);
+    }
     bool is_auto_compaction_disabled_by_user() const noexcept override {
         return _t.is_auto_compaction_disabled_by_user();
     }
@@ -3745,13 +3763,16 @@ compaction_group::compaction_group(table& t, size_t group_id, dht::token_range t
     , _token_range(std::move(token_range))
     , _compaction_strategy_state(compaction::compaction_strategy_state::make(_t._compaction_strategy))
     , _memtables(_t._config.enable_disk_writes ? _t.make_memtable_list(*this) : _t.make_memory_only_memtable_list())
-    , _main_sstables(make_lw_shared<sstables::sstable_set>(make_main_sstable_set()))
     , _maintenance_sstables(make_maintenance_sstable_set())
     , _async_gate(format("[compaction_group {}.{} {}]", t.schema()->ks_name(), t.schema()->cf_name(), group_id))
     , _repair_sstable_classifier(std::move(repair_classifier))
     , _logstor_state(t.uses_logstor() ? std::make_unique<compaction_group_logstor_state>(*this) : nullptr)
     , _lowest_rp(db::replay_position::max)
+    , _rate_window(t.get_compaction_manager().rate_matching_controller_config().rate_window)
+    , _achieved_window(t.get_compaction_manager().rate_matching_controller_config().achieved_window)
 {
+    // Once the group's read amplification tracker exists, for the set to report to.
+    _main_sstables = make_lw_shared<sstables::sstable_set>(make_main_sstable_set());
     // Must go through register_backlog_tracker(), otherwise this group's backlog would
     // be tracked but never accounted by the compaction backlog manager. Groups created
     // after the table was started (tablet split, migration or merge) are not covered by
@@ -3874,6 +3895,8 @@ table::table(schema_ptr schema, config config, lw_shared_ptr<const storage_optio
                         )
     , _compaction_manager(compaction_manager)
     , _compaction_strategy(make_compaction_strategy(_schema->compaction_strategy(), _schema->compaction_strategy_options()))
+    , _read_rate(_compaction_manager.rate_matching_controller_config().achieved_window, _operations_start)
+    , _write_rate(_compaction_manager.rate_matching_controller_config().achieved_window, _operations_start)
     , _logstor(logstor)
     , _logstor_index(_schema->logstor_enabled() ? _logstor->make_primary_index(_config.enable_cache, _schema->caching_options().enabled()) : nullptr)
     , _sg_manager(make_storage_group_manager())
@@ -5061,6 +5084,89 @@ lw_shared_ptr<memtable_list>& compaction_group::memtables() noexcept {
     return _memtables;
 }
 
+void compaction_group::on_memtable_flushed(const std::vector<sstables::shared_sstable>& ssts) noexcept {
+    for (const auto& sst : ssts) {
+        auto size = sst->data_size();
+        if (size == 0) {
+            continue;
+        }
+        _flushed_bytes.add(size);
+        _flushed_squared_bytes.add(double(size) * size);
+    }
+}
+
+template <typename Unit>
+static utils::rate<Unit> stored_rate(const sstables::rates_metadata& rates, sstables::rates_metadata_type type) {
+    return rates.get<Unit>(type).value_or(utils::rate<Unit>());
+}
+
+void compaction_group::maybe_store_rates_from(const sstables::sstable& sst) {
+    auto rates = sst.get_rates_metadata();
+    if (!rates || (_stored_rates && rates->timestamp <= _stored_rates->timestamp)) {
+        return;
+    }
+    // Rates taken before anything was flushed or compacted, e.g. right after a restart, tell nothing.
+    using enum sstables::rates_metadata_type;
+    if (stored_rate<utils::units::bytes>(*rates, FlushedBytes).amount() == 0
+            && stored_rate<utils::units::bytes>(*rates, CompletedInputBytes).amount() == 0) {
+        return;
+    }
+    _stored_rates = *rates;
+}
+
+compaction::compaction_group_stats compaction_group::stats() const {
+    // Read at the same time, the rates cover the same interval.
+    auto now = seastar::lowres_clock::now();
+    auto flushed_bytes = _flushed_bytes.rate(now);
+    auto flushed_squared_bytes = _flushed_squared_bytes.rate(now);
+    auto completed_input_bytes = _completed_input_bytes.rate(now);
+    auto completed_output_bytes = _completed_output_bytes.rate(now);
+    // Until the group's own rates cover their whole window, the stored ones stand in for them.
+    if (_stored_rates) {
+        using enum sstables::rates_metadata_type;
+        std::tie(flushed_bytes, flushed_squared_bytes) = measured_or_stored(
+                std::pair(flushed_bytes, flushed_squared_bytes), _flushed_bytes.window(),
+                std::pair(stored_rate<utils::units::bytes>(*_stored_rates, FlushedBytes), stored_rate<squared_bytes>(*_stored_rates, FlushedSquaredBytes)));
+        std::tie(completed_input_bytes, completed_output_bytes) = measured_or_stored(
+                std::pair(completed_input_bytes, completed_output_bytes), _completed_input_bytes.window(),
+                std::pair(stored_rate<utils::units::bytes>(*_stored_rates, CompletedInputBytes), stored_rate<utils::units::bytes>(*_stored_rates, CompletedOutputBytes)));
+    }
+    return {
+        .rates = {
+            .flushed_bytes = flushed_bytes,
+            .mean_flush_size = flushed_bytes.amount() > 0 ? flushed_squared_bytes.per(flushed_bytes) : 0,
+            .compacted_bytes = _compacted_bytes.rate(now),
+            .compacted_bytes_long = _compacted_bytes_long.rate(now),
+            .completed_input_bytes = completed_input_bytes,
+            .completed_output_bytes = completed_output_bytes,
+        },
+        .read_amplification = {
+            .point_reads = _point_read_amplification->reads(now),
+            .sstables_read = _point_read_amplification->sstables_read(now),
+        },
+        .table_operations = _t.operation_stats(now),
+        .disk_utilization = _t.get_compaction_manager().disk_utilization(),
+    };
+}
+
+compaction::table_operation_stats table::operation_stats(seastar::lowres_clock::time_point now) const {
+    return {
+        .reads = _read_rate.rate(now),
+        .writes = _write_rate.rate(now),
+    };
+}
+
+sstables::rates_metadata compaction_group::make_rates_metadata() const {
+    // Read at the same time, the rates sharing a window cover the same interval.
+    auto now = seastar::lowres_clock::now();
+    sstables::rates_metadata m{.timestamp = db_clock::now().time_since_epoch() / 1ms};
+    m.set(sstables::rates_metadata_type::FlushedBytes, _flushed_bytes.rate(now));
+    m.set(sstables::rates_metadata_type::FlushedSquaredBytes, _flushed_squared_bytes.rate(now));
+    m.set(sstables::rates_metadata_type::CompletedInputBytes, _completed_input_bytes.rate(now));
+    m.set(sstables::rates_metadata_type::CompletedOutputBytes, _completed_output_bytes.rate(now));
+    return m;
+}
+
 size_t compaction_group::memtable_count() const noexcept {
     return _memtables->size();
 }
@@ -5578,6 +5684,7 @@ void table::do_apply(compaction_group& cg, db::rp_handle&& h, Args&&... args) {
         throw;
     }
     _stats.writes.mark(lc);
+    _write_rate.add(1);
 }
 
 std::optional<api::timestamp_type> table::get_max_timestamp_for_token_range(dht::token_range range) const {
@@ -5709,6 +5816,7 @@ table::query(schema_ptr query_schema,
     auto finally = defer([&] () noexcept {
         _stats.reads.mark(lc);
     });
+    _read_rate.add(1);
 
     const auto short_read_allowed = query::short_read(cmd.slice.options.contains<query::partition_slice::option::allow_short_read>());
     auto accounter = co_await (opts.request == query::result_request::only_digest
@@ -6141,6 +6249,11 @@ std::vector<mutation_source> table::select_memtables_as_mutation_sources(dht::to
 
 compaction::compaction_backlog_tracker& compaction_group::get_backlog_tracker() {
     return *_backlog_tracker;
+}
+
+unsigned compaction_group::effective_compaction_min_threshold() const noexcept {
+    return compaction::effective_min_threshold(_t.schema()->min_compaction_threshold(),
+            _t.get_config().compaction_enforce_min_threshold || _t._is_bootstrap_or_replace);
 }
 
 lw_shared_ptr<const sstables::sstable_set> compaction_group::sstables_for_backlog() const {

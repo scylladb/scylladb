@@ -27,6 +27,8 @@
 #include "db/config.hh"
 #include "cql3/query_processor.hh"
 #include "exceptions/exceptions.hh"
+#include "backlog_controller.hh"
+#include "compaction/compaction_manager.hh"
 #include "replica/database.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
@@ -1298,6 +1300,114 @@ SEASTAR_TEST_CASE(test_registration_stop_waits_for_in_flight_callback) {
         e.execute_cql("ALTER TABLE ks_stop.t1 WITH auto_repair_enabled = false").get();
         mgr.local().refresh().get();
         BOOST_REQUIRE_EQUAL(cb.calls, 1u);
+    });
+}
+
+// compaction_controller is a cluster config option at every node-oriented scope, the
+// backlog-based controller by default: a node switches controllers as soon as an override
+// applies to it, and back once it is removed.
+SEASTAR_TEST_CASE(test_compaction_controller_switches_by_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager();
+        const auto node_uuid = e.shared_token_metadata().local().get()->get_topology().my_host_id().uuid();
+        auto uses = [&] <typename Controller> () {
+            return e.db().map_reduce0([] (replica::database& db) {
+                return bool(dynamic_cast<const Controller*>(&db.get_compaction_manager().get_compaction_controller()));
+            }, true, std::logical_and<bool>()).get();
+        };
+        BOOST_REQUIRE(uses.template operator()<backlog_proportional_compaction_controller>());
+
+        e.execute_cql(seastar::format("ALTER NODE {} WITH compaction_controller = 'rate_matching'", node_uuid)).get();
+        mgr.local().refresh().get();
+        BOOST_REQUIRE(uses.template operator()<rate_matching_compaction_controller>());
+
+        BOOST_REQUIRE_THROW(e.execute_cql("ALTER CLUSTER WITH compaction_controller = 'v2'").get(), exceptions::invalid_request_exception);
+
+        e.execute_cql(seastar::format("ALTER NODE {} WITH compaction_controller = NULL", node_uuid)).get();
+        mgr.local().refresh().get();
+        BOOST_REQUIRE(uses.template operator()<backlog_proportional_compaction_controller>());
+    });
+}
+
+// compaction_rate_matching_controller_shadow_mode runs the rate-matching controller in a dry
+// run alongside the backlog-based one, which keeps setting the shares, and stops it once
+// turned off. With the rate-matching controller setting the shares, there is no dry run.
+SEASTAR_TEST_CASE(test_compaction_shadow_mode_by_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager();
+        const auto node_uuid = e.shared_token_metadata().local().get()->get_topology().my_host_id().uuid();
+        auto alter = [&] (sstring setting) {
+            e.execute_cql(seastar::format("ALTER NODE {} WITH {}", node_uuid, setting)).get();
+            mgr.local().refresh().get();
+        };
+        auto shadow_runs = [&] {
+            return e.db().map_reduce0([] (replica::database& db) {
+                return bool(dynamic_cast<const rate_matching_compaction_controller*>(db.get_compaction_manager().get_shadow_compaction_controller()));
+            }, true, std::logical_and<bool>()).get();
+        };
+        auto no_shadow = [&] {
+            return e.db().map_reduce0([] (replica::database& db) {
+                return db.get_compaction_manager().get_shadow_compaction_controller() == nullptr;
+            }, true, std::logical_and<bool>()).get();
+        };
+        BOOST_REQUIRE(no_shadow());
+        alter("compaction_rate_matching_controller_shadow_mode = true");
+        BOOST_REQUIRE(shadow_runs());
+        alter("compaction_controller = 'rate_matching'");
+        BOOST_REQUIRE(no_shadow());
+        // Back to the backlog-based controller, in shadow mode still.
+        alter("compaction_controller = NULL");
+        BOOST_REQUIRE(shadow_runs());
+        alter("compaction_rate_matching_controller_shadow_mode = NULL");
+        BOOST_REQUIRE(no_shadow());
+    });
+}
+
+// The tuning options of the compaction controllers are cluster config options at every
+// node-oriented scope: an override reaches the compaction manager on every shard, a value out
+// of range is rejected, and removing the override restores the default.
+SEASTAR_TEST_CASE(test_compaction_controller_tuning_by_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager();
+        const auto node_uuid = e.shared_token_metadata().local().get()->get_topology().my_host_id().uuid();
+        struct settings {
+            double responsiveness;
+            double max_step;
+            double normalization_factor;
+            int64_t rate_window;
+            int64_t achieved_window;
+            bool operator==(const settings&) const = default;
+        };
+        auto on_every_shard = [&] (settings expected) {
+            e.db().invoke_on_all([expected] (replica::database& db) {
+                auto& cm = db.get_compaction_manager();
+                const auto& cfg = cm.rate_matching_controller_config();
+                auto actual = settings{cfg.gain(), cfg.max_step(), cm.normalization_factor(), cfg.rate_window.count(), cfg.achieved_window.count()};
+                BOOST_REQUIRE(actual == expected);
+            }).get();
+        };
+        on_every_shard({0.3, 2, 30, 1800, 300});
+
+        for (auto setting : {"compaction_rate_matching_controller_responsiveness = 0.5", "compaction_rate_matching_controller_max_step = 1.5",
+                "compaction_normalization_factor = 13", "compaction_rate_matching_controller_rate_window_in_seconds = 600",
+                "compaction_rate_matching_controller_achieved_window_in_seconds = 120"}) {
+            e.execute_cql(seastar::format("ALTER NODE {} WITH {}", node_uuid, setting)).get();
+        }
+        mgr.local().refresh().get();
+        on_every_shard({0.5, 1.5, 13, 600, 120});
+
+        for (auto bad : {"compaction_rate_matching_controller_responsiveness = 0", "compaction_rate_matching_controller_responsiveness = 1.5",
+                "compaction_rate_matching_controller_max_step = 1", "compaction_normalization_factor = 1.5",
+                "compaction_rate_matching_controller_rate_window_in_seconds = 59", "compaction_rate_matching_controller_achieved_window_in_seconds = 0"}) {
+            BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER CLUSTER WITH {}", bad)).get(), exceptions::invalid_request_exception);
+        }
+
+        for (auto name : {"compaction_rate_matching_controller_responsiveness", "compaction_rate_matching_controller_max_step", "compaction_normalization_factor",
+                "compaction_rate_matching_controller_rate_window_in_seconds", "compaction_rate_matching_controller_achieved_window_in_seconds"}) {
+            e.execute_cql(seastar::format("ALTER NODE {} WITH {} = NULL", node_uuid, name)).get();
+        }
+        mgr.local().refresh().get();
+        on_every_shard({0.3, 2, 30, 1800, 300});
     });
 }
 

@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <optional>
@@ -32,6 +33,12 @@ class compaction_strategy;
 class compaction_strategy_state;
 class compaction_backlog_tracker;
 
+// The number of runs a tier needs for regular compaction to compact it: min_threshold
+// if it's enforced, otherwise as few as two.
+inline unsigned effective_min_threshold(unsigned min_threshold, bool enforce_min_threshold) noexcept {
+    return enforce_min_threshold ? min_threshold : std::min(min_threshold, 2u);
+}
+
 class compaction_group_view {
 public:
     virtual ~compaction_group_view() {}
@@ -40,7 +47,8 @@ public:
     // min threshold as defined by table.
     virtual unsigned min_compaction_threshold() const noexcept = 0;
     virtual std::optional<std::chrono::seconds> scrub_period() const noexcept = 0;
-    virtual bool compaction_enforce_min_threshold() const noexcept = 0;
+    // The number of runs a tier needs for regular compaction to compact it.
+    virtual unsigned effective_compaction_min_threshold() const noexcept = 0;
     virtual future<lw_shared_ptr<const sstables::sstable_set>> main_sstable_set() const = 0;
     virtual future<lw_shared_ptr<const sstables::sstable_set>> maintenance_sstable_set() const = 0;
     // True iff any sstable of this view (main or maintenance) satisfies `pred`; need not materialize the view's sets.
@@ -71,6 +79,10 @@ public:
     // new one, which no sstable of the main set has, and the sstables must not overlap one
     // another. If this fails, nothing is changed.
     virtual future<> set_run_identifier(std::vector<sstables::shared_sstable> sstables, sstables::run_id run_identifier) = 0;
+    // Counts bytes regular compaction compacted in the group, for the compaction controller.
+    virtual void add_compacted_bytes(uint64_t bytes) noexcept = 0;
+    // A regular compaction ended, having read bytes_in of data and written bytes_out.
+    virtual void add_completed_compaction(uint64_t bytes_in, uint64_t bytes_out) noexcept = 0;
     virtual bool is_auto_compaction_disabled_by_user() const noexcept = 0;
     virtual bool tombstone_gc_enabled() const noexcept = 0;
     virtual tombstone_gc_state get_tombstone_gc_state() const noexcept = 0;

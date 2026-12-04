@@ -67,8 +67,8 @@ public:
     std::optional<std::chrono::seconds> scrub_period() const noexcept override {
         return table().scrub_period();
     }
-    bool compaction_enforce_min_threshold() const noexcept override {
-        return _enforce_min_threshold;
+    unsigned effective_compaction_min_threshold() const noexcept override {
+        return compaction::effective_min_threshold(min_compaction_threshold(), _enforce_min_threshold);
     }
     void set_compaction_enforce_min_threshold(bool enforce_min_threshold) noexcept {
         _enforce_min_threshold = enforce_min_threshold;
@@ -86,6 +86,9 @@ public:
     // is computed on the whole main set.
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override {
         return table().try_get_compaction_group_with_static_sharding()->main_sstables();
+    }
+    compaction::compaction_group_stats stats() const override {
+        return table().try_get_compaction_group_with_static_sharding()->stats();
     }
     bool skip_memtable_for_tombstone_gc(const ::schema&) const noexcept override { return false; }
     std::unordered_set<sstables::shared_sstable> fully_expired_sstables(const std::vector<sstables::shared_sstable>& sstables, gc_clock::time_point query_time) const override {
@@ -147,6 +150,8 @@ public:
     const std::string get_group_id() const noexcept override {
         return _group_id;
     }
+    void add_compacted_bytes(uint64_t) noexcept override {}
+    void add_completed_compaction(uint64_t, uint64_t) noexcept override {}
     seastar::condition_variable& get_staging_done_condition() noexcept override {
         return _staging_condition;
     }

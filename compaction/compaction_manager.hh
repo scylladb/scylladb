@@ -75,6 +75,12 @@ public:
         int64_t completed_tasks = 0;
         uint64_t active_tasks = 0; // Number of compaction going on.
         int64_t errors = 0;
+        // Number of regular compactions running.
+        uint64_t running_regular_compactions = 0;
+        // Time regular compaction was busy, i.e. at least one ran, until it last became
+        // idle, and since when it is busy, if it is.
+        seastar::lowres_clock::duration regular_compaction_busy_time{};
+        seastar::lowres_clock::time_point regular_compaction_busy_since;
     };
     using scheduling_group = backlog_controller::scheduling_group;
     struct config {
@@ -83,8 +89,10 @@ public:
         size_t available_memory = 0;
         utils::updateable_value<float> static_shares = utils::updateable_value<float>(0);
         utils::updateable_value<float> max_shares = utils::updateable_value<float>(0);
+        float normalization_factor = backlog_proportional_compaction_controller::normalization_factor;
         utils::updateable_value<uint32_t> throughput_mb_per_sec = utils::updateable_value<uint32_t>(0);
         std::chrono::seconds flush_all_tables_before_major = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days(1));
+        rate_matching_compaction_controller::config rate_matching_controller;
     };
 
 public:
@@ -185,7 +193,25 @@ private:
     timer<lowres_clock> _compaction_submission_timer;
     timer<lowres_clock> _automatic_scrub_submission_timer;
 
-    compaction_controller _compaction_controller;
+    std::unique_ptr<compaction_controller> _compaction_controller;
+    // The shutdown of the controllers that stopped, if any.
+    future<> _replaced_compaction_controller_shutdown = make_ready_future<>();
+    // rate_matching_compaction_controller in a dry run alongside _compaction_controller, if any, for
+    // comparing the shares they would set.
+    std::unique_ptr<compaction_controller> _shadow_compaction_controller;
+    // The compaction_rate_matching_controller_shadow_mode cluster config option.
+    bool _rate_matching_shadow_mode = false;
+    // Starts _shadow_compaction_controller, unless it runs or rate_matching_compaction_controller
+    // sets the shares.
+    void shadow_compaction_controller_with_rate_matching();
+
+    std::unique_ptr<compaction_controller> make_backlog_proportional_compaction_controller();
+    std::unique_ptr<rate_matching_compaction_controller> make_rate_matching_compaction_controller(rate_matching_compaction_controller::dry_run dry_run);
+    // rate_matching_compaction_controller, whether it sets the shares or runs in a dry run, if any.
+    const rate_matching_compaction_controller* get_rate_matching_compaction_controller() const noexcept;
+    // The time regular compaction was busy, i.e. at least one ran, so far.
+    seastar::lowres_clock::duration regular_compaction_busy_time() const noexcept;
+    void stop_compaction_controller(std::unique_ptr<compaction_controller> controller);
     compaction_backlog_manager _backlog_manager;
     optimized_optional<abort_source::subscription> _early_abort_subscription;
     future<> update_history(compaction_group_view& t, compaction_result&& res, const compaction_data& cdata);
@@ -193,6 +219,12 @@ private:
     serialized_action _update_compaction_static_shares_action;
     utils::observer<float> _compaction_static_shares_observer;
     utils::observer<float> _compaction_max_shares_observer;
+    // The responsiveness and the step limit of rate_matching_compaction_controller, which the
+    // controllers it creates read at every update, so they can change at runtime.
+    utils::updateable_value_source<double> _rate_matching_gain{0};
+    utils::updateable_value_source<double> _rate_matching_max_step{0};
+    // Points the controller config at the sources above.
+    void bind_rate_matching_settings();
     uint64_t _validation_errors = 0;
 
     class strategy_control;
@@ -202,6 +234,11 @@ private:
 
     utils::disk_space_monitor::subscription _out_of_space_subscription;
     bool _in_critical_disk_utilization_mode = false;
+    // Copies the disk utilization to every shard whenever the disk space monitor polls it.
+    utils::disk_space_monitor::signal_connection_type _disk_utilization_listener;
+    // The used part of the disk's capacity, between 0 and 1, as of the disk space monitor's
+    // last poll, or -1 if unknown.
+    float _disk_utilization = -1;
 private:
     // Requires task->_compaction_state.gate to be held and task to be registered in _tasks.
     future<compaction_stats_opt> perform_task(shared_ptr<compaction::compaction_task_executor> task, throw_if_stopping do_throw_if_stopping);
@@ -344,6 +381,10 @@ public:
         return _cfg.maintenance_sched_group;
     }
 
+    // Counts what the running regular compactions compacted since the last call, in their
+    // groups' rates. Returns the bytes counted.
+    uint64_t credit_compaction_progress() noexcept;
+
     size_t available_memory() const noexcept {
         return _cfg.available_memory;
     }
@@ -354,6 +395,52 @@ public:
 
     float max_shares() const noexcept {
         return _cfg.max_shares.get();
+    }
+
+    // The used part of the disk's capacity, between 0 and 1, as of the disk space monitor's
+    // last poll, or -1 if unknown, e.g. without a disk space monitor.
+    float disk_utilization() const noexcept {
+        return _disk_utilization;
+    }
+
+    const rate_matching_compaction_controller::config& rate_matching_controller_config() const noexcept {
+        return _cfg.rate_matching_controller;
+    }
+    // The normalization factor of the backlog controller.
+    float normalization_factor() const noexcept {
+        return _cfg.normalization_factor;
+    }
+
+    // Set by the cluster config options of compaction, see cluster_config_listener. A value out
+    // of range is ignored; the cluster config rejects it anyway.
+    //
+    // The windows of rate_matching_compaction_controller apply to the compaction groups and
+    // tables created after they change.
+    void set_rate_matching_rate_window(std::chrono::seconds window);
+    void set_rate_matching_achieved_window(std::chrono::seconds window);
+    void set_rate_matching_responsiveness(double responsiveness);
+    void set_rate_matching_max_step(double max_step);
+    void set_normalization_factor(float normalization_factor);
+
+    // Replace the compaction controller with backlog_proportional_compaction_controller or
+    // rate_matching_compaction_controller. The replaced one stops setting the shares at once.
+    void use_backlog_proportional_compaction_controller();
+    void use_rate_matching_compaction_controller();
+    // Switches to the controller named by the compaction_controller cluster config option:
+    // "rate_matching" or "backlog_proportional".
+    void set_compaction_controller(std::string_view controller);
+    // Whether rate_matching_compaction_controller runs in a dry run alongside the backlog
+    // controller, which keeps setting the shares, logging the shares it would set and what led
+    // to them: the compaction_rate_matching_controller_shadow_mode cluster config option. For
+    // testing rate_matching_compaction_controller only.
+    void set_rate_matching_shadow_mode(bool enabled);
+
+    const compaction_controller& get_compaction_controller() const noexcept {
+        return *_compaction_controller;
+    }
+
+    const compaction_controller* get_shadow_compaction_controller() const noexcept {
+        return _shadow_compaction_controller.get();
     }
 
     uint32_t throughput_mbs() const noexcept {
@@ -703,6 +790,14 @@ public:
 
     bool compaction_running() const noexcept {
         return _state == state::active;
+    }
+
+    // Counts what the compaction compacted since the last call, in its group's rate.
+    // Returns the bytes counted.
+    uint64_t credit_compaction_progress() noexcept;
+    // Bytes of the input sstables the compaction has processed so far.
+    uint64_t compaction_progress() const noexcept {
+        return _progress_monitor.get_progress();
     }
 
     const ::compaction::compaction_data& compaction_data() const noexcept {

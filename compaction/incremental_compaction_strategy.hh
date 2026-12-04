@@ -43,6 +43,7 @@ public:
     static void validate(const std::map<sstring, sstring>& options, std::map<sstring, sstring>& unchecked_options);
 
     friend class incremental_compaction_strategy;
+    friend class incremental_backlog_tracker;
 };
 
 using sstable_run_and_length = std::pair<sstables::frozen_sstable_run, uint64_t>;
@@ -61,7 +62,7 @@ private:
     std::optional<double> _space_amplification_goal;
     static std::vector<sstable_run_and_length> create_run_and_length_pairs(const std::vector<sstables::frozen_sstable_run>& runs);
 
-    std::vector<std::vector<sstables::frozen_sstable_run>> get_buckets(const std::vector<sstables::frozen_sstable_run>& runs) const {
+    std::vector<sstable_run_bucket_and_length> get_buckets(const std::vector<sstables::frozen_sstable_run>& runs) const {
         return get_buckets(runs, _options);
     }
 
@@ -98,8 +99,8 @@ public:
 
     static void validate_options(const std::map<sstring, sstring>& options, std::map<sstring, sstring>& unchecked_options);
 
-    // Group runs of similar size into buckets.
-    static std::vector<std::vector<sstables::frozen_sstable_run>> get_buckets(const std::vector<sstables::frozen_sstable_run>& runs, const incremental_compaction_strategy_options& options);
+    // Group runs of similar size into buckets, each with the sum of the sizes of its runs.
+    static std::vector<sstable_run_bucket_and_length> get_buckets(const std::vector<sstables::frozen_sstable_run>& runs, const incremental_compaction_strategy_options& options);
 
     // Of the given buckets, return the one with the most runs among those holding at least
     // min_threshold of them, trimmed to max_threshold runs. Empty if none qualifies.

@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <utility>
 #include <seastar/core/condition-variable.hh>
 #include <seastar/core/gate.hh>
 #include <seastar/core/rwlock.hh>
@@ -22,7 +23,10 @@
 #include "replica/logstor/logstor_fwd.hh"
 #include "replica/logstor/segment_types.hh"
 #include "sstables/sstable_set.hh"
+#include "sstables/types.hh"
 #include "utils/chunked_vector.hh"
+#include "utils/moving_average_rate.hh"
+#include <seastar/core/lowres_clock.hh>
 #include "db/commitlog/replay_position.hh"
 #include <absl/container/flat_hash_map.h>
 
@@ -106,6 +110,41 @@ class compaction_group : public compaction::compaction_backlog_source {
     // only once the flushed sstables are on disk and in the sstable set, so a
     // mutation of this group at or below it is in an sstable at any moment.
     db::replay_position _highest_flushed_rp;
+    // All rates of this group share the start time, so rates read at the same time end at
+    // the same time. The flushed rates also share the window, so one can be divided by the
+    // other. The compacted rate is also kept over a shorter window.
+    seastar::lowres_clock::duration _rate_window;
+    seastar::lowres_clock::duration _achieved_window;
+    // The window of what ended regular compactions read and wrote. Longer than the rate
+    // window: compactions of the largest tier are rare, big, and have the lowest survival
+    // ratio, so over half an hour the ratio would swing depending on whether one of them ended.
+    static constexpr seastar::lowres_clock::duration completed_window = std::chrono::hours(2);
+    seastar::lowres_clock::time_point _rates_start = seastar::lowres_clock::now();
+    // Bytes flushed from memtables into this group.
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _flushed_bytes{_rate_window, _rates_start};
+    // Sum of the squared sizes of the flushed sstables. Divided by _flushed_bytes, it
+    // gives the average flush size weighted by size, which a burst of small flushes
+    // barely moves.
+    struct squared_bytes;
+    utils::moving_average_rate<squared_bytes, double, seastar::lowres_clock> _flushed_squared_bytes{_rate_window, _rates_start};
+    // Bytes regular compaction compacted in this group. Counted from the progress of running
+    // compactions at every update of the compaction controller, and in full when they end, so
+    // the rate follows compaction as it runs.
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes{_achieved_window, _rates_start};
+    // The same over the rate window.
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _compacted_bytes_long{_rate_window, _rates_start};
+    // The data regular compactions read and wrote, as each ends.
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _completed_input_bytes{completed_window, _rates_start};
+    utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _completed_output_bytes{completed_window, _rates_start};
+    // Single-partition reads served from this group's sstables, and the sstables they read.
+    // Kept over the same short window as the compacted rate, so reads starting or stopping,
+    // e.g. when a bulk load ends or begins, show within a few minutes. The group's main
+    // sstable set records the reads, so no read has to look up the group.
+    lw_shared_ptr<sstables::read_amplification_tracker> _point_read_amplification = make_lw_shared<sstables::read_amplification_tracker>(_achieved_window, _rates_start);
+    // The newest rates stored in the sstables loaded or streamed into the group. Until the
+    // group's own rates cover their whole window, e.g. after a restart or a tablet migration,
+    // they stand in for them.
+    std::optional<sstables::rates_metadata> _stored_rates;
     friend class table;
 private:
     std::unique_ptr<compaction_group_view> make_compacting_view();
@@ -120,6 +159,10 @@ private:
     lw_shared_ptr<sstables::sstable_set>
     do_add_sstable(lw_shared_ptr<sstables::sstable_set> sstables, sstables::shared_sstable sstable,
                    enable_backlog_tracker backlog_tracker);
+    // Keeps the sstable's rates metadata, if it is newer than the stored rates and measured
+    // anything. Sstables loaded or streamed carry the rates measured before, unlike those
+    // the group flushes, which carry its own.
+    void maybe_store_rates_from(const sstables::sstable& sst);
     // Update compaction backlog tracker with the same changes applied to the underlying sstable set.
     void backlog_tracker_adjust_charges(const std::vector<sstables::shared_sstable>& old_sstables, const std::vector<sstables::shared_sstable>& new_sstables);
 
@@ -225,6 +268,8 @@ public:
     void set_compaction_strategy_state(compaction::compaction_strategy_state compaction_strategy_state) noexcept;
 
     lw_shared_ptr<memtable_list>& memtables() noexcept;
+    // Counts the bytes of the sstables a memtable flush added to this group.
+    void on_memtable_flushed(const std::vector<sstables::shared_sstable>& ssts) noexcept;
     size_t memtable_count() const noexcept;
     bool memtable_empty() const noexcept;
     // Returns minimum timestamp from memtable list
@@ -263,6 +308,23 @@ public:
     const lw_shared_ptr<sstables::sstable_set>& main_sstables() const noexcept;
     // compaction_backlog_source: the sstables the group's backlog is computed on
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override;
+    // compaction_backlog_source: what the group measures
+    compaction::compaction_group_stats stats() const override;
+    // A pair of rates measured together, e.g. the bytes flushed and the sum of their squares,
+    // so the ratio of the pair holds.
+    template <typename Unit, typename OtherUnit>
+    using rate_pair = std::pair<utils::rate<Unit>, utils::rate<OtherUnit>>;
+    // The measured pair, or the stored one, from sstables, until the measured one covers its
+    // whole window, e.g. after a restart or a tablet migration. A pair switches together.
+    template <typename Unit, typename OtherUnit>
+    static rate_pair<Unit, OtherUnit> measured_or_stored(const rate_pair<Unit, OtherUnit>& measured, std::chrono::duration<double> window,
+            const rate_pair<Unit, OtherUnit>& stored) {
+        return measured.first.interval() < window ? stored : measured;
+    }
+    // The rates this group measures, as of now, to be stored in the sstables it writes.
+    sstables::rates_metadata make_rates_metadata() const;
+    // compaction_backlog_source: the number of runs a tier needs for regular compaction to compact it
+    unsigned effective_compaction_min_threshold() const noexcept override;
     sstables::sstable_set make_main_sstable_set() const;
     void set_main_sstables(lw_shared_ptr<sstables::sstable_set> new_main_sstables);
 

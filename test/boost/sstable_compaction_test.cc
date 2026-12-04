@@ -5116,7 +5116,7 @@ void test_twcs_single_key_reader_filtering_fn(test_env& env) {
                 }).build();
 
     auto reader = set.create_single_key_sstable_reader(
-            &*cf, s, permit, eh, pr, slice,
+            &*cf, s, permit, sstables::read_stats{eh}, pr, slice,
             tracing::trace_state_ptr(), ::streamed_mutation::forwarding::no,
             ::mutation_reader::forwarding::no);
     auto close_reader = deferred_close(reader);
@@ -5466,7 +5466,7 @@ void twcs_single_key_reader_through_compound_set_fn(test_env& env) {
     utils::estimated_histogram eh;
     auto pr = dht::partition_range::make_singular(dkey);
 
-    auto reader = compound.create_single_key_sstable_reader(&*cf, s, permit, eh, pr, s->full_slice(),
+    auto reader = compound.create_single_key_sstable_reader(&*cf, s, permit, sstables::read_stats{eh}, pr, s->full_slice(),
                                                             tracing::trace_state_ptr(), ::streamed_mutation::forwarding::no,
                                                             ::mutation_reader::forwarding::no);
     auto close_reader = deferred_close(reader);
@@ -5660,6 +5660,8 @@ struct dummy_backlog_source : public compaction::compaction_backlog_source {
     schema_ptr _s;
     const schema_ptr& schema() const noexcept override { return _s; }
     lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override { return nullptr; }
+    compaction::compaction_group_stats stats() const override { return {}; }
+    unsigned effective_compaction_min_threshold() const noexcept override { return 2; }
 };
 
 // Test double whose backlog() always throws.
@@ -5670,6 +5672,9 @@ struct throwing_backlog_tracker_impl : public compaction::compaction_backlog_tra
     double backlog(const compaction::compaction_backlog_source&, const compaction::compaction_backlog_tracker::ongoing_writes&, const compaction::compaction_backlog_tracker::ongoing_compactions&) const override {
         (*calls)++;
         throw std::runtime_error("injected backlog computation failure");
+    }
+    compaction::compaction_rates rates(const compaction::compaction_backlog_source& src) const override {
+        return compaction::achieved_compaction_rates(src);
     }
 };
 }
@@ -5689,6 +5694,294 @@ BOOST_AUTO_TEST_CASE(compaction_backlog_tracker_isolates_backlog_exception) {
 
     // replace_sstables() on a disabled tracker must be a safe no-op.
     tracker.replace_sstables({}, {});
+}
+
+namespace {
+// Test double whose rates() returns the given ones, or throws when there are none.
+struct fixed_rates_backlog_tracker_impl : public compaction::compaction_backlog_tracker::impl {
+    std::optional<compaction::compaction_rates> fixed;
+    explicit fixed_rates_backlog_tracker_impl(std::optional<compaction::compaction_rates> r) : fixed(r) {}
+    void replace_sstables(const std::vector<sstables::shared_sstable>&, const std::vector<sstables::shared_sstable>&) override {}
+    double backlog(const compaction::compaction_backlog_source&, const compaction::compaction_backlog_tracker::ongoing_writes&, const compaction::compaction_backlog_tracker::ongoing_compactions&) const override {
+        return 0;
+    }
+    compaction::compaction_rates rates(const compaction::compaction_backlog_source&) const override {
+        if (!fixed) {
+            throw std::runtime_error("injected rates computation failure");
+        }
+        return *fixed;
+    }
+};
+}
+
+// The manager sums the rates of the groups of its trackers, which the controller compares
+// for the whole shard. A tracker that fails makes the target unknown.
+BOOST_AUTO_TEST_CASE(compaction_backlog_manager_sums_rates) {
+    using rate = utils::rate<utils::units::bytes>;
+    using namespace std::chrono_literals;
+    compaction::compaction_backlog_manager manager;
+    dummy_backlog_source src;
+    auto make_tracker = [] (std::optional<compaction::compaction_rates> r) {
+        return compaction::compaction_backlog_tracker(std::make_unique<fixed_rates_backlog_tracker_impl>(r));
+    };
+    auto a = make_tracker(compaction::compaction_rates{.target = rate(1000, 10s), .achieved = rate(500, 10s)});
+    auto b = make_tracker(compaction::compaction_rates{.target = rate(2000, 10s), .achieved = rate(2000, 10s)});
+    // A group with nothing pending adds nothing either, not even what it compacted recently.
+    auto idle = make_tracker(compaction::compaction_rates{.target = rate(0, 10s), .achieved = rate(5000, 10s)});
+    for (auto* t : {&a, &b, &idle}) {
+        manager.register_backlog_tracker(*t, src);
+    }
+
+    auto rates = manager.rates();
+    BOOST_REQUIRE_EQUAL(rates.target.per_second(), 300);
+    BOOST_REQUIRE_EQUAL(rates.achieved.per_second(), 250);
+    BOOST_REQUIRE(rates.target.interval() == 10s);
+
+    auto failing = make_tracker(std::nullopt);
+    manager.register_backlog_tracker(failing, src);
+    BOOST_REQUIRE(std::isinf(manager.rates().target.per_second()));
+    // Disabled, it stays unknown.
+    BOOST_REQUIRE(std::isinf(manager.rates().target.per_second()));
+    BOOST_REQUIRE_EQUAL(manager.rates().achieved.per_second(), 250);
+}
+
+namespace {
+// A compaction group made of the given sstables, measuring the given stats.
+struct fixed_backlog_source : public compaction::compaction_backlog_source {
+    schema_ptr s;
+    lw_shared_ptr<sstables::sstable_set> set;
+    compaction::compaction_group_stats group_stats;
+    bool enforce_min_threshold = true;
+    const schema_ptr& schema() const noexcept override { return s; }
+    lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override { return set; }
+    compaction::compaction_group_stats stats() const override { return group_stats; }
+    unsigned effective_compaction_min_threshold() const noexcept override {
+        return compaction::effective_min_threshold(s->min_compaction_threshold(), enforce_min_threshold);
+    }
+};
+}
+
+// The ICS target: runs * run_size / (min_threshold * run_size / inflow + 1s), summed over the
+// tiers with at least min_threshold runs, i.e. about inflow * runs / min_threshold per tier.
+// The inflow is the flushed rate, times the survival ratio of compaction once per tier above the
+// flush tier.
+SEASTAR_TEST_CASE(incremental_backlog_tracker_rates_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        using rate = utils::rate<utils::units::bytes>;
+        using namespace std::chrono_literals;
+        constexpr double KB = 1 << 10;
+        constexpr double MB = 1 << 20;
+        auto s = schema_builder(this_smp_shard_count(), "tests", "incremental_backlog_tracker_rates")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type)
+                .set_min_compaction_threshold(4)
+                .set_max_compaction_threshold(6)
+                .build();
+        auto cs = compaction::make_compaction_strategy(compaction::compaction_strategy_type::incremental, {});
+        auto keys = tests::generate_partition_keys(2, s, local_shard_only::yes);
+
+        auto make_source = [&] (std::vector<double> runs, compaction::compaction_group_stats stats) {
+            fixed_backlog_source src;
+            src.s = s;
+            src.set = make_lw_shared<sstables::sstable_set>(env.make_sstable_set(cs, s));
+            src.group_stats = stats;
+            for (auto run_size : runs) {
+                auto sst = sstable_for_overlapping_test(env, s, keys[0].key(), keys[1].key());
+                sstables::test(sst).set_data_file_size(run_size);
+                sstables::test(sst).set_run_identifier(sstables::run_id::create_random_id());
+                src.set->insert(sst);
+            }
+            return src;
+        };
+        auto rates_of = [] (const fixed_backlog_source& src) {
+            return compaction::incremental_backlog_tracker({}).rates(src);
+        };
+        // What a tier of the given runs needs from the given inflow: the threshold's worth of
+        // runs plus half the excess, over its refill period plus the 1s tax.
+        auto needed = [] (double runs, double run_size, double inflow) {
+            auto due_runs = 4 + (runs - 4) / 2;
+            return due_runs * run_size / (4 * run_size / inflow + 1);
+        };
+        auto flushing = [&] (double flushed_per_second, double mean_flush_size = 100 * MB) {
+            return compaction::compaction_group_stats{.rates = {
+                .flushed_bytes = rate(flushed_per_second * 600, 600s),
+                .mean_flush_size = mean_flush_size,
+                .compacted_bytes = rate(5 * MB * 600, 600s),
+            }};
+        };
+        auto tier = [] (size_t runs, double size) {
+            return std::vector<double>(runs, size);
+        };
+        auto tiers = [] (std::vector<std::vector<double>> ts) {
+            std::vector<double> all;
+            for (auto& t : ts) {
+                all.insert(all.end(), t.begin(), t.end());
+            }
+            return all;
+        };
+
+        // Three tiers of one run each: nothing to compact, so the target is 0, whatever is flushed.
+        auto in_shape = rates_of(make_source(tiers({tier(1, 1600 * MB), tier(1, 400 * MB), tier(1, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_EQUAL(in_shape.target.per_second(), 0);
+        BOOST_REQUIRE_EQUAL(in_shape.achieved.per_second(), 5 * MB);
+
+        // A tier with min_threshold runs asks for about the ingestion rate: its compaction then
+        // ends as the next one is due. The target is never below the ingestion rate while a
+        // tier is pending, and covers the flush window.
+        auto ready = rates_of(make_source(tiers({tier(1, 1600 * MB), tier(4, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(ready.target.per_second(), 10 * MB, 1e-6);
+        BOOST_REQUIRE(ready.target.interval() == 600s);
+
+        // Two such tiers ask for twice that. A tier with more runs than the threshold also asks
+        // for half the excess, counting at most the runs one compaction takes.
+        auto two_ready = rates_of(make_source(tiers({tier(4, 400 * MB), tier(4, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(two_ready.target.per_second(), needed(4, 400 * MB, 10 * MB) + needed(4, 100 * MB, 10 * MB), 1e-6);
+        auto overdue = rates_of(make_source(tiers({tier(5, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(overdue.target.per_second(), needed(5, 100 * MB, 10 * MB), 1e-6);
+        auto beyond_max_threshold = rates_of(make_source(tiers({tier(8, 100 * MB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(beyond_max_threshold.target.per_second(), needed(6, 100 * MB, 10 * MB), 1e-6);
+
+        // A tier of runs smaller than the flushed sstables, e.g. of tiny flushes, is charged the
+        // whole flush rate, but its refill tax keeps it to about its size per second.
+        auto tiny = rates_of(make_source(tiers({tier(5, 100 * MB), tier(8, 50 * KB)}), flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(tiny.target.per_second(), needed(5, 100 * MB, 10 * MB) + needed(6, 50 * KB, 10 * MB), 1e-6);
+        // A tier of runs larger than the flushed sstables receives what survived the compactions
+        // of the tiers below: with compactions writing back half of what they read, the tier one
+        // above the flush tier is charged half the flush rate, the one two above a quarter, and
+        // the flush tier all of it. Before any compaction ends, all the data is assumed to survive.
+        auto compacting = [&] (double survival_ratio) {
+            auto stats = flushing(10 * MB);
+            stats.rates.completed_input_bytes = rate(1000 * MB, 600s);
+            stats.rates.completed_output_bytes = rate(survival_ratio * 1000 * MB, 600s);
+            return stats;
+        };
+        auto three_ready = tiers({tier(4, 1600 * MB), tier(4, 400 * MB), tier(4, 100 * MB)});
+        auto deduplicated = rates_of(make_source(three_ready, compacting(0.5)));
+        BOOST_REQUIRE_CLOSE(deduplicated.target.per_second(),
+                needed(4, 1600 * MB, 2.5 * MB) + needed(4, 400 * MB, 5 * MB) + needed(4, 100 * MB, 10 * MB), 1e-6);
+        auto unique = rates_of(make_source(three_ready, compacting(1)));
+        BOOST_REQUIRE_CLOSE(unique.target.per_second(),
+                needed(4, 1600 * MB, 10 * MB) + needed(4, 400 * MB, 10 * MB) + needed(4, 100 * MB, 10 * MB), 1e-6);
+        auto none_ended = rates_of(make_source(three_ready, flushing(10 * MB)));
+        BOOST_REQUIRE_CLOSE(none_ended.target.per_second(), unique.target.per_second(), 1e-6);
+        // A tier in between, empty for the moment, isn't counted: the tier above it is charged
+        // as if it were one tier above the flush tier.
+        auto gap = rates_of(make_source(tiers({tier(4, 1600 * MB), tier(4, 100 * MB)}), compacting(0.5)));
+        BOOST_REQUIRE_CLOSE(gap.target.per_second(), needed(4, 1600 * MB, 5 * MB) + needed(4, 100 * MB, 10 * MB), 1e-6);
+        // A tier of runs the size of the flushes gets the whole flush rate, but its refill is
+        // taxed with a second: 6 runs of 4 MB refilled every 16 s ask for 5 x 4 MB over 17 s, not 16.
+        auto taxed = rates_of(make_source(tier(6, 4 * MB), flushing(1 * MB, 4 * MB)));
+        BOOST_REQUIRE_CLOSE(taxed.target.per_second(), 5 * 4 * MB / 17, 1e-6);
+
+        // When nothing was flushed within the window, no tier has inflow, and the target is 0,
+        // whether the window is missing or saw nothing.
+        auto ready_tier = tier(4, 100 * MB);
+        BOOST_REQUIRE_EQUAL(rates_of(make_source(ready_tier, {})).target.per_second(), 0);
+        auto empty_window = rates_of(make_source(ready_tier, {.rates = {.flushed_bytes = rate(0, 600s)}}));
+        BOOST_REQUIRE_EQUAL(empty_window.target.per_second(), 0);
+
+        // The effective threshold can change while the sstables don't, and the tiers are found
+        // eligible again by the new one: a pair is compacted only when min_threshold isn't
+        // enforced, and then asks for at least the ingestion rate.
+        compaction::incremental_backlog_tracker tracker({});
+        auto pair = make_source(tier(2, 100 * MB), flushing(10 * MB));
+        BOOST_REQUIRE_EQUAL(tracker.rates(pair).target.per_second(), 0);
+        pair.enforce_min_threshold = false;
+        BOOST_REQUIRE_CLOSE(tracker.rates(pair).target.per_second(), 10 * MB, 1e-6);
+        pair.enforce_min_threshold = true;
+        BOOST_REQUIRE_EQUAL(tracker.rates(pair).target.per_second(), 0);
+    });
+}
+
+// rate_matching_compaction_controller scales the shares by (target / achieved)^gain, by up to x2 either
+// way, within the bounds, and lowers them while nothing is pending. It raises them only while
+// compaction is behind over both the achieved window and the rate window, and lowers them only
+// while it is ahead over both, stepping to the nearer of the two.
+BOOST_AUTO_TEST_CASE(rate_matching_compaction_controller_next_shares) {
+    using rate = utils::rate<utils::units::bytes>;
+    using namespace std::chrono_literals;
+    const rate_matching_compaction_controller::config cfg;
+    auto next = [&cfg] (float shares, double target, double achieved, std::optional<double> achieved_long = {}, float max_shares = 1000) {
+        return rate_matching_compaction_controller::next_shares(cfg, shares, {.target = rate(target, 10s), .achieved = rate(achieved, 10s),
+                .achieved_long = rate(achieved_long.value_or(achieved), 10s)}, max_shares);
+    };
+    const auto gain = cfg.gain();
+    // Behind the target, or ahead of it.
+    BOOST_REQUIRE_CLOSE(next(200, 1500, 1000), 200 * std::pow(1.5, gain), 1e-4);
+    BOOST_REQUIRE_CLOSE(next(200, 1000, 1500), 200 * std::pow(1 / 1.5, gain), 1e-4);
+    // Keeping up.
+    BOOST_REQUIRE_CLOSE(next(200, 1000, 1000), 200, 1e-4);
+    // Far behind or far ahead.
+    BOOST_REQUIRE_CLOSE(next(200, 1e9, 1), 400, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(200, 1, 1e9), 100, 1e-4);
+    // Nothing running: the shares have nothing to speed up.
+    BOOST_REQUIRE_CLOSE(next(200, 1000, 0), 200, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(200, 1000, 0, 500), 200, 1e-4);
+    // Nothing pending, whatever was compacted lately: the shares come down.
+    BOOST_REQUIRE_CLOSE(next(200, 0, 1000), 100, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(200, 0, 0), 100, 1e-4);
+    // A pause in compaction after keeping up over the rate window, or catching up after
+    // falling behind over it: the shares stay.
+    BOOST_REQUIRE_CLOSE(next(200, 1000, 500, 1500), 200, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(200, 1000, 1500, 500), 200, 1e-4);
+    // Behind or ahead over both: the step is to the nearer.
+    BOOST_REQUIRE_CLOSE(next(200, 2000, 500, 1000), 200 * std::pow(2, gain), 1e-4);
+    BOOST_REQUIRE_CLOSE(next(200, 500, 2000, 1000), 200 * std::pow(0.5, gain), 1e-4);
+    // Within the bounds.
+    BOOST_REQUIRE_CLOSE(next(800, 1e9, 1), 1000, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(800, 1e9, 1, {}, 1200), 1200, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(60, 0, 1000), rate_matching_compaction_controller::min_shares, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(60, 0, 0), rate_matching_compaction_controller::min_shares, 1e-4);
+    // The pending work is unknown because a tracker failed: the maximum, whatever compaction achieves.
+    const auto unknown = std::numeric_limits<double>::infinity();
+    BOOST_REQUIRE_CLOSE(next(60, unknown, 1000), 1000, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(60, unknown, 0), 1000, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(60, unknown, 1000, {}, 1200), 1200, 1e-4);
+}
+
+// The settings of rate_matching_compaction_controller replace the defaults, and are rejected out of range.
+BOOST_AUTO_TEST_CASE(rate_matching_compaction_controller_config) {
+    using rate = utils::rate<utils::units::bytes>;
+    using namespace std::chrono_literals;
+    const rate_matching_compaction_controller::config cfg{.gain = utils::updateable_value<double>(1), .max_step = utils::updateable_value<double>(4)};
+    cfg.validate();
+    auto next = [&cfg] (float shares, double target, double achieved) {
+        return rate_matching_compaction_controller::next_shares(cfg, shares, {.target = rate(target, 10s), .achieved = rate(achieved, 10s),
+                .achieved_long = rate(achieved, 10s)}, 1000);
+    };
+    BOOST_REQUIRE_CLOSE(next(100, 3000, 1000), 300, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(100, 1e9, 1), 400, 1e-4);
+    BOOST_REQUIRE_CLOSE(next(400, 0, 1000), 100, 1e-4);
+
+    // gain and max_step can change at runtime, and the next update uses the new values.
+    utils::updateable_value_source<double> gain(1);
+    utils::updateable_value_source<double> max_step(4);
+    const rate_matching_compaction_controller::config live{.gain = utils::updateable_value<double>(gain), .max_step = utils::updateable_value<double>(max_step)};
+    auto next_live = [&live] (float shares, double target, double achieved) {
+        return rate_matching_compaction_controller::next_shares(live, shares, {.target = rate(target, 10s), .achieved = rate(achieved, 10s),
+                .achieved_long = rate(achieved, 10s)}, 1000);
+    };
+    BOOST_REQUIRE_CLOSE(next_live(100, 3000, 1000), 300, 1e-4);
+    gain.set(0.5);
+    max_step.set(1.5);
+    // (3000 / 1000)^0.5 is about 1.73, held back to 1.5.
+    BOOST_REQUIRE_CLOSE(next_live(100, 3000, 1000), 150, 1e-4);
+
+    BOOST_REQUIRE_THROW((rate_matching_compaction_controller::config{.rate_window = 0s}.validate()), std::invalid_argument);
+    BOOST_REQUIRE_THROW((rate_matching_compaction_controller::config{.achieved_window = 0s}.validate()), std::invalid_argument);
+    BOOST_REQUIRE_THROW((rate_matching_compaction_controller::config{.gain = utils::updateable_value<double>(0)}.validate()), std::invalid_argument);
+    BOOST_REQUIRE_THROW((rate_matching_compaction_controller::config{.gain = utils::updateable_value<double>(1.5)}.validate()), std::invalid_argument);
+    BOOST_REQUIRE_THROW((rate_matching_compaction_controller::config{.max_step = utils::updateable_value<double>(1)}.validate()), std::invalid_argument);
+}
+
+// The normalization factor of the backlog controller is the input of its last control point,
+// and is rejected unless it is greater than the input of the one before it, 1.5.
+BOOST_AUTO_TEST_CASE(backlog_proportional_compaction_controller_normalization_factor) {
+    backlog_proportional_compaction_controller::validate_normalization_factor(backlog_proportional_compaction_controller::normalization_factor);
+    backlog_proportional_compaction_controller::validate_normalization_factor(2);
+    for (float factor : {1.5f, 1.0f, 0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        BOOST_REQUIRE_THROW(backlog_proportional_compaction_controller::validate_normalization_factor(factor), std::invalid_argument);
+    }
 }
 
 void test_major_does_not_miss_data_in_memtable_fn(test_env& env) {
@@ -5732,6 +6025,124 @@ void test_major_does_not_miss_data_in_memtable_fn(test_env& env) {
     assert_that(sstable_reader(new_sst, s, env.make_reader_permit()))
             .produces(deletion_mut)
             .produces_end_of_stream();
+}
+
+// While the data is only being ingested, the ICS target is discounted, down to what lets a
+// tier grow to twice the threshold. The weakest of the ingestion signals decides.
+SEASTAR_TEST_CASE(incremental_backlog_tracker_ingestion_discount_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        using rate = utils::rate<utils::units::bytes>;
+        using namespace std::chrono_literals;
+        constexpr double MB = 1 << 20;
+        auto s = schema_builder(this_smp_shard_count(), "tests", "incremental_backlog_tracker_ingestion_discount")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type)
+                .set_min_compaction_threshold(4)
+                .set_max_compaction_threshold(8)
+                .build();
+        auto cs = compaction::make_compaction_strategy(compaction::compaction_strategy_type::incremental, {});
+        auto keys = tests::generate_partition_keys(2, s, local_shard_only::yes);
+        auto make_source = [&] (size_t runs_per_tier, compaction::compaction_group_stats stats) {
+            fixed_backlog_source src;
+            src.s = s;
+            src.set = make_lw_shared<sstables::sstable_set>(env.make_sstable_set(cs, s));
+            src.group_stats = stats;
+            for (double run_size : {6400 * MB, 1600 * MB, 400 * MB, 100 * MB}) {
+                for (size_t i = 0; i < runs_per_tier; i++) {
+                    auto sst = sstable_for_overlapping_test(env, s, keys[0].key(), keys[1].key());
+                    sstables::test(sst).set_data_file_size(run_size);
+                    sstables::test(sst).set_run_identifier(sstables::run_id::create_random_id());
+                    src.set->insert(sst);
+                }
+            }
+            return src;
+        };
+        auto target = [&] (size_t runs_per_tier, compaction::compaction_group_stats stats) {
+            return compaction::incremental_backlog_tracker({}).rates(make_source(runs_per_tier, stats)).target.per_second();
+        };
+
+        struct signals {
+            double survival_ratio = 1;
+            double reads_per_write = 0;
+            double sstables_per_read = 1;
+            float disk_utilization = 0.5;
+        };
+        // 10 MB/s flushed, with all the data surviving compaction, so every tier gets it.
+        auto ingesting = [] (signals sig) {
+            constexpr double writes = 1'000'000;
+            const double reads = writes * sig.reads_per_write;
+            compaction::compaction_group_stats stats{.rates = {
+                .flushed_bytes = rate(10 * MB * 600, 600s),
+                .mean_flush_size = 100 * MB,
+                .compacted_bytes = rate(5 * MB * 600, 600s),
+                .completed_input_bytes = rate(1000 * MB, 600s),
+                .completed_output_bytes = rate(sig.survival_ratio * 1000 * MB, 600s),
+            }};
+            stats.read_amplification = {
+                .point_reads = utils::rate<sstables::units::reads>(reads, 600s),
+                .sstables_read = utils::rate<sstables::units::sstables>(reads * sig.sstables_per_read, 600s),
+            };
+            stats.table_operations = {
+                .reads = utils::rate<utils::units::reads>(reads, 600s),
+                .writes = utils::rate<utils::units::writes>(writes, 600s),
+            };
+            stats.disk_utilization = sig.disk_utilization;
+            return stats;
+        };
+
+        // Four tiers of eight runs each. The full discount leaves 2/3 of the target, which the
+        // disk filling up rules out.
+        auto target_of = [&] (signals sig) {
+            return target(8, ingesting(sig));
+        };
+        const auto full = target_of({});
+        const auto none = target_of({.disk_utilization = 0.85});
+        BOOST_REQUIRE_GT(none, 0);
+        BOOST_REQUIRE_CLOSE(full, none * 2 / 3, 1e-6);
+
+        // A single signal ruling out the discount is enough. The survival ratio also sets the
+        // inflow of the upper tiers, so it is compared to the target without discount for the
+        // same survival ratio.
+        BOOST_REQUIRE_CLOSE(target_of({.survival_ratio = 0.9}), target_of({.survival_ratio = 0.9, .disk_utilization = 0.85}), 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.01}), none, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.0001, .sstables_per_read = 1.1}), none, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.disk_utilization = 0.8f}), none, 1e-6);
+        // Unknown signals rule it out too: the survival ratio before a compaction ended,
+        // and the disk utilization without a disk space monitor.
+        auto unknown_survival_ratio = ingesting({});
+        unknown_survival_ratio.rates.completed_input_bytes = {};
+        unknown_survival_ratio.rates.completed_output_bytes = {};
+        BOOST_REQUIRE_CLOSE(target(8, unknown_survival_ratio), none, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.disk_utilization = -1}), none, 1e-6);
+        // Reads with no writes at all rule it out.
+        auto only_reads = ingesting({});
+        only_reads.table_operations.reads = utils::rate<utils::units::reads>(1000, 600s);
+        only_reads.table_operations.writes = {};
+        BOOST_REQUIRE_CLOSE(target(8, only_reads), none, 1e-6);
+
+        // A signal halfway allows half the discount; the weakest of two halfway signals decides,
+        // rather than both together. The read amplification is checked with a few reads, which
+        // allow nearly all the discount themselves.
+        const auto half = none * (1 - 0.5 / 3);
+        BOOST_REQUIRE_CLOSE(target_of({.survival_ratio = 0.975}), target_of({.survival_ratio = 0.975, .disk_utilization = 0.85}) * (1 - 0.5 / 3), 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.005}), half, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.0001, .sstables_per_read = 1.05}), half, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.005, .sstables_per_read = 1.05}), half, 1e-6);
+
+        // The disk utilization is a hard switch: just below the maximum, the full discount.
+        BOOST_REQUIRE_CLOSE(target_of({.disk_utilization = 0.79f}), full, 1e-6);
+
+        // A single signal close to ruling out the discount leaves almost none of it, however good
+        // the others are: at a tenth of its range from that end, a tenth of the discount.
+        const auto tenth = none * (1 - 0.1 / 3);
+        BOOST_REQUIRE_CLOSE(target_of({.survival_ratio = 0.955}), target_of({.survival_ratio = 0.955, .disk_utilization = 0.85}) * (1 - 0.1 / 3), 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.009}), tenth, 1e-6);
+        BOOST_REQUIRE_CLOSE(target_of({.reads_per_write = 0.0001, .sstables_per_read = 1.09}), tenth, 1e-6);
+
+        // Under the full discount, tiers of twice the threshold runs ask for as much as tiers at
+        // the threshold without it, the rate their data arrives at, so they grow no further.
+        BOOST_REQUIRE_CLOSE(target(8, ingesting({})), target(4, ingesting({.disk_utilization = 0.85})), 1e-6);
+    });
 }
 
 SEASTAR_TEST_CASE(test_major_does_not_miss_data_in_memtable) {
