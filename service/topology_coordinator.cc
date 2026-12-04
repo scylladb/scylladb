@@ -4272,6 +4272,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     ks_name = table->schema()->ks_name();
                     cf_name = table->schema()->cf_name();
                     truncated_id = id;
+                    // Requested while the keyspace was being migrated to tablets, and the
+                    // migration was rolled back since: the table is a plain vnode one again.
+                    if (!get_token_metadata_ptr()->tablets().has_tablet_map(id)) {
+                        throw std::invalid_argument(fmt::format("Cannot TRUNCATE table {}.{}: it no longer has a tablet map. Please retry.", ks_name, cf_name));
+                    }
 
                     rtlogger.info("Performing TRUNCATE TABLE for {}.{}", ks_name, cf_name);
 
