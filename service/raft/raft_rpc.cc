@@ -8,6 +8,8 @@
 #include "service/raft/raft_rpc.hh"
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/units.hh>
+#include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/exception.hh>
 #include <seastar/util/defer.hh>
 #include "gms/inet_address.hh"
 #include "serializer_impl.hh"
@@ -17,6 +19,7 @@
 #include "service/raft/raft_state_machine.hh"
 #include "service/raft/group0_fwd.hh"
 #include "utils/error_injection.hh"
+#include "utils/exceptions.hh"
 #include "idl/raft.dist.hh"
 
 namespace service {
@@ -162,8 +165,21 @@ future<raft::add_entry_reply> raft_rpc::send_modify_config(raft::server_id id,
 }
 
 future<raft::read_barrier_reply> raft_rpc::execute_read_barrier_on_leader(raft::server_id id) {
-    auto l = [] (auto&&...args) -> decltype(auto) { return ser::raft_rpc_verbs::send_raft_execute_read_barrier_on_leader(std::forward<decltype(args)>(args)...); };
-    return two_way_rpc(sloc::current(), id, std::move(l));
+    if (!_failure_detector->is_alive(id)) {
+        co_await coroutine::return_exception(raft::destination_not_alive_error(id));
+    }
+    auto f = co_await coroutine::as_future(ser::raft_rpc_verbs::send_raft_execute_read_barrier_on_leader(&_messaging,
+            locator::host_id{id.uuid()}, db::no_timeout, _group_id, _my_id, id));
+    if (f.failed()) {
+        auto ex = std::move(f).get_exception();
+        if (const auto* e = try_catch<seastar::rpc::closed_error>(ex)) {
+            const auto msg = fmt::format("Failed to execute {}, destination {}: {}", sloc::current().function_name(), id, *e);
+            rlogger.trace("{}", msg);
+            co_await coroutine::return_exception(raft::transport_error(msg));
+        }
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
+    co_return std::move(f).get();
 }
 
 future<> raft_rpc::abort() {
