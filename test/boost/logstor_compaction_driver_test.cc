@@ -21,6 +21,7 @@
 #include "replica/logstor/compaction_driver.hh"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <deque>
@@ -508,6 +509,50 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_driver_job_runs_under_its_ranki
     BOOST_REQUIRE_EQUAL(used.batch_cap, ranked.batch_cap);
     BOOST_REQUIRE_EQUAL(used.min_batch, ranked.min_batch);
     BOOST_REQUIRE_EQUAL(used.utilization_threshold, ranked.utilization_threshold);
+}
+
+// The driver runs at most max_auto_compaction_parallelism jobs at the same time. With all the slots
+// taken, it does not rank again until a job ends.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_driver_runs_at_most_the_parallelism) {
+    fake_host host;
+    std::array<fake_group, max_auto_compaction_parallelism + 1> groups;
+    auto& first_ranking = host.rankings.emplace_back();
+    for (size_t i = 0; i < max_auto_compaction_parallelism; ++i) {
+        first_ranking.push_back(candidate_of(groups[i], rich));
+    }
+    host.rankings.push_back({candidate_of(groups.back(), rich)});
+    compaction_driver driver(host, make_config());
+    start(driver);
+    auto stop_driver = seastar::defer([&] noexcept { stop(driver, host); });
+
+    BOOST_REQUIRE(wait_until([&] { return host.jobs.size() == max_auto_compaction_parallelism; }));
+    yield_to_driver();
+    BOOST_REQUIRE_EQUAL(host.jobs.size(), max_auto_compaction_parallelism);
+    BOOST_REQUIRE_EQUAL(host.ranking_limits.size(), 1u);
+
+    end_job(host, 0);
+    BOOST_REQUIRE(wait_until([&] { return host.jobs.size() == max_auto_compaction_parallelism + 1; }));
+    BOOST_REQUIRE_EQUAL(host.jobs.back()->group, &groups.back());
+}
+
+// A batch that the gate refuses waits for a job to end, and a stop ends the wait.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_driver_stop_ends_the_wait_of_a_refused_batch) {
+    fake_host host;
+    fake_group a, b;
+    host.rankings = {{candidate_of(a, rich)}, {candidate_of(b, poor)}};
+    compaction_driver driver(host, make_config());
+    start(driver);
+    // The test stops the driver at the end, because the stop is part of the test. This stop runs
+    // when a check fails before that.
+    auto stop_driver = seastar::defer([&] noexcept { stop(driver, host); });
+
+    BOOST_REQUIRE(wait_until([&] { return driver.stats().batches_refused == 1; }));
+    BOOST_REQUIRE_EQUAL(host.jobs.size(), 1u);
+
+    driver.request_stop();
+    end_job(host, 0);
+    seastar::with_timeout(lowres_clock::now() + wait_limit, driver.stop()).get();
+    BOOST_REQUIRE_EQUAL(host.jobs.size(), 1u);
 }
 
 // A stop that comes while a ranking runs starts no job from that ranking.
