@@ -12,9 +12,11 @@
 #include <cmath>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <map>
 #include <numeric>
+#include <random>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -28,10 +30,13 @@
 #include <seastar/core/semaphore.hh>
 #include <seastar/core/format.hh>
 #include <seastar/core/temporary_buffer.hh>
+#include <seastar/core/shard_id.hh>
 #include <seastar/util/memory-data-source.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/util/file.hh>
 
 #include "mutation/canonical_mutation.hh"
+#include "replica/logstor/erased_ranges.hh"
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/ondisk.hh"
@@ -62,9 +67,11 @@
 #include "test/lib/mutation_reader_assertions.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
 #include "test/lib/tmpdir.hh"
+#include "utils/crc.hh"
 #include "utils/disk-error-handler.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
+#include "utils/UUID_gen.hh"
 
 using namespace replica::logstor;
 using namespace tests::logstor;
@@ -3597,4 +3604,864 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_uses_free_segments_when_file_format_fails)
         BOOST_REQUIRE_LT(i, 1000u);
         write_and_flush_segment(ls, cg, make_kv_mutation(schema, seastar::format("pk{}", i), value));
     }
+}
+
+namespace {
+
+// A started logstor over a new test directory, with its cache. The destructor stops the logstor.
+class started_logstor {
+    tmpdir _dir;
+    shared_logstor_cache _cache;
+    logstor _ls;
+    test_recovery_catalog _no_tables;
+public:
+    started_logstor()
+        : _ls(make_test_logstor_config(_dir.path()), _cache.shared_tracker) {
+        _ls.do_recovery(_no_tables).get();
+        _ls.start().get();
+    }
+
+    ~started_logstor() {
+        _ls.stop().get();
+    }
+
+    logstor& ls() noexcept {
+        return _ls;
+    }
+
+    const std::filesystem::path& dir() const noexcept {
+        return _dir.path();
+    }
+};
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// Waits until `ready` returns true, and fails the test when it does not within a minute, so that a
+// regression fails the test and does not hang it.
+void wait_until(std::function<bool()> ready, std::string_view what) {
+    const auto deadline = seastar::lowres_clock::now() + std::chrono::minutes(1);
+    while (!ready()) {
+        BOOST_REQUIRE_MESSAGE(seastar::lowres_clock::now() < deadline, fmt::format("Timed out waiting for {}", what));
+        seastar::sleep(std::chrono::milliseconds(1)).get();
+    }
+}
+
+// Waits until a fiber waits on the injection `name`.
+void wait_for_waiter(std::string_view name) {
+    wait_until([name] { return utils::get_local_injector().waiters(name) > 0; }, fmt::format("a waiter on {}", name));
+}
+#endif
+
+} // anonymous namespace
+
+// The erased range of an erase covers the range of the erase and nothing else, so the keys outside
+// it stay, on disk and in the rebuilt index alike.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_covers_only_its_range) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // Each key is written twice, first to a segment of the group, and then to the shared mixed
+    // segment.
+    constexpr size_t key_count = 8;
+    const auto keys = make_token_ordered_keys(schema, key_count);
+    std::vector<mutation> ms;
+    for (const auto& key : keys) {
+        ms.push_back(make_kv_mutation(schema, key, "v1", api::timestamp_type(1)));
+    }
+    write_and_flush_segment(ls, cg, ms);
+    for (const auto& key : keys) {
+        ls.write(make_kv_mutation(schema, key, "v2", api::timestamp_type(2)), write_target(&cg, {}), db::no_timeout).get();
+    }
+    ls.flush_to_separator().get();
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+
+    // The range is the lower half, with an exclusive start and an inclusive end, as the range of a
+    // tablet has.
+    const auto range = dht::token_range::make({dht::minimum_token(), false}, {ms[key_count / 2 - 1].token(), true});
+    ls.erase(schema->id(), cg.logstor_index(), range).get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, key_count / 2);
+    for (size_t i = 0; i < key_count; ++i) {
+        const auto found = lookup_location(cg.logstor_index(), make_index_key(*schema, ms[i].decorated_key()), *schema).has_value();
+        BOOST_REQUIRE_EQUAL(found, i >= key_count / 2);
+    }
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+// A range that holds no token has nothing to erase, so the erase returns before it drains anything,
+// saves no erased range and leaves the index as it was.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_of_an_empty_range_does_nothing) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    ls.write(make_kv_mutation(schema, "pk0", "v0"), write_target(&cg, {}), db::no_timeout).get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+
+    const auto token = dht::token::from_int64(10);
+    for (const auto& range : {
+            dht::token_range::make({token, false}, {dht::token::from_int64(11), false}),
+            dht::token_range::make({token, true}, {dht::token::from_int64(9), true}),
+            dht::token_range::make_starting_with({dht::token::from_int64(std::numeric_limits<int64_t>::max()), false})}) {
+        ls.erase(schema->id(), cg.logstor_index(), range).get();
+    }
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+    BOOST_REQUIRE(erased_ranges::load(store.dir(), this_shard_id()).get().empty());
+    ls.flush_to_separator().get();
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+// An erase does not free a segment that a snapshot refers to, as when a migration streams the
+// segment out. The erased range covers the records of the segment, so the erase only takes the
+// segment out of the group, the reader can still read it, and the last reference frees it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_leaves_a_referenced_segment_to_its_reference) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    auto& sm = ls.get_segment_manager();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "v0", api::timestamp_type(1)));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 2u);
+
+    auto snapshot = sm.make_snapshot(cg).get();
+    BOOST_REQUIRE_EQUAL(snapshot.size(), 2u);
+
+    ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+
+    // The snapshot can still read the segments.
+    for (const auto& seg : snapshot) {
+        auto in = seg.source(seastar::file_input_stream_options{.buffer_size = 4096, .read_ahead = 0}).get();
+        auto close_in = seastar::defer([&in] noexcept { in.close().get(); });
+        auto info = read_chunk_info(in, seg.segment_id).get();
+        BOOST_REQUIRE(info);
+        BOOST_REQUIRE(info->kind() == segment_kind::full);
+    }
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+
+    // The release of the snapshot, which holds the last references, frees the segments, and the
+    // store goes on.
+    const auto in_use_before_release = sm.get_usage().segment_bytes_in_use;
+    snapshot.clear();
+    BOOST_REQUIRE_EQUAL(in_use_before_release - sm.get_usage().segment_bytes_in_use, 2 * sm.get_segment_size());
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk2", "v0", api::timestamp_type(1)));
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// A snapshot reads the segments of its group by their positions in the group, and an erase that
+// takes a segment out of the group moves another segment to a new position.
+// An erase that runs while a snapshot collects the segments of the same group must not change the
+// segments that the snapshot gets, so the snapshot gets each segment of the group with its records,
+// and the erase leaves each of these segments to the reference of the snapshot.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_during_a_snapshot_leaves_the_snapshot_its_segments) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    auto& sm = ls.get_segment_manager();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    constexpr size_t segment_count = 3;
+    for (size_t i = 0; i < segment_count; ++i) {
+        write_and_flush_segment(ls, cg, make_kv_mutation(schema, seastar::format("pk{}", i), "v0", api::timestamp_type(1)));
+    }
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), segment_count);
+
+    // The snapshot stops after the first segment of the group.
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_make_snapshot_after_segment";
+    injector.enable(hold, true);
+    auto snapshot_future = sm.make_snapshot(cg);
+    wait_for_waiter(hold);
+
+    // The erase either ends while the snapshot stops, or waits for the snapshot at the erase
+    // semaphore.
+    auto erase = ls.erase(schema->id(), cg.logstor_index(), dht::token_range());
+    wait_until([&] { return erase.available() || cg.logstor_index().erase_semaphore().waiters() > 0; },
+            "the erase to end or to wait for the snapshot");
+
+    injector.receive_message(hold);
+    auto snapshot = snapshot_future.get();
+    erase.get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+
+    // Each segment of the snapshot is a different segment, and it still holds the full chunk of the
+    // group, because the erase did not zero or free it.
+    BOOST_REQUIRE_EQUAL(snapshot.size(), segment_count);
+    std::set<log_segment_id> snapshot_segments;
+    for (const auto& seg : snapshot) {
+        BOOST_REQUIRE(snapshot_segments.insert(seg.segment_id).second);
+        auto in = seg.source(seastar::file_input_stream_options{.buffer_size = 4096, .read_ahead = 0}).get();
+        auto close_in = seastar::defer([&in] noexcept { in.close().get(); });
+        auto info = read_chunk_info(in, seg.segment_id).get();
+        BOOST_REQUIRE_MESSAGE(info, fmt::format("{} of the snapshot holds no chunk", seg.segment_id));
+        BOOST_REQUIRE(info->kind() == segment_kind::full);
+    }
+
+    // The release of the snapshot, which holds the last references, frees the segments.
+    const auto in_use_before_release = sm.get_usage().segment_bytes_in_use;
+    snapshot.clear();
+    BOOST_REQUIRE_EQUAL(in_use_before_release - sm.get_usage().segment_bytes_in_use, segment_count * sm.get_segment_size());
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+#endif
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// A switch of the active segment takes the new segment's sequence first and makes the segment
+// active later.
+// An erase that chooses its sequence between the two does not wait for the switch, so the switch
+// makes a segment at or below the sequence of the erase active.
+// The next write switches away from that segment. Otherwise the write would land at or below the
+// sequence of the erase, and the next recovery would drop it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_write_after_an_erase_skips_a_running_switch_below_its_sequence) {
+    auto schema = make_kv_schema();
+    auto other_schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other_cg(other_schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // Writes of another table fill the active segment until one of them needs a new segment. That
+    // switch then waits with the new segment's sequence issued.
+    auto& injector = utils::get_local_injector();
+    const auto hold_switch = "logstor_switch_wait_after_get_segment";
+    injector.enable(hold_switch, true);
+    const sstring filler(16 * 1024, 'x');
+    std::optional<future<>> held_write;
+    for (int i = 0; !held_write; ++i) {
+        auto write = ls.write(make_kv_mutation(other_schema, fmt::format("pk{}", i), filler), write_target(&other_cg, {}), db::no_timeout);
+        while (!write.available() && injector.waiters(hold_switch) == 0) {
+            seastar::sleep(std::chrono::milliseconds(1)).get();
+        }
+        if (write.available()) {
+            write.get();
+        } else {
+            held_write = std::move(write);
+        }
+    }
+
+    // The test calls segment_manager::erase() directly, because logstor::erase() drains the write
+    // path, and the drain waits for the held write.
+    // The sequence of the erase is above the sequence of the held switch, and the erase ends while
+    // the switch is still held.
+    ls.get_segment_manager().erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
+    BOOST_REQUIRE_EQUAL(injector.waiters(hold_switch), 1u);
+
+    injector.receive_message(hold_switch);
+    held_write->get();
+
+    auto after = make_kv_mutation(schema, "pk0", "v0");
+    ls.write(after, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+// An erase that fails after its erased range is durable still raises the floor of the active
+// segment before it returns. Otherwise the next write lands in the active segment, at or below the
+// sequence of the erase, and the next recovery drops it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_write_after_a_failed_erase_lands_above_its_sequence) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    utils::get_local_injector().enable("logstor_erase_after_save", true, {{"action", "fail"}});
+    BOOST_REQUIRE_THROW(ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get(), std::runtime_error);
+
+    ls.write(make_kv_mutation(schema, "pk0", "v0"), write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+// An erase whose save fails erases nothing, and still raises the floor of the active segment
+// before it returns, because a failed sync of the directory can leave the erased range in the file.
+SEASTAR_THREAD_TEST_CASE(test_logstor_write_after_an_erase_with_a_failed_save_lands_above_its_sequence) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    auto location_of = [&] (const mutation& m) {
+        return *lookup_location(cg.logstor_index(), make_index_key(*schema, m.decorated_key()), *schema);
+    };
+    const auto before = make_kv_mutation(schema, "pk0", "v0");
+    ls.write(before, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    const auto before_location = location_of(before);
+
+    utils::get_local_injector().enable("logstor_erased_ranges_save_fail", true);
+    BOOST_REQUIRE_THROW(ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get(), std::runtime_error);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 1u);
+
+    const auto after = make_kv_mutation(schema, "pk1", "v0");
+    ls.write(after, write_target(&cg, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+    BOOST_REQUIRE(location_of(after).segment != before_location.segment);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 2u);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+#endif
+
+// The erase finds the groups of the table in the range itself, so it drains the separator buffer of
+// every one of them.
+// A record left in the buffer of a group that the erase did not drain would be written out later,
+// in a segment above the sequence of the erase, and the next recovery would bring it back.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_drains_every_group_of_the_table) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    test_logstor_group other(schema, ls, cg.logstor_index());
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+    auto other_compaction_guard = ls.get_compaction_manager().disable_compaction(other).get();
+
+    // The record is in the separator buffer of the second group, and in no segment of a group.
+    ls.write(make_kv_mutation(schema, "pk0", "v0"), write_target(&other, {}), db::no_timeout).get();
+    ls.flush_to_separator().get();
+
+    ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
+    other.flush_separator().get();
+
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+// Returns the number of segments in the data files of `dir` whose first chunk is a full chunk of
+// `table`. A segment whose first block holds zeros holds no chunk.
+size_t count_full_segments_on_disk(const std::filesystem::path& dir, ::table_id table) {
+    const logstor_params params;
+    const uint64_t segments_per_file = params.file_size / params.segment_size;
+    size_t count = 0;
+    for (uint64_t file_id = 0;; ++file_id) {
+        const auto path = file_name::data(this_shard_id(), file_id).in(dir).native();
+        if (!seastar::file_exists(path).get()) {
+            return count;
+        }
+        auto f = seastar::open_file_dma(path, seastar::open_flags::ro).get();
+        auto close_f = seastar::defer([&f] noexcept { f.close().get(); });
+        const auto file_size = f.size().get();
+        for (uint64_t i = 0; i < segments_per_file && (i + 1) * params.segment_size <= file_size; ++i) {
+            auto block = f.dma_read_exactly<char>(i * params.segment_size, ondisk::block_alignment).get();
+            auto in = seastar::util::as_input_stream(std::move(block));
+            auto info = read_chunk_info(in, log_segment_id(file_id * segments_per_file + i)).get();
+            in.close().get();
+            if (info && info->kind() == segment_kind::full && std::get<segment_info::full>(info->v).table == table) {
+                ++count;
+            }
+        }
+    }
+}
+
+// An erase zeroes the first block of each segment that it frees, so that recovery skips the
+// segment.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_zeroes_the_segments_that_it_frees) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0"));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "v0"));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 2u);
+    BOOST_REQUIRE_EQUAL(count_full_segments_on_disk(store.dir(), schema->id()), 2u);
+
+    ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+    BOOST_REQUIRE_EQUAL(count_full_segments_on_disk(store.dir(), schema->id()), 0u);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// The erased range covers the records of the segments that an erase frees, so the zeroing of the
+// segments is not needed for correctness.
+// An erase whose zeroing fails still frees the segments and does not fail.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erase_frees_the_segments_when_their_zeroing_fails) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    auto& sm = ls.get_segment_manager();
+    test_logstor_group cg(schema, ls);
+    auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0"));
+    write_and_flush_segment(ls, cg, make_kv_mutation(schema, "pk1", "v0"));
+    BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 2u);
+
+    // The replenisher takes a segment from the free list and opens it before it puts the segment in
+    // the pool, and the segment counts as in use until then. So the test waits for the count of the
+    // segments in use to settle, before and after the erase.
+    auto segments_in_use = [&sm] { return sm.get_usage().segment_bytes_in_use / sm.get_segment_size(); };
+    wait_until([&] { return segments_in_use() == 3; }, "the two segments of the group and the active segment to be in use");
+    utils::get_local_injector().enable("logstor_erase_zero_fail");
+    auto disable_injection = seastar::defer([] noexcept { utils::get_local_injector().disable("logstor_erase_zero_fail"); });
+    ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
+    BOOST_REQUIRE(cg.logstor_segments().empty());
+    wait_until([&] { return segments_in_use() == 1; }, "the erase to free the two segments of the group");
+    BOOST_REQUIRE_EQUAL(count_full_segments_on_disk(store.dir(), schema->id()), 2u);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+#endif
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// An erase uses the groups that it found in the registry until it is done. Removing one of them,
+// which stopping a compaction group does before the group is destroyed, waits for the erase.
+SEASTAR_THREAD_TEST_CASE(test_logstor_group_removal_waits_for_an_erase) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+
+    test_logstor_group cg(schema, ls);
+    std::optional<test_logstor_group> other(std::in_place, schema, ls, cg.logstor_index());
+    write_and_flush_segment(ls, *other, make_kv_mutation(schema, "pk0", "v0"));
+
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_erase_after_save";
+    injector.enable(hold, true, {{"action", "wait"}});
+    auto erase = ls.erase(schema->id(), cg.logstor_index(), dht::token_range());
+    wait_for_waiter(hold);
+
+    // The group's destructor removes it from the compaction manager, and the removal waits for the
+    // erase semaphore of the index, which the erase holds.
+    auto destroy = seastar::async([&other] { other.reset(); });
+    wait_until([&cg] { return cg.logstor_index().erase_semaphore().waiters() == 1; }, "the removal to wait for the erase");
+    BOOST_REQUIRE(!destroy.available());
+
+    injector.receive_message(hold);
+    erase.get();
+    destroy.get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+
+// An erase that does not find a group does not disable the compaction of the group. So the removal
+// of the group keeps the erase semaphore until that compaction ends, and an erase that starts
+// during the removal waits for it.
+SEASTAR_THREAD_TEST_CASE(test_logstor_group_removal_keeps_the_erase_semaphore_until_its_compaction_ends) {
+    auto schema = make_kv_schema();
+    started_logstor store;
+    auto& ls = store.ls();
+    auto& cm = ls.get_compaction_manager();
+
+    test_logstor_group cg(schema, ls);
+    std::optional<test_logstor_group> other(std::in_place, schema, ls, cg.logstor_index());
+    // The third write makes the record of the first segment dead, so compaction has a batch.
+    auto setup_guard = std::make_optional(cm.disable_compaction(*other).get());
+    write_and_flush_segment(ls, *other, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+    write_and_flush_segment(ls, *other, make_kv_mutation(schema, "pk1", "v1", api::timestamp_type(2)));
+    write_and_flush_segment(ls, *other, make_kv_mutation(schema, "pk0", "v0-new", api::timestamp_type(3)));
+
+    auto& injector = utils::get_local_injector();
+    const auto hold = "logstor_compaction_wait_before_remove_segments";
+    injector.enable(hold, true);
+    setup_guard.reset();
+    cm.submit(*other);
+    wait_for_waiter(hold);
+
+    auto& erase_semaphore = cg.logstor_index().erase_semaphore();
+    auto destroy = seastar::async([&other] { other.reset(); });
+    wait_until([&] { return erase_semaphore.available_units() == 0; }, "the removal to take the erase semaphore");
+
+    // The erase does not find the group, and it waits for the removal.
+    auto erase = ls.erase(schema->id(), cg.logstor_index(), dht::token_range());
+    wait_until([&] { return erase_semaphore.waiters() == 1; }, "the erase to wait for the removal");
+    BOOST_REQUIRE(!destroy.available());
+
+    injector.receive_message(hold);
+    destroy.get();
+    erase.get();
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+    require_recovery_matches(ls, schema->id(), cg.logstor_index());
+}
+#endif
+
+namespace {
+
+dht::token raw_token(int64_t raw) {
+    return dht::token::from_int64(raw);
+}
+
+dht::token_range raw_token_range(int64_t first, bool first_inclusive, int64_t last, bool last_inclusive) {
+    return dht::token_range::make({dht::token::from_int64(first), first_inclusive}, {dht::token::from_int64(last), last_inclusive});
+}
+
+// Returns a set that holds the erases `ranges`, added in order. The set saves each erase to a file
+// in a directory that the function removes at its end.
+erased_ranges make_erased_ranges(std::initializer_list<erased_range> ranges) {
+    tmpdir dir;
+    erased_ranges erased;
+    for (const auto& r : ranges) {
+        erased.insert_and_save(r, dir.path(), this_shard_id()).get();
+    }
+    return erased;
+}
+
+// Three erases of two tables: two overlapping ranges of table_a, and the whole ring of table_b.
+// Nothing erases table_c.
+struct erased_ranges_example {
+    const table_id table_a = table_id(utils::UUID_gen::get_time_UUID());
+    const table_id table_b = table_id(utils::UUID_gen::get_time_UUID());
+    const table_id table_c = table_id(utils::UUID_gen::get_time_UUID());
+    const erased_range a1 = erased_ranges::make(table_a, raw_token_range(10, false, 20, false), segment_sequence(5));
+    const erased_range a2 = erased_ranges::make(table_a, raw_token_range(15, true, 30, true), segment_sequence(9));
+    const erased_range b = erased_ranges::make(table_b, dht::token_range(), segment_sequence(3));
+    const erased_ranges set = make_erased_ranges({a1, a2, b});
+
+    // Requires that `erased` covers what `set` covers.
+    void require_coverage(const erased_ranges& erased) const {
+        // Only a1 covers token 12.
+        BOOST_REQUIRE(erased.covers(table_a, raw_token(12), segment_sequence(5)));
+        BOOST_REQUIRE(!erased.covers(table_a, raw_token(12), segment_sequence(6)));
+        // Both a1 and a2 cover token 17, and the higher sequence counts.
+        BOOST_REQUIRE(erased.covers(table_a, raw_token(17), segment_sequence(9)));
+        BOOST_REQUIRE(!erased.covers(table_a, raw_token(17), segment_sequence(10)));
+        // Only a2 covers tokens 25 and 30.
+        BOOST_REQUIRE(erased.covers(table_a, raw_token(25), segment_sequence(7)));
+        BOOST_REQUIRE(erased.covers(table_a, raw_token(30), segment_sequence(9)));
+        // Neither a1 nor a2 covers tokens 10 and 31.
+        BOOST_REQUIRE(!erased.covers(table_a, raw_token(10), segment_sequence(1)));
+        BOOST_REQUIRE(!erased.covers(table_a, raw_token(31), segment_sequence(1)));
+        // b covers the whole ring of table_b, and nothing covers table_c.
+        BOOST_REQUIRE(erased.covers(table_b, raw_token(std::numeric_limits<int64_t>::min()), segment_sequence(3)));
+        BOOST_REQUIRE(erased.covers(table_b, raw_token(std::numeric_limits<int64_t>::max()), segment_sequence(3)));
+        BOOST_REQUIRE(!erased.covers(table_b, raw_token(0), segment_sequence(4)));
+        BOOST_REQUIRE(!erased.covers(table_c, raw_token(0), segment_sequence(1)));
+    }
+};
+
+} // anonymous namespace
+
+// The bounds of an erased range are the inclusive raw tokens that the index reads a range as.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_range_bounds) {
+    const auto table = table_id(utils::UUID_gen::get_time_UUID());
+    const auto r = erased_ranges::make(table, raw_token_range(10, false, 20, false), segment_sequence(5));
+    BOOST_REQUIRE_EQUAL(r.first_token, 11);
+    BOOST_REQUIRE_EQUAL(r.last_token, 19);
+    const auto whole = erased_ranges::make(table, dht::token_range(), segment_sequence(3));
+    BOOST_REQUIRE_EQUAL(whole.first_token, std::numeric_limits<int64_t>::min());
+    BOOST_REQUIRE_EQUAL(whole.last_token, std::numeric_limits<int64_t>::max());
+}
+
+// An erased range covers a record of its table in its range at its sequence or below, and where
+// erased ranges overlap, the highest sequence counts.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_coverage) {
+    const erased_ranges_example example;
+    example.require_coverage(example.set);
+    BOOST_REQUIRE(example.set.seq_floor() == segment_sequence(9));
+
+    // For many nested, overlapping and adjacent ranges of one table, covers() gives the same result
+    // as a direct check of each range.
+    std::mt19937_64 rng(42);
+    std::uniform_int_distribution<int64_t> bound(-50, 50);
+    std::uniform_int_distribution<uint64_t> sequence(1, 20);
+    tmpdir dir;
+    std::vector<erased_range> added;
+    erased_ranges many;
+    for (int i = 0; i < 200; ++i) {
+        auto first = bound(rng);
+        auto last = bound(rng);
+        if (first > last) {
+            std::swap(first, last);
+        }
+        added.push_back(erased_range{.table = example.table_c, .first_token = first, .last_token = last, .seq = segment_sequence(sequence(rng))});
+        many.insert_and_save(added.back(), dir.path(), this_shard_id()).get();
+    }
+    for (int64_t raw = -60; raw <= 60; ++raw) {
+        segment_sequence highest{0};
+        for (const auto& r : added) {
+            if (r.first_token <= raw && raw <= r.last_token) {
+                highest = std::max(highest, r.seq);
+            }
+        }
+        for (uint64_t seq = 1; seq <= 21; ++seq) {
+            BOOST_REQUIRE_EQUAL(many.covers(example.table_c, raw_token(raw), segment_sequence(seq)), segment_sequence(seq) <= highest);
+        }
+    }
+}
+
+// The set keeps, for each token, the highest sequence of the erases that cover it. So an erase
+// splits or replaces the erased ranges under it, the erased ranges of a table do not overlap, and
+// the number of erases does not change the size of the set.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_keep_the_highest_sequence) {
+    const erased_ranges_example example;
+    auto r = [&] (int64_t first, int64_t last, uint64_t seq) {
+        return erased_range{.table = example.table_c, .first_token = first, .last_token = last, .seq = segment_sequence(seq)};
+    };
+    using list = std::vector<erased_range>;
+    tmpdir dir;
+    erased_ranges set;
+    auto insert = [&] (erased_range added) {
+        set.insert_and_save(added, dir.path(), this_shard_id()).get();
+        return set.all();
+    };
+    // A wider later erase replaces the erased range under it.
+    insert(r(100, 300, 100));
+    BOOST_REQUIRE((insert(r(50, 500, 200)) == list{r(50, 500, 200)}));
+    // A narrower later erase splits the erased range under it.
+    BOOST_REQUIRE((insert(r(100, 300, 300)) == list{r(50, 99, 200), r(100, 300, 300), r(301, 500, 200)}));
+    // Two later erases together replace every erased range under them.
+    insert(r(50, 200, 400));
+    BOOST_REQUIRE((insert(r(201, 500, 500)) == list{r(50, 200, 400), r(201, 500, 500)}));
+    // An erase at a lower sequence changes only the tokens where its sequence is the highest.
+    BOOST_REQUIRE((insert(r(0, 600, 450)) == list{r(0, 200, 450), r(201, 500, 500), r(501, 600, 450)}));
+    // Adjacent erases at one sequence are one erased range, and an erase inside it, or a retry of
+    // the same erase, adds nothing.
+    for (const auto& erased : {make_erased_ranges({r(0, 100, 5), r(101, 200, 5)}),
+                               make_erased_ranges({r(0, 200, 5), r(10, 20, 5)}),
+                               make_erased_ranges({r(10, 20, 5), r(0, 200, 5), r(0, 200, 5)})}) {
+        BOOST_REQUIRE((erased.all() == list{r(0, 200, 5)}));
+    }
+    // An erase of the whole ring leaves only itself for its table, and the other tables alone.
+    const auto whole = erased_ranges::make(example.table_c, dht::token_range(), segment_sequence(600));
+    insert(example.b);
+    BOOST_REQUIRE(std::ranges::is_permutation(insert(whole), list{example.b, whole}));
+    BOOST_REQUIRE(set.covers(example.table_c, raw_token(0), segment_sequence(600)));
+    BOOST_REQUIRE(!set.covers(example.table_c, raw_token(0), segment_sequence(601)));
+}
+
+// The erased ranges survive a save and a load, and insert_and_save() adds an erased range to the
+// file and to the set in memory.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_save_and_load) {
+    tmpdir dir;
+    const erased_ranges_example example;
+
+    // A missing file loads as an empty set.
+    const auto empty = erased_ranges::load(dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE(empty.empty());
+    BOOST_REQUIRE(!empty.covers(example.table_a, raw_token(0), segment_sequence(1)));
+
+    example.set.save(dir.path(), this_shard_id()).get();
+    auto loaded = erased_ranges::load(dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE(loaded.all() == example.set.all());
+    BOOST_REQUIRE(loaded.seq_floor() == segment_sequence(9));
+    example.require_coverage(loaded);
+
+    const auto c = erased_ranges::make(example.table_c, dht::token_range(), segment_sequence(12));
+    loaded.insert_and_save(c, dir.path(), this_shard_id()).get();
+    for (const auto& erased : {loaded, erased_ranges::load(dir.path(), this_shard_id()).get()}) {
+        BOOST_REQUIRE(erased.covers(example.table_c, raw_token(0), segment_sequence(12)));
+        BOOST_REQUIRE(erased.seq_floor() == segment_sequence(12));
+        BOOST_REQUIRE_EQUAL(erased.size(), 4u);
+        BOOST_REQUIRE(erased.covers(example.table_a, raw_token(17), segment_sequence(9)));
+        BOOST_REQUIRE(!erased.covers(example.table_a, raw_token(17), segment_sequence(10)));
+    }
+}
+
+// A file of more erased ranges than the streams of a load and a save buffer, of more tables than
+// one, loads, and the save of the loaded set writes the same bytes.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_save_and_load_many) {
+    tmpdir dir;
+    std::vector<table_id> tables;
+    for (int i = 0; i < 3; ++i) {
+        tables.push_back(table_id(utils::UUID_gen::get_time_UUID()));
+    }
+    std::ranges::sort(tables);
+
+    // 3 tables of 2000 disjoint ranges each give 6000 erased ranges, 240000 bytes.
+    // The test writes the file in the layout that test_logstor_erased_ranges_file_layout checks,
+    // with the tables in the order of their ids and the ranges of a table in the order of their
+    // tokens.
+    constexpr int64_t ranges_per_table = 2000;
+    std::string contents;
+    auto put = [&contents] (auto value) {
+        std::array<char, sizeof(value)> bytes;
+        seastar::write_le(bytes.data(), value);
+        contents.append(bytes.data(), bytes.size());
+    };
+    put(uint32_t(0x4c475345));
+    put(uint8_t(1));
+    put(uint8_t(0));
+    put(uint16_t(0));
+    put(uint32_t(tables.size() * ranges_per_table));
+    put(uint64_t(ranges_per_table));
+    for (const auto& table : tables) {
+        for (int64_t i = 0; i < ranges_per_table; ++i) {
+            put(table.uuid().get_most_significant_bits());
+            put(table.uuid().get_least_significant_bits());
+            put(10 * i);
+            put(10 * i + 4);
+            put(uint64_t(i + 1));
+        }
+    }
+    utils::crc32 crc;
+    crc.process(reinterpret_cast<const uint8_t*>(contents.data()), contents.size());
+    put(crc.get());
+    const auto path = erased_ranges::file_path(dir.path(), this_shard_id()).string();
+    auto out = seastar::make_file_output_stream(seastar::open_file_dma(path, seastar::open_flags::wo | seastar::open_flags::create).get()).get();
+    out.write(contents.data(), contents.size()).get();
+    out.close().get();
+
+    const auto loaded = erased_ranges::load(dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE_EQUAL(loaded.size(), 6000u);
+    BOOST_REQUIRE(loaded.seq_floor() == segment_sequence(ranges_per_table));
+    for (const auto& table : tables) {
+        BOOST_REQUIRE(loaded.covers(table, raw_token(10 * 1999 + 4), segment_sequence(2000)));
+        BOOST_REQUIRE(!loaded.covers(table, raw_token(10 * 1999 + 5), segment_sequence(1)));
+    }
+
+    loaded.save(dir.path(), this_shard_id()).get();
+    const auto saved = seastar::util::read_entire_file_contiguous(path).get();
+    BOOST_REQUIRE(saved == contents);
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// An insert_and_save() whose save fails leaves the set in memory and the file as they were, also
+// for a table that had no erased range.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_failed_save_changes_nothing) {
+    tmpdir dir;
+    const erased_ranges_example example;
+    auto erased = example.set;
+    erased.save(dir.path(), this_shard_id()).get();
+
+    for (const auto& r : {erased_ranges::make(example.table_a, dht::token_range(), segment_sequence(20)),
+                          erased_ranges::make(example.table_c, dht::token_range(), segment_sequence(20))}) {
+        utils::get_local_injector().enable("logstor_erased_ranges_save_fail", true);
+        BOOST_REQUIRE_THROW(erased.insert_and_save(r, dir.path(), this_shard_id()).get(), std::runtime_error);
+        BOOST_REQUIRE(erased.all() == example.set.all());
+        BOOST_REQUIRE(erased.seq_floor() == segment_sequence(9));
+        example.require_coverage(erased);
+        BOOST_REQUIRE(erased_ranges::load(dir.path(), this_shard_id()).get().all() == example.set.all());
+    }
+}
+#endif
+
+// Checks the exact bytes of the erased range file, so that a changed member order or field type
+// fails the test and does not silently change the format.
+// A change of the format must also change the expected bytes here.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_file_layout) {
+    tmpdir dir;
+    const auto erased = make_erased_ranges({erased_range{
+        .table = table_id(utils::UUID(int64_t(0x1122334455667788), int64_t(0x99aabbccddeeff00))),
+        .first_token = -0x0123456789abcdef,
+        .last_token = std::numeric_limits<int64_t>::max(),
+        .seq = segment_sequence{0x0102030405060708},
+    }});
+    erased.save(dir.path(), this_shard_id()).get();
+
+    const auto contents = seastar::util::read_entire_file_contiguous(erased_ranges::file_path(dir.path(), this_shard_id())).get();
+    BOOST_REQUIRE_EQUAL(to_hex(bytes_view(reinterpret_cast<const int8_t*>(contents.data()), contents.size())),
+            // The header holds the magic, the version, the reserved bytes, the count and the sequence floor.
+            "4553474c" "01" "000000" "01000000" "0807060504030201"
+            // The erased range holds the table, the first token, the last token and the sequence.
+            "8877665544332211" "00ffeeddccbbaa99" "1132547698badcfe" "ffffffffffffff7f" "0807060504030201"
+            // The CRC follows.
+            "aee69c7e");
+}
+
+// An erased range below the lowest sequence on disk is obsolete, and so is every erased range when
+// the shard holds no chunk.
+// The sequence floor stays when the erased ranges go, in memory and through the file, because the
+// recovered sequence counter must not go back to a sequence that an erase covered.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_drop_obsolete) {
+    tmpdir dir;
+    const erased_ranges_example example;
+    auto erased = example.set;
+
+    BOOST_REQUIRE(!erased.drop_obsolete(segment_sequence(3)).get());
+    BOOST_REQUIRE(erased.drop_obsolete(segment_sequence(6)).get());
+    BOOST_REQUIRE(erased.all() == std::vector<erased_range>{example.a2});
+    erased.insert_and_save(example.b, dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE(erased.drop_obsolete(std::nullopt).get());
+    BOOST_REQUIRE(erased.empty());
+
+    BOOST_REQUIRE(erased.seq_floor() == segment_sequence(9));
+    erased.save(dir.path(), this_shard_id()).get();
+    BOOST_REQUIRE(erased_ranges::load(dir.path(), this_shard_id()).get().seq_floor() == segment_sequence(9));
+}
+
+// load() refuses a file of a format version that this release does not read, and a corrupt file.
+// The save replaces the file by a rename, so a torn write does not leave a corrupt file, and these
+// checks find damage to the file itself.
+SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_refuse_a_corrupt_file) {
+    tmpdir dir;
+    const erased_ranges_example example;
+    const auto path = erased_ranges::file_path(dir.path(), this_shard_id()).string();
+
+    // Saves the example set, calls `change` on the bytes of the file, and then cuts `cut` bytes from
+    // the end of the file.
+    auto save_and_change = [&] (std::function<void(std::span<char>)> change, size_t cut = 0) {
+        example.set.save(dir.path(), this_shard_id()).get();
+        auto f = seastar::open_file_dma(path, seastar::open_flags::rw).get();
+        const auto size = f.size().get();
+        auto buf = temporary_buffer<char>::aligned(ondisk::block_alignment, ondisk::block_alignment);
+        BOOST_REQUIRE_EQUAL(f.dma_read(0, buf.get_write(), buf.size()).get(), size);
+        change(std::span(buf.get_write(), size));
+        BOOST_REQUIRE_EQUAL(f.dma_write(0, buf.get(), buf.size()).get(), buf.size());
+        f.truncate(size - cut).get();
+        f.flush().get();
+        f.close().get();
+    };
+
+    // The version is the byte after the 4-byte magic.
+    save_and_change([] (std::span<char> contents) { contents[4] = 2; });
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("has format version 2"));
+    // A file of a later version can have another size, and the load still reports the version.
+    save_and_change([] (std::span<char> contents) { contents[4] = 2; }, 1);
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("has format version 2"));
+    // A file of this version with a size that does not match its count is corrupt.
+    save_and_change([] (std::span<char>) {}, 1);
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("count"));
+
+    save_and_change([] (std::span<char> contents) { contents[contents.size() / 2] ^= 0x55; });
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("crc"));
+
+    save_and_change([] (std::span<char> contents) { contents[0] ^= 0x55; });
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("magic"));
+
+    // The erased ranges of a table must not overlap. The example set saves a2 as [15, 30], next to
+    // [11, 14] of a1, so a first token of 14 makes them overlap.
+    // The header has 20 bytes, an erased range has 40 bytes, and its first token is at byte 16.
+    // The change also writes a new CRC, so that the order is the only damage.
+    save_and_change([] (std::span<char> contents) {
+        const size_t crc_offset = contents.size() - sizeof(uint32_t);
+        for (size_t offset = 20; offset < crc_offset; offset += 40) {
+            if (seastar::read_le<int64_t>(contents.data() + offset + 16) == 15) {
+                seastar::write_le<int64_t>(contents.data() + offset + 16, 14);
+            }
+        }
+        utils::crc32 crc;
+        crc.process(reinterpret_cast<const uint8_t*>(contents.data()), crc_offset);
+        seastar::write_le<uint32_t>(contents.data() + crc_offset, crc.get());
+    });
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("out of order"));
+
+    // A file that ends inside the header is corrupt before the load reads the version.
+    example.set.save(dir.path(), this_shard_id()).get();
+    auto f = seastar::open_file_dma(path, seastar::open_flags::rw).get();
+    f.truncate(4).get();
+    f.flush().get();
+    f.close().get();
+    BOOST_REQUIRE_EXCEPTION(erased_ranges::load(dir.path(), this_shard_id()).get(), std::runtime_error,
+            exception_predicate::message_contains("size 4"));
 }
