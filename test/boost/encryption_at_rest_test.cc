@@ -41,6 +41,7 @@
 #include "test/lib/random_utils.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
+#include "test/lib/exception_utils.hh"
 #include "test/lib/log.hh"
 #include "test/lib/proc_utils.hh"
 #include "test/lib/aws_kms_fixture.hh"
@@ -1493,6 +1494,46 @@ SEASTAR_TEST_CASE(test_user_info_encryption_dont_allow_per_table_encryption) {
     } catch (std::invalid_argument&) {
         // Ok. 
     }
+}
+
+// Checks that a node with user_info_encryption rejects the creation of a logstor table, because logstor does not
+// encrypt its files and would keep the data in plain text (SCYLLADB-2394).
+SEASTAR_TEST_CASE(test_user_info_encryption_rejects_logstor_table) {
+    tmpdir tmp;
+    auto ext = std::make_shared<db::extensions>();
+    auto cfg = seastar::make_shared<db::config>(ext);
+    cfg->data_file_directories({tmp.path().string()});
+    cfg->experimental_features({db::experimental_features_t::feature::LOGSTOR});
+    cfg->logstor_disk_size_in_mb(20);
+    cfg->logstor_file_size_in_mb(1);
+    {
+        boost::program_options::options_description desc;
+        boost::program_options::options_description_easy_init init(&desc);
+        configurable::append_all(*cfg, init);
+    }
+    cfg->read_from_yaml(fmt::format(R"foo(
+        user_info_encryption:
+            enabled: True
+            key_provider: LocalFileSystemKeyProviderFactory
+            secret_key_file: {}
+        )foo", (tmp.path() / "secret_key").string()));
+
+    co_await do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create keyspace ls with replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "and tablets = {'enabled': true}").get();
+        auto is_rejected = exception_predicate::message_equals(
+                "The 'logstor' storage engine does not support encryption, so a logstor table cannot use scylla_encryption_options "
+                "(except key_provider 'none') or user_info_encryption");
+
+        BOOST_REQUIRE_EXCEPTION(env.execute_cql("create table ls.t1 (pk text primary key, v text) with storage_engine = 'logstor'").get(),
+                exceptions::configuration_exception, is_rejected);
+        // The key provider 'none' selects the node-wide encryption, so it does not make the table unencrypted.
+        BOOST_REQUIRE_EXCEPTION(env.execute_cql("create table ls.t2 (pk text primary key, v text) with storage_engine = 'logstor'"
+                " and scylla_encryption_options = {'key_provider': 'none'}").get(),
+                exceptions::configuration_exception, is_rejected);
+
+        env.execute_cql("create table ls.t3 (pk text primary key, v text)").get();
+    }, cfg, {}, cql_test_init_configurables{ *ext });
 }
 
 /*

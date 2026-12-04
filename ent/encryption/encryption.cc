@@ -601,6 +601,12 @@ public:
         return ser::serialize_to_buffer<bytes>(_options, 0);
     }
     future<> validate(const schema& s) const override {
+        // logstor writes its files without the encryption extension, so it would keep the data in plain text (SCYLLADB-2394).
+        if (s.logstor_enabled()) {
+            throw exceptions::configuration_exception(
+                    "The 'logstor' storage engine does not support encryption, so a logstor table cannot use scylla_encryption_options "
+                    "(except key_provider 'none') or user_info_encryption");
+        }
         try {
             co_await _provider->validate();
             auto k = co_await key_for_write();
@@ -720,6 +726,15 @@ public:
         attr_value_map res;
         res["encryption_info"] = std::move(opts);
         return res;
+    }
+
+    void validate_new_table(const schema& s) const override {
+        // logstor writes its files without this extension, so it would keep the data in plain text (SCYLLADB-2394).
+        if (s.logstor_enabled() && _ctxt->get_global_user_encryption()) {
+            throw exceptions::configuration_exception(
+                    "The 'logstor' storage engine does not support encryption, so a logstor table cannot use scylla_encryption_options "
+                    "(except key_provider 'none') or user_info_encryption");
+        }
     }
 
     std::tuple<opt_bytes, shared_ptr<encryption_schema_extension>> get_encryption_schema_extension(const sstables::sstable& sst,

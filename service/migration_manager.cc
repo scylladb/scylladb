@@ -41,6 +41,8 @@
 #include "replica/tablets.hh"
 #include "locator/tablets.hh"
 #include "replica/query.hh"
+#include "sstables/sstables.hh"
+#include "db/extensions.hh"
 #include "db/schema_applier.hh"
 #include "db/schema_tables.hh"
 #include "types/user.hh"
@@ -595,6 +597,9 @@ static future<utils::chunked_vector<mutation>> do_prepare_new_column_families_an
             }
             if (db.column_family_exists(cfm->id())) {
                 throw exceptions::invalid_request_exception(format("Table with ID {} already exists: {}", cfm->id(), db.find_schema(cfm->id())));
+            }
+            for (auto* ext : db.extensions().sstable_file_io_extensions()) {
+                ext->validate_new_table(*cfm);
             }
         }
         validate_no_tablets_migration(sp, ksm, "create table");
