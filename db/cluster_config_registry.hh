@@ -68,6 +68,7 @@ inline constexpr std::string_view repair_hints_batchlog_flush_discard_unreplayed
 inline constexpr std::string_view auto_scrub_period_seconds = "auto_scrub_period_seconds";
 inline constexpr std::string_view repair_hints_batchlog_flush_timeout_in_seconds = "repair_hints_batchlog_flush_timeout_in_seconds";
 inline constexpr std::string_view max_type_nesting = "max_type_nesting";
+inline constexpr std::string_view min_compression_saving_percent = "min_compression_saving_percent";
 
 }
 

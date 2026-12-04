@@ -163,6 +163,41 @@ match.
 ``Digest.crc32`` holds the CRC32 of the whole ``Data.db`` file, including the
 headers and footers.
 
+Data.db: raw chunks
+-------------------
+
+A writer can store a chunk's data uncompressed (a *raw* chunk) when compressing
+it saves too little. A raw chunk has the framed layout above, with the data in
+place of the compressed data, and no per-chunk flag.
+
+``P`` is the value of the ``min_compression_saving_percent`` option in the
+``options`` of ``CompressionInfo.db``, an integer from 0 to 99. If the option
+is absent or ``P`` is 0, the SSTable has no raw chunks and every chunk is
+compressed. Otherwise:
+
+``M = ceil_div(L * (100 - P), 100)``
+  The raw threshold, in bytes.
+
+``D`` is the length in the header, which excludes the header, checksum and
+footer. A chunk is raw if ``D >= M``, and compressed if ``D < M``. A writer
+stores a chunk compressed only if its compressed data is shorter than ``M``.
+A reader that finds the option must not pass a raw chunk to the compressor.
+
+A raw chunk that is not the last holds exactly ``L`` bytes, so ``D = L``. The
+last chunk may decompress to ``U < L`` bytes. If it is raw, the writer appends
+zero bytes to its data up to ``D = max(U, M)``, so that ``D >= M`` still holds.
+A reader takes the first ``U`` bytes as the data, where ``U`` derives from the
+uncompressed data length, and must treat nonzero padding as corruption. A raw
+chunk with any other ``D`` is corruption.
+
+The checksum and ``Digest.crc32`` cover a raw chunk like a compressed one.
+Chunk sampling and the index components are unaffected.
+
+Writer policy, not part of the format: after 2 consecutive chunks that did not
+compress enough, the writer stores the following full chunks raw without
+compressing them, except that every 4th chunk of such a run is compressed as a
+probe. A short last chunk is always compressed first.
+
 CompressionInfo.db: sampled chunk offsets
 -----------------------------------------
 
