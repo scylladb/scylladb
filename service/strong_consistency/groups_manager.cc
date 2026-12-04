@@ -40,7 +40,6 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/as_future.hh>
 #include "utils/chain_abort_source.hh"
-#include "cql3/untyped_result_set.hh"
 #include "utils/exponential_backoff_retry.hh"
 #include "cql3/query_processor.hh"
 
@@ -324,18 +323,6 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         .host = tm->get_my_id(),
         .shard = this_shard_id(),
     };
-
-    // Restore the parent's persisted resize state before we create its raft server. We check the
-    // tracker too: `tm` may predate an update() which already saw the resize end, and a stale start
-    // must not recreate the state that update() dropped.
-    {
-        const auto& tablet_map = tm->tablets().get_tablet_map(tablet.table);
-        if (tablet_map.has_raft_resize_info(tablet.tablet)
-                && tablet_map.get_tablet_raft_info(tablet.tablet).group_id == group_id
-                && _resize_tracker.is_resizing(group_id)) {
-            co_await _resize_tracker.restore_applied_markers(group_id);
-        }
-    }
 
     co_await utils::get_local_injector().inject("sc_start_raft_group_pause",
             utils::wait_for_message(std::chrono::minutes(1)));
@@ -1416,11 +1403,6 @@ void groups_manager::update(token_metadata_ptr new_tm) {
 
             // A resize this replica has observed only ever ends by the tablet map being replaced,
             // which takes the parent's tablet away and has its teardown drop the state.
-            //
-            // The tracker learns of the resize before the parent starts below, because the start
-            // restores the parent's applied markers only for a group the tracker knows is resizing.
-            // FIXME: restore the markers in the boot-time scan of system.raft_groups instead, which
-            // reads every row of this shard anyway; then neither the start nor this order is needed.
             const auto* resize_info = tablet_map.has_raft_resize_info(tid) ? &tablet_map.get_raft_resize_info(tid) : nullptr;
             if (resize_info) {
                 _resize_tracker.set_children(id, resize_info->new_gids);
@@ -1518,27 +1500,7 @@ void groups_manager::set_priority_members(raft_group_state& state, raft::group_i
     }
 }
 
-future<> groups_manager::erase_rows_of_unhosted_groups() {
-    static const auto select_cql = format("SELECT group_id FROM system.{} WHERE shard = ? ALLOW FILTERING",
-            db::system_keyspace::RAFT_GROUPS);
-    const auto rows = co_await _qp.execute_internal(select_cql, {int16_t(this_shard_id())},
-            cql3::query_processor::cache_internal::yes);
-    for (const auto& row : *rows) {
-        const auto gid = raft::group_id{row.get_as<utils::UUID>("group_id")};
-        if (_raft_groups.contains(gid)) {
-            continue;
-        }
-        logger.info("erase_rows_of_unhosted_groups(): group id {} is not hosted by this shard, erasing its row", gid);
-        // Frees every unclaimed entry: replay hands entries only to a group with a row.
-        _raft_replay_buffer.take_replayed_group_entries(gid);
-        // At this node's clock, not above the resize markers: the group may come back after a cleanup.
-        co_await raft_groups_storage::erase_persisted_state(_qp, gid, this_shard_id());
-    }
-}
-
 future<> groups_manager::start() {
-    _started = true;
-
     // Register the commitlog's flush handler, which tells every group how far the
     // commitlog has closed segments. Gated on the configuration flag: the cluster
     // feature can enable while the node runs, and update() then starts groups
@@ -1583,11 +1545,37 @@ future<> groups_manager::start() {
     }
 
     // Set at boot whenever the feature is on, so on any node with rows in system.raft_groups.
-    if (_pending_tm) {
-        update(std::move(_pending_tm));
-        // update() starts every hosted group. Other rows must go before a cleanup lets their
-        // tablets return, and no cleanup is served before start() returns.
-        co_await erase_rows_of_unhosted_groups();
+    if (!_pending_tm) {
+        _started = true;
+        co_return;
+    }
+
+    const auto groups = co_await raft_groups_storage::load_group_boot_states(_qp, this_shard_id());
+
+    // Replay has written into the rows the markers of the entries it replayed, and the markers of
+    // older entries were there already, so a parent's row holds every marker it applied.
+    for (const auto& group : groups) {
+        _resize_tracker.restore_markers(group.group_id, group.start_resize_timestamp, group.end_resize_timestamp);
+    }
+
+    // Until now update() only kept the newest token metadata in _pending_tm, so that no group
+    // starts before its markers are restored.
+    _started = true;
+    update(std::move(_pending_tm));
+
+    // update() starts every hosted group. The rows of the others, which a crash during a teardown
+    // or an older version left behind, must go before a cleanup lets their tablets return, and no
+    // cleanup is served before start() returns.
+    for (const auto& group : groups) {
+        if (_raft_groups.contains(group.group_id)) {
+            continue;
+        }
+        logger.info("start(): group id {} is not hosted by this shard, erasing its row", group.group_id);
+        // Frees every unclaimed entry: replay hands entries only to a group with a row.
+        _raft_replay_buffer.take_replayed_group_entries(group.group_id);
+        _resize_tracker.erase_group(group.group_id);
+        // At this node's clock, not above the resize markers: the group may come back after a cleanup.
+        co_await raft_groups_storage::erase_persisted_state(_qp, group.group_id, this_shard_id());
     }
 }
 
