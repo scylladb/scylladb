@@ -51,6 +51,7 @@ private:
     gate _gate;
     semaphore _ann_semaphore;
     vector_store_client& _vsc;
+    semaphore _write_semaphore;
 
 public:
     cspann_service(cql3::query_processor& qp, replica::database& db, service::migration_notifier& mn, vector_store_client& vsc);
@@ -75,6 +76,7 @@ private:
     void refresh_indexes(const schema& s, bool start_builds);
     future<> build(lw_shared_ptr<index_info> idx);
     future<> insert_from_write(sstring writer_key, bytes child, cspann::vector v);
+    future<> insert_from_mutation(schema_ptr s, frozen_mutation fm, std::vector<lw_shared_ptr<index_info>> indexes, semaphore_units<> units);
 };
 
 } // namespace vector_search

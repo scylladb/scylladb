@@ -15,6 +15,7 @@
 #include "exceptions/exceptions.hh"
 #include "index/secondary_index_manager.hh"
 #include "index/vector_index.hh"
+#include "mutation/async_utils.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation.hh"
 #include "replica/database.hh"
@@ -50,6 +51,7 @@ constexpr size_t build_batch_size = 1024;
 constexpr size_t build_page_size = 1000;
 constexpr size_t read_concurrency = 16;
 constexpr size_t ann_concurrency = 4;
+constexpr size_t max_pending_writes = 1024;
 const sstring tree_comment = "C-SPANN tree of a vector index";
 
 sstring tree_table_name(const sstring& index_name) {
@@ -545,7 +547,8 @@ cspann_service::cspann_service(cql3::query_processor& qp, replica::database& db,
     , _db(db)
     , _mn(mn)
     , _ann_semaphore(ann_concurrency)
-    , _vsc(vsc) {
+    , _vsc(vsc)
+    , _write_semaphore(max_pending_writes) {
 }
 
 cspann_service::~cspann_service() = default;
@@ -721,8 +724,23 @@ void cspann_service::on_write(const schema_ptr& s, const frozen_mutation& fm) {
     if (it == _indexes.end() || !_vsc.is_disabled()) {
         return;
     }
-    auto m = fm.unfreeze(s);
-    for (const auto& idx : it->second) {
+    auto units = try_get_units(_write_semaphore, 1);
+    if (!units) {
+        static thread_local logger::rate_limit rate_limit(std::chrono::seconds(30));
+        for (const auto& idx : it->second) {
+            cslog.log(log_level::warn, rate_limit, "{}: index write queue is full, row not indexed", idx->key());
+        }
+        return;
+    }
+    (void)with_gate(_gate, [&] {
+        return insert_from_mutation(s, fm, it->second, std::move(*units));
+    });
+}
+
+future<> cspann_service::insert_from_mutation(
+        schema_ptr s, frozen_mutation fm, std::vector<lw_shared_ptr<index_info>> indexes, semaphore_units<> units) {
+    auto m = co_await unfreeze_gently(fm, s);
+    for (const auto& idx : indexes) {
         auto cdef = s->get_column_definition(to_bytes(idx->column));
         if (!cdef) {
             continue;
@@ -740,10 +758,8 @@ void cspann_service::on_write(const schema_ptr& s, const frozen_mutation& fm) {
             if (!v) {
                 continue;
             }
-            (void)with_gate(_gate, [this, key = idx->key(), child = leaf_child(m.key(), re.key()), v = std::move(*v)]() mutable {
-                return container().invoke_on(0, [key = std::move(key), child = std::move(child), v = std::move(v)](cspann_service& c) mutable {
-                    return c.insert_from_write(std::move(key), std::move(child), std::move(v));
-                });
+            co_await container().invoke_on(0, [key = idx->key(), child = leaf_child(m.key(), re.key()), v = std::move(*v)](cspann_service& c) mutable {
+                return c.insert_from_write(std::move(key), std::move(child), std::move(v));
             });
         }
     }
