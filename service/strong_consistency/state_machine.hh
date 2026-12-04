@@ -72,10 +72,16 @@ struct truncate_command {
     utils::UUID request_id;
 };
 
+// Writes to the table of the tablet this Raft group serves, in one entry. Applied in
+// order, like consecutive write_mutation entries.
+struct write_batch {
+    std::vector<frozen_mutation> mutations;
+};
+
 struct raft_command {
     // Note: needs to be default-constructible to use with ser::deserialize, which is why the
     // marker, and not the write, comes first.
-    std::variant<resize_marker, write_mutation, truncate_command> change;
+    std::variant<resize_marker, write_mutation, truncate_command, write_batch> change;
 };
 
 // Builds the mutation which records `marker` in the system.raft_groups row of the group `gid`

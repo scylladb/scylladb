@@ -1655,6 +1655,24 @@ raft::log_entry_ptr make_mutation_entry(const schema_ptr& schema, raft::term_t t
             .term = term, .idx = idx, .data = std::move(cmd)});
 }
 
+// A COMMAND entry carrying a write_batch, as the coordinator's write batcher appends it:
+// one write per element of `pks`, setting v=pk+value_base.
+raft::log_entry_ptr make_batch_entry(const schema_ptr& schema, raft::term_t term, raft::index_t idx,
+        std::vector<int32_t> pks, int32_t value_base, api::timestamp_type timestamp) {
+    service::strong_consistency::write_batch batch;
+    for (auto pk : pks) {
+        mutation mut(schema, partition_key::from_single_value(*schema, int32_type->decompose(pk)));
+        const auto ck = clustering_key::make_empty();
+        mut.set_clustered_cell(ck, to_bytes("v"), data_value(pk + value_base), timestamp);
+        mut.partition().clustered_row(*schema, ck).apply(row_marker(timestamp));
+        batch.mutations.push_back(freeze(mut));
+    }
+    raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{.change = std::move(batch)});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{
+            .term = term, .idx = idx, .data = std::move(cmd)});
+}
+
 // Hands one raft batch to the buffer the way commitlog_replayer does for a group this
 // shard hosts. The group must be in tablet metadata before the buffer is asked about
 // any group: the buffer builds its map of hosted groups once.
@@ -2407,6 +2425,53 @@ SEASTAR_TEST_CASE(test_second_replay_drops_the_copies_the_first_one_superseded) 
     }, sc_replay_config());
 }
 
+// Test: replay applies every write of a committed write_batch entry, in a log that also
+// holds a write_mutation entry from an older version, and no write of an uncommitted one.
+SEASTAR_TEST_CASE(test_replay_applies_write_batch_entries) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // The layout of test_second_replay_drops_the_copies_the_first_one_superseded:
+        // `d` takes the writes, `g` only makes the group id resolve.
+        env.execute_cql("create table ks.d (pk int primary key, v int)").get();
+        env.execute_cql("create table ks.g (pk int primary key)").get();
+        const auto schema = env.local_db().find_schema("ks", "d");
+        const auto gid = make_group_id();
+        set_sc_tablet_metadata(env, env.local_db().find_schema("ks", "g")->id(), gid,
+                locator::tablet_replica_set{
+                        {env.local_db().get_token_metadata().get_my_id(), this_shard_id()}}).get();
+        const auto token_metadata = env.local_db().get_shared_token_metadata().get();
+        const auto& tablets = token_metadata->tablets().get_tablet_map(schema->id());
+        BOOST_REQUIRE(tablets.has_replica(*tablets.tablet_ids().begin(),
+                locator::tablet_replica{.host = token_metadata->get_my_id(), .shard = this_shard_id()}));
+        service::strong_consistency::raft_groups_storage::store_descriptor(
+                env.local_qp(), gid, this_shard_id(), raft::index_t(0), raft::term_t(0),
+                raft::configuration{}, {}).get();
+
+        const auto term = raft::term_t{1};
+        constexpr api::timestamp_type timestamp = 1000;
+        constexpr int32_t value_base = 100;
+        const std::vector<raft::log_entry_ptr> entries{
+            make_batch_entry(schema, term, raft::index_t(1), {1, 2, 3}, value_base, timestamp),
+            make_mutation_entry(schema, term, raft::index_t(2), 4, 4 + value_base, timestamp),
+            make_batch_entry(schema, term, raft::index_t(3), {5, 6}, value_base, timestamp),
+            // Committed only up to 3, so 4 is the uncommitted tail.
+            make_batch_entry(schema, term, raft::index_t(4), {7, 8}, value_base, timestamp),
+        };
+        db::raft_commitlog_replay_buffer buffer;
+        replay_batch(env, buffer, gid, 1, raft::index_t(3), entries);
+        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        const auto data = buffer.take_replayed_group_entries(gid);
+        buffer.stop().get();
+        BOOST_REQUIRE_EQUAL(log_shape(data.entries), sstring("1:4"));
+
+        std::vector<std::vector<bytes_opt>> rows;
+        for (int32_t pk = 1; pk <= 6; ++pk) {
+            rows.push_back({int32_type->decompose(pk), int32_type->decompose(pk + value_base)});
+        }
+        assert_that(env.execute_cql("select pk, v from ks.d").get())
+                .is_rows().with_rows_ignore_order(rows);
+    }, sc_replay_config());
+}
+
 // Test: replay persists the configuration a committed entry carried (SCYLLADB-3842).
 //
 // The configuration reaches the row through note_committed(), so a replica that restarts
@@ -2540,13 +2605,52 @@ SEASTAR_TEST_CASE(test_replay_takes_the_commit_term_from_the_entry_at_the_floor)
     }, sc_replay_config());
 }
 
+namespace {
+
+// A COMMAND entry at term 1, index 1.
+raft::log_entry_ptr make_command_entry(const service::strong_consistency::raft_command& command) {
+    raft::command cmd;
+    ser::serialize(cmd, command);
+    return make_lw_shared<raft::log_entry>(raft::log_entry{
+        .term = raft::term_t(1),
+        .idx = raft::index_t(1),
+        .data = std::move(cmd)
+    });
+}
+
+// Stores `entry` in `log` and runs `test` with a state machine of `tablet` of `schema`'s
+// table, which pins `log`'s segments. Runs in a seastar thread.
+void with_state_machine(cql_test_env& env, schema_ptr schema, locator::tablet_id tablet, commitlog& log,
+        raft::log_entry_ptr entry, noncopyable_function<void(service::raft_state_machine&)> test) {
+    const auto gid = make_group_id();
+    service::strong_consistency::raft_groups_storage storage(
+            env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(),
+            this_shard_id(), log, schema->id(),
+            service::strong_consistency::replayed_data_per_group{});
+    auto stop_storage = defer([&] noexcept { storage.abort().get(); });
+
+    storage.store_log_entries(std::vector<raft::log_entry_ptr>{entry}).get();
+
+    service::strong_consistency::raft_resize_tracker resize_tracker(env.get_system_keyspace().local());
+    auto state_machine = service::strong_consistency::make_state_machine(
+            locator::global_tablet_id{schema->id(), tablet}, gid, env.local_db(),
+            env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+            make_lw_shared<service::strong_consistency::state_machine_stats>());
+    auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
+
+    test(*state_machine);
+}
+
+} // anonymous namespace
+
 // Test that state_machine::apply() doesn't let the commitlog reclaim
 // the segment of an entry it failed to apply.
 //
 // apply() hands the memtable a clone of the reference the entry's record holds,
 // and the record keeps the segment until the entry is applied. A clone destroyed
 // before a memtable takes it must leave the segment in place: the committed entry
-// has never been applied and has to be replayed after a restart.
+// has never been applied and has to be replayed after a restart. Checked for a
+// write_mutation entry and for a write_batch entry.
 //
 // Reproducer of SCYLLADB-5053.
 SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
@@ -2562,62 +2666,118 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
                 "'replication_factor': 1} AND tablets = {'enabled': true} AND consistency = 'global'");
         co_await env.execute_cql("CREATE TABLE test_ks.tbl (pk int PRIMARY KEY, c int)");
 
-        auto& db = env.local_db();
-        const auto schema = db.find_schema("test_ks", "tbl");
-        mutation m(schema, partition_key::from_singular(*schema, 1));
-        m.set_cell(clustering_key::make_empty(), "c", data_value(10), api::new_timestamp());
+        const auto schema = env.local_db().find_schema("test_ks", "tbl");
+        const auto make_write = [&] (int32_t pk) {
+            mutation mut(schema, partition_key::from_singular(*schema, pk));
+            mut.set_cell(clustering_key::make_empty(), "c", data_value(pk * 10), api::new_timestamp());
+            return freeze(mut);
+        };
+        const std::vector<service::strong_consistency::raft_command> commands{
+            {.change = service::strong_consistency::write_mutation{.mutation = make_write(1)}},
+            {.change = service::strong_consistency::write_batch{.mutations = {make_write(2), make_write(3)}}},
+        };
 
-        raft::command cmd;
-        ser::serialize(cmd, service::strong_consistency::raft_command{
-                .change = service::strong_consistency::write_mutation{.mutation = freeze(m)}});
+        for (const auto& command : commands) {
+            auto entry = make_command_entry(command);
+            // do_with_cql_env's own commitlog already registered the "commitlog" metrics.
+            commitlog::config cl_cfg;
+            cl_cfg.metrics_category_name = "raft_test_commitlog";
+            co_await cl_test(std::move(cl_cfg), [&] (commitlog& log) {
+                return seastar::async([&] {
+                    // The apply aborts before any write reaches a tablet, so any tablet does.
+                    with_state_machine(env, schema, locator::tablet_id(0), log, entry, [&] (service::raft_state_machine& state_machine) {
+                        const auto segments_before = log.get_active_segment_names();
+                        BOOST_REQUIRE(!segments_before.empty());
 
-        auto entry = make_lw_shared<raft::log_entry>(raft::log_entry{
-            .term = raft::term_t(1),
-            .idx = raft::index_t(1),
-            .data = std::move(cmd)
-        });
-        raft::log_entry_ptr_list entries{entry};
+                        // Abort the apply after the pin is taken and before the entry reaches a memtable.
+                        {
+                            scoped_error_injection injection{"strong_consistency_state_machine_abort_before_apply_in_memory"};
+                            BOOST_CHECK_THROW(state_machine.apply(raft::log_entry_ptr_list{entry}).get(), std::runtime_error);
+                        }
 
-        // do_with_cql_env's own commitlog already registered the "commitlog" metrics.
-        commitlog::config cl_cfg;
-        cl_cfg.metrics_category_name = "raft_test_commitlog";
-        co_await cl_test(std::move(cl_cfg), [&] (commitlog& log) {
-            return seastar::async([&] {
-                const auto gid = make_group_id();
-                service::strong_consistency::raft_groups_storage storage(
-                        env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(),
-                        this_shard_id(), log, schema->id(),
-                        service::strong_consistency::replayed_data_per_group{});
-                auto stop_storage = defer([&] noexcept { storage.abort().get(); });
-
-                storage.store_log_entries(std::vector<raft::log_entry_ptr>{entry}).get();
-                const auto segments_before = log.get_active_segment_names();
-                BOOST_REQUIRE(!segments_before.empty());
-
-                service::strong_consistency::raft_resize_tracker resize_tracker(env.get_system_keyspace().local());
-                auto state_machine = service::strong_consistency::make_state_machine(
-                        locator::global_tablet_id{schema->id(), locator::tablet_id(0)}, gid, db,
-                        env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
-                        make_lw_shared<service::strong_consistency::state_machine_stats>());
-                auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
-
-                // Abort the apply after the pin is taken and before the entry reaches a memtable.
-                {
-                    scoped_error_injection injection{"strong_consistency_state_machine_abort_before_apply_in_memory"};
-                    BOOST_CHECK_THROW(state_machine->apply(std::move(entries)).get(), std::runtime_error);
-                }
-
-                // Close the active segment, so it is deleted if nothing keeps it.
-                log.force_new_active_segment().get();
-                const auto segments_after = log.get_active_segment_names();
-                for (const auto& segment : segments_before) {
-                    BOOST_REQUIRE_MESSAGE(std::ranges::contains(segments_after, segment),
-                            "segment " << segment << " of an unapplied entry was reclaimed");
-                }
+                        // Close the active segment, so it is deleted if nothing keeps it.
+                        log.force_new_active_segment().get();
+                        const auto segments_after = log.get_active_segment_names();
+                        for (const auto& segment : segments_before) {
+                            BOOST_REQUIRE_MESSAGE(std::ranges::contains(segments_after, segment),
+                                    "segment " << segment << " of an unapplied entry was reclaimed");
+                        }
+                    });
+                });
             });
-        });
+        }
     }, std::move(db_cfg_ptr));
 #endif
+}
+
+// Test that the state machine applies each write of a write_batch entry with the schema
+// version it was written with. The coordinators of one entry may have generated their
+// writes on both sides of an ALTER TABLE.
+SEASTAR_TEST_CASE(test_apply_upgrades_each_write_of_a_batch) {
+    auto db_cfg_ptr = make_shared<db::config>();
+    db_cfg_ptr->experimental_features({db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES});
+
+    return do_with_cql_env([] (cql_test_env& env) -> future<> {
+        co_await env.execute_cql("CREATE KEYSPACE test_ks WITH replication = {'class': 'NetworkTopologyStrategy', "
+                "'replication_factor': 1} AND tablets = {'enabled': true} AND consistency = 'global'");
+        co_await env.execute_cql("CREATE TABLE test_ks.tbl (pk int PRIMARY KEY, c int)");
+        const auto old_schema = env.local_db().find_schema("test_ks", "tbl");
+        // `b` sorts before `c` and takes its column id, so a write read with the other
+        // version's schema lands in the wrong column.
+        co_await env.execute_cql("ALTER TABLE test_ks.tbl ADD b int");
+        const auto new_schema = env.local_db().find_schema("test_ks", "tbl");
+        BOOST_REQUIRE(old_schema->version() != new_schema->version());
+
+        // The state machine runs on this shard, so the writes go to one tablet this shard hosts,
+        // and the balancer must not move that tablet away.
+        co_await env.get_storage_service().local().set_tablet_balancing_enabled(false);
+        const auto token_metadata = env.local_db().get_shared_token_metadata().get();
+        const auto& tablets = token_metadata->tablets().get_tablet_map(new_schema->id());
+        const auto this_replica = locator::tablet_replica{.host = token_metadata->get_my_id(), .shard = this_shard_id()};
+        std::optional<locator::tablet_id> tablet;
+        for (auto tablet_id : tablets.tablet_ids()) {
+            if (tablets.has_replica(tablet_id, this_replica)) {
+                tablet = tablet_id;
+                break;
+            }
+        }
+        BOOST_REQUIRE(tablet);
+        std::vector<int32_t> pks;
+        for (int32_t pk = 0; pks.size() < 3; ++pk) {
+            if (tablets.get_tablet_id(dht::get_token(*new_schema, partition_key::from_singular(*new_schema, pk))) == *tablet) {
+                pks.push_back(pk);
+            }
+        }
+
+        const auto timestamp = api::new_timestamp();
+        const auto make_write = [&] (const schema_ptr& schema, int32_t pk, std::string_view column, int32_t value) {
+            mutation mut(schema, partition_key::from_singular(*schema, pk));
+            mut.set_cell(clustering_key::make_empty(), to_bytes(column), data_value(value), timestamp);
+            return freeze(mut);
+        };
+        auto entry = make_command_entry({.change = service::strong_consistency::write_batch{.mutations = {
+            make_write(old_schema, pks[0], "c", 10),
+            make_write(new_schema, pks[1], "b", 20),
+            make_write(old_schema, pks[2], "c", 30),
+        }}});
+        // The node's own commitlog, so the memtable's pin and its later flush refer to one commitlog.
+        co_await seastar::async([&] {
+            with_state_machine(env, new_schema, *tablet, *env.local_db().commitlog(), entry, [&] (service::raft_state_machine& state_machine) {
+                state_machine.apply(raft::log_entry_ptr_list{entry}).get();
+            });
+        });
+
+        // Strongly consistent reads take one partition each.
+        const std::vector<std::vector<bytes_opt>> expected{
+            {int32_type->decompose(10), std::nullopt},
+            {std::nullopt, int32_type->decompose(20)},
+            {int32_type->decompose(30), std::nullopt},
+        };
+        for (size_t i = 0; i < pks.size(); ++i) {
+            const auto rows = co_await env.execute_cql(fmt::format("SELECT c, b FROM test_ks.tbl WHERE pk = {}", pks[i]));
+            assert_that(rows).is_rows().with_rows({expected[i]});
+        }
+    }, std::move(db_cfg_ptr));
 }
 
 // Test that the commitlog reclaims a segment holding only applied raft entries.

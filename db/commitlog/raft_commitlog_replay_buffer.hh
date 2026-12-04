@@ -143,6 +143,8 @@ private:
     // recorded truncate dropped is skipped.
     future<> apply_committed(replica::database& db, db::system_keyspace& sys_ks,
         raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
+    // One write of a write_mutation or write_batch entry.
+    future<> apply_write(replica::database& db, db::system_keyspace& sys_ks, frozen_mutation& mut);
 
     // Consume the buffered entries the floor has reached.
     future<> drain_committed(replica::database& db, db::system_keyspace& sys_ks,
