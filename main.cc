@@ -82,6 +82,7 @@
 #include "repair/repair.hh"
 #include "repair/row_level.hh"
 #include "vector_search/vector_store_client.hh"
+#include "vector_search/cspann.hh"
 #include <cstdio>
 #include <seastar/core/file.hh>
 #include <stdexcept>
@@ -2486,6 +2487,24 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             cdc.start(std::ref(proxy), sharded_parameter(get_cdc_metadata, std::ref(cdc_generation_service)), std::ref(mm_notifier)).get();
             auto stop_cdc_service = defer_verbose_shutdown("cdc log service", [] {
                 cdc.stop().get();
+            });
+
+            static sharded<vector_search::cspann_service> cspann;
+            if (vector_store_client.local().is_disabled()) {
+                checkpoint(stop_signal, "starting C-SPANN vector indexes");
+                cspann.start(std::ref(qp), std::ref(db), std::ref(mm_notifier)).get();
+                cspann.invoke_on_all(&vector_search::cspann_service::start).get();
+                vector_store_client.invoke_on_all([] (vector_search::vector_store_client& vsc) {
+                    vsc.plug_cspann(&cspann.local());
+                }).get();
+            }
+            auto stop_cspann = defer_verbose_shutdown("C-SPANN vector indexes", [&vector_store_client] {
+                vector_store_client.invoke_on_all([] (vector_search::vector_store_client& vsc) {
+                    vsc.plug_cspann(nullptr);
+                }).get();
+                if (cspann.local_is_initialized()) {
+                    cspann.stop().get();
+                }
             });
 
             checkpoint(stop_signal, "starting storage service", true);

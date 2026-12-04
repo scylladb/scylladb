@@ -1,0 +1,27 @@
+# Copyright 2026-present ScyllaDB
+#
+# SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+
+# Tests of vector indexes served by Scylla itself (C-SPANN) when no vector
+# store is configured, as in cqlpy runs.
+
+from .util import new_test_table, unique_name, wait_for_vector_search
+
+
+# A row written before CREATE INDEX is indexed by the build scan, and a row
+# written after it by the write listener; both must be found by ANN OF.
+def test_cspann_ann_finds_rows_written_before_and_after_index(cql, test_keyspace, scylla_only, skip_without_tablets):
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v vector<float, 3>") as table:
+        cql.execute(f"INSERT INTO {table} (pk, v) VALUES (1, [1, 0, 0])")
+        cql.execute(f"INSERT INTO {table} (pk, v) VALUES (2, [0, 1, 0])")
+        index = unique_name()
+        cql.execute(f"CREATE CUSTOM INDEX {index} ON {table}(v) USING 'vector_index' "
+                    "WITH OPTIONS = {'quantization': 'b1', 'rescoring': 'true', 'oversampling': '3'}")
+        cql.execute(f"INSERT INTO {table} (pk, v) VALUES (3, [0, 0, 1])")
+
+        # Wait until the build and the write listener have indexed all three rows.
+        rows = wait_for_vector_search(cql, f"SELECT pk FROM {table} ORDER BY v ANN OF [0, 0.1, 1] LIMIT 3",
+                                      lambda rows: len(rows) == 3, "not all rows were indexed")
+
+        # Nearest first: pk 3 ([0, 0, 1]), then pk 2 ([0, 1, 0]), then pk 1 ([1, 0, 0]).
+        assert [row.pk for row in rows] == [3, 2, 1]

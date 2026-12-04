@@ -36,6 +36,8 @@ class config;
 
 namespace vector_search {
 
+class cspann_service;
+
 struct primary_key {
     dht::decorated_key partition;
     clustering_key_prefix clustering;
@@ -100,6 +102,9 @@ public:
 
     /// Check if the vector_store_client is disabled.
     auto is_disabled() const -> bool;
+
+    /// Serve ann() from the given C-SPANN indexes instead of the vector store; nullptr stops it.
+    void plug_cspann(cspann_service* cspann);
 
     /// The operational status of a single vector index, as reported by the vector store.
     enum class index_status {
