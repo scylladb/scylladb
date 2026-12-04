@@ -2214,151 +2214,15 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         rtlogger.info("enabled features: {}", features_to_enable);
     }
 
-    // Racks by DC.
-    using rack_map = std::unordered_map<sstring, std::set<sstring>>;
-
-    static bool contains_rack(const rack_map& racks, const sstring& dc, const sstring& rack) {
-        auto it = racks.find(dc);
-        return it != racks.end() && it->second.contains(rack);
-    }
-
-    // Where the auto-RF keyspaces may replicate, computed once per reconciler pass.
-    struct auto_rf_racks {
-        // The racks some non-auto-RF tablets keyspace lists: the racks the auto-RF
-        // keyspaces follow. A rack outside this set is given up.
-        rack_map eligible;
-        // The racks with a token-owning, non-excluded normal node.
-        rack_map usable;
-        // The eligible racks which are usable: the racks an auto-RF keyspace may be
-        // extended into.
-        rack_map allowed;
-    };
-
-    // A rack of `rack_list` which no non-auto-RF tablets keyspace uses any more, one
-    // without a usable node first, so that the racks kept can hold replicas. A DC's
-    // last rack is never given up, nor any rack while no eligible keyspace exists
-    // (nothing then says where the operator wants the system keyspaces).
-    static std::optional<sstring> find_ineligible_rack(const auto_rf_racks& racks, const sstring& dc, const locator::rack_list& rack_list) {
-        if (racks.eligible.empty() || rack_list.size() < 2) {
-            return std::nullopt;
-        }
-        std::optional<sstring> ineligible;
-        for (const auto& rack : rack_list) {
-            if (contains_rack(racks.eligible, dc, rack)) {
-                continue;
-            }
-            if (!contains_rack(racks.usable, dc, rack)) {
-                return rack;
-            }
-            if (!ineligible) {
-                ineligible = rack;
-            }
-        }
-        return ineligible;
-    }
-
-    auto_rf_racks get_auto_rf_racks() {
-        auto_rf_racks racks;
-        for (const auto& [ks_name, ks] : _db.get_keyspaces()) {
-            auto ks_md = ks->metadata();
-            if (is_auto_rf_keyspace(ks_name) || !ks_md->uses_tablets()) {
-                continue;
-            }
-            for (const auto& [dc, rf] : ks_md->strategy_options()) {
-                // Auto-RF runs where rack lists are enforced, so a numeric RF is not expected.
-                if (auto rf_data = locator::replication_factor_data(rf); rf_data.is_rack_based() && !rf_data.get_rack_list().empty()) {
-                    racks.eligible[dc].insert(rf_data.get_rack_list().begin(), rf_data.get_rack_list().end());
-                }
-            }
-        }
-        const auto& excluded = _topo_sm._topology.excluded_tablet_nodes;
-        for (const auto& [id, rs] : _topo_sm._topology.normal_nodes) {
-            if (rs.ring && !rs.ring->tokens.empty() && !excluded.contains(id)) {
-                racks.usable[rs.datacenter].insert(rs.rack);
-                if (contains_rack(racks.eligible, rs.datacenter, rs.rack)) {
-                    racks.allowed[rs.datacenter].insert(rs.rack);
-                }
-            }
-        }
-        return racks;
-    }
-
-    // The metadata of an auto-RF keyspace, or null if it does not exist or is on
-    // vnodes: auto-RF only manages tablets keyspaces.
-    lw_shared_ptr<data_dictionary::keyspace_metadata> auto_rf_keyspace_metadata(const sstring& ks_name) {
-        if (!_db.has_keyspace(ks_name)) {
-            rtlogger.debug("Keyspace {} does not exist, skipping", ks_name);
-            return nullptr;
-        }
-        auto ks_md = _db.find_keyspace(ks_name).metadata();
-        if (!ks_md->uses_tablets()) {
-            rtlogger.debug("Keyspace {} is using vnodes, skipping", ks_name);
-            return nullptr;
-        }
-        return ks_md;
-    }
-
-    // The replication options auto-RF gives the keyspace next, or nullopt if it has
-    // nothing to change. One step per change, tried in this order: give up a rack
-    // which is no longer eligible, add a rack to a DC below the goal, add a DC.
-    // Auto-RF manages rack lists only: a keyspace with a numeric RF is left alone.
-    static std::optional<locator::replication_strategy_config_options> next_auto_rf_change(
-            const data_dictionary::keyspace_metadata& ks_md, size_t goal, const auto_rf_racks& racks) {
-        const auto& ks_name = ks_md.name();
-        const auto& options = ks_md.strategy_options();
-        if (!locator::uses_rack_list_exclusively(options)) {
-            return std::nullopt;
-        }
-
-        auto with_racks = [&] (const sstring& dc, locator::rack_list rack_list) {
-            auto new_options = options;
-            new_options[dc] = std::move(rack_list);
-            return new_options;
-        };
-
-        for (const auto& [dc, rf] : options) {
-            auto rack_list = locator::replication_factor_data(rf).get_rack_list();
-            if (auto rack = find_ineligible_rack(racks, dc, rack_list)) {
-                rtlogger.debug("Keyspace {} replicates to rack {} of DC {}, which is no longer eligible, removing it", ks_name, *rack, dc);
-                std::erase(rack_list, *rack);
-                return with_racks(dc, std::move(rack_list));
-            }
-        }
-
-        for (const auto& [dc, rf] : options) {
-            auto rack_list = locator::replication_factor_data(rf).get_rack_list();
-            auto it = racks.allowed.find(dc);
-            if (rack_list.size() >= goal || it == racks.allowed.end()) {
-                continue;
-            }
-            // The allowed racks the keyspace does not replicate to yet.
-            std::vector<sstring> missing_racks;
-            std::ranges::set_difference(it->second, rack_list | std::ranges::to<std::set<sstring>>(), std::back_inserter(missing_racks));
-            if (!missing_racks.empty()) {
-                rtlogger.debug("Keyspace {} is below the RF goal {} on DC {}, adding rack {}", ks_name, goal, dc, missing_racks.front());
-                rack_list.push_back(missing_racks.front());
-                return with_racks(dc, std::move(rack_list));
-            }
-        }
-
-        for (const auto& [dc, dc_racks] : racks.allowed) {
-            if (!options.contains(dc)) {
-                rtlogger.debug("Keyspace {} does not replicate to DC {}, adding rack {}", ks_name, dc, *dc_racks.begin());
-                return with_racks(dc, locator::rack_list{*dc_racks.begin()});
-            }
-        }
-        return std::nullopt;
-    }
-
     // Whether auto-RF has a change to make, regardless of backoff, ongoing changes
     // and dead nodes.
     bool auto_rf_change_needed() {
         if (!auto_rf_enabled()) {
             return false;
         }
-        const auto racks = get_auto_rf_racks();
+        const auto racks = get_auto_rf_racks(_db, _topo_sm._topology);
         return std::ranges::any_of(auto_rf_keyspaces(), [&] (const auto_rf_keyspace& ks) {
-            auto ks_md = auto_rf_keyspace_metadata(ks.name);
+            auto ks_md = auto_rf_keyspace_metadata(_db, ks.name);
             return ks_md && next_auto_rf_change(*ks_md, ks.racks_per_dc, racks);
         });
     }
@@ -2381,7 +2245,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             // Not a state ScyllaDB creates: the keyspaces go to tablets only where the
             // option is set, so it was turned off later or differs between the nodes.
             auto unmanaged = auto_rf_keyspaces() | std::views::transform(&auto_rf_keyspace::name)
-                    | std::views::filter([&] (const sstring& ks_name) { return bool(auto_rf_keyspace_metadata(ks_name)); })
+                    | std::views::filter([&] (const sstring& ks_name) { return bool(auto_rf_keyspace_metadata(_db, ks_name)); })
                     | std::ranges::to<std::vector<sstring>>();
             if (!unmanaged.empty()) {
                 static thread_local logger::rate_limit unmanaged_rate_limit{std::chrono::hours(1)};
@@ -2391,7 +2255,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             }
             co_return std::nullopt;
         }
-        const auto racks = get_auto_rf_racks();
+        const auto racks = get_auto_rf_racks(_db, _topo_sm._topology);
         if (racks.eligible.empty()) {
             rtlogger.debug("auto-rf: no tablets keyspace to follow");
             co_return std::nullopt;
@@ -2400,7 +2264,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
         std::vector<rf_change_candidate> changes;
         for (const auto& [ks_name, goal] : auto_rf_keyspaces()) {
-            auto ks_md = auto_rf_keyspace_metadata(ks_name);
+            auto ks_md = auto_rf_keyspace_metadata(_db, ks_name);
             if (!ks_md) {
                 continue;
             }

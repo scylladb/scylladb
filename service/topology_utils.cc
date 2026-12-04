@@ -7,11 +7,13 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include "service/topology_utils.hh"
+
 #include "db/system_keyspace.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "replica/database.hh"
 #include "service/auto_rf_keyspaces.hh"
-#include "service/topology_utils.hh"
+#include "service/topology_coordinator.hh"
 #include "service/topology_state_machine.hh"
 
 #include <algorithm>
@@ -70,6 +72,127 @@ future<bool> auto_rf_change_ongoing(const topology& topology, db::system_keyspac
         }
     }
     co_return false;
+}
+
+static bool contains_rack(const rack_map& racks, const sstring& dc, const sstring& rack) {
+    auto it = racks.find(dc);
+    return it != racks.end() && it->second.contains(rack);
+}
+
+// A rack of `rack_list` which no non-auto-RF tablets keyspace uses any more, one
+// without a usable node first, so that the racks kept can hold replicas. A DC's
+// last rack is never given up, nor any rack while no eligible keyspace exists
+// (nothing then says where the operator wants the system keyspaces).
+static std::optional<sstring> find_ineligible_rack(const auto_rf_racks& racks, const sstring& dc, const locator::rack_list& rack_list) {
+    if (racks.eligible.empty() || rack_list.size() < 2) {
+        return std::nullopt;
+    }
+    std::optional<sstring> ineligible;
+    for (const auto& rack : rack_list) {
+        if (contains_rack(racks.eligible, dc, rack)) {
+            continue;
+        }
+        if (!contains_rack(racks.usable, dc, rack)) {
+            return rack;
+        }
+        if (!ineligible) {
+            ineligible = rack;
+        }
+    }
+    return ineligible;
+}
+
+rack_map get_auto_rf_eligible_racks(const replica::database& db) {
+    rack_map eligible;
+    for (const auto& [ks_name, ks] : db.get_keyspaces()) {
+        auto ks_md = ks->metadata();
+        if (is_auto_rf_keyspace(ks_name) || !ks_md->uses_tablets()) {
+            continue;
+        }
+        for (const auto& [dc, rf] : ks_md->strategy_options()) {
+            // Auto-RF runs where rack lists are enforced, so a numeric RF is not expected.
+            if (auto rf_data = locator::replication_factor_data(rf); rf_data.is_rack_based() && !rf_data.get_rack_list().empty()) {
+                eligible[dc].insert(rf_data.get_rack_list().begin(), rf_data.get_rack_list().end());
+            }
+        }
+    }
+    return eligible;
+}
+
+auto_rf_racks get_auto_rf_racks(const replica::database& db, const topology& topo) {
+    auto_rf_racks racks;
+    racks.eligible = get_auto_rf_eligible_racks(db);
+    const auto& excluded = topo.excluded_tablet_nodes;
+    for (const auto& [id, rs] : topo.normal_nodes) {
+        if (rs.ring && !rs.ring->tokens.empty() && !excluded.contains(id)) {
+            racks.usable[rs.datacenter].insert(rs.rack);
+            if (contains_rack(racks.eligible, rs.datacenter, rs.rack)) {
+                racks.allowed[rs.datacenter].insert(rs.rack);
+            }
+        }
+    }
+    return racks;
+}
+
+lw_shared_ptr<data_dictionary::keyspace_metadata> auto_rf_keyspace_metadata(const replica::database& db, const sstring& ks_name) {
+    if (!db.has_keyspace(ks_name)) {
+        rtlogger.debug("Keyspace {} does not exist, skipping", ks_name);
+        return nullptr;
+    }
+    auto ks_md = db.find_keyspace(ks_name).metadata();
+    if (!ks_md->uses_tablets()) {
+        rtlogger.debug("Keyspace {} is using vnodes, skipping", ks_name);
+        return nullptr;
+    }
+    return ks_md;
+}
+
+std::optional<locator::replication_strategy_config_options> next_auto_rf_change(
+        const data_dictionary::keyspace_metadata& ks_md, size_t goal, const auto_rf_racks& racks) {
+    const auto& ks_name = ks_md.name();
+    const auto& options = ks_md.strategy_options();
+    if (!locator::uses_rack_list_exclusively(options)) {
+        return std::nullopt;
+    }
+
+    auto with_racks = [&] (const sstring& dc, locator::rack_list rack_list) {
+        auto new_options = options;
+        new_options[dc] = std::move(rack_list);
+        return new_options;
+    };
+
+    for (const auto& [dc, rf] : options) {
+        auto rack_list = locator::replication_factor_data(rf).get_rack_list();
+        if (auto rack = find_ineligible_rack(racks, dc, rack_list)) {
+            rtlogger.debug("Keyspace {} replicates to rack {} of DC {}, which is no longer eligible, removing it", ks_name, *rack, dc);
+            std::erase(rack_list, *rack);
+            return with_racks(dc, std::move(rack_list));
+        }
+    }
+
+    for (const auto& [dc, rf] : options) {
+        auto rack_list = locator::replication_factor_data(rf).get_rack_list();
+        auto it = racks.allowed.find(dc);
+        if (rack_list.size() >= goal || it == racks.allowed.end()) {
+            continue;
+        }
+        // The allowed racks the keyspace does not replicate to yet.
+        std::vector<sstring> missing_racks;
+        std::ranges::set_difference(it->second, rack_list | std::ranges::to<std::set<sstring>>(), std::back_inserter(missing_racks));
+        if (!missing_racks.empty()) {
+            rtlogger.debug("Keyspace {} is below the RF goal {} on DC {}, adding rack {}", ks_name, goal, dc, missing_racks.front());
+            rack_list.push_back(missing_racks.front());
+            return with_racks(dc, std::move(rack_list));
+        }
+    }
+
+    for (const auto& [dc, dc_racks] : racks.allowed) {
+        if (!options.contains(dc)) {
+            rtlogger.debug("Keyspace {} does not replicate to DC {}, adding rack {}", ks_name, dc, *dc_racks.begin());
+            return with_racks(dc, locator::rack_list{*dc_racks.begin()});
+        }
+    }
+    return std::nullopt;
 }
 
 }
