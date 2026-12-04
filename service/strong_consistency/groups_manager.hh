@@ -473,6 +473,14 @@ public:
     };
     using begin_mutate_result = std::variant<timestamp_with_term, raft::not_a_leader, need_wait_for_leader>;
     begin_mutate_result begin_mutate(abort_source&);
+    // begin_mutate() for the write batcher: nullopt where begin_mutate() would redirect
+    // or wait. Never suspends.
+    std::optional<timestamp_with_term> try_begin_mutate();
+private:
+    // The current term, when this replica leads the group and leader_info describes it.
+    std::optional<raft::term_t> leading_term() const;
+    timestamp_with_term next_timestamp(raft::term_t term);
+public:
 
     // Possible results:
     //   ok - this node is the leader, proceed with read_barrier() locally
