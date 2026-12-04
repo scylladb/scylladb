@@ -702,7 +702,11 @@ future<> cspann_service::build(lw_shared_ptr<index_info> idx) {
             }
         }
         co_await flush();
-        cslog.info("{}: built from {} rows", idx->key(), count);
+        if (w->dropped) {
+            cslog.info("{}: build stopped after {} rows, the index was dropped", idx->key(), count);
+        } else {
+            cslog.info("{}: built from {} rows", idx->key(), count);
+        }
     } catch (...) {
         cslog.warn("{}: failed to build: {}", idx->key(), std::current_exception());
     }
