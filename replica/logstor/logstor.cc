@@ -18,6 +18,7 @@
 #include "replica/logstor/record_value.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "replica/logstor/types.hh"
+#include "replica/exceptions.hh"
 #include "utils/managed_bytes.hh"
 #include <random>
 
@@ -55,13 +56,108 @@ primary_index_key::primary_index_key(const dht::decorated_key& dk)
     : primary_index_key(dht::raw_token(dk.token()), compute_key_hash(dk.key())) {
 }
 
+space_check::pending_frame::pending_frame(space_check& check, size_t padded_size) noexcept
+        : _check(&check)
+        , _padded_size(padded_size) {
+    _check->_pending_bytes += _padded_size;
+}
+
+space_check::pending_frame::pending_frame(pending_frame&& other) noexcept
+        : _check(std::exchange(other._check, nullptr))
+        , _padded_size(other._padded_size) {
+}
+
+space_check::pending_frame::~pending_frame() {
+    if (_check) {
+        _check->_pending_bytes -= _padded_size;
+    }
+}
+
+space_check::space_check(const segment_manager& segment_manager, utils::updateable_value<double> level)
+        : _segment_manager(segment_manager)
+        , _level(std::move(level))
+        , _level_observer(_level.observe([this] (double level) {
+            if (set_level(level)) {
+                logstor_logger.info("Updating the critical disk utilization level to {}", level);
+            }
+        })) {
+    // A level outside the range leaves the default level in effect, as a live update to such a
+    // level leaves the level before it.
+    if (!set_level(_level())) {
+        set_level(_level_in_effect);
+    }
+}
+
+void space_check::after_recovery() noexcept {
+    // Recovery adds the records on disk without the check, for example after a restart with a lower
+    // level, and the shard then rejects writes from the first one.
+    if (_segment_manager.live_padded_record_bytes() > _limit) {
+        _over_level = true;
+        logstor_logger.warn("Live records take {} bytes after recovery, which is above the {} bytes that the critical disk utilization level allows. "
+                "The shard rejects writes until the live records take less",
+                _segment_manager.live_padded_record_bytes(), _limit);
+    }
+}
+
+std::expected<space_check::pending_frame, std::exception_ptr> space_check::admit(size_t padded_size) {
+    if (_segment_manager.live_padded_record_bytes() + _pending_bytes + padded_size > _limit) [[unlikely]] {
+        note_rejected();
+        return std::unexpected(std::make_exception_ptr(replica::critical_disk_utilization_exception(fmt::format(
+                "rejected write mutation: logstor store at {:.0f}% of its space", _segment_manager.space_utilization() * 100))));
+    }
+    if (_over_level) [[unlikely]] {
+        check_under_level();
+    }
+    return pending_frame(*this, padded_size);
+}
+
+uint64_t space_check::writes_rejected() const noexcept {
+    return _writes_rejected;
+}
+
+bool space_check::set_level(double level) noexcept {
+    if (!(level > 0 && level <= 1)) {
+        logstor_logger.warn("Ignoring the critical disk utilization level {}, because it is not in (0, 1]. The level {} stays in effect",
+                level, _level_in_effect);
+        return false;
+    }
+    _level_in_effect = level;
+    _limit = level < 1
+            ? static_cast<uint64_t>(level * _segment_manager.usable_capacity())
+            : std::numeric_limits<uint64_t>::max();
+    return true;
+}
+
+void space_check::note_rejected() noexcept {
+    ++_writes_rejected;
+    if (!_over_level) {
+        _over_level = true;
+        logstor_logger.warn("Rejecting writes, because live records and writes in flight take {} bytes, and a write would take them above the {} bytes "
+                "that the critical disk utilization level allows. The usable capacity is {} bytes",
+                _segment_manager.live_padded_record_bytes() + _pending_bytes, _limit, _segment_manager.usable_capacity());
+    }
+}
+
+void space_check::check_under_level() noexcept {
+    // A margin of 1% of the usable capacity is the whole limit at a level of 0.01, so the margin
+    // is at most a tenth of the limit.
+    const uint64_t margin = std::min(_segment_manager.usable_capacity() / 100, _limit / 10);
+    const uint64_t used = _segment_manager.live_padded_record_bytes() + _pending_bytes;
+    if (used + margin < _limit) {
+        _over_level = false;
+        logstor_logger.info("Accepting writes again, because live records and writes in flight take {} bytes, under the {} bytes "
+                "that the critical disk utilization level allows", used, _limit);
+    }
+}
+
 logstor::logstor(logstor_config config, ::cache_tracker& shared_cache_tracker)
     : _segment_manager(config.segment_manager_cfg)
     , _write_buffer(write_buffer_ring_config{
             .buffer_size = _segment_manager.get_segment_size(),
             .flush_sg = config.flush_sg,
         }, [&sm = _segment_manager] (mixed_write_buffer& buf) { return sm.write(buf); })
-    , _cache_tracker(shared_cache_tracker) {
+    , _cache_tracker(shared_cache_tracker)
+    , _space_check(_segment_manager, std::move(config.critical_disk_utilization_level)) {
 
     namespace sm = seastar::metrics;
 
@@ -74,11 +170,16 @@ logstor::logstor(logstor_config config, ::cache_tracker& shared_cache_tracker)
                        sm::description("Counts the writes that waited in the write buffer queue for room in a buffer.")),
         sm::make_counter("write_failures", [this] { return _stats.write_failures; },
                        sm::description("Number of writes that failed to be persisted.")),
+        sm::make_counter("writes_rejected_space", [this] { return _space_check.writes_rejected(); },
+                       sm::description("Counts the writes that the shard rejected because the live records would take more of the usable logstor store "
+                               "than logstor_critical_disk_utilization_level allows. write_failures does not count them.")),
     });
 }
 
 future<recovery_summary> logstor::do_recovery(recovery_catalog& catalog) {
-    return _segment_manager.do_recovery(catalog);
+    auto summary = co_await _segment_manager.do_recovery(catalog);
+    _space_check.after_recovery();
+    co_return summary;
 }
 
 future<> logstor::start() {
@@ -159,7 +260,6 @@ future<> logstor::write(const frozen_mutation& m, const schema& s, write_target 
 
 future<> logstor::do_write(const schema& s, dht::decorated_key dk, api::timestamp_type ts, record_value value,
         write_target target, db::timeout_clock::time_point timeout) {
-    auto count_failure = defer([this] noexcept { ++_stats.write_failures; });
     auto gate_holder = _async_gate.hold();
 
     auto& cg = *target.cg;
@@ -172,6 +272,12 @@ future<> logstor::do_write(const schema& s, dht::decorated_key dk, api::timestam
         },
         .value = std::move(value),
     });
+
+    auto pending = _space_check.admit(ondisk::padded_frame_size(record_frame_size(writer)));
+    if (!pending) [[unlikely]] {
+        co_await coroutine::return_exception_ptr(std::move(pending.error()));
+    }
+    auto count_failure = defer([this] noexcept { ++_stats.write_failures; });
 
     auto [location, op] = co_await coroutine::try_future(
             _write_buffer.write(std::move(writer), timeout, std::move(target)));

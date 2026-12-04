@@ -93,6 +93,9 @@ struct logstor_params {
     // anchor, so that a small test disk does not reach the minimum threshold one segment above the
     // anchor.
     double compaction_min_utilization_threshold = 0.5;
+    // The space level of 1 disables the check, so that a test that fills the store does not fail
+    // its writes. A test of the level gives a value of an updateable_value_source, to change it.
+    utils::updateable_value<double> critical_disk_utilization_level{1.0};
 };
 
 inline replica::logstor::logstor_config make_test_logstor_config(const std::filesystem::path& base_dir, logstor_params params = {}) {
@@ -114,6 +117,7 @@ inline replica::logstor::logstor_config make_test_logstor_config(const std::file
             .split_compaction_sg = seastar::current_scheduling_group(),
         },
         .flush_sg = seastar::current_scheduling_group(),
+        .critical_disk_utilization_level = params.critical_disk_utilization_level,
     };
 }
 
