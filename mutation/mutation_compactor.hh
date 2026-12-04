@@ -16,6 +16,7 @@
 #include "keys/full_position.hh"
 #include <type_traits>
 #include "utils/log.hh"
+#include "utils/on_internal_error.hh"
 
 extern logging::logger mclog;
 
@@ -41,6 +42,15 @@ concept CompactedFragmentsConsumer = requires(T obj, tombstone t, const dht::dec
     { obj.consume(std::move(rtc)) } -> std::same_as<stop_iteration>;
     { obj.consume_end_of_partition() } -> std::same_as<stop_iteration>;
     obj.consume_end_of_stream();
+};
+
+// Gets a kept row with the fragment holding it, and either emits the fragment (no new allocation)
+// or takes the row and drops the fragment; never both, as the row lives inside the fragment.
+template<typename T>
+concept FragmentReusingConsumer = CompactedFragmentsConsumer<T> && requires(T obj, mutation_fragment_v2 mf, static_row sr,
+        clustering_row cr, tombstone current_tombstone, row_tombstone current_row_tombstone, bool is_alive) {
+    { obj.consume(std::move(mf), std::move(sr), current_tombstone, is_alive) } -> std::same_as<stop_iteration>;
+    { obj.consume(std::move(mf), std::move(cr), current_row_tombstone, is_alive) } -> std::same_as<stop_iteration>;
 };
 
 struct detached_compaction_state {
@@ -240,6 +250,20 @@ private:
     }
     static constexpr bool sstable_compaction() {
         return SSTableCompaction == compact_for_sstables::yes;
+    }
+
+    // Purged data is only collected when someone consumes it.
+    template <typename GCConsumer>
+    static constexpr bool collect_garbage() {
+        return sstable_compaction() && !std::is_same_v<GCConsumer, noop_compacted_fragments_consumer>;
+    }
+
+    template <typename GCConsumer>
+    compaction_garbage_collector* collector() const {
+        if constexpr (collect_garbage<GCConsumer>()) {
+            return _collector.get();
+        }
+        return nullptr;
     }
 
     template <typename GCConsumer>
@@ -446,47 +470,49 @@ public:
         partition_is_not_empty(consumer);
     }
 
-    template <typename Consumer, typename GCConsumer>
-    requires CompactedFragmentsConsumer<Consumer> && CompactedFragmentsConsumer<GCConsumer>
-    stop_iteration consume(static_row&& sr, Consumer& consumer, GCConsumer& gc_consumer) {
+private:
+    // Compacts sr in place; returns the tombstone and liveness to emit it with.
+    template <typename GCConsumer>
+    std::pair<tombstone, bool> compact(static_row& sr, GCConsumer& gc_consumer) {
         _validator(mutation_fragment_v2::kind::static_row, sr.position(), {});
-        _last_static_row = static_row(_schema, sr);
+        if constexpr (!sstable_compaction()) {
+            // Only paging (start_new_page(), detach_state()) needs it.
+            _last_static_row = static_row(_schema, sr);
+        }
         _last_pos = position_in_partition(position_in_partition::static_row_tag_t());
         auto current_tombstone = _partition_tombstone;
-        if constexpr (sstable_compaction()) {
+        if constexpr (collect_garbage<GCConsumer>()) {
             _collector->start_collecting_static_row();
         }
         auto can_gc = make_can_gc_fn();
         auto gc_before = get_gc_before();
         auto res = sr.cells().compact_and_expire(_schema, column_kind::static_column, row_tombstone(current_tombstone),
-                _query_time, can_gc, gc_before, _collector.get());
+                _query_time, can_gc, gc_before, collector<GCConsumer>());
         _stats.static_rows.add_row(res);
         const auto is_live = res.is_live();
         if (is_live) {
             partition_is_live();
         }
         if constexpr (sstable_compaction()) {
-            _collector->consume_static_row([this, &gc_consumer, current_tombstone] (static_row&& sr_garbage) {
-                partition_is_not_empty_for_gc_consumer(gc_consumer);
-                // We are passing only dead (purged) data so pass is_live=false.
-                gc_consumer.consume(std::move(sr_garbage), current_tombstone, false);
-            });
+            if constexpr (collect_garbage<GCConsumer>()) {
+                _collector->consume_static_row([this, &gc_consumer, current_tombstone] (static_row&& sr_garbage) {
+                    partition_is_not_empty_for_gc_consumer(gc_consumer);
+                    // We are passing only dead (purged) data so pass is_live=false.
+                    gc_consumer.consume(std::move(sr_garbage), current_tombstone, false);
+                });
+            }
         } else {
             if (can_purge_tombstone(current_tombstone)) {
                 current_tombstone = {};
             }
         }
         _static_row_live = is_live;
-        if (is_live || !sr.empty()) {
-            partition_is_not_empty(consumer);
-            _stop = consumer.consume(std::move(sr), current_tombstone, is_live);
-        }
-        return _stop;
+        return {current_tombstone, is_live};
     }
 
-    template <typename Consumer, typename GCConsumer>
-    requires CompactedFragmentsConsumer<Consumer> && CompactedFragmentsConsumer<GCConsumer>
-    stop_iteration consume(clustering_row&& cr, Consumer& consumer, GCConsumer& gc_consumer) {
+    // Compacts cr in place; returns the tombstone and liveness to emit it with.
+    template <typename GCConsumer>
+    std::pair<row_tombstone, bool> compact(clustering_row& cr, GCConsumer& gc_consumer) {
         _validator(mutation_fragment_v2::kind::clustering_row, cr.position(), {});
         if (!sstable_compaction()) {
             _last_pos = cr.position();
@@ -495,7 +521,7 @@ public:
         auto t = cr.tomb();
         t.apply(current_tombstone);
 
-        if constexpr (sstable_compaction()) {
+        if constexpr (collect_garbage<GCConsumer>()) {
             _collector->start_collecting_clustering_row(cr.key());
         }
 
@@ -504,7 +530,7 @@ public:
             if (rt.tomb() <= current_tombstone) {
                 cr.remove_tombstone();
             } else if (can_purge_tombstone(rt)) {
-                if constexpr (sstable_compaction()) {
+                if constexpr (collect_garbage<GCConsumer>()) {
                     _collector->collect(rt);
                 }
                 cr.remove_tombstone();
@@ -512,9 +538,9 @@ public:
         }
         auto can_gc = make_can_gc_fn();
         auto gc_before = get_gc_before();
-        const bool marker_is_live = cr.marker().compact_and_expire(t.tomb(), _query_time, can_gc, gc_before, _collector.get());
+        const bool marker_is_live = cr.marker().compact_and_expire(t.tomb(), _query_time, can_gc, gc_before, collector<GCConsumer>());
         const auto res = cr.cells().compact_and_expire(_schema, column_kind::regular_column, t, _query_time, can_gc, gc_before, cr.marker(),
-                _collector.get());
+                collector<GCConsumer>());
         _stats.clustering_rows.add_row(res, marker_is_live);
         const auto is_live = res.is_live() || marker_is_live;
 
@@ -523,25 +549,89 @@ public:
         }
 
         if constexpr (sstable_compaction()) {
-            _collector->consume_clustering_row([this, &gc_consumer, t] (clustering_row&& cr_garbage) {
-                partition_is_not_empty_for_gc_consumer(gc_consumer);
-                // We are passing only dead (purged) data so pass is_live=false.
-                gc_consumer.consume(std::move(cr_garbage), t, false);
-            });
+            if constexpr (collect_garbage<GCConsumer>()) {
+                _collector->consume_clustering_row([this, &gc_consumer, t] (clustering_row&& cr_garbage) {
+                    partition_is_not_empty_for_gc_consumer(gc_consumer);
+                    // We are passing only dead (purged) data so pass is_live=false.
+                    gc_consumer.consume(std::move(cr_garbage), t, false);
+                });
+            }
         } else {
             if (can_purge_tombstone(t)) {
                 t = {};
             }
         }
+        return {t, is_live};
+    }
 
-        if (!cr.empty()) {
-            partition_is_not_empty(consumer);
-            _stop = consumer.consume(std::move(cr), t, is_live);
-        }
+    // Whether a compacted row is handed to the consumer.
+    static bool keep(const static_row& sr, bool is_live) {
+        return is_live || !sr.empty();
+    }
+    static bool keep(const clustering_row& cr, bool) {
+        return !cr.empty();
+    }
+
+    // Runs after the row is emitted, so that reaching the page limit overrides the consumer's stop.
+    stop_iteration count_clustering_row(bool is_live) {
         if (!sstable_compaction() && is_live && ++_rows_in_current_partition == _current_partition_limit) {
             _stop = stop_iteration::yes;
         }
         return _stop;
+    }
+
+public:
+    template <typename Consumer, typename GCConsumer>
+    requires CompactedFragmentsConsumer<Consumer> && CompactedFragmentsConsumer<GCConsumer>
+    stop_iteration consume(static_row&& sr, Consumer& consumer, GCConsumer& gc_consumer) {
+        auto [tomb, is_live] = compact(sr, gc_consumer);
+        if (keep(sr, is_live)) {
+            partition_is_not_empty(consumer);
+            _stop = consumer.consume(std::move(sr), tomb, is_live);
+        }
+        return _stop;
+    }
+
+    template <typename Consumer, typename GCConsumer>
+    requires CompactedFragmentsConsumer<Consumer> && CompactedFragmentsConsumer<GCConsumer>
+    stop_iteration consume(clustering_row&& cr, Consumer& consumer, GCConsumer& gc_consumer) {
+        auto [tomb, is_live] = compact(cr, gc_consumer);
+        if (keep(cr, is_live)) {
+            partition_is_not_empty(consumer);
+            _stop = consumer.consume(std::move(cr), tomb, is_live);
+        }
+        return count_clustering_row(is_live);
+    }
+
+    // Like the consume() overloads above, but compacts the row inside mf and hands mf on with it.
+    // mutate_as_*() re-accounts mf's memory on return, so mf is handed on only after that.
+    template <typename Consumer, typename GCConsumer>
+    requires FragmentReusingConsumer<Consumer> && CompactedFragmentsConsumer<GCConsumer>
+    stop_iteration consume(mutation_fragment_v2&& mf, Consumer& consumer, GCConsumer& gc_consumer) {
+        switch (mf.mutation_fragment_kind()) {
+        case mutation_fragment_v2::kind::static_row: {
+            std::pair<tombstone, bool> res;
+            mf.mutate_as_static_row(_schema, [&] (static_row& sr) { res = compact(sr, gc_consumer); });
+            auto&& sr = std::move(mf).as_static_row();
+            if (keep(sr, res.second)) {
+                partition_is_not_empty(consumer);
+                _stop = consumer.consume(std::move(mf), std::move(sr), res.first, res.second);
+            }
+            return _stop;
+        }
+        case mutation_fragment_v2::kind::clustering_row: {
+            std::pair<row_tombstone, bool> res;
+            mf.mutate_as_clustering_row(_schema, [&] (clustering_row& cr) { res = compact(cr, gc_consumer); });
+            auto&& cr = std::move(mf).as_clustering_row();
+            if (keep(cr, res.second)) {
+                partition_is_not_empty(consumer);
+                _stop = consumer.consume(std::move(mf), std::move(cr), res.first, res.second);
+            }
+            return count_clustering_row(res.second);
+        }
+        default:
+            utils::on_internal_error(fmt::format("compact_mutation_state: cannot compact a {} fragment in place", mf.mutation_fragment_kind()));
+        }
     }
 
     template <typename Consumer, typename GCConsumer>
@@ -647,6 +737,7 @@ public:
             gc_clock::time_point query_time,
             partition_region next_fragment_region,
             Consumer& consumer) {
+        static_assert(!sstable_compaction(), "Paging is not supported for sstable compaction.");
         _empty_partition = true;
         _partition_is_live = false;
         _static_row_live = false;
@@ -704,6 +795,7 @@ public:
     /// If the currently compacted partition is exhausted a disengaged optional
     /// is returned -- in this case there is no state to detach.
     std::optional<detached_compaction_state> detach_state() && {
+        static_assert(!sstable_compaction(), "Paging is not supported for sstable compaction.");
         // If we exhausted the partition, there is no need to detach-restore the
         // compaction state.
         // We exhausted the partition if `consume_partition_end()` was called
