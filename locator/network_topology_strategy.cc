@@ -482,11 +482,12 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
     struct node_load {
         locator::host_id host;
         double load;
+        bool eligible;
     };
-    // for sorting in descending load order
-    // (in terms of load)
+    // for sorting ineligible nodes first, then in descending load order,
+    // since we allocate from the back
     auto node_load_cmp = [] (const node_load& a, const node_load& b) {
-        return a.load > b.load;
+        return std::tie(a.eligible, b.load) < std::tie(b.eligible, a.load);
     };
 
     struct rack_candidates {
@@ -512,10 +513,11 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
             if (!node.get().is_normal() || node.get().is_draining()) {
                 continue;
             }
+            bool eligible = node.get().is_eligible_for_new_replicas();
             const auto& host_id = node.get().host_id();
             if (!existing.contains(host_id)) {
                 // FIXME: https://github.com/scylladb/scylladb/issues/26366
-                candidate.nodes.emplace_back(host_id, load.get_real_avg_shard_load(host_id));
+                candidate.nodes.emplace_back(host_id, load.get_real_avg_shard_load(host_id), eligible);
             }
         }
         if (candidate.nodes.empty()) {
@@ -526,8 +528,8 @@ future<tablet_replica_set> network_topology_strategy::add_tablets_in_dc(schema_p
             // we skip it in the beginning of the loop body
             continue;
         }
-        // Sort candidate nodes in each rack in descending load order
-        // so we want to allocate first from the least loaded nodes.
+        // Sort candidate nodes in each rack so that we allocate first from
+        // the least loaded eligible nodes.
         // Do shuffle + stable_sort to shuffle nodes with equal load.
         std::shuffle(candidate.nodes.begin(), candidate.nodes.end(), rnd_engine);
         std::stable_sort(candidate.nodes.begin(), candidate.nodes.end(), node_load_cmp);
