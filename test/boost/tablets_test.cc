@@ -3069,6 +3069,78 @@ SEASTAR_THREAD_TEST_CASE(test_rack_list_conversion) {
     }).get();
 }
 
+// Co-location for a rack-list conversion must not move replicas to a draining node,
+// even when it is the least loaded node of the target rack. The test converts a
+// keyspace from RF 2 to [rack1, rack3], so that every replica in rack2 must move to
+// rack3, which has a draining node and an eligible one. It then checks that no move
+// targets the draining node. The planner starts every node at zero load and
+// alternates moves between the nodes of the rack, so with several tablets to move,
+// the draining node would get at least one without the fix. The source replicas sit
+// on different shards, so that the per-shard streaming cap does not hold back the
+// moves.
+//
+// Reproducer for SCYLLADB-6917.
+SEASTAR_THREAD_TEST_CASE(test_rack_list_conversion_skips_draining_nodes) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+
+        auto dc1 = topo.dc();
+        auto rack1 = topo.rack();
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto rack2 = topo.start_new_rack();
+        auto host2 = topo.add_node(node_state::normal, 4);
+        auto rack3 = topo.start_new_rack();
+        auto host3 = topo.add_node(node_state::normal, 1);
+        auto draining = topo.add_node(node_state::normal, 1);
+
+        auto ks_name = add_keyspace(e, {{dc1, 2}}, 4);
+        auto table1 = add_table(e, ks_name).get();
+
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tablet_map tmap(4);
+            shard_id shard = 0;
+            for (auto tid : tmap.tablet_ids()) {
+                tmap.set_tablet(tid, tablet_info {
+                    tablet_replica_set {
+                        tablet_replica{host1, 0},
+                        tablet_replica{host2, shard++},
+                    }
+                });
+            }
+            tmeta.set_tablet_map(table1, std::move(tmap));
+            co_return;
+        });
+
+        topo.add_draining_request(draining);
+
+        auto id = utils::UUID_gen::get_time_UUID();
+        auto rf_change_data_cql = format("{{'replication:class': 'NetworkTopologyStrategy', 'replication:{}:0': '{}', 'replication:{}:1': '{}'}}",
+            dc1, rack1.rack, dc1, rack3.rack);
+        e.execute_cql(format("INSERT INTO system.topology_requests (id, request_type, done, new_keyspace_rf_change_ks_name, new_keyspace_rf_change_data) VALUES ({}, 'keyspace_rf_change', False, '{}', {})",
+            id, ks_name, rf_change_data_cql)).get();
+        auto& stm = e.shared_token_metadata().local();
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+        auto& talloc = e.get_tablet_allocator().local();
+        talloc.set_load_stats(topo.get_load_stats());
+        auto& sys_ks = e.get_system_keyspace().local();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        topology.paused_rf_change_requests.insert(id);
+        migration_plan plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks).get();
+
+        bool colocated = false;
+        for (auto& mig : plan.migrations()) {
+            testlog.info("Migration: {}", mig);
+            BOOST_REQUIRE(mig.dst);
+            BOOST_REQUIRE_NE(mig.dst->host, draining);
+            if (mig.src && mig.src->host == host2) {
+                BOOST_REQUIRE_EQUAL(mig.dst->host, host3);
+                colocated = true;
+            }
+        }
+        BOOST_REQUIRE(colocated);
+    }).get();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_tablet_map_layout) {
     auto cfg = cql_test_config{};
     cfg.db_config->tablets_per_shard_goal.set(10000); // Inhibit scaling-down of the count.
@@ -3268,6 +3340,58 @@ SEASTAR_THREAD_TEST_CASE(test_rf_change_respects_source_streaming_concurrency) {
             }
         }
         BOOST_REQUIRE_EQUAL(rebuilds, 1);
+    }).get();
+}
+
+// A multi-RF change must not rebuild tablet replicas onto a draining node, even
+// when it is the least loaded node of the added rack. The test adds a second DC to
+// a keyspace, since only RF changes that add or remove whole DCs take the multi-RF
+// path. The new DC has a draining node and an eligible one, and the test checks
+// that every rebuild targets the eligible node. A filler keyspace in the new DC
+// gives the draining node a tablet, so that the balancer does not treat the node
+// as already drained and postpone the extension.
+//
+// Reproducer for SCYLLADB-6917.
+SEASTAR_THREAD_TEST_CASE(test_multi_rf_change_skips_draining_nodes) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+
+        auto src_rack = topo.rack();
+        topo.add_node(node_state::normal, 1);
+        auto dst_rack = topo.start_new_dc();
+        // dst_host has spare shards for both the drain and the rebuild, under the per-shard write cap.
+        auto dst_host = topo.add_node(node_state::normal, 4);
+        // More shards make the draining node the least loaded target.
+        auto draining = topo.add_node(node_state::normal, 8);
+
+        auto ks_name = add_keyspace_racks(e, {{src_rack.dc, {src_rack.rack}}}, 4);
+        add_table(e, ks_name).get();
+
+        auto filler_ks = add_keyspace_racks(e, {{dst_rack.dc, {dst_rack.rack}}}, 4);
+        auto filler = add_table(e, filler_ks).get();
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tablet_map tmap(4);
+            for (auto tid : tmap.tablet_ids()) {
+                auto replica = tid == tmap.first_tablet() ? tablet_replica{draining, 0} : tablet_replica{dst_host, shard_id(tid.id - 1)};
+                tmap.set_tablet(tid, tablet_info{tablet_replica_set{replica}});
+            }
+            tmeta.set_tablet_map(filler, std::move(tmap));
+            co_return;
+        });
+
+        topo.add_draining_request(draining);
+
+        migration_plan plan = balance_during_rf_change(e, topo, ks_name, {{src_rack.dc, {src_rack.rack}}}, {{dst_rack.dc, {dst_rack.rack}}});
+
+        unsigned rebuilds = 0;
+        for (auto& mig : plan.migrations()) {
+            testlog.info("Migration: {}", mig);
+            if (mig.kind == locator::tablet_transition_kind::rebuild_v2) {
+                BOOST_REQUIRE_EQUAL(mig.dst->host, dst_host);
+                rebuilds++;
+            }
+        }
+        BOOST_REQUIRE_GT(rebuilds, 0);
     }).get();
 }
 
@@ -3873,6 +3997,134 @@ SEASTAR_THREAD_TEST_CASE(test_replica_allocation_with_rack_list_rf) {
                    {{dc2, rack_list{rack4.rack}}},
                    {{dc1, rack_list{rack1.rack, rack2.rack, rack3.rack}}, {dc2, rack_list{rack4.rack}}}),
         exceptions::configuration_exception);
+    }, cfg).get();
+}
+
+// Tablet replica placement for rack-list RF must avoid excluded and draining nodes,
+// even when they are the least loaded nodes of their rack. The test adds a rack with
+// ALTER KEYSPACE and creates a table, then checks that no new replica lands on such a
+// node. It also checks that a rack whose only node is excluded still gets its replica.
+//
+// Reproducer for SCYLLADB-6917.
+SEASTAR_THREAD_TEST_CASE(test_rack_list_allocation_skips_ineligible_nodes) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto dc = topo.dc();
+        auto rack1 = topo.rack();
+        auto rack2 = topo.start_new_rack();
+        auto rack3 = topo.start_new_rack();
+
+        topo.add_node(node_state::normal, 1, rack1);
+        topo.add_node(node_state::normal, 1, rack2);
+        // More shards make the ineligible nodes the least loaded ones.
+        auto excluded = topo.add_node(node_state::normal, 8, rack2);
+        auto draining = topo.add_node(node_state::normal, 8, rack2);
+        auto lost = topo.add_node(node_state::normal, 1, rack3);
+
+        auto ks1 = add_keyspace_racks(e, {{dc, {rack1.rack}}}, 8);
+        auto table1 = add_table(e, ks1).get();
+        auto ks2 = add_keyspace_racks(e, {{dc, {rack1.rack, rack3.rack}}}, 8);
+
+        e.get_storage_service().local().mark_excluded({excluded, lost}).get();
+        topo.add_draining_request(draining);
+        std::set<host_id> bad_nodes{excluded, draining};
+
+        auto tablet_map_of = [&] (table_id table) {
+            return e.local_token_metadata_ptr()->tablets().get_tablet_map(table).clone_gently().get();
+        };
+        auto tmptr = e.local_token_metadata_ptr();
+        auto& tm_topo = tmptr->get_topology();
+
+        // ALTER KEYSPACE from [rack1] to [rack1, rack2].
+        auto [new_tablet_map, new_opts] = alter_replication(e, ks1, table1, {{dc, rack_list{rack1.rack, rack2.rack}}});
+        check_rack_list(tm_topo, new_tablet_map, dc, {rack1.rack, rack2.rack}, bad_nodes);
+
+        // CREATE TABLE.
+        auto ks3 = add_keyspace_racks(e, {{dc, {rack1.rack, rack2.rack}}}, 8);
+        auto table3 = add_table(e, ks3).get();
+        check_rack_list(tm_topo, tablet_map_of(table3), dc, {rack1.rack, rack2.rack}, bad_nodes);
+
+        // A rack with no eligible node falls back to an ineligible one.
+        auto table2 = add_table(e, ks2).get();
+        check_rack_list(tm_topo, tablet_map_of(table2), dc, {rack1.rack, rack3.rack});
+    }, tablet_cql_test_config()).get();
+}
+
+// Tablet replica placement for numeric RF must avoid excluded and draining nodes,
+// even when they are the least loaded nodes of their rack. The test raises RF with
+// ALTER KEYSPACE and creates a table, then checks that no new replica lands on such
+// a node.
+//
+// Reproducer for SCYLLADB-6917.
+SEASTAR_THREAD_TEST_CASE(test_numeric_rf_allocation_skips_ineligible_nodes) {
+    auto cfg = tablet_cql_test_config();
+    // Keep numeric RF, which RF-rack-valid keyspaces would expand to rack lists.
+    cfg.db_config->rf_rack_valid_keyspaces.set(false);
+
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto dc = topo.dc();
+
+        topo.add_node(node_state::normal, 1);
+        topo.add_node(node_state::normal, 1);
+
+        // Create the keyspace before the ineligible nodes join, so that they hold no replicas.
+        auto ks1 = add_keyspace(e, {{dc, 1}}, 8);
+        auto table1 = add_table(e, ks1).get();
+
+        // More shards make the ineligible nodes the least loaded ones.
+        auto excluded = topo.add_node(node_state::normal, 8);
+        auto draining = topo.add_node(node_state::normal, 8);
+        e.get_storage_service().local().mark_excluded({excluded}).get();
+        topo.add_draining_request(draining);
+
+        auto check_replicas = [&] (const tablet_map& tmap, size_t rf, std::set<host_id> bad_nodes) {
+            tmap.for_each_tablet([&] (tablet_id tid, const tablet_info& tinfo) {
+                BOOST_REQUIRE_EQUAL(tinfo.replicas.size(), rf);
+                for (auto& r : tinfo.replicas) {
+                    BOOST_REQUIRE(!bad_nodes.contains(r.host));
+                }
+                return make_ready_future<>();
+            }).get();
+        };
+        auto tablet_map_of = [&] (table_id table) {
+            return e.local_token_metadata_ptr()->tablets().get_tablet_map(table).clone_gently().get();
+        };
+
+        // ALTER KEYSPACE from RF 1 to RF 2.
+        auto [new_tablet_map, new_opts] = alter_replication(e, ks1, table1, {{dc, sstring("2")}});
+        check_replicas(new_tablet_map, 2, {excluded, draining});
+
+        // CREATE TABLE.
+        auto ks2 = add_keyspace(e, {{dc, 2}}, 8);
+        auto table2 = add_table(e, ks2).get();
+        check_replicas(tablet_map_of(table2), 2, {excluded, draining});
+    }, cfg).get();
+}
+
+// Tablet replica placement for numeric RF must still spread replicas across racks
+// before preferring eligible nodes. The test creates a table with RF 2 over two
+// racks, where the second rack has only an excluded node, then checks that every
+// tablet still gets a replica in each rack.
+SEASTAR_THREAD_TEST_CASE(test_numeric_rf_allocation_spreads_across_racks_first) {
+    auto cfg = tablet_cql_test_config();
+    // Keep numeric RF, which RF-rack-valid keyspaces would expand to rack lists.
+    cfg.db_config->rf_rack_valid_keyspaces.set(false);
+
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+        auto dc = topo.dc();
+        auto rack1 = topo.rack();
+        auto rack2 = topo.start_new_rack();
+        topo.add_node(node_state::normal, 1, rack1);
+        topo.add_node(node_state::normal, 1, rack1);
+        auto excluded = topo.add_node(node_state::normal, 1, rack2);
+        e.get_storage_service().local().mark_excluded({excluded}).get();
+
+        auto ks = add_keyspace(e, {{dc, 2}}, 8);
+        auto table = add_table(e, ks).get();
+        auto tmptr = e.local_token_metadata_ptr();
+        check_rack_list(tmptr->get_topology(), tmptr->tablets().get_tablet_map(table), dc, {rack1.rack, rack2.rack});
     }, cfg).get();
 }
 
