@@ -26,12 +26,14 @@
 #include <seastar/core/shard_id.hh>
 #include <seastar/core/on_internal_error.hh>
 #include <seastar/coroutine/maybe_yield.hh>
+#include <boost/range/irange.hpp>
 
 #include "compaction/compaction_garbage_collector.hh"
 #include "compaction/exceptions.hh"
 #include "dht/i_partitioner.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/sstables.hh"
+#include "sstables/hyperloglog.hh"
 #include "sstables/sstable_writer.hh"
 #include "sstables/progress_monitor.hh"
 #include "sstables/sstables_manager.hh"
@@ -591,6 +593,11 @@ protected:
     uint64_t _compacting_data_file_size = 0;
     api::timestamp_type _compacting_max_timestamp = api::min_timestamp;
     uint64_t _estimated_partitions = 0;
+    // Inputs that are actually compacted (not fully expired), for the cardinality sketches.
+    std::vector<sstables::shared_sstable> _estimate_inputs;
+    // distinct/sum partition count of the inputs; < 1 only when the sketches show overlap.
+    double _overlap_ratio = 1.0;
+    bool _overlap_ratio_resolved = false;
     double _estimated_droppable_tombstone_ratio = 0;
     uint64_t _bloom_filter_checks = 0;
     combined_reader_statistics _reader_statistics;
@@ -695,9 +702,87 @@ protected:
     virtual uint64_t partitions_per_sstable() const {
         // some tests use _max_sstable_size == 0 for force many one partition per sstable
         auto max_sstable_size = std::max<uint64_t>(_max_sstable_size, 1);
-        uint64_t estimated_sstables = std::max(1UL, uint64_t(ceil(double(_compacting_data_file_size) / max_sstable_size)));
-        return std::min(uint64_t(ceil(double(_estimated_partitions) / estimated_sstables)),
-                        _table_s.get_compaction_strategy().adjust_partition_estimate(_ms_metadata, _estimated_partitions, _schema));
+        const uint64_t windowed = _table_s.get_compaction_strategy().adjust_partition_estimate(_ms_metadata, _estimated_partitions, _schema);
+        // Keys repeat in every TWCS window the output is split into, so the distinct count doesn't apply.
+        const double ratio = windowed < _estimated_partitions ? 1.0 : _overlap_ratio;
+        // Scale size and count alike, so the per-output share of distinct keys stays right.
+        // The scaled size is an estimate: the margin keeps sketch error near a multiple of max_sstable_size
+        // from adding an output (which would shrink the filters); undercounting outputs only errs larger.
+        const double margin = ratio < 1.0 ? 1.1 : 1.0;
+        uint64_t estimated_sstables = std::max(1UL, uint64_t(ceil(double(_compacting_data_file_size) * ratio / margin / max_sstable_size)));
+        return std::min(uint64_t(ceil(double(_estimated_partitions) * ratio / estimated_sstables)), windowed);
+    }
+
+    // Whether the output filter is sized from _estimated_partitions.
+    virtual bool uses_estimated_partitions() const {
+        return true;
+    }
+
+    static constexpr size_t max_sketch_inputs = 1024;
+    static constexpr size_t sketch_read_concurrency = 16;
+
+    // Overlapping inputs share keys, so the plain sum overcounts: derive the distinct/sum ratio from the
+    // inputs' cardinality sketches. Called in a seastar thread, with the first output sstable.
+    void resolve_overlap_ratio(const sstables::shared_sstable& output) {
+        if (std::exchange(_overlap_ratio_resolved, true)) {
+            return;
+        }
+        // Don't pin the inputs: incremental compaction releases them as they are consumed.
+        const auto inputs = std::exchange(_estimate_inputs, {});
+        // mt/ms build their filter after writing, from the actual count.
+        if (inputs.size() < 2 || !uses_estimated_partitions() || !sstables::has_summary_and_index(output->get_version())) {
+            return;
+        }
+        // Reading one Statistics.db per input delays the first write; skip it for huge compactions.
+        if (inputs.size() > max_sketch_inputs) {
+            log_debug("Not merging cardinality sketches of {} inputs (max {}), using the sum of key counts", inputs.size(), max_sketch_inputs);
+            return;
+        }
+        try {
+            std::optional<hll::HyperLogLog> merged;
+            uint64_t sum = 0;
+            uint64_t largest = 0;
+            for (size_t i = 0; i < inputs.size(); i += sketch_read_concurrency) {
+                if (_cdata.is_stop_requested()) [[unlikely]] {
+                    throw compaction_stopped_exception(_schema->ks_name(), _schema->cf_name(), _cdata.stop_requested);
+                }
+                const size_t n = std::min(sketch_read_concurrency, inputs.size() - i);
+                std::vector<std::optional<hll::HyperLogLog>> cards(n);
+                parallel_for_each(boost::irange<size_t>(0, n), [&] (size_t j) -> future<> {
+                    cards[j] = co_await inputs[i + j]->read_cardinality_estimator();
+                }).get();
+                for (size_t j = 0; j < n; j++) {
+                    auto& sst = inputs[i + j];
+                    auto& card = cards[j];
+                    // Pre-p=10 sketches (b=4, ~26% error) would undersize filters; mixed precisions can't merge.
+                    if (!card || card->registerSize() != (1u << hll::cardinality_precision)) {
+                        log_debug("Sstable {} has no usable cardinality sketch, using the sum of key counts", sst->get_filename());
+                        return;
+                    }
+                    sum += sst->get_estimated_key_count();
+                    largest = std::max(largest, sst->get_estimated_key_count());
+                    if (merged) {
+                        merged->merge(*card);
+                    } else {
+                        merged = std::move(card);
+                    }
+                }
+            }
+            // The union is at least as large as its biggest member.
+            const double distinct = std::max(merged->estimate(), double(largest));
+            // Trust the sketch only when it shows real overlap: for disjoint inputs its error would bias the exact sum low.
+            if (distinct < 0.9 * double(sum)) {
+                _overlap_ratio = distinct / double(sum);
+            }
+        } catch (const seastar::abort_requested_exception&) {
+            throw;
+        } catch (const seastar::gate_closed_exception&) {
+            throw;
+        } catch (const compaction_stopped_exception&) {
+            throw;
+        } catch (...) {
+            log_debug("Cardinality sketches unusable, using the sum of key counts: {}", std::current_exception());
+        }
     }
 
     void setup_new_sstable(sstables::shared_sstable& sst) {
@@ -767,8 +852,9 @@ protected:
         return bool(_sstable_set) && _table_s.tombstone_gc_enabled();
     }
 
-    compaction_writer create_gc_compaction_writer(sstables::run_id gc_run) const {
+    compaction_writer create_gc_compaction_writer(sstables::run_id gc_run) {
         auto sst = _sstable_creator(this_shard_id());
+        resolve_overlap_ratio(sst);
 
         auto monitor = std::make_unique<compaction_write_monitor>(sst, _table_s, maximum_timestamp(), _sstable_level);
         sstables::sstable_writer_config cfg = _table_s.configure_writer("garbage_collection");
@@ -929,10 +1015,10 @@ private:
             compaction_size += sst->data_size();
             // We also capture the sstable, so we keep it alive while the read isn't done
             ssts->insert(sst);
-            // FIXME: If the sstables have cardinality estimation bitmaps, use that
-            // for a better estimate for the number of partitions in the merged
-            // sstable than just adding up the lengths of individual sstables.
             _estimated_partitions += sst->get_estimated_key_count();
+            if (uses_estimated_partitions()) {
+                _estimate_inputs.push_back(sst);
+            }
             sum_of_estimated_droppable_tombstone_ratio += sst->estimate_droppable_tombstone_ratio(gc_clock::now(), get_tombstone_gc_state(), _schema);
             _compacting_data_file_size += sst->ondisk_data_size();
             _compacting_max_timestamp = std::max(_compacting_max_timestamp, sst->get_stats_metadata().max_timestamp);
@@ -1361,6 +1447,7 @@ public:
     virtual compaction_writer create_compaction_writer(const dht::decorated_key& dk, sstables::run_id run_identifier) override {
         auto sst = _sstable_creator(this_shard_id());
         setup_new_sstable(sst);
+        resolve_overlap_ratio(sst);
 
         auto monitor = std::make_unique<compaction_write_monitor>(sst, _table_s, maximum_timestamp(), _sstable_level);
         sstables::sstable_writer_config cfg = make_sstable_writer_config(_type, run_identifier);
@@ -1593,6 +1680,7 @@ public:
     virtual compaction_writer create_compaction_writer(const dht::decorated_key& dk, sstables::run_id run_identifier) override {
         auto sst = _sstable_creator(this_shard_id());
         setup_new_sstable(sst);
+        resolve_overlap_ratio(sst);
 
         sstables::sstable_writer_config cfg = make_sstable_writer_config(compaction_type::Reshape, run_identifier);
         return compaction_writer{sst->get_writer(*_schema, partitions_per_sstable(), cfg, get_encoding_stats()), sst};
@@ -1651,6 +1739,10 @@ public:
 
     bool use_interposer_consumer() const override {
         return true;
+    }
+
+    bool uses_estimated_partitions() const override {
+        return false;
     }
 
     std::string_view report_start_desc() const override {
@@ -2120,6 +2212,10 @@ public:
     }
 
     ~resharding_compaction() { }
+
+    bool uses_estimated_partitions() const override {
+        return false;
+    }
 
     // Use reader that makes sure no non-local mutation will not be filtered out.
     mutation_reader make_sstable_reader(schema_ptr s,
