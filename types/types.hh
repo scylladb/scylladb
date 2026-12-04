@@ -536,6 +536,10 @@ public:
     /// integers and floating point of all sizes, decimal and varint.
     bool is_arithmetic() const;
     bool is_string() const;
+    /// True if an empty serialized value deserializes to a regular native value
+    /// False where it is only an "empty" marker with no native representation
+    /// or is invalid (counters, collections, vectors).
+    bool has_native_empty_value() const;
     bool is_collection() const;
     bool is_map() const { return _kind == kind::map; }
     bool is_set() const { return _kind == kind::set; }

@@ -874,6 +874,23 @@ bool abstract_type::is_string() const {
     return visit(*this, visitor{});
 }
 
+namespace {
+struct has_native_empty_value_visitor {
+    bool operator()(const reversed_type_impl& t) { return t.underlying_type()->has_native_empty_value(); }
+    // Types where an empty serialized value deserializes to a regular value.
+    bool operator()(const string_type_impl&) { return true; }
+    bool operator()(const bytes_type_impl&) { return true; }
+    bool operator()(const empty_type_impl&) { return true; }
+    bool operator()(const tuple_type_impl&) { return true; }  // all fields null; also user types
+    // Kinds not listed answer false: empty is a marker (int, uuid...) or invalid (counters, collections, vectors).
+    bool operator()(const abstract_type&) { return false; }
+};
+}
+
+bool abstract_type::has_native_empty_value() const {
+    return visit(*this, has_native_empty_value_visitor{});
+}
+
 template<typename Predicate>
 requires CanHandleAllTypes<Predicate>
 static bool find(const abstract_type& t, const Predicate& f) {
