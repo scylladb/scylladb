@@ -434,6 +434,9 @@ public:
 
     virtual future<compaction_reenabler> disable_compaction(logstor_group&) = 0;
     virtual compaction_reenabler disable_compaction_no_wait(logstor_group&) = 0;
+
+    // See schema_table_size_estimator.
+    virtual size_t schema_table_size_estimate(table_id) const noexcept = 0;
 };
 
 // A compaction group in logstor.
