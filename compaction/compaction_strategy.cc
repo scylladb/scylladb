@@ -499,10 +499,10 @@ public:
     }
 };
 
-leveled_compaction_strategy::leveled_compaction_strategy(const std::map<sstring, sstring>& options)
+leveled_compaction_strategy::leveled_compaction_strategy(const std::map<sstring, sstring>& options, const strategy_options_defaults& defaults)
         : compaction_strategy_impl(options)
         , _max_sstable_size_in_mb(calculate_max_sstable_size_in_mb(compaction_strategy_impl::get_value(options, SSTABLE_SIZE_OPTION)))
-        , _ics_options(options)
+        , _ics_options(options, defaults)
 {
 }
 
@@ -544,10 +544,10 @@ leveled_compaction_strategy::calculate_max_sstable_size_in_mb(std::optional<sstr
     return max_size;
 }
 
-time_window_compaction_strategy::time_window_compaction_strategy(const std::map<sstring, sstring>& options)
+time_window_compaction_strategy::time_window_compaction_strategy(const std::map<sstring, sstring>& options, const strategy_options_defaults& defaults)
     : compaction_strategy_impl(options)
     , _options(options)
-    , _ics_options(options)
+    , _ics_options(options, defaults)
     , _fragment_size(incremental_compaction_strategy::parse_fragment_size(options))
 {
     if (!options.contains(TOMBSTONE_COMPACTION_INTERVAL_OPTION) && !options.contains(TOMBSTONE_THRESHOLD_OPTION)) {
@@ -672,7 +672,8 @@ static void warn_about_deprecated_cold_reads_to_omit(compaction_strategy_type st
     }
 }
 
-compaction_strategy make_compaction_strategy(compaction_strategy_type strategy, const std::map<sstring, sstring>& options) {
+compaction_strategy make_compaction_strategy(compaction_strategy_type strategy, const std::map<sstring, sstring>& options,
+        const strategy_options_defaults& defaults) {
     ::shared_ptr<compaction_strategy_impl> impl;
 
     warn_about_deprecated_cold_reads_to_omit(strategy, options);
@@ -682,10 +683,10 @@ compaction_strategy make_compaction_strategy(compaction_strategy_type strategy, 
         impl = ::make_shared<null_compaction_strategy>();
         break;
     case compaction_strategy_type::leveled:
-        impl = ::make_shared<leveled_compaction_strategy>(options);
+        impl = ::make_shared<leveled_compaction_strategy>(options, defaults);
         break;
     case compaction_strategy_type::time_window:
-        impl = ::make_shared<time_window_compaction_strategy>(options);
+        impl = ::make_shared<time_window_compaction_strategy>(options, defaults);
         break;
     case compaction_strategy_type::in_memory:
         compaction_strategy_logger.warn(
@@ -700,7 +701,7 @@ compaction_strategy make_compaction_strategy(compaction_strategy_type strategy, 
         // space amplification. See scylladb/scylladb#22306.
         [[fallthrough]];
     case compaction_strategy_type::incremental:
-        impl = ::make_shared<incremental_compaction_strategy>(options);
+        impl = ::make_shared<incremental_compaction_strategy>(options, defaults);
         break;
     default:
         throw std::runtime_error("strategy not supported");

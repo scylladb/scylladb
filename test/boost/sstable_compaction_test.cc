@@ -8090,4 +8090,52 @@ SEASTAR_TEST_CASE(test_compaction_output_is_not_leaked_when_attach_fails) {
     });
 }
 
+// The default of min_sstable_size can be provided by the caller, and it is used only
+// when the option isn't set explicitly.
+SEASTAR_TEST_CASE(test_size_tiering_with_provided_default_min_sstable_size) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "tests", "default_min_sstable_size")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type)
+                .build();
+
+        auto make_sstable = [&] (uint64_t data_size) {
+            auto sst = env.make_sstable(s, "/nowhere/in/particular", env.new_generation(), sstable_version_types::md, big);
+            auto keys = tests::generate_partition_keys(2, s, local_shard_only::yes);
+            sstables::test(sst).set_values(keys[0].key(), keys[1].key(), stats_metadata{}, data_size);
+            // Old enough not to be considered a recently written tiny sstable.
+            sstables::test(sst).set_data_file_write_time(db_clock::now() - std::chrono::hours(24));
+            return sst;
+        };
+
+        // Both sstables are smaller than the built-in default min_sstable_size (50M),
+        // and the large one is larger than a provided default of 4M.
+        auto small_sst = make_sstable(1 * 1024 * 1024);
+        auto large_sst = make_sstable(40 * 1024 * 1024);
+
+        std::vector<sstables::frozen_sstable_run> runs = {
+            make_lw_shared<const sstables::sstable_run>(sstables::sstable_run(small_sst)),
+            make_lw_shared<const sstables::sstable_run>(sstables::sstable_run(large_sst)),
+        };
+
+        auto expect_buckets = [&] (unsigned expected_bucket_count, const compaction::strategy_options_defaults& defaults,
+                const std::map<sstring, sstring>& options = {}) {
+            compaction::incremental_compaction_strategy_options ics_options(options, defaults);
+            auto ics_buckets = compaction::incremental_compaction_strategy::get_buckets(runs, ics_options);
+            BOOST_REQUIRE_EQUAL(ics_buckets.size(), expected_bucket_count);
+        };
+
+        // With the built-in default, both sstables are considered tiny, so they are
+        // put in the same tier.
+        expect_buckets(1, {});
+
+        // With a default smaller than the large sstable, it is tiered by its size,
+        // apart from the small one.
+        expect_buckets(2, {.min_sstable_size = 4 * 1024 * 1024});
+
+        // An explicitly configured min_sstable_size overrides the provided default.
+        expect_buckets(1, {.min_sstable_size = 4 * 1024 * 1024}, {{ "min_sstable_size", "52428800" }});
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()

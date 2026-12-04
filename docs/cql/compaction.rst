@@ -168,8 +168,23 @@ The following options only apply to IncrementalCompactionStrategy:
 
 =====
 
-``min_sstable_size`` (default: 50)
-   All SSTables smaller than this number of megabytes are eligible to be put into the same bucket, provided they are at least ``min_sstable_age`` old.
+``min_sstable_size`` (default: 52,428,800 for tables that use vnodes, 4,194,304 for tables that use tablets)
+   All SSTables smaller than this number of bytes are eligible to be put into the same bucket, provided they are at least ``min_sstable_age`` old.
+
+   The option is meant to capture the SSTables that are too small to be tiered by their size, rather than the ones a full memtable
+   is flushed into. A table that uses tablets has a memtable per tablet replica, each flushed into SSTables that are smaller than
+   those of a table that uses vnodes, which has a single memtable per shard. Hence the smaller default.
+
+   The defaults are the :ref:`cluster configuration <cluster-config>` options ``vnodes_min_sstable_size`` and
+   ``tablets_min_sstable_size``, which can be set for the whole cluster, for a keyspace, or for a table. For example,
+   on nodes with much more, or much less, memory per shard than 8 GiB, or with a ``tablets_per_shard_goal`` other than
+   the default, the memtables are flushed at a different size, and the default can be adjusted accordingly:
+
+   .. code-block:: cql
+
+      ALTER CLUSTER WITH tablets_min_sstable_size = 8388608;
+
+   A ``min_sstable_size`` set in the table's compaction options takes precedence over both.
 
    Unlike Apache Cassandra, scylla uses **uncompressed** size when bucketing similar-sized tiers together.
    Since compaction works on uncompressed data, SSTables containing similar amounts of data should be compacted together, even when they have different compression ratios.

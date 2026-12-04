@@ -24,6 +24,7 @@
 #include <seastar/core/smp.hh>
 #include <seastar/core/thread.hh>
 
+#include "compaction/compaction_strategy_type.hh"
 #include "gms/feature_service.hh"
 #include "types/types.hh"
 #include "utils/chunked_string.hh"
@@ -125,6 +126,30 @@ constexpr std::array registry_options = {
         .default_value = int64_t{32},
         // 0 would reject every collection, tuple, vector and user type.
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<unsigned>::max()},
+    },
+    // The defaults of the min_sstable_size compaction option, which a table uses when the
+    // option isn't set in its schema. The sstables flushed from the memtables of a table
+    // shouldn't fall below it, and their size differs by how the table's data is
+    // distributed: a table that uses vnodes has a single memtable per shard, while one that
+    // uses tablets has a memtable per tablet replica, each getting a fraction of the shard's
+    // memtable memory. Hence an option for each kind, resolved per table.
+    option{
+        .name = option_name::vnodes_min_sstable_size,
+        .description = "Default value, in bytes, of the min_sstable_size compaction option for tables that use vnodes. It applies to a table that does not set min_sstable_size in its compaction options",
+        .scopes = table_oriented_scopes,
+        .default_value = int64_t(compaction::default_min_sstable_size),
+        .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
+    },
+    option{
+        .name = option_name::tablets_min_sstable_size,
+        .description = "Default value, in bytes, of the min_sstable_size compaction option for tables that use tablets. It applies to a table that does not set min_sstable_size in its compaction options",
+        .scopes = table_oriented_scopes,
+        // On a shard with 8 GiB of memory, flushing starts when the memtables hold about
+        // 1.2 GiB, which the default goal of 100 tablet replicas per shard, exceeded by up
+        // to 2x, divides into memtables of about 8 MiB. Half of that keeps the sstables
+        // they are flushed into above the threshold.
+        .default_value = int64_t(4) * 1024 * 1024,
+        .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
     },
 };
 
