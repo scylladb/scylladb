@@ -27,7 +27,6 @@ struct code {
 /// Estimated squared L2 distance between a query and an encoded vector.
 struct estimate {
     float distance;
-    float error_bound;
 };
 
 /// Maps vectors into the tree space (normalized for cosine, randomly rotated)

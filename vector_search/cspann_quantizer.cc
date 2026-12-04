@@ -214,7 +214,7 @@ std::vector<estimate> quantizer::estimate_all(std::span<const float> centroid, s
         auto estimator = (2.0f * sum_set_bits(c.bits, unit) - unit_sum) / sqrt_dims * c.inv_dot;
         auto multiplier = c.centroid_distance * query_distance;
         auto distance = c.centroid_distance * c.centroid_distance + query_distance * query_distance - 2.0f * multiplier * estimator;
-        result.push_back(estimate{std::max(distance, 0.0f), 2.0f * multiplier / sqrt_dims});
+        result.push_back(estimate{std::max(distance, 0.0f)});
     }
     return result;
 }
