@@ -94,21 +94,6 @@ auto parse_service_uri(std::string_view uri_) -> std::optional<uri> {
     return {{schema, host, *port}};
 }
 
-auto decode_error_message(const std::vector<seastar::temporary_buffer<char>>& content) -> sstring {
-    auto body = vector_search::response_content_to_sstring(content);
-    auto json = rjson::try_parse(body);
-    if (json) {
-        if (json->IsString()) {
-            return sstring(rjson::to_string_view(*json));
-        }
-        auto message = rjson::find(*json, "message");
-        if (message && message->IsString()) {
-            return sstring(rjson::to_string_view(*message));
-        }
-    }
-    return body;
-}
-
 auto get_key_column_value(const rjson::value& item, std::size_t idx, const column_definition& column) -> std::expected<bytes, ann_error> {
     auto const& column_name = column.name_as_text();
     auto const* keys_obj = rjson::find(item, column_name);
@@ -612,6 +597,7 @@ struct vector_store_client::impl {
 
         auto resp = co_await request(operation_type::POST, std::move(path), std::move(content), as);
         if (!resp) {
+            vslogger.error("{}", std::visit(error_visitor{}, resp.error()));
             co_return std::unexpected{std::visit(
                     [](auto&& err) {
                         return ann_error{err};
@@ -701,6 +687,14 @@ struct vector_store_client::impl {
             auto result = co_await _primary_clients.request(method, path, content, as);
             if (success_or_aborted(result) || _secondary_uris.empty()) {
                 co_return result;
+            }
+            if (std::holds_alternative<index_building_error>(result.error())) {
+                // Secondary is tried anyway; this if only picks the returned error. Unless secondary
+                // serves the request, return the primary error, as it tells the index is still building.
+                auto secondary_result = co_await _secondary_clients.request(method, path, content, as);
+                auto served_or_aborted = secondary_result ? secondary_result->status == status_type::ok
+                                                          : std::holds_alternative<vector_store_client::aborted>(secondary_result.error());
+                co_return served_or_aborted ? std::move(secondary_result) : std::move(result);
             }
         }
 
