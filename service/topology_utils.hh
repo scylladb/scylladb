@@ -59,6 +59,10 @@ seastar::future<bool> ongoing_rf_change(const topology& topology, db::system_key
 // Whether some auto-RF keyspace has a keyspace_rf_change queued or in flight.
 seastar::future<bool> auto_rf_change_ongoing(const topology& topology, db::system_keyspace& sys_ks, const group0_guard& guard);
 
+// The same, for a caller without a group0 guard: it reads the locally applied state.
+// Without the group0 read/apply mutex held, the answer can be stale.
+seastar::future<bool> auto_rf_change_ongoing(const topology& topology, db::system_keyspace& sys_ks);
+
 // Racks by DC.
 using rack_map = std::unordered_map<seastar::sstring, std::set<seastar::sstring>>;
 
@@ -89,6 +93,13 @@ seastar::lw_shared_ptr<data_dictionary::keyspace_metadata> auto_rf_keyspace_meta
 // Auto-RF manages rack lists only: a keyspace with a numeric RF is left alone.
 std::optional<locator::replication_strategy_config_options> next_auto_rf_change(
         const data_dictionary::keyspace_metadata& ks_md, size_t goal, const auto_rf_racks& racks);
+
+// Whether auto-RF has nothing left to do: no auto-RF keyspace on tablets has a next
+// change, none has a keyspace_rf_change queued or in flight, and every tablet of their
+// tables has exactly one replica in each listed rack. Reads the locally applied group0 state, so it is the
+// same on every node which has applied it, whichever node coordinates the topology.
+// Hold the group0 read/apply mutex around it: a command is applied in steps.
+seastar::future<bool> auto_rf_converged(const replica::database& db, const topology& topo, db::system_keyspace& sys_ks);
 
 // Whether the auto_replication_enabled cluster config option lets auto-RF schedule
 // changes. On until every node knows the option, which is its default.

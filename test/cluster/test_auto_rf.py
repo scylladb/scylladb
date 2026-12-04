@@ -11,6 +11,8 @@ import logging
 import pytest
 from cassandra.protocol import InvalidRequest
 
+from test.pylib.async_cql import _wrap_future
+
 from test.pylib.tablets import get_all_tablet_replicas
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo, HostID
@@ -157,6 +159,16 @@ async def set_auto_rf_option(manager: ScyllaClusterManager, servers: list[Server
     cql = manager.get_cql()
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
     await set_cluster_config(manager, cql, servers, hosts, name, value)
+
+
+async def run_ddl(cql, stmt: str, host=None) -> list[str]:
+    """
+    Run a schema statement, on `host` if given, and return its auto-RF warnings. Others,
+    such as the replication factor guardrail's, are left out.
+    """
+    future = cql.execute_async(stmt, host=host, timeout=200)
+    await _wrap_future(future)
+    return [w for w in future.warnings or [] if w.startswith("Auto-RF")]
 
 
 async def add_servers_and_update_map(manager: ScyllaClusterManager, servers: list[ServerInfo],
@@ -780,6 +792,8 @@ async def test_auto_rf_rejected_change_is_not_rescheduled_in_a_loop(manager: Scy
 
     before = await count_rf_change_requests(cql, ks)
 
+    # The change cannot succeed, so the ALTER below would wait for it until its bound.
+    await set_auto_rf_option(manager, servers, "auto_replication_ddl_wait_timeout_in_seconds", "0")
     logger.info(f"Make r2 eligible, so that auto-RF wants to expand {ks} into it")
     await set_anchor_racks(cql, anchor_ks, {'dc1': ['r1', 'r2']})
 
@@ -836,6 +850,8 @@ async def test_quiesce_topology_waits_for_auto_rf(manager: ScyllaClusterManager)
     await manager.api.quiesce_topology(servers[0].ip_addr)
     assert await _rack_list_sizes(cql) == {AUDIT_KS: 1, SYSTEM_TRACES_KS: 1}
 
+    # With the idle path held back, the anchor's CREATE below would wait until its bound.
+    await set_auto_rf_option(manager, servers, "auto_replication_ddl_wait_timeout_in_seconds", "0")
     injection = "auto_rf_skip_idle_path"
     for s in servers:
         await manager.api.enable_injection(s.ip_addr, injection, one_shot=False)
@@ -1094,6 +1110,8 @@ async def test_auto_rf_decommission_before_the_rack_is_given_up(manager: ScyllaC
     await verify_schema(cql, manager, servers, host_to_dc_rack, AUDIT_KS, AUDIT_TABLES, {'dc1': ['r1', 'r2', 'r3']}, timeout=0)
 
     logger.info("Hold audit on r3, drop r3 from the anchor and decommission its node")
+    # The ALTER below would otherwise wait until its bound for the change held back.
+    await set_auto_rf_option(manager, servers, "auto_replication_ddl_wait_timeout_in_seconds", "0")
     injection = "keyspace_rf_change_fail"
     for s in servers:
         await manager.api.enable_injection(s.ip_addr, injection, one_shot=False, parameters={"keyspace": AUDIT_KS})
@@ -1244,12 +1262,31 @@ async def test_auto_rf_does_not_run_without_enforce_rack_list(manager: ScyllaClu
     assert any([await log.grep(f"auto-rf: {AUDIT_KS}, {SYSTEM_TRACES_KS} use tablets but enforce_rack_list is not set") for log in logs])
 
 
+async def ddl_host(manager: ScyllaClusterManager, servers: list[ServerInfo]):
+    """The driver host of a node which does not coordinate the topology."""
+    coordinator = await get_topology_coordinator(manager)
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    for server in servers:
+        if await manager.get_host_id(server.server_id) != coordinator:
+            return next(h for h in hosts if h.address == str(server.rpc_address))
+    raise AssertionError("every node is the topology coordinator")
+
+
+async def read_barrier_all(manager: ScyllaClusterManager, servers: list[ServerInfo]) -> None:
+    """Let every node apply the group0 state the last statement left, so local reads see it."""
+    for s in servers:
+        await read_barrier(manager.api, s.ip_addr)
+
+
 @pytest.mark.asyncio
-async def test_auto_rf_switch(manager: ScyllaClusterManager):
+async def test_auto_rf_keyspace_ddl_waits_for_auto_rf(manager: ScyllaClusterManager):
     """
-    With auto_replication_enabled off, auto-RF schedules nothing: quiesce does not wait
-    for the due change, and a manual change of audit is kept. Turned on again, auto-RF
-    follows the keyspaces without any other event to wake the coordinator up.
+    CREATE, ALTER and DROP KEYSPACE return only once auto-RF has adjusted audit and
+    system_traces to them, tablet replicas included, so nothing is polled after the
+    statements. A rack is decommissioned right after the DROP that made it unused.
+    A statement which does not change what auto-RF follows does not wait. The
+    statements run on a node which does not coordinate the topology.
     """
     servers = []
     host_to_dc_rack = {}
@@ -1258,6 +1295,97 @@ async def test_auto_rf_switch(manager: ScyllaClusterManager):
     cql = manager.get_cql()
     anchor_ks = await create_rack_anchor_keyspace(cql, {'dc1': ['r1']})
     await wait_for_auto_rf_settled(manager, time.time() + 120)
+    # A debug build may need longer than the default for a step.
+    await set_auto_rf_option(manager, servers, "auto_replication_ddl_wait_timeout_in_seconds", "150")
+    host = await ddl_host(manager, servers)
+
+    async def check(expected: dict[str, dict[str, list[str]]]) -> None:
+        await read_barrier_all(manager, servers)
+        for ks, tables, _ in AUTO_RF_KEYSPACES:
+            await verify_schema(cql, manager, servers, host_to_dc_rack, ks, tables, expected[ks], timeout=0)
+
+    logger.info("ALTER: make r2 eligible")
+    warnings = await run_ddl(cql, f"ALTER KEYSPACE {anchor_ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2']}}", host)
+    assert not warnings, warnings
+    await check({AUDIT_KS: {'dc1': ['r1', 'r2']}, SYSTEM_TRACES_KS: {'dc1': ['r1', 'r2']}})
+
+    logger.info("CREATE: make r3 eligible")
+    second_ks = f"{anchor_ks}_second"
+    warnings = await run_ddl(cql, f"CREATE KEYSPACE {second_ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2', 'r3']}}", host)
+    assert not warnings, warnings
+    await check({AUDIT_KS: {'dc1': ['r1', 'r2', 'r3']}, SYSTEM_TRACES_KS: {'dc1': ['r1', 'r2']}})
+
+    logger.info("CREATE on racks already followed does not wait")
+    third_ks = f"{anchor_ks}_third"
+    assert not await run_ddl(cql, f"CREATE KEYSPACE {third_ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1']}}", host)
+
+    logger.info("DROP: r3 is no longer eligible, and its node can be decommissioned at once")
+    warnings = await run_ddl(cql, f"DROP KEYSPACE {second_ks}", host)
+    assert not warnings, warnings
+    await check({AUDIT_KS: {'dc1': ['r1', 'r2']}, SYSTEM_TRACES_KS: {'dc1': ['r1', 'r2']}})
+    await manager.decommission_node(servers[2].server_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_auto_rf_keyspace_ddl_wait_is_bounded(manager: ScyllaClusterManager):
+    """
+    When auto-RF cannot follow a keyspace change, the statement returns with a warning
+    after auto_replication_ddl_wait_timeout_in_seconds; the change itself is applied. A
+    retry of a statement whose change is applied already does not wait, but still warns
+    while auto-RF has not caught up. The failure comes from the keyspace_rf_change_fail
+    injection.
+    """
+    servers = []
+    host_to_dc_rack = {}
+    await add_servers_and_update_map(manager, servers, host_to_dc_rack, 2, [
+        {"dc": "dc1", "rack": "r1"}, {"dc": "dc1", "rack": "r2"}], AUDIT_CFG)
+    cql = manager.get_cql()
+    anchor_ks = await create_rack_anchor_keyspace(cql, {'dc1': ['r1']})
+    await wait_for_auto_rf_settled(manager, time.time() + 120)
+    bound = 5
+    await set_auto_rf_option(manager, servers, "auto_replication_ddl_wait_timeout_in_seconds", str(bound))
+
+    injection = "keyspace_rf_change_fail"
+    for s in servers:
+        await manager.api.enable_injection(s.ip_addr, injection, one_shot=False, parameters={"keyspace": AUDIT_KS})
+
+    alter = f"ALTER KEYSPACE {anchor_ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2']}}"
+    start = time.time()
+    warnings = await run_ddl(cql, alter)
+    elapsed = time.time() - start
+    logger.info(f"ALTER returned after {elapsed:.1f}s with {warnings}")
+    assert any(f"within {bound}s" in w for w in warnings), warnings
+    assert elapsed >= bound
+    assert sorted_racks(await _replication(cql, anchor_ks)) == {'dc1': ['r1', 'r2']}
+
+    logger.info("A retry of the same ALTER does not wait, but warns")
+    warnings = await run_ddl(cql, alter)
+    assert any("has not finished adjusting" in w for w in warnings), warnings
+    assert not any("within" in w for w in warnings), warnings
+
+    for s in servers:
+        await manager.api.disable_injection(s.ip_addr, injection)
+    await verify_schema(cql, manager, servers, host_to_dc_rack, AUDIT_KS, AUDIT_TABLES, {'dc1': ['r1', 'r2']}, timeout=180)
+
+
+@pytest.mark.asyncio
+async def test_auto_rf_switch(manager: ScyllaClusterManager):
+    """
+    With auto_replication_enabled off, auto-RF schedules nothing: a keyspace change
+    returns at once with a warning, quiesce does not wait for the due change, and a
+    manual change of audit is kept. Turned on again, auto-RF follows the keyspaces
+    without any other event to wake the coordinator up, and a manual change of audit
+    which breaks its rules is undone before the ALTER returns.
+    """
+    servers = []
+    host_to_dc_rack = {}
+    await add_servers_and_update_map(manager, servers, host_to_dc_rack, 3, [
+        {"dc": "dc1", "rack": "r1"}, {"dc": "dc1", "rack": "r2"}, {"dc": "dc1", "rack": "r3"}], AUDIT_CFG)
+    cql = manager.get_cql()
+    anchor_ks = await create_rack_anchor_keyspace(cql, {'dc1': ['r1']})
+    await wait_for_auto_rf_settled(manager, time.time() + 120)
+    await set_auto_rf_option(manager, servers, "auto_replication_ddl_wait_timeout_in_seconds", "150")
 
     coordinator = await manager.find_server_by_host_id(servers, await get_topology_coordinator(manager))
     coordinator_log = await manager.server_open_log(coordinator.server_id)
@@ -1266,9 +1394,11 @@ async def test_auto_rf_switch(manager: ScyllaClusterManager):
     await set_auto_rf_option(manager, servers, "auto_replication_enabled", "false")
     await coordinator_log.wait_for("auto-rf: auto_replication_enabled is off", from_mark=mark, timeout=60)
 
-    logger.info("Make r2 and r3 eligible: nothing changes")
-    await set_anchor_racks(cql, anchor_ks, {'dc1': ['r1', 'r2']})
-    await set_anchor_racks(cql, anchor_ks, {'dc1': ['r1', 'r2', 'r3']})
+    logger.info("Make r2 and r3 eligible: the statements return at once, nothing changes")
+    warnings = await run_ddl(cql, f"ALTER KEYSPACE {anchor_ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2']}}")
+    assert any("switched off" in w for w in warnings), warnings
+    warnings = await run_ddl(cql, f"ALTER KEYSPACE {anchor_ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2', 'r3']}}")
+    assert any("switched off" in w for w in warnings), warnings
     await wait_for_auto_rf_settled(manager, time.time() + 120)
     for ks, _, _ in AUTO_RF_KEYSPACES:
         assert sorted_racks(await _replication(cql, ks)) == {'dc1': ['r1']}
@@ -1286,3 +1416,9 @@ async def test_auto_rf_switch(manager: ScyllaClusterManager):
     for ks, tables, _ in AUTO_RF_KEYSPACES:
         expected = {'dc1': ['r1', 'r2', 'r3']} if ks == AUDIT_KS else {'dc1': ['r1', 'r2']}
         await verify_schema(cql, manager, servers, host_to_dc_rack, ks, tables, expected, timeout=180)
+
+    logger.info("A manual change of audit which breaks the rules is undone before the ALTER returns")
+    warnings = await run_ddl(cql, f"ALTER KEYSPACE {AUDIT_KS} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['r1', 'r2']}}")
+    assert not warnings, warnings
+    await read_barrier_all(manager, servers)
+    await verify_schema(cql, manager, servers, host_to_dc_rack, AUDIT_KS, AUDIT_TABLES, {'dc1': ['r1', 'r2', 'r3']}, timeout=0)

@@ -13,6 +13,7 @@
 #include "db/cluster_config_registry.hh"
 #include "db/system_keyspace.hh"
 #include "locator/abstract_replication_strategy.hh"
+#include "locator/tablets.hh"
 #include "replica/database.hh"
 #include "service/auto_rf_keyspaces.hh"
 #include "service/topology_coordinator.hh"
@@ -20,6 +21,8 @@
 #include "utils/on_internal_error.hh"
 
 #include <algorithm>
+
+#include <seastar/coroutine/maybe_yield.hh>
 
 namespace service {
 
@@ -196,6 +199,82 @@ std::optional<locator::replication_strategy_config_options> next_auto_rf_change(
         }
     }
     return std::nullopt;
+}
+
+future<bool> auto_rf_change_ongoing(const topology& topology, db::system_keyspace& sys_ks) {
+    // Without a guard or the read/apply mutex the topology can be reloaded while the
+    // request rows are read, so take the request ids out of it first.
+    std::vector<utils::UUID> request_ids;
+    if (topology.global_request_id) {
+        request_ids.push_back(*topology.global_request_id);
+    }
+    request_ids.insert(request_ids.end(), topology.paused_rf_change_requests.begin(), topology.paused_rf_change_requests.end());
+    request_ids.insert(request_ids.end(), topology.global_requests_queue.begin(), topology.global_requests_queue.end());
+    request_ids.insert(request_ids.end(), topology.ongoing_rf_changes.begin(), topology.ongoing_rf_changes.end());
+    for (const auto& request_id : request_ids) {
+        auto req_entry = co_await sys_ks.get_topology_request_entry_opt(request_id);
+        if (req_entry && std::holds_alternative<global_topology_request>(req_entry->request_type) &&
+                std::get<global_topology_request>(req_entry->request_type) == global_topology_request::keyspace_rf_change &&
+                req_entry->new_keyspace_rf_change_ks_name && is_auto_rf_keyspace(*req_entry->new_keyspace_rf_change_ks_name)) {
+            co_return true;
+        }
+    }
+    co_return false;
+}
+
+future<bool> auto_rf_converged(const replica::database& db, const topology& topo, db::system_keyspace& sys_ks) {
+    // The caller holds the group0 read/apply mutex, so this sees whole commands only.
+    const auto racks = get_auto_rf_racks(db, topo);
+    // The token metadata can be replaced outside group0 (snitch reconfiguration), so
+    // keep it alive across the suspension points below.
+    const auto tmptr = db.get_token_metadata_ptr();
+    const auto& tablets = tmptr->tablets();
+    const auto& topology = tmptr->get_topology();
+    for (const auto& [ks_name, goal] : auto_rf_keyspaces()) {
+        auto ks_md = auto_rf_keyspace_metadata(db, ks_name);
+        if (!ks_md) {
+            continue;
+        }
+        if (next_auto_rf_change(*ks_md, goal, racks)) {
+            co_return false;
+        }
+        // The schema alone is not enough: a plain RF change commits the new replication
+        // with its rebuilds, and a rebuild which fails is rolled back and retried later.
+        // Every tablet needs one replica in each listed rack and none elsewhere.
+        // Auto-RF leaves a keyspace with a numeric RF alone (next_auto_rf_change()).
+        if (ks_md->strategy_options().empty() || !locator::uses_rack_list_exclusively(ks_md->strategy_options())) {
+            continue;
+        }
+        rack_map expected;
+        size_t expected_replicas = 0;
+        for (const auto& [dc, rf] : ks_md->strategy_options()) {
+            const auto rack_list = locator::replication_factor_data(rf).get_rack_list();
+            if (!rack_list.empty()) {
+                expected[dc].insert(rack_list.begin(), rack_list.end());
+                expected_replicas += rack_list.size();
+            }
+        }
+        for (const auto& [cf_name, s] : ks_md->cf_meta_data()) {
+            if (!tablets.has_tablet_map(s->id())) {
+                continue;
+            }
+            for (const auto& tinfo : tablets.get_tablet_map(s->id()).tablets()) {
+                rack_map replicas;
+                for (const auto& r : tinfo.replicas) {
+                    const auto* node = topology.find_node(r.host);
+                    if (!node) {
+                        co_return false;
+                    }
+                    replicas[node->dc_rack().dc].insert(node->dc_rack().rack);
+                }
+                if (tinfo.replicas.size() != expected_replicas || replicas != expected) {
+                    co_return false;
+                }
+                co_await coroutine::maybe_yield();
+            }
+        }
+    }
+    co_return !co_await auto_rf_change_ongoing(topo, sys_ks);
 }
 
 bool auto_rf_switch_on(const db::cluster_config_manager& ccm, const gms::feature_service& features) {

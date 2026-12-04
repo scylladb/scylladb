@@ -284,10 +284,12 @@ Add New DC
 
    You can abort the keyspace alteration using :doc:`Task manager </operating-scylla/admin-tools/task-manager>`.
 
-#. Where ``system_traces`` or ``audit`` uses tablets, wait until ScyllaDB has extended it to the new DC:
-   ``DESCRIBE KEYSPACE`` lists the new DC with as many of its racks as your tablets keyspaces use there, up to
-   two (``system_traces``) or three (``audit``), and the task manager shows no ``keyspace_rf_change`` task of the
-   keyspace in progress. Until then, keep the clients on ``LOCAL_*`` consistency levels and away from the new DC.
+#. Where ``system_traces`` or ``audit`` uses tablets and its replication is managed automatically, the
+   ``ALTER KEYSPACE`` statements above return once ScyllaDB has extended it to the new DC. If one of them returned
+   with a warning that the adjustment is not finished, wait until it is: ``DESCRIBE KEYSPACE`` lists the new DC
+   with as many of its racks as your tablets keyspaces use there, up to two (``system_traces``) or three
+   (``audit``), and the task manager shows no ``keyspace_rf_change`` task of the keyspace in progress. Until then,
+   keep the clients on ``LOCAL_*`` consistency levels and away from the new DC.
 
 #. If any vnode keyspace was altered, run ``nodetool rebuild`` on each node in the new datacenter, specifying the existing datacenter name in the rebuild command.
 

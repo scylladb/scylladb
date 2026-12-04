@@ -132,6 +132,14 @@ constexpr std::array registry_options = {
         .scopes = scope_set::of<scope::cluster>(),
         .default_value = true,
     },
+    option{
+        .name = option_name::auto_replication_ddl_wait_timeout_in_seconds,
+        .description = "How long CREATE, ALTER and DROP KEYSPACE wait for auto-RF to adjust the audit and system_traces keyspaces to the change before they return with a warning. 0 means they do not wait",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(60),
+        // Ten years is as good as never and far from the overflow of a clock.
+        .valid_range = integer_range{.min = 0, .max = 10 * 365 * 24 * 3600},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

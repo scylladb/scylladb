@@ -244,6 +244,14 @@ Available options
        be changed with ``ALTER KEYSPACE`` and stays as set. The change takes effect a moment after
        the statement returns. See :doc:`Auditing </operating-scylla/security/auditing>`.
        Default: ``true``.
+   * - ``auto_replication_ddl_wait_timeout_in_seconds``
+     - integer
+     - ``CLUSTER``
+     - How long ``CREATE KEYSPACE``, ``ALTER KEYSPACE`` and ``DROP KEYSPACE`` wait for the
+       replication of the ``audit`` and ``system_traces`` keyspaces to be adjusted to the change.
+       When the adjustment is not done in time, the statement succeeds with a warning and the
+       adjustment continues in the background. ``0`` means the statements do not wait. Must be
+       between ``0`` and ``315360000`` (ten years). Default: ``60``.
 
 .. _cql-cluster-config-yaml-options:
 

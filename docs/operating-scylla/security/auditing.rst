@@ -440,8 +440,10 @@ excluded. It does not pause while tablet load balancing is disabled. As with any
 factor change, a tablet rebuild which fails in that state is retried once balancing is enabled
 again.
 
-To stop the automatic management, for example to change the replication by hand, turn it off for
-the cluster; a step already in progress completes:
+``CREATE KEYSPACE``, ``ALTER KEYSPACE`` and ``DROP KEYSPACE`` wait until the audit table follows the
+change, for up to a minute by default; see :ref:`Waiting for the audit and system_traces keyspaces
+<keyspace-ddl-waits-for-auto-replication>`. To stop the automatic management, for example to change the
+replication by hand, turn it off for the cluster; a step already in progress completes:
 
 .. code-block:: cql
 
@@ -460,7 +462,7 @@ Changing the replication by hand
 
 While the automatic management is off (``auto_replication_enabled = false``), manual changes are
 kept as they are. While it is on, they are kept as long as they agree with the rules above, and
-undone where they do not:
+undone where they do not; the ``ALTER KEYSPACE`` returns once that is done:
 
 * A rack that no application keyspace uses is removed again.
 * While the audit table is below its goal in an eligible data center, it is extended again, not
@@ -491,8 +493,11 @@ Things to keep in mind
   serve reads yet. Retry such reads, or read at ``ONE``.
 * To remove the nodes of a lost rack, exclude them first, then drop the rack from the application
   keyspaces, then remove the nodes. The audit table gives the rack up in between.
-* After dropping a rack from the application keyspaces, the audit table needs a moment to give
-  the rack up. Decommissioning the rack's last node before that fails; retry it.
+* The ``ALTER KEYSPACE`` or ``DROP KEYSPACE`` that drops a rack from the application keyspaces
+  returns once the audit table has given the rack up, unless the rules above keep the rack (the
+  last rack of a data center, or no application keyspace left), which needs a manual change. If
+  it returns with a warning instead, decommissioning the rack's last node fails until the audit
+  table has given the rack up; retry it.
 * Adding or removing a data center: see
   :doc:`Add a Data Center </operating-scylla/procedures/cluster-management/add-dc-to-existing-dc>`
   and :doc:`Remove a Data Center </operating-scylla/procedures/cluster-management/decommissioning-data-center>`.
