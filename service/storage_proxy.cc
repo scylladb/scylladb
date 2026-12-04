@@ -3399,7 +3399,13 @@ void storage_proxy_stats::global_write_stats::register_stats() {
 }
 
 void storage_proxy_stats::global_stats::register_stats() {
+    namespace sm = seastar::metrics;
     global_write_stats::register_stats();
+    _metrics.add_group(COORDINATOR_STATS_CATEGORY, {
+            sm::make_gauge("detached_read_repairs", detached_read_repairs,
+                           sm::description("number of read repairs that still run after their read has answered the client"),
+                           {storage_proxy_stats::current_scheduling_group_label()}),
+        });
 }
 
 // A helper structure for differentiating hints from mutations in overload resolution
@@ -4983,7 +4989,7 @@ size_t storage_proxy::hint_to_dead_endpoints(std::unique_ptr<mutation_holder>& m
 }
 
 future<result<>> storage_proxy::schedule_repair(locator::effective_replication_map_ptr ermp, mutations_per_partition_key_map diffs, db::consistency_level cl, tracing::trace_state_ptr trace_state,
-                                        service_permit permit) {
+                                        service_permit permit, clock_type::time_point timeout) {
     if (diffs.empty()) {
         return make_ready_future<result<>>(bo::success());
     }
@@ -4994,7 +5000,7 @@ future<result<>> storage_proxy::schedule_repair(locator::effective_replication_m
                     std::views::transform([ermp] (auto& v) { return read_repair_mutation{std::move(v), ermp}; }) |
                     // The transform above is destructive, materialize into a vector to make the range re-iterable.
                     std::ranges::to<std::vector<read_repair_mutation>>()
-            , cl, std::move(trace_state), std::move(permit));
+            , cl, std::move(trace_state), std::move(permit), timeout);
 }
 
 class abstract_read_resolver {
@@ -5799,6 +5805,62 @@ private:
         _foreground = false;
     }
 
+    // Gives the read its result, if the read has no result yet. `r` is what
+    // _result_promise.set_value() takes: the data, a failure or a coordinator exception.
+    template <typename R>
+    void answer(R&& r) {
+        if (!_answered) {
+            _answered = true;
+            _deadline_timer.cancel();
+            _result_promise.set_value(std::forward<R>(r));
+        }
+    }
+    void answer(std::exception_ptr ex) {
+        if (!_answered) {
+            _answered = true;
+            _deadline_timer.cancel();
+            _result_promise.set_exception(std::move(ex));
+        }
+    }
+    // Gives the read the error that `handle` holds, if the read has no result yet.
+    // `handle` is the error handle of a utils::result_catch_dots() handler.
+    template <typename Handle>
+    void answer_with_error(Handle& handle) {
+        if (!_answered) {
+            _answered = true;
+            _deadline_timer.cancel();
+            handle.forward_to_promise(_result_promise);
+        }
+    }
+
+    // The error of a read whose read repair does not end before the read's deadline.
+    read_timeout_exception read_repair_timeout() const {
+        return read_timeout_exception(_schema->ks_name(), _schema->cf_name(), _cl, _block_for - 1, _block_for, true);
+    }
+
+    // Makes the read answer read_repair_timeout() at `deadline`, if the read has no result before.
+    // The read repair continues after this answer, until its own timeouts, and the read
+    // counts in detached_read_repairs until end_read_repair().
+    void answer_at_deadline(clock_type::time_point deadline) {
+        _deadline_timer.set_callback([this] {
+            if (_answered) {
+                return;
+            }
+            tracing::trace(_trace_state, "Read deadline reached, the read repair continues");
+            answer(read_repair_timeout());
+            on_read_resolved();
+            _detached.emplace(_proxy->get_global_stats());
+        });
+        _deadline_timer.rearm(deadline);
+    }
+
+    // Ends the read repair of the read: cancels the deadline timer, and removes the read
+    // from detached_read_repairs.
+    void end_read_repair() noexcept {
+        _deadline_timer.cancel();
+        _detached.reset();
+    }
+
     const locator::topology& get_topology() const noexcept {
         return _effective_replication_map_ptr->get_topology();
     }
@@ -6019,7 +6081,8 @@ protected:
             try {
                 result<> res = f.get();
                 if (!res) {
-                    _result_promise.set_value(std::move(res).as_failure());
+                    answer(std::move(res).as_failure());
+                    end_read_repair();
                     on_read_resolved();
                     co_return;
                 }
@@ -6057,12 +6120,27 @@ protected:
                         }
                     }
 
-                    // wait for write to complete before returning result to prevent multiple concurrent read requests to
-                    // trigger repair multiple times and to prevent quorum read to return an old value, even after a quorum
-                    // another read had returned a newer value (but the newer value had not yet been sent to the other replicas)
+                    // The read returns the reconciled data only after the repair write reaches the read's CL.
+                    // Otherwise a later quorum read could return an older value than this read: the newer
+                    // value would not be on a quorum yet.
+                    //
+                    // The read answers at the first of these events:
+                    // - The repair write reaches CL before the read's deadline: the read returns the data.
+                    // - The read's deadline comes: the read returns read_repair_timeout().
+                    // The repair write continues after the read's deadline. Its timeout is the later of
+                    // the read's deadline and the write timeout, counted from now. So the repair can reach
+                    // a slow replica after the client has stopped waiting.
+                    auto repair_timeout = std::max(timeout,
+                            clock_type::now() + std::chrono::milliseconds(_proxy->_timeout_config.write_timeout_in_ms()));
+                    answer_at_deadline(timeout);
                     // Waited on indirectly.
-                    (void)_proxy->schedule_repair(_effective_replication_map_ptr, std::move(diffs), _cl, _trace_state, _permit).then(utils::result_wrap([this, result = std::move(result)] () mutable {
-                        _result_promise.set_value(std::move(result));
+                    (void)_proxy->schedule_repair(_effective_replication_map_ptr, std::move(diffs), _cl, _trace_state, _permit, repair_timeout).then(
+                            utils::result_wrap([this, result = std::move(result), timeout] () mutable {
+                        if (clock_type::now() < timeout) {
+                            answer(std::move(result));
+                        } else {
+                            answer(read_repair_timeout());
+                        }
                         return make_ready_future<::result<>>(bo::success());
                     })).then_wrapped([this, exec] (future<::result<>>&& f) {
                         // All errors are handled, it's OK to discard the result.
@@ -6070,12 +6148,13 @@ protected:
                             return f.get();
                         },  utils::result_catch<mutation_write_timeout_exception>([&] (const auto&) -> ::result<> {
                             // convert write error to read error
-                            _result_promise.set_value(read_timeout_exception(_schema->ks_name(), _schema->cf_name(), _cl, _block_for - 1, _block_for, true));
+                            answer(read_repair_timeout());
                             return bo::success();
                         }), utils::result_catch_dots([&] (auto&& handle) -> ::result<> {
-                            handle.forward_to_promise(_result_promise);
+                            answer_with_error(handle);
                             return bo::success();
                         }));
+                        end_read_repair();
                         on_read_resolved();
                     });
                 } else {
@@ -6123,7 +6202,8 @@ protected:
                 }
 
             } catch (...) {
-                _result_promise.set_exception(std::current_exception());
+                answer(std::current_exception());
+                end_read_repair();
                 on_read_resolved();
             }
         });
@@ -6182,7 +6262,7 @@ public:
                             result->set_last_position(mp);
                         }
                     }
-                    exec->_result_promise.set_value(std::move(result));
+                    exec->answer(std::move(result));
                     exec->on_read_resolved();
                 } else { // digest mismatch
                     // Skip cross-DC repair optimization in the following cases:
@@ -6210,7 +6290,7 @@ public:
                 }
                 return bo::success();
             },  utils::result_catch_dots([&] (auto&& handle) {
-                handle.forward_to_promise(exec->_result_promise);
+                exec->answer_with_error(handle);
                 exec->on_read_resolved();
                 return bo::success();
             }));
@@ -6245,6 +6325,26 @@ protected:
     bool _foreground = true;
 private:
     const bool _native_reversed_queries_enabled;
+
+    // Counts one read repair in detached_read_repairs while it exists.
+    class detached_read_repair {
+        storage_proxy_stats::global_stats& _stats;
+    public:
+        explicit detached_read_repair(storage_proxy_stats::global_stats& stats) noexcept : _stats(stats) {
+            ++_stats.detached_read_repairs;
+        }
+        detached_read_repair(const detached_read_repair&) = delete;
+        ~detached_read_repair() {
+            --_stats.detached_read_repairs;
+        }
+    };
+
+    // True when _result_promise has the result of the read. The read gets its result only once.
+    bool _answered = false;
+    // Gives the read a timeout at the read's deadline, while its read repair still runs.
+    timer<clock_type> _deadline_timer;
+    // Engaged from the answer of the read at its deadline until the end of its read repair.
+    std::optional<detached_read_repair> _detached;
 };
 
 class never_speculating_read_executor : public abstract_read_executor {
