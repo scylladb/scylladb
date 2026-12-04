@@ -518,11 +518,15 @@ future<> split(cql3::query_processor& qp, replica::database& db, lw_shared_ptr<w
         co_await t.add(parent, node_to_bytes(left), w->idx->quantizer.encode(*parent_centroid, halves.left));
         co_await t.add(parent, node_to_bytes(right), w->idx->quantizer.encode(*parent_centroid, halves.right));
         co_await t.remove(parent, node_to_bytes(node));
-        if (auto it = w->sizes.find(parent); it != w->sizes.end()) {
+        auto it = w->sizes.find(parent);
+        if (it == w->sizes.end()) {
+            auto parent_partition = co_await t.read(parent);
+            it = w->sizes.emplace(parent, parent_partition ? parent_partition->children.size() : 0).first;
+        } else {
             ++it->second;
-            if (it->second > max_partition_size) {
-                w->oversized.insert(parent);
-            }
+        }
+        if (it->second > max_partition_size) {
+            w->oversized.insert(parent);
         }
     } else {
         auto left_weight = float(live.size() - right_count) / float(live.size());
