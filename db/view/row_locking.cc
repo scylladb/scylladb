@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <utility>
+
 #include "utils/assert.hh"
 #include "row_locking.hh"
 #include "utils/log.hh"
@@ -53,20 +55,29 @@ row_locker::lock_holder::lock_holder(row_locker* locker, const dht::decorated_ke
 }
 
 row_locker::latency_stats_tracker::latency_stats_tracker(row_locker::single_lock_stats& stats)
-    : lock_stats(stats)
+    : lock_stats(&stats)
 {
     waiting_latency.start();
-    lock_stats.operations_currently_waiting_for_lock++;
+    lock_stats->operations_currently_waiting_for_lock++;
+}
+
+row_locker::latency_stats_tracker::latency_stats_tracker(latency_stats_tracker&& o) noexcept
+    : lock_stats(std::exchange(o.lock_stats, nullptr))
+    , waiting_latency(o.waiting_latency)
+{
 }
 
 row_locker::latency_stats_tracker::~latency_stats_tracker() {
-    lock_stats.operations_currently_waiting_for_lock--;
+    if (!lock_stats) {
+        return;
+    }
+    lock_stats->operations_currently_waiting_for_lock--;
     waiting_latency.stop();
-    lock_stats.estimated_waiting_for_lock.add(waiting_latency.latency());
+    lock_stats->estimated_waiting_for_lock.add(waiting_latency.latency());
 }
 
 void row_locker::latency_stats_tracker::lock_acquired() {
-    lock_stats.lock_acquisitions++;
+    lock_stats->lock_acquisitions++;
 }
 
 future<row_locker::lock_holder>
