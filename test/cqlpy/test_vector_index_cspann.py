@@ -21,9 +21,12 @@ def test_cspann_ann_finds_rows_written_before_and_after_index(cql, test_keyspace
         # than f32 and rescoring set to true.
         cql.execute(f"CREATE CUSTOM INDEX {index} ON {table}(v) USING 'vector_index' "
                     "WITH OPTIONS = {'quantization': 'b1', 'rescoring': 'true', 'oversampling': '3'}")
+        # Wait until the build has indexed pk 1 and 2, so its scan is over before pk 3 is written.
+        wait_for_vector_search(cql, f"SELECT pk FROM {table} ORDER BY v ANN OF [0, 0.1, 1] LIMIT 3",
+                               lambda rows: sorted(row.pk for row in rows) == [1, 2], "the build did not index the rows")
         cql.execute(f"INSERT INTO {table} (pk, v) VALUES (3, [0, 0, 1])")
 
-        # Wait until the build and the write listener have indexed all three rows.
+        # Wait until the write listener has indexed pk 3.
         rows = wait_for_vector_search(cql, f"SELECT pk FROM {table} ORDER BY v ANN OF [0, 0.1, 1] LIMIT 3",
                                       lambda rows: len(rows) == 3, "not all rows were indexed")
 
