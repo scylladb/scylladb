@@ -42,6 +42,7 @@
 #include "sstables/compressor.hh"
 #include "utils/log.hh"
 #include "service/tablet_allocator_fwd.hh"
+#include "replica/logstor/logstor_fwd.hh"
 #include "backlog_controller_fwd.hh"
 #include "utils/config_file_impl.hh"
 #include "exceptions/exceptions.hh"
@@ -1072,6 +1073,10 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "at a lower write amplification than logstor_compaction_utilization_threshold. A value at or above logstor_compaction_utilization_threshold keeps that threshold also when more of the disk is free.")
     , logstor_compaction_max_shares(this, "logstor_compaction_max_shares", liveness::LiveUpdate, value_status::Used, 2000,
         "Maximum CPU shares of the logstor compaction scheduling group, reached at logstor_compaction_space_floor. As the free space falls from twice the space floor to the space floor, the shares increase linearly from 50.")
+    , logstor_critical_disk_utilization_level(this, "logstor_critical_disk_utilization_level", liveness::LiveUpdate, value_status::Used, replica::logstor::default_critical_disk_utilization_level,
+        "Fraction of the usable logstor store of a shard that live data may take. Above it, the shard rejects writes to logstor tables with a critical disk utilization error. "
+        "The usable store is the logstor disk of the shard less the segments that logstor keeps for compaction. "
+        "A value of 1 disables the check. The shard ignores a value outside (0, 1] with a warning and keeps the level in effect, which at start is the default.")
     , file_cache_size_in_mb(this, "file_cache_size_in_mb", value_status::Unused, 512,
         "Total memory to use for SSTable-reading buffers.")
     , memtable_flush_queue_size(this, "memtable_flush_queue_size", value_status::Unused, 4,

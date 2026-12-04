@@ -1047,6 +1047,7 @@ database::init_logstor() {
             .split_compaction_sg = _dbcfg.maintenance_scheduling_group,
         },
         .flush_sg = _dbcfg.commitlog_scheduling_group,
+        .critical_disk_utilization_level = _cfg.logstor_critical_disk_utilization_level,
     };
     _logstor = std::make_unique<logstor::logstor>(std::move(cfg), _row_cache_tracker);
     _logstor_catalog = std::make_unique<database_logstor_catalog>(*this);
