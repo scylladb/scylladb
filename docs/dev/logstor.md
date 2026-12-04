@@ -175,6 +175,25 @@ compaction reclaims them.
 A write counts in the live record bytes of a group only after the separator moves it into a segment
 of the group.
 
+## Space Level
+
+A shard rejects the writes to logstor tables before its store is full, because compaction needs
+free segments to reclaim the space of the dead records.
+
+The limit is `logstor_critical_disk_utilization_level` (0.9 by default) of the usable capacity of
+the shard: its logstor disk less the segments that the segment pool keeps for compaction. The live
+records count with the padding of their frames, because the padding fills the store too, and the
+check also counts the writes in flight, so that many writes near the limit cannot all pass.
+
+A write over the limit fails with the error of node critical disk utilization mode, so the shard
+affects the cluster as such a node does: the coordinator keeps a hint for the shard, or fails the
+write when it cannot reach its consistency level without the shard. The shard stays over the level
+until a truncate, a drop of a table or a tablet migration shrinks its live records.
+
+The default leaves room for compaction: a compaction of `n` segments frees a segment only when less
+than `1 - 1/n` of them is live, and a full segment can lose up to one frame or one 4 KiB block to
+packing.
+
 ## Measuring Performance
 
 Two tests measure the cost of a logstor operation on one node, at two levels.
@@ -270,3 +289,4 @@ them are otherwise easy to confuse:
 | `frame_size`   | `record_frame_header_size + record_size`, the frame without its padding. This is what `record_location::size` holds. |
 | `records_size` | All the frames of one chunk, their padding included. Stored in the chunk header. |
 | `record_bytes` | The frame sizes of a set of records summed, their padding excluded. What a `segment_descriptor` and the `live_record_bytes` metric count. |
+| `padded_record_bytes` | The frame sizes of a set of records summed, each with its padding to `record_alignment`. What the space level counts (`segment_manager::live_padded_record_bytes()`). |
