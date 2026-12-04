@@ -20,6 +20,7 @@
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include "db/snapshot-ctl.hh"
+#include "db/object_storage_page_cache_table.hh"
 #include "db/snapshot/backup_task.hh"
 #include "db/snapshot/cluster_backup.hh"
 #include "db/schema_tables.hh"
@@ -49,6 +50,21 @@ struct fmt::formatter<db::snapshot_dc_location> : fmt::formatter<string_view> {
 };
 
 namespace db {
+
+// The keyspaces of a snapshot, or a backup, of all keyspaces: all of them but
+// the object storage page cache's. Its tables are a cache, on the local disk,
+// of data in the object store: a snapshot of them would keep the pages which
+// the cache evicts on the local disk - which the cache may fill - until the
+// snapshot is cleared, and a backup would upload them.
+static std::vector<sstring> all_snapshot_keyspaces(const replica::database& db) {
+    std::vector<sstring> ret;
+    for (const auto& name : db.get_keyspaces() | std::views::keys) {
+        if (name != object_storage_page_cache_table::SYSTEM_CACHE) {
+            ret.push_back(name);
+        }
+    }
+    return ret;
+}
 
 snapshot_ctl::snapshot_ctl(sharded<replica::database>& db, sharded<service::storage_proxy>& sp, sharded<cql3::query_processor>& qp, netw::messaging_service& ms, tasks::task_manager& tm, sstables::storage_manager& sstm, config cfg)
     : _config(std::move(cfg))
@@ -130,7 +146,7 @@ future<> snapshot_ctl::take_snapshot(sstring tag, std::vector<sstring> keyspace_
     }
 
     if (keyspace_names.size() == 0) {
-        std::ranges::copy(_db.local().get_keyspaces() | std::views::keys, std::back_inserter(keyspace_names));
+        keyspace_names = all_snapshot_keyspaces(_db.local());
     };
 
     return run_snapshot_modify_operation([tag = std::move(tag), keyspace_names = std::move(keyspace_names), opts, this] () mutable {
@@ -174,7 +190,7 @@ future<> snapshot_ctl::take_cluster_column_family_snapshot(std::vector<sstring> 
         throw std::invalid_argument("Cannot name tables when doing multiple keyspaces snapshot");
     }
     if (ks_names.empty()) {
-        std::ranges::copy(_db.local().get_keyspaces() | std::views::keys, std::back_inserter(ks_names));
+        ks_names = all_snapshot_keyspaces(_db.local());
     }
 
     return run_snapshot_modify_operation([this, ks_names = std::move(ks_names), tables = std::move(tables), tag = std::move(tag), opts] () mutable {
@@ -406,7 +422,7 @@ future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstr
         throw std::invalid_argument("Cannot name tables when doing multiple keyspaces snapshot backup");
     }
     if (ks_names.empty()) {
-        std::ranges::copy(_db.local().get_keyspaces() | std::views::keys, std::back_inserter(ks_names));
+        ks_names = all_snapshot_keyspaces(_db.local());
     }
 
     std::unordered_multimap<sstring, sstring> ks_tables;
