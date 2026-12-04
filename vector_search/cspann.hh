@@ -61,7 +61,7 @@ public:
     future<> stop();
 
     future<std::expected<vector_store_client::primary_keys, vector_store_client::ann_error>> ann(
-            schema_ptr schema, const sstring& index_name, std::vector<float> query, size_t limit, const rjson::value& filter);
+            schema_ptr schema, sstring index_name, std::vector<float> query, size_t limit, rjson::value filter);
 
     void on_before_update_column_family(
             const schema& new_schema, const schema& old_schema, utils::chunked_vector<mutation>& mutations, api::timestamp_type ts) override;

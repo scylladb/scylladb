@@ -633,7 +633,7 @@ struct vector_store_client::impl {
     auto ann(keyspace_name keyspace, index_name name, schema_ptr schema, vs_vector vs_vector, limit limit, const rjson::value& filter, abort_source& as,
             bool routing, std::vector<std::string> return_columns) -> future<std::expected<primary_keys, ann_error>> {
         if (_cspann && is_disabled()) {
-            co_return co_await _cspann->ann(schema, name, std::move(vs_vector), limit, filter);
+            co_return co_await _cspann->ann(schema, name, std::move(vs_vector), limit, rjson::copy(filter));
         }
         auto content = co_await post_to_index("ann", format("/api/v1/indexes/{}/{}/ann", keyspace, name),
                 write_ann_json(std::move(vs_vector), limit, filter, routing, return_columns), as);

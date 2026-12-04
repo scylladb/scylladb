@@ -272,7 +272,7 @@ public:
         co_return p;
     }
 
-    future<std::vector<partition>> read_all(const std::vector<int64_t>& nodes) {
+    future<std::vector<partition>> read_all(std::vector<int64_t> nodes) {
         std::vector<std::optional<partition>> read_partitions(nodes.size());
         co_await max_concurrent_for_each(std::views::iota(size_t(0), nodes.size()), read_concurrency, [&](size_t i) -> future<> {
             read_partitions[i] = co_await read(nodes[i]);
@@ -294,7 +294,7 @@ public:
         co_return cspann::vector_from_bytes(rs->front().get_blob_unfragmented("centroid"));
     }
 
-    future<> create(int64_t node, int32_t level, std::optional<int64_t> parent, const cspann::vector& centroid) {
+    future<> create(int64_t node, int32_t level, std::optional<int64_t> parent, cspann::vector centroid) {
         auto parent_value = parent ? data_value(*parent) : data_value::make_null(long_type);
         co_await execute("INSERT INTO {} (node, level, parent, centroid) VALUES (?, ?, ?, ?)",
                 {node, data_value(level), parent_value, data_value(cspann::vector_to_bytes(centroid))});
@@ -304,7 +304,7 @@ public:
         co_await execute("UPDATE {} SET parent = ? WHERE node = ?", {parent, node});
     }
 
-    future<> add(int64_t node, bytes child, const cspann::code& code) {
+    future<> add(int64_t node, bytes child, cspann::code code) {
         co_await execute("INSERT INTO {} (node, child, code) VALUES (?, ?, ?)", {node, data_value(std::move(child)), data_value(cspann::code_to_bytes(code))});
     }
 
@@ -344,7 +344,7 @@ public:
     }
 
     /// The partitions of the lowest level reached when descending with `beam`.
-    future<std::vector<partition>> descend(const cspann::vector& query, size_t beam, int32_t to_level) {
+    future<std::vector<partition>> descend(cspann::vector query, size_t beam, int32_t to_level) {
         auto root_node = co_await root();
         if (!root_node) {
             co_return std::vector<partition>{};
@@ -364,19 +364,19 @@ public:
     }
 
     /// Reads the indexed vector of a base table row, in the tree space.
-    future<std::optional<cspann::vector>> base_vector(const schema& s, bytes_view child) {
+    future<std::optional<cspann::vector>> base_vector(schema_ptr s, bytes child) {
         auto [pk, ck] = keys_of_leaf_child(child);
         query_data_vector values;
         auto where = std::vector<sstring>{};
-        auto pk_values = pk.explode(s);
+        auto pk_values = pk.explode(*s);
         for (size_t i = 0; i < pk_values.size(); ++i) {
             where.push_back(seastar::format("{} = ?", _idx.partition_key_columns[i]));
-            values.push_back(s.partition_key_columns()[i].type->deserialize(pk_values[i]));
+            values.push_back(s->partition_key_columns()[i].type->deserialize(pk_values[i]));
         }
-        auto ck_values = ck.explode(s);
+        auto ck_values = ck.explode(*s);
         for (size_t i = 0; i < ck_values.size(); ++i) {
             where.push_back(seastar::format("{} = ?", _idx.clustering_key_columns[i]));
-            values.push_back(s.clustering_key_columns()[i].type->deserialize(ck_values[i]));
+            values.push_back(s->clustering_key_columns()[i].type->deserialize(ck_values[i]));
         }
         auto query = seastar::format("SELECT {} FROM {}.{} WHERE {}", cql3::util::maybe_quote(_idx.column), cql3::util::maybe_quote(_idx.ks_name),
                 cql3::util::maybe_quote(_idx.table_name), fmt::join(where, " AND "));
@@ -398,7 +398,7 @@ struct leaf_partition {
     cspann::vector centroid;
 };
 
-future<leaf_partition> find_leaf(tree& t, const cspann::vector& v) {
+future<leaf_partition> find_leaf(tree t, cspann::vector v) {
     auto parents = co_await t.descend(v, build_beam, leaf_level + 1);
     if (parents.empty()) {
         throw std::runtime_error("cspann: missing root partition");
@@ -427,37 +427,37 @@ future<leaf_partition> find_leaf(tree& t, const cspann::vector& v) {
     co_return std::move(*best);
 }
 
-future<> insert(cql3::query_processor& qp, writer& w, bytes child, cspann::vector v) {
-    auto holder = co_await w.lock.hold_read_lock();
-    auto t = tree(qp, *w.idx);
+future<> insert(cql3::query_processor& qp, lw_shared_ptr<writer> w, bytes child, cspann::vector v) {
+    auto holder = co_await w->lock.hold_read_lock();
+    auto t = tree(qp, *w->idx);
     auto [leaf, centroid] = co_await find_leaf(t, v);
-    co_await t.add(leaf, std::move(child), w.idx->quantizer.encode(centroid, v));
-    auto it = w.sizes.find(leaf);
-    if (it == w.sizes.end()) {
+    co_await t.add(leaf, std::move(child), w->idx->quantizer.encode(centroid, v));
+    auto it = w->sizes.find(leaf);
+    if (it == w->sizes.end()) {
         auto p = co_await t.read(leaf);
-        it = w.sizes.emplace(leaf, p ? p->children.size() : 0).first;
+        it = w->sizes.emplace(leaf, p ? p->children.size() : 0).first;
     } else {
         ++it->second;
     }
     if (it->second > max_partition_size) {
-        w.oversized.insert(leaf);
+        w->oversized.insert(leaf);
     }
 }
 
-future<> split(cql3::query_processor& qp, replica::database& db, writer& w, int64_t node) {
-    auto t = tree(qp, *w.idx);
+future<> split(cql3::query_processor& qp, replica::database& db, lw_shared_ptr<writer> w, int64_t node) {
+    auto t = tree(qp, *w->idx);
     auto p = co_await t.read(node);
     if (!p) {
         co_return;
     }
 
     std::vector<std::optional<cspann::vector>> full(p->children.size());
-    auto base_schema = db.find_schema(w.idx->ks_name, w.idx->table_name);
+    auto base_schema = db.find_schema(w->idx->ks_name, w->idx->table_name);
     co_await max_concurrent_for_each(std::views::iota(size_t(0), p->children.size()), insert_concurrency, [&](size_t i) -> future<> {
-        full[i] = p->level == leaf_level ? co_await t.base_vector(*base_schema, p->children[i]) : co_await t.centroid(node_from_bytes(p->children[i]));
+        full[i] = p->level == leaf_level ? co_await t.base_vector(base_schema, p->children[i]) : co_await t.centroid(node_from_bytes(p->children[i]));
     });
     if (p->level == leaf_level && std::ranges::any_of(full, [](const auto& v) { return !v; })) {
-        cslog.debug("{}: not splitting partition {}, a base row of its entries is missing", w.idx->key(), node);
+        cslog.debug("{}: not splitting partition {}, a base row of its entries is missing", w->idx->key(), node);
         co_return;
     }
     std::vector<size_t> live;
@@ -469,7 +469,7 @@ future<> split(cql3::query_processor& qp, replica::database& db, writer& w, int6
         }
     }
     if (live.size() <= max_partition_size) {
-        w.sizes[node] = live.size();
+        w->sizes[node] = live.size();
         co_return;
     }
 
@@ -478,17 +478,17 @@ future<> split(cql3::query_processor& qp, replica::database& db, writer& w, int6
         vectors.push_back(std::move(*full[i]));
     }
     auto halves = cspann::split(vectors);
-    if (w.next_node == 0) {
+    if (w->next_node == 0) {
         auto next = co_await t.next_node();
         if (!next) {
             throw std::runtime_error("cspann: missing tree metadata");
         }
-        w.next_node = *next;
+        w->next_node = *next;
     }
-    auto left = w.next_node++;
-    auto right = w.next_node++;
-    auto parent = p->parent ? *p->parent : w.next_node++;
-    co_await t.set_next_node(w.next_node);
+    auto left = w->next_node++;
+    auto right = w->next_node++;
+    auto parent = p->parent ? *p->parent : w->next_node++;
+    co_await t.set_next_node(w->next_node);
 
     size_t right_count = std::ranges::count(halves.is_right, true);
     co_await t.create(left, p->level, parent, halves.left);
@@ -497,7 +497,7 @@ future<> split(cql3::query_processor& qp, replica::database& db, writer& w, int6
         auto side = halves.is_right[i] ? right : left;
         const auto& centroid = halves.is_right[i] ? halves.right : halves.left;
         auto child = p->children[live[i]];
-        co_await t.add(side, child, w.idx->quantizer.encode(centroid, vectors[i]));
+        co_await t.add(side, child, w->idx->quantizer.encode(centroid, vectors[i]));
         if (p->level > leaf_level) {
             co_await t.set_parent(node_from_bytes(child), side);
         }
@@ -508,13 +508,13 @@ future<> split(cql3::query_processor& qp, replica::database& db, writer& w, int6
         if (!parent_centroid) {
             throw std::runtime_error(seastar::format("cspann: missing parent partition {}", parent));
         }
-        co_await t.add(parent, node_to_bytes(left), w.idx->quantizer.encode(*parent_centroid, halves.left));
-        co_await t.add(parent, node_to_bytes(right), w.idx->quantizer.encode(*parent_centroid, halves.right));
+        co_await t.add(parent, node_to_bytes(left), w->idx->quantizer.encode(*parent_centroid, halves.left));
+        co_await t.add(parent, node_to_bytes(right), w->idx->quantizer.encode(*parent_centroid, halves.right));
         co_await t.remove(parent, node_to_bytes(node));
-        if (auto it = w.sizes.find(parent); it != w.sizes.end()) {
+        if (auto it = w->sizes.find(parent); it != w->sizes.end()) {
             ++it->second;
             if (it->second > max_partition_size) {
-                w.oversized.insert(parent);
+                w->oversized.insert(parent);
             }
         }
     } else {
@@ -524,28 +524,28 @@ future<> split(cql3::query_processor& qp, replica::database& db, writer& w, int6
             centroid[i] = halves.left[i] * left_weight + halves.right[i] * (1.0f - left_weight);
         }
         co_await t.create(parent, p->level + 1, std::nullopt, centroid);
-        co_await t.add(parent, node_to_bytes(left), w.idx->quantizer.encode(centroid, halves.left));
-        co_await t.add(parent, node_to_bytes(right), w.idx->quantizer.encode(centroid, halves.right));
+        co_await t.add(parent, node_to_bytes(left), w->idx->quantizer.encode(centroid, halves.left));
+        co_await t.add(parent, node_to_bytes(right), w->idx->quantizer.encode(centroid, halves.right));
         co_await t.set_root(parent);
-        w.sizes[parent] = 2;
+        w->sizes[parent] = 2;
     }
 
     co_await t.remove(node);
-    w.sizes.erase(node);
-    w.sizes[left] = live.size() - right_count;
-    w.sizes[right] = right_count;
-    cslog.debug("{}: split partition {} into {} and {}", w.idx->key(), node, left, right);
+    w->sizes.erase(node);
+    w->sizes[left] = live.size() - right_count;
+    w->sizes[right] = right_count;
+    cslog.debug("{}: split partition {} into {} and {}", w->idx->key(), node, left, right);
 }
 
-future<> split_oversized(cql3::query_processor& qp, replica::database& db, writer& w) {
-    auto holder = co_await w.lock.hold_write_lock();
-    while (!w.oversized.empty() && !w.dropped) {
-        auto node = *w.oversized.begin();
-        w.oversized.erase(w.oversized.begin());
+future<> split_oversized(cql3::query_processor& qp, replica::database& db, lw_shared_ptr<writer> w) {
+    auto holder = co_await w->lock.hold_write_lock();
+    while (!w->oversized.empty() && !w->dropped) {
+        auto node = *w->oversized.begin();
+        w->oversized.erase(w->oversized.begin());
         try {
             co_await split(qp, db, w, node);
         } catch (...) {
-            cslog.warn("{}: failed to split partition {}: {}", w.idx->key(), node, std::current_exception());
+            cslog.warn("{}: failed to split partition {}: {}", w->idx->key(), node, std::current_exception());
         }
     }
 }
@@ -661,25 +661,23 @@ future<> cspann_service::build(lw_shared_ptr<index_info> idx) {
         size_t count = 0;
         auto flush = [&]() -> future<> {
             co_await max_concurrent_for_each(batch, insert_concurrency, [&](auto& item) {
-                return insert(_qp, *w, std::move(item.child), std::move(item.v));
+                return insert(_qp, w, std::move(item.child), std::move(item.v));
             });
             count += batch.size();
             batch.clear();
-            co_await split_oversized(_qp, _db, *w);
+            co_await split_oversized(_qp, _db, w);
         };
         auto add = [&](const cql3::untyped_result_set_row& row) -> future<> {
             auto v = decode_cql_vector(row.get_view_opt(idx->column), idx->quantizer.dims());
             if (!v) {
-                co_return;
+                return make_ready_future<>();
             }
             std::vector<bytes> ck;
             for (const auto& c : s->clustering_key_columns()) {
                 ck.push_back(row.get_blob_unfragmented(c.name_as_text()));
             }
             batch.emplace_back(leaf_child(partition_key_of(row), clustering_key_prefix::from_exploded(ck)), idx->quantizer.to_tree_space(*v));
-            if (batch.size() >= build_batch_size) {
-                co_await flush();
-            }
+            return batch.size() >= build_batch_size ? flush() : make_ready_future<>();
         };
         // A full page can end inside a partition, so the rows of its last token are read by token.
         auto after = std::numeric_limits<int64_t>::min();
@@ -724,9 +722,9 @@ future<> cspann_service::insert_from_write(sstring writer_key, bytes child, cspa
     }
     auto w = it->second;
     try {
-        co_await insert(_qp, *w, std::move(child), w->idx->quantizer.to_tree_space(v));
+        co_await insert(_qp, w, std::move(child), w->idx->quantizer.to_tree_space(v));
         if (!w->oversized.empty()) {
-            co_await split_oversized(_qp, _db, *w);
+            co_await split_oversized(_qp, _db, w);
         }
     } catch (...) {
         cslog.warn("{}: failed to insert: {}", writer_key, std::current_exception());
@@ -843,7 +841,7 @@ void cspann_service::on_drop_column_family(const sstring& ks_name, const sstring
 }
 
 future<std::expected<vector_store_client::primary_keys, vector_store_client::ann_error>> cspann_service::ann(
-        schema_ptr schema, const sstring& index_name, std::vector<float> query, size_t limit, const rjson::value& filter) {
+        schema_ptr schema, sstring index_name, std::vector<float> query, size_t limit, rjson::value filter) {
     auto error = [](sstring message) {
         return std::unexpected{vector_store_client::ann_error{service_error{http::reply::status_type::bad_request, std::move(message)}}};
     };
