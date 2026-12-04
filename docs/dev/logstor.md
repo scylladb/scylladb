@@ -67,7 +67,7 @@ Only step 4 writes to the disk - all other steps only update in-memory metadata.
 2. A segment set from a single compaction group is submitted for compaction.
 3. Compaction picks segments for compaction from the segment set. It chooses segments with the lowest utilization such that compacting them results in net gain of free segments.
 4. It reads the segments, finding all live records, and writing them into a write buffer. When the buffer is full it is flushed into a new segment, and for each recording updating the index location to the new location.
-5. After all live records are rewritten the old segments are freed.
+5. Compaction frees each old segment as soon as all its live records are in new segments that are written and in the index, after the reads that use the old locations. A segment without live records is freed before the compaction writes anything. So a normal compaction holds at most one new segment that the old segments it freed do not make up for, and it can run on the segments that the segment pool reserves for compaction. A split compaction frees an old segment only when both of its buffers wrote the records of the segment.
 
 **Automatic compaction:**
 1. A segment is a candidate when its utilization (live record bytes / segment size) is at most the utilization threshold, `logstor_compaction_utilization_threshold` (default 0.5).
