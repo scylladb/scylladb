@@ -9,10 +9,12 @@ import json
 import logging
 import pytest
 import random
+import struct
 import time
 from typing import TypeAlias, Any
 
 from cassandra.cluster import ConsistencyLevel, Session  # type: ignore
+from cassandra.murmur3 import murmur3  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 from cassandra.pool import Host  # type: ignore
 
@@ -383,6 +385,97 @@ async def test_read_repair_does_not_send_shadowed_data(manager: ScyllaClusterMan
         node2_rows = clustering_rows(host2)
         logger.info(f"node2 clustering rows: {node2_rows}")
         assert any((metadata.get("tombstone") or {}).get("timestamp") == 2 for metadata, _ in node2_rows), "node2 did not receive the row tombstone"
+
+
+@pytest.mark.parametrize("limit", ["LIMIT 1", "PER PARTITION LIMIT 1"])
+async def test_read_repair_does_not_send_shadowed_data_past_replica_page(manager: ScyllaClusterManager, limit: str):
+    """Like test_read_repair_does_not_send_shadowed_data, but the tombstone
+    holder's reply ends before its tombstone because of the row limit or the
+    per-partition limit, so no reply carries the tombstone.
+    """
+    cmdline = ["--hinted-handoff-enabled", "0"]
+    nodes = await manager.servers_add(2, cmdline=cmdline, auto_rack_dc="dc1")
+    node1, node2 = nodes
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+
+        # node2 holds an old row at ck=1. node1 holds a newer live row at ck=0
+        # and a tombstone shadowing the row at ck=1.
+        await write_with_others_down(manager, nodes, node2, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 1, 1) USING TIMESTAMP 1"])
+        await write_with_others_down(manager, nodes, node1, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES (0, 0, 0) USING TIMESTAMP 10",
+                                                             f"DELETE FROM {ks}.tbl USING TIMESTAMP 2 WHERE pk = 0 AND ck = 1"])
+
+        await manager.driver_connect()
+        cql = manager.get_cql()
+        host1, host2 = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 60)
+
+        rows = cql.execute(SimpleStatement(f"SELECT * FROM {ks}.tbl WHERE pk = 0 {limit}", consistency_level=ConsistencyLevel.ALL))
+        assert list(rows) == [(0, 0, 0)]
+
+        node1_rows = [(r.ck, json.loads(r.metadata), json.loads(r.value))
+                      for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = 0", host=host1)
+                      if r.partition_region == 2]
+        logger.info(f"node1 clustering rows: {node1_rows}")
+        for ck, metadata, value in node1_rows:
+            if ck == 1:
+                assert metadata.get("marker") is None and "v" not in value, f"node1 received the shadowed row: {metadata} {value}"
+
+        # The row the read returned is still repaired.
+        node2_rows = [(r.ck, json.loads(r.metadata))
+                      for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = 0", host=host2)
+                      if r.partition_region == 2]
+        logger.info(f"node2 clustering rows: {node2_rows}")
+        assert any(ck == 0 and (metadata.get("marker") or {}).get("timestamp") == 10 for ck, metadata in node2_rows), "node2 did not receive the returned row"
+
+
+@pytest.mark.parametrize("limit, fetch_size", [("LIMIT 1", None), ("", 1)], ids=["limit", "paged"])
+async def test_read_repair_does_not_send_shadowed_data_past_replica_reply(manager: ScyllaClusterManager, limit: str, fetch_size: int | None):
+    """A range read, whose reply from the tombstone holder ends in an earlier
+    partition than the one with its tombstone, so no reply carries the tombstone.
+    """
+    cmdline = ["--hinted-handoff-enabled", "0"]
+    nodes = await manager.servers_add(2, cmdline=cmdline, auto_rack_dc="dc1")
+    node1, node2 = nodes
+    cql = manager.get_cql()
+
+    # pk_a comes before pk_b in token order.
+    pk_a, pk_b = sorted([0, 1], key=lambda pk: murmur3(struct.pack('>i', pk)))
+
+    # A single tablet, so that both partitions are read in one range read. Read
+    # separately, the read of pk_a alone would satisfy the limit, and pk_b, with
+    # node1's tombstone, wouldn't be read at all.
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck)) WITH speculative_retry = 'NONE'")
+
+        # node2 holds an old row in pk_b. node1 holds a live row in pk_a and a
+        # tombstone shadowing the row in pk_b.
+        await write_with_others_down(manager, nodes, node2, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES ({pk_b}, 1, 1) USING TIMESTAMP 1"])
+        await write_with_others_down(manager, nodes, node1, [f"INSERT INTO {ks}.tbl (pk, ck, v) VALUES ({pk_a}, 0, 0) USING TIMESTAMP 10",
+                                                             f"DELETE FROM {ks}.tbl USING TIMESTAMP 2 WHERE pk = {pk_b} AND ck = 1"])
+
+        await manager.driver_connect()
+        cql = manager.get_cql()
+        host1, host2 = await wait_for_cql_and_get_hosts(cql, [node1, node2], time.time() + 60)
+
+        rows = cql.execute(SimpleStatement(f"SELECT * FROM {ks}.tbl {limit}", consistency_level=ConsistencyLevel.ALL, fetch_size=fetch_size))
+        assert list(rows) == [(pk_a, 0, 0)]
+
+        def clustering_rows(host: Host, pk: int) -> list[tuple[dict, dict]]:
+            return [(json.loads(r.metadata), json.loads(r.value))
+                    for r in cql.execute(f"SELECT * FROM MUTATION_FRAGMENTS({ks}.tbl) WHERE pk = {pk}", host=host)
+                    if r.partition_region == 2]
+
+        node1_rows = clustering_rows(host1, pk_b)
+        logger.info(f"node1 clustering rows in pk_b: {node1_rows}")
+        for metadata, value in node1_rows:
+            assert metadata.get("marker") is None and "v" not in value, f"node1 received the shadowed row: {metadata} {value}"
+
+        # The row the read returned is still repaired.
+        node2_rows = clustering_rows(host2, pk_a)
+        logger.info(f"node2 clustering rows in pk_a: {node2_rows}")
+        assert any((metadata.get("marker") or {}).get("timestamp") == 10 for metadata, _ in node2_rows), "node2 did not receive the returned row"
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
