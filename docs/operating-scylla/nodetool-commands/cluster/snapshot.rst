@@ -19,6 +19,7 @@ Syntax
    nodetool [(-h <host> | --host <host>)] [(-p <port> | --port <port>)] cluster snapshot
                [(-t <tag> | --tag <tag>)]
                [--table <table>[,<table>...]]
+               [--tables <keyspace>[:<table>[,<table>...]]]...
                [<keyspace>...]
 
 ScyllaDB nodetool cluster snapshot command supports the following options:
@@ -39,6 +40,15 @@ ScyllaDB nodetool cluster snapshot command supports the following options:
   ::
 
      nodetool cluster snapshot --table team_roster,team_players mykeyspace
+
+- ``--tables`` takes the snapshot of tables from any number of keyspaces, as ``<keyspace>[:<table>[,<table>...]]``. Repeat it for each keyspace.
+  A keyspace given without tables selects all of its tables. This option cannot be combined with ``--table`` or with a list of keyspaces.
+
+  For example, to take one snapshot of two tables of ``mykeyspace`` and all tables of ``yourkeyspace``:
+
+  ::
+
+     nodetool cluster snapshot --tag mysnapshot --tables mykeyspace:team_roster,team_players --tables yourkeyspace
 
 - ``keyspaces`` takes the snapshot of a specific keyspace, or of a list of space-delimited keyspace names. If no keyspace is specified,
   the command includes all keyspaces, including the system keyspaces, which use local replication, so it fails. Always specify the keyspaces.
