@@ -2493,10 +2493,6 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             if (vector_store_client.local().is_disabled()) {
                 checkpoint(stop_signal, "starting C-SPANN vector indexes");
                 cspann.start(std::ref(qp), std::ref(db), std::ref(mm_notifier), std::ref(vector_store_client)).get();
-                cspann.invoke_on_all(&vector_search::cspann_service::start).get();
-                vector_store_client.invoke_on_all([] (vector_search::vector_store_client& vsc) {
-                    vsc.plug_cspann(&cspann.local());
-                }).get();
             }
             auto stop_cspann = defer_verbose_shutdown("C-SPANN vector indexes", [&vector_store_client] {
                 vector_store_client.invoke_on_all([] (vector_search::vector_store_client& vsc) {
@@ -2506,6 +2502,12 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     cspann.stop().get();
                 }
             });
+            if (cspann.local_is_initialized()) {
+                cspann.invoke_on_all(&vector_search::cspann_service::start).get();
+                vector_store_client.invoke_on_all([] (vector_search::vector_store_client& vsc) {
+                    vsc.plug_cspann(&cspann.local());
+                }).get();
+            }
 
             checkpoint(stop_signal, "starting storage service", true);
 
