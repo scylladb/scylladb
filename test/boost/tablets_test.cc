@@ -5216,8 +5216,10 @@ SEASTAR_THREAD_TEST_CASE(test_drained_node_is_not_balanced_internally) {
             co_return;
         });
 
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
         migration_plan plan = e.get_tablet_allocator().local().balance_tablets(stm.get(), nullptr, nullptr, topo.get_load_stats()).get();
         BOOST_REQUIRE(plan.has_nodes_to_drain());
+        BOOST_REQUIRE(!plan.migrations().empty());
         for (auto&& mig : plan.migrations()) {
             BOOST_REQUIRE(mig.kind != tablet_transition_kind::intranode_migration);
         }
