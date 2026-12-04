@@ -3270,6 +3270,58 @@ SEASTAR_THREAD_TEST_CASE(test_rf_change_respects_source_streaming_concurrency) {
     }).get();
 }
 
+// A multi-RF change must not rebuild tablet replicas onto a draining node, even
+// when it is the least loaded node of the added rack. The test adds a second DC to
+// a keyspace, since only RF changes that add or remove whole DCs take the multi-RF
+// path. The new DC has a draining node and an eligible one, and the test checks
+// that every rebuild targets the eligible node. A filler keyspace in the new DC
+// gives the draining node a tablet, so that the balancer does not treat the node
+// as already drained and postpone the extension.
+//
+// Reproducer for SCYLLADB-6917.
+SEASTAR_THREAD_TEST_CASE(test_multi_rf_change_skips_draining_nodes) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+
+        auto src_rack = topo.rack();
+        topo.add_node(node_state::normal, 1);
+        auto dst_rack = topo.start_new_dc();
+        // dst_host has spare shards for both the drain and the rebuild, under the per-shard write cap.
+        auto dst_host = topo.add_node(node_state::normal, 4);
+        // More shards make the draining node the least loaded target.
+        auto draining = topo.add_node(node_state::normal, 8);
+
+        auto ks_name = add_keyspace_racks(e, {{src_rack.dc, {src_rack.rack}}}, 4);
+        add_table(e, ks_name).get();
+
+        auto filler_ks = add_keyspace_racks(e, {{dst_rack.dc, {dst_rack.rack}}}, 4);
+        auto filler = add_table(e, filler_ks).get();
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tablet_map tmap(4);
+            for (auto tid : tmap.tablet_ids()) {
+                auto replica = tid == tmap.first_tablet() ? tablet_replica{draining, 0} : tablet_replica{dst_host, shard_id(tid.id - 1)};
+                tmap.set_tablet(tid, tablet_info{tablet_replica_set{replica}});
+            }
+            tmeta.set_tablet_map(filler, std::move(tmap));
+            co_return;
+        });
+
+        topo.add_draining_request(draining);
+
+        migration_plan plan = balance_during_rf_change(e, topo, ks_name, {{src_rack.dc, {src_rack.rack}}}, {{dst_rack.dc, {dst_rack.rack}}});
+
+        unsigned rebuilds = 0;
+        for (auto& mig : plan.migrations()) {
+            testlog.info("Migration: {}", mig);
+            if (mig.kind == locator::tablet_transition_kind::rebuild_v2) {
+                BOOST_REQUIRE_EQUAL(mig.dst->host, dst_host);
+                rebuilds++;
+            }
+        }
+        BOOST_REQUIRE_GT(rebuilds, 0);
+    }).get();
+}
+
 // Rebuilds of two racks extended at once compete for the streaming caps of the same sources.
 SEASTAR_THREAD_TEST_CASE(test_concurrent_rack_rebuilds_share_streaming_caps) {
     do_with_cql_env_thread([] (auto& e) {
