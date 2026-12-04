@@ -28,6 +28,13 @@ class database;
 
 namespace vector_search {
 
+namespace cspann {
+
+/// Whether the table is the C-SPANN tree of a vector index.
+bool is_tree_table(const schema& s);
+
+} // namespace cspann
+
 /// Vector indexes served from tables of the base keyspace instead of the vector store:
 /// a tree of k-means partitions with RaBitQ codes, as in CockroachDB's C-SPANN.
 ///

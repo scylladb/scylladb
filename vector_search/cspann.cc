@@ -73,7 +73,7 @@ schema_ptr make_tree_schema(const sstring& ks_name, const sstring& index_name) {
 }
 
 bool has_tree(const replica::database& db, const sstring& ks_name, const sstring& index_name) {
-    return db.has_schema(ks_name, tree_table_name(index_name)) && db.find_schema(ks_name, tree_table_name(index_name))->comment() == tree_comment;
+    return db.has_schema(ks_name, tree_table_name(index_name)) && cspann::is_tree_table(*db.find_schema(ks_name, tree_table_name(index_name)));
 }
 
 bytes node_to_bytes(int64_t node) {
@@ -137,6 +137,10 @@ struct candidate {
 };
 
 } // namespace
+
+bool cspann::is_tree_table(const schema& s) {
+    return s.comment() == tree_comment;
+}
 
 struct cspann_service::index_info {
     sstring ks_name;
