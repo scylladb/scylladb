@@ -20,6 +20,7 @@
 #include "types/types.hh"
 
 #include <ranges>
+#include "cql3/selection/selector.hh"
 
 namespace cql3 {
 

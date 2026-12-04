@@ -15,6 +15,7 @@
 #include "cql3/cql_statement.hh"
 #include "cql3/statements/modification_spec.hh"
 #include "cql3/statements/statement_type.hh"
+#include "cql3/expr/expression.hh"
 #include "exceptions/coordinator_result.hh"
 
 #include <seastar/core/shared_ptr.hh>

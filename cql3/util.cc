@@ -5,6 +5,8 @@
 /* Copyright 2020-present ScyllaDB */
 
 #include "utils/assert.hh"
+#include "cql3/CqlParser.hpp"
+#include "cql3/parser.hh"
 #include "util.hh"
 #include "cql_config.hh"
 #include "cql3/expr/expr-utils.hh"

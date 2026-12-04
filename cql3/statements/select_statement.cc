@@ -36,6 +36,8 @@
 #include "cql3/functions/as_json_function.hh"
 #include "cql3/functions/scoring_fcts.hh"
 #include "cql3/selection/selection.hh"
+#include "cql3/CqlParser.hpp"
+#include "cql3/parser.hh"
 #include "cql3/util.hh"
 #include "cql3/restrictions/statement_restrictions.hh"
 #include "validation.hh"

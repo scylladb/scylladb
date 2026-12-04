@@ -29,6 +29,8 @@
 #include "cql3/statements/strong_consistency/modification_executor.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
+#include "cql3/operation.hh"
+#include "service/raft/raft_group0_client.hh"
 
 bool is_internal_keyspace(std::string_view name);
 
