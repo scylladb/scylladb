@@ -504,6 +504,33 @@ Timeouts report the consistency level of the original request, so a retry
 policy that retries at the reported level keeps it. Do not use a retry policy
 that lowers the consistency level.
 
+# In-memory raft log
+
+Raft keeps log entries in memory as well as in the commitlog. A leader sends entries to
+its followers from memory, and the applier fiber reads them from there. A raft snapshot
+is what lets a server drop entries from memory. For a strongly consistent group a
+snapshot costs nothing, because the data is in the memtables and sstables already. By
+default a group keeps its applied entries until its log reaches
+`snapshot_threshold_log_size` (10MB).
+
+With `strongly_consistent_tables_aggressive_raft_snapshots`, a group takes a snapshot
+after every applied batch and drops the entries no replica needs:
+- A follower drops entries right after it applies them.
+- A leader drops an entry once every member of the configuration has it, by the
+  member's match index. A replica that is down catches up from the leader's log when it
+  comes back. The leader keeps the entry at the lowest match index, because the next
+  append to that member carries its term.
+
+While a replica is down, the 10MB threshold caps the leader's log, as it does without
+the option.
+
+The option is off by default. With it on, two cases need a snapshot transfer, which
+strongly consistent groups do not support:
+- A replica added to the group, for example by a tablet migration, starts with an empty
+  log, and the leader has dropped the entries before it.
+- A follower becomes the leader while another replica is behind. The new leader dropped
+  the entries that replica is missing right after it applied them.
+
 # Metrics
 
 The coordinator exports its metrics per scheduling group, under the

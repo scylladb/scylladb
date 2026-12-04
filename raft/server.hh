@@ -62,6 +62,10 @@ public:
         // this ensures that trailing log entries won't block incoming commands and at least
         // one command can fit in the log
         size_t max_command_size = 100 * 1024;
+        // Take a snapshot after every applied batch, and drop the entries no
+        // member needs (see fsm_config::drop_replicated_entries). The
+        // thresholds above apply as well and cap the log of the leader.
+        bool drop_replicated_entries = false;
         // A callback to invoke if one of internal server
         // background activities has stopped because of an error.
         std::function<void(std::exception_ptr e)> on_background_error;

@@ -1000,6 +1000,12 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "Whether or not to start when commitlog replay could not read a segment in full while this shard hosts strongly consistent raft groups. "
         "The unread bytes may have held raft batches the node already acknowledged, so starting can drop committed entries and diverge the replica from the quorum. "
         "Set it only to recover a node that cannot start because an intact segment is reported damaged.\n")
+    , strongly_consistent_tables_aggressive_raft_snapshots(this, "strongly_consistent_tables_aggressive_raft_snapshots", value_status::Used, false,
+        "Whether the raft groups of strongly consistent tables drop applied log entries from memory as soon as no replica needs them. "
+        "A follower drops them after it applies them. A leader drops them once every replica has them. "
+        "Applies to raft groups started after it is set. "
+        "Off by default: with it on, a replica added to a group needs a snapshot transfer, and so does a replica that is behind when the leader changes. "
+        "Strongly consistent tables do not support snapshot transfer.\n")
     /**
     * @Group Compaction settings
     * @GroupDescription Related information: Configuring compaction
