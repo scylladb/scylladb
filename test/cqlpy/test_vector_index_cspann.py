@@ -32,6 +32,9 @@ def test_cspann_ann_finds_rows_written_before_and_after_index(cql, test_keyspace
 
         # Nearest first: pk 3 ([0, 0, 1]), then pk 2 ([0, 1, 0]), then pk 1 ([1, 0, 0]).
         assert [row.pk for row in rows] == [3, 2, 1]
+        # The index is served by C-SPANN, which keeps its tree in this table.
+        assert [row.table_name for row in cql.execute("SELECT table_name FROM system_schema.tables "
+                f"WHERE keyspace_name = '{test_keyspace}' AND table_name = '{index}_cspann'")] == [f"{index}_cspann"]
 
 
 # DROP INDEX drops the tree table, and CREATE INDEX with the same name creates
@@ -53,3 +56,6 @@ def test_cspann_ann_finds_rows_after_index_is_recreated(cql, test_keyspace, scyl
         rows = wait_for_vector_search(cql, f"SELECT pk FROM {table} ORDER BY v ANN OF [1, 0, 0] LIMIT 2",
                                       lambda rows: len(rows) == 2, "the second index did not find the rows")
         assert sorted(row.pk for row in rows) == [1, 2]
+        # The index is served by C-SPANN, which keeps its tree in this table.
+        assert [row.table_name for row in cql.execute("SELECT table_name FROM system_schema.tables "
+                f"WHERE keyspace_name = '{test_keyspace}' AND table_name = '{index}_cspann'")] == [f"{index}_cspann"]
