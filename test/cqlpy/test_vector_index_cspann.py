@@ -15,6 +15,10 @@ def test_cspann_ann_finds_rows_written_before_and_after_index(cql, test_keyspace
         cql.execute(f"INSERT INTO {table} (pk, v) VALUES (1, [1, 0, 0])")
         cql.execute(f"INSERT INTO {table} (pk, v) VALUES (2, [0, 1, 0])")
         index = unique_name()
+        # C-SPANN returns candidates in an order estimated from 1-bit codes,
+        # which is too coarse for 3 dimensions. The exact order comes from the
+        # coordinator's rescoring, which runs only with a quantization other
+        # than f32 and rescoring set to true.
         cql.execute(f"CREATE CUSTOM INDEX {index} ON {table}(v) USING 'vector_index' "
                     "WITH OPTIONS = {'quantization': 'b1', 'rescoring': 'true', 'oversampling': '3'}")
         cql.execute(f"INSERT INTO {table} (pk, v) VALUES (3, [0, 0, 1])")
