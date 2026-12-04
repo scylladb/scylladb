@@ -172,7 +172,9 @@ def run_cassandra_cmd(pid, dir):
             # parameters (like similarity_function) unless this flag is
             # set.  Our tests exercise those options for Cassandra SAI
             # compatibility, so we need it enabled.
-                        ' -Dcassandra.sai.vector.allow_custom_parameters=true',
+                        ' -Dcassandra.sai.vector.allow_custom_parameters=true'
+            # Cassandra allows a password change only every 5s; Scylla has no such limit.
+                        ' -Dcassandra.role_password_update_min_interval_in_ms=0',
           }
     # By default, Cassandra's startup script runs "java". We can override this
     # choice with the JAVA_HOME environment variable based on the Java we
