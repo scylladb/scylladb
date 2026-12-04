@@ -83,18 +83,6 @@ class ScyllaSetup:
         if self._io_setup == "1":
             self._run(['/opt/scylladb/scripts/scylla_io_setup'])
 
-    def cqlshrc(self):
-        home = os.environ['HOME']
-        if self._rpcAddress:
-            hostname = self._rpcAddress
-        elif self._listenAddress:
-            hostname = self._listenAddress
-        else:
-            hostname = socket.gethostbyname(socket.gethostname())
-        self._run(["mkdir", "-p",  "%s/.cassandra" % home])
-        with open("%s/.cassandra/cqlshrc" % home, "w") as cqlshrc:
-            cqlshrc.write("[connection]\nhostname = %s\n" % hostname)
-
     def write_rackdc_properties(self):
         if self._dc is None and self._rack is None:
             return
