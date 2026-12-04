@@ -1137,18 +1137,25 @@ void describering_operation(scylla_rest_client& client, const bpo::variables_map
     }
     const auto ring_res = client.get(format("/storage_service/describe_ring/{}", keyspace), std::move(params));
 
+    // The REST API omits empty lists and empty racks. E.g. the ranges of a
+    // keyspace with RF 0 have no endpoints.
+    const auto empty_array = rjson::empty_array();
+    auto get_array = [&empty_array] (const rjson::value& v, const char* name) -> const rjson::value& {
+        return v.HasMember(name) ? v[name] : empty_array;
+    };
+
     fmt::print(std::cout, "Schema Version:{}\n", rjson::to_string_view(schema_version_res));
     fmt::print(std::cout, "TokenRange: \n");
     for (const auto& ring_info : ring_res.GetArray()) {
         const auto start_token = rjson::to_string_view(ring_info["start_token"]);
         const auto end_token = rjson::to_string_view(ring_info["end_token"]);
-        const auto endpoints = ring_info["endpoints"].GetArray() | std::views::transform([] (const auto& ep) { return rjson::to_string_view(ep); });
-        const auto rpc_endpoints = ring_info["rpc_endpoints"].GetArray() | std::views::transform([] (const auto& ep) { return rjson::to_string_view(ep); });
-        const auto endpoint_details = ring_info["endpoint_details"].GetArray() | std::views::transform([] (const auto& ep_details) {
+        const auto endpoints = get_array(ring_info, "endpoints").GetArray() | std::views::transform([] (const auto& ep) { return rjson::to_string_view(ep); });
+        const auto rpc_endpoints = get_array(ring_info, "rpc_endpoints").GetArray() | std::views::transform([] (const auto& ep) { return rjson::to_string_view(ep); });
+        const auto endpoint_details = get_array(ring_info, "endpoint_details").GetArray() | std::views::transform([] (const auto& ep_details) {
             return seastar::format("EndpointDetails(host:{}, datacenter:{}, rack:{})",
                     rjson::to_string_view(ep_details["host"]),
                     rjson::to_string_view(ep_details["datacenter"]),
-                    rjson::to_string_view(ep_details["rack"]));
+                    ep_details.HasMember("rack") ? rjson::to_string_view(ep_details["rack"]) : std::string_view());
         });
         fmt::print(std::cout, "\tTokenRange(start_token:{}, end_token:{}, endpoints:[{}], rpc_endpoints:[{}], endpoint_details:[{}])\n",
                 start_token,
