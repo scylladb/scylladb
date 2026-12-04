@@ -1514,3 +1514,27 @@ async def test_observer_flush_does_not_block_group0_apply(manager: ScyllaCluster
             await manager.api.message_injection(dst.ip_addr, "stream_mutation_fragments")
             await manager.api.disable_injection(dst.ip_addr, "stream_mutation_fragments")
             await move
+
+# A state change applied just before the coordinator waits for an event must not be lost.
+# Reproduces SCYLLADB-6798
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_coordinator_misses_state_change_broadcast(manager: ScyllaClusterManager):
+    servers = await manager.servers_add(1, cmdline=cmdline_loggers, auto_rack_dc="dc1")
+    cql, _ = await manager.get_ready_cql(servers)
+    # A tablet migration would wake the coordinator up.
+    await manager.disable_tablet_balancing()
+    log = await manager.server_open_log(servers[0].server_id)
+    mark = await log.mark()
+    await manager.api.enable_injection(servers[0].ip_addr, "view_building_coordinator_wait_before_await_event", one_shot=False)
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        # Creating the table (a system.tablets write) wakes the idle coordinator, which then stops before waiting.
+        await cql.run_async(f"CREATE TABLE {ks}.tab (key int, c int, v text, PRIMARY KEY (key, c))")
+        await log.wait_for("view_building_coordinator_wait_before_await_event: waiting for message", from_mark=mark, timeout=60)
+
+        await cql.run_async(f"INSERT INTO {ks}.tab (key, c, v) VALUES (1, 1, 'a')")
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.tab "
+                            "WHERE c IS NOT NULL AND key IS NOT NULL AND v IS NOT NULL PRIMARY KEY (c, key, v)")
+
+        await manager.api.message_injection(servers[0].ip_addr, "view_building_coordinator_wait_before_await_event")
+        await manager.api.disable_injection(servers[0].ip_addr, "view_building_coordinator_wait_before_await_event")
+        await wait_for_view(cql, "mv", 1, timeout=60)
