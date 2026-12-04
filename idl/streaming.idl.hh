@@ -12,6 +12,7 @@
 #include "idl/sstables.idl.hh"
 
 #include "streaming/stream_fwd.hh"
+#include "streaming/prepare_message.hh"
 #include "streaming/stream_blob.hh"
 
 namespace service {

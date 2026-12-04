@@ -32,6 +32,10 @@
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "idl/strong_consistency/groups_manager.dist.hh"
+#include "service/strong_consistency/snapshot_state.hh"
+#include "service/topology_guard.hh"
+#include "sstables/sstables.hh"
+#include "streaming/stream_blob.hh"
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 #include "utils/on_internal_error.hh"
@@ -879,6 +883,26 @@ void groups_manager::init_messaging_service() {
             co_return result;
         }
     );
+    ser::groups_manager_rpc_verbs::register_stream_group_snapshot(&_ms,
+        [this] (raft::server_id dst_id, snapshot_request req) -> future<snapshot_state> {
+            if (_raft_gr.get_my_raft_id() != dst_id) {
+                throw raft_destination_id_not_correct{_raft_gr.get_my_raft_id(), dst_id};
+            }
+            // The request names no tablet: a resize renumbers the tablets, and no topology
+            // session covers the request. So the shards are asked for the group.
+            const auto has_group = co_await container().map([gid = req.group_id] (groups_manager& gm) {
+                return gm._raft_groups.contains(gid);
+            });
+            const auto shard = std::ranges::find(has_group, true) - has_group.begin();
+            if (shard == std::ssize(has_group)) {
+                throw std::runtime_error(fmt::format("group {}: this host has no replica of that group", req.group_id));
+            }
+            auto state = co_await container().invoke_on(shard, [req] (groups_manager& gm) -> future<foreign_ptr<std::unique_ptr<snapshot_state>>> {
+                co_return make_foreign(std::make_unique<snapshot_state>(co_await gm.stream_group_snapshot(req)));
+            });
+            co_return *state;
+        }
+    );
 }
 
 future<> groups_manager::uninit_messaging_service() {
@@ -1569,6 +1593,57 @@ future<> groups_manager::sync_raft_group_config(global_tablet_id tablet, raft::g
 
     // Test-only: hold the migration at this stage once this replica has converged.
     co_await utils::get_local_injector().inject("sc_pause_after_config_sync", utils::wait_for_message(5min));
+}
+
+future<snapshot_state> groups_manager::stream_group_snapshot(snapshot_request req) {
+    const auto it = _raft_groups.find(req.group_id);
+    auto srv = it != _raft_groups.end() ? try_acquire_server(it->second) : std::nullopt;
+    if (!srv) {
+        co_await coroutine::return_exception(std::runtime_error(fmt::format(
+                "group {}: can't serve the snapshot at {}, the group's server is not running on this shard", req.group_id, req.idx)));
+    }
+    auto& group = it->second;
+    if (const auto applied = srv->server().get_status().applied_idx; applied < req.idx) {
+        co_await coroutine::return_exception(std::runtime_error(fmt::format(
+                "group {}: can't serve the snapshot at {}, applied only up to {}", req.group_id, req.idx, applied)));
+    }
+
+    const auto schema = _db.find_column_family(group.tablet.table).schema();
+    streaming::stream_files_request files;
+    files.ops_id = req.ops_id;
+    files.keyspace_name = schema->ks_name();
+    files.table_name = schema->cf_name();
+    files.table = group.tablet.table;
+    // No range: it could be another tablet's by the time the sstables are taken. The tablet
+    // is found by the group id then.
+    files.targets = {streaming::node_and_shard{req.target_host, req.target_shard}};
+    files.topo_guard = service::null_topology_guard;
+    files.reason = streaming::stream_reason::snapshot_transfer;
+
+    std::optional<snapshot_state> state;
+    co_await streaming::tablet_stream_files_handler(_db, _ms, std::move(files),
+            [&] (replica::table& t) -> future<utils::chunked_vector<sstables::sstable_files_snapshot>> {
+        auto sstables = co_await t.take_storage_snapshot(req.group_id, [&] {
+            // The teardown clears it once the server is aborted.
+            if (!group.storage) {
+                throw std::runtime_error(fmt::format("group {}: stopped while serving the snapshot at {}", req.group_id, req.idx));
+            }
+            // FIXME: serve a tablet which is resized. Its sstables hold the writes of its children
+            // too, and the replica which installs them would lose what its own children applied.
+            if (_resize_tracker.is_resizing(req.group_id)) {
+                throw std::runtime_error(fmt::format("group {}: can't serve the snapshot at {}, the tablet is resized", req.group_id, req.idx));
+            }
+            const auto& storage = *group.storage;
+            state = snapshot_state{.truncate = storage.last_truncate(), .seals = storage.seals(), .promoted_seal = storage.promoted_seal(),
+                    .schema_version = t.schema()->version()};
+        });
+        // The group's teardown waits for the handle. The stream needs it no more: the files
+        // are kept by the snapshot.
+        srv.reset();
+        logger.info("group {}: serving the snapshot at {} to {} with {} sstables", req.group_id, req.idx, req.target_host, sstables.size());
+        co_return sstables;
+    });
+    co_return std::move(*state);
 }
 
 future<> groups_manager::wait_for_snapshot_transfer(global_tablet_id tablet, raft::group_id gid, const raft_server& server,

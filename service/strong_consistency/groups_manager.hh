@@ -45,6 +45,8 @@ class migration_manager;
 namespace service::strong_consistency {
 
 class raft_groups_storage;
+struct snapshot_request;
+struct snapshot_state;
 
 class raft_server;
 class raft_resize_tracker;
@@ -300,6 +302,14 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     table_metrics& get_table_metrics(const schema& s);
 
     void register_seal_boundaries_provider(replica::table& t);
+
+    // Serves stream_group_snapshot on the shard of the group. Takes the list of the sstables
+    // of the group's tablet once, streams exactly those to the replica which asks, and returns
+    // the state of the group as it was at the moment the list was taken. The list holds
+    // everything applied up to req.idx, and possibly some of what was applied above it.
+    // Throws when the group's server is not available on this shard, or can't serve the
+    // snapshot. A group whose tablet is resized is refused.
+    future<snapshot_state> stream_group_snapshot(snapshot_request req);
 
     // Read from the group's storage; nothing while the group does not run on this shard.
     std::optional<replica::seal_boundaries> seal_boundaries_for(raft::group_id id) const;
