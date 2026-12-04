@@ -105,7 +105,7 @@ void control_protocol::announce_dict(dict_ptr d) noexcept {
     _receiver_recent_dict = d;
     _receiver_has_update = true;
     _receiver_has_commit = false;
-    _needs_progress.signal();
+    request_progress();
 }
 void control_protocol::set_supported_algos(compression_algorithm_set algos) noexcept {
     _algos = algos;
@@ -113,7 +113,7 @@ void control_protocol::set_supported_algos(compression_algorithm_set algos) noex
     _sender_has_update = true;
     _sender_has_commit = false;
     _receiver_has_update = true;
-    _needs_progress.signal();
+    request_progress();
 }
 
 void control_protocol::consume_control_header(control_protocol_frame cpf) {
@@ -121,7 +121,7 @@ void control_protocol::consume_control_header(control_protocol_frame cpf) {
         _sender_protocol_epoch += 1;
         _sender_has_update = true;
         _sender_has_commit = false;
-        _needs_progress.signal();
+        request_progress();
     } else if (cpf.receiver.header == control_protocol_frame::COMMIT && cpf.receiver.epoch == _sender_protocol_epoch) {
         _sender_has_commit = true;
         SCYLLA_ASSERT(!_sender_has_update);
@@ -129,7 +129,7 @@ void control_protocol::consume_control_header(control_protocol_frame cpf) {
             _sender_committed_dict = _sender_current_dict;
         }
         _sender_committed_algo = cpf.receiver.algo.intersection(_algos).heaviest();
-        _needs_progress.signal();
+        request_progress();
     }
     if (cpf.sender.header == control_protocol_frame::UPDATE) {
         _receiver_has_commit = true;
@@ -138,7 +138,7 @@ void control_protocol::consume_control_header(control_protocol_frame cpf) {
             _receiver_committed_dict = _receiver_recent_dict;
         }
         _receiver_protocol_epoch = cpf.sender.epoch;
-        _needs_progress.signal();
+        request_progress();
     } else if (cpf.sender.header == control_protocol_frame::COMMIT) {
         if (cpf.sender.dict == get_dict_id(_receiver_committed_dict)) {
             _receiver_current_dict = _receiver_committed_dict;
@@ -146,6 +146,11 @@ void control_protocol::consume_control_header(control_protocol_frame cpf) {
             SCYLLA_ASSERT(cpf.sender.dict == get_dict_id(_receiver_current_dict));
         }
     }
+}
+
+void control_protocol::request_progress() noexcept {
+    _progress_requested = true;
+    _needs_progress.signal();
 }
 
 std::optional<control_protocol_frame> control_protocol::produce_control_header() {
@@ -210,7 +215,10 @@ advanced_rpc_compressor::advanced_rpc_compressor(
 
 future<> advanced_rpc_compressor::start_progress_fiber() {
     while (true) {
-        co_await _needs_progress.when();
+        while (!_control._progress_requested) {
+            co_await _needs_progress.when();
+        }
+        _control._progress_requested = false;
         co_await _send_empty_frame();
     }
 }

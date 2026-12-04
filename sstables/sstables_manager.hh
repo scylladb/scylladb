@@ -182,8 +182,12 @@ private:
     size_t _total_memory_reclaimed{0};
     // Set of sstables from which memory has been reclaimed
     set_type _reclaimed;
-    // Condition variable that needs to be notified when an sstable is created or deleted
+    // Condition variable that needs to be notified when an sstable is created or deleted,
+    // with notify_components_memory_change()
     seastar::condition_variable _components_memory_change_event;
+    // Set by notify_components_memory_change(), so that the reload fiber doesn't miss a
+    // change that comes while it isn't waiting
+    bool _components_memory_changed = false;
     future<> _components_reloader_status = make_ready_future<>();
 
     bool _closing = false;
@@ -353,6 +357,7 @@ private:
 
     // Increment the _total_reclaimable_memory with the new SSTable's reclaimable memory
     void increment_total_reclaimable_memory(sstable* sst);
+    void notify_components_memory_change() noexcept;
     // Fiber to reload reclaimed components back into memory when memory becomes available.
     future<> components_reclaim_reload_fiber();
     // Reclaims components from SSTables if total memory usage exceeds the threshold.

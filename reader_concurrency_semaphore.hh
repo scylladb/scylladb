@@ -295,6 +295,9 @@ private:
     wait_queue _wait_list;
     permit_list_type _ready_list;
     condition_variable _ready_list_cv;
+    // Set by wake_execution_loop() with each signal of _ready_list_cv, so that the execution
+    // loop doesn't miss a signal that comes while it isn't waiting.
+    bool _execution_loop_woken = false;
     permit_list_type _inactive_reads;
     // Stores permits that are not in any of the above list.
     permit_list_type _permit_list;
@@ -349,6 +352,7 @@ private:
     void maybe_admit_waiters() noexcept;
 
     void maybe_wake_execution_loop() noexcept;
+    void wake_execution_loop() noexcept;
 
     // Request more memory for the permit.
     // Request is instantly granted while memory consumption of all reads is
