@@ -145,6 +145,9 @@ A value inherited from a broader scope is shown as a commented-out property, so 
 
 Removing the leading ``--`` marker and running the statement pins the inherited value at that
 scope as an explicit setting. An option that no scope stores is not shown at all.
+A stored value that this node rejects (for example after an upgrade narrowed the option's range)
+counts as not set; plain ``DESCRIBE`` lists it only as an ``-- ignored invalid stored value for config ...``
+comment, while ``WITH INTERNALS`` keeps it as stored.
 
 ``DESCRIBE SCHEMA`` lists the cluster-scope values first, before any keyspace, as
 ``ALTER CLUSTER WITH ...`` statements, so a schema dump carries them.
