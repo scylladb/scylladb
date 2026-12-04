@@ -316,7 +316,7 @@ public:
         co_await execute("DELETE FROM {} WHERE node = ?", {node});
     }
 
-    /// The best `count` children of the given partitions for `query`, by the estimated distance.
+    /// All children of the given partitions, nearest to `query` first by the estimated distance.
     std::vector<candidate> candidates(const std::vector<partition>& partitions, const cspann::vector& query) {
         std::vector<candidate> result;
         for (const auto& p : partitions) {
