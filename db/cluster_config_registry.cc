@@ -261,8 +261,9 @@ constexpr std::array registry_options = {
                 "grows beyond its limit, the pages which were used least recently are evicted. The cache may briefly take a "
                 "little more - the pages not yet flushed to the disk, and the output of the compaction which evicts pages - and "
                 "the rest of the disk holds the node's other data, such as the commitlog and local tables, so lower the fraction "
-                "if the disk holds much other data. 0 means no limit by the disk's size (see "
-                "object_storage_page_cache_size_in_mb)",
+                "if the disk holds much other data. Above about 0.9, the cache and the other data may fill the disk to within "
+                "5% of critical_disk_utilization_level, where the cache shrinks below its limit. 0 means no limit by the "
+                "disk's size (see object_storage_page_cache_size_in_mb)",
         .scopes = node_oriented_scopes,
         .default_value = 0.8,
         .valid_range = floating_point_range::make({0}, {1}),

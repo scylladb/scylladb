@@ -399,8 +399,9 @@ Available options
      - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
      - The fraction of each node's local disk which its object storage page cache may take: the
        disk space of the cache's tables, including that of evicted pages which weren't compacted
-       away yet. Each shard's cache is limited to its share. ``0`` means no limit by the disk's
-       size. Range: 0 to 1. Default: ``0.8``. See
+       away yet. Each shard's cache is limited to its share. Above about ``0.9``, the cache and
+       the node's other data may fill the disk to where the cache shrinks below its limit. ``0``
+       means no limit by the disk's size. Range: 0 to 1. Default: ``0.8``. See
        :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
    * - ``object_storage_page_cache_size_in_mb``
      - integer

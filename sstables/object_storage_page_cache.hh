@@ -104,7 +104,7 @@ public:
         virtual ~copied_pages_writer() = default;
         // Writes the page which starts at the given offset, after the pages
         // written before it. Returns whether it will be cached: it isn't,
-        // for example, while the cache starts.
+        // for example, when the local disk is almost full.
         virtual future<bool> put(uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) = 0;
         // Caches the written pages. If it isn't called, or fails, none of
         // them are cached.
