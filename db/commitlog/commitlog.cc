@@ -1034,10 +1034,14 @@ public:
     }
 
     rp_handle acquire_cf_count(const cf_id_type& from, const cf_id_type& to) override {
-        // A deletable segment leaves _segments, so no flush would release a new count, and
-        // ~segment would leave the file on disk for replay.
-        if (can_delete()) {
-            on_internal_error(clogger, format("rp_handle::clone({}): segment {} is already discarded", to, *this));
+        // The cloned handle must still own its count. That count keeps the segment dirty
+        // and so in _segments, where a flush releases the new count. Without it the segment
+        // may be discarded already: no flush would release a new count, and ~segment would
+        // leave the file on disk for replay. A handle outlives its count when its table is
+        // dropped: the counts of a dropped table are wiped while its handles still live.
+        if (!_cf_dirty.contains(from)) {
+            on_internal_error(clogger, format("rp_handle::clone({}): segment {} holds no count of {}, the table of the cloned handle",
+                    to, *this, from));
         }
         // Dated no later than `from`'s first write, since the clone can outlive every count
         // of `from`. A live handle's cf always has a time entry: nothing erases the

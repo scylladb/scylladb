@@ -1509,6 +1509,26 @@ SEASTAR_TEST_CASE(test_rp_handle_clone_of_released_segment) {
     });
 }
 
+// Test: cloning a handle whose count was wiped is an internal error also while another
+// table keeps the segment, so the segment itself is not discarded.
+SEASTAR_TEST_CASE(test_rp_handle_clone_of_wiped_count) {
+    return cl_test([](commitlog& log) -> future<> {
+        seastar::testing::scoped_no_abort_on_internal_error no_abort;
+        auto tid = make_table_id();
+        auto other_tid = make_table_id();
+
+        auto entry = make_command_entry(raft::term_t(1), raft::index_t(1));
+        auto handle = co_await write_raft_entry_to_commitlog(log, tid, make_group_id(), entry);
+        auto other = co_await write_raft_entry_to_commitlog(log, other_tid, make_group_id(), entry);
+        BOOST_REQUIRE_EQUAL(other.rp().id, handle.rp().id);
+        co_await log.force_new_active_segment();
+        log.discard_completed_segments(tid);
+        BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 1);
+
+        BOOST_REQUIRE_THROW((void)handle.clone(make_table_id()), std::runtime_error);
+    });
+}
+
 // Test: the clone's table is dated no later than the source table's first write in
 // the segment, since a clone can outlive every count of the source table.
 SEASTAR_TEST_CASE(test_rp_handle_clone_inherits_write_time) {
