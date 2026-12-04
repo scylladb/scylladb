@@ -18,6 +18,7 @@
 
 #include <seastar/core/align.hh>
 #include <seastar/core/posix.hh>
+#include <seastar/core/stall_detector.hh>
 
 #include <sys/mman.h>
 #include <ucontext.h>
@@ -144,11 +145,20 @@ static void thunk(int p1, int p2) {
     auto& san = args->sanitizer_state;
     // Complete stack switch started in do_with_parser_impl()
     __sanitizer_finish_switch_fiber(nullptr, &san.stack_bottom, &san.stack_size);
+    // The switch is complete, so the stall detector may take backtraces again.
+    end_stall_detector_suppress_backtrace();
     try {
         do_with_parser_impl_impl(args->cql, args->d, std::move(args->func));
     } catch (...) {
         args->ex = std::current_exception();
     }
+    // The stall detector's signal handler can't take a backtrace in the
+    // middle of a stack switch, because the unwind information of glibc's
+    // swapcontext() and setcontext() is wrong after they load the new stack
+    // pointer, and following it can crash. So tell the stall detector not to
+    // take a backtrace during the switch, as Seastar does during
+    // seastar::thread switches.
+    begin_stall_detector_suppress_backtrace();
     // Switch back to original stack
     __sanitizer_start_switch_fiber(nullptr, san.stack_bottom, san.stack_size);
     setcontext(&args->caller_stack);
@@ -175,11 +185,19 @@ void do_with_parser_impl(utils::chunked_string_view cql, dialect d, noncopyable_
     auto q = reinterpret_cast<uint64_t>(reinterpret_cast<uintptr_t>(&args));
     makecontext(&uc, reinterpret_cast<void (*)()>(thunk), 2, int(q), int(q >> 32));
     auto& san = args.sanitizer_state;
+    // The stall detector's signal handler can't take a backtrace in the
+    // middle of a stack switch, because the unwind information of glibc's
+    // swapcontext() and setcontext() is wrong after they load the new stack
+    // pointer, and following it can crash. So tell the stall detector not to
+    // take a backtrace during the switch, as Seastar does during
+    // seastar::thread switches.
+    begin_stall_detector_suppress_backtrace();
     // Tell Address Sanitizer we are switching to another stack
     __sanitizer_start_switch_fiber(&san.fake_stack, stack.bottom(), stack.size());
     swapcontext(&args.caller_stack, &uc);
     // Completes stack switch started in thunk()
     __sanitizer_finish_switch_fiber(san.fake_stack, nullptr, 0);
+    end_stall_detector_suppress_backtrace();
     if (args.ex) {
         std::rethrow_exception(std::move(args.ex));
     }
