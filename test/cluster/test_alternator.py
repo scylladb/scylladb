@@ -405,37 +405,32 @@ async def test_localnodes_joining_nodes(manager: ScyllaClusterManager):
     server = await manager.server_add(config=alternator_config)
     await manager.api.enable_injection(server.ip_addr, 'delay_node_bootstrap', one_shot=True)
     task = asyncio.create_task(manager.server_add(config=alternator_config))
-    try:
-        await manager.api.wait_for_injection_enter(server.ip_addr, 'delay_node_bootstrap', deadline=time.time() + 300)
-        # Sleep until the first node knows of the second one as a "live node"
-        # (we check this with the REST API's /gossiper/endpoint/live.
-        async def check_two_live_nodes():
-            j = await manager.api.client.get_json("/gossiper/endpoint/live", host=server.ip_addr)
-            if len(j) == 1:
-                return None # try again
-            elif len(j) == 2:
-                return True
-            else:
-                return False
-        assert await wait_for(check_two_live_nodes, time.time() + 60)
+    await manager.api.wait_for_injection_enter(server.ip_addr, 'delay_node_bootstrap', deadline=time.time() + 300)
+    # Sleep until the first node knows of the second one as a "live node"
+    # (we check this with the REST API's /gossiper/endpoint/live.
+    async def check_two_live_nodes():
+        j = await manager.api.client.get_json("/gossiper/endpoint/live", host=server.ip_addr)
+        if len(j) == 1:
+            return None # try again
+        elif len(j) == 2:
+            return True
+        else:
+            return False
+    assert await wait_for(check_two_live_nodes, time.time() + 60)
 
-        # At this point the second node is live, but hasn't finished bootstrapping
-        # (we delayed that with the injection). So the "/localnodes" should still
-        # return just one node - not both. Reproduces #19694 (two nodes used to
-        # be returned)
-        localnodes_request = f"http://{server.ip_addr}:{alternator_config['alternator_port']}/localnodes"
-        response = requests.get(localnodes_request)
-        j = json.loads(response.content.decode('utf-8'))
-        assert len(j) == 1
-    finally:
-        # Let the second node finish its bootstrap - also if a check above
-        # failed, so the test does not leave it stuck in the injection.
-        # If the injection wasn't entered yet, the message is remembered
-        # and releases it when it is entered.
-        # That both nodes are then visible in /localnodes is checked in
-        # other tests, so we don't check it again here.
-        await manager.api.message_injection(server.ip_addr, 'delay_node_bootstrap')
-        await task
+    # At this point the second node is live, but hasn't finished bootstrapping
+    # (we delayed that with the injection). So the "/localnodes" should still
+    # return just one node - not both. Reproduces #19694 (two nodes used to
+    # be returned)
+    localnodes_request = f"http://{server.ip_addr}:{alternator_config['alternator_port']}/localnodes"
+    response = requests.get(localnodes_request)
+    j = json.loads(response.content.decode('utf-8'))
+    assert len(j) == 1
+    # Let the second node finish its bootstrap.
+    # That both nodes are then visible in /localnodes is checked in
+    # other tests, so we don't check it again here.
+    await manager.api.message_injection(server.ip_addr, 'delay_node_bootstrap')
+    await task
 
 async def test_localnodes_multi_dc_multi_rack(manager: ScyllaClusterManager):
     """A test for /localnodes on a more general setup, with multiple DCs and

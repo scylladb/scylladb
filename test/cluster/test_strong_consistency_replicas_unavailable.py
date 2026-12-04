@@ -192,25 +192,23 @@ async def test_all_replicas_down_mid_rf_change_counts_raft_voters(manager: Scyll
         alter = cql.run_async(
             f"ALTER KEYSPACE {ks} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': ['rack1', 'rack2']}}",
             host=coordinator)
-        try:
-            await manager.api.wait_for_injection_enter(pending.ip_addr, "sc_wait_for_snapshot_transfer")
-            logger.info("Holding the RF change at sc_become_voter")
-            await manager.api.enable_injection(replica.ip_addr, "sc_pause_after_config_sync", one_shot=True)
-            await manager.api.message_injection(pending.ip_addr, "sc_wait_for_snapshot_transfer")
-            await manager.api.wait_for_injection_enter(replica.ip_addr, "sc_pause_after_config_sync")
-            table_name = table.split('.')[-1]
-            tablet = await get_tablet_info(manager, non_replica, ks, table_name, 0)
-            assert tablet.stage == "write_both_read_new"
+        await manager.api.wait_for_injection_enter(pending.ip_addr, "sc_wait_for_snapshot_transfer")
+        logger.info("Holding the RF change at sc_become_voter")
+        await manager.api.enable_injection(replica.ip_addr, "sc_pause_after_config_sync", one_shot=True)
+        await manager.api.message_injection(pending.ip_addr, "sc_wait_for_snapshot_transfer")
+        await manager.api.wait_for_injection_enter(replica.ip_addr, "sc_pause_after_config_sync")
+        table_name = table.split('.')[-1]
+        tablet = await get_tablet_info(manager, non_replica, ks, table_name, 0)
+        assert tablet.stage == "write_both_read_new"
 
-            logger.info("Killing both replicas")
-            async with down(manager, servers, [replica, pending]):
-                await expect_all_replicas_down(cql, write, coordinator, required_replicas=2)
-                await expect_all_replicas_down(cql, quorum_read, coordinator, required_replicas=2)
-                await expect_all_replicas_down(cql, one_read, coordinator, required_replicas=1)
-        finally:
-            await manager.api.message_injection(pending.ip_addr, "sc_wait_for_snapshot_transfer")
-            await manager.api.message_injection(replica.ip_addr, "sc_pause_after_config_sync")
-            await alter
+        logger.info("Killing both replicas")
+        async with down(manager, servers, [replica, pending]):
+            await expect_all_replicas_down(cql, write, coordinator, required_replicas=2)
+            await expect_all_replicas_down(cql, quorum_read, coordinator, required_replicas=2)
+            await expect_all_replicas_down(cql, one_read, coordinator, required_replicas=1)
+        await manager.api.message_injection(pending.ip_addr, "sc_wait_for_snapshot_transfer")
+        await manager.api.message_injection(replica.ip_addr, "sc_pause_after_config_sync")
+        await alter
 
 
 @pytest.mark.asyncio

@@ -70,37 +70,32 @@ async def test_gossiper_apply_backlog_is_bounded(manager: ScyllaClusterManager) 
     # gossiping. Everything received while application is stalled counts
     # into the backlog.
     await manager.api.enable_injection(victim.ip_addr, STALL_INJECTION, one_shot=False)
-    try:
-        # Make sure the stall actually engaged, so the assertion below cannot
-        # pass vacuously with a disconnected injection point.
-        await manager.api.wait_for_injection_enter(victim.ip_addr, STALL_INJECTION)
+    # Make sure the stall actually engaged, so the assertion below cannot
+    # pass vacuously with a disconnected injection point.
+    await manager.api.wait_for_injection_enter(victim.ip_addr, STALL_INJECTION)
 
-        # Likewise, make sure states are actually accumulating behind the
-        # stalled application before measuring the bound.
-        async def backlog_nonempty() -> None:
-            while (await peak_backlog())[0] < 1:
-                await asyncio.sleep(0.1)
+    # Likewise, make sure states are actually accumulating behind the
+    # stalled application before measuring the bound.
+    async def backlog_nonempty() -> None:
+        while (await peak_backlog())[0] < 1:
+            await asyncio.sleep(0.1)
 
-        await asyncio.wait_for(backlog_nonempty(), timeout=60)
+    await asyncio.wait_for(backlog_nonempty(), timeout=60)
 
-        # A bounded implementation keeps the backlog at O(number of endpoints)
-        # no matter how many states arrive; an unbounded one accumulates every
-        # re-delivery and crosses BOUND within a few seconds.
-        deadline = time.time() + MEASURE_SECONDS
-        peak = 0
-        samples = 0
-        while time.time() < deadline:
-            peak, samples = await peak_backlog()
-            assert peak <= BOUND, (
-                f"gossip apply backlog reached {peak} (> {BOUND}); "
-                f"the backlog is unbounded (scylladb/scylladb#10967)")
-            await asyncio.sleep(0.5)
-        # Guard against the log line being renamed or the logger level not
-        # taking effect: a passing run must have actually observed samples.
-        assert samples > 0, "no backlog samples seen in the victim's log"
-        logger.info("gossip apply backlog peaked at %d over %d samples (bound %d)",
-                    peak, samples, BOUND)
-    finally:
-        # Unstick the stalled appliers so shutdown is clean.
-        await manager.api.message_injection(victim.ip_addr, STALL_INJECTION)
-        await manager.api.disable_injection(victim.ip_addr, STALL_INJECTION)
+    # A bounded implementation keeps the backlog at O(number of endpoints)
+    # no matter how many states arrive; an unbounded one accumulates every
+    # re-delivery and crosses BOUND within a few seconds.
+    deadline = time.time() + MEASURE_SECONDS
+    peak = 0
+    samples = 0
+    while time.time() < deadline:
+        peak, samples = await peak_backlog()
+        assert peak <= BOUND, (
+            f"gossip apply backlog reached {peak} (> {BOUND}); "
+            f"the backlog is unbounded (scylladb/scylladb#10967)")
+        await asyncio.sleep(0.5)
+    # Guard against the log line being renamed or the logger level not
+    # taking effect: a passing run must have actually observed samples.
+    assert samples > 0, "no backlog samples seen in the victim's log"
+    logger.info("gossip apply backlog peaked at %d over %d samples (bound %d)",
+                peak, samples, BOUND)

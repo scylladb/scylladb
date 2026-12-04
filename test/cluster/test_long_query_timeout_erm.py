@@ -215,33 +215,31 @@ async def test_read_with_failed_extra_target_releases_erm(manager: ScyllaCluster
     # its enter count.
     await manager.api.enable_injection(servers[1].ip_addr, 'storage_proxy::handle_read', one_shot=False,
                                        parameters={'cf_name': 't', 'what': 'throw'})
-    try:
-        query_timeout = 600
-        rows = await cql.run_async(SimpleStatement(f"SELECT * FROM ks.t WHERE pk = 0 USING TIMEOUT {query_timeout}s",
-                                                   consistency_level=ConsistencyLevel.QUORUM), timeout=2*query_timeout)
-        assert [(r.pk, r.v) for r in rows] == [(0, 0)]
+    query_timeout = 600
+    rows = await cql.run_async(SimpleStatement(f"SELECT * FROM ks.t WHERE pk = 0 USING TIMEOUT {query_timeout}s",
+                                               consistency_level=ConsistencyLevel.QUORUM), timeout=2*query_timeout)
+    assert [(r.pk, r.v) for r in rows] == [(0, 0)]
 
-        # The coordinator cancels the requests which haven't replied as soon as
-        # the read reaches its consistency level, so the request to the failing
-        # replica may be cancelled before it is even sent, and the replica never
-        # enters handle_read. So wait until the replica entered handle_read, or
-        # the coordinator counted the request as a failed or a cancelled read.
-        async def failed_target_outcome():
-            if await manager.api.get_injection_enter_count(servers[1].ip_addr, 'storage_proxy::handle_read') > 0:
-                return "failed by the replica"
-            new_read_errors, new_cancelled_reads, _ = await get_read_failures(manager, servers[0])
-            if new_read_errors > read_errors:
-                return "failed by the replica"
-            if new_cancelled_reads > cancelled_reads:
-                return "cancelled by the coordinator"
-            return None
-        outcome = await wait_for(failed_target_outcome, time.time() + 60, label="failed target read done")
-        logger.info(f"The request to the failing replica was {outcome}")
+    # The coordinator cancels the requests which haven't replied as soon as
+    # the read reaches its consistency level, so the request to the failing
+    # replica may be cancelled before it is even sent, and the replica never
+    # enters handle_read. So wait until the replica entered handle_read, or
+    # the coordinator counted the request as a failed or a cancelled read.
+    async def failed_target_outcome():
+        if await manager.api.get_injection_enter_count(servers[1].ip_addr, 'storage_proxy::handle_read') > 0:
+            return "failed by the replica"
+        new_read_errors, new_cancelled_reads, _ = await get_read_failures(manager, servers[0])
+        if new_read_errors > read_errors:
+            return "failed by the replica"
+        if new_cancelled_reads > cancelled_reads:
+            return "cancelled by the coordinator"
+        return None
+    outcome = await wait_for(failed_target_outcome, time.time() + 60, label="failed target read done")
+    logger.info(f"The request to the failing replica was {outcome}")
 
-        logger.info("Add a new node - ERM should not be blocked")
-        await asyncio.wait_for(manager.server_add(config={"rf_rack_valid_keyspaces": False}), timeout=query_timeout/4)
-    finally:
-        await manager.api.disable_injection(servers[1].ip_addr, 'storage_proxy::handle_read')
+    logger.info("Add a new node - ERM should not be blocked")
+    await asyncio.wait_for(manager.server_add(config={"rf_rack_valid_keyspaces": False}), timeout=query_timeout/4)
+    await manager.api.disable_injection(servers[1].ip_addr, 'storage_proxy::handle_read')
 
 async def get_read_failures(manager: ScyllaClusterManager, server):
     """Returns the coordinator's count of failed replica reads, of cancelled replica reads
@@ -289,20 +287,18 @@ async def test_read_with_stuck_extra_target_releases_erm(manager: ScyllaClusterM
     # consistency level before that.
     other_handler = await inject_error_one_shot(manager.api, servers[2].ip_addr, 'storage_proxy::handle_read',
                                                 parameters={'cf_name': 't'})
-    try:
-        query_timeout = 600
-        read = cql.run_async(SimpleStatement(f"SELECT * FROM ks.t WHERE pk = 0 USING TIMEOUT {query_timeout}s",
-                                             consistency_level=ConsistencyLevel.QUORUM), timeout=2*query_timeout)
-        await manager.api.wait_for_injection_enter(servers[1].ip_addr, 'storage_proxy::handle_read')
-        logger.info("Let the other replica reply")
-        await other_handler.message()
-        rows = await read
-        assert [(r.pk, r.v) for r in rows] == [(0, 0)]
+    query_timeout = 600
+    read = cql.run_async(SimpleStatement(f"SELECT * FROM ks.t WHERE pk = 0 USING TIMEOUT {query_timeout}s",
+                                         consistency_level=ConsistencyLevel.QUORUM), timeout=2*query_timeout)
+    await manager.api.wait_for_injection_enter(servers[1].ip_addr, 'storage_proxy::handle_read')
+    logger.info("Let the other replica reply")
+    await other_handler.message()
+    rows = await read
+    assert [(r.pk, r.v) for r in rows] == [(0, 0)]
 
-        logger.info("Add a new node while the replica is paused - ERM should not be blocked")
-        await asyncio.wait_for(manager.server_add(config={"rf_rack_valid_keyspaces": False}), timeout=40)
-        read_errors, cancelled_reads, dropped_reads = read_failures
-        assert await get_read_failures(manager, servers[0]) == (read_errors, cancelled_reads + 1, dropped_reads)
-    finally:
-        await handler.message()
-        await other_handler.message()
+    logger.info("Add a new node while the replica is paused - ERM should not be blocked")
+    await asyncio.wait_for(manager.server_add(config={"rf_rack_valid_keyspaces": False}), timeout=40)
+    read_errors, cancelled_reads, dropped_reads = read_failures
+    assert await get_read_failures(manager, servers[0]) == (read_errors, cancelled_reads + 1, dropped_reads)
+    await handler.message()
+    await other_handler.message()

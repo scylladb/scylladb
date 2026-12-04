@@ -2687,15 +2687,13 @@ async def test_audit_write_timeout_follows_write_request_timeout(manager: Scylla
 
     await manager.api.enable_injection(server.ip_addr, "database_apply", one_shot=False,
                                        parameters={"ks_name": "audit", "cf_name": "audit_log", "what": "wait"})
-    try:
-        statement = cql.run_async("LIST ALL SERVICE LEVELS")
-        await manager.api.wait_for_injection_enter(server.ip_addr, "database_apply")
-        logger.info("Holding the audit write past the 5s audit write timeout floor")
-        await asyncio.sleep(6)
-        # the statement can't finish while the injection holds its audit write
-        assert not statement.done()
-    finally:
-        await manager.api.disable_injection(server.ip_addr, "database_apply")
+    statement = cql.run_async("LIST ALL SERVICE LEVELS")
+    await manager.api.wait_for_injection_enter(server.ip_addr, "database_apply")
+    logger.info("Holding the audit write past the 5s audit write timeout floor")
+    await asyncio.sleep(6)
+    # the statement can't finish while the injection holds its audit write
+    assert not statement.done()
+    await manager.api.disable_injection(server.ip_addr, "database_apply")
     await statement
     assert await write_timeouts() == timeouts_before
 

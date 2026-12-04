@@ -106,17 +106,15 @@ async def test_topology_streaming_failure(request, manager: ScyllaClusterManager
     servers = await get_running_servers(manager)
     s = await manager.server_add(start=False)
     await inject_error_on(manager, "raft_topology_barrier_fail", servers)
-    try:
-        await manager.server_start(s.server_id, expected_error=f"Bootstrap failed. See earlier errors|{BANNED_NOTIFICATION}")
-        servers = await get_running_servers(manager)
-        assert s not in servers
-        matches = [await log.grep("raft_topology - rollback.*after bootstrapping failure, moving transition state to left token ring",
-                                  from_mark=mark) for log, mark in zip(logs, marks)]
-        assert sum(len(x) for x in matches) == 1
-    finally:
-        # the injection is one-shot, but it will not trigger on the coordinator
-        # so it needs to be removed manually to not affect the rest of the test
-        await remove_error_on(manager, "raft_topology_barrier_fail", servers)
+    await manager.server_start(s.server_id, expected_error=f"Bootstrap failed. See earlier errors|{BANNED_NOTIFICATION}")
+    servers = await get_running_servers(manager)
+    assert s not in servers
+    matches = [await log.grep("raft_topology - rollback.*after bootstrapping failure, moving transition state to left token ring",
+                              from_mark=mark) for log, mark in zip(logs, marks)]
+    assert sum(len(x) for x in matches) == 1
+    # the injection is one-shot, but it will not trigger on the coordinator
+    # so it needs to be removed manually to not affect the rest of the test
+    await remove_error_on(manager, "raft_topology_barrier_fail", servers)
     # rebuild failure
     marks = [await log.mark() for log in logs]
     servers = await get_running_servers(manager)

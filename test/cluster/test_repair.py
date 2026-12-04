@@ -257,15 +257,13 @@ async def test_repair_flush_gives_up_on_silent_replica(manager):
     # The caller normally gives the replica a 30 second head start; the test
     # does not need to sit through it.
     await manager.api.enable_injection(node1.ip_addr, margin_injection, one_shot=False, parameters={"value": "500"})
-    try:
-        repair = asyncio.create_task(manager.api.repair(node1.ip_addr, "ks", "tbl"))
-        await log2.wait_for(f"{injection}: waiting for message", from_mark=mark2)
+    repair = asyncio.create_task(manager.api.repair(node1.ip_addr, "ks", "tbl"))
+    await log2.wait_for(f"{injection}: waiting for message", from_mark=mark2)
 
-        await asyncio.wait_for(repair, timeout=20)
-        await log1.wait_for(rf"Sending repair_flush_hints_batchlog to node={node2_host_id}, failed: .*timed.?out", from_mark=mark1)
-    finally:
-        await manager.api.message_injection(node2.ip_addr, injection)
-        await manager.api.disable_injection(node1.ip_addr, margin_injection)
+    await asyncio.wait_for(repair, timeout=20)
+    await log1.wait_for(rf"Sending repair_flush_hints_batchlog to node={node2_host_id}, failed: .*timed.?out", from_mark=mark1)
+    await manager.api.message_injection(node2.ip_addr, injection)
+    await manager.api.disable_injection(node1.ip_addr, margin_injection)
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_flush_queued_request(manager):
@@ -307,11 +305,9 @@ async def test_repair_flush_queued_request(manager):
 
     await set_cluster_config(manager, cql, [node1, node2], hosts, "repair_hints_batchlog_flush_timeout_in_seconds", "1")
     mark, first, second = await queue_two_repairs()
-    try:
-        await log2.wait_for("still queued behind earlier flush requests", from_mark=mark)
-        await asyncio.wait_for(second, timeout=20)
-    finally:
-        await manager.api.message_injection(node2.ip_addr, injection)
+    await log2.wait_for("still queued behind earlier flush requests", from_mark=mark)
+    await asyncio.wait_for(second, timeout=20)
+    await manager.api.message_injection(node2.ip_addr, injection)
     await first
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
@@ -380,26 +376,23 @@ async def test_repair_batchlog_flush_bounded_when_replay_is_stuck(manager):
             await manager.api.disable_injection(node.ip_addr, "skip_batch_replay")
 
         log1 = await manager.server_open_log(node1.server_id)
-        try:
-            # Two repairs while the replay stays stuck: the first checks that the
-            # flush gives up at the timeout, the second that the node's flush
-            # semaphore was released and a later repair is not stuck behind it.
-            for attempt in (1, 2):
-                mark1 = await log1.mark()
-                start = time.time()
-                await asyncio.wait_for(manager.api.repair(node1.ip_addr, ks, "tbl"), timeout=60)
-                duration = time.time() - start
-                logger.info(f"Repair {attempt} with a stuck batchlog replay completed in {duration}s")
-                assert duration < 30
-                # The flush gave up rather than waiting for the replay, and the
-                # repair went ahead without it.
-                await log1.wait_for("Sending repair_flush_hints_batchlog failed, continue to run repair",
-                                    from_mark=mark1, timeout=10)
-        finally:
-            # Disabling releases the handlers parked in wait_for_message(), so the
-            # replay can finish before the servers are torn down.
-            for node in (node1, node2):
-                await manager.api.disable_injection(node.ip_addr, "storage_proxy_write_response_pause")
+        # Two repairs while the replay stays stuck: the first checks that the
+        # flush gives up at the timeout, the second that the node's flush
+        # semaphore was released and a later repair is not stuck behind it.
+        for attempt in (1, 2):
+            mark1 = await log1.mark()
+            start = time.time()
+            await asyncio.wait_for(manager.api.repair(node1.ip_addr, ks, "tbl"), timeout=60)
+            duration = time.time() - start
+            logger.info(f"Repair {attempt} with a stuck batchlog replay completed in {duration}s")
+            assert duration < 30
+            # The flush gave up rather than waiting for the replay, and the
+            # repair went ahead without it.
+            await log1.wait_for("Sending repair_flush_hints_batchlog failed, continue to run repair",
+                                from_mark=mark1, timeout=10)
+        # Disabling releases the handlers parked in wait_for_message().
+        for node in (node1, node2):
+            await manager.api.disable_injection(node.ip_addr, "storage_proxy_write_response_pause")
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_keyspace_drop_during_data_sync_repair(manager):

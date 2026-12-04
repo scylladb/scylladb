@@ -310,18 +310,16 @@ async def test_tablet_auto_repair_task_is_internal(manager: ScyllaClusterManager
                     return status
         return None
 
-    try:
-        deadline = asyncio.get_running_loop().time() + 120
+    deadline = asyncio.get_running_loop().time() + 120
+    child = await find_running_auto_repair_child()
+    while child is None:
+        assert asyncio.get_running_loop().time() < deadline, "no running auto repair child task found"
+        await asyncio.sleep(0.1)
         child = await find_running_auto_repair_child()
-        while child is None:
-            assert asyncio.get_running_loop().time() < deadline, "no running auto repair child task found"
-            await asyncio.sleep(0.1)
-            child = await find_running_auto_repair_child()
-        assert child.type == "repair"
-        assert child.keyspace == ks
-    finally:
-        await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
-        await disable_injection(manager, servers, injection)
+    assert child.type == "repair"
+    assert child.keyspace == ks
+    await config_auto_repair(manager, servers, ks, "test", auto_repair_enabled=False, auto_repair_threshold=1)
+    await disable_injection(manager, servers, injection)
 
 async def prepare_migration_test(manager: ScyllaClusterManager):
     servers = []

@@ -15,6 +15,7 @@ decorator and the bridge under test are the production ones.
 """
 
 import asyncio
+import logging
 import pathlib
 import threading
 import time
@@ -210,6 +211,30 @@ async def test_leftover_operations_share_one_drain_budget(tmp_path: pathlib.Path
     assert result["message"].startswith("timed out waiting")
 
 
+async def test_failed_test_does_not_wait_for_leftover_operations(cluster) -> None:
+    """after_test() of a failed test returns while an operation is still running.
+
+    Such an operation can be waiting for a server which is paused on an error
+    injection the test never released, so the wait could take as long as the
+    injection's own timeout.  The leftovers of a failed test are not judged,
+    and the cluster's thread cancels them before its final stop().
+    """
+    cluster, stub, _ = cluster
+
+    with pytest.raises(asyncio.TimeoutError):
+        async with asyncio.timeout(0.2):
+            await cluster._server_stop(SERVER_ID, gracefully=False)
+    assert len(cluster.tasks_history) == 1, "operation was not left running"
+
+    # Nothing releases the stub, so a drain would wait out its whole budget.
+    async with asyncio.timeout(TIMEOUT):
+        result = await cluster.after_test(success=False, gather_io=False)
+
+    assert not result["tasks_leaked"]
+    assert len(cluster.tasks_history) == 1, "operation was waited for or cancelled"
+    assert not stub.stopped
+
+
 async def test_exception_keeps_its_type(cluster) -> None:
     """Failures arrive as themselves, not as an HTTP status turned into a string."""
     cluster, _, _ = cluster
@@ -280,6 +305,45 @@ async def test_leftover_operation_ends_before_the_final_stop(tmp_path: pathlib.P
 
     assert running_at_stop[0] == [], "an operation was still running at the final stop()"
     assert "Cancelling the operations left running: _server_stop(1,)" in caplog.text
+
+
+async def test_finished_leftover_operation_does_not_stall_the_cluster_thread(tmp_path: pathlib.Path) -> None:
+    """An operation which has finished but is still in tasks_history lets run_in_thread() exit.
+
+    An operation drops itself from tasks_history in a done callback, an
+    iteration of the loop after it finishes.  So one which finishes as the
+    cluster's thread is told to stop is still listed when the thread ends
+    its leftovers.  Cancelling and awaiting a finished operation does not
+    yield to the loop, so the thread cannot count on that callback.
+    """
+    cluster = make_cluster(tmp_path)
+
+    class GiveUp(logging.Filter):
+        """Fails the cluster's thread instead of letting it spin."""
+        rounds = 0
+
+        def filter(self, record: logging.LogRecord) -> bool:
+            if "Cancelling the operations left running" in record.getMessage():
+                self.rounds += 1
+                assert self.rounds < 10, "the cluster's thread spins on a finished operation"
+            return True
+
+    async def leave_finished_operation() -> None:
+        op = asyncio.ensure_future(asyncio.sleep(0))
+        await op
+        cluster.tasks_history[op] = "finished()"
+
+    give_up = GiveUp()
+    cluster.logger.addFilter(give_up)
+    try:
+        async with cluster.run_in_thread():
+            await asyncio.wrap_future(
+                asyncio.run_coroutine_threadsafe(leave_finished_operation(), cluster._loop))
+    finally:
+        cluster.logger.removeFilter(give_up)
+        await cluster.recycle()
+
+    assert not cluster.tasks_history
 
 
 class SettlingServer(StubServer):

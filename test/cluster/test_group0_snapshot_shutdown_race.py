@@ -44,14 +44,10 @@ async def test_shutdown_during_group0_snapshot_apply(manager: ScyllaClusterManag
     await log.wait_for("Shutting down group 0 service", from_mark=mark, timeout=60)
 
     # Group 0 shutdown must wait for the paused apply_snapshot() to leave the gate.
-    # Always release the injection, even if an assertion fails, so that teardown
-    # does not have to wait for the injection timeout.
-    try:
-        await asyncio.sleep(1)
-        assert not stop_task.done(), "shutdown should be blocked by the paused apply_snapshot"
-        assert not await log.grep("Shutting down group 0 service was successful", from_mark=mark)
-    finally:
-        await manager.api.message_injection(srv2.ip_addr, injection)
+    await asyncio.sleep(1)
+    assert not stop_task.done(), "shutdown should be blocked by the paused apply_snapshot"
+    assert not await log.grep("Shutting down group 0 service was successful", from_mark=mark)
+    await manager.api.message_injection(srv2.ip_addr, injection)
 
     # An interrupted join exits with 0 or 1, depending on whether it observes
     # abort_requested_exception or raft::request_aborted. A crash is a death by

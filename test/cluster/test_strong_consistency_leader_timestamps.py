@@ -211,14 +211,12 @@ async def test_new_leader_timestamps_above_uncommitted_write(manager: ScyllaClus
         # Not retrying the write keeps it from coming back through another node with a new timestamp.
         insert = SimpleStatement(f"INSERT INTO {cluster.table} (pk, v) VALUES (0, 1)", retry_policy=FallthroughRetryPolicy())
         old_write = cluster.cql.run_async(insert, host=cluster.old_leader_host)
-        try:
-            await wait_for(appended_on_new_leader, time.time() + WAIT_TIMEOUT_S)
-            logger.info(f"The write is in the log of {cluster.new_leader_id} only, stopping the old leader")
-        finally:
-            # Stopping the old leader also ends the write it cannot commit and its injection.
-            await manager.server_stop(cluster.old_leader.server_id, convict=True)
-            [old_write_outcome] = await asyncio.gather(old_write, return_exceptions=True)
-            await manager.api.disable_injection(cluster.third.ip_addr, DROP_APPEND_ENTRIES)
+        await wait_for(appended_on_new_leader, time.time() + WAIT_TIMEOUT_S)
+        logger.info(f"The write is in the log of {cluster.new_leader_id} only, stopping the old leader")
+        # Stopping the old leader also ends the write it cannot commit and its injection.
+        await manager.server_stop(cluster.old_leader.server_id, convict=True)
+        [old_write_outcome] = await asyncio.gather(old_write, return_exceptions=True)
+        await manager.api.disable_injection(cluster.third.ip_addr, DROP_APPEND_ENTRIES)
         # An ack would mean the write got committed after all, and the test would not
         # check what it is meant to.
         assert isinstance(old_write_outcome, Exception), "the old leader acked the write it was not to commit"

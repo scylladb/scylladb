@@ -365,13 +365,11 @@ async def test_preferred_rack_alter_rejected_during_rf_change(manager: ScyllaClu
         injection = await inject_error_one_shot(manager.api, coordinator.ip_addr,
                                                 'pause-before-handling-keyspace-rf-change')
         rf_change = cql.run_async(f"ALTER KEYSPACE {ks} WITH {replication({'dc1': RACKS})}")
-        try:
-            await manager.api.wait_for_injection_enter(coordinator.ip_addr, 'pause-before-handling-keyspace-rf-change')
-            with pytest.raises(InvalidRequest, match="retry altering preferred_rack later"):
-                await cql.run_async(f"ALTER KEYSPACE {ks} WITH preferred_rack = {{'dc1': '{RACKS[1]}'}}")
-        finally:
-            await injection.message()
-            await rf_change
+        await manager.api.wait_for_injection_enter(coordinator.ip_addr, 'pause-before-handling-keyspace-rf-change')
+        with pytest.raises(InvalidRequest, match="retry altering preferred_rack later"):
+            await cql.run_async(f"ALTER KEYSPACE {ks} WITH preferred_rack = {{'dc1': '{RACKS[1]}'}}")
+        await injection.message()
+        await rf_change
         assert (await preferred_rack_and_durable_writes(manager, cql, ks, servers))[0] == {'dc1': RACKS[0]}
 
 

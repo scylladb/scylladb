@@ -48,20 +48,17 @@ async def test_join_does_not_wait_for_legacy_tables_drop(manager: ScyllaClusterM
     server = await manager.server_add(start=False, config=config)
     log = await manager.server_open_log(server.server_id)
     start = asyncio.create_task(manager.server_start(server.server_id))
-    try:
-        await log.wait_for(f"{PAUSE_DROP}: waiting for message")
-        # Only the join must not wait for the drop.
-        # The bootstrap after it waits, because the dropped tables keep the old
-        # token metadata until they are gone.
-        joined = asyncio.create_task(log.wait_for("join: success"))
-        join_failed = asyncio.create_task(log.wait_for("will not join the cluster"))
-        done, _ = await asyncio.wait([joined, join_failed], return_when=asyncio.FIRST_COMPLETED)
-        joined.cancel()
-        join_failed.cancel()
-        assert joined in done, "The join waits until the legacy tables are dropped"
-    finally:
-        await manager.api.message_injection(server.ip_addr, PAUSE_DROP)
-        await asyncio.gather(start, return_exceptions=True)
+    await log.wait_for(f"{PAUSE_DROP}: waiting for message")
+    # Only the join must not wait for the drop.
+    # The bootstrap after it waits, because the dropped tables keep the old
+    # token metadata until they are gone.
+    joined = asyncio.create_task(log.wait_for("join: success"))
+    join_failed = asyncio.create_task(log.wait_for("will not join the cluster"))
+    done, _ = await asyncio.wait([joined, join_failed], return_when=asyncio.FIRST_COMPLETED)
+    joined.cancel()
+    join_failed.cancel()
+    assert joined in done, "The join waits until the legacy tables are dropped"
+    await manager.api.message_injection(server.ip_addr, PAUSE_DROP)
     await start
     cql, hosts = await manager.get_ready_cql([server])
     await cql.run_async("SELECT * FROM system.large_partitions", host=hosts[0])
@@ -83,17 +80,14 @@ async def test_group0_does_not_wait_for_legacy_tables_drop(manager: ScyllaCluste
     await manager.server_restart(servers[0].server_id)
     # The feature gets enabled once the second node supports it too.
     restart = asyncio.create_task(manager.server_restart(servers[1].server_id))
-    try:
-        for server in servers:
-            await manager.api.wait_for_injection_enter(server.ip_addr, PAUSE_DROP)
-            await read_barrier(manager.api, server.ip_addr, timeout=GROUP0_TIMEOUT)
-        await restart
-        cql, hosts = await manager.get_ready_cql(servers)
-        for host in hosts:
-            await cql.run_async("SELECT * FROM system.large_partitions", host=host)
-    finally:
-        for server in servers:
-            await manager.api.message_injection(server.ip_addr, PAUSE_DROP)
-        await asyncio.gather(restart, return_exceptions=True)
+    for server in servers:
+        await manager.api.wait_for_injection_enter(server.ip_addr, PAUSE_DROP)
+        await read_barrier(manager.api, server.ip_addr, timeout=GROUP0_TIMEOUT)
+    await restart
+    cql, hosts = await manager.get_ready_cql(servers)
+    for host in hosts:
+        await cql.run_async("SELECT * FROM system.large_partitions", host=host)
+    for server in servers:
+        await manager.api.message_injection(server.ip_addr, PAUSE_DROP)
     for server in servers:
         await wait_for_legacy_tables_dropped(manager, server)

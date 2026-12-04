@@ -1003,8 +1003,6 @@ async def test_view_update_while_rpc_connection_creates_service_level(manager: S
     logger.info(f"{replica} is creating {sl} for a connection from {other}, with shard {replica_shard} not ready yet")
     mark = await log.mark()
 
-    try:
-        await write_while_replica_adds_service_level(manager, coordinator, replica, receiving_shard, sl, mark)
-    finally:
-        await manager.api.disable_injection(replica.ip_addr, "group0_state_machine::block_apply")
+    await write_while_replica_adds_service_level(manager, coordinator, replica, receiving_shard, sl, mark)
+    await manager.api.disable_injection(replica.ip_addr, "group0_state_machine::block_apply")
     await asyncio.gather(*statements)

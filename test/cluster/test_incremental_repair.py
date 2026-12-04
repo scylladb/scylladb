@@ -446,24 +446,22 @@ async def test_tablet_incremental_repair_error(manager: ScyllaClusterManager):
     # before turning the injection off, otherwise it may continue in background
     # and increase sstables_repaired_at.
     await inject_error_on(manager, "repair_tablet_fail_on_rpc_call", servers)
-    try:
-        repair_response = await manager.api.tablet_repair(
-            servers[0].ip_addr,
-            ks,
-            "test",
-            token,
-            await_completion=False,
-            incremental_mode='incremental',
-        )
-        task_id = repair_response['tablet_task_id']
+    repair_response = await manager.api.tablet_repair(
+        servers[0].ip_addr,
+        ks,
+        "test",
+        token,
+        await_completion=False,
+        incremental_mode='incremental',
+    )
+    task_id = repair_response['tablet_task_id']
 
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(manager.api.wait_task(servers[0].ip_addr, task_id), timeout=10)
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(manager.api.wait_task(servers[0].ip_addr, task_id), timeout=10)
 
-        await manager.api.abort_task(servers[0].ip_addr, task_id)
-        await manager.api.wait_task(servers[0].ip_addr, task_id)
-    finally:
-        await inject_error_off(manager, "repair_tablet_fail_on_rpc_call", servers)
+    await manager.api.abort_task(servers[0].ip_addr, task_id)
+    await manager.api.wait_task(servers[0].ip_addr, task_id)
+    await inject_error_off(manager, "repair_tablet_fail_on_rpc_call", servers)
 
     map1 = await load_tablet_sstables_repaired_at(manager, cql, servers[0], hosts[0], table_id)
 
@@ -1723,12 +1721,10 @@ async def test_tombstone_gc_no_resurrection_hints_flush_failure(manager: ScyllaC
     # Inject: make batchlog manager appear uninitialized on servers[2] so hints flush fails.
     await manager.api.enable_injection(servers[2].ip_addr, "repair_flush_hints_batchlog_handler_bm_uninitialized", one_shot=False)
 
-    try:
-        # The coordinator cannot flush servers[2], so the tablet repair syncs
-        # the tablet but repair_time stays at epoch in system.tablets.
-        await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all", incremental_mode='incremental')
-    finally:
-        await manager.api.disable_injection(servers[2].ip_addr, "repair_flush_hints_batchlog_handler_bm_uninitialized")
+    # The coordinator cannot flush servers[2], so the tablet repair syncs
+    # the tablet but repair_time stays at epoch in system.tablets.
+    await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all", incremental_mode='incremental')
+    await manager.api.disable_injection(servers[2].ip_addr, "repair_flush_hints_batchlog_handler_bm_uninitialized")
 
     # repair_time must NOT have advanced to a meaningful time (it stays at epoch when
     # hints flush fails, so gc_before = epoch and T is never GC-eligible).
