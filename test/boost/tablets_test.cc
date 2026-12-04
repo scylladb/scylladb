@@ -3068,6 +3068,78 @@ SEASTAR_THREAD_TEST_CASE(test_rack_list_conversion) {
     }).get();
 }
 
+// Co-location for a rack-list conversion must not move replicas to a draining node,
+// even when it is the least loaded node of the target rack. The test converts a
+// keyspace from RF 2 to [rack1, rack3], so that every replica in rack2 must move to
+// rack3, which has a draining node and an eligible one. It then checks that no move
+// targets the draining node. The planner starts every node at zero load and
+// alternates moves between the nodes of the rack, so with several tablets to move,
+// the draining node would get at least one without the fix. The source replicas sit
+// on different shards, so that the per-shard streaming cap does not hold back the
+// moves.
+//
+// Reproducer for SCYLLADB-6917.
+SEASTAR_THREAD_TEST_CASE(test_rack_list_conversion_skips_draining_nodes) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+
+        auto dc1 = topo.dc();
+        auto rack1 = topo.rack();
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto rack2 = topo.start_new_rack();
+        auto host2 = topo.add_node(node_state::normal, 4);
+        auto rack3 = topo.start_new_rack();
+        auto host3 = topo.add_node(node_state::normal, 1);
+        auto draining = topo.add_node(node_state::normal, 1);
+
+        auto ks_name = add_keyspace(e, {{dc1, 2}}, 4);
+        auto table1 = add_table(e, ks_name).get();
+
+        mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+            tablet_map tmap(4);
+            shard_id shard = 0;
+            for (auto tid : tmap.tablet_ids()) {
+                tmap.set_tablet(tid, tablet_info {
+                    tablet_replica_set {
+                        tablet_replica{host1, 0},
+                        tablet_replica{host2, shard++},
+                    }
+                });
+            }
+            tmeta.set_tablet_map(table1, std::move(tmap));
+            co_return;
+        });
+
+        topo.add_draining_request(draining);
+
+        auto id = utils::UUID_gen::get_time_UUID();
+        auto rf_change_data_cql = format("{{'replication:class': 'NetworkTopologyStrategy', 'replication:{}:0': '{}', 'replication:{}:1': '{}'}}",
+            dc1, rack1.rack, dc1, rack3.rack);
+        e.execute_cql(format("INSERT INTO system.topology_requests (id, request_type, done, new_keyspace_rf_change_ks_name, new_keyspace_rf_change_data) VALUES ({}, 'keyspace_rf_change', False, '{}', {})",
+            id, ks_name, rf_change_data_cql)).get();
+        auto& stm = e.shared_token_metadata().local();
+        topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+        auto& talloc = e.get_tablet_allocator().local();
+        talloc.set_load_stats(topo.get_load_stats());
+        auto& sys_ks = e.get_system_keyspace().local();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        topology.paused_rf_change_requests.insert(id);
+        migration_plan plan = talloc.balance_tablets(stm.get(), &topology, &sys_ks).get();
+
+        bool colocated = false;
+        for (auto& mig : plan.migrations()) {
+            testlog.info("Migration: {}", mig);
+            BOOST_REQUIRE(mig.dst);
+            BOOST_REQUIRE_NE(mig.dst->host, draining);
+            if (mig.src && mig.src->host == host2) {
+                BOOST_REQUIRE_EQUAL(mig.dst->host, host3);
+                colocated = true;
+            }
+        }
+        BOOST_REQUIRE(colocated);
+    }).get();
+}
+
 SEASTAR_THREAD_TEST_CASE(test_tablet_map_layout) {
     auto cfg = cql_test_config{};
     cfg.db_config->tablets_per_shard_goal.set(10000); // Inhibit scaling-down of the count.
