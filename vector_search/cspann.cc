@@ -25,7 +25,6 @@
 #include <seastar/core/loop.hh>
 #include <seastar/core/rwlock.hh>
 #include <seastar/core/smp.hh>
-#include <seastar/coroutine/parallel_for_each.hh>
 #include <algorithm>
 #include <set>
 #include <bit>
@@ -48,6 +47,8 @@ constexpr size_t default_search_beam = 128;
 constexpr size_t insert_concurrency = 32;
 constexpr size_t build_batch_size = 1024;
 constexpr size_t build_page_size = 1000;
+constexpr size_t read_concurrency = 16;
+constexpr size_t ann_concurrency = 4;
 
 sstring tree_table_name(const sstring& index_name) {
     return index_name + "_cspann";
@@ -259,7 +260,7 @@ public:
 
     future<std::vector<partition>> read_all(const std::vector<int64_t>& nodes) {
         std::vector<std::optional<partition>> read_partitions(nodes.size());
-        co_await coroutine::parallel_for_each(std::views::iota(size_t(0), nodes.size()), [&](size_t i) -> future<> {
+        co_await max_concurrent_for_each(std::views::iota(size_t(0), nodes.size()), read_concurrency, [&](size_t i) -> future<> {
             read_partitions[i] = co_await read(nodes[i]);
         });
         std::vector<partition> result;
@@ -531,7 +532,8 @@ future<> split_oversized(cql3::query_processor& qp, replica::database& db, write
 cspann_service::cspann_service(cql3::query_processor& qp, replica::database& db, service::migration_notifier& mn)
     : _qp(qp)
     , _db(db)
-    , _mn(mn) {
+    , _mn(mn)
+    , _ann_semaphore(ann_concurrency) {
 }
 
 cspann_service::~cspann_service() = default;
@@ -810,6 +812,7 @@ future<std::expected<vector_store_client::primary_keys, vector_store_client::ann
         co_return error(seastar::format("cspann: query has {} dimensions, index has {}", query.size(), idx->quantizer.dims()));
     }
 
+    auto units = co_await get_units(_ann_semaphore, 1);
     auto t = tree(_qp, *idx);
     auto q = idx->quantizer.to_tree_space(query);
     auto leaves = co_await t.descend(q, idx->beam, leaf_level);

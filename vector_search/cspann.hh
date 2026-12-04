@@ -14,6 +14,7 @@
 #include "vector_search/cspann_quantizer.hh"
 #include "vector_search/vector_store_client.hh"
 #include <seastar/core/gate.hh>
+#include <seastar/core/semaphore.hh>
 #include <seastar/core/sharded.hh>
 #include <unordered_map>
 
@@ -48,6 +49,7 @@ private:
     // Only on shard 0, which applies every change of every tree.
     std::unordered_map<sstring, lw_shared_ptr<writer>> _writers;
     gate _gate;
+    semaphore _ann_semaphore;
 
 public:
     cspann_service(cql3::query_processor& qp, replica::database& db, service::migration_notifier& mn);
