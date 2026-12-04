@@ -2060,6 +2060,12 @@ public:
 
     // FIXME: incremental backups are deprecated; remove support for them in a future release (SCYLLADB-5498).
     void set_enable_incremental_backups(bool val) { _enable_incremental_backups = val; }
+    // Whether the tables of the given keyspace, with the given storage, may
+    // be backed up incrementally: not those on object storage, nor those of
+    // the object storage page cache, which evicts its pages and compacts
+    // their sstables away all the time - their backups would keep all of
+    // them on the local disk.
+    static bool incremental_backups_allowed(std::string_view ks_name, const storage_options& so) noexcept;
 
     void enable_autocompaction_toggle() noexcept { _enable_autocompaction_toggle = true; }
     friend class api::autocompaction_toggle_guard;

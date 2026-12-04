@@ -38,7 +38,11 @@ all of these, and how much disk space the cache takes.
 The cache is stored in two tables of the node-local `system_cache` keyspace,
 whose writes skip the commitlog (`durable_writes = false`): the cache only
 holds copies of what the object store holds, so losing recent writes in a
-crash is harmless.
+crash is harmless. For the same reason, a snapshot or backup of all
+keyspaces leaves out `system_cache` (naming it explicitly still snapshots
+it), and its tables are never backed up incrementally: their snapshots would
+keep on the local disk the pages which the cache evicts, until the snapshot
+is cleared, and a backup would upload them.
 
 * `system_cache.pagecache`: the cached pages, with the key
   `((shard, sstable, component), offset)` and the page as a blob. Each

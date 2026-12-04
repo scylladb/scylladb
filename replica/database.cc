@@ -2895,6 +2895,10 @@ future<> database::apply_hint(schema_ptr s, const frozen_mutation& m, tracing::t
     return _apply_stage(this, std::move(s), seastar::cref(m), std::move(tr_state), timeout, db::commitlog::force_sync::no, std::monostate{}, false).discard_result();
 }
 
+bool database::incremental_backups_allowed(std::string_view ks_name, const storage_options& so) noexcept {
+    return !so.is_object_storage_type() && ks_name != db::object_storage_page_cache_table::SYSTEM_CACHE;
+}
+
 keyspace::config
 database::make_keyspace_config(const keyspace_metadata& ksm, system_keyspace is_system) {
     keyspace::config cfg;
@@ -2922,7 +2926,7 @@ database::make_keyspace_config(const keyspace_metadata& ksm, system_keyspace is_
     cfg.streaming_read_concurrency_semaphore = &_streaming_concurrency_sem;
     cfg.compaction_concurrency_semaphore = &_compaction_concurrency_sem;
     cfg.cf_stats = &_cf_stats;
-    cfg.enable_incremental_backups = _enable_incremental_backups && !ksm.get_storage_options().is_object_storage_type();
+    cfg.enable_incremental_backups = _enable_incremental_backups && incremental_backups_allowed(ksm.name(), ksm.get_storage_options());
 
     cfg.memory_compaction_scheduling_group = _dbcfg.memory_compaction_scheduling_group;
     cfg.memtable_scheduling_group = _dbcfg.memtable_scheduling_group;

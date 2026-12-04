@@ -31,6 +31,8 @@
 #include "db/config.hh"
 #include "db_clock.hh"
 #include "db/object_storage_page_cache_table.hh"
+#include "db/schema_tables.hh"
+#include "db/snapshot-ctl.hh"
 #include "dht/fixed_shard.hh"
 #include "replica/database.hh"
 #include "replica/distributed_loader.hh"
@@ -2706,6 +2708,45 @@ SEASTAR_TEST_CASE(test_page_cache_hit_filter_resized) {
             BOOST_REQUIRE(!last_hit || *last_hit < again);
         }
     });
+}
+
+// A snapshot of all keyspaces doesn't include the cache's tables: it would
+// keep the pages which the cache evicts on the local disk until it is
+// cleared, and a backup of all keyspaces would upload them.
+SEASTAR_TEST_CASE(test_page_cache_not_in_snapshot_of_all_keyspaces) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        sharded<db::snapshot_ctl> sc;
+        sc.start(std::ref(env.db()), std::ref(env.get_storage_proxy()), std::ref(env.qp()), std::ref(env.get_messaging_service()),
+                std::ref(env.get_task_manager()), std::ref(env.get_sstorage_manager()), db::snapshot_ctl::config{}).get();
+        auto stop_sc = deferred_stop(sc);
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
+        cache.put_page(new_sstable_id(), Data, 0, make_page('a')).get();
+
+        sc.local().take_snapshot("test").get();
+        auto snapshot = sc.local().get_snapshot_details().get().at("test");
+        // Check that the snapshot has the other keyspaces' tables, but not the
+        // cache's - which the snapshot's flush wrote an sstable of.
+        BOOST_REQUIRE(std::ranges::any_of(snapshot, [] (const auto& t) { return t.ks == db::schema_tables::NAME; }));
+        BOOST_REQUIRE(std::ranges::none_of(snapshot, [] (const auto& t) {
+            return t.ks == db::object_storage_page_cache_table::SYSTEM_CACHE;
+        }));
+    });
+}
+
+// With incremental backups enabled, the cache's tables aren't backed up:
+// the backups would keep the pages which the cache evicts on the local disk.
+SEASTAR_TEST_CASE(test_page_cache_not_backed_up_incrementally) {
+    cql_test_config cfg;
+    cfg.db_config->incremental_backups(true);
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& db = env.local_db();
+        // Check that the other local tables are backed up, but not the
+        // cache's.
+        BOOST_REQUIRE(db.find_column_family(db::schema_tables::NAME, db::schema_tables::KEYSPACES).incremental_backups_enabled());
+        for (auto table : {db::object_storage_page_cache_table::PAGECACHE, db::object_storage_page_cache_table::PAGECACHE_HITS}) {
+            BOOST_REQUIRE(!db.find_column_family(db::object_storage_page_cache_table::SYSTEM_CACHE, table).incremental_backups_enabled());
+        }
+    }, std::move(cfg));
 }
 
 // A cache without a limit never evicts pages.
