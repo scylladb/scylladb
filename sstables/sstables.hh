@@ -1449,6 +1449,8 @@ public:
     virtual attr_value_map get_attributes(const sstable&) const {
         return {};
     }
+    // Throws if the extension does not accept a new table with schema `s`.
+    virtual void validate_new_table(const schema& s) const {}
 };
 
 // safely removes the table directory.
