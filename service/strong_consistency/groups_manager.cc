@@ -1686,6 +1686,27 @@ future<snapshot_state> groups_manager::stream_group_snapshot(snapshot_request re
         if (!state) {
             on_internal_error(logger, fmt::format("group {}: no storage group for the snapshot at {}", req.group_id, req.idx));
         }
+        if (const auto truncate_index = state->truncate.truncate_index; truncate_index > req.idx) {
+            // The replica would store the snapshot's index below its truncate record's. Commitlog
+            // replay takes the truncate index as committed, and fails the boot if the log doesn't
+            // reach it. So ask raft for a snapshot above the truncate, for the retry.
+            // Not waited for: the request fails either way. The handle moved into the continuation
+            // keeps the group's server from being destroyed until the snapshot is done.
+            auto& server = srv->server();
+            (void)server.trigger_snapshot(&_as).then_wrapped([gid = req.group_id, srv = std::move(*srv)] (future<bool> f) {
+                if (f.failed()) {
+                    auto ex = f.get_exception();
+                    // The group or the node is stopping.
+                    const auto stopping = try_catch<raft::request_aborted>(ex) || try_catch<raft::stopped_error>(ex);
+                    logger.log(stopping ? log_level::debug : log_level::warn,
+                            "group {}: failed to take a snapshot above the truncate: {}", gid, ex);
+                } else if (!f.get()) {
+                    logger.debug("group {}: no snapshot taken above the truncate, nothing applied since the last one", gid);
+                }
+            });
+            co_await coroutine::return_exception(std::runtime_error(fmt::format(
+                    "group {}: can't serve the snapshot at {}, below the truncate at {}", req.group_id, req.idx, truncate_index)));
+        }
         // The group's teardown waits for the handle. The stream needs it no more: the files
         // are kept by the snapshot.
         srv.reset();
