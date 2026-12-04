@@ -96,7 +96,12 @@ bytes leaf_child(const partition_key& pk, const clustering_key_prefix& ck) {
     return out;
 }
 
-std::pair<partition_key, clustering_key_prefix> keys_of_leaf_child(bytes_view b) {
+struct leaf_child_keys {
+    partition_key partition;
+    clustering_key_prefix clustering;
+};
+
+leaf_child_keys keys_of_leaf_child(bytes_view b) {
     auto pk_size = read_be<uint32_t>(reinterpret_cast<const char*>(b.data()));
     return {partition_key::from_bytes(b.substr(4, pk_size)), clustering_key_prefix::from_bytes(b.substr(4 + pk_size))};
 }
@@ -388,17 +393,22 @@ public:
 };
 
 /// The leaf for a new vector: the leaf with the nearest centroid among the leaves found with the build beam.
-future<std::pair<int64_t, cspann::vector>> find_leaf(tree& t, const cspann::vector& v) {
+struct leaf_partition {
+    int64_t node;
+    cspann::vector centroid;
+};
+
+future<leaf_partition> find_leaf(tree& t, const cspann::vector& v) {
     auto parents = co_await t.descend(v, build_beam, leaf_level + 1);
     if (parents.empty()) {
         throw std::runtime_error("cspann: missing root partition");
     }
     if (parents.front().level == leaf_level) {
         auto root_node = co_await t.root();
-        co_return std::pair{*root_node, std::move(parents.front().centroid)};
+        co_return leaf_partition{*root_node, std::move(parents.front().centroid)};
     }
     auto leaves = t.best_children(parents, v, build_beam);
-    std::optional<std::pair<int64_t, cspann::vector>> best;
+    std::optional<leaf_partition> best;
     float best_distance = 0.0f;
     for (auto leaf : leaves) {
         auto centroid = co_await t.centroid(leaf);
@@ -407,7 +417,7 @@ future<std::pair<int64_t, cspann::vector>> find_leaf(tree& t, const cspann::vect
         }
         auto distance = cspann::l2_squared(v, *centroid);
         if (!best || distance < best_distance) {
-            best = std::pair{leaf, std::move(*centroid)};
+            best = leaf_partition{leaf, std::move(*centroid)};
             best_distance = distance;
         }
     }
@@ -643,11 +653,15 @@ future<> cspann_service::build(lw_shared_ptr<index_info> idx) {
         auto token_of = [&](const cql3::untyped_result_set_row& row) {
             return dht::token::to_int64(dht::get_token(*s, partition_key_of(row)));
         };
-        std::vector<std::pair<bytes, cspann::vector>> batch;
+        struct indexed_row {
+            bytes child;
+            cspann::vector v;
+        };
+        std::vector<indexed_row> batch;
         size_t count = 0;
         auto flush = [&]() -> future<> {
             co_await max_concurrent_for_each(batch, insert_concurrency, [&](auto& item) {
-                return insert(_qp, *w, std::move(item.first), std::move(item.second));
+                return insert(_qp, *w, std::move(item.child), std::move(item.v));
             });
             count += batch.size();
             batch.clear();

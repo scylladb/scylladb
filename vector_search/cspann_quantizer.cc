@@ -100,22 +100,29 @@ size_t farthest(const std::vector<vector>& vectors, std::span<const float> from)
     return best;
 }
 
+struct split_preference {
+    float left_minus_right_distance;
+    size_t index;
+
+    auto operator<=>(const split_preference&) const = default;
+};
+
 std::vector<bool> assign(const std::vector<vector>& vectors, std::span<const float> left, std::span<const float> right) {
     auto count = vectors.size();
     auto min_side = std::max<size_t>(count * min_split_side_percent / 100, 1);
-    std::vector<std::pair<float, size_t>> by_preference;
+    std::vector<split_preference> by_preference;
     by_preference.reserve(count);
     for (size_t i = 0; i < count; ++i) {
         by_preference.emplace_back(l2_squared(vectors[i], left) - l2_squared(vectors[i], right), i);
     }
     std::ranges::sort(by_preference);
     auto prefers_left = size_t(std::ranges::count_if(by_preference, [](const auto& p) {
-        return p.first <= 0.0f;
+        return p.left_minus_right_distance <= 0.0f;
     }));
     auto left_count = std::clamp(prefers_left, min_side, count - min_side);
     std::vector<bool> is_right(count, false);
     for (size_t i = left_count; i < count; ++i) {
-        is_right[by_preference[i].second] = true;
+        is_right[by_preference[i].index] = true;
     }
     return is_right;
 }
