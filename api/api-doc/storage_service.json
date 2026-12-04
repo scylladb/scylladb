@@ -3392,10 +3392,62 @@
                          "paramType":"body"
                       }
                   ]
+              }          ]
+      },
+      {
+          "path":"/storage_service/tablets/backup/list",
+          "operations":[
+              {
+                  "method":"POST",
+                  "summary":"List metadata on existing backup from an endpoint location. Note: endpoint must be configured in node the request execute on.",
+                  "type":"array",
+                  "items": {
+                     "$ref":"backup_list_result"
+                  },
+                  "nickname":"list_global_backup",
+                  "produces":[
+                      "application/json"
+                  ],
+                  "parameters":[
+                      {
+                          "name":"snapshot",
+                          "description":"Name of a snapshot to list",
+                          "required":false,
+                          "allowMultiple":false,
+                          "type":"string",
+                          "paramType":"query"
+                      },
+                      {
+                         "name":"keyspace",
+                         "description":"Keyspace(s) to include. Multiple keyspaces can be provided using a comma-separated list. If omitted, include all keyspaces.",
+                         "required":false,
+                         "allowMultiple":false,
+                         "type":"string",
+                         "paramType":"query"
+                      },
+                      {
+                         "name":"table",
+                         "description":"Table(s) in snapshot include. Multiple tables (in a single keyspace) can be provided using a comma-separated list. If omitted, include all tables in the given keyspace(s).",
+                         "required":false,
+                         "allowMultiple":false,
+                         "type":"string",
+                         "paramType":"query"
+                      },
+                      {
+                         "name":"backup_location",
+                         "description":"JSON array of backup location objects. Each object must contain: 'endpoint' (string), 'bucket' (string), and 'prefix' (string). 'manifests' must not be set.",
+                         "required":true,
+                         "allowMultiple":false,
+                         "type":"array",
+                         "items":{
+                            "$ref":"backup_location"
+                         },
+                         "paramType":"body"
+                      }
+                  ]
               }
           ]
       },
-
       {
          "path":"/storage_service/quiesce_topology",
          "operations":[
@@ -4153,6 +4205,89 @@
                "description":"List of manifest file paths, relative to 'prefix'. Only used by tablet-aware restore, where it is optional; must not be set for backup."
             }
          }
+      },
+      "object_store_location":{
+         "id":"object_store_location",
+         "description":"An object store location",
+         "properties":{
+            "endpoint":{
+               "type":"string",
+               "description":"The object store endpoint URL"
+            },
+            "bucket":{
+               "type":"string",
+               "description":"The object store bucket name"
+            },
+            "prefix":{
+               "type":"string",
+               "description":"The object store bucket prefix"
+            }
+         }
+      },
+      "manifest_table":{
+         "id":"manifest_table",
+         "description":"Snapshot manifest table info",
+         "properties":{
+            "name":{
+               "type":"string",
+               "description":"Table name"
+            },
+            "keyspace":{
+               "type":"string",
+               "description":"Keyspace name"
+            }
+         }
+      },
+      "manifest_info":{
+         "id":"manifest_info",
+         "description":"Snapshot manifest info",
+         "properties":{
+            "table":{
+               "type":"manifest_table",
+               "description":"Snapshot table"
+            },
+            "name":{
+               "type":"string",
+               "description":"The snapshot name"
+            },
+            "size":{
+               "type":"long",
+               "description":"The payload size of the snapshot for the table"
+            },
+            "num_sstables":{
+               "type":"long",
+               "description":"The number of sstables in the snapshot for the table"
+            },
+            "num_nodes":{
+               "type":"long",
+               "description":"The number of nodes in the snapshot for the table"
+            }
+         }
+      },
+      "backup_list_result": {
+         "id":"backup_list_result",
+         "description":"A backup location entry describing where to find or place SSTables",
+         "properties":{
+            "location":{
+               "type":"object_store_location",
+               "description":"The location of the snapshot"
+            },
+            "dcs": {
+                "type": "array",
+                "items":{
+                  "type":"string"
+                },
+                "description":"List of datacenters included in the snapshot"
+            },
+            "manifests": {
+               "type":"array",
+               "items":{
+                  "type":"manifest_info"
+               },
+               "description":"List of manifests in the snapshot"
+            }
+         }
       }
+
    }
 }
