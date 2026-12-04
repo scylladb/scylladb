@@ -12,6 +12,8 @@
 #include <set>
 #include <string_view>
 #include <vector>
+#include <functional>
+#include <seastar/core/future.hh>
 #include <seastar/core/shared_ptr.hh>
 #include "seastarx.hh"
 #include "schema/schema_fwd.hh"
@@ -137,6 +139,10 @@ public:
     const gms::feature_service& features() const;
     replica::database& real_database() const; // For transition; remove
     replica::database* real_database_ptr() const;
+    // Runs f, and a schema change waits until f ends. Do not nest: a schema
+    // change that waits for the outer call blocks the inner one, so neither
+    // ends.
+    future<> with_tables_metadata_read_lock(std::function_ref<future<>()> f) const;
 };
 
 }

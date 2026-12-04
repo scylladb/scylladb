@@ -654,6 +654,10 @@ public:
     virtual replica::database* real_database_ptr(data_dictionary::database db) const override {
         return nullptr;
     }
+    virtual future<> with_tables_metadata_read_lock(data_dictionary::database db, std::function_ref<future<>()> f) const override {
+        // The schema does not change here.
+        return f();
+    }
 
     virtual ~mock_database_impl() = default;
 };

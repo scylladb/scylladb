@@ -128,3 +128,34 @@ def test_reasonable_number_of_relations_allowed(cql, table1, scylla_only):
     # Should not raise - we just need it to parse successfully.
     # The query itself may return no rows, that's fine.
     cql.execute(f"SELECT * FROM {table1} WHERE {where} ALLOW FILTERING")
+
+
+# Scylla parses a statement this large in a thread (SCYLLADB-219).
+LARGE = 16 * 1024
+
+def test_nested_expressions_in_large_statement(cql, table1, scylla_only):
+    """A statement of 16 KiB or more is parsed in a thread, on a smaller stack
+    than a smaller statement (SCYLLADB-219). Expressions nested as deep as the
+    tests above accept must fit that stack too."""
+    padding = f"/* {'x' * LARGE} */"
+    cql.execute(f"SELECT {nested_function_selector(SHALLOW_DEPTH)} FROM {table1} {padding}")
+    cql.execute(f"SELECT {nested_cast_selector(SHALLOW_DEPTH)} FROM {table1} {padding}")
+    cql.execute(f"SELECT * FROM {table1} WHERE v = {nested_function_term(SHALLOW_DEPTH-1)} ALLOW FILTERING {padding}")
+    cql.execute(f"SELECT * FROM {table1} WHERE v = {nested_c_cast_term(SHALLOW_DEPTH)} ALLOW FILTERING {padding}")
+    cql.execute(f"SELECT * FROM {table1} WHERE {nested_relation(SHALLOW_DEPTH)} ALLOW FILTERING {padding}")
+
+def test_nested_type_in_large_statement(cql, test_keyspace, scylla_only):
+    """A statement of 16 KiB or more is parsed in a thread, on a smaller stack
+    than a smaller statement (SCYLLADB-219). A type nested as deep as the
+    default limit allows, 32 levels, must fit that stack. A deeper type is
+    rejected, and the node keeps serving."""
+    padding = f"/* {'x' * LARGE} */"
+    # Every level has its own frozen<>, the spelling that nests deepest in the
+    # parser.
+    lists_32 = "frozen<list<" * 32 + "int" + ">>" * 32
+    with new_test_table(cql, test_keyspace, f"k int PRIMARY KEY, v {lists_32}", padding):
+        pass
+    lists_33 = f"frozen<list<{lists_32}>>"
+    with pytest.raises(SyntaxException, match="type nested too deeply"):
+        cql.execute(f"CREATE TABLE {test_keyspace}.deep (k int PRIMARY KEY, v {lists_33}) {padding}")
+    cql.execute("SELECT * FROM system.local")

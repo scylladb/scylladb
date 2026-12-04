@@ -16,10 +16,14 @@
 #include "data_dictionary/data_dictionary.hh"
 #include <ranges>
 #include <seastar/core/execution_stage.hh>
+#include <seastar/util/later.hh>
 #include "cql3/query_processor.hh"
 #include "tracing/trace_state.hh"
 #include "cql3/statements/modification_executor.hh"
 #include "cql3/statements/eventual_consistency/batch_executor.hh"
+#include "utils/error_injection.hh"
+#include "utils/growth_counter.hh"
+#include "utils/stall_free.hh"
 
 namespace cql3 {
 
@@ -234,53 +238,79 @@ void batch_statement::build_cas_result_set_metadata() {
 
 namespace raw {
 
-std::unique_ptr<prepared_statement>
+future<prepare_result>
 batch_statement::prepare(data_dictionary::database db, cql_stats& stats, const cql_config& cfg) {
-    auto&& meta = get_prepare_context();
+    // The batch yields between its sub-statements. A schema change in between
+    // could leave two of them on different versions of one table, so it waits
+    // until they are all prepared.
+    prepare_result result;
+    co_await db.with_tables_metadata_read_lock([&] () -> future<> {
+        // Other tasks run while this coroutine yields. The bytes they allocate
+        // are left out.
+        utils::total_bytes_allocated_counter allocated;
+        auto&& meta = get_prepare_context();
 
-    std::optional<sstring> first_ks;
-    std::optional<sstring> first_cf;
-    bool have_multiple_cfs = false;
+        std::optional<sstring> first_ks;
+        std::optional<sstring> first_cf;
+        bool have_multiple_cfs = false;
 
-    std::vector<cql3::statements::batch_statement::single_statement> statements;
-    statements.reserve(_parsed_statements.size());
-    std::vector<std::reference_wrapper<const audit::audit_info>> batch_audit_infos;
-    batch_audit_infos.reserve(_parsed_statements.size());
+        std::vector<cql3::statements::batch_statement::single_statement> statements;
+        statements.reserve(_parsed_statements.size());
+        std::vector<std::reference_wrapper<const audit::audit_info>> batch_audit_infos;
+        batch_audit_infos.reserve(_parsed_statements.size());
 
-    for (auto&& parsed : _parsed_statements) {
-        if (!first_ks) {
-            first_ks = parsed->keyspace();
-            first_cf = parsed->column_family();
-        } else {
-            have_multiple_cfs |= first_ks.value() != parsed->keyspace();
-            have_multiple_cfs |= first_cf.value() != parsed->column_family();
+        for (auto&& parsed : _parsed_statements) {
+            if (!first_ks) {
+                first_ks = parsed->keyspace();
+                first_cf = parsed->column_family();
+            } else {
+                have_multiple_cfs |= first_ks.value() != parsed->keyspace();
+                have_multiple_cfs |= first_cf.value() != parsed->column_family();
+            }
+            auto statement = parsed->prepare(db, meta, stats);
+            if (auto* audit_info = statement->get_audit_info()) {
+                audit_info->set_query_string(parsed->get_raw_cql());
+                batch_audit_infos.emplace_back(*audit_info);
+            }
+            statements.emplace_back(std::move(statement));
+            // An error injection can delay the prepare after each sub-statement.
+            if (utils::get_local_injector().is_enabled("delay_after_batch_sub_statement")) {
+                allocated.pause();
+                co_await coroutine::without_preemption_check(util::inject_delay("delay_after_batch_sub_statement"));
+                allocated.resume();
+            }
+            if (need_preempt()) {
+                allocated.pause();
+                co_await yield();
+                allocated.resume();
+            }
         }
-        auto statement = parsed->prepare(db, meta, stats);
-        if (auto* audit_info = statement->get_audit_info()) {
-            audit_info->set_query_string(parsed->get_raw_cql());
-            batch_audit_infos.emplace_back(*audit_info);
+        auto&& prep_attrs = _attrs->prepare(db, "[batch]", "[batch]");
+        prep_attrs->fill_prepare_context(meta);
+
+        std::vector<uint16_t> partition_key_bind_indices;
+        if (!have_multiple_cfs && !statements.empty()) {
+            partition_key_bind_indices = meta.get_partition_key_bind_indexes(*statements[0].statement->s);
         }
-        statements.emplace_back(std::move(statement));
-    }
-    auto&& prep_attrs = _attrs->prepare(db, "[batch]", "[batch]");
-    prep_attrs->fill_prepare_context(meta);
 
-    std::vector<uint16_t> partition_key_bind_indices;
-    if (!have_multiple_cfs && !statements.empty()) {
-        partition_key_bind_indices = meta.get_partition_key_bind_indexes(*statements[0].statement->s);
-    }
+        shared_ptr<cql_statement> statement = ::make_shared<cql3::statements::batch_statement>(
+                meta.bound_variables_size(), _type, std::move(statements), std::move(prep_attrs), stats);
 
-    shared_ptr<cql_statement> statement = ::make_shared<cql3::statements::batch_statement>(
-            meta.bound_variables_size(), _type, std::move(statements), std::move(prep_attrs), stats);
+        auto ai = audit_info();
+        if (ai) {
+            ai->set_batch_infos(std::move(batch_audit_infos));
+        }
 
-    auto ai = audit_info();
-    if (ai) {
-        ai->set_batch_infos(std::move(batch_audit_infos));
-    }
-
-    return std::make_unique<prepared_statement>(std::move(ai), std::move(statement),
-                                                      meta.get_variable_specifications(),
-                                                      std::move(partition_key_bind_indices));
+        auto prepared = std::make_unique<prepared_statement>(std::move(ai), std::move(statement),
+                                                          meta.get_variable_specifications(),
+                                                          std::move(partition_key_bind_indices));
+        result = prepare_result{std::move(prepared), allocated.value()};
+    });
+    // The parsed sub-statements are not used any more. Free them one by one,
+    // with a preemption check in between: freeing a large batch of them at
+    // once would stall.
+    co_await utils::clear_gently(_parsed_statements);
+    co_return std::move(result);
 }
 
 audit::statement_category batch_statement::category() const {

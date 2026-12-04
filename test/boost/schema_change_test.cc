@@ -564,6 +564,29 @@ SEASTAR_TEST_CASE(test_drop_nested_user_type_in_use) {
     });
 }
 
+// A schema change waits for a call of with_tables_metadata_read_lock(),
+// and is applied when the call ends.
+SEASTAR_TEST_CASE(test_schema_change_waits_for_tables_metadata_read_lock) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("create table ks.t (pk int primary key, v int);").get();
+        auto db = e.data_dictionary();
+        const auto version = db.find_schema("ks", "t")->version();
+
+        promise<> release;
+        auto wait_for_release = [&] { return release.get_future(); };
+        auto call = db.with_tables_metadata_read_lock(wait_for_release);
+        auto alter = e.execute_cql("alter table ks.t add c int;");
+        e.wait_until_schema_change_waits();
+        BOOST_REQUIRE(!alter.available());
+        BOOST_REQUIRE(db.find_schema("ks", "t")->version() == version);
+
+        release.set_value();
+        call.get();
+        alter.get();
+        BOOST_REQUIRE(db.find_schema("ks", "t")->version() != version);
+    });
+}
+
 SEASTAR_TEST_CASE(test_prepared_statement_is_invalidated_by_schema_change) {
     return do_with_cql_env([](cql_test_env& e) {
         return seastar::async([&] {
@@ -606,10 +629,10 @@ SEASTAR_TEST_CASE(test_statement_prepared_before_table_recreation_is_rejected) {
 
         auto select_stmt = qp.get_statement("select * from ks.tbl where pk = 0;",
                 qs.get_client_state(), cql3::internal_dialect(),
-                cql3::query_processor::prepared_for_driver::no)->statement;
+                cql3::query_processor::prepared_for_driver::no).get()->statement;
         auto insert_stmt = qp.get_statement("insert into ks.tbl (pk, v) values (0, 0);",
                 qs.get_client_state(), cql3::internal_dialect(),
-                cql3::query_processor::prepared_for_driver::no)->statement;
+                cql3::query_processor::prepared_for_driver::no).get()->statement;
 
         e.execute_cql("drop table ks.tbl;").get();
         e.execute_cql("create table ks.tbl (pk int primary key, v int);").get();
