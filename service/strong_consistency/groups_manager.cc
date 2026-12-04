@@ -1637,6 +1637,34 @@ future<snapshot_state> groups_manager::stream_group_snapshot(snapshot_request re
             state = snapshot_state{.truncate = storage.last_truncate(), .seals = storage.seals(), .promoted_seal = storage.promoted_seal(),
                     .schema_version = t.schema()->version()};
         });
+        // The snapshot has to reach:
+        //  - the truncate: the replica applies the log again from the snapshot's index, and
+        //    the truncate with it, which would drop the data it has just received.
+        //  - the promoted seal: the replica applies the log again from the snapshot's index. A
+        //    write below the seal and its tombstone may be purged here already. Applied again
+        //    there, the tombstone could be purged before the write is flushed.
+        const auto truncate_index = state->truncate.truncate_index;
+        const auto promoted_idx = state->promoted_seal ? state->promoted_seal->idx : raft::index_t(0);
+        if (truncate_index > req.idx || promoted_idx > req.idx) {
+            // So ask raft for a newer snapshot, for the retry.
+            // Not waited for: the request fails either way. The handle moved into the continuation
+            // keeps the group's server from being destroyed until the snapshot is done.
+            auto& server = srv->server();
+            (void)server.trigger_snapshot(&_as).then_wrapped([gid = req.group_id, srv = std::move(*srv)] (future<bool> f) {
+                if (f.failed()) {
+                    auto ex = f.get_exception();
+                    // The group or the node is stopping.
+                    const auto stopping = try_catch<raft::request_aborted>(ex) || try_catch<raft::stopped_error>(ex);
+                    logger.log(stopping ? log_level::debug : log_level::warn,
+                            "group {}: failed to take a newer snapshot: {}", gid, ex);
+                } else if (!f.get()) {
+                    logger.debug("group {}: no newer snapshot taken, nothing applied since the last one", gid);
+                }
+            });
+            co_await coroutine::return_exception(std::runtime_error(truncate_index > req.idx
+                    ? fmt::format("group {}: can't serve the snapshot at {}, below the truncate at {}", req.group_id, req.idx, truncate_index)
+                    : fmt::format("group {}: can't serve the snapshot at {}, below the promoted seal at {}", req.group_id, req.idx, promoted_idx)));
+        }
         // The group's teardown waits for the handle. The stream needs it no more: the files
         // are kept by the snapshot.
         srv.reset();

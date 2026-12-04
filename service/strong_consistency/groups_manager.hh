@@ -309,6 +309,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // everything applied up to req.idx, and possibly some of what was applied above it.
     // Throws when the group's server is not available on this shard, or can't serve the
     // snapshot. A group whose tablet is resized is refused.
+    // A snapshot below the group's truncate record or promoted seal is refused, and a newer
+    // one is requested for the retry.
     future<snapshot_state> stream_group_snapshot(snapshot_request req);
 
     // Read from the group's storage; nothing while the group does not run on this shard.
