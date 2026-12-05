@@ -3809,13 +3809,29 @@ future<> compaction_group::stop(sstring reason) noexcept {
     // compaction_manager::stop_ongoing_compactions swallows all encountered errors. So the closed_gate_fut
     // future will not get abandoned.
     co_await std::move(closed_gate_fut);
-    auto flush_future = co_await seastar::coroutine::as_future(flush());
+    // A table removed from the database has no keyspace. Nothing reads it again, and
+    // commitlog replay skips the mutations of a table that does not exist, so what is
+    // left in its memtables is dropped below instead of flushed here. Dropping releases
+    // the commitlog segments the memtables hold with no disk write. A flush can fail, is
+    // not retried once the table is being stopped, and would leave the segments held
+    // until the node restarts. A logstor group writes nothing to the commitlog, and its
+    // flush is of the separator buffers, not of memtables.
+    const auto drop_memtables = [this] { return !_t.get_keyspace() && !_logstor_state; };
+    auto flush_future = co_await seastar::coroutine::as_future(drop_memtables() ? make_ready_future<>() : flush());
 
     if (_t.uses_logstor()) {
         co_await get_logstor_compaction_manager().remove(as_logstor_group());
     }
 
     co_await _flush_gate.close();
+    // Checked again: the table can be dropped while the flush above is running, and that
+    // flush then fails as soon as the table is stopped.
+    if (drop_memtables()) {
+        // A flush holds the flush gate while it reads the memtable it writes out, so with
+        // the gate closed none is reading a memtable that is cleared here.
+        flush_future.ignore_ready_future();
+        flush_future = co_await seastar::coroutine::as_future(clear_memtables());
+    }
     co_await _sstable_add_gate.close();
     _compaction_disabler_for_views.clear();
     co_await utils::get_local_injector().inject("compaction_group_stop_wait", utils::wait_for_message(60s));
