@@ -26,7 +26,7 @@ from dataclasses import dataclass
 import pytest
 from cassandra import ConsistencyLevel, Unavailable
 from cassandra.concurrent import execute_concurrent_with_args
-from cassandra.policies import WhiteListRoundRobinPolicy
+from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy
 from cassandra.query import SimpleStatement
 
 from test import DEBUG_MODES
@@ -304,8 +304,12 @@ class RBNOCluster:
         cql = self.manager.con_gen([server.ip_addr]).connect()
         try:
             for key in range(rows):
+                # No retry: the default policy retries an Unavailable on the next
+                # host, and if that host is one safe_unsafe_rebuild just stopped,
+                # the read fails with NoHostAvailable instead of Unavailable.
                 res = list(cql.execute(SimpleStatement(f"SELECT c1, c2 FROM ks.cf WHERE key='k{key}'",
-                                                       consistency_level=ConsistencyLevel.QUORUM)))
+                                                       consistency_level=ConsistencyLevel.QUORUM,
+                                                       retry_policy=FallthroughRetryPolicy())))
                 assert len(res) == 1 and tuple(res[0]) == ("value1", "value2"), res
         finally:
             cql.cluster.shutdown()
