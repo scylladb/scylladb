@@ -29,6 +29,7 @@
 #include "db/config.hh"
 #include "db/extensions.hh"
 #include "db/commitlog/commitlog.hh"
+#include "db/commitlog/rp_set.hh"
 #include "utils/assert.hh"
 #include "utils/UUID_gen.hh"
 
@@ -112,6 +113,7 @@ struct commitlog_service {
     std::optional<db::commitlog> log;
     std::optional<db::commitlog::flush_handler_anchor> fa;
     timer<> flush_timer;
+    db::rp_set written;
 
     commitlog_service(const test_config& c)
         : cfg(c)
@@ -132,7 +134,7 @@ struct commitlog_service {
     }
     void flush_handler(db::cf_id_type id, db::replay_position pos) {
         if (!flush_timer.armed()) {
-            flush_timer.set_callback([id, this] { log->discard_completed_segments(id); });
+            flush_timer.set_callback([id, this] { log->discard_completed_segments(id, std::exchange(written, {})); });
             flush_timer.arm(std::chrono::milliseconds(delay_dist(tests::random::gen())));
         }
     }
@@ -146,8 +148,8 @@ static std::vector<clperf_result> do_commitlog_test(sharded<commitlog_service>& 
         size_t size = log.size_dist(tests::random::gen());
         return log.log->add_mutation(uuid, size, db::commitlog::force_sync::no, [size](db::commitlog::output& dst) {
             dst.fill('1', size);
-        }).then([](db::rp_handle h) {
-            h.release();
+        }).then([&log](db::rp_handle h) {
+            log.written.put(std::move(h));
         });
     }, cfg.concurrency, cfg.duration_in_seconds, cfg.operations_per_shard, true, &clperf_result::update);
 }
