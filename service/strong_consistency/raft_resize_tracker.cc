@@ -35,10 +35,9 @@ future<> raft_resize_tracker::restore_applied_markers(raft::group_id parent_gid)
     _resize_states.try_emplace(parent_gid);
 
     // The markers live in the parent's own row, which is on the shard hosting it - this one. A
-    // marker's cell carries the marker's timestamp as its write time, so the row gives back the
-    // markers as they were applied.
-    static const auto load_cql = format("SELECT start_resize, end_resize, WRITETIME(start_resize) AS start_ts, "
-            "WRITETIME(end_resize) AS end_ts FROM system.{} WHERE shard = ? AND group_id = ? LIMIT 1",
+    // marker's cell holds the marker's timestamp, so the row gives back the markers as they were
+    // applied.
+    static const auto load_cql = format("SELECT start_resize, end_resize FROM system.{} WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
     auto rs = co_await _sys_ks.query_processor().execute_internal(load_cql,
             {int16_t(this_shard_id()), parent_gid.id}, cql3::query_processor::cache_internal::yes);
@@ -51,13 +50,13 @@ future<> raft_resize_tracker::restore_applied_markers(raft::group_id parent_gid)
     if (row.has("start_resize")) {
         mark_resize_phase(parent_gid, resize_marker{
             .kind = resize_marker_kind::start_resize,
-            .timestamp = row.get_as<api::timestamp_type>("start_ts"),
+            .timestamp = row.get_as<api::timestamp_type>("start_resize"),
         });
     }
     if (row.has("end_resize")) {
         mark_resize_phase(parent_gid, resize_marker{
             .kind = resize_marker_kind::end_resize,
-            .timestamp = row.get_as<api::timestamp_type>("end_ts"),
+            .timestamp = row.get_as<api::timestamp_type>("end_resize"),
         });
     }
 }
@@ -71,7 +70,6 @@ void raft_resize_tracker::mark_resize_phase(raft::group_id parent_gid, const res
     // The markers are monotonic: marking a phase which was already reached, which happens
     // whenever a state is reloaded, is a no-op.
     auto& state = it->second;
-    state.max_marker_timestamp = std::max(state.max_marker_timestamp, marker.timestamp);
     switch (marker.kind) {
     case resize_marker_kind::start_resize:
         if (!state.start_resize) {
@@ -117,11 +115,6 @@ void raft_resize_tracker::erase_group(raft::group_id gid) {
 
 bool raft_resize_tracker::is_resizing(raft::group_id parent_gid) const {
     return _resize_states.contains(parent_gid);
-}
-
-api::timestamp_type raft_resize_tracker::max_marker_timestamp(raft::group_id parent_gid) const {
-    auto it = _resize_states.find(parent_gid);
-    return it != _resize_states.end() ? it->second.max_marker_timestamp : api::min_timestamp;
 }
 
 std::optional<raft::group_id> raft_resize_tracker::get_parent_group(raft::group_id child_gid) const {

@@ -17,6 +17,8 @@
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "replica/database.hh"
+#include "compaction/compaction_manager.hh"
+#include "tombstone_gc.hh"
 #include "service/migration_manager.hh"
 #include "db/system_keyspace.hh"
 #include "utils/error_injection.hh"
@@ -31,20 +33,21 @@ namespace service::strong_consistency {
 
 static logging::logger logger("sc_state_machine");
 
-mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker) {
+mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker, api::timestamp_type ts) {
     auto s = db::system_keyspace::raft_groups();
     auto pk = partition_key::from_exploded(*s, {
         short_type->decompose(int16_t(shard)),
         timeuuid_type->decompose(gid.id),
     });
     mutation m(s, std::move(pk));
-    m.set_clustered_cell(clustering_key::make_empty(), to_bytes(fmt::to_string(marker.kind)), data_value(true),
-            marker.timestamp);
+    m.set_clustered_cell(clustering_key::make_empty(), to_bytes(fmt::to_string(marker.kind)),
+            data_value(int64_t(marker.timestamp)), ts);
     return m;
 }
 
 class state_machine : public raft_state_machine {
     locator::global_tablet_id _tablet;
+    dht::token_range _range;
     raft::group_id _group_id;
     replica::database& _db;
     service::migration_manager& _mm;
@@ -57,6 +60,7 @@ class state_machine : public raft_state_machine {
 
 public:
     state_machine(locator::global_tablet_id tablet,
+        dht::token_range range,
         raft::group_id gid,
         replica::database& db,
         service::migration_manager& mm,
@@ -65,6 +69,7 @@ public:
         raft_resize_tracker& resize_tracker,
         lw_shared_ptr<state_machine_stats> stats)
         : _tablet(tablet)
+        , _range(std::move(range))
         , _group_id(gid)
         , _db(db)
         , _mm(mm)
@@ -84,6 +89,35 @@ public:
         if (!command.empty()) {
             _persistence.note_applied(command.back()->idx);
         }
+    }
+
+    future<> apply_seal(raft_seal s) {
+        // Also for a seal skipped below: the writes applied again after a restart
+        // must not mix both sides of it in one memtable.
+        _db.find_column_family(_tablet.table).rotate_memtables(_range);
+        auto m = _persistence.seal_mutation(s);
+        if (!m) {
+            co_return;
+        }
+        // Once the row is written, add_seal() must not fail, or the row would
+        // hold a seal that memory misses.
+        _persistence.reserve_seal();
+        co_await _db.apply_in_memory(*m, m->schema()->table(),
+                _persistence.pin_raft_groups_for_apply(s.idx), db::no_timeout);
+        _persistence.add_seal(s);
+    }
+
+    future<> apply_promote(raft::index_t idx, raft::index_t seal_idx) {
+        auto m = _persistence.promote_mutation(seal_idx);
+        if (!m) {
+            co_return;
+        }
+        co_await _db.apply_in_memory(*m, m->schema()->table(),
+                _persistence.pin_raft_groups_for_apply(idx), db::no_timeout);
+        _persistence.promote_seal(seal_idx);
+        record_promoted_seal(_db.find_column_family(_tablet.table), _range, _persistence.promoted_seal()->ts);
+        // The sstables up to the seal may be merged now, and their tombstones purged.
+        _db.find_column_family(_tablet.table).trigger_compaction(_range);
     }
 
     future<> apply(raft::log_entry_ptr_list command) override {
@@ -112,7 +146,7 @@ public:
                 if (const auto* marker = std::get_if<resize_marker>(&cmd.change)) {
                     logger.log(log_level::trace, rate_limit, "apply(): applying the {} marker of group {}",
                         marker->kind, _group_id);
-                    auto m = make_resize_marker_mutation(_group_id, this_shard_id(), *marker);
+                    auto m = make_resize_marker_mutation(_group_id, this_shard_id(), *marker, _persistence.next_row_timestamp());
                     // We pin the segment under system.raft_groups, which the marker's row goes to.
                     co_await _db.apply_in_memory(m, m.schema()->table(),
                             _persistence.pin_raft_groups_for_apply(command[i]->idx), db::no_timeout);
@@ -127,6 +161,20 @@ public:
                     // reported applied only below, once the record is durable, so its
                     // segment outlives the record's sync and a crash replays the entry.
                     co_await apply_truncate_command(_db, _tablet, _group_id, command[i]->idx, *tc, record);
+                    _persistence.note_applied(command[i]->idx);
+                    continue;
+                }
+                if (const auto* s = std::get_if<seal_command>(&cmd.change)) {
+                    logger.log(log_level::trace, rate_limit, "apply(): applying the seal of group {} at {}",
+                        _group_id, command[i]->idx);
+                    co_await apply_seal(raft_seal{.idx = command[i]->idx, .ts = s->timestamp});
+                    _persistence.note_applied(command[i]->idx);
+                    continue;
+                }
+                if (const auto* p = std::get_if<promote_command>(&cmd.change)) {
+                    logger.log(log_level::trace, rate_limit, "apply(): promoting the seal of group {} at {}",
+                        _group_id, p->seal_idx);
+                    co_await apply_promote(command[i]->idx, p->seal_idx);
                     _persistence.note_applied(command[i]->idx);
                     continue;
                 }
@@ -150,6 +198,7 @@ public:
                 }
                 ++_db.get_stats().total_writes;
                 _stats->apply_latency.add(lc.stop().latency());
+                _persistence.note_write(mut.representation().size());
                 _persistence.note_applied(command[i]->idx);
             }
         } catch (replica::no_such_column_family&) {
@@ -321,6 +370,7 @@ future<schema_ptr> schema_store::resolve_and_upgrade(frozen_mutation& m) {
 }
 
 std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id tablet,
+    dht::token_range range,
     raft::group_id gid,
     replica::database& db,
     service::migration_manager& mm,
@@ -329,7 +379,14 @@ std::unique_ptr<raft_state_machine> make_state_machine(locator::global_tablet_id
     raft_resize_tracker& resize_tracker,
     lw_shared_ptr<state_machine_stats> stats)
 {
-    return std::make_unique<state_machine>(tablet, gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
+    return std::make_unique<state_machine>(tablet, std::move(range), gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
+}
+
+void record_promoted_seal(replica::table& table, const dht::token_range& range, api::timestamp_type ts) {
+    const auto time = gc_clock::time_point(std::chrono::duration_cast<gc_clock::duration>(std::chrono::microseconds(ts)));
+    // Unlike a repair, no replay position: raft replay re-applies the committed entries of every
+    // live commitlog segment, flushed or not, so all of them must keep holding gc_before down.
+    table.get_compaction_manager().get_shared_tombstone_gc_state().update_repair_time(table.schema()->id(), range, time);
 }
 
 future<> apply_truncate_command(replica::database& db, locator::global_tablet_id tablet, raft::group_id gid,
