@@ -156,7 +156,11 @@ public:
     }
 
     size_t buffer_size() const noexcept override {
-        return min_gcp_storage_chunk_size;
+        // An output_stream allocates its buffers of this size contiguously,
+        // so it must not be over the large allocation warning threshold. It
+        // needn't be a whole chunk: maybe_do_upload() splits the buffers
+        // into uploads whose sizes are multiples of the chunk size.
+        return 128 * 1024;
     }
 
     struct session_status {
