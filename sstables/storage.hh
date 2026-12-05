@@ -110,8 +110,8 @@ struct clone_from_cfg {
     // Tells only if the cluster allows reference sharing. The implementation decides
     // if the components of the source can be shared. Object storage only.
     bool may_use_reference_sharing = false;
-    // The tag of the snapshot which holds the source sstable. Object storage only.
-    std::string_view snapshot_tag = {};
+    // The id of the backup which holds the source sstable. Object storage only.
+    std::string_view backup_id = {};
     // The schema of the destination table. Filesystem storage only: it creates the
     // sstable it streams the components into. Object storage has the schema already.
     schema_ptr schema = {};

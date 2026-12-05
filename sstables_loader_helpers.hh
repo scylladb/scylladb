@@ -42,11 +42,11 @@ struct minimal_sst_info {
 };
 
 // Downloads the backup sstables into `table` and returns the new sstables' info,
-// grouped by the shard which owns each of them. `snapshot_tag` names the snapshot
+// grouped by the shard which owns each of them. `backup_id` names the backup
 // which holds them, empty if there is none. The new sstables are left unsealed, the
 // caller seals them when attaching them.
 future<std::vector<std::vector<minimal_sst_info>>> download_sstables(replica::table& table,
-        const std::vector<sstables::shared_sstable>& sstables, std::string_view snapshot_tag, logging::logger& logger);
+        const std::vector<sstables::shared_sstable>& sstables, std::string_view backup_id, logging::logger& logger);
 
 // Makes a downloaded sstable part of `table` and seals it. Must run on the shard
 // the sstable was downloaded for.
