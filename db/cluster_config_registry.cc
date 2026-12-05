@@ -126,6 +126,44 @@ constexpr std::array registry_options = {
         // 0 would reject every collection, tuple, vector and user type.
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<unsigned>::max()},
     },
+    // Read by the object storage page cache of each shard of every node (see
+    // object_storage_page_cache_table::plug_cluster_config()).
+    option{
+        .name = option_name::object_storage_page_cache_size_in_mb,
+        .description = "The size, in MiB, of each node's object storage page cache - the cache, on the node's local disk, of the "
+                "pages of sstables on object storage, of keyspaces with the 'disk_cache': 'pages' storage option. Each shard's cache "
+                "is limited to its share of this size; when it grows beyond it, the pages which were used least recently are "
+                "evicted. The size counts the cached pages, but the cache takes more disk space than that - about 1.5 times as "
+                "much, and more for short periods - so choose a size well below the free disk space. 0 means no limit. Requires "
+                "the experimental feature 'object-storage-page-cache'",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(10240),
+        .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
+    },
+    option{
+        .name = option_name::object_storage_page_cache_max_remembered_hits,
+        .description = "The object storage page cache records the hits of its pages, for choosing which pages to evict. To save "
+                "writes, each shard records a page's hits only once in each round of eviction: it remembers the pages whose hits "
+                "it recorded in a Bloom filter, of about 1.2 bytes per page, sized for as many pages as its cache can hold - but "
+                "for at most this many pages. The hits of the pages beyond it are recorded every time. 0 means to record every hit",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(10000000),
+        .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
+    },
+    // Read by the object storage page cache on each memtable flush of a table
+    // whose keyspace caches pages ('disk_cache': 'pages').
+    option{
+        .name = option_name::object_storage_page_cache_populate_on_flush,
+        .description = "Whether the object storage page cache caches the pages of the sstables which memtable flushes write, as they are "
+                "written, so recently written data is read from the cache rather than from the object store. The flushed pages are "
+                "cached as if they were last hit a while ago, so they are evicted soon unless they are read. This multiplies the "
+                "writes to the local disk - the cache then also copies the output of the compactions of the flushed data, and its "
+                "own table writes each page several times - so enable it only for tables which mostly read recently written "
+                "data, not for write-heavy workloads or bulk loads. When disabled, compaction still copies the pages which reads "
+                "cached",
+        .scopes = table_oriented_scopes,
+        .default_value = false,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

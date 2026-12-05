@@ -27,7 +27,11 @@
 #include "sstables/checksum_utils.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/file_cursor.hh"
+#include "sstables/object_storage_page_cache_file.hh"
+#include "sstables/object_storage_page_cache_source.hh"
 #include "sstables/sstables.hh"
+#include "sstables/sstables_manager.hh"
+#include "sstables/storage.hh"
 #include "tracing/traced_file.hh"
 
 namespace sstables {
@@ -543,7 +547,8 @@ make_decompressing_cursor(decompressing_cursor_source_opener open_source,
 std::unique_ptr<decompressing_cursor>
 make_decompressing_cursor(shared_sstable sst, disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state,
-        file_input_stream_options options, std::optional<uint32_t> digest) {
+        file_input_stream_options options, std::optional<uint32_t> digest,
+        populate_disk_cache populate, decompressing_cursor_source_wrapper wrap_source) {
     SCYLLA_ASSERT(range.start.is_physical());
     const uint64_t file_size = sst->ondisk_data_size();
     const uint64_t source_start = align_down<uint64_t>(range.start.as_physical().chunk_position, disk_block_size);
@@ -553,13 +558,19 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
     const uint64_t source_len = std::max(source_end(range.end, file_size), source_start) - source_start;
     sstlog.trace("make_decompressing_cursor(sstable): start={} end={} source_start={} source_len={}",
             range.start, range.end, source_start, source_len);
-    auto opener = [sst, permit, trace_state, source_start, source_len, options = std::move(options)] () mutable -> future<data_source> {
+    auto opener = [sst, permit, trace_state, source_start, source_len, options = std::move(options), populate,
+            wrap_source = std::move(wrap_source)] () mutable -> future<data_source> {
         file f = make_tracked_file(sst->get_data_file(), permit);
         if (trace_state) {
             f = tracing::make_traced_file(std::move(f), trace_state, seastar::format("{}:", sst->get_filename()));
         }
-        return sst->get_storage().make_data_or_index_source(
-                *sst, component_type::Data, std::move(f), source_start, source_len, std::move(options));
+        auto src = co_await sst->get_storage().make_data_or_index_source(
+                *sst, component_type::Data, std::move(f), source_start, source_len, std::move(options),
+                populate, permit);
+        if (wrap_source) {
+            src = wrap_source(std::move(src), source_start);
+        }
+        co_return src;
     };
     return make_decompressing_cursor(decompressing_cursor_source_opener(std::move(opener)), range,
             sst->get_compression().get_compressor(), sst->get_chunk_codec(), file_size,
@@ -568,7 +579,7 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
 
 std::unique_ptr<decompressing_cursor>
 make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range range, reader_permit permit,
-        tracing::trace_state_ptr trace_state) {
+        tracing::trace_state_ptr trace_state, populate_disk_cache populate) {
     const uint64_t file_size = sst->ondisk_data_size();
     // The range comes from the index, which has no checksum.
     const uint64_t range_start = range.start.as_physical().chunk_position;
@@ -576,12 +587,30 @@ make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range rang
         throw_malformed_sstable_exception(format("Invalid range {}-{} in compressed data file of size {}",
                 range.start, range.end, file_size), sst->get_filename());
     }
-    file f = make_tracked_file(sst->get_data_file(), permit);
+    file f = make_tracked_file(sst->get_data_file(populate), permit);
+    // If the sstable's cached pages are its chunks (see chunk_page_cache()),
+    // the chunks are read through the cache, and those which aren't cached
+    // from the file, whose requests to the object store are counted.
+    auto* cache = sst->get_storage().chunk_page_cache(*sst);
+    lw_shared_ptr<object_storage_page_cache_table_stats> table_stats;
+    if (cache) {
+        table_stats = sst->manager().get_page_cache_table_stats(sst->get_schema()->id());
+        f = make_object_read_counting_file(*cache, std::move(f), table_stats);
+    }
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), seastar::format("{}:", sst->get_filename()));
     }
-    return make_bidirectional_decompressing_cursor(std::move(f), file_size, range,
-            sst->get_compression().get_compressor(), sst->get_chunk_codec(), std::move(permit));
+    const auto codec = sst->get_chunk_codec();
+    file_cursor cursor(std::move(f), file_size, permit);
+    cursor.set_bounds(range_start, source_end(range.end, file_size));
+    std::unique_ptr<framed_chunk_source> source = std::make_unique<file_cursor_chunk_source>(std::move(cursor), codec);
+    if (cache) {
+        source = make_page_cached_chunk_source(*cache, *sst->sstable_identifier(), codec, range_start,
+                source_end(range.end, file_size), std::move(source), populate,
+                std::move(table_stats), permit);
+    }
+    return std::make_unique<decompressing_cursor>(std::move(source), codec, sst->get_compression().get_compressor(),
+            std::move(permit), file_size, range, std::nullopt);
 }
 
 std::unique_ptr<decompressing_cursor>

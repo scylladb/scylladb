@@ -47,7 +47,7 @@ struct partition_reversing_data_source {
 // The source must be closed before destruction unless `get()` was never called.
 partition_reversing_data_source make_partition_reversing_data_source(
     const schema& s, shared_sstable sst, abstract_index_reader& ir, sstable_position start, sstable_position end,
-    reader_permit permit, tracing::trace_state_ptr trace_state);
+    reader_permit permit, tracing::trace_state_ptr trace_state, populate_disk_cache populate);
 
 }
 }

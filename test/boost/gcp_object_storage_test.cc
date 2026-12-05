@@ -368,6 +368,68 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_download_source_whole_object_reply, l
     }
 }
 
+// create_ranged_download_source() reads exactly the requested range, and
+// checks the reply: a reply which carries the whole object rather than the
+// range, or which is shorter than the range, fails the read, rather than
+// returning the wrong bytes or ending the data early. Only error injection can
+// produce such replies -- fake-gcs answers the range it was asked for.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    auto& c = client();
+    auto name = make_name();
+    std::vector<temporary_buffer<char>> written;
+    constexpr size_t object_size = 8*1024*1024 + 1024;
+
+    objects_to_delete.emplace_back(name);
+    co_await create_object_of_size(c, bucket, name, object_size, &written);
+    std::string content;
+    for (auto& buf : written) {
+        content.append(buf.get(), buf.size());
+    }
+    auto read_range = [&] (uint64_t offset, uint64_t length) -> future<std::string> {
+        auto is = seastar::input_stream<char>(c.create_ranged_download_source(bucket, name, offset, length));
+        std::string result;
+        std::exception_ptr ex;
+        try {
+            while (auto buf = co_await is.read()) {
+                result.append(buf.get(), buf.size());
+            }
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        // A source must be closed even after it failed, to wait for its request.
+        co_await is.close();
+        if (ex) {
+            std::rethrow_exception(ex);
+        }
+        co_return result;
+    };
+
+    testlog.info("A range is read exactly");
+    BOOST_REQUIRE(co_await read_range(1000, object_size - 2000) == content.substr(1000, object_size - 2000));
+    BOOST_REQUIRE(co_await read_range(0, 5000) == content.substr(0, 5000));
+    BOOST_REQUIRE(co_await read_range(5000, 0) == "");
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+    for (auto [injection, error] : {std::pair{"gcp_source_whole_object_reply", "answered the whole object"},
+                                    std::pair{"gcp_source_short_range", "answered fewer bytes"}}) {
+        testlog.info("A read fails with injection {}", injection);
+        utils::get_local_injector().enable(injection);
+        auto disable = seastar::defer([injection] () noexcept {
+            utils::get_local_injector().disable(injection);
+        });
+        try {
+            co_await read_range(1000, 5000);
+            BOOST_ERROR(fmt::format("the read should have failed with injection {}", injection));
+        } catch (const storage_io_error& e) {
+            // Check which error it is - a bare type check would also pass for
+            // a missing bucket or a refused credential.
+            BOOST_REQUIRE_EQUAL(e.code().value(), EIO);
+            BOOST_REQUIRE(std::string(e.what()).contains(error));
+        }
+    }
+#endif
+}
+
 // A reply that carried the whole object instead of the range delivers the right
 // number of bytes from offset zero, so no byte count can tell it apart. Only
 // error injection can produce one -- fake-gcs answers the range it was asked for.
