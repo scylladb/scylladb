@@ -23,7 +23,9 @@ from test.pylib_test._cluster import make_cluster
 def manager(monkeypatch) -> ScyllaClusterManager:
     """Exercise the factory without opening driver connections or threads."""
     monkeypatch.setattr(scylla_cluster, "CassandraCluster", lambda **kwargs: SimpleNamespace(**kwargs))
-    return object.__new__(ScyllaCluster)
+    manager = object.__new__(ScyllaCluster)
+    manager.test_clusters = []
+    return manager
 
 
 @pytest.mark.parametrize("options", [{}, {"load_balancing_policy": None}], ids=["omitted", "none"])
