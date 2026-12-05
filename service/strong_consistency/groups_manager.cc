@@ -1267,29 +1267,28 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             continue;
         }
         const auto table = _db.get_tables_metadata().get_table_if_exists(table_id);
+        if (!table) {
+            // The groups of a table the database does not have keep has_tablet false, which
+            // schedules the deletion of their raft servers below.
+            continue;
+        }
         struct tablet_group_info {
             tablet_id tid;
             raft::group_id id;
             std::optional<raft::group_id> parent_id;
         };
-        static const std::map<sstring, sstring> no_preferred_rack;
-        const auto* preferred_rack = &no_preferred_rack;
-        if (table) {
-            const auto& keyspaces = _db.get_keyspaces();
-            if (const auto ks = keyspaces.find(table->schema()->ks_name()); ks != keyspaces.end()) {
-                preferred_rack = &ks->second->metadata()->preferred_rack();
-            }
-        }
+        // The database has the table, hence its keyspace too: a keyspace is dropped only
+        // after all its tables.
+        const auto ks_metadata = _db.find_keyspace(table->schema()->ks_name()).metadata();
         std::vector<tablet_group_info> tablet_groups;
         for (const auto& tid: tablet_map.tablet_ids()) {
             const auto id = tablet_map.get_tablet_raft_info(tid).group_id;
             _leader_cache.mark_seen(id);
 
-            if (!table || !hosts_raft_group(tablet_map.get_tablet_info(tid), tablet_map.get_tablet_transition_info(tid), this_replica)) {
-                // Either the table no longer exists, the tablet has no replica on
-                // this node, or a migration has ended this node's membership in the
-                // group. Leaving has_tablet false schedules the deletion of the raft
-                // server below.
+            if (!hosts_raft_group(tablet_map.get_tablet_info(tid), tablet_map.get_tablet_transition_info(tid), this_replica)) {
+                // Either the tablet has no replica on this node, or a migration has
+                // ended this node's membership in the group. Leaving has_tablet false
+                // schedules the deletion of the raft server below.
                 continue;
             }
             tablet_groups.push_back(tablet_group_info{tid, id, std::nullopt});
@@ -1322,7 +1321,7 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             if (!parent_id) {
                 // During a migration within the rack, both the leaving and the pending replica may
                 // be listed; Raft takes whichever is a voter.
-                auto priority_members = preferred_leaders(*preferred_rack,
+                auto priority_members = preferred_leaders(ks_metadata->preferred_rack(),
                         serving_replicas(tablet_map.get_tablet_info(tid), tablet_map.get_tablet_transition_info(tid)),
                         new_tm->get_topology());
                 if (const auto host = utils::get_local_injector().inject_parameter<std::string_view>("sc_preferred_leader_override")) {
