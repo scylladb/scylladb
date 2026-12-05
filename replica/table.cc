@@ -6481,7 +6481,7 @@ future<> table::stop_compaction_groups(storage_group& sg) {
     return sg.stop("tablet cleanup");
 }
 
-future<> table::cleanup_compaction_groups(database& db, db::system_keyspace& sys_ks, locator::tablet_id tid, storage_group& sg) {
+future<> table::cleanup_compaction_groups(db::system_keyspace& sys_ks, locator::tablet_id tid, storage_group& sg) {
     for (auto& cg_ptr : sg.compaction_groups_immediate()) {
         co_await cg_ptr->cleanup();
         // The record makes commitlog replay skip what this shard's commitlog holds for the
@@ -6497,12 +6497,14 @@ future<> table::cleanup_compaction_groups(database& db, db::system_keyspace& sys
         // _highest_rp only when one of its entries is applied. A batch whose entries
         // were not applied yet when the tablet's raft group was stopped is above it, and
         // replay would hand its entries to the tablet's next raft group on this shard.
-        // For the same reason the position comes from the database's commitlog and not
-        // from this table's: a table configured not to write to the commitlog has none
-        // (see mark_ready_for_writes()), while its raft batches are written all the same.
+        //
+        // A table configured not to write to the commitlog (see mark_ready_for_writes())
+        // has nothing there for replay to skip, and needs no record.
         //
         // This also drops the unneeded records, which apply only to deleted commitlog segments.
-        co_await sys_ks.save_commitlog_cleanup_record(schema()->id(), sg.token_range(), db.commitlog()->last_written_position());
+        if (_commitlog) {
+            co_await sys_ks.save_commitlog_cleanup_record(schema()->id(), sg.token_range(), _commitlog->last_written_position());
+        }
     }
 
     tlogger.info("Cleaned up tablet {} of table {}.{} successfully.", tid, _schema->ks_name(), _schema->cf_name());
@@ -6522,7 +6524,7 @@ future<> table::cleanup_tablet(database& db, db::system_keyspace& sys_ks, locato
     // compaction_group::stop takes care of flushing.
     co_await stop_compaction_groups(sg);
     co_await utils::get_local_injector().inject("delay_tablet_compaction_groups_cleanup", std::chrono::seconds(5));
-    co_await cleanup_compaction_groups(db, sys_ks, tid, sg);
+    co_await cleanup_compaction_groups(sys_ks, tid, sg);
 }
 
 future<> table::cleanup_tablet_without_deallocation(database& db, db::system_keyspace& sys_ks, locator::tablet_id tid) {
@@ -6531,7 +6533,7 @@ future<> table::cleanup_tablet_without_deallocation(database& db, db::system_key
 
     co_await clear_inactive_reads_for_tablet(db, sg);
     co_await sg.flush_memtables();
-    co_await cleanup_compaction_groups(db, sys_ks, tid, sg);
+    co_await cleanup_compaction_groups(sys_ks, tid, sg);
 }
 
 // Retires the memtables of every compaction group of the tablet. The replacements are
