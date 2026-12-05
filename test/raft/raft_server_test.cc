@@ -840,6 +840,43 @@ SEASTAR_THREAD_TEST_CASE(test_wait_for_leader_with_reset) {
     BOOST_CHECK(follower.current_leader() != raft::server_id{});
 }
 
+// A follower's read barrier waits for the leader's reply. The leader replies once
+// a quorum confirms its leadership. Without a quorum it doesn't reply. An abort must
+// end the barrier then.
+SEASTAR_THREAD_TEST_CASE(test_read_barrier_aborts_while_waiting_for_the_leader) {
+    auto stats = make_lw_shared<raft::server_stats>();
+    auto cluster = get_default_cluster(test_case{ .nodes = 5, .stats = stats });
+    cluster.start_all().get();
+    auto stop = defer([&cluster] noexcept { cluster.stop_all().get(); });
+
+    auto& leader = cluster.get_server(0);
+    auto& follower = cluster.get_server(1);
+    follower.wait_for_leader(nullptr).get();
+    BOOST_REQUIRE(follower.current_leader() == to_raft_id(0));
+    // Then the leader has committed an entry in its term. Otherwise it would answer
+    // at once that it can't serve reads yet.
+    follower.read_barrier(nullptr).get();
+    // The leader isn't ticked any more, so it doesn't step down.
+    cluster.pause_tickers();
+
+    for (size_t i = 2; i < 5; ++i) {
+        cluster.disconnect(i);
+    }
+
+    abort_source as;
+    const auto read_quorums = stats->read_quorum_received;
+    auto barrier = follower.read_barrier(&as);
+    // The leader asks the followers to confirm the read once it holds the
+    // request. Only the follower can answer, so the leader can't confirm it,
+    // and the request waits on the leader.
+    BOOST_REQUIRE(eventually_true([&] { return stats->read_quorum_received > read_quorums; }));
+    BOOST_REQUIRE(leader.is_leader());
+    BOOST_REQUIRE(!barrier.available());
+    as.request_abort();
+    BOOST_REQUIRE(eventually_true([&barrier] { return barrier.available(); }));
+    BOOST_CHECK_THROW(barrier.get(), raft::request_aborted);
+}
+
 // A call to raft::server::wait_for_state_change should complete with
 // raft::stopped_error if the server has been aborted, regardless
 // of the state of the passed abort_source.

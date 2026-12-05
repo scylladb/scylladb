@@ -878,14 +878,15 @@ public:
             _net[id]->_client->read_quorum_reply(_id, std::move(reply));
         }
     }
-    future<raft::read_barrier_reply> execute_read_barrier_on_leader(raft::server_id id) override {
+    future<raft::read_barrier_reply> execute_read_barrier_on_leader(raft::server_id id, seastar::abort_source* as) override {
         if (!_net.count(id)) {
             return make_exception_future<raft::read_barrier_reply>(std::runtime_error("trying to send a message to an unknown node"));
         }
         if (!(*_connected)(id, _id)) {
             return make_exception_future<raft::read_barrier_reply>(std::runtime_error("cannot send append since nodes are disconnected"));
         }
-        return _net[id]->_client->execute_read_barrier(_id, nullptr);
+        // The leader is in this process, so its wait for the read can take our abort source.
+        return _net[id]->_client->execute_read_barrier(_id, as);
     }
     void check_known_and_connected(raft::server_id id) {
         if (!_net.count(id)) {
