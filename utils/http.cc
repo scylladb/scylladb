@@ -8,6 +8,7 @@
 
 #include "http.hh"
 #include "rest/client.hh"
+#include "db/config.hh"
 
 #include <boost/regex.hpp>
 #include <seastar/coroutine/all.hh>
@@ -17,6 +18,7 @@ future<shared_ptr<tls::certificate_credentials>> utils::http::system_trust_crede
     if (!system_trust_credentials) {
         // can race, and overwrite the object. that is fine.
         auto cred = make_shared<tls::certificate_credentials>();
+        cred->set_priority_string(db::config::default_tls_priority);
         co_await cred->set_system_trust();
         system_trust_credentials = std::move(cred);
     }

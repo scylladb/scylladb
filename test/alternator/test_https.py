@@ -35,9 +35,9 @@ def https_url(dynamodb):
 def https_cert(dynamodb):
     yield get_cert(dynamodb)
 
-# Test which TLS versions are supported. We require that both TLS 1.2 and 1.3
-# must be supported, and the older TLS 1.1 version may either work or be
-# rejected by the server with the proper error ("no protocols available"),
+# Test which TLS versions are supported. We require that TLS 1.3 must be
+# supported (Scylla's default allows only TLS 1.3), and older versions may
+# either work or be rejected with the proper error,
 # and not a broken connection as happened in issue #8827.
 # To make it easier to understand what TLS setup the client-side stack is
 # using, we avoid boto3 and instead create requests manually using Python's
@@ -48,7 +48,7 @@ def https_cert(dynamodb):
 # TLS properly, so we can use it to test TLS.
 @pytest.mark.parametrize("tls_version_and_support_required", [
     ('TLSv1_1', False),
-    ('TLSv1_2', True),
+    ('TLSv1_2', False),
     ('TLSv1_3', True)])
 def test_tls_versions(dynamodb, https_url, tls_version_and_support_required):
     tls_version, support_required = tls_version_and_support_required
@@ -62,7 +62,8 @@ def test_tls_versions(dynamodb, https_url, tls_version_and_support_required):
             # still inspect this connection and its negoatiated TLS version.
             res = pool.request('GET', https_url, preload_content=False)
         except urllib3.exceptions.MaxRetryError as e:
-            if support_required or 'NO_PROTOCOLS_AVAILABLE' not in str(e):
+            # A TLS 1.3-only server rejects older clients with a handshake_failure alert.
+            if support_required or not any(m in str(e) for m in ('NO_PROTOCOLS_AVAILABLE', 'PROTOCOL_VERSION', 'HANDSHAKE_FAILURE')):
                 # An error in a TLS version we are required to support,
                 # or an unexpected type of error in any version - this is
                 # a failure.
