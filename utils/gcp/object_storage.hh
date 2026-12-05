@@ -79,6 +79,7 @@ namespace utils::gcp::storage {
         class impl;
         class object_data_sink;
         class object_data_source;
+        class ranged_download_source;
         class readable_file;
         shared_ptr<impl> _impl;
     public:
@@ -169,6 +170,15 @@ namespace utils::gcp::storage {
          * Creates a data_source for reading from a named object.
          */
         seekable_data_source create_download_source(std::string_view bucket, std::string_view object_name, seastar::abort_source* = nullptr) const;
+        /**
+         * Creates a data_source for reading the given range of a named object
+         * with a single request, whose reply is returned as it arrives. Unlike
+         * create_download_source(), it sends no request for the object's
+         * metadata, so it doesn't check that the object doesn't change while
+         * it is read: it is for objects which never change.
+         */
+        seastar::data_source create_ranged_download_source(std::string_view bucket, std::string_view object_name, uint64_t offset, uint64_t length,
+                seastar::abort_source* = nullptr) const;
         /**
          * Creates a readable file for a named object.
          * Unlike create_download_source, the returned file supports concurrent

@@ -1667,6 +1667,163 @@ seekable_data_source utils::gcp::storage::client::create_download_source(std::st
     return seekable_data_source(std::make_unique<object_data_source>(_impl, bucket, object_name, as));
 }
 
+// A source of a range of an object, which reads the whole range with a single
+// request and returns its reply's body as it arrives - unlike
+// object_data_source, which reads each reply whole before it returns any of
+// it, and so reads a long range in many requests of a bounded size. It needs
+// no request for the object's metadata: the caller gives the range, and the
+// object doesn't change.
+//
+// send_with_retry() retries the request until the reply's body is handed to
+// get(). A failure to read the body is retried by get() itself, with a request
+// for the rest of the range, so once the body was handed out, the request
+// fails with an error which send_with_retry() doesn't retry: a retry would run
+// the handler again, after get() already took the body.
+class utils::gcp::storage::client::ranged_download_source final : public data_source_impl {
+    shared_ptr<impl> _impl;
+    std::string _bucket;
+    std::string _object_name;
+    // The rest of the range: from _pos to _end.
+    uint64_t _pos;
+    uint64_t _end;
+    seastar::abort_source* _as;
+    object_storage_retry_strategy _retry_strategy;
+
+    struct body {
+        input_stream<char>& in;
+        promise<> done;
+    };
+    std::optional<body> _body;
+    seastar::gate _bg;
+
+    future<body> request_body();
+public:
+    ranged_download_source(shared_ptr<impl> i, std::string_view bucket, std::string_view object_name, uint64_t offset, uint64_t length,
+            seastar::abort_source* as)
+        : _impl(std::move(i))
+        , _bucket(bucket)
+        , _object_name(object_name)
+        , _pos(offset)
+        , _end(offset + length)
+        , _as(as)
+        , _retry_strategy(10, 10ms, 10000ms, as)
+    {}
+
+    future<temporary_buffer<char>> get() override;
+    future<> close() override {
+        if (_body) {
+            _body->done.set_value();
+            _body.reset();
+        }
+        return _bg.close();
+    }
+};
+
+auto utils::gcp::storage::client::ranged_download_source::request_body() -> future<body> {
+    auto path = fmt::format("/storage/v1/b/{}/o/{}?alt=media", _bucket, seastar::http::internal::url_encode(_object_name));
+    auto end = _end;
+    // The injection asks for a byte less than the range, standing in for a
+    // reply which is shorter than the range asked for.
+    utils::get_local_injector().inject("gcp_source_short_range", [&end] {
+        end -= 1;
+    });
+    auto range = fmt::format("bytes={}-{}", _pos, end - 1); // inclusive range
+    gcp_storage.debug("Reading object {}:{} ({}-{})", _bucket, _object_name, _pos, _end);
+
+    auto bp = std::make_unique<std::optional<promise<body>>>(std::in_place);
+    auto& p = *bp;
+    auto f = p->get_future();
+    // The request is sent in the background, by a coroutine which keeps the
+    // strings which send_with_retry() takes by reference.
+    auto send = [] (shared_ptr<impl> i, std::string path, std::string range, handler_func_ex handler, seastar::abort_source* as) -> future<> {
+        co_await i->send_with_retry(path, GCP_OBJECT_SCOPE_READ_ONLY, ""s, ""s, std::move(handler), httpclient::method_type::GET,
+                rest::key_values({ { RANGE, range } }), as);
+    };
+    (void)send(_impl, std::move(path), std::move(range),
+            [this, &p, pos = _pos] (const seastar::http::reply& rep, input_stream<char>& in_) -> future<> {
+                if (rep._status != status_type::ok && rep._status != status_type::partial_content) {
+                    throw failed_operation(fmt::format("Could not read object {}:{} at offset {} - {}", _bucket, _object_name, pos, int(rep._status)));
+                }
+                verify_reply_offset(_bucket, _object_name, pos, rep);
+                auto status = rep._status;
+                utils::get_local_injector().inject("gcp_source_whole_object_reply", [&status] {
+                    status = status_type::ok;
+                });
+                // 200 means that the reply carries the whole object, from its
+                // beginning - which is the range only if it starts there (the
+                // reader stops at the range's end).
+                if (status == status_type::ok && pos != 0) {
+                    throw storage_io_error(EIO, fmt::format("Read of {}:{} answered the whole object for the range at offset {}",
+                            _bucket, _object_name, pos));
+                }
+                auto in = std::move(in_);
+                body b{in, promise<>()};
+                auto done = b.done.get_future();
+                p->set_value(std::move(b));
+                p.reset();
+                try {
+                    co_await std::move(done);
+                } catch (...) {
+                    // get() retries a failure to read the body itself, so the
+                    // request mustn't be retried (see above).
+                    throw std::runtime_error(fmt::format("Reading the body of {}:{} failed: {}", _bucket, _object_name, std::current_exception()));
+                }
+            },
+            _as).handle_exception([&p] (std::exception_ptr ex) {
+        if (p.has_value()) {
+            p->set_exception(std::move(ex));
+        }
+    }).finally([bp = std::move(bp), h = _bg.hold()] {});
+    return f;
+}
+
+future<temporary_buffer<char>> utils::gcp::storage::client::ranged_download_source::get() {
+    // The failed attempts to read the next buffer, after which the next
+    // request asks for the rest of the range. (The failures of a request,
+    // before its body is handed out, send_with_retry() retries.)
+    unsigned retries = 0;
+    while (_pos < _end) {
+        if (!_body) {
+            _body.emplace(co_await request_body());
+            continue;
+        }
+        std::exception_ptr failure;
+        try {
+            auto buf = co_await _body->in.read_up_to(_end - _pos);
+            if (buf.empty()) {
+                _body->done.set_value();
+                _body.reset();
+                throw storage_io_error(EIO, fmt::format("Read of {}:{} answered fewer bytes than asked for, ending at offset {} rather than {}",
+                        _bucket, _object_name, _pos, _end));
+            }
+            _pos += buf.size();
+            _impl->count_read_bytes(buf.size());
+            if (_pos == _end) {
+                _body->done.set_value();
+                _body.reset();
+            }
+            co_return buf;
+        } catch (const storage_io_error&) {
+            throw;
+        } catch (...) {
+            failure = std::current_exception();
+            gcp_storage.debug("Reading object {}:{} at offset {} failed: {}", _bucket, _object_name, _pos, failure);
+            _body->done.set_exception(failure);
+            _body.reset();
+        }
+        // Out here because a catch block can't co_await.
+        if (!co_await _retry_strategy.should_retry(failure, retries++)) {
+            co_await coroutine::return_exception_ptr(std::move(failure));
+        }
+    }
+    co_return temporary_buffer<char>();
+}
+
+seastar::data_source utils::gcp::storage::client::create_ranged_download_source(std::string_view bucket, std::string_view object_name,
+        uint64_t offset, uint64_t length, seastar::abort_source* as) const {
+    return seastar::data_source(std::make_unique<ranged_download_source>(_impl, bucket, object_name, offset, length, as));
+}
+
 seastar::file utils::gcp::storage::client::make_readable_file(std::string_view bucket, std::string_view object_name,
                                                                shard_client_factory shard_factory, seastar::abort_source* as) const {
     return seastar::file(seastar::make_shared<readable_file>(_impl, bucket, object_name, std::move(shard_factory), as));
