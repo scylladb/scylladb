@@ -128,6 +128,7 @@
 #include "db/virtual_tables.hh"
 
 #include "service/strong_consistency/groups_manager.hh"
+#include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
 #include "service/strong_consistency/coordinator.hh"
@@ -2343,10 +2344,6 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // the memtable when the second pass re-applies it, and the two
             // squash into the same rows.  A flush forced by memory pressure in
             // between would cost an extra sstable, not correctness.
-            //
-            // Raft replay relies on this pass too: a group's first batch reads
-            // its system.raft_groups row, and a row deleted by tablet cleanup
-            // must read as deleted, or finish_replay() writes the row back.
             if (auto* cl = db.local().commitlog(); cl != nullptr) {
                 auto paths = cl->get_segments_to_replay().get();
                 if (!paths.empty()) {
@@ -2362,6 +2359,15 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                             "system tables").get();
                     rp.recover(paths, db::commitlog::descriptor::FILENAME_PREFIX).get();
                 }
+            }
+
+            if (cfg->check_experimental(db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES)) {
+                // Here system.raft_groups holds every row write that survived the
+                // previous run, and this run has written none: its first writers are
+                // the raft replay below and the raft groups, which start after it.
+                db.invoke_on_all([] (replica::database& db) {
+                    service::strong_consistency::seed_raft_groups_row_timestamp(db);
+                }).get();
             }
 
             checkpoint(stop_signal, "loading non-system sstables");
@@ -2393,7 +2399,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     // the old segments expendable.
                     supervisor::notify("processing raft replay buffer");
                     raft_replay_buffer.invoke_on_all([&db, &qp](db::raft_commitlog_replay_buffer& buffer) mutable {
-                        return buffer.finish_replay(db.local(), qp.local());
+                        return buffer.finish_replay(db.local(), qp.local(), sys_ks.local());
                     }).get();
 
                     startlog.info("replaying commit log - flushing memtables");

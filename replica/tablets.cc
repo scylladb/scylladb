@@ -157,9 +157,12 @@ schema_ptr make_group0_raft_schema(sstring name) {
 // The raft log lives in the commitlog; this table holds what a group must
 // remember beyond the log.
 //
-// One record release writes the row at a single timestamp (see
-// raft_groups_storage::write_descriptor_and_purge_stale_truncations). A reader
-// sees a matching (idx, term) pair and a configuration that belongs to that index.
+// One record release writes the descriptor at a single timestamp (see
+// raft_groups_storage::write_snapshot_descriptor). A reader sees a matching
+// (idx, term) pair and a configuration that belongs to that index.
+//
+// Every cell and tombstone of a row is written by the shard hosting the group, at
+// that shard's own timestamp; see next_raft_groups_row_timestamp().
 //
 //   vote_term       term this node last voted in
 //   vote            server it voted for
@@ -169,18 +172,16 @@ schema_ptr make_group0_raft_schema(sstring name) {
 //                   check (log::is_up_to_date, last_term() on an empty log) and
 //                   for log matching at the snapshot boundary (log::match_term)
 //   snapshot_config configuration at that index, current and previous, IDL-serialized
-//   truncations     time-ordered (segment_id, from, to) records: which indexes a
-//                   leader change discarded from which segment, so replay can drop
-//                   superseded entry copies without consulting terms. Frozen, so
-//                   one release sets the whole history as one cell
 //   start_resize,   the resize markers this group has applied, if a split or merge
-//   end_resize      is replacing it. Written by apply(), not by a release: a marker's
-//                   write time is the timestamp the leader stamped it with. The kind
-//                   of the resize in progress comes from the tablet metadata
+//   end_resize      is replacing it. Written by apply(), not by a release.
+//                   start_resize is a flag; end_resize holds the timestamp the
+//                   leader stamped the marker with. The kind of the resize in
+//                   progress comes from the tablet metadata
 //   truncated_at, last_truncate_request_id, truncate_index
 //                   the last truncate_command the group applied: its write
 //                   timestamp, the topology request that issued it and its log
-//                   index; see raft_groups_storage::truncate_record
+//                   index; see raft_groups_storage::truncate_record. Written by
+//                   apply(), not by a release
 schema_ptr make_tablet_raft_groups_schema(sstring name) {
     if (!strongly_consistent_tables_enabled) {
         on_internal_error(tablet_logger, "Can't create raft table for strongly consistent tablets when the feature is disabled");
@@ -192,22 +193,16 @@ schema_ptr make_tablet_raft_groups_schema(sstring name) {
         // persisted term and vote
         .with_column("vote_term", long_type)
         .with_column("vote", uuid_type)
-        // the snapshot descriptor, plus the truncation history replay needs.
+        // the snapshot descriptor.
         // No snapshot_id: raft only checks that a snapshot id is set, so
         // load_snapshot_descriptor() synthesizes it. Presence of snapshot_idx
         // marks that this node has hosted the group before.
         .with_column("snapshot_idx", long_type)
         .with_column("snapshot_term", long_type)
         .with_column("snapshot_config", bytes_type)
-        .with_column("truncations",
-                list_type_impl::get_instance(
-                        // The same triple as truncation_tuple_type() in
-                        // raft_groups_storage.cc, which serializes the cell; drift
-                        // between them surfaces on the first row read.
-                        tuple_type_impl::get_instance({long_type, long_type, long_type}), false))
         // the resize markers
         .with_column("start_resize", boolean_type)
-        .with_column("end_resize", boolean_type)
+        .with_column("end_resize", long_type)
         // the last truncate the group applied
         .with_column("truncated_at", long_type)
         .with_column("last_truncate_request_id", uuid_type)

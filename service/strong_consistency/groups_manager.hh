@@ -215,12 +215,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     tablet_group_leader_cache _leader_cache;
 
     // Keeps the flush handler registered. The handler forwards each round's
-    // position to every group; see raft_commitlog::closed_up_to().
+    // position to every group; see raft_commitlog::mark_segment_closed().
     std::optional<db::commitlog::flush_handler_anchor> _flush_handler;
-
-    // Ask table `id` to flush, in the background. `pos` only decides whether the
-    // table skips the request.
-    void request_flush(db::cf_id_type id, db::replay_position pos);
 
     // The children of a resize whose priority members have to be set to the leader of their
     // parent, as soon as they are added or again on the next tick.
@@ -237,7 +233,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         lw_shared_ptr<raft::server_stats> server_stats,
         lw_shared_ptr<raft_rpc::stats> rpc_stats,
         lw_shared_ptr<state_machine_stats> apply_stats,
-        std::vector<raft::server_id> priority_members);
+        std::vector<raft::server_id> priority_members,
+        lw_shared_ptr<replica::table> table);
 
     // Creates them if the table does not have any yet.
     table_metrics& get_table_metrics(const schema& s);
@@ -248,7 +245,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
     // Queues the start of the group's raft::server behind the previous control operation.
     void schedule_raft_group_start(locator::global_tablet_id tablet, raft::group_id group_id,
-        raft_group_state& state, locator::token_metadata_ptr tm, table_metrics& metrics);
+        raft_group_state& state, locator::token_metadata_ptr tm, lw_shared_ptr<replica::table> table);
 
     // Waits until a just started server knows a leader, so that it is ready to serve
     // requests once wait_for_groups_to_start() reports it.

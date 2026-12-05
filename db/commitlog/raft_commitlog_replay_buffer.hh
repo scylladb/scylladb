@@ -8,11 +8,9 @@
 
 #pragma once
 
-#include <deque>
 #include <optional>
 #include <unordered_map>
 #include <seastar/core/future.hh>
-#include "utils/chunked_vector.hh"
 #include "raft/raft.hh"
 #include "dht/token.hh"
 #include "db/commitlog/replay_position.hh"
@@ -29,49 +27,26 @@ class query_processor;
 namespace db {
 class system_keyspace;
 
-namespace raft_buffer_detail {
-
-// One persisted truncation record, tracking the next index in [from, to] to match.
-struct truncation_cursor {
-    raft::index_t from{0};
-    raft::index_t to{0};
-    raft::index_t next{0};
-
-    bool exhausted() const {
-        return next > to;
-    }
-};
-
-// Truncation cursors for one segment, in the order the truncations were written.
-using segment_cursors = std::deque<truncation_cursor>;
-
-// Drop the copies a truncation superseded and return the surviving entries. Each
-// index is claimed by the oldest cursor of this segment waiting for that index.
-std::vector<raft::log_entry_ptr> drop_truncated_copies(segment_cursors& cursors,
-    const std::vector<raft::log_entry_ptr>& entries);
-
-// One buffered entry. The segment is recorded so a superseded copy stays
-// superseded if the same segments are replayed again.
-struct buffered_entry {
-    raft::log_entry_ptr entry;
-    db::segment_id_type segment{0};
-};
-
-// How many of the buffered entries `first`, the head of an arriving batch,
-// supersedes. Raft truncates the log only where the term differs, so a batch
-// that overlaps the buffer at the same term is another copy of those entries
-// and supersedes nothing. `commit_idx` decides a batch starting below the
-// buffer. At or under commit_idx the batch holds copies of committed entries,
-// which are never replaced. Above commit_idx raft reached that index only by
-// truncating at it, which leaves every buffered entry superseded.
-size_t superseded_by(const std::deque<buffered_entry>& buf, const raft::log_entry_ptr& first,
-        raft::index_t commit_idx);
-
-} // namespace raft_buffer_detail
-
 // Per-shard state for replaying the raft log of strongly consistent tablets out of
 // the commitlog. Batches arrive through add_batch() in write order and each is
 // decided as it is read; finish_replay() persists what is left.
+//
+// How a group's log is rebuilt. Every batch carries the commit index the group had
+// reached when the batch was written. Entries are buffered until a later batch's
+// commit index covers them, and are then applied. A batch that starts at or below
+// the newest buffered index replaces the buffered entries from its first index on:
+// raft truncated its log there and wrote new entries at the same indexes. Nothing
+// on disk marks the old copies as stale, and nothing needs to: the commitlog
+// deletes a shard's segments oldest first, so a stale copy that is still on disk is
+// followed by its replacement, and replay reads in write order.
+//
+// The index in the group's row (snapshot_idx) says where raft's log starts. It
+// does not say what may be skipped: a stale copy can sit at or below it, waiting
+// for its replacement later in the log, and a command at or below it may have
+// reached only a memtable that the crash lost. So the row's index is never the
+// starting commit index. Every committed command that is read is applied again, in
+// log order. The row's index only bounds where applying may start, and is taken
+// into account again at the end.
 class raft_commitlog_replay_buffer {
     // Lets a test seed the buffer directly, skipping the replay that fills it.
     friend class ::raft_replay_buffer_tester;
@@ -87,37 +62,34 @@ public:
 
 private:
     struct group_state {
-        // Set at the group's first batch, when its row is read.
-        bool resolved = false;
         locator::global_tablet_id tablet{table_id{}, locator::tablet_id(0)};
 
-        // The running commit index and the term of the entry at it.
+        // snapshot_idx of the group's row as read at the group's first batch.
+        raft::index_t row_idx{0};
+        // The latest commit index read from a batch header.
         raft::index_t commit_idx{0};
-        // How far an unbroken run of indexes read in this pass reaches, starting from
-        // the floor the row was loaded with. A run that stops below commit_idx means a
-        // committed entry was lost, which refuses the boot; see finish_replay().
-        raft::index_t contiguous_to{0};
-        // Term of the entry at commit_idx.
-        raft::term_t commit_term{0};
-        // The newest configuration at or below commit_idx, and its entry's index.
+        // The last index of the latest batch: where the log read so far ends. 0
+        // until the first batch is read.
+        raft::index_t top{0};
+
+        // The last entry applied in this pass.
+        raft::index_t applied_idx{0};
+        raft::term_t applied_term{0};
+        // The newest configuration applied in this pass, or the row's if there was
+        // none above the row's index; and the index it belongs to.
         raft::configuration config;
         raft::index_t config_idx{0};
 
-        // The uncommitted tail, ascending.
-        std::deque<raft_buffer_detail::buffered_entry> buf;
+        // The entries above commit_idx, ascending and without gaps. Applied entries
+        // leave at the front, replaced ones at the back.
+        raft::log_entries buf;
 
-        // The group's persisted truncation records: grouped by segment in write
-        // order, plus the whole list so finish_replay() can persist it unchanged.
-        std::unordered_map<db::segment_id_type, raft_buffer_detail::segment_cursors> cursors;
-        std::vector<service::strong_consistency::truncation_record> truncations;
-        // The last truncate the group applied, as the row recorded it; replay drops the
-        // entries at or below its index and applies the truncate_commands above it.
+        // The last truncate the group applied: the row's record, advanced by the
+        // truncates applied in this pass.
         service::strong_consistency::truncate_record truncate;
 
         uint64_t applied = 0;
-        uint64_t dropped_truncated = 0;
-        uint64_t dropped_by_truncate = 0;
-        uint64_t superseded = 0;
+        uint64_t replaced = 0;
     };
 
     std::unordered_map<raft::group_id, group_state> _groups;
@@ -132,24 +104,21 @@ private:
     // changes no tablet.
     std::optional<std::unordered_map<raft::group_id, hosted_group>> _hosted_groups;
 
-    // Read back the group's persisted state. A hosted group that has a batch
-    // also has a row: the row is written before the group's first batch, and the
-    // batches of an earlier stay of its tablet never get here.
-    future<> resolve_group(cql3::query_processor& qp, raft::group_id group_id,
-        const hosted_group& hosted, group_state& group);
-
-    // Apply one committed command entry: a write to its table's memtable, a resize marker
-    // to the group's row in system.raft_groups, a truncate to the tablet. A write the
-    // recorded truncate dropped is skipped.
+    // Apply one committed entry: a write to its table's memtable, a resize marker
+    // to the group's row in system.raft_groups, a truncate to the tablet. A
+    // configuration is remembered for the row that finish_replay() writes.
     future<> apply_committed(replica::database& db, db::system_keyspace& sys_ks,
         raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 
-    // Consume the buffered entries the floor has reached.
-    future<> drain_committed(replica::database& db, db::system_keyspace& sys_ks,
-        raft::group_id group_id, group_state& group);
+    // Apply and drop the buffered entries at or below `up_to`.
+    future<> apply_buffered(replica::database& db, db::system_keyspace& sys_ks,
+        raft::group_id group_id, group_state& group, raft::index_t up_to);
 
-    // Note a committed entry's term and configuration.
-    static void note_committed(group_state& group, const raft::log_entry_ptr& entry);
+    // Give up the references of the rewritten tails no group took, without
+    // decrementing: such a tail must survive into the next replay, and a decrement
+    // retires its segments and loses entries already acknowledged to a leader.
+    // Returns the number of groups this was done for.
+    size_t detach_unclaimed();
 
 public:
     // The group `group_id` if this shard hosts it, by the rule that tears a running
@@ -163,18 +132,22 @@ public:
     // The caller has checked that the batch is not covered by a commitlog cleanup
     // record of the group's tablet, that is, that it does not belong to an earlier
     // stay of the tablet on this shard.
+    //
+    // Throws if the batch shows that part of the group's log is missing: it starts
+    // beyond the end of the previous batch, or its header commits entries that
+    // start beyond the index after the row's.
     future<> add_batch(replica::database& db, cql3::query_processor& qp, db::system_keyspace& sys_ks,
-        raft::group_id group_id, const hosted_group& hosted, db::segment_id_type segment,
-        raft::index_t commit_idx, const std::vector<raft::log_entry_ptr>& entries);
+        raft::group_id group_id, const hosted_group& hosted, raft::index_t commit_idx,
+        const std::vector<raft::log_entry_ptr>& entries);
 
     // Called after commitlog replay completes, but before the old segments are
-    // deleted and the memtables flushed. Persists each group's recovered descriptor
-    // and rewrites the buffered tail to the new commitlog, split across as many
-    // batches as it takes for each batch to fit a commitlog entry.
-    future<> finish_replay(replica::database& db, cql3::query_processor& qp);
+    // deleted and the memtables flushed. Writes each group's row if replay moved
+    // its index, and rewrites the buffered entries to the new commitlog as one
+    // batch. Throws if a group's entries do not continue its commit index.
+    future<> finish_replay(replica::database& db, cql3::query_processor& qp, db::system_keyspace& sys_ks);
 
     // Take a group's replayed data out of the buffer: the caller takes ownership
-    // of the references.
+    // of the reference.
     service::strong_consistency::replayed_data_per_group take_replayed_group_entries(const raft::group_id group_id) {
         auto group_it = _per_group_data.find(group_id);
         if (group_it == _per_group_data.end()) {
@@ -197,13 +170,11 @@ public:
     // and strongly_consistent_tables_start_on_damaged_commitlog is not set.
     void on_unreadable_segment(replica::database& db, db::segment_id_type segment);
 
-    // Detach the references of anything no group claimed, as ~raft_commitlog does.
-    // A rewritten tail nobody took must survive into the next replay: a decrement
-    // retires its segments and loses entries already acknowledged to a leader.
+    // See detach_unclaimed().
     future<> stop();
 
-    // Detaches the unclaimed references, as stop() does, for the one path that skips
-    // stop(): an allocation failure in the submit_to of sharded::stop()'s first phase.
+    // Detaches like stop() does, for the one path that skips stop(): an allocation
+    // failure in the submit_to of sharded::stop()'s first phase.
     ~raft_commitlog_replay_buffer();
 };
 } // namespace db
