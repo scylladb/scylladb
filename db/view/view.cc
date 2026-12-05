@@ -2429,7 +2429,13 @@ void view_builder::reshard(
                 // multiple non-contiguous ranges. To avoid the complexity of dealing with more
                 // than one range, we'll just take one of the intersections.
                 auto [bottom_range, top_range] = other_range.unwrap();
-                if (auto bottom_int = my_range->intersection(interval(std::move(bottom_range)), dht::token_comparator())) {
+                // When next_token is the minimum token, the shard built [first_token, +inf).
+                // Its bottom range holds no key, so we must not select it.
+                std::optional<interval<dht::token>> bottom_int;
+                if (!next_token->is_minimum()) {
+                    bottom_int = my_range->intersection(interval(std::move(bottom_range)), dht::token_comparator());
+                }
+                if (bottom_int) {
                     my_range = std::move(bottom_int);
                 } else {
                     my_range = my_range->intersection(interval(std::move(top_range)), dht::token_comparator());
@@ -2443,6 +2449,11 @@ void view_builder::reshard(
     for (auto& [view, opt_range] : my_status) {
         if (!opt_range) {
             continue; // Treat it as a new table.
+        }
+        if (opt_range->start() && opt_range->end() && opt_range->start()->value() == opt_range->end()->value()) {
+            // The old shards built only one token in common. load_view_status() reads
+            // first_token == next_token as a completed build, so start over.
+            continue;
         }
         auto start_bound = opt_range->start() ? std::move(opt_range->start()->value()) : dht::minimum_token();
         auto end_bound = opt_range->end() ? std::move(opt_range->end()->value()) : dht::minimum_token();
