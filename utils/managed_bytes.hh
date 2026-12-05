@@ -170,28 +170,35 @@ class managed_bytes {
     friend class bytes_ostream;
     static constexpr size_t max_inline_size = 15;
 
+    // The object's bytes. The struct is trivially copyable, so code may copy
+    // it as raw bytes.
+    //
     // The current layout is discerned by `inline_size`:
     // >0 -> layout 1 (inline). In this case, the value of `inline_size` holds the data size.
     // -1 -> layout 2 (single_chunk_blob_storage)
     // -2 -> layout 3 (multi_chunk_blob_storage)
-    union u {
-        constexpr u() {}
-        constexpr ~u() {}
-        bytes_view::value_type inline_data[max_inline_size]; // Stores the data directly. Size is in inline_size.
-        single_chunk_blob_storage::ref_type single_chunk_ref; // Points to external storage and stores the data size.
-        multi_chunk_blob_storage::ref_type multi_chunk_ref; // Points to external storage.
-    } _u;
-    int8_t _inline_size = 0;
+    struct storage {
+        union u {
+            constexpr u() {}
+            bytes_view::value_type inline_data[max_inline_size]; // Stores the data directly. Size is in inline_size.
+            single_chunk_blob_storage::ref_type single_chunk_ref; // Points to external storage and stores the data size.
+            multi_chunk_blob_storage::ref_type multi_chunk_ref; // Points to external storage.
+        } _u;
+        int8_t _inline_size = 0;
+    };
+    static_assert(std::is_trivially_copyable_v<storage>);
+    static_assert(sizeof(storage) == 16);
+    storage _s;
 
 private:
     constexpr bool is_multi_chunk() const noexcept {
-        return _inline_size < -1;
+        return _s._inline_size < -1;
     }
     constexpr bool is_single_chunk() const noexcept {
-        return _inline_size == -1;
+        return _s._inline_size == -1;
     }
     bool is_inline() const noexcept {
-        return _inline_size >= 0;
+        return _s._inline_size >= 0;
     }
     size_t max_seg(allocation_strategy& alctr) {
         return alctr.preferred_max_contiguous_allocation() - std::max(sizeof(multi_chunk_blob_storage), sizeof(single_chunk_blob_storage));
@@ -206,9 +213,9 @@ private:
     }
 
     explicit managed_bytes(multi_chunk_blob_storage* data) {
-        _inline_size = -2;
-        _u.multi_chunk_ref.ptr = data;
-        data->backref = &_u.multi_chunk_ref;
+        _s._inline_size = -2;
+        _s._u.multi_chunk_ref.ptr = data;
+        data->backref = &_s._u.multi_chunk_ref;
     }
 public:
     using size_type = multi_chunk_blob_storage::size_type;
@@ -227,20 +234,20 @@ public:
     managed_bytes(initialized_later, size_type size) {
         memory::on_alloc_point();
         if (size <= max_inline_size) {
-            _inline_size = size;
+            _s._inline_size = size;
         } else {
           auto& alctr = current_allocator();
           auto maxseg = max_seg(alctr);
           if (size < maxseg) {
-            _inline_size = -1;
+            _s._inline_size = -1;
             void* p = alctr.alloc<single_chunk_blob_storage>(sizeof(single_chunk_blob_storage) + size);
-            new (p) single_chunk_blob_storage(&_u.single_chunk_ref, size);
+            new (p) single_chunk_blob_storage(&_s._u.single_chunk_ref, size);
           } else {
-            _inline_size = -2;
+            _s._inline_size = -2;
             auto maxseg = max_seg(alctr);
             auto now = std::min(size_t(size), maxseg);
             void* p = alctr.alloc<multi_chunk_blob_storage>(sizeof(multi_chunk_blob_storage) + now);
-            auto first = new (p) multi_chunk_blob_storage(&_u.multi_chunk_ref, size, now);
+            auto first = new (p) multi_chunk_blob_storage(&_s._u.multi_chunk_ref, size, now);
             auto last = first;
             size -= now;
             try {
@@ -264,10 +271,10 @@ public:
 
     constexpr ~managed_bytes() noexcept {
         if (is_multi_chunk()) {
-            free_chain(_u.multi_chunk_ref);
+            free_chain(_s._u.multi_chunk_ref);
         } else if (is_single_chunk()) {
             auto& alctr = current_allocator();
-            alctr.destroy(_u.single_chunk_ref.ptr);
+            alctr.destroy(_s._u.single_chunk_ref.ptr);
         }
     }
 
@@ -278,17 +285,16 @@ public:
         // Microoptimization: we use memcpy instead of assignments because
         // the compiler refuses the merge the load/stores otherwise for some reason.
         if (!std::is_constant_evaluated()) {
-            std::memcpy(reinterpret_cast<char*>(this), &o, sizeof(managed_bytes));
+            std::memcpy(&_s, &o._s, sizeof(_s));
         } else {
             // constexpr-friendly version.
-            _u = o._u;
-            _inline_size = o._inline_size;
+            _s = o._s;
         }
-        o._inline_size = 0;
+        o._s._inline_size = 0;
         if (is_multi_chunk()) {
-            _u.multi_chunk_ref.ptr->backref = &_u.multi_chunk_ref;
+            _s._u.multi_chunk_ref.ptr->backref = &_s._u.multi_chunk_ref;
         } else if (is_single_chunk()) {
-            _u.single_chunk_ref.ptr->backref = &_u.single_chunk_ref;
+            _s._u.single_chunk_ref.ptr->backref = &_s._u.single_chunk_ref;
         }
     }
 
@@ -316,30 +322,30 @@ public:
 
     size_type size() const {
         if (is_multi_chunk()) {
-            return _u.multi_chunk_ref->size;
+            return _s._u.multi_chunk_ref->size;
         } else if (is_single_chunk()) {
-            return _u.single_chunk_ref.size;
+            return _s._u.single_chunk_ref.size;
         } else {
-            return _inline_size;
+            return _s._inline_size;
         }
     }
 
     bool empty() const {
-        return _inline_size == 0;
+        return _s._inline_size == 0;
     }
 
     // Returns the amount of external memory used.
     size_t external_memory_usage() const noexcept {
         if (is_multi_chunk()) {
             size_t mem = 0;
-            multi_chunk_blob_storage* blob = _u.multi_chunk_ref;
+            multi_chunk_blob_storage* blob = _s._u.multi_chunk_ref;
             while (blob) {
                 mem += blob->frag_size + sizeof(multi_chunk_blob_storage);
                 blob = blob->next;
             }
             return mem;
         } else if (is_single_chunk()) {
-            return _u.single_chunk_ref.size + sizeof(single_chunk_blob_storage);
+            return _s._u.single_chunk_ref.size + sizeof(single_chunk_blob_storage);
         }
         return 0;
     }
@@ -388,15 +394,15 @@ public:
     managed_bytes_basic_view(const managed_bytes_basic_view&) = default;
     managed_bytes_basic_view(owning_type& mb) {
         if (mb.is_inline()) {
-            _current_fragment = fragment_type(mb._u.inline_data, mb._inline_size);
-            _size = mb._inline_size;
+            _current_fragment = fragment_type(mb._s._u.inline_data, mb._s._inline_size);
+            _size = mb._s._inline_size;
         } else if (mb.is_single_chunk()) {
-            auto p = mb._u.single_chunk_ref.ptr;
-            _current_fragment = fragment_type(p->data, mb._u.single_chunk_ref.size);
+            auto p = mb._s._u.single_chunk_ref.ptr;
+            _current_fragment = fragment_type(p->data, mb._s._u.single_chunk_ref.size);
             _next_fragments = nullptr;
             _size = _current_fragment.size();
         } else {
-            multi_chunk_blob_storage* p = mb._u.multi_chunk_ref;
+            multi_chunk_blob_storage* p = mb._s._u.multi_chunk_ref;
             _current_fragment = fragment_type(p->data, p->frag_size);
             _next_fragments = p->next;
             _size = p->size;
@@ -584,9 +590,9 @@ inline bytes_view::value_type& managed_bytes::operator[](size_type index) {
 
 inline const bytes_view::value_type& managed_bytes::operator[](size_type index) const {
     if (is_inline()) {
-        return _u.inline_data[index];
+        return _s._u.inline_data[index];
     } else if (is_single_chunk()) {
-        return _u.single_chunk_ref.ptr->data[index];
+        return _s._u.single_chunk_ref.ptr->data[index];
     } else {
         managed_bytes_view self(*this);
         return self[index];
@@ -604,15 +610,15 @@ inline bool managed_bytes::operator==(const managed_bytes& o) const {
 
 inline managed_bytes::managed_bytes(const managed_bytes& o) {
     if (o.is_inline()) {
-        _inline_size = o._inline_size;
-        _u = o._u;
+        _s._inline_size = o._s._inline_size;
+        _s._u = o._s._u;
     } else if (o.is_single_chunk() && o.size() <= max_seg(current_allocator())) {
         memory::on_alloc_point();
         auto& alctr = current_allocator();
-        void* p = alctr.alloc<single_chunk_blob_storage>(sizeof(single_chunk_blob_storage) + o._u.single_chunk_ref.size);
-        new (p) single_chunk_blob_storage(&_u.single_chunk_ref, o._u.single_chunk_ref.size);
-        memcpy(_u.single_chunk_ref.ptr->data, o._u.single_chunk_ref.ptr->data, o._u.single_chunk_ref.size);
-        _inline_size = -1;
+        void* p = alctr.alloc<single_chunk_blob_storage>(sizeof(single_chunk_blob_storage) + o._s._u.single_chunk_ref.size);
+        new (p) single_chunk_blob_storage(&_s._u.single_chunk_ref, o._s._u.single_chunk_ref.size);
+        memcpy(_s._u.single_chunk_ref.ptr->data, o._s._u.single_chunk_ref.ptr->data, o._s._u.single_chunk_ref.size);
+        _s._inline_size = -1;
     } else {
         *this = managed_bytes(initialized_later(), o.size());
         managed_bytes_mutable_view self(*this);
