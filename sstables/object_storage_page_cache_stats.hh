@@ -68,6 +68,10 @@ struct object_storage_page_cache_stats {
     // tables are written was full, or the local disk was almost full, or the
     // cache was starting.
     uint64_t unwritten_pages = 0;
+    // Pages which were never hit, and weren't cached, because the cache was
+    // more than 10% over its limit: they were cached faster than the hand
+    // evicted them.
+    uint64_t overflow_unwritten_pages = 0;
     // Reads of a component of an sstable whose keyspace has the
     // 'disk_cache' option, which don't use the cache: through a duplicate of
     // an index file, which another shard reads when it reshards the sstable

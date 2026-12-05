@@ -776,6 +776,11 @@ The object storage page cache reports these metrics, per shard:
        doesn't make reads, flushes or compactions wait for it. Many unwritten pages mean that writes
        are faster than memtables are flushed, or that the cache's disk is full.
        Pages aren't cached either while the local disk is almost full.
+   * - ``scylla_object_storage_page_cache_overflow_unwritten_pages``
+     - Pages which weren't cached because the cache was more than 10% over its
+       limit: pages were added faster than they were evicted, usually by a
+       scan without ``BYPASS CACHE``. Not caching them keeps such a scan from
+       evicting the pages which other reads use.
    * - ``scylla_object_storage_page_cache_bypasses``
      - Reads of SSTables of keyspaces with the object storage page cache which
        didn't use it, by ``reason``: of a duplicate of an SSTable's index for
@@ -783,8 +788,8 @@ The object storage page cache reports these metrics, per shard:
        extension in a way which prevents it (``transform``). They are expected
        to be rare.
 
-The ``errors`` and ``bypasses`` metrics, and those of caching on flush, are
-reported only once they aren't zero.
+The ``errors``, ``bypasses`` and ``overflow_unwritten_pages`` metrics, and those
+of caching on flush, are reported only once they aren't zero.
 
 When per-table metrics are enabled (``enable_keyspace_column_family_metrics``),
 each table also reports its own ``scylla_column_family_page_cache_hits``,

@@ -528,6 +528,8 @@ private:
     // Whether this shard's cache is larger than its limit, and should evict
     // pages - not before its size is known (see _size_known).
     bool over_limit() const noexcept;
+    // Whether the cache is more than 10% over its limit.
+    bool far_over_limit() const noexcept;
     void register_metrics();
     future<> evict_in_background();
     // Moves the hand, evicting pages, until the cache holds at most "target"
@@ -535,6 +537,8 @@ private:
     future<> sweep(uint64_t target);
     // Adds a page to a histogram, or removes it.
     static void add_to_histogram(age_histogram& h, std::optional<db_clock::time_point> last_hit, int64_t size);
+    // The bytes of the pages in the histogram which were hit.
+    static uint64_t hit_bytes(const age_histogram& h) noexcept;
     future<> evict_page(int16_t shard, utils::UUID sstable, const sstring& component, int64_t offset, int32_t size);
     // Writes the hits, at the given time, of the given pages of an sstable's
     // component. Never fails: a failure is only logged and counted.

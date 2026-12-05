@@ -208,9 +208,29 @@ cache.
   of their keys; and one pass, with one cutoff, serves several evictions.
   If pages are hit during a pass - after the histogram from which its
   cutoff was chosen - a pass may evict too little; so if two passes didn't
-  evict enough, the third evicts pages regardless of their hits, which
-  keeps the cache within its limit even if all of its pages are hit all the
-  time.
+  evict enough, and the pages which were hit, as the last pass counted them,
+  are more than the cache keeps, the third evicts pages regardless of their
+  hits, which keeps the cache within its limit even if all of its pages are
+  hit all the time.
+
+  Pages may also be cached faster than the hand evicts them - by a scan
+  without `BYPASS CACHE`, which reads all of a large table's pages once. The
+  hand evicts these pages first, as they were never hit, but if they keep
+  coming, behind the hand, two passes may not evict enough. Evicting the
+  pages which reads hit wouldn't help then - more of the scan's pages would
+  take their place - so the third pass still evicts the pages which were
+  never hit first, choosing its cutoff like the others. (In a test of a
+  42 GB scan through a 12 GiB cache, when third passes evicted pages
+  regardless of their hits, the cache grew to 21 GB, and they evicted about
+  a quarter of the pages which point reads were hitting.) And while the
+  cache is more than 10% over its limit, pages which were never hit aren't
+  cached (they are counted in `overflow_unwritten_pages`), so the cache
+  stops growing. A page which isn't cached is cached when it is read again,
+  once the cache is within its limit; pages which compaction or a flush
+  copies with a hit are still cached. The cache's count may be too high,
+  because a page which is cached again, while it is cached, is counted
+  twice until the hand's next pass recounts the cache - but that is rare,
+  and only keeps a few pages from being cached until then.
 
   The cache doesn't evict pages until it knows its size: when a node
   starts, the cache has the option's default size until the cluster config
@@ -741,5 +761,9 @@ next reads, which the cache misses.
   it isn't, writes are faster than memtables are flushed, or the cache's disk
   is full. It also counts the pages which weren't cached because the local
   disk was almost full (see "Eviction").
+* `overflow_unwritten_pages` counts the pages which weren't cached because the
+  cache was more than 10% over its limit: pages were cached faster than the
+  hand evicted them (see "Eviction"), usually because of a scan without
+  `BYPASS CACHE`.
 * `bypasses` counts reads which couldn't use the cache; they are expected to be
   rare.
