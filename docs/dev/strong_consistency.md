@@ -504,6 +504,10 @@ Timeouts report the consistency level of the original request, so a retry
 policy that retries at the reported level keeps it. Do not use a retry policy
 that lowers the consistency level.
 
+Timeouts, failures and Unavailable errors give the number of replicas the
+request requires: a majority of the tablet's Raft voters for a write or a
+read at QUORUM or LOCAL_QUORUM, and 1 for a read at ONE or LOCAL_ONE.
+
 # Metrics
 
 The coordinator exports its metrics per scheduling group, under the

@@ -102,12 +102,14 @@ class result_message::bounce : public result_message {
     std::optional<seastar::lowres_clock::time_point> _timeout;
     std::optional<bool> _is_write;
     std::optional<db::consistency_level> _cl;
+    std::optional<int32_t> _required_replicas;
     locator::host_id_or_exception_callback _on_forwarding_finished;
 
 public:
     bounce(locator::host_id host, unsigned shard, cql3::computed_function_values cached_fn_calls,
            std::optional<seastar::lowres_clock::time_point> timeout = std::nullopt, std::optional<bool> is_write = std::nullopt,
            std::optional<db::consistency_level> cl = std::nullopt,
+           std::optional<int32_t> required_replicas = std::nullopt,
            locator::host_id_or_exception_callback on_forwarding_finished = {})
         : _host(host)
         , _shard(shard)
@@ -115,6 +117,7 @@ public:
         , _timeout(std::move(timeout))
         , _is_write(std::move(is_write))
         , _cl(cl)
+        , _required_replicas(required_replicas)
         , _on_forwarding_finished(std::move(on_forwarding_finished))
     {}
     virtual void accept(result_message::visitor& v) const override {
@@ -142,6 +145,10 @@ public:
 
     std::optional<db::consistency_level> consistency() const {
         return _cl;
+    }
+
+    std::optional<int32_t> required_replicas() const {
+        return _required_replicas;
     }
 
     cql3::computed_function_values&& take_cached_pk_function_calls() {
