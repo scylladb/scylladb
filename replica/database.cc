@@ -2884,9 +2884,13 @@ database::make_keyspace_config(const keyspace_metadata& ksm, system_keyspace is_
         cfg.enable_disk_reads = cfg.enable_disk_writes = cfg.enable_commitlog = !_cfg.volatile_system_keyspace_for_testing();
         cfg.enable_cache = _cfg.enable_cache();
     } else if (_cfg.data_file_directories().size() > 0) {
-        cfg.enable_disk_writes = !_cfg.enable_in_memory_data_store();
+        // A strongly consistent keyspace ignores enable_commitlog and enable_in_memory_data_store.
+        // The raft log of its tablets is in the commitlog, and a commitlog segment is deleted only
+        // after the tables which received its raft entries have flushed them to sstables.
+        const auto strongly_consistent = data_dictionary::is_strongly_consistent(ksm.consistency_option());
+        cfg.enable_disk_writes = strongly_consistent || !_cfg.enable_in_memory_data_store();
         cfg.enable_disk_reads = true; // we always read from disk
-        cfg.enable_commitlog = _cfg.enable_commitlog() && !_cfg.enable_in_memory_data_store();
+        cfg.enable_commitlog = strongly_consistent || (_cfg.enable_commitlog() && !_cfg.enable_in_memory_data_store());
         cfg.enable_cache = _cfg.enable_cache();
     } else {
         cfg.enable_disk_writes = false;
