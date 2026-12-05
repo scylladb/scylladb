@@ -24,7 +24,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from test.cluster.dtest.ccmlib.common import Blocking
 from test.pylib.internal_types import ServerNum
 from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib_test._cluster import make_cluster
@@ -110,17 +109,16 @@ async def test_operation_runs_on_the_clusters_loop(cluster) -> None:
 def test_operation_from_a_worker_thread(cluster) -> None:
     """A synchronous caller on a worker thread reaches loop-bound state.
 
-    This is the dtest pattern -- `executor.submit(node.stop, ...)` -- and the
-    reason cluster_op cannot simply await the entry point: Blocking runs
-    the call on a fresh event loop, and the cluster's state does not belong
-    to it.
+    This is the reason cluster_op cannot simply await the entry point: a
+    synchronous caller runs the call on a fresh event loop, and the
+    cluster's state does not belong to it.
     """
     cluster, stub, cluster_loop = cluster
     errors: list[BaseException] = []
 
     def worker() -> None:
         try:
-            Blocking(cluster).server_stop(SERVER_ID, convict=False)
+            asyncio.run(cluster.server_stop(SERVER_ID, convict=False), loop_factory=asyncio.new_event_loop)
         except BaseException as exc:  # pylint: disable=broad-except
             errors.append(exc)
 
