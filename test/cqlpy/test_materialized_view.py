@@ -12,7 +12,7 @@ from . import rest_api
 from .util import new_test_table, new_test_keyspace, sleep_till_whole_second, unique_name, new_materialized_view, new_secondary_index, new_type, new_function, is_scylla
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException
 from cassandra.cluster import ConsistencyLevel
-from cassandra.query import SimpleStatement
+from cassandra.query import SimpleStatement, BoundStatement
 from .rest_api import scylla_inject_error, wait_for_injection_enter, wait_for_injection_parameter, message_injection
 
 from . import nodetool
@@ -2061,3 +2061,18 @@ def test_view_build_cells_resurrected_by_compaction(cql, scylla_only):
                 assert list(cql.execute(f'SELECT p, c FROM {table} WHERE p = 1 AND c = 1')) == []
                 # Check that the view row is gone too
                 assert list(cql.execute(f'SELECT c, p FROM {mv} WHERE c = 1')) == []
+
+# PRUNE MATERIALIZED VIEW is a Scylla extension. An empty (zero-length) value
+# bound to its USING CONCURRENCY ? should be rejected with InvalidRequest,
+# like a null one.
+# Reproduces SCYLLADB-5208 (an empty value bound to USING TIMESTAMP ? or
+# USING TTL ? caused a server error - and so did USING CONCURRENCY ?).
+def test_prune_empty_concurrency(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v int') as table:
+        with new_materialized_view(cql, table, '*', 'v, p', 'v is not null and p is not null') as mv:
+            bound = BoundStatement(cql.prepare(f'PRUNE MATERIALIZED VIEW {mv} USING CONCURRENCY ?'))
+            # The Python driver can't send an empty value for an int bind
+            # variable, so we send the raw serialized value ourselves.
+            bound.values = [b'']
+            with pytest.raises(InvalidRequest, match='empty'):
+                cql.execute(bound)
