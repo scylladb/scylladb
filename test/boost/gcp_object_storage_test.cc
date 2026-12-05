@@ -272,6 +272,18 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_create_large_object, local_gcs_wrappe
     co_await test_read_write_helper(*this, 32*1024*1024 + 357 + 1022*67);
 }
 
+// An output_stream allocates each of its buffers contiguously, at the size of
+// its sink's buffer_size(), so the upload sink's buffer size must be within
+// Scylla's default large_memory_allocation_warning_threshold of 128 KiB + 1.
+// Reproduces SCYLLADB-6938, where it was 256 KiB.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_upload_sink_buffer_size, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    auto name = make_name();
+    objects_to_delete.emplace_back(name);
+    auto sink = client().create_upload_sink(bucket, name);
+    BOOST_REQUIRE_LE(sink.buffer_size(), 128 * 1024);
+    co_await sink.close();
+}
+
 // make_readable_file() is how the sstable layer opens every component it does
 // not stream -- TOC, Statistics, Summary, Filter, Scylla metadata -- and had no
 // coverage at all.
