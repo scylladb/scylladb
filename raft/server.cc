@@ -60,16 +60,19 @@ struct awaited_conf_change {
 };
 
 // Result types for do_on_leader_with_retries action lambda.
-// retry_with_leader: retry on the specified leader. If the leader is the
-//   same as current, waits for a tick to avoid tight loops (e.g. when a
-//   transient_error redirects us back to the same node).
+// retry_with_leader: the server we asked isn't the leader. Try the leader
+//   it named, if any. If it named itself, for example in a transient_error,
+//   wait for a tick first, so we don't ask it again and again.
+// retry_later: we couldn't reach the server we asked. Wait for a tick, then
+//   ask the current leader.
 // retry_now: retry immediately on the current leader. The action already
 //   waited for state to advance (e.g. wait_for_apply), so no tick needed.
 // done: the action completed successfully, stop retrying.
 struct retry_with_leader { server_id leader; };
+struct retry_later {};
 struct retry_now {};
 struct done {};
-using do_on_leader_result = std::variant<retry_with_leader, retry_now, done>;
+using do_on_leader_result = std::variant<retry_with_leader, retry_later, retry_now, done>;
 
 template <typename AsyncAction>
 concept LeaderAction = requires(const server_id& leader, AsyncAction aa) {
@@ -997,6 +1000,9 @@ future<> server_impl::do_on_leader_with_retries(seastar::abort_source* as, Async
             } else {
                 leader = r->leader;
             }
+        } else if (std::holds_alternative<retry_later>(result)) {
+            co_await wait_for_next_tick(as);
+            leader = server_id{};
         }
         // retry_now: just loop back immediately
     }
@@ -2155,8 +2161,12 @@ future<> server_impl::read_barrier(seastar::abort_source* as) {
         try {
             res = co_await get_read_idx(leader, as);
         } catch (const transport_error& e) {
+            // We couldn't reach the server, but it may still be the leader.
+            // We keep treating it as the leader until we stop hearing from
+            // it. Wait for a tick before trying again, so we don't send it
+            // request after request in the meantime.
             logger.trace("[{}] read_barrier on {} resulted in {}; retrying", _tag, leader, e);
-            co_return retry_with_leader{server_id{}};
+            co_return retry_later{};
         }
         if (std::holds_alternative<std::monostate>(res)) {
             // the leader is not ready to answer because it did not
