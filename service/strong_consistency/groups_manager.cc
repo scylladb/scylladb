@@ -246,7 +246,8 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         lw_shared_ptr<raft::server_stats> server_stats,
         lw_shared_ptr<raft_rpc::stats> rpc_stats,
         lw_shared_ptr<state_machine_stats> apply_stats,
-        std::vector<raft::server_id> priority_members)
+        std::vector<raft::server_id> priority_members,
+        lw_shared_ptr<replica::table> table)
 {
     const auto my_id = to_server_id(tm->get_my_id());
     const auto this_replica = locator::tablet_replica{
@@ -271,6 +272,15 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
 
     auto* commitlog = _db.commitlog();
     SCYLLA_ASSERT(commitlog);
+
+    // The group writes its raft log to the database's commitlog, and the flushes of the
+    // table's memtables release the log's segments through the commitlog of the table. A
+    // table of a strongly consistent keyspace always has one, whatever enable_commitlog
+    // and enable_in_memory_data_store say (see database::make_keyspace_config()).
+    if (table->commitlog() != commitlog) {
+        on_internal_error(logger, format("start_raft_group(): tablet {}, group id {}: table {}.{} does not use "
+                "the database's commitlog", tablet, group_id, table->schema()->ks_name(), table->schema()->cf_name()));
+    }
 
     auto replayed_data = _raft_replay_buffer.take_replayed_group_entries(group_id);
     const auto replayed_entries = replayed_data.entries.size();
@@ -1171,7 +1181,7 @@ future<> groups_manager::wait_for_snapshot_transfer(global_tablet_id tablet, raf
 }
 
 void groups_manager::schedule_raft_group_start(global_tablet_id tablet, raft::group_id id, raft_group_state& state,
-        token_metadata_ptr tm, table_metrics& metrics) {
+        token_metadata_ptr tm, lw_shared_ptr<replica::table> table) {
     logger.info("update(): starting raft server for tablet {}, group id {}", tablet, id);
     state.gate = make_lw_shared<gate>();
     // Still linked if the previous start hasn't finished yet.
@@ -1179,11 +1189,12 @@ void groups_manager::schedule_raft_group_start(global_tablet_id tablet, raft::gr
         _starting_groups.push_back(state);
     }
     const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), tablet.tablet, id);
+    auto& metrics = get_table_metrics(*table->schema());
     chain_control_op(state, id, [this, &state, tablet, id, tm = std::move(tm), range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
-            rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats()] () mutable -> future<> {
+            rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table)] () mutable -> future<> {
         co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
-                std::move(apply_stats), state.effective_priority_members());
+                std::move(apply_stats), state.effective_priority_members(), std::move(table));
         state.server = &_raft_gr.get_server(id);
         state.metrics = std::move(m);
         if (state.metrics) {
@@ -1340,7 +1351,7 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             // Start the server, unless it is started or starting already and not being
             // deleted. A new server gets the list on its start.
             if (!state.gate || state.gate->is_closed()) {
-                schedule_raft_group_start(tablet, id, state, new_tm, get_table_metrics(*table->schema()));
+                schedule_raft_group_start(tablet, id, state, new_tm, table);
             }
         }
     }
@@ -1513,8 +1524,8 @@ future<> groups_manager::start() {
     if (_db.get_config().check_experimental(
                 db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES)) {
         // The database always has a commitlog. The enable_commitlog and
-        // enable_in_memory_data_store options only keep the user tables from writing
-        // to it.
+        // enable_in_memory_data_store options only keep the tables of eventually
+        // consistent keyspaces from writing to it.
         auto* commitlog = _db.commitlog();
         SCYLLA_ASSERT(commitlog);
 

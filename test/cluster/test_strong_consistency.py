@@ -626,6 +626,26 @@ async def test_sc_persistence_after_crash(manager: ScyllaClusterManager):
 
     await manager.server_stop_gracefully(server.server_id)
 
+async def test_sc_keyspace_ignores_enable_commitlog(manager: ScyllaClusterManager):
+    """
+    A strongly consistent keyspace ignores enable_commitlog: false. Its tables use the
+    commitlog, without which the raft groups of their tablets refuse to start.
+    """
+    server = await manager.server_add(config={'enable_commitlog': False}, cmdline=DEFAULT_CMDLINE)
+    (cql, _) = await manager.get_ready_cql([server])
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2} AND consistency = 'global'") as ks:
+        async with new_test_table(manager, ks, "pk int PRIMARY KEY, c int") as table:
+            for pk in range(20):
+                await cql.run_async(f"INSERT INTO {table} (pk, c) VALUES ({pk}, {pk})")
+
+            await manager.server_restart(server.server_id)
+            (cql, _) = await manager.get_ready_cql([server])
+
+            for pk in range(20):
+                rows = await cql.run_async(f"SELECT c FROM {table} WHERE pk = {pk}")
+                assert [r.c for r in rows] == [pk]
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_no_schema_when_apply_write(manager: ScyllaClusterManager):
     servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, auto_rack_dc='my_dc')
