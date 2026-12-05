@@ -3970,6 +3970,36 @@ SEASTAR_THREAD_TEST_CASE(test_small_sstable_has_reasonable_memory_usage) {
 #endif
 }
 
+// The capped_local_deletion_time metric counts an sstable once if any of its
+// partitions has a local deletion time capped in the stats metadata, not only
+// if the last one has.
+SEASTAR_TEST_CASE(test_capped_local_deletion_time_metric_counts_any_partition) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "ks", "capped_ldt")
+            .with_column("pk", int32_type, column_kind::partition_key)
+            .with_column("v", int32_type)
+            .build();
+        const auto& v_def = *s->get_column_definition("v");
+        const auto ts = api::new_timestamp();
+
+        utils::chunked_vector<mutation> muts;
+        for (int32_t pk : {1, 2}) {
+            muts.emplace_back(s, partition_key::from_single_value(*s, int32_type->decompose(pk)));
+        }
+        std::sort(muts.begin(), muts.end(), mutation_decorated_key_less_comparator());
+        // Only the first partition (in ring order) has a capped deletion time.
+        muts[0].set_clustered_cell(clustering_key::make_empty(), v_def,
+                atomic_cell::make_dead(ts, gc_clock::from_time_t(sstables::max_deletion_time + 1)));
+        muts[1].set_clustered_cell(clustering_key::make_empty(), v_def,
+                atomic_cell::make_live(*int32_type, ts, int32_type->decompose(1)));
+
+        // The counter is per-shard and never reset: compare against a snapshot.
+        const auto capped_before = sstables_stats::get_shard_stats().capped_local_deletion_time;
+        make_sstable_containing(env.make_sstable(s), muts, validate::no).get();
+        BOOST_REQUIRE_EQUAL(sstables_stats::get_shard_stats().capped_local_deletion_time, capped_before + 1);
+    });
+}
+
 // The sstable reader rejects cells and row markers whose TTL is above max_ttl
 // ("Too big ttl" malformed_sstable_exception), so the writer must clamp such a
 // TTL to max_ttl, keeping the write time (expiry - ttl) and moving the expiry,
