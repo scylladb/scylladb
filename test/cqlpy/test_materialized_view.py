@@ -2061,3 +2061,17 @@ def test_view_build_cells_resurrected_by_compaction(cql, scylla_only):
                 assert list(cql.execute(f'SELECT p, c FROM {table} WHERE p = 1 AND c = 1')) == []
                 # Check that the view row is gone too
                 assert list(cql.execute(f'SELECT c, p FROM {mv} WHERE c = 1')) == []
+
+# A materialized view's WHERE clause cannot restrict both the token and the
+# partition key columns. Cassandra doesn't allow token restrictions in a view
+# at all (CASSANDRA-13464), while Scylla allows a view with just token
+# restrictions - cassandra_tests/view_schema_test.py's
+# testViewTokenRestrictions checks that such a view works.
+def test_token_and_partition_key_in_view(cql, test_keyspace, scylla_only):
+    with new_test_table(cql, test_keyspace, 'p int, c int, PRIMARY KEY (p, c)') as table:
+        with pytest.raises(InvalidRequest, match='cannot restrict both the token'):
+            with new_materialized_view(cql, table, '*', 'c, p', 'p = 1 AND token(p) > 0 AND c IS NOT NULL'):
+                pass
+        with pytest.raises(InvalidRequest, match='cannot restrict both the token'):
+            with new_materialized_view(cql, table, '*', 'c, p', 'p > 1 AND token(p) > 0 AND c IS NOT NULL'):
+                pass
