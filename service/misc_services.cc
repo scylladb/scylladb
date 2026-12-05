@@ -20,6 +20,7 @@
 #include "service/view_update_backlog_broker.hh"
 #include "replica/database.hh"
 #include "locator/abstract_replication_strategy.hh"
+#include "utils/chunked_vector.hh"
 
 #include <charconv>
 
@@ -135,17 +136,31 @@ future<lowres_clock::duration> cache_hitrate_calculator::recalculate_hitrates() 
         return !_db.local().find_keyspace(cf.second->schema()->ks_name()).get_replication_strategy().is_local();
     };
 
-    auto cf_to_cache_hit_stats = [non_system_filter] (replica::database& db) {
-        return std::ranges::to<std::unordered_map<table_id, stat>>(db.get_tables_metadata().filter(non_system_filter) |
-                std::views::transform([]  (const std::pair<table_id, lw_shared_ptr<replica::column_family>>& cf) {
-            auto& stats = cf.second->get_row_cache().stats();
-            return std::make_pair(cf.first, stat{float(stats.reads_with_no_misses.rate().rates[0]), float(stats.reads_with_misses.rate().rates[0])});
-        }));
+    // Every shard reports its stats in the order of table_ids, so the
+    // reducer adds them by index.
+    utils::chunked_vector<table_id> table_ids;
+    for (auto& [id, cf] : _db.local().get_tables_metadata().filter(non_system_filter)) {
+        table_ids.push_back(id);
+    }
+
+    auto cf_to_cache_hit_stats = [&table_ids] (replica::database& db) {
+        utils::chunked_vector<stat> stats;
+        stats.reserve(table_ids.size());
+        for (auto& id : table_ids) {
+            auto cf = db.get_tables_metadata().get_table_if_exists(id);
+            if (!cf) {
+                stats.emplace_back();
+                continue;
+            }
+            auto& cache_stats = cf->get_row_cache().stats();
+            stats.push_back(stat{float(cache_stats.reads_with_no_misses.rate().rates[0]), float(cache_stats.reads_with_misses.rate().rates[0])});
+        }
+        return stats;
     };
 
-    auto sum_stats_per_cf = [] (std::unordered_map<table_id, stat> a, std::unordered_map<table_id, stat> b) {
-        for (auto& r : b) {
-            a[r.first] += r.second;
+    auto sum_stats_per_cf = [] (utils::chunked_vector<stat> a, utils::chunked_vector<stat> b) {
+        for (size_t i = 0; i < a.size(); ++i) {
+            a[i] += b[i];
         }
         return a;
     };
@@ -154,20 +169,21 @@ future<lowres_clock::duration> cache_hitrate_calculator::recalculate_hitrates() 
         _rates.clear();
     });
 
-    _rates = co_await _db.map_reduce0(cf_to_cache_hit_stats, std::unordered_map<table_id, stat>(), sum_stats_per_cf);
+    _rates = co_await _db.map_reduce0(cf_to_cache_hit_stats, utils::chunked_vector<stat>(table_ids.size()), sum_stats_per_cf);
     _diff = 0;
 
     // set calculated rates on all shards
     auto cpuid = this_shard_id();
-    std::vector<std::string> parts;
-    co_await _db.invoke_on_all([this, cpuid, &parts] (replica::database& db) {
-        return do_for_each(_rates, [this, cpuid, &db, &parts] (auto&& r) mutable {
-            auto cf_opt = db.get_tables_metadata().get_table_if_exists(r.first);
+    utils::chunked_vector<std::string> parts;
+    co_await _db.invoke_on_all([this, cpuid, &table_ids, &parts] (replica::database& db) {
+        auto indexes = std::views::iota(size_t(0), table_ids.size());
+        return do_for_each(indexes.begin(), indexes.end(), [this, cpuid, &table_ids, &db, &parts] (size_t i) mutable {
+            auto cf_opt = db.get_tables_metadata().get_table_if_exists(table_ids[i]);
             if (!cf_opt) { // a table may be added before map/reduce completes and this code runs
                 return;
             }
             auto& cf = cf_opt;
-            stat& s = r.second;
+            stat& s = _rates[i];
             float rate = 0;
             if (s.h) {
                 rate = s.h / (s.h + s.m);
