@@ -206,7 +206,7 @@ std::optional<tablet_info> merge_tablet_info(tablet_info a, tablet_info b) {
         return {};
     }
 
-    auto repair_time = std::max(a.repair_time, b.repair_time);
+    auto repair_time = std::min(a.repair_time, b.repair_time);
     return tablet_info(std::move(a.replicas), repair_time, a.repair_task_info, a.migration_task_info);
 }
 
