@@ -182,7 +182,7 @@ class managed_bytes {
     struct storage {
         union u {
             constexpr u() {}
-            bytes_view::value_type inline_data[max_inline_size]; // Stores the data directly. Size is in inline_size.
+            bytes_view::value_type inline_data[max_inline_size]; // Stores the data directly. Size is in inline_size; the bytes past it are unspecified.
             single_chunk_blob_storage::ref_type single_chunk_ref; // Points to external storage and stores the data size.
             multi_chunk_blob_storage::ref_type multi_chunk_ref; // Points to external storage.
         } _u;
@@ -195,10 +195,11 @@ class managed_bytes {
     // The copy and move constructors copy the object as two 8-byte words (see
     // copy_words()). A load cannot be store-forwarded when it spans several
     // narrower in-flight stores, and waits about a dozen cycles until they
-    // reach the cache. So writers store each word with one store: the pointer
-    // and store_hi() for an external reference, and memset in the default
-    // constructor. The exception is init_later() for an inline value, which
-    // stores only the size and leaves the bytes to its caller.
+    // reach the cache. So writers store each word with one store, or both with
+    // one 16-byte store: the pointer and store_hi() for an external reference,
+    // memset in the default constructor, and store_inline() for an inline
+    // value. The exception is init_later() for an inline value, which stores
+    // only the size and leaves the bytes to its caller.
 
 private:
     constexpr bool is_multi_chunk() const noexcept {
@@ -255,6 +256,65 @@ private:
         store_hi(hi);
         return hi;
     }
+
+    struct words {
+        uint64_t lo;
+        uint64_t hi;
+    };
+
+    alignas(16) static constexpr bytes_view::value_type empty_inline_source[16] = {};
+
+    // Returns the 16 bytes at p. The first n <= max_inline_size of them are a
+    // value's bytes and must be readable; the rest are unspecified.
+    [[gnu::no_sanitize_address]]
+    static words read_inline(const bytes_view::value_type* p, size_t n) noexcept {
+        // Reads 16 bytes whatever n is, so that the read takes no branches on n.
+        if (n == 0) {
+            // An empty view may point anywhere, even to an unmapped page.
+            p = empty_inline_source;
+        }
+        // Reading past the value is safe as long as the read stays within the
+        // page holding p: memory protection works on whole pages, so if p is
+        // readable, the rest of its page is too. The check assumes 4 KiB pages,
+        // the smallest size, so it also holds for larger ones.
+        if ((reinterpret_cast<uintptr_t>(p) & 4095) > 4096 - 16) [[unlikely]] {
+            return read_inline_near_page_end(p, n);
+        }
+        // The 16 bytes may extend past the object p points to, which C++ leaves
+        // undefined. When the compiler sees that object (e.g. a string literal),
+        // it folds the reads and treats the bytes past it as poison, which wipes
+        // out the size too. The empty asm hides where p points to, so the
+        // compiler emits plain loads.
+        asm("" : "+r"(p));
+        // Reads with memcpy in this function, so that no_sanitize_address covers them.
+        words w;
+        std::memcpy(&w.lo, p, sizeof(w.lo));
+        std::memcpy(&w.hi, p + 8, sizeof(w.hi));
+        return w;
+    }
+
+    [[gnu::noinline, gnu::cold]]
+    static words read_inline_near_page_end(const bytes_view::value_type* p, size_t n) noexcept {
+        words w = {};
+        std::memcpy(&w, p, n);
+        return w;
+    }
+
+    // Stores an inline value of n <= max_inline_size bytes, the first n bytes
+    // of w, with a single 16-byte store. The other bytes of w land in the
+    // unused part of inline_data, which nothing reads.
+    void store_inline(words w, size_t n) noexcept {
+        static_assert(sizeof(managed_bytes) == 16);
+        // The vector type keeps the compiler from splitting the store into two
+        // 8-byte ones.
+        using u64x2 = uint64_t __attribute__((vector_size(16)));
+        const u64x2 v = {w.lo, (w.hi & (~uint64_t(0) >> 8)) | uint64_t(n) << 56};
+        std::memcpy(&_s, &v, sizeof(v));
+    }
+
+    // Constructs the value from v when it does not fit inline or is not contiguous.
+    template <FragmentedView View>
+    [[gnu::noinline]] void construct_fragmented(const View& v);
 
     // Constructs a value of the given size with uninitialized contents in place.
     void init_later(multi_chunk_blob_storage::size_type size) {
@@ -627,9 +687,26 @@ bytes_opt to_bytes_opt(const managed_bytes_opt&);
 managed_bytes_opt to_managed_bytes_opt(const bytes_opt&);
 
 template<FragmentedView View>
-inline managed_bytes::managed_bytes(View v) : managed_bytes(initialized_later(), v.size_bytes()) {
-    managed_bytes_mutable_view self(*this);
-    write_fragmented(self, v);
+inline managed_bytes::managed_bytes(View v) {
+    auto size = v.size_bytes();
+    if (size <= max_inline_size && v.current_fragment().size() == size) [[likely]] {
+        store_inline(read_inline(reinterpret_cast<const bytes_view::value_type*>(v.current_fragment().data()), size), size);
+    } else {
+        construct_fragmented(v);
+    }
+}
+
+template<FragmentedView View>
+void managed_bytes::construct_fragmented(const View& v) {
+    View in = v;
+    init_later(in.size_bytes());
+    try {
+        managed_bytes_mutable_view self(*this);
+        write_fragmented(self, in);
+    } catch (...) {
+        this->~managed_bytes();
+        throw;
+    }
 }
 
 inline
