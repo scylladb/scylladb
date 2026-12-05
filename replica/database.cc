@@ -975,9 +975,9 @@ database::init_commitlog() {
         auto reg = add_fragmented_listeners(features().fragmented_commitlog_entries, *_commitlog);
 
         _commitlog->add_flush_handler([this, reg = std::move(reg)](db::cf_id_type id, db::replay_position pos) {
+            // A dropped table needs no flush: its memtables are cleared when it is stopped,
+            // which releases the segments they hold.
             if (!_tables_metadata.contains(id)) {
-                // the CF has been removed.
-                _commitlog->discard_completed_segments(id);
                 return;
             }
             // Initiate a background flush. Waited upon in `stop()`.
@@ -1164,9 +1164,9 @@ void database::init_schema_commitlog() {
     auto reg = add_fragmented_listeners(features().fragmented_commitlog_entries, *_schema_commitlog);
 
     _schema_commitlog->add_flush_handler([this, reg = std::move(reg)] (db::cf_id_type id, db::replay_position pos) {
+        // A dropped table needs no flush: its memtables are cleared when it is stopped,
+        // which releases the segments they hold.
         if (!_tables_metadata.contains(id)) {
-            // the CF has been removed.
-            _schema_commitlog->discard_completed_segments(id);
             return;
         }
         // Initiate a background flush. Waited upon in `stop()`.
