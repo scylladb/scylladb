@@ -14,9 +14,12 @@
 
 from .util import new_test_table
 import pytest
+import struct
 from . import nodetool
+from cassandra.metadata import Murmur3Token
 from cassandra.protocol import Unauthorized
 from cassandra.query import SimpleStatement
+from test.pylib.skip_types import skip_env
 
 #############################################################################
 # system.size_estimates.partitions_count
@@ -89,10 +92,9 @@ def test_partitions_estimate_simple_large(cql, test_keyspace):
 # if the partition estimate, it should *not* return double the accurate count
 # just because it naively sums up the estimates for the different sstables.
 # Rather it should use the cardinality estimator to estimate the overlap.
-# Currently both Cassandra and Scylla fail this test. They are simply not
-# meant to provide accurate partition-count estimates when faced with high
-# space amplification.
-@pytest.mark.xfail(reason="partition count estimator does not use cardinality estimator")
+# Cassandra fails this test.
+@pytest.mark.parametrize("test_keyspace", ["tablets", pytest.param("vnodes", marks=pytest.mark.xfail(
+    reason="a vnode range holds a small share of each sstable, so overlap is not discounted"))], indirect=True)
 def test_partitions_estimate_full_overlap(cassandra_bug, cql, test_keyspace):
     N = 500
     with new_test_table(cql, test_keyspace, 'k int PRIMARY KEY') as table:
@@ -115,6 +117,83 @@ def test_partitions_estimate_full_overlap(cassandra_bug, cql, test_keyspace):
             print(counts)
             print(count)
             assert count > N/1.5 and count < N*1.5
+
+# Partial overlap: 500 keys in the first sstable, 250 of them plus 250 new keys
+# in the second. There are 750 distinct partitions; the plain sum is 1000.
+@pytest.mark.parametrize("test_keyspace", ["tablets", pytest.param("vnodes", marks=pytest.mark.xfail(
+    reason="a vnode range holds a small share of each sstable, so overlap is not discounted"))], indirect=True)
+def test_partitions_estimate_partial_overlap(cassandra_bug, cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'k int PRIMARY KEY') as table:
+        with nodetool.no_autocompaction_context(cql, table):
+            write = cql.prepare(f"INSERT INTO {table} (k) VALUES (?)")
+            for i in range(500):
+                cql.execute(write, [i])
+            nodetool.flush(cql, table)
+            for i in range(250, 750):
+                cql.execute(write, [i])
+            nodetool.flush(cql, table)
+            nodetool.refreshsizeestimates(cql)
+            table_name = table[len(test_keyspace)+1:]
+            count = sum(x.partitions_count for x in cql.execute(
+                f"SELECT partitions_count FROM system.size_estimates WHERE keyspace_name = '{test_keyspace}' AND table_name = '{table_name}'"))
+            assert count > 750/1.2 and count < 750*1.2
+
+# Disjoint sstables: there is no overlap to discount (the sketch ratio is
+# within noise of 1), so the estimate must stay near the plain sum.
+@pytest.mark.parametrize("test_keyspace", ["tablets", "vnodes"], indirect=True)
+def test_partitions_estimate_no_overlap(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'k int PRIMARY KEY') as table:
+        with nodetool.no_autocompaction_context(cql, table):
+            write = cql.prepare(f"INSERT INTO {table} (k) VALUES (?)")
+            for start in (0, 500):
+                for i in range(start, start + 500):
+                    cql.execute(write, [i])
+                nodetool.flush(cql, table)
+            nodetool.refreshsizeestimates(cql)
+            table_name = table[len(test_keyspace)+1:]
+            count = sum(x.partitions_count for x in cql.execute(
+                f"SELECT partitions_count FROM system.size_estimates WHERE keyspace_name = '{test_keyspace}' AND table_name = '{table_name}'"))
+            assert count > 1000/1.25 and count < 1000*1.25
+
+# Sstables that only partially overlap a vnode range: sstable A holds 1000 keys in range R and 3000
+# in the next range S, sstable B a single key in R and the same 3000 keys of S. A and B overlap
+# heavily in S but hardly in R, so discounting R by their whole-sstable overlap would undercount it.
+@pytest.mark.parametrize("test_keyspace", ["vnodes"], indirect=True)
+def test_partitions_estimate_partial_overlap_across_ranges(scylla_only, cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'k int PRIMARY KEY') as table:
+        table_name = table[len(test_keyspace)+1:]
+        rows = sorted(cql.execute(f"SELECT range_start, range_end FROM system.size_estimates WHERE keyspace_name = '{test_keyspace}' AND table_name = '{table_name}'"),
+                      key=lambda r: int(r.range_start))
+        ranges = [(int(r.range_start), int(r.range_end)) for r in rows if int(r.range_start) < int(r.range_end)]
+        pairs = [(r, s) for r in ranges for s in ranges if s[0] == r[1]]
+        if not pairs:
+            skip_env("needs two contiguous non-wrapping vnode ranges")
+        # Wide ranges keep the key-hashing loop short.
+        (rs, re), (ss, se) = max(pairs, key=lambda p: min(p[0][1] - p[0][0], p[1][1] - p[1][0]))
+        in_r, in_s = [], []
+        k = 0
+        while len(in_r) < 1001 or len(in_s) < 3000:
+            t = Murmur3Token.hash_fn(struct.pack('>i', k))
+            if rs < t <= re and len(in_r) < 1001:
+                in_r.append(k)
+            elif ss < t <= se and len(in_s) < 3000:
+                in_s.append(k)
+            k += 1
+        write = cql.prepare(f"INSERT INTO {table} (k) VALUES (?)")
+        with nodetool.no_autocompaction_context(cql, table):
+            for key in in_r[:1000] + in_s:
+                cql.execute(write, [key])
+            nodetool.flush(cql, table)
+            for key in [in_r[1000]] + in_s:
+                cql.execute(write, [key])
+            nodetool.flush(cql, table)
+            for r in cql.execute(f"SELECT k, token(k) FROM {table} LIMIT 20"):
+                assert Murmur3Token.hash_fn(struct.pack('>i', r.k)) == r[1]
+            nodetool.refreshsizeestimates(cql)
+            row = cql.execute(f"SELECT partitions_count FROM system.size_estimates WHERE keyspace_name = '{test_keyspace}' "
+                              f"AND table_name = '{table_name}' AND range_start = '{rs}' AND range_end = '{re}'").one()
+            assert row is not None
+            assert row.partitions_count > 1000 * 0.85
 
 # A tablet table reports one row per tablet, and clustering restrictions on
 # table_name and range_start select the same rows as filtering the full list.
