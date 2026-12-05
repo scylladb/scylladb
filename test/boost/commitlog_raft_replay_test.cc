@@ -1301,8 +1301,8 @@ SEASTAR_TEST_CASE(test_purge_stale_truncations_drops_only_the_dropped_segments) 
     });
 }
 
-// Test: clone(cf) charges the table it is given. Drop one table's counts and see which
-// reference still holds the segment.
+// Test: clone(cf) charges the table it is given. Release the clone under each of the two
+// tables and see which release frees the segment.
 SEASTAR_TEST_CASE(test_rp_handle_clone_charges_the_given_table) {
     return cl_test([](commitlog& log) -> future<> {
         auto gid = make_group_id();
@@ -1310,18 +1310,21 @@ SEASTAR_TEST_CASE(test_rp_handle_clone_charges_the_given_table) {
         auto rg_tid = make_table_id();
 
         auto entry = make_command_entry(raft::term_t(1), raft::index_t(1));
-        auto handle = co_await write_raft_entry_to_commitlog(log, tid, gid, entry);
-        auto cloned = handle.clone(rg_tid);
+        std::optional handle = co_await write_raft_entry_to_commitlog(log, tid, gid, entry);
+        db::rp_set cloned;
+        cloned.put(handle->clone(rg_tid));
+        // Leaves the clone as the segment's only reference.
+        handle.reset();
 
         // Only a sealed segment reports as dirty.
         co_await log.force_new_active_segment();
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 1);
 
         // A clone() that charged tid would free the segment here.
-        log.discard_completed_segments(tid);
+        log.discard_completed_segments(tid, cloned);
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 1);
 
-        log.discard_completed_segments(rg_tid);
+        log.discard_completed_segments(rg_tid, cloned);
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 0);
     });
 }
@@ -1369,7 +1372,7 @@ SEASTAR_TEST_CASE(test_rp_handle_clone_of_empty_handle) {
 }
 
 // Test: cloning a handle whose segment the commitlog already discarded is an internal
-// error. A dropped table's counts are wiped while its handles still live.
+// error. Releasing the same rp_set twice takes the count of a live handle away.
 SEASTAR_TEST_CASE(test_rp_handle_clone_of_released_segment) {
     return cl_test([](commitlog& log) -> future<> {
         seastar::testing::scoped_no_abort_on_internal_error no_abort;
@@ -1377,8 +1380,11 @@ SEASTAR_TEST_CASE(test_rp_handle_clone_of_released_segment) {
 
         auto entry = make_command_entry(raft::term_t(1), raft::index_t(1));
         auto handle = co_await write_raft_entry_to_commitlog(log, tid, make_group_id(), entry);
+        db::rp_set released_twice;
+        released_twice.put(handle.clone(tid));
         co_await log.force_new_active_segment();
-        log.discard_completed_segments(tid);
+        log.discard_completed_segments(tid, released_twice);
+        log.discard_completed_segments(tid, released_twice);
         BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), 0);
 
         BOOST_REQUIRE_THROW((void)handle.clone(make_table_id()), std::runtime_error);
