@@ -301,7 +301,10 @@ class RBNOCluster:
         shutil.rmtree(os.path.join(await self.manager.server_get_workdir(server.server_id), "data", ks), ignore_errors=True)
 
     async def verify_data_integrity(self, server, rows=1000):
-        cql = self.manager.con_gen([server.ip_addr]).connect()
+        # Coordinate every read on the server itself. A new session can still
+        # try nodes that were just stopped, and then raises NoHostAvailable
+        # instead of the Unavailable that safe_unsafe_rebuild expects.
+        cql = self.manager.con_gen([server.ip_addr], load_balancing_policy=WhiteListRoundRobinPolicy([server.ip_addr])).connect()
         try:
             for key in range(rows):
                 res = list(cql.execute(SimpleStatement(f"SELECT c1, c2 FROM ks.cf WHERE key='k{key}'",
