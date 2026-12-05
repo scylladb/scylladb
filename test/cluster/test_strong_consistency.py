@@ -18,7 +18,7 @@ from cassandra import InvalidRequest, ReadTimeout, Unavailable, WriteTimeout, Wr
 from cassandra.cluster import ConsistencyLevel
 from cassandra.connection import UnixSocketEndPoint
 from cassandra.murmur3 import murmur3
-from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy
+from cassandra.policies import FallthroughRetryPolicy, WhiteListRoundRobinPolicy, WriteType
 from cassandra.query import BatchStatement, SimpleStatement, BoundStatement
 from test.pylib.tablets import get_all_tablet_replicas, get_tablet_info, get_tablet_replica, get_tablet_replicas
 from test.pylib.driver_utils import safe_shutting_down
@@ -1482,6 +1482,9 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
         # Confirm the follower destroyed its raft group.
         await follower_log.wait_for("schedule_raft_group_deletion.*raft server.*is destroyed",
             from_mark=mark_follower, timeout=30)
+        logger.info("Waiting for the leader to abort its raft server, so the write can't reach its raft log")
+        await leader_log.wait_for("schedule_raft_group_deletion.*server aborted",
+            from_mark=mark_leader, timeout=30)
 
         # Resume both operations.
         await asyncio.gather(
@@ -1493,7 +1496,7 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
         # Both in-flight operations should expose their first missing-table response.
         # FallthroughRetryPolicy prevents a driver retry from replacing ServerError
         # with InvalidRequest from a new request.
-        # Use a timeout to detect the old buggy behavior (write stuck forever).
+        # Use a timeout to detect a write that hangs on the aborted raft server.
         missing_table_error = f"Table '{table}' does not exist"
         try:
             with pytest.raises(InvalidRequest, match=missing_table_error):
@@ -1502,9 +1505,8 @@ async def test_queries_while_dropping_table(manager: ScyllaClusterManager):
             cql.cluster.shutdown()
             for s in servers:
                 await manager.server_stop(s.server_id, convict=True)
-            pytest.fail("SCYLLADB-2080: write is stuck waiting for quorum that can never "
-                        "be reached because the follower's raft group was already destroyed. "
-                        "The leader should abort the raft server to unblock the write.")
+            pytest.fail("The write hangs although the leader aborted its raft server "
+                        "before the write resumed.")
 
         with pytest.raises(InvalidRequest, match=missing_table_error):
             await read_fut
@@ -2400,6 +2402,58 @@ async def test_prepared_write_across_table_recreation(manager: ScyllaClusterMana
         assert not await cql.run_async(f"SELECT v FROM {ks}.tbl WHERE pk = 1")
         rows = await cql.run_async(f"SELECT v FROM {ks}.tbl WHERE pk = 2")
         assert [row.v for row in rows] == [2]
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_write_in_raft_log_of_dropped_table_is_write_failure(manager: ScyllaClusterManager):
+    """
+    Regression test for SCYLLADB-6492: a strongly consistent write that the leader has
+    appended to its Raft log, and whose table is dropped before the entry commits, fails
+    with WRITE_FAILURE rather than INVALID. Another replica that has the entry could
+    become leader and commit it, so the write may have run. The write must fail when the
+    table is dropped, not later when it times out (SCYLLADB-2080).
+    """
+    servers = await manager.servers_add(2, cmdline=DEFAULT_CMDLINE, auto_rack_dc='dc1')
+    cql, hosts = await manager.get_ready_cql(servers)
+    await manager.disable_tablet_balancing()
+    leader, follower = servers
+    leader_host = hosts[0]
+    leader_id = await manager.get_host_id(leader.server_id)
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1} AND consistency = 'global'") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY, v int)")
+        group_id = await get_table_raft_group_id(manager, ks, 'tbl')
+        await ensure_raft_group_leader_on(manager, leader, group_id)
+
+        logger.info("Writing once, so that the leader's next Raft entry is the tested write")
+        await cql.run_async(f"INSERT INTO {ks}.tbl (pk, v) VALUES (0, 0)", host=leader_host)
+
+        logger.info("Making the follower drop the leader's entries, so that the next one can't commit")
+        drop_entries = "raft_drop_incoming_append_entries_for_specified_group"
+        await manager.api.enable_injection(follower.ip_addr, drop_entries, one_shot=False, parameters={'value': group_id})
+        injection = "block_raft_add_entry_before_wait_for_entry"
+        try:
+            await manager.api.enable_injection(leader.ip_addr, injection, one_shot=True)
+            write = asyncio.ensure_future(cql.run_async(SimpleStatement(
+                f"INSERT INTO {ks}.tbl (pk, v) VALUES (1, 1) USING TIMEOUT 60s",
+                consistency_level=ConsistencyLevel.LOCAL_QUORUM, retry_policy=FallthroughRetryPolicy()), host=leader_host))
+
+            logger.info("Waiting until the leader has appended the write to its Raft log")
+            await manager.api.wait_for_injection_enter(leader.ip_addr, injection)
+            await manager.api.message_injection(leader.ip_addr, injection)
+
+            logger.info("Dropping the table while the write waits for its commit")
+            await cql.run_async(f"DROP TABLE {ks}.tbl", host=leader_host)
+
+            with pytest.raises(WriteFailure, match=rf"may or may not have been applied: the table was dropped after the write "
+                                                   rf"was submitted to Raft\. Failed replicas: {leader_id} \(UNKNOWN\)\.") as error:
+                await asyncio.wait_for(write, timeout=15)
+            e = error.value
+            assert (e.consistency, e.required_responses, e.received_responses, e.failures, e.write_type) == \
+                (ConsistencyLevel.LOCAL_QUORUM, 1, 0, 1, WriteType.SIMPLE)
+        finally:
+            await manager.api.disable_injection(leader.ip_addr, injection)
+            await manager.api.disable_injection(follower.ip_addr, drop_entries)
 
 @pytest.mark.asyncio
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
