@@ -75,10 +75,15 @@ async def test_tablet_merge_does_not_advance_tombstone_gc_of_unrepaired_sibling(
         await manager.api.flush_keyspace(s.ip_addr, ks)
 
     # The tombstone is on y and z only.
+    log_x = await manager.server_open_log(x.server_id)
+    mark = await log_x.mark()
     await manager.api.enable_injection(x.ip_addr, "database_apply", one_shot=False,
                                        parameters={"ks_name": ks, "cf_name": "test", "what": "throw"})
     await cql.run_async(SimpleStatement(f"DELETE FROM {ks}.test WHERE pk = {key}",
                                         consistency_level=ConsistencyLevel.QUORUM), host=host_y)
+    # The QUORUM write succeeds once y and z have applied it, which can be before
+    # it reached x. So wait until x has failed it too, before letting x apply writes again.
+    await log_x.wait_for(f"injected error for {ks}.test", from_mark=mark)
     await manager.api.disable_injection(x.ip_addr, "database_apply")
     for s in servers:
         await manager.api.flush_keyspace(s.ip_addr, ks)
