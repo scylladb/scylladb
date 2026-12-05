@@ -18,7 +18,9 @@
 #include <type_traits>
 #include <utility>
 #include <iterator>
+#include <bit>
 #include <cstddef>
+#include <cstring>
 
 class bytes_ostream;
 
@@ -184,11 +186,19 @@ class managed_bytes {
             single_chunk_blob_storage::ref_type single_chunk_ref; // Points to external storage and stores the data size.
             multi_chunk_blob_storage::ref_type multi_chunk_ref; // Points to external storage.
         } _u;
-        int8_t _inline_size = 0;
+        int8_t _inline_size;
     };
     static_assert(std::is_trivially_copyable_v<storage>);
     static_assert(sizeof(storage) == 16);
     storage _s;
+
+    // The copy and move constructors copy the object as two 8-byte words (see
+    // copy_words()). A load cannot be store-forwarded when it spans several
+    // narrower in-flight stores, and waits about a dozen cycles until they
+    // reach the cache. So writers store each word with one store: the pointer
+    // and store_hi() for an external reference, and memset in the default
+    // constructor. The exception is init_later() for an inline value, which
+    // stores only the size and leaves the bytes to its caller.
 
 private:
     constexpr bool is_multi_chunk() const noexcept {
@@ -212,26 +222,42 @@ private:
         }
     }
 
-    explicit managed_bytes(multi_chunk_blob_storage* data) {
-        _s._inline_size = -2;
-        _s._u.multi_chunk_ref.ptr = data;
-        data->backref = &_s._u.multi_chunk_ref;
+    // The word accessors below assume that _inline_size is the top byte of the
+    // second word.
+    static_assert(std::endian::native == std::endian::little);
+
+    // Bytes 8-15 of an external reference hold its size (zero for multi-chunk)
+    // and _inline_size. Writers store them with one 8-byte store, so that
+    // copy_words() can copy them with one forwarded load.
+    uint64_t load_hi() const noexcept {
+        uint64_t w;
+        std::memcpy(&w, reinterpret_cast<const char*>(&_s) + 8, sizeof(w));
+        return w;
     }
-public:
-    using size_type = multi_chunk_blob_storage::size_type;
-    struct initialized_later {};
 
-    constexpr managed_bytes() = default;
+    void store_hi(uint64_t w) noexcept {
+        std::memcpy(reinterpret_cast<char*>(&_s) + 8, &w, sizeof(w));
+    }
 
-    managed_bytes(const multi_chunk_blob_storage::char_type* ptr, size_type size)
-        : managed_bytes(bytes_view(ptr, size)) {}
+    static uint64_t external_hi(uint32_t size, int8_t inline_size) noexcept {
+        return uint64_t(size) | uint64_t(uint8_t(inline_size)) << 56;
+    }
 
-    explicit managed_bytes(const bytes& b) : managed_bytes(static_cast<bytes_view>(b)) {}
+    // Copies o's bytes as two 8-byte words and returns the second one.
+    uint64_t copy_words(const managed_bytes& o) noexcept {
+        uint64_t lo;
+        std::memcpy(&lo, &o._s, sizeof(lo));
+        auto hi = o.load_hi();
+        // Keeps the compiler from merging the two copies into one 16-byte copy,
+        // whose load would not forward from two 8-byte stores.
+        asm("" : "+r"(lo), "+r"(hi));
+        std::memcpy(&_s, &lo, sizeof(lo));
+        store_hi(hi);
+        return hi;
+    }
 
-    template <FragmentedView View>
-    explicit managed_bytes(View v);
-
-    managed_bytes(initialized_later, size_type size) {
+    // Constructs a value of the given size with uninitialized contents in place.
+    void init_later(multi_chunk_blob_storage::size_type size) {
         memory::on_alloc_point();
         if (size <= max_inline_size) {
             _s._inline_size = size;
@@ -239,15 +265,15 @@ public:
           auto& alctr = current_allocator();
           auto maxseg = max_seg(alctr);
           if (size < maxseg) {
-            _s._inline_size = -1;
             void* p = alctr.alloc<single_chunk_blob_storage>(sizeof(single_chunk_blob_storage) + size);
             new (p) single_chunk_blob_storage(&_s._u.single_chunk_ref, size);
+            store_hi(external_hi(size, -1));
           } else {
-            _s._inline_size = -2;
             auto maxseg = max_seg(alctr);
             auto now = std::min(size_t(size), maxseg);
             void* p = alctr.alloc<multi_chunk_blob_storage>(sizeof(multi_chunk_blob_storage) + now);
             auto first = new (p) multi_chunk_blob_storage(&_s._u.multi_chunk_ref, size, now);
+            store_hi(external_hi(0, -2));
             auto last = first;
             size -= now;
             try {
@@ -263,6 +289,35 @@ public:
             }
           }
         }
+    }
+
+    explicit managed_bytes(multi_chunk_blob_storage* data) {
+        _s._u.multi_chunk_ref = data;
+        store_hi(external_hi(0, -2));
+        data->backref = &_s._u.multi_chunk_ref;
+    }
+public:
+    using size_type = multi_chunk_blob_storage::size_type;
+    struct initialized_later {};
+
+    constexpr managed_bytes() noexcept {
+        if (std::is_constant_evaluated()) {
+            _s._inline_size = 0;
+        } else {
+            std::memset(&_s, 0, sizeof(_s));
+        }
+    }
+
+    managed_bytes(const multi_chunk_blob_storage::char_type* ptr, size_type size)
+        : managed_bytes(bytes_view(ptr, size)) {}
+
+    explicit managed_bytes(const bytes& b) : managed_bytes(static_cast<bytes_view>(b)) {}
+
+    template <FragmentedView View>
+    explicit managed_bytes(View v);
+
+    managed_bytes(initialized_later, size_type size) {
+        init_later(size);
     }
 
     explicit managed_bytes(bytes_view v) : managed_bytes(single_fragmented_view(v)) {};
@@ -282,20 +337,19 @@ public:
     managed_bytes(const managed_bytes& o);
 
     constexpr managed_bytes(managed_bytes&& o) noexcept {
-        // Microoptimization: we use memcpy instead of assignments because
-        // the compiler refuses the merge the load/stores otherwise for some reason.
-        if (!std::is_constant_evaluated()) {
-            std::memcpy(&_s, &o._s, sizeof(_s));
-        } else {
-            // constexpr-friendly version.
+        if (std::is_constant_evaluated()) {
+            // Only inline values exist during constant evaluation.
             _s = o._s;
+            o._s._inline_size = 0;
+            return;
+        }
+        auto inline_size = int8_t(copy_words(o) >> 56);
+        if (inline_size == -1) {
+            _s._u.single_chunk_ref.ptr->backref = &_s._u.single_chunk_ref;
+        } else if (inline_size < -1) {
+            _s._u.multi_chunk_ref.ptr->backref = &_s._u.multi_chunk_ref;
         }
         o._s._inline_size = 0;
-        if (is_multi_chunk()) {
-            _s._u.multi_chunk_ref.ptr->backref = &_s._u.multi_chunk_ref;
-        } else if (is_single_chunk()) {
-            _s._u.single_chunk_ref.ptr->backref = &_s._u.single_chunk_ref;
-        }
     }
 
     managed_bytes& operator=(managed_bytes&& o) noexcept {
@@ -610,17 +664,16 @@ inline bool managed_bytes::operator==(const managed_bytes& o) const {
 
 inline managed_bytes::managed_bytes(const managed_bytes& o) {
     if (o.is_inline()) {
-        _s._inline_size = o._s._inline_size;
-        _s._u = o._s._u;
+        copy_words(o);
     } else if (o.is_single_chunk() && o.size() <= max_seg(current_allocator())) {
         memory::on_alloc_point();
         auto& alctr = current_allocator();
         void* p = alctr.alloc<single_chunk_blob_storage>(sizeof(single_chunk_blob_storage) + o._s._u.single_chunk_ref.size);
         new (p) single_chunk_blob_storage(&_s._u.single_chunk_ref, o._s._u.single_chunk_ref.size);
         memcpy(_s._u.single_chunk_ref.ptr->data, o._s._u.single_chunk_ref.ptr->data, o._s._u.single_chunk_ref.size);
-        _s._inline_size = -1;
+        store_hi(external_hi(o._s._u.single_chunk_ref.size, -1));
     } else {
-        *this = managed_bytes(initialized_later(), o.size());
+        init_later(o.size());
         managed_bytes_mutable_view self(*this);
         write_fragmented(self, managed_bytes_view(o));
     }
