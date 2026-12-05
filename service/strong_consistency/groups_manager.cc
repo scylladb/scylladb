@@ -316,7 +316,8 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         lw_shared_ptr<raft::server_stats> server_stats,
         lw_shared_ptr<raft_rpc::stats> rpc_stats,
         lw_shared_ptr<state_machine_stats> apply_stats,
-        std::vector<raft::server_id> priority_members)
+        std::vector<raft::server_id> priority_members,
+        lw_shared_ptr<replica::table> table)
 {
     const auto my_id = to_server_id(tm->get_my_id());
     const auto this_replica = locator::tablet_replica{
@@ -329,6 +330,15 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
 
     auto* commitlog = _db.commitlog();
     SCYLLA_ASSERT(commitlog);
+
+    // The group writes its raft log to the database's commitlog, and the flushes of the
+    // table's memtables release the log's segments through the commitlog of the table. A
+    // table of a strongly consistent keyspace always has one, whatever enable_commitlog
+    // and enable_in_memory_data_store say (see database::make_keyspace_config()).
+    if (table->commitlog() != commitlog) {
+        on_internal_error(logger, format("start_raft_group(): tablet {}, group id {}: table {}.{} does not use "
+                "the database's commitlog", tablet, group_id, table->schema()->ks_name(), table->schema()->cf_name()));
+    }
 
     auto replayed_data = _raft_replay_buffer.take_replayed_group_entries(group_id);
     const auto replayed_entries = replayed_data.entries.size();
@@ -1253,7 +1263,7 @@ future<> groups_manager::wait_for_snapshot_transfer(global_tablet_id tablet, raf
 }
 
 const groups_manager::raft_group_state& groups_manager::update_raft_group(global_tablet_id tablet, raft::group_id id,
-        std::vector<raft::server_id> priority_members, const token_metadata_ptr& tm, const schema& s) {
+        std::vector<raft::server_id> priority_members, const token_metadata_ptr& tm, lw_shared_ptr<replica::table> table) {
     auto& state = _raft_groups[id];
     state.has_tablet = true;
     // A server which is not started yet gets the priority members on its start.
@@ -1262,7 +1272,7 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
         return state;
     }
 
-    auto& metrics = get_table_metrics(s);
+    auto& metrics = get_table_metrics(*table->schema());
     logger.info("update(): starting raft server for tablet {}, group id {}", tablet, id);
     state.gate = make_lw_shared<gate>();
     // Still linked if the previous start hasn't finished yet.
@@ -1272,9 +1282,9 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), tablet.tablet, id);
     chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
-            rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats()] () mutable -> future<> {
+            rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table)] () mutable -> future<> {
         co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
-                std::move(apply_stats), state.effective_priority_members());
+                std::move(apply_stats), state.effective_priority_members(), std::move(table));
         state.server = &_raft_gr.get_server(id);
         state.metrics = std::move(m);
         if (state.metrics) {
@@ -1404,7 +1414,7 @@ void groups_manager::update(token_metadata_ptr new_tm) {
             if (const auto host = utils::get_local_injector().inject_parameter<std::string_view>("sc_preferred_leader_override")) {
                 priority_members = {raft::server_id(utils::UUID(*host))};
             }
-            const auto& state = update_raft_group(tablet, id, std::move(priority_members), new_tm, *table->schema());
+            const auto& state = update_raft_group(tablet, id, std::move(priority_members), new_tm, table);
 
             if (resize_info) {
                 // A new child elects its first leader on its priority member, so we give it the
@@ -1414,7 +1424,7 @@ void groups_manager::update(token_metadata_ptr new_tm) {
                 for (const auto new_gid : resize_info->new_gids) {
                     update_raft_group(tablet, new_gid,
                             parent_leader ? std::vector{parent_leader} : std::vector<raft::server_id>{},
-                            new_tm, *table->schema());
+                            new_tm, table);
                 }
             }
         }
@@ -1498,8 +1508,8 @@ future<> groups_manager::start() {
     if (_db.get_config().check_experimental(
                 db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES)) {
         // The database always has a commitlog. The enable_commitlog and
-        // enable_in_memory_data_store options only keep the user tables from writing
-        // to it.
+        // enable_in_memory_data_store options only keep the tables of eventually
+        // consistent keyspaces from writing to it.
         auto* commitlog = _db.commitlog();
         SCYLLA_ASSERT(commitlog);
 
