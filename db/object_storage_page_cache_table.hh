@@ -79,6 +79,11 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // The number of bytes ever added to this shard's cache, for recounting
     // its bytes while pages are added (see recount_cache()).
     uint64_t _bytes_added = 0;
+    // The bytes which copies wrote, and counted, but whose sstables they
+    // didn't add to the cache's tables yet (see copied_pages_writer_impl).
+    // recount_cache() doesn't read them, so it counts them as if they were
+    // cached after it started.
+    uint64_t _bytes_being_copied = 0;
     // Held by recount_cache(), exclusively, and by evict_sstable(), which
     // subtracts the pages it evicts from _bytes, shared: a page which the
     // count found, and which was evicted before the count ended, would stay
@@ -170,6 +175,8 @@ public:
 
     virtual future<> put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) override;
+    virtual std::unique_ptr<copied_pages_writer> make_copied_pages_writer(sstables::sstable_id sst,
+            sstables::component_type component) override;
     virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id sst, sstables::component_type component,
             uint64_t from, uint64_t to, size_t max_pages) override;
     virtual std::unique_ptr<page_cursor> read_pages(sstables::sstable_id sst, sstables::component_type component,
@@ -215,6 +222,14 @@ private:
     future<> record_hits(sstables::sstable_id sst, int8_t component_code, std::vector<int64_t> offsets,
             db::timeout_clock::time_point timeout = db::no_timeout);
     future<> apply(mutation m, db::timeout_clock::time_point timeout = db::no_timeout);
+    class copied_pages_writer_impl;
+    // Counts a page which is cached, whose hits row was written - which
+    // put_page() and copied_pages_writer do for each page they write.
+    void count_cached_page(uint64_t size);
+    // Implements put_page(). Returns whether it wrote the page - which it
+    // doesn't once the cache was drained, for example.
+    future<bool> do_put_page(sstables::sstable_id sst, sstables::component_type component,
+            uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout);
 };
 
 } // namespace db
