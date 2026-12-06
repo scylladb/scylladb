@@ -91,7 +91,11 @@ private:
     scheduling_group_key _stats_key;
 
     class replica_selector;
-    struct operation_ctx;
+    class operation_ctx;
+    enum class request_kind {
+        write,
+        read,
+    };
     // `needs_leader` says whether the request has to be executed by the raft group's
     // leader, which is true for writes and linearizable reads and false for a read that
     // is served from local storage. It decides both where the request may run and, when
@@ -102,6 +106,7 @@ private:
         const dht::token& token,
         db::consistency_level cl,
         abort_source& as,
+        request_kind kind,
         bool needs_leader,
         const tracing::trace_state_ptr& trace_state);
 public:

@@ -25,6 +25,7 @@
 #include "utils/histogram_metrics_helper.hh"
 #include "utils/abstract_formatter.hh"
 #include "tracing/trace_state.hh"
+#include <seastar/coroutine/try_future.hh>
 
 #include <fmt/ranges.h>
 #include <fmt/std.h>
@@ -430,9 +431,43 @@ public:
     }
 };
 
-struct coordinator::operation_ctx {
+class coordinator::operation_ctx {
+    coordinator& _coordinator;
+    const request_kind _kind;
+    const schema& _schema;
+    const dht::token& _token;
+    const tracing::trace_state_ptr& _trace_state;
+    abort_source& _as;
+    bool _handed_off = false;
+
+    std::string_view request_name() const {
+        return _kind == request_kind::write ? "write" : "read";
+    }
+
+public:
     std::optional<replica_selector> replicas;
     std::optional<strong_consistency::raft_server> raft_server;
+
+    operation_ctx(coordinator& coord, request_kind kind, const schema& schema, const dht::token& token,
+            const tracing::trace_state_ptr& trace_state, abort_source& as, replica_selector selector,
+            strong_consistency::raft_server server)
+        : _coordinator(coord)
+        , _kind(kind)
+        , _schema(schema)
+        , _token(token)
+        , _trace_state(trace_state)
+        , _as(as)
+        , replicas(std::move(selector))
+        , raft_server(std::move(server))
+    {}
+
+    bool handed_off() const {
+        return _handed_off;
+    }
+
+    // Moves the request to the child of the current group which covers the token of the request. A
+    // write passes the timestamp which it got from the parent.
+    future<> move_to_child(std::optional<api::timestamp_type> parent_timestamp);
 };
 
 static std::exception_ptr make_table_dropped_error(const schema& s) {
@@ -475,7 +510,7 @@ static std::exception_ptr check_aborted(abort_on_expiry<db::timeout_clock>& aoe,
 }
 
 auto coordinator::create_operation_ctx(const schema& schema, const dht::token& token, db::consistency_level cl,
-        abort_source& as, bool needs_leader,
+        abort_source& as, request_kind kind, bool needs_leader,
         const tracing::trace_state_ptr& trace_state)
     -> future<value_or_redirect<operation_ctx>>
 {
@@ -539,11 +574,9 @@ auto coordinator::create_operation_ctx(const schema& schema, const dht::token& t
         "sc_coordinator_wait_before_acquire_server", utils::wait_for_message(5min)
     ).then([this, tid = schema.id(), group_id = replicas.group_id(), &as] {
         return _groups_manager.acquire_server(tid, group_id, as);
-    }).then([replicas = std::move(replicas)] (raft_server server) mutable {
-        return make_ready_future<value_or_redirect<operation_ctx>>(operation_ctx {
-            .replicas = std::move(replicas),
-            .raft_server = std::move(server),
-        });
+    }).then([this, kind, &schema, &token, &trace_state, &as, replicas = std::move(replicas)] (raft_server server) mutable {
+        return make_ready_future<value_or_redirect<operation_ctx>>(operation_ctx(*this, kind, schema, token, trace_state, as,
+                std::move(replicas), std::move(server)));
     });
 }
 
@@ -554,6 +587,26 @@ coordinator::coordinator(groups_manager& groups_manager, replica::database& db, 
     , _gossiper(gossiper)
     , _stats_key(stats_key)
 {
+}
+
+future<> coordinator::operation_ctx::move_to_child(std::optional<api::timestamp_type> parent_timestamp) {
+    auto child = replicas->for_split_child(_token);
+    logger.debug("Handing off the {} of table {}.{}, tablet {} from raft group {} to its child {}.",
+            request_name(), _schema.ks_name(), _schema.cf_name(), replicas->tablet_id(),
+            replicas->group_id(), child.group_id());
+    tracing::trace(_trace_state, "Handing the request off from raft group {} to its child {}",
+            replicas->group_id(), child.group_id());
+    auto server = co_await coroutine::try_future(
+            _coordinator._groups_manager.acquire_server(_schema.id(), child.group_id(), _as));
+    if (parent_timestamp) {
+        // We raise the minimum timestamp of the child to the timestamp which the write got from the
+        // parent, so that the child hands the write a higher timestamp and the write stays ordered
+        // after everything committed in the parent.
+        server.advance_leader_timestamp(*parent_timestamp);
+    }
+    _handed_off = true;
+    replicas.emplace(std::move(child));
+    raft_server.emplace(std::move(server));
 }
 
 auto coordinator::mutate(schema_ptr schema,
@@ -669,7 +722,7 @@ auto coordinator::mutate(schema_ptr schema,
     };
 
     auto op_result_future = co_await coroutine::as_future(
-            create_operation_ctx(*schema, token, cl, aoe.abort_source(), true, trace_state));
+            create_operation_ctx(*schema, token, cl, aoe.abort_source(), request_kind::write, true, trace_state));
 
     if (op_result_future.failed()) {
         co_await coroutine::return_exception_ptr(filter_error(std::move(op_result_future).get_exception()));
@@ -701,6 +754,13 @@ auto coordinator::mutate(schema_ptr schema,
 
         auto disposition = op->raft_server->begin_mutate(aoe.abort_source());
         if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
+            if (op->handed_off()) {
+                // A handed-off write has to be timestamped by the clock of the node which led
+                // the parent, so we do not forward it.
+                logger.debug("mutate(): got not_a_leader {} from the child, table {}.{}, {}",
+                    *not_a_leader, schema->ks_name(), schema->cf_name(), state_fmt);
+                co_await coroutine::return_exception_ptr(filter_error(std::make_exception_ptr(*not_a_leader)));
+            }
             const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};
             const auto* target = op->replicas->find_replica(leader_host_id);
             if (!target) {
@@ -767,6 +827,18 @@ auto coordinator::mutate(schema_ptr schema,
         // which cells from the second entry are visible while the first entry
         // still wins on the cells they share. Such a history is not
         // linearizable.
+        //
+        // The same holds for the check below, because a write which found start_resize not yet
+        // applied has to be appended to the parent's log ahead of the end_resize marker, and that
+        // marker is appended once start_resize is already applied.
+        if (_groups_manager.should_handoff_requests(op->replicas->group_id())) {
+            auto move_result = co_await coroutine::as_future(op->move_to_child(ts_with_term->timestamp));
+            if (move_result.failed()) {
+                co_await coroutine::return_exception_ptr(filter_error(std::move(move_result).get_exception()));
+            }
+            continue;
+        }
+
         write_mutation write {
             .mutation{mutation_gen(ts_with_term->timestamp)}
         };
@@ -907,6 +979,7 @@ auto coordinator::query(schema_ptr schema,
         ranges[0].start()->value().token(),
         cl,
         aoe.abort_source(),
+        request_kind::read,
         rtype == read_type::linearizable,
         trace_state));
 
@@ -934,6 +1007,13 @@ auto coordinator::query(schema_ptr schema,
 
             auto disposition = op.raft_server->begin_read(aoe.abort_source());
             if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
+                if (op.handed_off()) {
+                    // The child serves a handed-off read only on the node which leads the parent, so we
+                    // do not forward it.
+                    logger.debug("query(): got not_a_leader {} from the child, table {}.{}, tablet {}, raft group {}",
+                        *not_a_leader, schema->ks_name(), schema->cf_name(), op.replicas->tablet_id(), op.replicas->group_id());
+                    co_await coroutine::return_exception_ptr(filter_error(std::make_exception_ptr(*not_a_leader)));
+                }
                 const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};
                 const auto* target = op.replicas->find_replica(leader_host_id);
                 if (!target) {
@@ -974,8 +1054,6 @@ auto coordinator::query(schema_ptr schema,
                 }
                 continue;
             }
-            break;
-        }
 
         co_await utils::get_local_injector().inject("sc_coordinator_wait_before_query_read_barrier",
             utils::wait_for_message(5min));
@@ -986,6 +1064,16 @@ auto coordinator::query(schema_ptr schema,
             co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
         }
         tracing::trace(trace_state, "The read barrier on raft group {} completed", op.replicas->group_id());
+            // Check after the barrier because the barrier may be what applies start_resize.
+            if (_groups_manager.should_handoff_requests(op.replicas->group_id())) {
+                auto move_result = co_await coroutine::as_future(op.move_to_child(std::nullopt));
+                if (move_result.failed()) {
+                    co_await coroutine::return_exception_ptr(filter_error(std::move(move_result).get_exception()));
+                }
+                continue;
+            }
+            break;
+        }
     }
 
     // The local query can succeed even if its deadline has already passed.
