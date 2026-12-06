@@ -145,17 +145,33 @@ def verify_cpu():
                     print('\nIf this is a virtual machine, please update its CPU feature configuration or upgrade to a newer hypervisor.')
                     sys.exit(1)
 
-def refuse_kexec_handover(cfg):
-    """Refuse to start Scylla while Kexec HandOver (KHO) is enabled, unless its memory is sized explicitly.
+def kho_memory():
+    """The memory Kexec HandOver keeps, as "2.6 GiB", or None if it can't be read.
+
+    KHO scratch memory shows up as CmaTotal in /proc/meminfo; it drops to 0
+    after a reboot with kho=off.
+    """
+    try:
+        with open('/proc/meminfo') as f:
+            for line in f:
+                if line.startswith('CmaTotal:'):
+                    return f'{int(line.split()[1]) / 2**20:.1f} GiB'
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+def warn_kexec_handover(cfg):
+    """Warn while Kexec HandOver (KHO) is enabled, unless its memory is sized explicitly.
 
     KHO keeps "scratch" memory that the kernel can't use for its own
     allocations, and it comes out of the reserve Scylla leaves to the
     kernel; on large arm64 machines it is bigger than the whole reserve, so
-    the kernel runs out of memory and the OOM killer kills Scylla.
+    the kernel can run out of memory and the OOM killer kills Scylla.
     scylla_kernel_memory_setup adds kho=off to the kernel command line, but
     it only takes effect after a reboot, and a kernel upgrade can enable KHO
-    on a node set up before.  An explicit --memory or --reserve-memory means
-    the user sized the reserve, so it is left to them.
+    on a node set up before.  It only warns, since no install or upgrade
+    procedure reboots to apply kho=off (SCYLLADB-6939).  An explicit --memory
+    or --reserve-memory means the user sized the reserve, so it is left to them.
     """
     if not kho_enabled():
         return
@@ -166,11 +182,12 @@ def refuse_kexec_handover(cfg):
             args += ' ' + mem.get('MEM_CONF')
     if re.search(r'(^|\s)(-m|--memory(?=[=\s]|$)|--reserve-memory(?=[=\s]|$))', args):
         return
-    print('ERROR: Kexec HandOver is enabled in the running kernel. It keeps memory the kernel cannot use for its own allocations,')
-    print(' out of the part ScyllaDB leaves to it, and the kernel runs out of memory.')
-    print('Run /opt/scylladb/scripts/scylla_kernel_memory_setup (or add kho=off to the kernel command line), then reboot.')
-    print('To start anyway, size the memory explicitly with --memory or --reserve-memory.')
-    sys.exit(1)
+    held = kho_memory()
+    held = f'{held} (CmaTotal in /proc/meminfo)' if held else 'memory'
+    print(f'WARNING: Kexec HandOver is enabled in the running kernel. It keeps {held} the kernel cannot use for its own allocations,', file=sys.stderr)
+    print(' out of the part ScyllaDB leaves to it, and the kernel may run out of memory and kill ScyllaDB.', file=sys.stderr)
+    print('Run /opt/scylladb/scripts/scylla_kernel_memory_setup (or add kho=off to the kernel command line), then reboot,', file=sys.stderr)
+    print(' or size the memory explicitly with --memory or --reserve-memory.', file=sys.stderr)
 
 
 if __name__ == '__main__':
@@ -188,7 +205,11 @@ if __name__ == '__main__':
         print(f'Warning: could not pin scylla-helper.slice: {e}', file=sys.stderr)
 
     cfg = sysconfig_parser(sysconfdir_p() / 'scylla-server')
-    refuse_kexec_handover(cfg)
+    # Only a warning: a failure to check must not stop Scylla from starting.
+    try:
+        warn_kexec_handover(cfg)
+    except Exception as e:
+        print(f'Warning: could not check Kexec HandOver: {e}', file=sys.stderr)
     mode = cfg.get('NETWORK_MODE')
 
     if mode == 'virtio':
