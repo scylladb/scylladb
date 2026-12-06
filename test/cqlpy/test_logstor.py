@@ -168,6 +168,27 @@ def test_logstor_counter_columns_disabled(cql, test_keyspace):
                             " WITH storage_engine = 'logstor'") as table:
             pass
 
+# Test that a logstor table can't get scylla_encryption_options, in CREATE
+# TABLE or in ALTER TABLE, because logstor does not encrypt its files and
+# would keep the data in plain text (SCYLLADB-6918).
+def test_logstor_encryption_options_disabled(cql, test_keyspace):
+    # The server rejects the options for a logstor table before it opens the
+    # key file, so the key file does not have to exist.
+    encryption = ("scylla_encryption_options = {'key_provider': 'LocalFileSystemKeyProviderFactory',"
+                  " 'secret_key_file': '/nonexistent/data_encryption_key'}")
+    error = "The 'logstor' storage engine cannot be used with scylla_encryption_options"
+    with pytest.raises(ConfigurationException, match=error):
+        with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int",
+                            f" WITH storage_engine = 'logstor' AND {encryption}"):
+            pass
+
+    with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int",
+                        " WITH storage_engine = 'logstor'") as table:
+        with pytest.raises(ConfigurationException, match=error):
+            cql.execute(f"ALTER TABLE {table} WITH {encryption}")
+        # The key provider 'none' gives no encryption, so a logstor table accepts it.
+        cql.execute(f"ALTER TABLE {table} WITH scylla_encryption_options = {{'key_provider': 'none'}}")
+
 # Test that storage_engine can't be changed via ALTER TABLE.
 def test_logstor_alter_table_storage_engine_disabled(cql, test_keyspace):
     with new_test_table(cql, test_keyspace, "pk int PRIMARY KEY, v int") as table:

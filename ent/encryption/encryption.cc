@@ -601,6 +601,10 @@ public:
         return ser::serialize_to_buffer<bytes>(_options, 0);
     }
     future<> validate(const schema& s) const override {
+        // logstor writes its files without the encryption extension, so it would keep the data in plain text (SCYLLADB-2394).
+        if (s.logstor_enabled()) {
+            throw exceptions::configuration_exception(fmt::format("The 'logstor' storage engine cannot be used with {}", encryption_attribute));
+        }
         try {
             co_await _provider->validate();
             auto k = co_await key_for_write();

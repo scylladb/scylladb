@@ -108,6 +108,8 @@ CREATE TABLE keyspace.user_profiles (
 
 Logstor tables cannot be created in strongly consistent keyspaces (`consistency = 'global'`) yet.
 
+Logstor does not encrypt its files yet, so a logstor table cannot have `scylla_encryption_options`. The node-wide `user_info_encryption` setting does not apply to logstor tables either.
+
 The `storage_engine` of an existing table cannot be altered, and materialized views and indexes cannot be created on logstor tables.
 
 ### Basic Operations
