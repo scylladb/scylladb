@@ -61,8 +61,9 @@ private:
      *   <len(value1)><value1><len(value2)><value2>...<len(value_n)><value_n>
      *
      */
-    template<typename RangeOfSerializedComponents, FragmentedMutableView Out>
-    static void serialize_value(RangeOfSerializedComponents&& values, Out out) {
+    // out is a writer which managed_bytes::build() passes to its callback.
+    template<typename RangeOfSerializedComponents, typename Out>
+    static void serialize_value(RangeOfSerializedComponents&& values, Out& out) {
         for (auto&& val : values) {
             using val_type = std::remove_cvref_t<decltype(val)>;
             if constexpr (FragmentedView<val_type>) {
@@ -111,9 +112,9 @@ public:
             throw exceptions::invalid_request_exception(format("Key length of {:d} is longer than maximum of {:d}",
                     size, std::numeric_limits<size_type>::max()));
         }
-        managed_bytes b(managed_bytes::initialized_later(), size);
-        serialize_value(values, managed_bytes_mutable_view(b));
-        return b;
+        return managed_bytes::build(size, [&] (auto& out) {
+            serialize_value(values, out);
+        });
     }
     template<typename T>
     static managed_bytes serialize_value(std::initializer_list<T> values) {

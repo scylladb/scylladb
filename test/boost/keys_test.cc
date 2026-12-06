@@ -159,6 +159,36 @@ BOOST_AUTO_TEST_CASE(test_serialization) {
 }
 
 
+BOOST_AUTO_TEST_CASE(test_serialize_value_sizes) {
+    // Covers keys which fit inline and keys which do not.
+    using compound = compound_type<allow_prefixes::no>;
+    bytes data(bytes::initialized_later(), 64);
+    for (size_t i = 0; i < data.size(); ++i) {
+        data[i] = int8_t(i * 37 + 1);
+    }
+    for (size_t count = 1; count <= 3; ++count) {
+        for (size_t size = 0; size <= 13; ++size) {
+            std::vector<bytes> components;
+            std::vector<managed_bytes> managed_components;
+            std::vector<int8_t> expected;
+            for (size_t i = 0; i < count; ++i) {
+                auto c = bytes(bytes_view(data).substr(i * 16, size));
+                expected.push_back(int8_t(size >> 8));
+                expected.push_back(int8_t(size));
+                expected.insert(expected.end(), c.begin(), c.end());
+                components.push_back(c);
+                managed_components.emplace_back(c);
+            }
+            auto expected_bytes = bytes(expected.data(), expected.size());
+            auto b = compound::serialize_value(components);
+            BOOST_CHECK_EQUAL(to_bytes(b), expected_bytes);
+            auto moved = std::move(b);
+            BOOST_CHECK_EQUAL(to_bytes(moved), expected_bytes);
+            BOOST_CHECK_EQUAL(to_bytes(compound::serialize_value(managed_components)), expected_bytes);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_from_nodetool_style_string_single_partition_key) {
     auto s1 = schema_builder(1, "", "")
             .with_column("c1", utf8_type, column_kind::partition_key)
