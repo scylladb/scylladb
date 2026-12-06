@@ -30,13 +30,30 @@ from tools.assertions import (
     assert_row_count,
     assert_row_count_in_select_less,
     assert_row_count_in_select,
-    assert_row_count_in_select_betweeen
 )
 from tools.data import insert_c1c2, rows_to_list
 from tools.metrics import get_node_metrics
 from typing import Callable
 
 logger = logging.getLogger(__name__)
+
+
+def assert_rows_after_kill(session, query, durable, maybe_durable):
+    """
+    Check the rows that a node returns after it was killed and restarted: every row
+    in `durable` must be there, and a row in `maybe_durable` may or may not be there.
+    A write in periodic commitlog mode becomes durable only with the next commitlog
+    sync, which can come at any moment before the kill: a periodic sync, or a forced
+    sync by another write, such as an LWT write or the background paxos prune that
+    follows one.
+    """
+    rows = {tuple(row) for row in rows_to_list(session.execute(query))}
+    durable = {tuple(row) for row in durable}
+    maybe_durable = {tuple(row) for row in maybe_durable}
+    missing = durable - rows
+    assert not missing, f"Durable rows are missing after the restart: {sorted(missing)}"
+    unexpected = rows - durable - maybe_durable
+    assert not unexpected, f"Unexpected rows after the restart: {sorted(unexpected)}"
 
 
 @pytest.mark.single_node
@@ -948,6 +965,7 @@ class TestCommitLog(Tester):
         session, node1 = self.prepare_cluster_with_ks_cf(jvm_args=["--smp", "1"])
 
         expected_result = []
+        maybe_durable_result = []
         logger.debug("Insert 200 rows")
         for i in range(100):
             # Row - candidate for 'batch' mode
@@ -965,6 +983,8 @@ class TestCommitLog(Tester):
             session.execute(f"INSERT INTO Test.cf (pk1, ck1, v1) VALUES ({2}, {i}, {i})")
             if i < 150:
                 expected_result.append([2, i, i])
+            else:
+                maybe_durable_result.append([2, i, i])
 
         assert_row_count_in_select(session=session, query="select * from Test.cf where pk1=1", num_rows_expected=101)
         assert_row_count_in_select(session=session, query="select * from Test.cf where pk1=2", num_rows_expected=200)
@@ -980,8 +1000,7 @@ class TestCommitLog(Tester):
 
         # LWT rows - expected all rows were flushed immediately
         assert_row_count_in_select(session=session, query="select * from Test.cf where pk1=1", num_rows_expected=101)
-        assert_row_count_in_select_betweeen(session=session, query="select * from Test.cf where pk1=2", min_rows_expected=101, max_rows_expected=200)
-        assert_all(session=session, query="select * from Test.cf", expected=expected_result, ignore_order=True)
+        assert_rows_after_kill(session=session, query="select * from Test.cf", durable=expected_result, maybe_durable=maybe_durable_result)
 
     # This is same as above, but _cannot_ make any assumptions on non-lwt rows, since they
     # might be on another shard -> not flushed as byproduct.
@@ -1059,6 +1078,7 @@ class TestCommitLog(Tester):
         session, node1 = self.prepare_cluster_with_ks_cf(jvm_args=["--smp", smp])
 
         expected_result = []
+        maybe_durable_result = []
         logger.debug("Insert 200 rows")
         for i in range(100):
             # Row - candidate for 'batch' mode
@@ -1078,6 +1098,8 @@ class TestCommitLog(Tester):
 
             if i <= 250:
                 expected_result.append([1, i, i])
+            else:
+                maybe_durable_result.append([1, i, i])
         assert_row_count_in_select(session=session, query="select * from Test.cf where pk1=1", num_rows_expected=300)
 
         logger.debug("Stop node abruptly")
@@ -1090,8 +1112,7 @@ class TestCommitLog(Tester):
         session = self.patient_cql_connection(node1)
 
         # LWT rows - expected all rows were flushed immediately
-        assert_row_count_in_select_betweeen(session=session, query="select * from Test.cf", min_rows_expected=251, max_rows_expected=300)
-        assert_all(session=session, query="select * from Test.cf", expected=expected_result, ignore_order=True)
+        assert_rows_after_kill(session=session, query="select * from Test.cf", durable=expected_result, maybe_durable=maybe_durable_result)
 
     def test_mixed_mode_with_delete_commitlog(self):
         """
@@ -1107,6 +1128,7 @@ class TestCommitLog(Tester):
         session, node1 = self.prepare_cluster_with_ks_cf()
 
         expected_result = []
+        maybe_durable_result = []
         logger.debug("Insert 100 non-LWT rows")
         for i in range(100):
             # Row - candidate for 'periodic' mode
@@ -1127,6 +1149,8 @@ class TestCommitLog(Tester):
             session.execute(f"INSERT INTO Test.cf (pk1, ck1, v1) VALUES ({1}, {i}, {i})")
             if i < 250:
                 expected_result.append([1, i, i])
+            else:
+                maybe_durable_result.append([1, i, i])
 
         assert_row_count_in_select(session=session, query="select * from Test.cf where pk1=1", num_rows_expected=299)
 
@@ -1139,8 +1163,7 @@ class TestCommitLog(Tester):
         logger.debug("Make query and ensure data is present as expected")
         session = self.patient_cql_connection(node1)
         # LWT rows - expected all rows were flushed immediately
-        assert_row_count_in_select(session=session, query="select * from Test.cf", num_rows_expected=249)
-        assert_all(session=session, query="select * from Test.cf", expected=expected_result, ignore_order=True)
+        assert_rows_after_kill(session=session, query="select * from Test.cf", durable=expected_result, maybe_durable=maybe_durable_result)
 
     def _change_commitlog_perms(self, mod):
         path = self._get_commitlog_path()
