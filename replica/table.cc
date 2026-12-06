@@ -1934,6 +1934,10 @@ public:
                 on_internal_error(tlogger, fmt::format("Attempted to add already-unlinked SSTable {} (origin: \"{}\", unlinked_at: {}) to table",
                         sst->get_filename(), sst->get_origin(), *sst->unlinked_at()));
             }
+            if (sst->marked_for_deletion()) {
+                on_internal_error(tlogger, fmt::format("Attempted to add SSTable {} (origin: \"{}\"), which is marked for deletion, to table",
+                        sst->get_filename(), sst->get_origin()));
+            }
         }
         // allow in-progress reads to continue using old list
         _new_sstables = make_lw_shared<sstables::sstable_set>(_is_main ? *_cg.main_sstables() : *_cg.maintenance_sstables());
@@ -3030,6 +3034,10 @@ compaction_group::do_update_sstable_sets_on_compaction_completion(compaction::co
                 if (sst->unlinked_at()) {
                     on_internal_error(tlogger, fmt::format("Compaction output SSTable {} (origin: \"{}\", unlinked_at: {}) was already unlinked before being added to table",
                             sst->get_filename(), sst->get_origin(), *sst->unlinked_at()));
+                }
+                if (sst->marked_for_deletion()) {
+                    on_internal_error(tlogger, fmt::format("Compaction output SSTable {} (origin: \"{}\") was marked for deletion before being added to table",
+                            sst->get_filename(), sst->get_origin()));
                 }
                 auto& cg = _t.compaction_group_for_sstable(sst);
                 _cg_desc[&cg].desc.new_sstables.push_back(sst);
