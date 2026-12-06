@@ -20,6 +20,7 @@
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/util/closeable.hh>
 #include <seastar/util/memory-data-source.hh>
 
 #include "cql3/query_processor.hh"
@@ -43,6 +44,7 @@
 #include "tombstone_gc_options.hh"
 #include "utils/UUID_gen.hh"
 #include "utils/error_injection.hh"
+#include "utils/memory_limit_reached.hh"
 
 // The code of the Data component in the cache's tables - which the CQL
 // statements of these tests write as the literal 3.
@@ -421,6 +423,38 @@ SEASTAR_TEST_CASE(test_page_cache_cursor_reads_with_read_permit) {
 
         // Check that neither cursor made a permit of the cache's semaphore.
         BOOST_REQUIRE_EQUAL(lookups(env), lookups_before);
+    });
+}
+
+// When a read through the cache uses more memory than its semaphore allows
+// (its kill limit), with the memory of its cursor's reader, the read fails -
+// rather than reading the page from the object store, as it does after a
+// failure of the cache.
+SEASTAR_TEST_CASE(test_page_cache_read_fails_at_kill_limit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        auto sst = new_sstable_id();
+        for (int i = 0; i < 4; i++) {
+            cache.put_page(sst, Data, i * 4096, make_page('a' + i)).get();
+        }
+        // A semaphore of 1 KiB, whose kill limit is 2 KiB, which a read
+        // already exceeds.
+        reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::for_tests{}, "test", 1, 1024,
+                std::numeric_limits<size_t>::max(), utils::updateable_value(std::numeric_limits<uint32_t>::max()),
+                utils::updateable_value<uint32_t>(2));
+        auto stop_semaphore = deferred_stop(semaphore);
+        auto permit = semaphore.make_tracking_only_permit(nullptr, "test", db::no_timeout, {});
+        auto units = permit.consume_memory(4096);
+
+        auto in = input_stream<char>(sstables::make_page_cached_source(cache, sst, Data,
+                make_shared<sstables::fixed_size_page_geometry>(4 * 4096), 0, 4096,
+                [] (uint64_t, uint64_t) -> future<data_source> {
+            BOOST_FAIL("unexpected read from the object store");
+            return make_exception_future<data_source>(std::runtime_error("unreachable"));
+        }, sstables::populate_disk_cache::no, permit));
+        // Check that the read fails, without reading from the object store.
+        BOOST_REQUIRE_THROW(in.read().get(), utils::memory_limit_reached);
+        in.close().get();
     });
 }
 
@@ -1278,7 +1312,15 @@ public:
     int open_cursors = 0;
     // How many hits the cursors recorded.
     size_t hits = 0;
-    // The timeout which the last put_page() was given.
+    // Make reads (get_page_hits(), and the cursors' get_page()) or put_page()
+    // fail, as a broken cache might - or only the get_page() calls after
+    // the first gets_before_failure ones of each cursor, if it is set.
+    bool fail_gets = false;
+    std::optional<int> gets_before_failure;
+    bool fail_puts = false;
+    // Make put_page() fail as when its write waits for memory until its
+    // timeout - and the timeout which the last put_page() was given.
+    bool time_out_puts = false;
     std::optional<db::timeout_clock::time_point> last_put_timeout;
 
     // The cached Data page at the given offset, or an empty string.
@@ -1290,6 +1332,12 @@ public:
     virtual future<> put_page(sstables::sstable_id, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) override {
         last_put_timeout = timeout;
+        if (fail_puts) {
+            return make_exception_future<>(std::runtime_error("fake_page_cache: put_page failed"));
+        }
+        if (time_out_puts) {
+            return make_exception_future<>(timed_out_error());
+        }
         puts++;
         pages[{component, offset}] = sstring(data.get(), data.size());
         return make_ready_future<>();
@@ -1297,6 +1345,9 @@ public:
     virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id, sstables::component_type component,
             uint64_t from, uint64_t to, size_t max_pages) override {
         reads++;
+        if (fail_gets) {
+            return make_exception_future<std::vector<page_hits>>(std::runtime_error("fake_page_cache: get_page_hits failed"));
+        }
         std::vector<page_hits> ret;
         for (auto it = pages.lower_bound({component, from});
                 it != pages.end() && it->first < std::pair(component, to) && ret.size() < max_pages; ++it) {
@@ -1312,6 +1363,7 @@ public:
         uint64_t _to;
         sstables::populate_disk_cache _populate;
         std::optional<uint64_t> _last_offset;
+        int _gets = 0;
     public:
         cursor(fake_page_cache& cache, sstables::component_type component, uint64_t from, uint64_t to,
                 sstables::populate_disk_cache populate)
@@ -1320,6 +1372,10 @@ public:
             // Check that each call is for a larger offset than the previous one.
             BOOST_REQUIRE(!_last_offset || offset > *_last_offset);
             _last_offset = offset;
+            if (_cache.fail_gets || (_cache.gets_before_failure && _gets >= *_cache.gets_before_failure)) {
+                return make_exception_future<temporary_buffer<char>>(std::runtime_error("fake_page_cache: get_page failed"));
+            }
+            _gets++;
             auto it = _cache.pages.find({_component, offset});
             if (offset < _from || offset >= _to || it == _cache.pages.end()) {
                 return make_ready_future<temporary_buffer<char>>();
@@ -1355,6 +1411,9 @@ public:
             // Check that each call is for a smaller offset than the previous one.
             BOOST_REQUIRE(!_last_end || end < *_last_end);
             _last_end = end;
+            if (_cache.fail_gets) {
+                return make_exception_future<std::optional<page>>(std::runtime_error("fake_page_cache: get_page_ending_at failed"));
+            }
             end = std::min(end, _to);
             auto it = _cache.pages.lower_bound({_component, end});
             if (end <= _from || it == _cache.pages.begin() || (--it)->first.first != _component || it->first.second < _from
@@ -1623,6 +1682,52 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_source_hits) {
     BOOST_REQUIRE_EQUAL(cache.hits, 0);
     read_cached(cache, object, geometry, 0, 10000);
     BOOST_REQUIRE_EQUAL(cache.hits, 3);
+}
+
+// A failure to read the cache doesn't fail the read: the source reads the
+// range from the object store, as if it wasn't cached.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_source_cache_read_fails) {
+    fake_page_cache cache;
+    fake_object object(10000);
+    auto geometry = make_shared<sstables::fixed_size_page_geometry>(10000);
+    read_cached(cache, object, geometry, 0, 10000);
+    BOOST_REQUIRE_EQUAL(object.requests.size(), 1);
+
+    cache.fail_gets = true;
+    BOOST_REQUIRE_EQUAL(read_cached(cache, object, geometry, 0, 10000), object.bytes(0, 10000));
+    BOOST_REQUIRE(object.requests.back() == request(0, 10000));
+    BOOST_REQUIRE_EQUAL(object.requests.size(), 2);
+    // Check that the source closed the cursor which failed.
+    BOOST_REQUIRE_EQUAL(cache.open_cursors, 0);
+}
+
+// A failure of the cache in the middle of a read doesn't fail the read
+// either: the source returns the pages which it read from the cache, and
+// reads the rest of the range from the object store.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_source_cache_read_fails_midway) {
+    fake_page_cache cache;
+    fake_object object(10000);
+    auto geometry = make_shared<sstables::fixed_size_page_geometry>(10000);
+    read_cached(cache, object, geometry, 0, 10000);
+    BOOST_REQUIRE_EQUAL(object.requests.size(), 1);
+
+    cache.gets_before_failure = 1;
+    BOOST_REQUIRE_EQUAL(read_cached(cache, object, geometry, 0, 10000), object.bytes(0, 10000));
+    BOOST_REQUIRE(object.requests.back() == request(4096, 10000 - 4096));
+    BOOST_REQUIRE_EQUAL(object.requests.size(), 2);
+    BOOST_REQUIRE_EQUAL(cache.open_cursors, 0);
+}
+
+// A failure to write the cache doesn't fail the read either: the source
+// returns the data it read from the object store, and stops caching pages.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_source_cache_write_fails) {
+    fake_page_cache cache;
+    fake_object object(10000);
+    auto geometry = make_shared<sstables::fixed_size_page_geometry>(10000);
+    cache.fail_puts = true;
+    BOOST_REQUIRE_EQUAL(read_cached(cache, object, geometry, 0, 10000), object.bytes(0, 10000));
+    BOOST_REQUIRE(object.requests == std::vector<request>({{0, 10000}}));
+    BOOST_REQUIRE(cache.pages.empty());
 }
 
 // A long cached range is read from the cache with a single cursor, without
@@ -2175,6 +2280,70 @@ SEASTAR_THREAD_TEST_CASE(test_permit_tracked_source) {
     src.close().get();
 }
 
+// The source of chunks caches the chunks which it reads from its inner
+// source with the timeout of its read's permit: their writes wait for memory
+// only until then. A write which times out doesn't fail the read, and the
+// source stops caching chunks.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_put_timeout) {
+    fake_object object(framed_object_size(test_compressed_lens));
+    auto starts = write_framed_chunks(object, test_compressed_lens);
+    fake_page_cache cache;
+    int reads = 0;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    const auto timeout = db::timeout_clock::now() + std::chrono::hours(1);
+    permit.set_timeout(timeout);
+    auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, permit);
+    using direction = sstables::framed_chunk_source::direction;
+    // Check that the chunk is cached with the permit's timeout.
+    source->read_chunk(starts[0], starts[1] - starts[0], direction::forward, starts.back()).get();
+    BOOST_REQUIRE(cache.last_put_timeout == timeout);
+    BOOST_REQUIRE_EQUAL(cache.puts, 1);
+    // Check that a write which times out doesn't fail the read.
+    cache.time_out_puts = true;
+    source->read_chunk(starts[1], starts[2] - starts[1], direction::forward, starts.back()).get();
+    // Check that the source then stops caching chunks.
+    cache.last_put_timeout.reset();
+    source->read_chunk(starts[2], starts[3] - starts[2], direction::forward, starts.back()).get();
+    BOOST_REQUIRE(!cache.last_put_timeout);
+    BOOST_REQUIRE_EQUAL(cache.pages.size(), 1);
+    source->close().get();
+}
+
+// A failure to read the cache, or to write it, doesn't fail a read of the
+// source of chunks: it reads the chunks from its inner source, as if they
+// weren't cached.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_cache_fails) {
+    fake_object object(framed_object_size(test_compressed_lens));
+    auto starts = write_framed_chunks(object, test_compressed_lens);
+    auto front = [&] (size_t i) {
+        return object.bytes(starts[i], starts[i + 1] - starts[i] - test_codec.frame_len(test_compressed_lens[i]));
+    };
+    fake_page_cache cache;
+    int reads = 0;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, semaphore.make_permit());
+    // Check that a chunk is read when the cache can't be read, or written.
+    cache.fail_gets = true;
+    auto previous = source->read_previous_chunk(starts[3]).get();
+    BOOST_REQUIRE_EQUAL(sstring(previous.front.get(), previous.front.size()), front(2));
+    cache.fail_gets = false;
+    cache.fail_puts = true;
+    previous = source->read_previous_chunk(starts[2]).get();
+    BOOST_REQUIRE_EQUAL(sstring(previous.front.get(), previous.front.size()), front(1));
+    BOOST_REQUIRE_EQUAL(reads, 2);
+    // Check that the chunk read while the cache couldn't be read was cached,
+    // but after the failure to write the cache, the source doesn't write it.
+    cache.fail_puts = false;
+    source->read_previous_chunk(starts[1]).get();
+    BOOST_REQUIRE_EQUAL(reads, 3);
+    BOOST_REQUIRE_EQUAL(cache.pages.size(), 1);
+    BOOST_REQUIRE_EQUAL(cache.data_page(starts[2]), object.bytes(starts[2], starts[3] - starts[2]));
+    source->close().get();
+}
+
 // A file on a fake object store, whose dma_read_bulk() is one request to read
 // the object, like that of a file on S3. Only reading is supported.
 class fake_object_file : public file_impl {
@@ -2270,6 +2439,18 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_file_no_populate) {
     BOOST_REQUIRE_EQUAL(cache->pages.size(), 1);
     f.close().get();
     f_no_populate.close().get();
+}
+
+// A file reading through a cache which fails reads from the object store.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_file_cache_fails) {
+    auto cache = make_shared<fake_page_cache>();
+    fake_object object(10000);
+    auto f = cached_file_of(cache, object);
+    cache->fail_gets = true;
+    cache->fail_puts = true;
+    BOOST_REQUIRE_EQUAL(bulk_read(f, 4096, 4096), object.bytes(4096, 4096));
+    BOOST_REQUIRE(object.requests == std::vector<request>({{4096, 4096}}));
+    f.close().get();
 }
 
 // A read of several pages, e.g., with read-ahead, of which only the first is

@@ -18,8 +18,16 @@
 #include <seastar/core/coroutine.hh>
 #include "sstables/object_storage_page_cache_source.hh"
 #include "sstables/decompressing_cursor.hh"
+#include "utils/log.hh"
+#include "utils/memory_limit_reached.hh"
 
 namespace sstables {
+
+extern logging::logger sstlog;
+
+// A cache which fails - say, because one of its sstables is corrupt - might
+// fail every read, so its errors are logged at most once a minute.
+static thread_local logging::logger::rate_limit cache_error_rate_limit{std::chrono::minutes(1)};
 
 namespace {
 
@@ -45,7 +53,7 @@ class page_cached_source_impl : public data_source_impl {
     // chunk which is in the range is returned, but not cached.
     uint64_t _pages_end;
     // The cursor which reads the cache, from the first page which the source
-    // looks up in the cache until it misses.
+    // looks up in the cache until it misses, or fails.
     std::unique_ptr<object_storage_page_cache::page_cursor> _cache_cursor;
     // The request to the object store, once it has started, and the position
     // of the next byte it will return, which is always at a page boundary.
@@ -165,11 +173,35 @@ private:
     // Returns the page which starts at the given offset from the cache, or an
     // empty buffer if it is not cached. Starts a cursor at the first page
     // which it looks up, and reads the following pages with it.
+    //
+    // The object store holds all the pages, so a failure to read the cache
+    // doesn't fail the read: the page is read from the object store, as if
+    // it wasn't cached - except when the read uses more memory than its
+    // semaphore allows, which fails the read.
     future<temporary_buffer<char>> get_cached_page(uint64_t start) {
-        if (!_cache_cursor) {
-            _cache_cursor = _cache.read_pages(_sst, _component, start, _pages_end, _populate, _permit ? &*_permit : nullptr);
+        temporary_buffer<char> data;
+        std::exception_ptr ex;
+        std::exception_ptr memory_limit;
+        try {
+            if (!_cache_cursor) {
+                _cache_cursor = _cache.read_pages(_sst, _component, start, _pages_end, _populate, _permit ? &*_permit : nullptr);
+            }
+            data = co_await _cache_cursor->get_page(start);
+        } catch (const utils::memory_limit_reached&) {
+            memory_limit = std::current_exception();
+        } catch (...) {
+            ex = std::current_exception();
         }
-        auto data = co_await _cache_cursor->get_page(start);
+        if (memory_limit) {
+            co_await close_cursor();
+            co_return coroutine::exception(std::move(memory_limit));
+        }
+        if (ex) {
+            sstlog.log(log_level::warn, cache_error_rate_limit,
+                    "Failed to read the object storage page cache of {} component of sstable {}, reading from the object store: {}",
+                    _component, _sst, ex);
+            co_await close_cursor();
+        }
         // A cached page of the wrong size cannot be a page of this component,
         // so it is treated as missing, and is read again from the object store.
         if (!data.empty() && !whole_page(start, data)) {
@@ -209,10 +241,24 @@ private:
         }
         _object_pos = start + data.size();
         if (_populate && whole && !co_await already_cached(start, data.size())) {
-            // A read without a permit has no timeout, so it waits for memory
-            // until there is some.
-            co_await _cache.put_page(_sst, _component, start, data.share(),
-                    _permit ? _permit->timeout() : db::no_timeout);
+            // A failure to cache the page doesn't fail the read, which has the
+            // page anyway - but this source stops caching pages. A read
+            // without a permit - of an index component, through the file
+            // which all the reads of the sstable share - has no timeout, so
+            // it waits for memory until there is some.
+            try {
+                co_await _cache.put_page(_sst, _component, start, data.share(),
+                        _permit ? _permit->timeout() : db::no_timeout);
+            } catch (const timed_out_error&) {
+                // The write waited for memory until the read's timeout: the
+                // read is late already, so it doesn't wait for more.
+                _populate = populate_disk_cache::no;
+            } catch (...) {
+                _populate = populate_disk_cache::no;
+                sstlog.log(log_level::warn, cache_error_rate_limit,
+                        "Failed to write the object storage page cache of {} component of sstable {}: {}",
+                        _component, _sst, std::current_exception());
+            }
         }
         co_return data;
     }
@@ -232,7 +278,8 @@ private:
     //
     // A page cached after its batch was read is cached again, and a page
     // evicted after it was read isn't cached by this read: both are rare and
-    // harmless.
+    // harmless. A failure to read which pages are cached doesn't fail the
+    // read: the source caches the pages as if none were.
     future<bool> already_cached(uint64_t start, uint64_t size) {
         while (true) {
             while (_cached_ahead_next < _cached_ahead.size() && _cached_ahead[_cached_ahead_next].offset < start) {
@@ -247,7 +294,14 @@ private:
             if (!_more_cached_ahead) {
                 co_return false;
             }
-            _cached_ahead = co_await _cache.get_page_hits(_sst, _component, start, _pages_end, cached_ahead_batch);
+            try {
+                _cached_ahead = co_await _cache.get_page_hits(_sst, _component, start, _pages_end, cached_ahead_batch);
+            } catch (...) {
+                sstlog.log(log_level::warn, cache_error_rate_limit,
+                        "Failed to read which pages of {} component of sstable {} are cached: {}",
+                        _component, _sst, std::current_exception());
+                _cached_ahead.clear();
+            }
             _cached_ahead_next = 0;
             _more_cached_ahead = _cached_ahead.size() == cached_ahead_batch;
         }
@@ -313,7 +367,7 @@ public:
             temporary_buffer<char> page(extent);
             _codec.write_header(page.get_write(), raw.compressed_len);
             std::copy_n(raw.rest.get(), extent - header_len, page.get_write() + header_len);
-            co_await _cache.put_page(_sst, component_type::Data, chunk_start, std::move(page), _permit.timeout());
+            co_await put_chunk(chunk_start, std::move(page));
         }
         co_return raw;
     }
@@ -343,7 +397,7 @@ public:
             temporary_buffer<char> page(extent);
             std::copy_n(raw.front.get(), raw.front.size(), page.get_write());
             _codec.write_frames(page.get_write(), raw.compressed_len);
-            co_await _cache.put_page(_sst, component_type::Data, chunk_end - extent, std::move(page), _permit.timeout());
+            co_await put_chunk(chunk_end - extent, std::move(page));
         }
         co_return raw;
     }
@@ -365,11 +419,34 @@ private:
 
     // Looks up a chunk in the cache, with the given lookup, and returns it,
     // parsed, with the buffer which holds it, tracked by the read's permit -
-    // or nothing if it isn't cached. A cached page which isn't a whole chunk can't be one of this
-    // component's chunks, so it is treated as missing.
+    // or nothing if it isn't cached. A cached page which isn't a whole chunk
+    // can't be one of this component's chunks, so it is treated as missing. A
+    // failure to read the cache is treated as a miss too: the object store
+    // holds all the chunks - except when the read uses more memory than its
+    // semaphore allows, which fails the read.
     template <typename Lookup>
     future<std::optional<std::pair<framed_chunk, temporary_buffer<char>>>> get_cached_chunk(Lookup lookup) {
-        auto page = co_await lookup();
+        std::optional<object_storage_page_cache::page> page;
+        bool failed = false;
+        std::exception_ptr memory_limit;
+        try {
+            page = co_await lookup();
+        } catch (const utils::memory_limit_reached&) {
+            memory_limit = std::current_exception();
+        } catch (...) {
+            failed = true;
+            sstlog.log(log_level::warn, cache_error_rate_limit,
+                    "Failed to read the object storage page cache of Data component of sstable {}, reading from the object store: {}",
+                    _sst, std::current_exception());
+        }
+        if (failed || memory_limit) {
+            // The cursors start anew at the next lookup.
+            co_await close_cursor(_forward);
+            co_await close_cursor(_backward);
+        }
+        if (memory_limit) {
+            co_return coroutine::exception(std::move(memory_limit));
+        }
         if (!page) {
             co_return std::nullopt;
         }
@@ -381,6 +458,24 @@ private:
         }
         auto units = _permit.consume_memory(page->data.size());
         co_return std::pair(chunk, make_tracked_temporary_buffer(std::move(page->data), std::move(units)));
+    }
+
+    // Caches a chunk which was read from the object store. A failure to
+    // cache it doesn't fail the read, which has the chunk anyway - but this
+    // source stops caching chunks.
+    future<> put_chunk(uint64_t offset, temporary_buffer<char> data) {
+        try {
+            co_await _cache.put_page(_sst, component_type::Data, offset, std::move(data), _permit.timeout());
+        } catch (const timed_out_error&) {
+            // The write waited for memory until the read's timeout: the read
+            // is late already, so it doesn't wait for more.
+            _populate = populate_disk_cache::no;
+        } catch (...) {
+            _populate = populate_disk_cache::no;
+            sstlog.log(log_level::warn, cache_error_rate_limit,
+                    "Failed to write the object storage page cache of Data component of sstable {}: {}",
+                    _sst, std::current_exception());
+        }
     }
 };
 
