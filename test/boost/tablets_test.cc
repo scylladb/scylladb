@@ -3271,6 +3271,64 @@ SEASTAR_THREAD_TEST_CASE(test_rf_change_respects_source_streaming_concurrency) {
     }).get();
 }
 
+// An RF change that applied its new replication at once is done when its rebuilds end.
+// A rebuild that replaces a replica, as for a removed node, does not delay it.
+SEASTAR_THREAD_TEST_CASE(test_rf_change_without_next_replication_is_done_after_its_rebuilds) {
+    do_with_cql_env_thread([] (auto& e) {
+        topology_builder topo(e);
+
+        auto dc = topo.dc();
+        auto rack1 = topo.rack();
+        auto host1 = topo.add_node(node_state::normal, 1);
+        auto rack2 = topo.start_new_rack();
+        auto host2 = topo.add_node(node_state::normal, 1);
+        auto host3 = topo.add_node(node_state::normal, 1);
+
+        auto ks_name = add_keyspace_racks(e, {{dc, {rack1.rack, rack2.rack}}}, 2);
+        auto table1 = add_table(e, ks_name).get();
+
+        auto id = utils::UUID_gen::get_time_UUID();
+        e.execute_cql(format("INSERT INTO system.topology_requests (id, request_type, done, new_keyspace_rf_change_ks_name, new_keyspace_rf_change_data) "
+                "VALUES ({}, 'keyspace_rf_change', False, '{}', {{'replication:class': 'NetworkTopologyStrategy', 'replication:{}:0': '{}', 'replication:{}:1': '{}'}})",
+                id, ks_name, dc, rack1.rack, dc, rack2.rack)).get();
+        auto& topology = e.get_topology_state_machine().local()._topology;
+        topology.ongoing_rf_changes.insert(id);
+
+        // Sets the replicas of both tablets, and a rebuild_v2 to next on the first tablet.
+        auto set_tablets = [&] (tablet_replica_set replicas, tablet_replica_set next, tablet_replica pending) {
+            mutate_tablets(e, [&] (tablet_metadata& tmeta) -> future<> {
+                tablet_map tmap(2);
+                for (auto tid : tmap.tablet_ids()) {
+                    tmap.set_tablet(tid, tablet_info{replicas});
+                }
+                tmap.set_tablet_transition_info(tmap.first_tablet(), tablet_transition_info{
+                    tablet_transition_stage::allow_write_both_read_old, tablet_transition_kind::rebuild_v2, next, pending});
+                tmeta.set_tablet_map(table1, std::move(tmap));
+                co_return;
+            });
+        };
+        auto completion = [&] {
+            auto& stm = e.shared_token_metadata().local();
+            topo.get_shared_load_stats().set_default_tablet_sizes(stm.get());
+            auto& talloc = e.get_tablet_allocator().local();
+            talloc.set_load_stats(topo.get_load_stats());
+            auto plan = talloc.balance_tablets(stm.get(), &topology, &e.get_system_keyspace().local()).get();
+            return plan.rf_change_plan().completion;
+        };
+
+        // The rebuild adds the replica in rack2.
+        set_tablets({tablet_replica{host1, 0}}, {tablet_replica{host1, 0}, tablet_replica{host2, 0}}, tablet_replica{host2, 0});
+        BOOST_REQUIRE(!completion());
+
+        // The rebuild replaces the replica in rack2.
+        set_tablets({tablet_replica{host1, 0}, tablet_replica{host2, 0}}, {tablet_replica{host1, 0}, tablet_replica{host3, 0}}, tablet_replica{host3, 0});
+        auto done = completion();
+        BOOST_REQUIRE(done);
+        BOOST_REQUIRE_EQUAL(done->request_id, id);
+        BOOST_REQUIRE_EQUAL(done->ks_name, ks_name);
+    }).get();
+}
+
 // Rebuilds of two racks extended at once compete for the streaming caps of the same sources.
 SEASTAR_THREAD_TEST_CASE(test_concurrent_rack_rebuilds_share_streaming_caps) {
     do_with_cql_env_thread([] (auto& e) {

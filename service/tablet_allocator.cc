@@ -1745,6 +1745,23 @@ public:
         co_return rf_change_preparation{};
     }
 
+    // Returns true when a tablet of the keyspace has a rebuild that adds or removes a replica.
+    // The rebuild that replaces a replica of a leaving node keeps the replica count.
+    future<bool> has_rf_change_rebuilds(const replica::keyspace& ks) {
+        const auto& tablets = _tm->tablets();
+        for (const auto& schema : tablets.base_tables(*ks.metadata())) {
+            const auto& tmap = tablets.get_tablet_map(schema->id());
+            for (const auto& [tid, trinfo] : tmap.transitions()) {
+                if ((trinfo.transition == tablet_transition_kind::rebuild || trinfo.transition == tablet_transition_kind::rebuild_v2)
+                        && trinfo.next.size() != tmap.get_tablet_info(tid).replicas.size()) {
+                    co_return true;
+                }
+                co_await coroutine::maybe_yield();
+            }
+        }
+        co_return false;
+    }
+
     future<rf_change_preparation> prepare_per_rack_rf_change_plan(migration_plan& mplan) {
         lblogger.debug("In prepare_per_rack_rf_change_plan");
 
@@ -1771,8 +1788,16 @@ public:
             }
             auto& ks = _db.find_keyspace(ks_name);
             if (!ks.metadata()->next_strategy_options_opt()) {
-                on_internal_error(lblogger, format("There is an ongoing rf change request {} for keyspace {}, "
-                    "but the keyspace does not have next replication settings", request_id, ks_name));
+                // The request applied the new replication and started its rebuilds at once.
+                if (!plan.completion && !co_await has_rf_change_rebuilds(ks)) {
+                    plan.completion = rf_change_completion_info{
+                        .request_id = request_id,
+                        .ks_name = ks_name,
+                        .error = req_entry.error,
+                        .saved_ks_props = req_entry.new_keyspace_rf_change_data.value()
+                    };
+                }
+                continue;
             }
 
             auto tables = ks.metadata()->tables();

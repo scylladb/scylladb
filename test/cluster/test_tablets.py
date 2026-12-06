@@ -1353,8 +1353,8 @@ async def test_failed_tablet_rebuild_is_retried(request: pytest.FixtureRequest, 
     log = await manager.server_open_log(coord_serv.server_id)
     mark = await log.mark()
 
-    # ALTER returns only after the topology goes idle, which the endless retries
-    # prevent while the injection is enabled. So don't await ALTERs until it's disabled.
+    # ALTER may not return while the injection makes the rebuilds of ks1 fail and retry.
+    # So don't await ALTERs until it's disabled.
     alter1 = asyncio.create_task(alter_keyspace("'dc1': ['rack1a', 'rack1b']"))
 
     await log.wait_for('updating topology state: Retry failed tablet rebuilds', from_mark=mark)
@@ -1419,7 +1419,6 @@ async def test_failed_tablet_rebuild_is_retried_on_alter(manager: ScyllaClusterM
 
 # Reproduces SCYLLADB-6117: ALTER KEYSPACE must return after its RF change
 # rebuilds finish, even when other tablet work keeps the topology busy.
-@pytest.mark.xfail(reason="SCYLLADB-6117", strict=True)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_alter_keyspace_returns_while_tablets_keep_repairing(manager: ScyllaClusterManager) -> None:
     injection = "tablet_keep_repairing"
@@ -1442,6 +1441,61 @@ async def test_alter_keyspace_returns_while_tablets_keep_repairing(manager: Scyl
             assert len(r.replicas) == 2
     finally:
         [await manager.api.disable_injection(s.ip_addr, injection) for s in servers]
+
+# SCYLLADB-6117: a replace queued during an RF change preempts the load balancer.
+# ALTER KEYSPACE must still return when the rebuilds of the RF change finish.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_alter_keyspace_returns_while_replace_is_queued(manager: ScyllaClusterManager) -> None:
+    pause = "topology_coordinator_pause_after_node_transition"
+    # The coordinator resumes a held rebuild on the load stats refresh tick.
+    config = {"tablets_mode_for_new_keyspaces": "enabled", "tablet_load_stats_refresh_interval_in_seconds": 1}
+    # The coordinator must keep the leadership, so that the injections stay on it.
+    follower_config = config | {"error_injections_at_startup": ["avoid_being_raft_leader"]}
+    coord = await manager.server_add(config=config, property_file={'dc': 'dc1', 'rack': 'rack1a'})
+    followers = await manager.servers_add(2, config=follower_config, property_file=[
+        {'dc': 'dc1', 'rack': 'rack1b'},
+        {'dc': 'dc1', 'rack': 'rack1c'},
+    ])
+    replaced = followers[1]
+
+    cql = await manager.get_cql_exclusive(coord)
+    await cql.run_async("create keyspace ks1 with replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a']} and tablets = {'initial': 4};")
+    await cql.run_async("create table ks1.t (pk int primary key);")
+    await asyncio.gather(*[cql.run_async(f"INSERT INTO ks1.t (pk) VALUES ({pk});") for pk in range(16)])
+
+    # Hold the rebuilds of the RF change in the streaming stage.
+    await manager.api.enable_injection(coord.ip_addr, "stream_tablet_wait", one_shot=False)
+    alter = cql.run_async("alter keyspace ks1 with replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a', 'rack1b']};")
+
+    async def rebuilds_streaming():
+        rows = await cql.run_async("SELECT stage FROM system.tablets WHERE keyspace_name = 'ks1' ALLOW FILTERING")
+        return [r.stage for r in rows] == ['streaming'] * 4 or None
+    await wait_for(rebuilds_streaming, time.time() + 60)
+
+    # Queue a replace. Its request makes the coordinator ignore the replaced node, so the rebuilds can end.
+    # Then pause the coordinator when it starts the replace.
+    await manager.server_stop_gracefully(replaced.server_id)
+    await manager.api.enable_injection(coord.ip_addr, pause, one_shot=True)
+    replace_cfg = ReplaceConfig(replaced_id=replaced.server_id, reuse_ip_addr=False, use_host_id=True, wait_dead=True)
+    replace = asyncio.create_task(manager.server_add(replace_cfg=replace_cfg, config=follower_config, property_file=replaced.property_file()))
+
+    async def replace_queued():
+        rows = await cql.run_async("SELECT topology_request FROM system.topology")
+        return any(r.topology_request == 'replace' for r in rows) or None
+    await wait_for(replace_queued, time.time() + 60)
+
+    await manager.api.disable_injection(coord.ip_addr, "stream_tablet_wait")
+    try:
+        await asyncio.wait_for(alter, timeout=60)
+    finally:
+        await manager.api.wait_for_injection_enter(coord.ip_addr, pause)
+        await manager.api.message_injection(coord.ip_addr, pause)
+    await replace
+
+    tablet_replicas = await get_all_tablet_replicas(manager, coord, "ks1", "t")
+    assert len(tablet_replicas) == 4
+    for r in tablet_replicas:
+        assert len(r.replicas) == 2
 
 # Regression test: when the target rack in a rack_list colocation has no
 # available nodes (all excluded), the ALTER KEYSPACE must fail promptly
