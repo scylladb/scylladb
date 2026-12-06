@@ -22,8 +22,6 @@
 #include <seastar/util/log.hh>
 #include <seastar/util/optimized_optional.hh>
 
-#include "utils/exceptions.hh"
-
 namespace replica::logstor {
 
 extern seastar::logger logstor_logger;
@@ -89,19 +87,12 @@ future<segment_allocator::allocate_result> segment_allocator::allocate() {
     }
 }
 
-// Waits for a freed segment. The usual result is the timeout, so the wait returns the timeout as a
-// value and does not throw.
+// Waits for a free segment without a timeout. The allocator waits only when it has no free segment
+// and no new segment, so only free() and stop_waiting() can end the wait, and both signal
+// `_segment_freed`.
 future<bool> segment_allocator::wait_for_free_segment() {
-    const auto timeout = timer<>::clock::now() + free_segment_wait_timeout;
     while (!_stop_waiting && _free_segments.empty()) {
-        auto f = co_await coroutine::as_future(wait_for_signal(_segment_freed, timeout));
-        if (f.failed()) {
-            auto ep = f.get_exception();
-            if (!try_catch<seastar::condition_variable_timed_out>(ep)) {
-                co_await coroutine::return_exception_ptr(std::move(ep));
-            }
-            break;
-        }
+        co_await wait_for_signal(_segment_freed);
     }
     co_return _stop_waiting;
 }

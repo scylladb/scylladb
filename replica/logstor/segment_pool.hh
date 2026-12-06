@@ -121,10 +121,6 @@ public:
     }
 
 private:
-    // Compaction can free segments later, and the format of a file can complete.
-    // Thus a wait for a free segment ends after this timeout, and allocate() tries again.
-    static constexpr auto free_segment_wait_timeout = std::chrono::seconds(5);
-
     const uint64_t _configured_segment_count;
     uint64_t _next_new_segment_id{0};
     // Holds only segments below the configured count, and the constructor reserves room for all of
