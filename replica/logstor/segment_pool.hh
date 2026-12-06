@@ -159,6 +159,11 @@ public:
         size_t capacity;
         size_t compaction_reserve = 0;
         size_t separator_reserve = 0;
+        // After a failed refill, the next attempt comes after this delay. A refill usually fails
+        // because a file could not be allocated or formatted, and such a failure lasts for a while.
+        // So an attempt each second does not keep the shard busy with attempts that fail, and lets
+        // the writes continue soon after the failure ends.
+        std::chrono::milliseconds refill_retry_delay = std::chrono::seconds(1);
         // The scheduling group that the refill runs in.
         scheduling_group refill_sg = default_scheduling_group();
     };
@@ -218,9 +223,6 @@ public:
     }
 
 private:
-    // After a failed refill, the next attempt comes after this delay.
-    static constexpr auto refill_retry_delay = std::chrono::seconds(1);
-
     // A tier groups the consumers that take segments under the same reserve. The pool serves the
     // tiers in the order of this enum.
     enum class tier : size_t { compaction, separator, other };
