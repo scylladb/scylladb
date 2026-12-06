@@ -85,6 +85,28 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // count found, and which was evicted before the count ended, would stay
     // counted.
     shared_mutex _count_lock;
+    // From start() until the background fiber deletes the record of the
+    // previous clean shutdown (see check_clean_shutdown()), the cache adds no
+    // pages: a crash before the deletion could lose their rows in
+    // pagecache_hits, while the record says that the shutdown was clean.
+    bool _clearing_clean_shutdown = false;
+    // Whether every page of this shard's cache which a crash may leave has
+    // its row in pagecache_hits: the previous shutdown was clean, or
+    // reconcile() completed since. Only then does drain() record a clean
+    // shutdown, and does flush_if_needed() advance the flushed-before
+    // timestamp.
+    bool _reconciled = false;
+    // Whether the commitlog of the system tables was replayed (see
+    // system_tables_replayed()), and the condition variable which the
+    // background fiber's task, which reads the flushed-before timestamp
+    // then, waits on.
+    bool _system_tables_replayed = false;
+    condition_variable _system_tables_replayed_cv;
+    // A timestamp before all of the cache's writes since it was constructed
+    // (see next_timestamp()) - for lowering the flushed-before timestamp if
+    // the clock went back since it was recorded (see
+    // after_system_tables_replayed()).
+    api::timestamp_type _started_ts = next_timestamp();
 
     // The cached pages of each user sstable, and their bytes, whose sum is
     // _bytes - so that evicting an sstable doesn't need to read its pages to
@@ -220,6 +242,19 @@ public:
     // caches_flushes() reads the option of each table.
     void plug_cluster_config(cluster_config_manager& ccm);
     future<> unplug_cluster_config() noexcept;
+    // Whether the cache may add pages now (see _clearing_clean_shutdown).
+    // Public for tests, which wait until the database's cache, which they
+    // use, starts adding pages.
+    bool adds_pages() const noexcept {
+        return !_clearing_clean_shutdown;
+    }
+    // Adds the missing rows in pagecache_hits of this shard's pages - which
+    // a crash may leave (see check_clean_shutdown()). Reads only the
+    // sstables of pagecache with writes since its flushed-before timestamp
+    // (see flush_if_needed()) - all of them if none was recorded. Called by
+    // the background fiber, after a startup which found no record of a
+    // clean shutdown, and by tests.
+    future<> reconcile();
 
     virtual future<> put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) override;
@@ -239,6 +274,7 @@ public:
             uint64_t from, uint64_t to, size_t max_pages, sstables::populate_disk_cache populate);
     virtual future<> evict_sstable(sstables::sstable_id sst) override;
     virtual future<> evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) override;
+    virtual void system_tables_replayed() noexcept override;
     virtual future<> copy_sstable_from_shard(sstables::sstable_id sst, shard_id from) override;
     // Whether the table's object_storage_page_cache_populate_on_flush option,
     // which may be set for the table, its keyspace or the cluster, is true.
@@ -261,7 +297,8 @@ public:
     // .cc file). Called by the background fiber, at most once per
     // flush_period - unless "now" - and by tests.
     future<> flush_if_needed(bool now = false);
-    // Called before a page is written to pagecache's memtable (see
+    // Called before a page is written to pagecache's memtable, or a row of a
+    // page which is already in pagecache's sstables to pagecache_hits' (see
     // flush_if_needed()).
     void note_page_written();
 private:
@@ -280,6 +317,25 @@ private:
     // Stops counting an sstable's pages, and returns how many there were.
     page_count forget_sstable(utils::UUID sstable);
     void register_metrics();
+    // Returns whether this shard's previous shutdown was recorded as clean,
+    // and deletes the record. drain() records a clean shutdown.
+    future<bool> check_clean_shutdown();
+    future<> record_clean_shutdown() noexcept;
+    // Waits until the commitlog of the system tables was replayed (see
+    // system_tables_replayed()) - which may hold the last flushed-before
+    // timestamp - and then lowers it if the clock went back since it was
+    // recorded, and, if the previous shutdown wasn't clean, calls
+    // reconcile().
+    future<> after_system_tables_replayed(bool clean_shutdown);
+    // A flushed-before timestamp of this shard, by its key in
+    // system.scylla_local, if one was recorded - and the timestamp of its
+    // write (see flush_if_needed()).
+    future<std::optional<std::pair<api::timestamp_type, api::timestamp_type>>> read_flushed_before(const sstring& key);
+    // Records a flushed-before timestamp of this shard, through the
+    // commitlog of the system tables - with the given write timestamp, if
+    // any.
+    future<> record_flushed_before(const sstring& key, api::timestamp_type flushed_before,
+            std::optional<api::timestamp_type> ts = std::nullopt);
     future<> run_in_background();
     // Records that the given pages of an sstable's component were hit. The
     // writes may wait for memory until the timeout - that of the read which
@@ -289,7 +345,7 @@ private:
     future<> apply(mutation m, db::timeout_clock::time_point timeout = db::no_timeout);
     class copied_pages_writer_impl;
     // Implements put_page(). Returns whether it wrote the page - which it
-    // doesn't once the cache was drained, for example.
+    // doesn't while the cache starts, for example.
     future<bool> do_put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout);
 };

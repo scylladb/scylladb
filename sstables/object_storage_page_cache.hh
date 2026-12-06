@@ -96,8 +96,9 @@ public:
     public:
         virtual ~copied_pages_writer() = default;
         // Writes the page which starts at the given offset, after the pages
-        // written before it.
-        virtual future<> put(uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) = 0;
+        // written before it. Returns whether it will be cached: it isn't,
+        // for example, while the cache starts.
+        virtual future<bool> put(uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) = 0;
         // Caches the written pages. If it isn't called, or fails, none of
         // them are cached.
         virtual future<> finish() = 0;
@@ -199,6 +200,11 @@ public:
     // the pages left in the cache by sstables which no longer exist on this
     // shard (see sstables_manager::evict_orphans_from_page_cache()).
     virtual future<> evict_other_sstables(const std::unordered_set<sstable_id>& live) = 0;
+
+    // Tells the cache that the commitlog of the system tables was replayed,
+    // so their writes before a crash can be read (see
+    // sstables_manager::evict_orphans_from_page_cache()).
+    virtual void system_tables_replayed() noexcept = 0;
 
     // Copies to this shard's cache the pages which another shard cached for
     // the sstable - which moved from that shard to this one, keeping its
