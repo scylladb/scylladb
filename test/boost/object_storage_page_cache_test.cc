@@ -209,6 +209,53 @@ SEASTAR_TEST_CASE(test_page_cache_get_pages_in_range) {
     });
 }
 
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// put_page() doesn't wait for memory to write a page: when the memory in which
+// the cache's tables are written is full, the page isn't cached, so a read
+// which caches the page doesn't wait. When there is no memory for the page,
+// but there was for its row in pagecache_hits, which is written first, the row
+// is counted, because the hand subtracts it when it evicts it.
+SEASTAR_TEST_CASE(test_page_cache_put_page_without_memory) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
+        auto sst = new_sstable_id();
+        auto& injector = utils::get_local_injector();
+        injector.enable("object_storage_page_cache_put_page_no_memory");
+        auto disable = defer([&] () noexcept { injector.disable("object_storage_page_cache_put_page_no_memory"); });
+        // Check that the page isn't cached, and put_page() doesn't fail, but
+        // counts it.
+        cache.put_page(sst, Data, 0, make_page('a')).get();
+        check_pages(cache.get_pages(sst, Data, 0, 4096, 100, no_hits).get(), {});
+        BOOST_REQUIRE_EQUAL(cache.get_stats().unwritten_pages, 1);
+        // Check that its row in pagecache_hits is counted.
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
+        // Check that the page is cached when there is memory again.
+        injector.disable("object_storage_page_cache_put_page_no_memory");
+        cache.put_page(sst, Data, 0, make_page('a')).get();
+        check_pages(cache.get_pages(sst, Data, 0, 4096, 100, no_hits).get(), {{0, 'a'}});
+    });
+}
+
+// If writing a page fails after its row in pagecache_hits was written,
+// put_page() fails - and still counts the row, as when there is no memory
+// for the page (see test_page_cache_put_page_without_memory).
+SEASTAR_TEST_CASE(test_page_cache_put_page_write_error_counts_hits_row) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
+        auto sst = new_sstable_id();
+        const auto write_error = "object_storage_page_cache_put_page_write_error";
+        auto& injector = utils::get_local_injector();
+        injector.enable(write_error);
+        auto disable = defer([&] () noexcept { injector.disable(write_error); });
+        // Check that put_page() fails, and the page isn't cached.
+        BOOST_REQUIRE_THROW(cache.put_page(sst, Data, 0, make_page('a')).get(), std::runtime_error);
+        check_pages(cache.get_pages(sst, Data, 0, 4096, 100, no_hits).get(), {});
+        // Check that its row in pagecache_hits is counted.
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
+    });
+}
+#endif
+
 // A cursor of read_pages_backwards() returns, for each of the decreasing
 // offsets it is asked for, the cached page which ends there - the last page
 // which starts before it, in the cursor's range, if it ends there - for a
@@ -962,6 +1009,7 @@ SEASTAR_TEST_CASE(test_page_cache_bytes) {
 
         cache.evict_sstable(sst1).get();
         BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().sstable_evictions, 2);
         cache.recount_cache().get();
         BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
     });
@@ -1003,6 +1051,7 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_pages_never_hit) {
         cache.evict_if_needed().get();
         // Check that the cache is now within its limit, a little smaller.
         BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 10 * 9);
+        BOOST_REQUIRE_GT(cache.get_stats().capacity_evictions, 0);
         // Check that the pages which were hit all stay, while some of the
         // pages which were never hit were evicted.
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_sst), hit_pages);
@@ -1041,6 +1090,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_bytes) {
         cache.evict_if_needed().get();
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst), pages);
         BOOST_REQUIRE_EQUAL(cache.cached_bytes(), pages * 4096);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, 0);
     });
 }
 
@@ -1074,6 +1124,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_bytes_changed_during_it) {
         // "old" - and stops in the middle of it, when the cache is small
         // enough.
         cache.evict_if_needed().get();
+        auto evictions = cache.get_stats().capacity_evictions;
         const size_t old_remaining = cached_page_count(cache, old);
         BOOST_REQUIRE_GT(old_remaining, 0);
         BOOST_REQUIRE_LT(old_remaining, old_pages);
@@ -1101,6 +1152,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_bytes_changed_during_it) {
         // didn't start another pass, which would evict the pages of "hit2",
         // hit before the first pass started.
         cache.evict_if_needed().get();
+        BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, evictions);
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit2), limit_pages / 4);
         BOOST_REQUIRE_EQUAL(cached_page_count(cache, old), old_remaining);
         const uint64_t expected = (limit_pages / 4 + old_remaining + 3 * new_pages) * 4096;
@@ -1417,6 +1469,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_pages_cached_in_its_batch) {
 
         // Check that the hand's recount is the cache's real size.
         auto recount = cache.cached_bytes();
+        BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, 0);
         cache.recount_cache().get();
         BOOST_REQUIRE_EQUAL(recount, cache.cached_bytes());
         BOOST_REQUIRE_EQUAL(recount, (8 * (limit_pages / 16) + 8 * (limit_pages / 32)) * 4096);
@@ -1736,6 +1789,69 @@ SEASTAR_TEST_CASE(test_page_cache_hand_skips_page_being_cached) {
         BOOST_REQUIRE_EQUAL(pages.size(), 1);
         BOOST_REQUIRE_EQUAL(sstring(pages[0].data.get(), pages[0].data.size()), sstring(4096, 'b'));
         BOOST_REQUIRE(hits(env, sst).contains({"Data", 0}));
+    });
+}
+
+// put_page() doesn't wait for memory when the memory of user writes, in
+// which the cache's tables are written, is really full - not only by the
+// injection of test_page_cache_put_page_without_memory: the page then isn't
+// cached. A memtable flush which caches the pages it writes would otherwise
+// wait for the memory which only it can free. That includes memory which
+// becomes full right after the check for it, which runs in the same task as
+// the write it checks for.
+SEASTAR_TEST_CASE(test_page_cache_put_page_with_full_memory) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
+        auto sst = new_sstable_id();
+        // The database gives only const access to the memory of user writes,
+        // which the test fills artificially.
+        auto& memory = const_cast<replica::dirty_memory_manager_logalloc::region_group&>(env.local_db().dirty_memory_region_group());
+        const ssize_t full = memory.unspooled_throttle_threshold() + 1;
+        bool filled = false;
+        auto fill = [&] {
+            memory.update_unspooled(full);
+            filled = true;
+        };
+        auto release = [&] {
+            if (filled) {
+                memory.update_unspooled(-full);
+                filled = false;
+            }
+        };
+        auto release_at_exit = defer([&] () noexcept { release(); });
+        // Checks that put_page(), which returned f, doesn't wait for memory -
+        // otherwise fails the test, after releasing the memory so that
+        // put_page() completes. Releases the memory either way.
+        auto check_no_wait = [&] (future<> f) {
+            auto deadline = lowres_clock::now() + std::chrono::seconds(60);
+            while (!f.available() && lowres_clock::now() < deadline) {
+                sleep(std::chrono::milliseconds(1)).get();
+            }
+            bool waited = !f.available();
+            release();
+            f.get();
+            BOOST_REQUIRE_MESSAGE(!waited, "put_page() waited for memory");
+        };
+
+        // Check that with the memory full, the page isn't cached.
+        fill();
+        BOOST_REQUIRE(memory.would_block());
+        check_no_wait(cache.put_page(sst, Data, 0, make_page('a')));
+        check_pages(cache.get_pages(sst, Data, 0, 4096, 1, no_hits).get(), {});
+        BOOST_REQUIRE_EQUAL(cache.get_stats().unwritten_pages, 1);
+
+        // Check that when the memory becomes full right after put_page() is
+        // called, put_page() doesn't wait for it either: each of its writes
+        // ran at once, in the task which found memory for it - whether the
+        // page was then cached depends on whether its write ran before the
+        // memory became full.
+        auto f = cache.put_page(sst, Data, 4096, make_page('b'));
+        fill();
+        check_no_wait(std::move(f));
+
+        // Check that once there is memory again, the page is cached.
+        cache.put_page(sst, Data, 4096, make_page('a')).get();
+        check_pages(cache.get_pages(sst, Data, 4096, 8192, 1, no_hits).get(), {{4096, 'a'}});
     });
 }
 
@@ -2690,6 +2806,9 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_source_cache_read_fails) {
     BOOST_REQUIRE_EQUAL(read_cached(cache, object, geometry, 0, 10000), object.bytes(0, 10000));
     BOOST_REQUIRE(object.requests.back() == request(0, 10000));
     BOOST_REQUIRE_EQUAL(object.requests.size(), 2);
+    // Check that both failed reads of the cache were counted: the cursor's,
+    // and that of which pages after the miss are cached.
+    BOOST_REQUIRE_EQUAL(cache.get_stats().read_errors, 2);
     // Check that the source closed the cursor which failed.
     BOOST_REQUIRE_EQUAL(cache.open_cursors, 0);
 }
@@ -2708,6 +2827,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_source_cache_read_fails_midway) {
     BOOST_REQUIRE_EQUAL(read_cached(cache, object, geometry, 0, 10000), object.bytes(0, 10000));
     BOOST_REQUIRE(object.requests.back() == request(4096, 10000 - 4096));
     BOOST_REQUIRE_EQUAL(object.requests.size(), 2);
+    BOOST_REQUIRE_EQUAL(cache.get_stats().read_errors, 1);
     BOOST_REQUIRE_EQUAL(cache.open_cursors, 0);
 }
 
@@ -2721,6 +2841,34 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_source_cache_write_fails) {
     BOOST_REQUIRE_EQUAL(read_cached(cache, object, geometry, 0, 10000), object.bytes(0, 10000));
     BOOST_REQUIRE(object.requests == std::vector<request>({{0, 10000}}));
     BOOST_REQUIRE(cache.pages.empty());
+    // Check that the source stopped caching after the first failure.
+    BOOST_REQUIRE_EQUAL(cache.get_stats().write_errors, 1);
+}
+
+// The source counts the pages which it reads from the cache (hits) and from
+// the object store (misses) - separately for reads which may populate the
+// cache and for those which must not - and its requests to the object
+// store, and the bytes they requested.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_source_stats) {
+    fake_page_cache cache;
+    fake_object object(10000);
+    auto geometry = make_shared<sstables::fixed_size_page_geometry>(10000);
+    auto& stats = cache.get_stats();
+    read_cached(cache, object, geometry, 0, 10000);
+    BOOST_REQUIRE_EQUAL(stats.populating.hits, 0);
+    BOOST_REQUIRE_EQUAL(stats.populating.misses, 3);
+    BOOST_REQUIRE_EQUAL(stats.object_reads, 1);
+    BOOST_REQUIRE_EQUAL(stats.object_read_bytes, 10000);
+
+    read_cached(cache, object, geometry, 0, 10000);
+    BOOST_REQUIRE_EQUAL(stats.populating.hits, 3);
+    BOOST_REQUIRE_EQUAL(stats.populating.misses, 3);
+    BOOST_REQUIRE_EQUAL(stats.object_reads, 1);
+
+    read_cached(cache, object, geometry, 0, 10000, sstables::populate_disk_cache::no);
+    BOOST_REQUIRE_EQUAL(stats.non_populating.hits, 3);
+    BOOST_REQUIRE_EQUAL(stats.non_populating.misses, 0);
+    BOOST_REQUIRE_EQUAL(stats.populating.hits, 3);
 }
 
 // A long cached range is read from the cache with a single cursor, without
@@ -3442,6 +3590,8 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_file_dup) {
     BOOST_REQUIRE_EQUAL(bulk_read(dup, 4096, 4096), object.bytes(4096, 4096));
     BOOST_REQUIRE(object.requests == std::vector<request>({{4096, 4096}}));
     BOOST_REQUIRE(cache->pages.empty());
+    // Check that the duplication was counted as a bypass of the cache.
+    BOOST_REQUIRE_EQUAL(cache->get_stats().dup_bypasses, 1);
     dup.close().get();
     f.close().get();
 }

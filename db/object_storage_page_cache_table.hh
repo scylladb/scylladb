@@ -23,6 +23,7 @@
 #include <vector>
 #include <seastar/core/condition-variable.hh>
 #include <seastar/core/gate.hh>
+#include <seastar/core/metrics_registration.hh>
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/shared_mutex.hh>
 #include "db/cluster_config_manager.hh"
@@ -277,6 +278,8 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     bool _pages_written = false;
     bool _pages_evicted = false;
     lowres_clock::time_point _last_flush = lowres_clock::now();
+
+    seastar::metrics::metric_groups _metrics;
 public:
     // A node-local keyspace for caches. Unlike the system keyspace, writes
     // to it skip the commitlog, and it may grow very large.
@@ -408,6 +411,7 @@ private:
     // Whether this shard's cache is larger than its limit, and should evict
     // pages - not before its size is known (see _size_known).
     bool over_limit() const noexcept;
+    void register_metrics();
     future<> evict_in_background();
     // The size to which the hand evicts the cache. The limit may change while
     // the hand evicts - with the configured size - so the hand reads it again
