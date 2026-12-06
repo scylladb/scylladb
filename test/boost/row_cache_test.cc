@@ -1133,8 +1133,15 @@ mutation make_new_mutation(schema_ptr s, int key) {
     return make_new_mutation(s, partition_key::from_single_value(*s, to_bytes(format("key{:d}", key))));
 }
 
-SEASTAR_TEST_CASE(test_update_failure) {
-    return seastar::async([] {
+enum class update_failure_mode {
+    // Fail in the internal updater, which merges the memtable into the cache.
+    internal,
+    // Fail in external_updater::prepare().
+    prepare,
+};
+
+static future<> do_test_update_failure(update_failure_mode mode) {
+    return seastar::async([mode] {
         auto s = make_schema();
         tests::reader_concurrency_semaphore_wrapper semaphore;
         auto cache_mt = make_lw_shared<replica::memtable>(s);
@@ -1179,22 +1186,51 @@ SEASTAR_TEST_CASE(test_update_failure) {
         }
 
         auto ev = tracker.region().evictor();
-        int evicitons_left = 10;
+        int evictions_left = 10;
         tracker.region().make_evictable([&] () mutable {
-            if (evicitons_left == 0) {
+            if (evictions_left == 0) {
                 return memory::reclaiming_result::reclaimed_nothing;
             }
-            --evicitons_left;
+            --evictions_left;
             return ev();
         });
 
+        // Runs out of memory in prepare(), if told to, and holds on to
+        // what it allocated until the update is over.
+        struct updater_impl : public row_cache::external_updater_impl {
+            update_failure_mode mode;
+            bool& executed;
+            std::vector<bytes> memory;
+
+            updater_impl(update_failure_mode mode, bool& executed) noexcept : mode(mode), executed(executed) {}
+
+            virtual future<> prepare() override {
+                while (mode == update_failure_mode::prepare) {
+                    memory.emplace_back(bytes(bytes::initialized_later(), 4 * 1024));
+                }
+                return make_ready_future<>();
+            }
+            virtual void execute() override {
+                executed = true;
+            }
+        };
+        bool executed = false;
+        auto updater = row_cache::external_updater(std::make_unique<updater_impl>(mode, executed));
+
         bool failed = false;
         try {
-            cache.update(row_cache::external_updater([] { }), *mt).get();
+            cache.update(std::move(updater), *mt).get();
         } catch (const std::bad_alloc&) {
             failed = true;
         }
-        BOOST_REQUIRE(!evicitons_left); // should have happened
+        BOOST_REQUIRE(!evictions_left); // should have happened
+        if (mode == update_failure_mode::prepare) {
+            // A failure of prepare() is propagated to the caller, and the
+            // update goes no further: the underlying mutation source and
+            // the cache are left as they were.
+            BOOST_REQUIRE(failed);
+            BOOST_REQUIRE(!executed);
+        }
 
         memory_hog.clear();
 
@@ -1219,6 +1255,14 @@ SEASTAR_TEST_CASE(test_update_failure) {
             has_only(updated_partitions);
         }
     });
+}
+
+SEASTAR_TEST_CASE(test_update_failure) {
+    return do_test_update_failure(update_failure_mode::internal);
+}
+
+SEASTAR_TEST_CASE(test_update_failure_in_prepare) {
+    return do_test_update_failure(update_failure_mode::prepare);
 }
 #endif
 
