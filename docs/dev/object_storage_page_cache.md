@@ -80,10 +80,49 @@ sstable is deleted:
 * A crash loses what the memtables hold, and when memtables take too much
   memory, the largest is flushed - almost always `pagecache`'s - so the rows
   of `pagecache_hits` could stay in memory for long, while their pages were
-  flushed. So once a minute, the background fiber flushes `pagecache_hits`,
-  if pages were cached since its last flush - so an idle cache doesn't flush
-  it every minute (`flush_if_needed()`). Then a crash leaves without their
-  rows only the pages cached in about the last minute before it.
+  flushed. So once a minute, the background fiber flushes `pagecache_hits` if
+  pages were cached since it was last flushed, and `pagecache`'s memtable was
+  sealed, to be flushed, after the first of them was cached
+  (`flush_if_needed()`).
+  Flushing it at other times would protect no page - until `pagecache`'s
+  memtable is flushed, a crash loses the pages in it along with their rows -
+  and would write tiny sstables, and compact them, even when the cache writes
+  only a few pages, as when nearly all reads hit it. After the flush, the
+  fiber records in `system.scylla_local`, through the commitlog, a timestamp
+  taken before it: the rows of the pages written before it are flushed. A
+  page is written after its row, with a later timestamp, so a crash leaves
+  without their rows only pages written after this timestamp - which flushes
+  of `pagecache` in about the last minute before it wrote. `pagecache`
+  itself is flushed only when its memtable fills: flushing it often would
+  make its sstables small, and the compactions which merge them would
+  rewrite the pages more times. The price is that a crash, since
+  `system_cache` has no commitlog, loses all the pages in `pagecache`'s
+  memtable - up to about 750 MB per shard in a benchmark - and reads then
+  fetch them from the object store again. A clean shutdown flushes the
+  memtable, and loses none.
+* After a crash, the cache adds the rows of such pages: `drain()` flushes
+  both tables, and then records a clean shutdown of each shard in
+  `system.scylla_local` - unless the shard was still looking for the pages
+  which an earlier crash left without rows (see below), so that its next
+  startup looks again. When the cache starts, before it adds any page, its
+  background fiber deletes the record (`check_clean_shutdown()`) - so a
+  crash after that isn't taken for a clean shutdown - and if it found none,
+  it reads in the background, by the sstables' metadata of their newest
+  writes, only the sstables of `pagecache` with writes since `pagecache_hits`
+  was last flushed - normally a few small ones - and looks up the rows of the
+  pages written since then (`reconcile()`). A page without a row gets one,
+  without a hit, so that it is counted. Until then, the flushes record no
+  timestamps. When a tablet moves to another shard before its old shard did
+  this, the copy of its pages (see "Migrating tablets") adds their missing
+  rows in the same way. The record and its deletion are flushed at once: the
+  system keyspace's commitlog may not have been replayed when the cache
+  starts, and a crash of the machine may lose its last writes. The
+  timestamps aren't flushed - a crash which loses the last write of one
+  leaves an older one, which only makes `reconcile()` read more - so
+  `reconcile()` reads them only after the commitlog of the system tables is
+  replayed (`system_tables_replayed()`). If the clock went back since they
+  were recorded, they are lowered then, to a timestamp before the cache's
+  first write since it started.
 
 Both tables use the `fixed_shard_partitioner`, which puts the `shard` column
 in the high bits of the token, so each shard's cache - the cache of the
@@ -543,11 +582,12 @@ cached are copied to the new shard's cache, before the clones are loaded
 (`storage_service::clone_locally_tablet_storage()`). The old shard's sstables
 are held until then: a compaction on the old shard which ends after the clone
 would otherwise delete them, evicting their pages before they are copied, and
-the clones would start uncached on the new shard. The copy is best-effort: its
-failure doesn't fail the migration, and the pages which weren't copied are
-read again from the object store. When a tablet moves to another node, the new
-node starts with an empty cache, and the old node evicts its pages when it
-deletes its sstables.
+the clones would start uncached on the new shard. The copy is best-effort: it
+is skipped, or stops, when the new shard's cache adds no pages
+(`adds_pages()`), and its failure doesn't fail the migration; the pages which
+weren't copied are read again from the object store. When a tablet moves to
+another node, the new node starts with an empty cache, and the old node evicts
+its pages when it deletes its sstables.
 
 ## Errors
 
@@ -614,5 +654,7 @@ section explains what they tell, together.
 
 * `errors`, by operation, counts the failures of the cache, which don't fail
   any read but are logged: they should be zero.
+* `unwritten_pages` counts the pages which weren't cached because the cache was
+  starting (see "The tables").
 * `bypasses` counts reads which couldn't use the cache; they are expected to be
   rare.

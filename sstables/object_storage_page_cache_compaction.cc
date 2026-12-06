@@ -969,9 +969,10 @@ private:
                 // Lets tests stop a compaction while it copies pages.
                 co_await utils::get_local_injector().inject("object_storage_page_cache_compaction_copy",
                         utils::wait_for_message(std::chrono::minutes(5)), false);
-                co_await _writer->put(page.start, std::move(data), hotness.last_hit);
-                _copied_pages++;
-                _copied_bytes += size;
+                if (co_await _writer->put(page.start, std::move(data), hotness.last_hit)) {
+                    _copied_pages++;
+                    _copied_bytes += size;
+                }
             } catch (...) {
                 stop_copying();
             }

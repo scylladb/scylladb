@@ -624,6 +624,16 @@ SSTable writes tombstones to the cache's tables, so the disk space is only
 freed after they are compacted. The cache shares the node's data directory,
 so leave room for it there.
 
+A crash of the node may also leave behind pages which the cache doesn't count:
+the pages which flushes of ``pagecache`` wrote in about the last minute before
+the crash, whose rows in ``pagecache_hits`` were lost while the pages were not.
+(To limit this, the cache flushes ``pagecache_hits`` within a minute after each
+flush of ``pagecache``.) So when a node starts after a crash - when no clean
+shutdown of the cache was recorded - each shard reads in the background the
+pages cached since ``pagecache_hits`` was last flushed, and counts again those
+it finds without their rows. The node logs when it does so, and how many such
+pages it found.
+
 Whether memtable flushes cache the pages of the SSTables which they write is
 set per table, with the ``object_storage_page_cache_populate_on_flush``
 :ref:`cluster config <cluster-config>` option (default false), which can be
@@ -719,6 +729,8 @@ The object storage page cache reports these metrics, per shard:
        ``scylla_object_storage_page_cache_flush_copied_bytes``
      - Pages, and their bytes, which memtable flushes copied to the cache, as
        they wrote them.
+   * - ``scylla_object_storage_page_cache_unwritten_pages``
+     - Pages which weren't cached, because the cache was starting.
    * - ``scylla_object_storage_page_cache_bypasses``
      - Reads of SSTables of keyspaces with the object storage page cache which
        didn't use it, by ``reason``: of a duplicate of an SSTable's index for
