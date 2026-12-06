@@ -9,6 +9,7 @@
 #include "utils/gcp/object_storage.hh"
 #include "utils/gcp/gcp_credentials.hh"
 
+#include <list>
 #include <ranges>
 #include <map>
 #include <sstream>
@@ -24,6 +25,8 @@
 #include <seastar/core/file.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/with_timeout.hh>
+#include <seastar/core/when_all.hh>
+#include <seastar/net/api.hh>
 #include <seastar/http/client.hh>
 #include <seastar/http/reply.hh>
 #include <seastar/http/request.hh>
@@ -366,6 +369,342 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_download_source_whole_object_reply, l
         BOOST_REQUIRE_EQUAL(e.code().value(), EIO);
         BOOST_REQUIRE(std::string(e.what()).contains("answered the whole object"));
     }
+}
+
+// create_ranged_download_source() reads exactly the requested range, and
+// checks the reply: a reply which carries the whole object rather than the
+// range, or which is shorter than the range, fails the read, rather than
+// returning the wrong bytes or ending the data early. Only error injection can
+// produce such replies -- fake-gcs answers the range it was asked for.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    auto& c = client();
+    auto name = make_name();
+    std::vector<temporary_buffer<char>> written;
+    constexpr size_t object_size = 8*1024*1024 + 1024;
+
+    objects_to_delete.emplace_back(name);
+    co_await create_object_of_size(c, bucket, name, object_size, &written);
+    std::string content;
+    for (auto& buf : written) {
+        content.append(buf.get(), buf.size());
+    }
+    auto read_range = [&] (uint64_t offset, uint64_t length) -> future<std::string> {
+        auto is = seastar::input_stream<char>(c.create_ranged_download_source(bucket, name, offset, length));
+        std::string result;
+        std::exception_ptr ex;
+        try {
+            while (auto buf = co_await is.read()) {
+                result.append(buf.get(), buf.size());
+            }
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        // A source must be closed even after it failed, to wait for its request.
+        co_await is.close();
+        if (ex) {
+            std::rethrow_exception(ex);
+        }
+        co_return result;
+    };
+
+    testlog.info("A range is read exactly");
+    BOOST_REQUIRE(co_await read_range(1000, object_size - 2000) == content.substr(1000, object_size - 2000));
+    BOOST_REQUIRE(co_await read_range(0, 5000) == content.substr(0, 5000));
+    BOOST_REQUIRE(co_await read_range(5000, 0) == "");
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+    for (auto [injection, error] : {std::pair{"gcp_source_whole_object_reply", "answered the whole object"},
+                                    std::pair{"gcp_source_short_range", "answered fewer bytes"}}) {
+        testlog.info("A read fails with injection {}", injection);
+        utils::get_local_injector().enable(injection);
+        auto disable = seastar::defer([injection] () noexcept {
+            utils::get_local_injector().disable(injection);
+        });
+        try {
+            co_await read_range(1000, 5000);
+            BOOST_ERROR(fmt::format("the read should have failed with injection {}", injection));
+        } catch (const storage_io_error& e) {
+            // Check which error it is - a bare type check would also pass for
+            // a missing bucket or a refused credential.
+            BOOST_REQUIRE_EQUAL(e.code().value(), EIO);
+            BOOST_REQUIRE(std::string(e.what()).contains(error));
+        }
+    }
+#endif
+}
+
+// A proxy between a GCS client and the GCS server, which cuts the reply on its
+// first connection after its first cut_after bytes. Unless it holds the rest,
+// it closes the connection then, as a connection which broke in the middle of
+// a reply would end; if it holds the rest, it waits for reset(), which resets
+// the connection. It passes everything else on as it is.
+class reply_cutting_proxy {
+    server_socket _listener;
+    socket_address _server;
+    size_t _cut_after;
+    bool _hold;
+    unsigned _connections = 0;
+    bool _cut = false;
+    std::list<connected_socket> _sockets;
+    // The first connection's socket to the client, and its pipes.
+    std::list<connected_socket>::iterator _first_client;
+    future<> _first_pipes = make_ready_future<>();
+    // Releases the pipe which holds the rest of the first reply.
+    promise<> _release;
+    bool _released = false;
+    future<> _accepting;
+
+    future<> pipe(connected_socket& from, connected_socket& to, std::optional<size_t> limit) {
+        auto in = from.input();
+        auto out = to.output();
+        try {
+            size_t forwarded = 0;
+            while (true) {
+                auto buf = co_await in.read();
+                if (buf.empty()) {
+                    break;
+                }
+                if (limit && forwarded + buf.size() >= *limit) {
+                    buf.trim(*limit - forwarded);
+                    co_await out.write(std::move(buf));
+                    co_await out.flush();
+                    _cut = true;
+                    if (_hold) {
+                        co_await _release.get_future();
+                        // Not closing the output stream, which would end the
+                        // reply before reset() resets the connection.
+                        co_await in.close();
+                        co_return;
+                    }
+                    break;
+                }
+                forwarded += buf.size();
+                co_await out.write(std::move(buf));
+                co_await out.flush();
+            }
+        } catch (...) {
+            testlog.debug("Proxy connection failed: {}", std::current_exception());
+        }
+        // Closing the output stream flushes it, and shuts down the socket's
+        // sending side, so the other side reads the end of the stream.
+        try {
+            co_await out.close();
+        } catch (...) {
+        }
+        co_await in.close();
+    }
+
+    future<> accept() {
+        std::vector<future<>> pipes;
+        while (true) {
+            accept_result client;
+            try {
+                client = co_await _listener.accept();
+            } catch (...) {
+                // stop() aborted accept().
+                break;
+            }
+            auto c = _sockets.emplace(_sockets.end(), std::move(client.connection));
+            connected_socket server;
+            try {
+                server = co_await seastar::connect(_server);
+            } catch (...) {
+                // Close the client's connection, so it doesn't wait forever
+                // for a reply, and go on accepting.
+                testlog.debug("Proxy failed to connect to the server: {}", std::current_exception());
+                c->shutdown_input();
+                c->shutdown_output();
+                continue;
+            }
+            auto& s = _sockets.emplace_back(std::move(server));
+            if (_connections++ == 0) {
+                _first_client = c;
+                _first_pipes = when_all(pipe(*c, s, std::nullopt), pipe(s, *c, _cut_after)).discard_result();
+            } else {
+                pipes.push_back(pipe(*c, s, std::nullopt));
+                pipes.push_back(pipe(s, *c, std::nullopt));
+            }
+        }
+        co_await when_all(pipes.begin(), pipes.end());
+    }
+
+    void release() {
+        if (!std::exchange(_released, true)) {
+            _release.set_value();
+        }
+    }
+
+public:
+    reply_cutting_proxy(net::inet_address address, socket_address server, size_t cut_after, bool hold)
+        // By default, the connections would be distributed between the shards,
+        // but the proxy accepts them only on this one.
+        : _listener(seastar::listen(socket_address(address, 0), listen_options{
+                .lba = server_socket::load_balancing_algorithm::fixed,
+                .fixed_cpu = this_shard_id()}))
+        , _server(server)
+        , _cut_after(cut_after)
+        , _hold(hold)
+        , _accepting(accept())
+    {}
+
+    uint16_t port() const {
+        return _listener.local_address().port();
+    }
+    unsigned connections() const {
+        return _connections;
+    }
+    bool cut() const {
+        return _cut;
+    }
+
+    // Resets the first connection, whose reply the proxy holds: the client
+    // reads an error, rather than the end of the reply.
+    future<> reset() {
+        // With a zero linger time, closing the socket resets the connection.
+        struct linger l = {.l_onoff = 1, .l_linger = 0};
+        _first_client->set_sockopt(SOL_SOCKET, SO_LINGER, &l, sizeof(l));
+        // Ends the pipe from the client - shutting down the receiving side
+        // sends nothing to the client.
+        _first_client->shutdown_input();
+        release();
+        co_await std::exchange(_first_pipes, make_ready_future<>());
+        _sockets.erase(_first_client);
+    }
+
+    future<> stop() noexcept {
+        _listener.abort_accept();
+        for (auto& s : _sockets) {
+            s.shutdown_input();
+            s.shutdown_output();
+        }
+        release();
+        co_await std::move(_first_pipes);
+        co_await std::move(_accepting);
+    }
+};
+
+// Whether the tests can reach the GCS server through a reply_cutting_proxy,
+// which doesn't speak HTTPS, which GCS needs.
+static bool proxy_can_reach(const local_gcs_wrapper& gcs) {
+    if (gcs.endpoint.starts_with("https:")) {
+        testlog.info("Skipping the test, which runs only with a local GCS server");
+        return false;
+    }
+    return true;
+}
+
+// Creates an object of 1 MiB for a test, and returns its name and content.
+static future<std::pair<std::string, std::string>> create_test_object(const local_gcs_wrapper& gcs) {
+    auto name = make_name();
+    std::vector<temporary_buffer<char>> written;
+    gcs.objects_to_delete.emplace_back(name);
+    co_await create_object_of_size(gcs.client(), gcs.bucket, name, 1024*1024, &written);
+    std::string content;
+    for (auto& buf : written) {
+        content.append(buf.get(), buf.size());
+    }
+    co_return std::pair(std::move(name), std::move(content));
+}
+
+// Runs func with a client which reaches the GCS server through a
+// reply_cutting_proxy.
+static future<> with_proxy(const local_gcs_wrapper& gcs, size_t cut_after, bool hold,
+        std::function<future<>(storage::client&, reply_cutting_proxy&)> func) {
+    auto server = utils::http::parse_simple_url(gcs.endpoint);
+    auto server_address = net::inet_address(server.host);
+    // A client registers metrics labeled with its server's address, so the
+    // proxy's must differ from the server's, whose client the fixture has.
+    auto proxy_address = net::inet_address(server_address == net::inet_address("127.0.0.1") ? "127.0.0.2" : "127.0.0.1");
+    reply_cutting_proxy proxy(proxy_address, socket_address(server_address, server.port), cut_after, hold);
+    std::exception_ptr ex;
+    try {
+        storage::client c(fmt::format("http://{}:{}", proxy_address, proxy.port()), std::nullopt);
+        try {
+            co_await func(c, proxy);
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        co_await c.close();
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await proxy.stop();
+    if (ex) {
+        std::rethrow_exception(ex);
+    }
+}
+
+// Reads a range of an object through a proxy which cuts the first reply after
+// its first cut_after bytes, and checks that the source reads the whole range
+// anyway, with one more request, and closes.
+static future<> test_ranged_download_source_reply_cut(const local_gcs_wrapper& gcs, size_t cut_after) {
+    auto [name, content] = co_await create_test_object(gcs);
+    co_await with_proxy(gcs, cut_after, false, [&] (storage::client& c, reply_cutting_proxy& proxy) -> future<> {
+        auto is = input_stream<char>(c.create_ranged_download_source(gcs.bucket, name, 1000, content.size() - 2000));
+        std::string result;
+        while (auto buf = co_await is.read()) {
+            result.append(buf.get(), buf.size());
+        }
+        co_await is.close();
+        // Check that the first reply was cut short, and that the source read
+        // the whole range anyway.
+        BOOST_REQUIRE(proxy.cut());
+        BOOST_REQUIRE(result == content.substr(1000, content.size() - 2000));
+        // Check that only one request followed the first one.
+        BOOST_REQUIRE_EQUAL(proxy.connections(), 2);
+    });
+}
+
+// When the body of the reply ends in the middle, the source sends a new
+// request for the rest of the range.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source_reply_cut_short, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    if (proxy_can_reach(*this)) {
+        co_await test_ranged_download_source_reply_cut(*this, 512*1024);
+    }
+}
+
+// When a request fails before its reply arrives - here, its connection closes
+// before the reply begins - the source sends it again, as the transport
+// doesn't retry its requests.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source_reply_cut_before_reply, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    if (proxy_can_reach(*this)) {
+        co_await test_ranged_download_source_reply_cut(*this, 0);
+    }
+}
+
+// When the source is closed before it read its whole range, the transport
+// reads the rest of a short reply, to keep using its connection. If the
+// connection breaks then, the transport mustn't send the request again: that
+// would run its reply handler again, after the handler handed the reply's body
+// out - and the handler would use the empty optional through which it hands
+// the body out.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source_reset_after_close, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    if (!proxy_can_reach(*this)) {
+        co_return;
+    }
+    auto [name, content] = co_await create_test_object(*this);
+    // The proxy passes on the reply's headers, and the beginning of its body,
+    // and holds the rest - which is short enough for the transport to read
+    // after the source is closed, rather than to close the connection.
+    co_await with_proxy(*this, 16*1024, true, [&] (storage::client& c, reply_cutting_proxy& proxy) -> future<> {
+        auto is = input_stream<char>(c.create_ranged_download_source(bucket, name, 1000, 64*1024));
+        auto buf = co_await is.read();
+        BOOST_REQUIRE(!buf.empty());
+        auto closed = is.close();
+        co_await proxy.reset();
+        // Check that closing the source finishes. with_timeout() doesn't stop
+        // the close, and a stuck request would keep using the source and the
+        // client - so if the close hangs, the test can't destroy them, nor
+        // close the client, to fail normally: it aborts.
+        try {
+            co_await with_timeout(lowres_clock::now() + 60s, std::move(closed));
+        } catch (const timed_out_error&) {
+            testlog.error("Closing the ranged download source didn't finish in 60 seconds");
+            abort();
+        }
+        // Check that the transport didn't send the request again.
+        BOOST_REQUIRE_EQUAL(proxy.connections(), 1);
+    });
 }
 
 // A reply that carried the whole object instead of the range delivers the right

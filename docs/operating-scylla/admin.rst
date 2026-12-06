@@ -526,6 +526,282 @@ and ``storage_options`` then holds the bucket and endpoint. There is no
 ``storage_type``, is not stored on object storage. This table is not a list of
 all keyspaces.
 
+.. _admin-object-storage-disk-cache:
+
+Object storage page cache
+=========================
+
+An object-storage keyspace created with the ``'disk_cache': 'pages'`` storage
+option caches, on the node's local disk, the byte ranges ("pages") of its
+SSTables which it reads from the object store - both their data and their
+indexes - so that reading them again doesn't need another request to the object
+store. See :ref:`Object storage page cache <cql-keyspace-disk-cache>` for the
+CQL syntax and for which reads populate the cache.
+
+The object storage page cache is **experimental**, and requires the experimental
+feature ``object-storage-page-cache``:
+
+.. code-block:: yaml
+
+   experimental_features:
+     - object-storage-page-cache
+
+The cache is stored in the node-local ``system_cache`` keyspace, whose writes
+skip the commitlog: it holds only copies of data which the object store holds,
+so a crash may lose recently cached pages, but never data.
+
+Configuration
+-------------
+
+The cache is configured with :ref:`cluster config <cluster-config>` options,
+which apply to every node, and take effect without a restart. For example:
+
+.. code-block:: cql
+
+   ALTER CLUSTER WITH object_storage_page_cache_size_in_mb = 102400;
+
+* ``object_storage_page_cache_size_in_mb`` (default 10240, i.e., 10 GiB): the size
+  of each node's cache. Each shard's cache is limited to its share of this size,
+  and when it grows beyond it, the shard evicts the pages which were least
+  recently read, approximately. ``0`` means no limit.
+  The cache takes more disk space than this: see
+  :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`.
+* ``object_storage_page_cache_max_remembered_hits`` (default 10000000): the cache
+  records, for choosing which pages to evict, when its pages are read - but to
+  save writes, each shard records each page's read only once in a round of
+  eviction. For that, it remembers the pages in memory, in about 1.2 bytes per
+  page, for as many pages as its cache can hold - but for at most this many
+  pages (about 12 MB per shard). ``0`` records every read.
+
+Whether memtable flushes cache the pages of the SSTables which they write is
+set per table, with the ``object_storage_page_cache_populate_on_flush``
+:ref:`cluster config <cluster-config>` option (default false), which can be
+set for a table, a keyspace or the whole cluster:
+
+.. code-block:: cql
+
+   ALTER TABLE ks.tbl WITH object_storage_page_cache_populate_on_flush = true;
+   ALTER KEYSPACE ks WITH object_storage_page_cache_populate_on_flush = true;
+   ALTER CLUSTER WITH object_storage_page_cache_populate_on_flush = true;
+
+When it is true for a table, the cache caches the pages of the SSTables which
+the table's memtable flushes write, as they are written, so that data which is
+read soon after it is written is read from the cache rather than from the
+object store. The flushed pages are cached as if they were last read a while
+ago, so they are evicted soon unless they are read. This costs local disk
+writes: the cache copies all the data which memtable flushes write, and then
+the output of their compactions, and its own compactions write each byte
+several times. In a benchmark of a bulk load, the local disk wrote about 2.6
+times as much as it would for a keyspace on the local disk, and the load took
+more than twice as long. So enable it only for tables which mostly read data
+written recently (such as time series which read the last hours), or which
+can't tolerate reading recently loaded data from the object store; not for
+write-heavy tables, bulk loads, or tables which write much more than they read
+back. When it is false, compaction still copies to the cache the pages which
+reads cached.
+
+When a read misses the cache, it reads the rest of the range it needs from the
+object store with a single request - for a scan, often a whole SSTable -
+rather than a request for each page which isn't cached, even if some of the
+range is cached. This minimizes the number of requests, and therefore the cost
+of reads, under the assumption that a request costs the same regardless of its
+size. That holds for Amazon S3 and Google Cloud Storage when the bucket is in
+the same region as the nodes, and in the standard storage class. Data transfer
+between regions, and the infrequent-access and archival storage classes, are
+charged per byte read, and then reading more than needed costs more.
+
+A reversed read - which reads a partition's rows in reverse order, with
+``ORDER BY ... DESC`` - reads backwards in ranges of at most 128 KiB, so each
+range which isn't cached is a request: reading 10 MB of a partition backwards
+takes about 80 requests, while reading it forwards takes one.
+
+A failure of the cache - for example, when its disk is full or broken - never
+fails a read: the read reads from the object store instead.
+
+If the experimental feature is disabled after keyspaces with the
+``disk_cache`` option were created, their reads no longer use the cache - they
+read from the object store - but the pages which are already cached stay on
+disk, still using its space, and are used again when the feature is enabled
+again. The pages of SSTables which were deleted meanwhile are evicted when the
+node starts with the feature enabled.
+
+.. _admin-object-storage-disk-cache-disk-usage:
+
+Disk usage
+----------
+
+The cache is stored in two tables of the ``system_cache`` keyspace:
+``pagecache``, which holds the pages, and ``pagecache_hits``, a small table
+which records when each page was last read. The disk space of an evicted page
+is only freed when its table is compacted, so the cache takes more disk space
+than its configured size. The cache shares the node's data directory, so leave
+room for it there.
+
+When the cache is full, each page which it caches is matched by a page which it
+evicts, so its tables are rewritten all the time, while their live data stays
+about the same size. The ``pagecache`` table uses incremental compaction (ICS)
+with a space amplification goal of 1.5: when the two largest tiers of its
+SSTables are together more than 1.5 times the size of the largest one, they are
+compacted together. This keeps the cache's disk usage near 1.5 times its
+configured size - and more for short periods, when many pages are cached
+quickly. The ``pagecache_hits`` table is small, so its space amplification
+costs little disk space, and it is only read by full scans, which the cache
+does to choose which pages to evict; reducing its space amplification would
+cost more compaction than it would save scanning. So it uses ICS without a
+space amplification goal, which compacts the least.
+
+For the ``pagecache`` table, leveled compaction (LCS) would keep the disk usage
+lower, near 1.1 times the configured size, but it would rewrite each cached
+page about three times as often as ICS does - and the cache writes a page
+whenever a read misses it. So ICS is the better choice for most workloads,
+which miss the cache often: it saves CPU, disk bandwidth, and wear of the disk.
+LCS would be the better choice for a cache which is read with a very high hit
+ratio, so it writes little, on a node whose disk space is tight.
+
+The compaction strategy of the cache's tables is not configurable yet: the
+tables of the ``system_cache`` keyspace cannot be altered.
+
+A crash of the node may also leave behind pages which the cache doesn't count:
+the pages cached in about the last minute before the crash, whose rows in
+``pagecache_hits`` were lost while the pages were not. (To limit this, the
+cache flushes its tables once a minute while pages are cached or evicted.) So
+when a node starts after a crash - when no clean shutdown of the cache was
+recorded - each shard reads all of its cached pages in the background, which
+may take minutes in a large cache, and counts again the pages it finds without
+their rows. The node logs when it does so, and how many such pages it found.
+
+So choose the cache's size with care. The size counts the pages in the cache,
+but the cache takes about 1.5 times as much disk space, and more for short
+periods. For example, if the data directory has 1 TB of free space, a cache of
+1 TB - or even of 900 GB - would fill the disk; a cache of about 500 GB leaves
+room for the cache's space amplification, and for some growth of the other
+data on the disk.
+
+If the disk nevertheless fills up, the cache shrinks before the node reaches
+``critical_disk_utilization_level`` (by default 98%), at which it rejects user
+writes and stops all compaction - so that evicting pages could no longer free
+their space. When the disk's utilization is within 5 percentage points of that
+level, the cache stops adding pages, and lowers its limit below what it holds,
+by the space used beyond that point, so that it evicts pages while compaction
+can still free their space; it lowers the limit again, if needed, at most once
+a minute, while compaction frees the space. When the utilization falls 2
+points lower, the cache adds pages again, up to its lowered limit, and when it
+falls 4 points lower, its configured size applies again. The
+``scylla_object_storage_page_cache_capacity_bytes`` metric shows the limit in
+effect, and the node logs when the cache starts and stops shrinking.
+
+Metrics
+-------
+
+The object storage page cache reports these metrics, per shard:
+
+.. list-table::
+   :widths: 40 60
+   :header-rows: 1
+
+   * - Metric
+     - Description
+   * - ``scylla_object_storage_page_cache_hits``
+     - Pages read from the cache. The label ``reads`` separates the reads which
+       may populate the cache (``populating``) from reads with ``BYPASS CACHE``
+       and background reads (``non_populating``).
+   * - ``scylla_object_storage_page_cache_misses``
+     - Pages read from the object store - because they weren't cached, or
+       because they followed a page which wasn't cached, in the same request.
+       Same ``reads`` label.
+   * - ``scylla_object_storage_page_cache_bytes``
+     - Bytes in the cache.
+   * - ``scylla_object_storage_page_cache_capacity_bytes``
+     - The size limit of the cache, or 0 if unlimited.
+   * - ``scylla_object_storage_page_cache_object_reads``,
+       ``scylla_object_storage_page_cache_object_read_bytes``
+     - The requests which reads through the cache sent to the object store, and
+       the bytes they requested. Their ratio is the average size of a request.
+   * - ``scylla_object_storage_page_cache_evictions``
+     - Pages evicted, by ``reason``: because the cache was full (``capacity``),
+       or because their SSTable was deleted (``sstable_deleted``).
+   * - ``scylla_object_storage_page_cache_never_hit_evictions``
+     - Of the pages evicted because the cache was full, those which were never
+       read since they were cached. If they are most of the evictions, the
+       cache fills with pages which are read only once.
+   * - ``scylla_object_storage_page_cache_eviction_age_seconds``
+     - How long a page which isn't read stays in the cache, now that it is
+       full: the cache keeps the pages read more recently than this, and may
+       evict older ones (pages never read since they were cached are evicted
+       first). If it is shorter than the time in which the workload reads data
+       again, a larger cache would save requests. ``0`` before the cache first
+       needed to evict.
+   * - ``scylla_object_storage_page_cache_errors``
+     - Failures of the cache, which didn't fail any read or compaction, by
+       ``operation``: ``read``, ``write``, ``record_hits``, ``evict`` and
+       ``compaction`` (failures to find which data of the compacted SSTables
+       was cached, or to copy pages to the cache), and ``flush`` (failures of
+       memtable flushes to copy pages to the cache), and ``checksum`` (data
+       read from the cache which failed its checksum - its copy on the local
+       disk was corrupt - so it was read again from the object store, and its
+       cached copy replaced).
+   * - ``scylla_object_storage_page_cache_compaction_copies``,
+       ``scylla_object_storage_page_cache_compaction_copied_bytes``
+     - Pages, and their bytes, which compaction copied to the cache, because
+       the data they hold was cached in the SSTables it compacted. The cache
+       holds these copies besides the compacted SSTables' pages until those
+       SSTables are deleted.
+   * - ``scylla_object_storage_page_cache_flush_copies``,
+       ``scylla_object_storage_page_cache_flush_copied_bytes``
+     - Pages, and their bytes, which memtable flushes copied to the cache, as
+       they wrote them.
+   * - ``scylla_object_storage_page_cache_estimated_misses``
+     - The estimated number of misses which the cache would have had if it were
+       a multiple of its average size when full (95% of its limit) - the label
+       ``size``, of ``0.25x``, ``0.5x``, ``1x``, ``2x``, ``4x`` and ``8x``.
+       Divided by the pages which were read (``hits`` plus ``misses``, with
+       ``reads="populating"``), it is the estimated miss ratio of that size: if
+       it is much lower for ``2x`` than for ``1x``, a cache twice as large would
+       save many requests, and if it is about the same for ``0.5x`` as for
+       ``1x``, a cache half as large would be about as effective. The estimate
+       is of an LRU cache, which may change its misses with its size more than
+       this cache does. It samples the pages which reads read, as described in
+       ``docs/dev/object_storage_page_cache.md``.
+   * - ``scylla_object_storage_page_cache_unrecorded_hits``
+     - Hits of pages which weren't recorded, because too many recordings of
+       hits were in progress. Unrecorded hits make the choice of pages to evict
+       less accurate.
+   * - ``scylla_object_storage_page_cache_hit_writes_in_progress``
+     - Hits of pages which are being recorded, in the background: at most 1000
+       on a shard, beyond which hits aren't recorded (see ``unrecorded_hits``).
+       Exported only while it isn't zero.
+   * - ``scylla_object_storage_page_cache_unwritten_pages``
+     - Pages which weren't cached, because the memory in which the cache's
+       tables are written - the memory of user writes - was full: the cache
+       doesn't make reads, flushes or compactions wait for it. Many unwritten pages mean that writes
+       are faster than memtables are flushed, or that the cache's disk is full.
+       Pages aren't cached either while the local disk is almost full.
+   * - ``scylla_object_storage_page_cache_overflow_unwritten_pages``
+     - Pages which weren't cached because the cache was more than 10% over its
+       limit: pages were added faster than they were evicted, usually by a
+       scan without ``BYPASS CACHE``. Not caching them keeps such a scan from
+       evicting the pages which other reads use.
+   * - ``scylla_object_storage_page_cache_bypasses``
+     - Reads of SSTables of keyspaces with the object storage page cache which
+       didn't use it, by ``reason``: of a duplicate of an SSTable's index for
+       resharding (``dup``), and of an SSTable transformed by a file I/O
+       extension in a way which prevents it (``transform``). They are expected
+       to be rare.
+
+The ``errors``, ``bypasses`` and ``overflow_unwritten_pages`` metrics, and those
+of caching on flush, are reported only once they aren't zero.
+
+When per-table metrics are enabled (``enable_keyspace_column_family_metrics``),
+each table also reports its own ``scylla_column_family_page_cache_hits``,
+``scylla_column_family_page_cache_misses``,
+``scylla_column_family_page_cache_object_reads`` and
+``scylla_column_family_page_cache_object_read_bytes``.
+
+The object storage client's own metrics, such as
+``scylla_object_storage_total_read_requests``, count all of the requests which
+the node sends to the object store, including those which don't go through the
+cache.
+
 .. _object-storage-limitations:
 
 Object storage keyspaces: status and limitations
@@ -539,8 +815,10 @@ without an error, and their behavior there is undefined and untested.
 
 Object-storage keyspaces target archival workloads: data that is queried
 infrequently and benefits from object-storage pricing. Read latency is
-substantially higher than on local disks, and there is no local disk cache, so
-the cost of a read scales with the number of SSTables it touches.
+substantially higher than on local disks, and unless the experimental
+:ref:`object storage page cache <admin-object-storage-disk-cache>` is enabled,
+there is no local disk cache, so the cost of a read scales with the number of
+SSTables it touches.
 
 Supported
 =========
