@@ -482,6 +482,17 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_failed_refill_fails_the_waiters) {
     w2.get();
 }
 
+// Checks that a pool whose capacity is not larger than its two reserves together cannot be made,
+// because a normal write could never take a segment from it. That is an internal error, which does
+// not abort the test here.
+SEASTAR_THREAD_TEST_CASE(test_segment_pool_capacity_must_exceed_the_reserves) {
+    seastar::testing::scoped_no_abort_on_internal_error no_abort;
+    test_allocator ta(4);
+    BOOST_REQUIRE_THROW(segment_pool({.capacity = 3, .compaction_reserve = 2, .separator_reserve = 1}, ta.alloc), std::runtime_error);
+    segment_pool p({.capacity = 4, .compaction_reserve = 2, .separator_reserve = 1}, ta.alloc);
+    BOOST_REQUIRE_EQUAL(p.size(), 0);
+}
+
 // Checks that a call to take() after the pool stopped fails at once, and that a consumer that waits
 // when the pool stops fails. Both are internal errors, which do not abort the test here.
 SEASTAR_THREAD_TEST_CASE(test_segment_pool_take_after_stop_fails) {
