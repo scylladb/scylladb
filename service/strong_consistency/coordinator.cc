@@ -817,23 +817,23 @@ auto coordinator::mutate(schema_ptr schema,
         ts_with_term = nullptr;
 
         if (!group.ctx()) {
-    auto op_result_future = co_await coroutine::as_future(
-            create_operation_ctx(*schema, token, cl, aoe.abort_source(), true, trace_state));
+            auto op_result_future = co_await coroutine::as_future(
+                    create_operation_ctx(*schema, token, cl, aoe.abort_source(), true, trace_state));
 
-    if (op_result_future.failed()) {
-        co_await coroutine::return_exception_ptr(filter_error(std::move(op_result_future).get_exception()));
-    }
+            if (op_result_future.failed()) {
+                co_await coroutine::return_exception_ptr(filter_error(std::move(op_result_future).get_exception()));
+            }
 
-    auto op_result = std::move(op_result_future).get();
+            auto op_result = std::move(op_result_future).get();
 
-    if (auto* redirect = get_if<need_redirect>(&op_result)) {
-        // A redirected request is timed where it is executed.
-        mark_write_latency.cancel();
-        co_return std::move(*redirect);
-    }
-    group.resolve(std::move(get<operation_ctx>(op_result)));
-    op = group.ctx();
-    table_stats = op->raft_server.table_stats();
+            if (auto* redirect = get_if<need_redirect>(&op_result)) {
+                // A redirected request is timed where it is executed.
+                mark_write_latency.cancel();
+                co_return std::move(*redirect);
+            }
+            group.resolve(std::move(get<operation_ctx>(op_result)));
+            op = group.ctx();
+            table_stats = op->raft_server.table_stats();
         }
 
         co_await utils::get_local_injector().inject("sc_coordinator_wait_before_begin_mutate",
@@ -1092,27 +1092,27 @@ auto coordinator::query(schema_ptr schema,
         }
 
         if (!group.ctx()) {
-    auto op_result_future = co_await coroutine::as_future(create_operation_ctx(
-        *schema,
-        token,
-        cl,
-        aoe.abort_source(),
-        rtype == read_type::linearizable,
-        trace_state));
+            auto op_result_future = co_await coroutine::as_future(create_operation_ctx(
+                *schema,
+                token,
+                cl,
+                aoe.abort_source(),
+                rtype == read_type::linearizable,
+                trace_state));
 
-    if (op_result_future.failed()) {
-        co_await coroutine::return_exception_ptr(filter_error(std::move(op_result_future).get_exception()));
-    }
+            if (op_result_future.failed()) {
+                co_await coroutine::return_exception_ptr(filter_error(std::move(op_result_future).get_exception()));
+            }
 
-    auto op_result = std::move(op_result_future).get();
+            auto op_result = std::move(op_result_future).get();
 
-    if (auto* redirect = get_if<need_redirect>(&op_result)) {
-        // A redirected request is timed where it is executed.
-        mark_read_latency.cancel();
-        co_return std::move(*redirect);
-    }
-    group.resolve(std::move(get<operation_ctx>(op_result)));
-    table_stats = group.ctx()->raft_server.table_stats();
+            if (auto* redirect = get_if<need_redirect>(&op_result)) {
+                // A redirected request is timed where it is executed.
+                mark_read_latency.cancel();
+                co_return std::move(*redirect);
+            }
+            group.resolve(std::move(get<operation_ctx>(op_result)));
+            table_stats = group.ctx()->raft_server.table_stats();
         }
         auto& op = *group.ctx();
 
