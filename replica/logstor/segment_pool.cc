@@ -164,7 +164,7 @@ future<> segment_pool::refill() {
             fail_waiters(std::move(ex));
             // The usual result of the wait is the timeout, and the loop continues after any result,
             // so ignore it.
-            const auto retry_time = timer<>::clock::now() + refill_retry_delay;
+            const auto retry_time = timer<>::clock::now() + _cfg.refill_retry_delay;
             while (!_stopping) {
                 auto wait_f = co_await coroutine::as_future(wait_for_signal(_refill_needed, retry_time));
                 if (wait_f.failed()) {
