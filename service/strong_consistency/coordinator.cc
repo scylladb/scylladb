@@ -1038,10 +1038,10 @@ auto coordinator::query(schema_ptr schema,
     table_stats = group.ctx()->raft_server.table_stats();
 
     while (true) {
-            // See mutate() for why the deadline is checked here.
-            if (auto ex = check_aborted(aoe, timeout)) {
-                co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
-            }
+        // See mutate() for why the deadline is checked here.
+        if (auto ex = check_aborted(aoe, timeout)) {
+            co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
+        }
         auto& op = *group.ctx();
 
         if (rtype != read_type::linearizable) {
@@ -1049,55 +1049,55 @@ auto coordinator::query(schema_ptr schema,
         }
 
         // For linearizable reads we may need to forward to the raft leader.
-            auto disposition = op.raft_server.begin_read(aoe.abort_source());
-            if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
-                if (group.handed_off()) {
-                    // The child serves a handed-off read only on the node which leads the parent, so we
-                    // do not forward it.
-                    logger.debug("query(): got not_a_leader {}, table {}.{}, tablet {}, handoff_group {}",
-                        *not_a_leader, schema->ks_name(), schema->cf_name(), op.replicas.tablet_id(), op.replicas.group_id());
-                    co_await coroutine::return_exception_ptr(filter_error(std::make_exception_ptr(*not_a_leader)));
-                }
-                const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};
-                const auto* target = op.replicas.find_replica(leader_host_id);
-                if (!target) {
-                    // A leader outside the serving set: a replica a migration demoted,
-                    // leading for one commit. Forget it and wait for the next one; see
-                    // mutate().
-                    logger.debug("query(): table {}.{}, tablet {}, reported leader {} cannot be the leader{}, "
-                        "waiting for a new leader",
-                        schema->ks_name(), schema->cf_name(), op.replicas.tablet_id(), leader_host_id,
-                        op.replicas.stage_suffix());
-                    tracing::trace(trace_state, "The reported leader {} can't lead{}, waiting for a new leader",
-                        leader_host_id, op.replicas.stage_suffix());
-
-                    ++get_stats().read_retries_stale_leader;
-                    future<> f = co_await coroutine::as_future(
-                            op.raft_server.server().wait_for_leader(&aoe.abort_source(), true));
-                    if (f.failed()) {
-                        co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
-                    }
-                    continue;
-                }
-                tracing::trace(trace_state, "This replica doesn't lead raft group {}, redirecting to the leader {}",
-                        op.replicas.group_id(), *target);
-                // A redirected request is timed where it is executed.
-                mark_read_latency.cancel();
-                co_return redirect_to_leader(*target, _groups_manager, op.replicas.group_id());
+        auto disposition = op.raft_server.begin_read(aoe.abort_source());
+        if (const auto* not_a_leader = get_if<raft::not_a_leader>(&disposition)) {
+            if (group.handed_off()) {
+                // The child serves a handed-off read only on the node which leads the parent, so we
+                // do not forward it.
+                logger.debug("query(): got not_a_leader {}, table {}.{}, tablet {}, handoff_group {}",
+                    *not_a_leader, schema->ks_name(), schema->cf_name(), op.replicas.tablet_id(), op.replicas.group_id());
+                co_await coroutine::return_exception_ptr(filter_error(std::make_exception_ptr(*not_a_leader)));
             }
-            if (auto* wait_for_leader = get_if<raft_server::need_wait_for_leader>(&disposition)) {
-                ++get_stats().read_retries_wait_for_leader;
-                if (trace_state) {
-                    tracing::trace(trace_state, "Waiting for a leader of raft group {}: no leader is known, this replica is {} of its configuration",
-                            op.replicas.group_id(),
-                            op.raft_server.server().get_configuration().contains(op.raft_server.server().id()) ? "a member" : "not a member");
-                }
-                future<> f = co_await coroutine::as_future(std::move(wait_for_leader->future));
+            const auto leader_host_id = locator::host_id{not_a_leader->leader.uuid()};
+            const auto* target = op.replicas.find_replica(leader_host_id);
+            if (!target) {
+                // A leader outside the serving set: a replica a migration demoted,
+                // leading for one commit. Forget it and wait for the next one; see
+                // mutate().
+                logger.debug("query(): table {}.{}, tablet {}, reported leader {} cannot be the leader{}, "
+                    "waiting for a new leader",
+                    schema->ks_name(), schema->cf_name(), op.replicas.tablet_id(), leader_host_id,
+                    op.replicas.stage_suffix());
+                tracing::trace(trace_state, "The reported leader {} can't lead{}, waiting for a new leader",
+                    leader_host_id, op.replicas.stage_suffix());
+
+                ++get_stats().read_retries_stale_leader;
+                future<> f = co_await coroutine::as_future(
+                        op.raft_server.server().wait_for_leader(&aoe.abort_source(), true));
                 if (f.failed()) {
                     co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
                 }
                 continue;
             }
+            tracing::trace(trace_state, "This replica doesn't lead raft group {}, redirecting to the leader {}",
+                    op.replicas.group_id(), *target);
+            // A redirected request is timed where it is executed.
+            mark_read_latency.cancel();
+            co_return redirect_to_leader(*target, _groups_manager, op.replicas.group_id());
+        }
+        if (auto* wait_for_leader = get_if<raft_server::need_wait_for_leader>(&disposition)) {
+            ++get_stats().read_retries_wait_for_leader;
+            if (trace_state) {
+                tracing::trace(trace_state, "Waiting for a leader of raft group {}: no leader is known, this replica is {} of its configuration",
+                        op.replicas.group_id(),
+                        op.raft_server.server().get_configuration().contains(op.raft_server.server().id()) ? "a member" : "not a member");
+            }
+            future<> f = co_await coroutine::as_future(std::move(wait_for_leader->future));
+            if (f.failed()) {
+                co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
+            }
+            continue;
+        }
 
         co_await utils::get_local_injector().inject("sc_coordinator_wait_before_query_read_barrier",
             utils::wait_for_message(5min));
