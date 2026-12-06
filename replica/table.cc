@@ -2099,17 +2099,12 @@ table::add_new_sstables_and_update_cache(std::vector<sstables::shared_sstable> n
 future<>
 table::update_cache(compaction_group& cg, lw_shared_ptr<memtable> m, std::vector<sstables::shared_sstable> ssts) {
     auto permit = co_await seastar::get_units(_sstable_set_mutation_sem, 1);
-    mutation_source_opt ms_opt;
-    if (ssts.size() == 1) {
-        ms_opt = ssts.front()->as_mutation_source();
-    } else {
-        std::vector<mutation_source> sources;
-        sources.reserve(ssts.size());
-        for (auto& sst : ssts) {
-            sources.push_back(sst->as_mutation_source());
-        }
-        ms_opt = make_combined_mutation_source(std::move(sources));
+    std::vector<mutation_source> sources;
+    sources.reserve(ssts.size());
+    for (auto& sst : ssts) {
+        sources.push_back(sst->as_mutation_source());
     }
+    mutation_source_opt ms_opt = make_combined_mutation_source(std::move(sources));
     // The adder captures its state by reference from this coroutine frame
     // so that a fresh one can be made for the invalidate() fallback below
     // if update() fails; the one passed to update() is consumed by it.

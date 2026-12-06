@@ -1205,6 +1205,9 @@ mutation_source make_empty_mutation_source() {
 }
 
 mutation_source make_combined_mutation_source(std::vector<mutation_source> addends) {
+    if (addends.size() == 1) {
+        return std::move(addends.front());
+    }
     return mutation_source([addends = std::move(addends)] (schema_ptr s,
             reader_permit permit,
             const dht::partition_range& pr,
