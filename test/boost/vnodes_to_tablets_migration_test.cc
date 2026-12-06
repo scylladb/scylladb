@@ -1464,4 +1464,58 @@ SEASTAR_TEST_CASE(test_block_enabling_cdc_while_preparation_is_queued) {
     });
 }
 
+// Dropping a CDC log table during the migration, with its base table or on its own,
+// drops its tablet map and its stream state.
+SEASTAR_TEST_CASE(test_drop_cdc_tables_in_migrating_keyspace) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const sstring ks = "test_migration_ks";
+        create_vnode_keyspace_with_table(e, ks);
+        e.execute_cql(format("CREATE TABLE {}.t2 (pk int PRIMARY KEY, v int)", ks)).get();
+        std::vector<table_id> log_ids;
+        for (const auto& table : {"t", "t2"}) {
+            e.execute_cql(format("ALTER TABLE {}.{} WITH cdc = {{'enabled': true}}", ks, table)).get();
+            log_ids.push_back(e.local_db().find_schema(ks, cdc::log_name(table))->id());
+        }
+        wait_for_published_cdc_generations(e);
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+
+        e.execute_cql(format("DROP TABLE {}.t", ks)).get();
+        // Disabling CDC detaches the log table, which can then be dropped on its own.
+        e.execute_cql(format("ALTER TABLE {}.t2 WITH cdc = {{'enabled': false}}", ks)).get();
+        e.execute_cql(format("DROP TABLE {}.{}", ks, cdc::log_name("t2"))).get();
+
+        const auto tmptr = e.local_db().get_shared_token_metadata().get();
+        for (auto log_id : log_ids) {
+            BOOST_REQUIRE(!tmptr->tablets().has_tablet_map(log_id));
+            assert_that(e.execute_cql(format("SELECT stream_id FROM system.cdc_streams_state WHERE table_id = {}", log_id)).get())
+                    .is_rows().is_empty();
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+                BOOST_REQUIRE(!e.get_cdc_generation_service().invoke_on(shard, [log_id] (cdc::generation_service& svc) {
+                    return svc.get_cdc_metadata().get_all_tablet_streams().contains(log_id);
+                }).get());
+            }
+        }
+        // The stream GC looks up the table of every stream state it finds.
+        utils::chunked_vector<canonical_mutation> muts;
+        e.get_cdc_generation_service().local().garbage_collect_cdc_streams(muts, api::new_timestamp()).get();
+        BOOST_REQUIRE(muts.empty());
+    });
+}
+
+// The CDC log table of the last base table of a migrating keyspace goes with it, so it
+// doesn't make the base table droppable.
+SEASTAR_TEST_CASE(test_drop_last_cdc_table_in_migrating_keyspace) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const sstring ks = "test_migration_ks";
+        create_vnode_keyspace_with_table(e, ks);
+        e.execute_cql(format("ALTER TABLE {}.t WITH cdc = {{'enabled': true}}", ks)).get();
+        wait_for_published_cdc_generations(e);
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+
+        BOOST_REQUIRE_EXCEPTION(e.execute_cql(format("DROP TABLE {}.t", ks)).get(),
+                exceptions::invalid_request_exception, exception_predicate::message_contains("last table"));
+        BOOST_REQUIRE(e.local_db().has_schema(ks, cdc::log_name("t")));
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()
