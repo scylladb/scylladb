@@ -160,18 +160,25 @@ public:
         write_dead(b, timestamp, deletion_time);
         return b;
     }
+    // Writes a live cell to out, a writer which managed_bytes::build() passes
+    // to its callback.
+    template <typename Out, FragmentRange Buffer>
+    static void write_live_to(Out& out, api::timestamp_type timestamp, const Buffer& value) {
+        write<int8_t>(out, LIVE_FLAG);
+        write<api::timestamp_type>(out, timestamp);
+        for (auto frag : value) {
+            write_fragmented(out, single_fragmented_view(frag));
+        }
+    }
     template <FragmentRange Buffer>
     static void write_live(atomic_cell_value_mutable_view b, api::timestamp_type timestamp, const Buffer& value) {
-        auto value_offset = flags_size + timestamp_size;
-        b[0] = LIVE_FLAG;
-        set_field(b, timestamp_offset, timestamp);
-        set_value(b, value_offset, value);
+        write_live_to(b, timestamp, value);
     }
     template <FragmentRange Buffer>
     static managed_bytes make_live(api::timestamp_type timestamp, const Buffer& value) {
-        managed_bytes b(managed_bytes::initialized_later(), live_serialized_size(value.size_bytes()));
-        write_live(b, timestamp, value);
-        return b;
+        return managed_bytes::build(live_serialized_size(value.size_bytes()), [&] (auto& out) {
+            write_live_to(out, timestamp, value);
+        });
     }
     static managed_bytes make_live_counter_update(api::timestamp_type timestamp, int64_t value) {
         auto value_offset = flags_size + timestamp_size;

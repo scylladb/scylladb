@@ -114,6 +114,26 @@ with_column_family(schema_ptr s, replica::column_family::config cfg, sstables::s
     }
 }
 
+SEASTAR_THREAD_TEST_CASE(test_atomic_cell_live_value_sizes) {
+    // Covers cells which fit inline and cells which do not.
+    auto random = tests::random::get_bytes(16);
+    for (auto ts : {api::timestamp_type(0), api::timestamp_type(0x0102030405060708), api::min_timestamp, api::max_timestamp}) {
+        for (size_t size = 0; size <= 8; ++size) {
+            auto value = bytes_view(random).substr(0, size);
+            auto cell = atomic_cell::make_live(*bytes_type, ts, value);
+            auto moved = std::move(cell);
+            atomic_cell copy(*bytes_type, moved);
+            for (auto& c : {std::cref(moved), std::cref(copy)}) {
+                BOOST_REQUIRE(c.get().is_live());
+                BOOST_REQUIRE(!c.get().is_live_and_has_ttl());
+                BOOST_REQUIRE(!c.get().is_counter_update());
+                BOOST_REQUIRE_EQUAL(c.get().timestamp(), ts);
+                BOOST_REQUIRE_EQUAL(to_bytes(c.get().value()), bytes(value));
+            }
+        }
+    }
+}
+
 SEASTAR_TEST_CASE(test_mutation_is_applied) {
     return seastar::async([] {
         tests::reader_concurrency_semaphore_wrapper semaphore;
