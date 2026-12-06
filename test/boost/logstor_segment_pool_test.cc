@@ -11,7 +11,6 @@
 #include <chrono>
 #include <limits>
 #include <stdexcept>
-#include <variant>
 #include <vector>
 
 #include <seastar/core/abort_source.hh>
@@ -60,23 +59,17 @@ struct test_opener final : segment_allocator::segment_opener {
     }
 };
 
-// Returns the segment of an allocation, and fails the test if the allocation did not give a
-// segment.
-seg_ptr segment_of(segment_allocator::allocate_result result) {
-    BOOST_REQUIRE(std::holds_alternative<seg_ptr>(result));
-    return std::get<seg_ptr>(std::move(result));
-}
-
 struct test_allocator {
     test_opener opener;
     segment_allocator alloc;
+    abort_source as;
 
     explicit test_allocator(uint64_t configured_segment_count)
         : alloc(configured_segment_count, opener)
     {}
 
     seg_ptr allocate() {
-        return segment_of(alloc.allocate().get());
+        return alloc.allocate(as).get();
     }
 };
 
@@ -143,13 +136,13 @@ SEASTAR_THREAD_TEST_CASE(test_segment_allocator_allocates_new_then_free_then_wai
     BOOST_REQUIRE_EQUAL(s1->id().value, 1);
     BOOST_REQUIRE_EQUAL(ta.alloc.new_count(), 0);
 
-    auto waiting = ta.alloc.allocate();
+    auto waiting = ta.alloc.allocate(ta.as);
     BOOST_REQUIRE(!waiting.available());
 
     auto id0 = s0->id();
     s0 = nullptr;
     BOOST_REQUIRE(ta.alloc.free(id0));
-    BOOST_REQUIRE_EQUAL(segment_of(waiting.get())->id().value, 0);
+    BOOST_REQUIRE_EQUAL(waiting.get()->id().value, 0);
     BOOST_REQUIRE_EQUAL(ta.alloc.free_count(), 0);
 }
 
@@ -206,7 +199,7 @@ SEASTAR_THREAD_TEST_CASE(test_segment_allocator_uses_a_free_segment_when_the_new
 SEASTAR_THREAD_TEST_CASE(test_segment_allocator_fails_when_the_new_segment_fails_and_nothing_is_free) {
     test_allocator ta(2);
     ta.opener.fail_open = true;
-    BOOST_REQUIRE_THROW(ta.alloc.allocate().get(), std::runtime_error);
+    BOOST_REQUIRE_THROW(ta.allocate(), std::runtime_error);
     BOOST_REQUIRE_EQUAL(ta.alloc.new_count(), 2);
 }
 
@@ -219,20 +212,27 @@ SEASTAR_THREAD_TEST_CASE(test_segment_allocator_returns_a_free_segment_whose_ope
     ta.alloc.free(id0);
 
     ta.opener.fail_open = true;
-    BOOST_REQUIRE_THROW(ta.alloc.allocate().get(), std::runtime_error);
+    BOOST_REQUIRE_THROW(ta.allocate(), std::runtime_error);
     BOOST_REQUIRE_EQUAL(ta.alloc.free_count(), 1);
     ta.opener.fail_open = false;
     BOOST_REQUIRE_EQUAL(ta.allocate()->id().value, 0);
 }
 
-// Checks that stop_waiting() ends a wait for a free segment, and the waits after it.
-SEASTAR_THREAD_TEST_CASE(test_segment_allocator_stop_waiting_ends_the_wait) {
-    test_allocator ta(0);
-    auto waiting = ta.alloc.allocate();
+// Checks that an abort ends a wait for a free segment, and that a later allocation with the aborted
+// source fails at once if it must wait, but gives a segment that it can give without a wait.
+SEASTAR_THREAD_TEST_CASE(test_segment_allocator_abort_ends_the_wait) {
+    test_allocator ta(1);
+    auto s0 = ta.allocate();
+    auto waiting = ta.alloc.allocate(ta.as);
     BOOST_REQUIRE(!waiting.available());
-    ta.alloc.stop_waiting();
-    BOOST_REQUIRE(std::holds_alternative<segment_allocator::stopped>(waiting.get()));
-    BOOST_REQUIRE(std::holds_alternative<segment_allocator::stopped>(ta.alloc.allocate().get()));
+    ta.as.request_abort();
+    BOOST_REQUIRE_THROW(waiting.get(), abort_requested_exception);
+    BOOST_REQUIRE_THROW(ta.allocate(), abort_requested_exception);
+
+    auto id0 = s0->id();
+    s0 = nullptr;
+    ta.alloc.free(id0);
+    BOOST_REQUIRE_EQUAL(ta.allocate()->id().value, 0);
 }
 
 // Checks that the allocator takes a new segment before a free segment when it can use both, which
