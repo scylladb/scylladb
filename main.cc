@@ -2256,7 +2256,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             checkpoint(stop_signal, "starting Raft Group Registry service");
             raft_gr.invoke_on_all(&service::raft_group_registry::start).get();
 
-            api::set_server_raft(ctx, raft_gr).get();
+            api::set_server_raft(ctx, raft_gr, groups_manager).get();
             auto stop_raft_api = defer_verbose_shutdown("Raft API", [&ctx] {
                 api::unset_server_raft(ctx).get();
             });
