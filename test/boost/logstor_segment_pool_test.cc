@@ -8,6 +8,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <chrono>
 #include <limits>
 #include <stdexcept>
 #include <variant>
@@ -461,7 +462,7 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_serves_many_waiting_compactions) {
 // Checks that a failed refill fails the consumers that wait at that time, and that a consumer that
 // starts to wait after it waits for the next attempt.
 SEASTAR_THREAD_TEST_CASE(test_segment_pool_failed_refill_fails_the_waiters) {
-    test_pool tp(2, {.capacity = 2, .compaction_reserve = 1});
+    test_pool tp(2, {.capacity = 2, .compaction_reserve = 1, .refill_retry_delay = std::chrono::milliseconds(10)});
     auto n = tp.take_now(write_source::normal);
     auto c = tp.take_now(write_source::compaction);
     auto w1 = tp.p.take(write_source::normal);
@@ -472,7 +473,8 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_failed_refill_fails_the_waiters) {
     BOOST_REQUIRE(eventually_true([&] { return w1.available() && cw.available(); }));
     BOOST_REQUIRE_THROW(w1.get(), std::runtime_error);
     BOOST_REQUIRE_THROW(cw.get(), std::runtime_error);
-    BOOST_REQUIRE_EQUAL(tp.p.get_stats().refill_failures, 1);
+    // The refill tries again after each short delay, so it can fail again before this check.
+    BOOST_REQUIRE_GE(tp.p.get_stats().refill_failures, 1);
 
     auto w2 = tp.p.take(write_source::compaction);
     BOOST_REQUIRE(!w2.available());
@@ -527,7 +529,7 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_refill_survives_allocation_failures) 
         }
     };
     for (uint64_t round = 0; ; ++round) {
-        test_pool tp(2, {.capacity = 2});
+        test_pool tp(2, {.capacity = 2, .refill_retry_delay = std::chrono::milliseconds(10)});
         auto freed = tp.take_now(write_source::normal);
         let_the_refill_run();
 
