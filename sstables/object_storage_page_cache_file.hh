@@ -44,4 +44,10 @@ namespace sstables {
 file make_page_cached_file(object_storage_page_cache& cache, sstable_id sst, component_type component, file underlying,
         populate_disk_cache populate);
 
+// Returns a seastar::file which reads the given file - a component's file on
+// the object store - and counts each of its reads as a request to the object
+// store, in the cache's statistics: for a reader which reads the pages which
+// aren't cached through a file of its own (see make_page_cached_chunk_source()).
+file make_object_read_counting_file(object_storage_page_cache& cache, file underlying);
+
 } // namespace sstables
