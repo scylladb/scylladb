@@ -18,6 +18,7 @@
 
 #include "reader_permit.hh"
 #include "sstables/consumer.hh"
+#include "sstables/data_rereader.hh"
 #include "sstables/framed_chunk.hh"
 #include "sstables/sstable_position.hh"
 #include "sstables/types_fwd.hh"
@@ -77,7 +78,9 @@ public:
 //
 // The cursor verifies the checksum of each chunk that it loads. If it was
 // given a digest, and it loads every chunk of the file in order, it also
-// verifies the whole-file digest.
+// verifies the whole-file digest. If it was given a data_rereader, it reads a
+// chunk which fails its checksum again with it, and fails only if the chunk
+// fails its checksum again.
 class decompressing_cursor final : public data_consumer::continuous_data_consumer_input_stream {
     struct chunk {
         // The position of the chunk in Data.db.
@@ -91,6 +94,7 @@ class decompressing_cursor final : public data_consumer::continuous_data_consume
     framed_chunk_codec _codec;
     const compressor& _compressor;
     reader_permit _permit;
+    data_rereader _reread;
     uint64_t _compressed_file_length;
     reader_position_tracker _stream_position;
     // The end of the range. The source can end with the chunk that contains
@@ -116,9 +120,12 @@ class decompressing_cursor final : public data_consumer::continuous_data_consume
     // Loads the chunk at _stream_position. A forward read needs no data past
     // `end`, or past _end if `end` is not given.
     future<> load_chunk(framed_chunk_source::direction dir, std::optional<sstable_position> end);
-    // Verifies the checksum of `chunk`, the chunk at _stream_position, and
-    // adds it to the digest.
-    void verify_chunk(const framed_chunk& chunk);
+    // Verifies the checksum of `chunk`, which starts at chunk_start, and adds
+    // it to the digest. If it fails its checksum, it is read again with
+    // _reread, if given, into `reread`, which then holds the returned chunk's
+    // bytes.
+    future<framed_chunk> verified_chunk(uint64_t chunk_start, framed_chunk chunk,
+            std::optional<temporary_buffer<char>>& reread);
     // Decompresses `chunk`, the chunk at _stream_position, into memory paid by
     // `units`, and makes it the loaded chunk.
     void install_chunk(const framed_chunk& chunk, reader_permit::resource_units units);
@@ -130,7 +137,7 @@ class decompressing_cursor final : public data_consumer::continuous_data_consume
 public:
     decompressing_cursor(std::unique_ptr<framed_chunk_source> source, framed_chunk_codec codec,
             const compressor& compressor, reader_permit permit, uint64_t compressed_file_length,
-            disk_read_range range, std::optional<uint32_t> digest);
+            disk_read_range range, std::optional<uint32_t> digest, data_rereader reread = {});
 
     // Moves the cursor to `pos`, in either direction. Keeps the loaded chunk if
     // `pos` is in it.
@@ -168,7 +175,7 @@ std::unique_ptr<decompressing_cursor>
 make_decompressing_cursor(decompressing_cursor_source_opener open_source,
         disk_read_range range, const compressor& compressor,
         const framed_chunk_codec& codec, uint64_t compressed_file_length,
-        reader_permit permit, std::optional<uint32_t> digest = std::nullopt);
+        reader_permit permit, std::optional<uint32_t> digest = std::nullopt, data_rereader reread = {});
 
 // Wraps the source of the stored bytes of Data.db which starts at the given
 // offset (see make_decompressing_cursor()).
@@ -176,9 +183,10 @@ using decompressing_cursor_source_wrapper = noncopyable_function<data_source(dat
 
 // Reads `range` of `sst`'s Data.db forward, with the given options - through
 // the object storage page cache, if the sstable uses it, which the read
-// populates only if `populate` (see populate_disk_cache). If `wrap_source` is
-// given, the cursor reads the stored bytes through the source which it
-// returns.
+// populates only if `populate` (see populate_disk_cache), and then reads a
+// chunk which fails its checksum again from the object store (see
+// make_data_rereader()). If `wrap_source` is given, the cursor reads the
+// stored bytes through the source which it returns.
 std::unique_ptr<decompressing_cursor>
 make_decompressing_cursor(shared_sstable sst, disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state,
@@ -187,7 +195,8 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
 
 // Reads `range` of `sst`'s Data.db in both directions, through a file_cursor
 // - through the object storage page cache, if the sstable uses it, which the
-// read populates only if `populate`.
+// read populates only if `populate`, and then reads a chunk which fails its
+// checksum again from the object store.
 std::unique_ptr<decompressing_cursor>
 make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range range, reader_permit permit,
         tracing::trace_state_ptr trace_state, populate_disk_cache populate = populate_disk_cache::no);
@@ -195,9 +204,11 @@ make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range rang
 // Reads `range` of the Data.db `f`, of size `file_size`, in both directions,
 // through a file_cursor. The cursor doesn't charge the permit for its I/O
 // buffers, so `f` should come from make_tracked_file(). The cursor doesn't
-// close `f`.
+// close `f`. If `reread` is given, a chunk which fails its checksum is read
+// again with it (see data_rereader).
 std::unique_ptr<decompressing_cursor>
 make_bidirectional_decompressing_cursor(file f, uint64_t file_size, disk_read_range range,
-        const compressor& compressor, const framed_chunk_codec& codec, reader_permit permit);
+        const compressor& compressor, const framed_chunk_codec& codec, reader_permit permit,
+        data_rereader reread = {});
 
 } // namespace sstables

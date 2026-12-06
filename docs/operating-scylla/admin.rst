@@ -736,7 +736,10 @@ The object storage page cache reports these metrics, per shard:
        ``operation``: ``read``, ``write``, ``record_hits``, ``evict`` and
        ``compaction`` (failures to find which data of the compacted SSTables
        was cached, or to copy pages to the cache), and ``flush`` (failures of
-       memtable flushes to copy pages to the cache).
+       memtable flushes to copy pages to the cache), and ``checksum`` (data
+       read from the cache which failed its checksum - its copy on the local
+       disk was corrupt - so it was read again from the object store, and its
+       cached copy replaced).
    * - ``scylla_object_storage_page_cache_compaction_copies``,
        ``scylla_object_storage_page_cache_compaction_copied_bytes``
      - Pages, and their bytes, which compaction copied to the cache, because

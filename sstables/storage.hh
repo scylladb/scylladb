@@ -24,6 +24,7 @@
 #include "seastarx.hh"
 #include "sstables/shared_sstable.hh"
 #include "sstables/component_type.hh"
+#include "sstables/data_rereader.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/types.hh"
 #include "locator/host_id.hh"
@@ -219,7 +220,22 @@ public:
     virtual object_storage_page_cache* chunk_page_cache(const sstable&) const {
         return nullptr;
     }
+
+    // Reads the byte range [offset, offset + len) of the sstable's Data again,
+    // for a reader which found that bytes which it read there failed their
+    // checksum (see data_rereader): from the object store, rather than from
+    // the object storage page cache - caching the bytes it reads, so they
+    // replace the cached pages which hold the range, which may be corrupt.
+    // Returns nothing if the sstable's Data isn't read through the cache.
+    virtual future<std::optional<temporary_buffer<char>>> reread_data(sstable& sst, uint64_t offset, uint64_t len,
+            reader_permit permit) const;
 };
+
+// A data_rereader of the sstable's Data (see storage::reread_data()), for its
+// readers which check its checksums - or an empty one if the sstable's reads
+// don't go through the object storage page cache, so that the bytes which
+// fail their checksum came from where the sstable is stored.
+data_rereader make_data_rereader(shared_sstable sst, reader_permit permit);
 
 std::unique_ptr<sstables::storage> make_storage(sstables_manager& manager, schema_ptr schema, const data_dictionary::storage_options& s_opts, sstable_state state);
 future<object_storage_reference_names> list_object_storage_references(object_storage_client& client, sstring bucket, std::string_view prefix, sstable_id sid);

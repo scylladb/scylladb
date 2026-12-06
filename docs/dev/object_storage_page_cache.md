@@ -532,6 +532,19 @@ A failure of the cache never fails a read: a failure to read pages from the
 cache is treated as a miss, and a failure to cache a page or to record a hit
 is logged and ignored.
 
+A cached page is a copy, on the local disk, of bytes which the object store
+holds, and may get corrupt. A reader of the Data which finds that a chunk
+which it read through the cache fails its checksum reads the chunk again from
+the object store (`storage::reread_data()`), replaces the cached pages which
+hold it, and checks the chunk again: it fails, as before, only if the chunk
+fails its checksum again. The `errors` metric counts these, as the operation
+`checksum`. This uses the checksums which the sstables already have, and adds
+none: the checksum of each compressed chunk, which every read checks, and the
+CRC component of an uncompressed sstable, which only the reads which check the
+sstable's integrity check - compaction, scrub and streaming. User reads of an
+uncompressed sstable, and reads of the index components, which have no
+checksums, don't notice a corrupt page.
+
 Nor does the cache make a read wait for it. The cache's tables are written in
 the memory of user writes, in which a write waits when it is full - say,
 because writes are faster than memtables are flushed, or the cache's disk is
