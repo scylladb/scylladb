@@ -1111,12 +1111,16 @@ SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoint_list_is_strict) {
     BOOST_CHECK_EQUAL(endpoints[1].key(), "archive");
     BOOST_CHECK(endpoints[1].is_gs_storage());
     BOOST_CHECK(parse("[]").empty());
+    // An empty GCS address is the standard endpoint, as "default" is.
+    BOOST_CHECK_EQUAL(parse(R"([{"name": "", "type": "gs"}])").size(), 1);
 
     // scylla.yaml skips an entry it cannot decode; here one bad entry fails the whole list.
     for (auto bad : {
             R"({"name": "store", "aws_region": "us-east-1"})",
             R"("store")",
             R"([{"name": "https://s3.us-east-1.amazonaws.com"}])",
+            R"([{"name": "https://", "aws_region": "us-east-1"}])",
+            R"([{"name": "not-an-address", "type": "gs"}])",
             R"([{"name": "store", "uri": "s3.us-east-1.amazonaws.com", "aws_region": "us-east-1"}])",
             R"([{"aws_region": "us-east-1"}])",
             R"([{"name": "store", "type": "gs", "uri": "default"}, {"name": "store", "type": "gs", "uri": "default"}])",
