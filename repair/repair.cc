@@ -660,6 +660,14 @@ void repair::task_manager_module::remove_shard_repair_state(int id) {
     _repairs.erase(id);
 }
 
+void repair::task_manager_module::add_user_repair_pinned_version(tasks::task_id id, locator::token_metadata::version_t version) {
+    _user_repair_pinned_versions.emplace(id, version);
+}
+
+void repair::task_manager_module::remove_user_repair_pinned_version(tasks::task_id id) {
+    _user_repair_pinned_versions.erase(id);
+}
+
 std::vector<int> repair::task_manager_module::get_active() const {
     return _status | std::views::filter([] (auto& x) {
         return x.second == repair_status::RUNNING;
@@ -710,6 +718,20 @@ void repair::task_manager_module::abort_repairs_pinning_stale_versions(locator::
                     rstate->global_repair_id.uuid(), *pinned_version, current_version, rstate->get_keyspace(), rstate->table_names());
             rstate->abort();
         }
+    }
+    // A user-requested repair pins its version before it creates the shard
+    // repair states, for example while it flushes hints and batchlog.
+    for (auto& [task_id, pinned_version] : _user_repair_pinned_versions) {
+        if (pinned_version >= current_version) {
+            continue;
+        }
+        auto it = get_local_tasks().find(task_id);
+        if (it == get_local_tasks().end() || it->second->abort_requested()) {
+            continue;
+        }
+        rlogger.warn("repair[{}]: Aborting repair job because it pins stale token metadata version {} which blocks a topology barrier for version {}",
+                task_id, pinned_version, current_version);
+        it->second->abort();
     }
 }
 
@@ -1577,6 +1599,12 @@ future<> repair_service::run_user_requested_repair(
         repair_uniq_id id) {
     auto& sharded_db = get_db();
     auto& db = sharded_db.local();
+
+    // Lets a topology barrier abort the repair before it creates the shard repair states.
+    _repair_module->add_user_repair_pinned_version(id.uuid(), germs->get().get_token_metadata().get_version());
+    auto remove_pinned_version = defer([this, id] () noexcept {
+        _repair_module->remove_user_repair_pinned_version(id.uuid());
+    });
 
     auto f = co_await coroutine::as_future(_repair_module->run(id, [this, &db, id, keyspace = std::move(keyspace), germs = std::move(germs),
             cfs = std::move(cfs), ranges = std::move(ranges), hosts = std::move(hosts), data_centers = std::move(data_centers), ignore_nodes = std::move(ignore_nodes), &task_as = as, small_table_optimization, ranges_parallelism, task_data = std::move(task_data)] () mutable {
