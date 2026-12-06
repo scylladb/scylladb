@@ -507,6 +507,9 @@ bool object_storage_page_cache_table::over_limit() const noexcept {
 
 future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sstables::component_type component,
         uint64_t offset, temporary_buffer<char> data) {
+    utils::get_local_injector().inject("object_storage_page_cache_put_page", [] {
+        throw std::runtime_error("object_storage_page_cache_put_page: injected error");
+    });
     auto operation = _operations.try_hold();
     if (!operation) {
         // The cache was drained (see drain()). Not caching a page is harmless.
@@ -770,6 +773,9 @@ public:
     {}
 
     virtual future<temporary_buffer<char>> get_page(uint64_t offset) override {
+        utils::get_local_injector().inject("object_storage_page_cache_read_pages", [] {
+            throw std::runtime_error("object_storage_page_cache_read_pages: injected error");
+        });
         if (offset < _from || offset >= _to) {
             co_return temporary_buffer<char>();
         }
@@ -863,6 +869,9 @@ public:
     {}
 
     virtual future<std::optional<page>> get_page_ending_at(uint64_t end) override {
+        utils::get_local_injector().inject("object_storage_page_cache_read_pages", [] {
+            throw std::runtime_error("object_storage_page_cache_read_pages: injected error");
+        });
         end = std::min(end, _to);
         if (end <= _from) {
             co_return std::nullopt;
@@ -971,9 +980,16 @@ future<> object_storage_page_cache_table::record_hits(sstables::sstable_id sst, 
     for (auto offset : offsets) {
         remember_hit(page_key{sst.uuid(), component, uint64_t(offset)});
     }
-    co_await coroutine::parallel_for_each(offsets, [&] (int64_t offset) -> future<> {
-        co_await apply(hits_mutation(this_shard(), sst.uuid(), component_name, offset, std::nullopt, now));
-    });
+    // Recording the hits is only for choosing which pages to evict, so a
+    // failure to record them doesn't fail the read of the pages.
+    try {
+        co_await coroutine::parallel_for_each(offsets, [&] (int64_t offset) -> future<> {
+            co_await apply(hits_mutation(this_shard(), sst.uuid(), component_name, offset, std::nullopt, now));
+        });
+    } catch (...) {
+        static thread_local logging::logger::rate_limit rate_limit{std::chrono::minutes(1)};
+        pclogger.log(log_level::warn, rate_limit, "Failed to record hits in the object storage page cache: {}", std::current_exception());
+    }
 }
 
 future<std::vector<sstables::object_storage_page_cache::page_hits>>
