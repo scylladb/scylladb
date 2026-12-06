@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include <fmt/format.h>
+
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/memory.hh>
 #include <seastar/core/on_internal_error.hh>
@@ -95,6 +97,17 @@ future<bool> segment_allocator::wait_for_free_segment() {
         co_await wait_for_signal(_segment_freed);
     }
     co_return _stop_waiting;
+}
+
+segment_pool::segment_pool(config cfg, segment_allocator& allocator)
+    : _allocator(allocator)
+    , _cfg(cfg)
+{
+    if (_cfg.capacity <= _cfg.compaction_reserve + _cfg.separator_reserve) {
+        on_internal_error(logstor_logger, fmt::format("The segment pool capacity {} must be larger than the compaction reserve {} and the separator reserve {} together",
+                _cfg.capacity, _cfg.compaction_reserve, _cfg.separator_reserve));
+    }
+    _segments.reserve(_cfg.capacity);
 }
 
 void segment_pool::start() {
