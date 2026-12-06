@@ -171,12 +171,9 @@ public:
     };
 
     // The pool refers to the allocator, which must outlive it.
-    segment_pool(config cfg, segment_allocator& allocator)
-        : _allocator(allocator)
-        , _cfg(cfg)
-    {
-        _segments.reserve(_cfg.capacity);
-    }
+    // The caller must give a capacity that is larger than the two reserves together, so that a
+    // normal write can take a segment. A capacity that is not larger is an internal error.
+    segment_pool(config cfg, segment_allocator& allocator);
 
     // Starts the refill in the background.
     void start();
