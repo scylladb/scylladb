@@ -3451,7 +3451,7 @@ future<> storage_service::abort_rf_change(utils::UUID request_id) {
             updates.push_back(canonical_mutation(topology_request_tracking_mutation_builder(request_id)
                                 .done("Aborted by user request")
                                 .build()));
-        } else if (std::ranges::contains(_topology_state_machine._topology.ongoing_rf_changes, request_id)) {    // keyspace_rf_change_kind::multi_rf_change
+        } else if (std::ranges::contains(_topology_state_machine._topology.ongoing_rf_changes, request_id)) {    // keyspace_rf_change_kind::multi_rf_change and others
             auto req_entry = co_await _sys_ks.local().get_topology_request_entry(request_id);
             if (!req_entry.error.empty()) {
                 slogger.warn("RF change request with id '{}' was already aborted", request_id);
@@ -3462,6 +3462,10 @@ future<> storage_service::abort_rf_change(utils::UUID request_id) {
                 co_return;
             }
             auto& ks = _db.local().find_keyspace(ks_name);
+            if (!ks.metadata()->next_strategy_options_opt()) {
+                slogger.warn("RF change request with id '{}' already applied the new replication, so it can't be aborted", request_id);
+                co_return;
+            }
             // Check the tablet maps: if any tablet still has a missing replica
             // (i.e., needs extending), we can abort. Otherwise, we're in the
             // replica removal phase and aborting would require a rollback.

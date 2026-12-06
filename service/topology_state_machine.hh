@@ -185,8 +185,9 @@ struct topology {
     // It may happen during altering from numerical RF to rack list.
     std::unordered_set<utils::UUID> paused_rf_change_requests;
 
-    // The ids of ongoing RF change requests.
-    // Here we keep the ids only for rf-changes using rack_lists.
+    // The ids of ongoing RF change requests that wait for tablet rebuilds.
+    // A multi-RF change keeps its target in the next replication of the keyspace.
+    // Any other RF change applied its replication already and waits for its rebuilds to end.
     std::unordered_set<utils::UUID> ongoing_rf_changes;
 
     // Set of request IDs for ongoing restore requests. The topology coordinator

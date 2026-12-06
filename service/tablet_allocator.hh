@@ -468,6 +468,10 @@ future<bool> requires_rack_list_colocation(
         db::system_keyspace* sys_ks,
         utils::UUID request_id);
 
+/// Returns true when a tablet of the keyspace has a rebuild that adds or removes a replica.
+/// A rebuild that replaces a replica of a leaving node keeps the replica count.
+future<bool> has_rf_change_rebuilds(const locator::tablet_metadata& tablets, const data_dictionary::keyspace_metadata& ksm);
+
 bool rf_count_per_dc_equals(const locator::replication_strategy_config_options& current, const locator::replication_strategy_config_options& next);
 std::unordered_map<sstring, std::vector<sstring>> subtract_replication(const std::unordered_map<sstring, std::vector<sstring>>& left, const std::unordered_map<sstring, std::vector<sstring>>& right);
 

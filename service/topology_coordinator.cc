@@ -1551,10 +1551,17 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                                 updates.add_large(std::move(m));
                             }
 
-                            updates.add(tbuilder_with_request_drop().build());
-                            updates.add(topology_request_tracking_mutation_builder(req_id)
-                                                        .done()
-                                                        .build());
+                            if (_feature_service.rf_change_done_after_rebuilds && !tables_with_mvs.empty()) {
+                                // The load balancer marks the request done when the rebuilds end.
+                                topology_mutation_builder tbuilder = tbuilder_with_request_drop();
+                                tbuilder.start_rf_change_migrations(req_id);
+                                updates.add(tbuilder.build());
+                            } else {
+                                updates.add(tbuilder_with_request_drop().build());
+                                updates.add(topology_request_tracking_mutation_builder(req_id)
+                                                            .done()
+                                                            .build());
+                            }
                             break;
                         }
                         case keyspace_rf_change_kind::conversion_to_rack_list: {
@@ -2376,7 +2383,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                            completion.request_id, completion.ks_name, completion.error, props_str);
         }
         sstring error = completion.error;
-        if (_db.has_keyspace(completion.ks_name)) {
+        // A keyspace with no next replication has its new replication already, from the request.
+        if (_db.has_keyspace(completion.ks_name) && _db.find_keyspace(completion.ks_name).metadata()->next_strategy_options_opt()) {
             auto& ks = _db.find_keyspace(completion.ks_name);
             if (error.empty()) {
                 cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{completion.saved_ks_props.begin(), completion.saved_ks_props.end()}};
@@ -2429,6 +2437,34 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         out.add(topology_request_tracking_mutation_builder(abort_info.request_id)
                 .abort(abort_info.error)
                 .build());
+    }
+
+    // Marks done an RF change request whose keyspace was dropped, or that applied its replication
+    // at once and whose rebuilds ended. The load balancer does it too, but a node operation can
+    // preempt the load balancer for long.
+    future<> generate_rebuilt_rf_change_update(group0_update_collector& out, const group0_guard& guard) {
+        auto tmptr = get_token_metadata_ptr();
+        for (const auto& request_id : _topo_sm._topology.ongoing_rf_changes) {
+            auto req_entry = co_await _sys_ks.get_topology_request_entry(request_id);
+            const auto& ks_name = *req_entry.new_keyspace_rf_change_ks_name;
+            sstring error = req_entry.error;
+            if (!_db.has_keyspace(ks_name)) {
+                error = format("Keyspace {} not found", ks_name);
+            } else {
+                const auto ksm = _db.find_keyspace(ks_name).metadata();
+                if (ksm->next_strategy_options_opt() || co_await has_rf_change_rebuilds(tmptr->tablets(), *ksm)) {
+                    continue;
+                }
+            }
+            // One request per command, because each completion overwrites ongoing_rf_changes.
+            generate_rf_change_completion_update(out, guard, rf_change_completion_info{
+                .request_id = request_id,
+                .ks_name = ks_name,
+                .error = std::move(error),
+                .saved_ks_props = req_entry.new_keyspace_rf_change_data.value(),
+            });
+            co_return;
+        }
     }
 
     future<> generate_rf_change_updates(group0_update_collector& out, const group0_guard& guard, const keyspace_rf_change_plan& rf_change_plan) {
@@ -3510,13 +3546,20 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
         bool has_nodes_to_drain = false;
         bool requires_schema_changes = false;
+        bool has_plan_updates = false;
         if (!preempt) {
             auto plan = co_await _tablet_allocator.balance_tablets(get_token_metadata_ptr(), &_topo_sm._topology, &_sys_ks, {}, get_dead_nodes());
             has_nodes_to_drain = plan.has_nodes_to_drain();
             requires_schema_changes = plan.requires_schema_changes();
             if (!drain || plan.has_nodes_to_drain()) {
                 co_await generate_migration_updates(updates, guard, plan);
+                has_plan_updates = true;
             }
+        }
+        if (!has_plan_updates) {
+            // A node operation preempts the load balancer, or runs it only while it drains nodes.
+            // It must not delay an RF change whose rebuilds ended.
+            co_await generate_rebuilt_rf_change_update(updates, guard);
         }
 
         // The updates have to be executed under the same guard which was used to read tablet metadata
