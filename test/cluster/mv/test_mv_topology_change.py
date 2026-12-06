@@ -202,6 +202,46 @@ async def test_mv_write_to_dead_node(manager: ScyllaClusterManager):
         # Otherwise, it is expected to complete in short time.
         await manager.remove_node(servers[0].server_id, servers[-1].server_id, timeout=180)
 
+
+# Reproduces SCYLLADB-6303
+# A remote view update has a 5 minute timeout, and its write response handler
+# pins the token_metadata version of its effective_replication_map until the
+# view replica answers. barrier_and_drain waits for stale versions, so a view
+# replica which does not answer must not block a topology change that long.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_unanswered_view_write_during_topology_change(manager: ScyllaClusterManager):
+    config = {"write_request_timeout_in_ms": 5000}
+    servers = await manager.servers_add(2, config=config)
+    cql, hosts = await manager.get_ready_cql(servers)
+    base_host = next(h for h in hosts if h.address == str(servers[0].rpc_address))
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY, v int)")
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.t_view AS SELECT pk, v FROM {ks}.t WHERE v IS NOT NULL AND pk IS NOT NULL PRIMARY KEY (v, pk)")
+        await wait_for_view(cql, "t_view", 2)
+
+        # The base replica is on servers[0] and the view replica on servers[1],
+        # so the view update is remote.
+        await pin_the_only_tablet(manager, ks, "t", servers[0])
+        await pin_the_only_tablet(manager, ks, "t_view", servers[1])
+
+        await manager.api.enable_injection(servers[1].ip_addr, "storage_proxy_write_response_pause", one_shot=False)
+        await cql.run_async(SimpleStatement(f"INSERT INTO {ks}.t (pk, v) VALUES (1, 2)", consistency_level=ConsistencyLevel.ONE), host=base_host)
+        await manager.api.wait_for_injection_enter(servers[1].ip_addr, "storage_proxy_write_response_pause")
+
+        add_node_task = asyncio.create_task(manager.server_add(config=config))
+        try:
+            # Generous relative to the 5 s write timeout, and well below the
+            # 5 minute timeout of the view update.
+            await asyncio.wait_for(asyncio.shield(add_node_task), timeout=150)
+        except asyncio.TimeoutError:
+            pytest.fail("The topology change did not complete within 150 s: "
+                        "an unanswered view update pinned a stale token_metadata version")
+        finally:
+            await manager.api.disable_injection(servers[1].ip_addr, "storage_proxy_write_response_pause")
+            await manager.api.message_injection(servers[1].ip_addr, "storage_proxy_write_response_pause")
+            await add_node_task
+
 async def test_mv_pairing_during_replace(manager: ScyllaClusterManager):
     servers = await manager.servers_add(3, property_file=[
         {"dc": "dc1", "rack": "r1"},
