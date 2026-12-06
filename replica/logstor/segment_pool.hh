@@ -16,7 +16,6 @@
 #include <numeric>
 #include <optional>
 #include <string_view>
-#include <variant>
 
 #include <boost/intrusive/list.hpp>
 
@@ -69,10 +68,6 @@ public:
         virtual future<seg_ptr> open(log_segment_id) = 0;
     };
 
-    // allocate() returns this when stop_waiting() ends its wait for a free segment.
-    struct stopped {};
-    using allocate_result = std::variant<seg_ptr, stopped>;
-
     segment_allocator(uint64_t configured_segment_count, segment_opener& opener)
         : _configured_segment_count(configured_segment_count)
         , _opener(opener)
@@ -86,12 +81,13 @@ public:
         _next_new_segment_id = found_segment_count;
     }
 
-    // Returns the next segment in the order of the class comment, opened for writes. Returns
-    // `stopped` when stop_waiting() ends the wait for a free segment.
+    // Returns the next segment in the order of the class comment, opened for writes.
+    // Fails with abort_requested_exception when `as` is aborted while the allocator waits for a free
+    // segment. An abort does not stop an allocation that does not wait.
     // Fails with the error of segment_opener::open() when the new segment fails and there is no
     // free segment, or when a free segment fails, which then goes back to the free list.
     // The caller must not call allocate() again before the previous call ends.
-    future<allocate_result> allocate();
+    future<seg_ptr> allocate(abort_source& as);
 
     // Puts the segment on the free list, and returns true. A segment at or above the configured
     // count is retired, and this returns false.
@@ -103,12 +99,6 @@ public:
         _free_segments.push_back(segment_id);
         _segment_freed.signal();
         return true;
-    }
-
-    // Ends the wait of allocate() for a free segment, and the waits after it.
-    void stop_waiting() noexcept {
-        _stop_waiting = true;
-        _segment_freed.signal();
     }
 
     uint64_t free_count() const noexcept {
@@ -127,7 +117,6 @@ private:
     // them.
     seastar::circular_buffer<log_segment_id> _free_segments;
     seastar::condition_variable _segment_freed;
-    bool _stop_waiting{false};
     segment_opener& _opener;
 
     // Returns the next new segment, or std::nullopt when no new segment is left.
@@ -138,8 +127,8 @@ private:
         return std::nullopt;
     }
 
-    // Returns true if stop_waiting() ended the wait.
-    future<bool> wait_for_free_segment();
+    // Fails with abort_requested_exception when `as` is aborted.
+    future<> wait_for_free_segment(abort_source& as);
 };
 
 // Holds the segments that are ready for writes. The pool refills itself in the background from
@@ -249,6 +238,8 @@ private:
 
     future<> _refill{make_ready_future<>()};
     bool _stopping{false};
+    // Ends the wait of the refill in the allocator when the pool stops.
+    abort_source _refill_abort;
     // Wakes the refill. Signal it when a segment goes out of the pool, and when the pool stops.
     seastar::condition_variable _refill_needed;
 
