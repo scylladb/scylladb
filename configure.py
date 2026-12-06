@@ -839,6 +839,14 @@ arg_parser.add_argument('--compiler-cache', action='store', dest='compiler_cache
 # Workaround for https://github.com/mozilla/sccache/issues/2575
 arg_parser.add_argument('--sccache-rust', action=argparse.BooleanOptionalAction, default=False,
                         help='Use sccache for rust code (if sccache is selected as compiler cache). Doesn\'t work with distributed builds.')
+# sccache's SCCACHE_BASEDIRS does not rewrite paths inside -ffile-prefix-map=<path>=. arguments
+# (https://github.com/mozilla/sccache/pull/2673), so the map keeps checkouts at different paths
+# from sharing cache hits.
+arg_parser.add_argument('--file-prefix-map', action=argparse.BooleanOptionalAction, default=True,
+                        help='Map the source tree path to "." in debug info and __FILE__. '
+                             '--no-file-prefix-map lets sccache with SCCACHE_BASEDIRS share hits between checkouts '
+                             '(e.g. git worktrees); objects then hold absolute paths, and debug info and __FILE__ may '
+                             'point at another checkout. Ignored with --use-cmake.')
 add_tristate(arg_parser, name='dpdk', dest='dpdk', default=False,
                         help='Use dpdk (from seastar dpdk sources)')
 arg_parser.add_argument('--dpdk-target', action='store', dest='dpdk_target', default='',
@@ -2108,7 +2116,9 @@ forced_ldflags += dynamic_linker_option()
 user_ldflags = forced_ldflags + ' ' + args.user_ldflags
 
 curdir = os.getcwd()
-user_cflags = args.user_cflags + f" -ffile-prefix-map={curdir}=."
+user_cflags = args.user_cflags
+if args.file_prefix_map:
+    user_cflags += f" -ffile-prefix-map={curdir}=."
 
 
 def conan_build_type(mode):
@@ -2524,7 +2534,7 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         for flag in COVERAGE_INST_FLAGS:
             seastar_cxx_ld_flags = seastar_cxx_ld_flags.replace(' ' + flag, '')
             seastar_cxx_ld_flags = seastar_cxx_ld_flags.replace(flag, '')
-    # There is a global `-ffile-prefix-map={curdir}=.` above.
+    # Unless --no-file-prefix-map, there is a global `-ffile-prefix-map={curdir}=.` above.
     # By itself, it results in *both* DW_AT_name and DW_AT_comp_dir being
     # subject to the substitution.
     # For example, if seastar::thread_context::main is located
@@ -2551,7 +2561,9 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
     # (build_dir is relative to curdir by default; os.path.join handles the
     # case where the user passes an absolute --build-dir too.)
     abs_seastar_build_dir = os.path.join(curdir, seastar_build_dir)
-    extra_file_prefix_map = f' -ffile-prefix-map={abs_seastar_build_dir}=. -ffile-prefix-map={abs_seastar_build_dir}/=seastar/'
+    extra_file_prefix_map = ''
+    if args.file_prefix_map:
+        extra_file_prefix_map = f' -ffile-prefix-map={abs_seastar_build_dir}=. -ffile-prefix-map={abs_seastar_build_dir}/=seastar/'
     seastar_cmake_args = [
         '-DCMAKE_BUILD_TYPE={}'.format(mode_config['cmake_build_type']),
         '-DCMAKE_C_COMPILER={}'.format(args.cc),
