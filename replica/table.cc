@@ -5227,36 +5227,68 @@ future<db::replay_position> table::discard_sstables(db_clock::time_point truncat
 
     auto permit = co_await get_sstable_list_permit();
 
-    co_await _cache.invalidate(row_cache::external_updater([this, &rp, &per_cg_remove, truncated_at] {
-        // FIXME: the following isn't exception safe.
-        for_each_compaction_group([&] (compaction_group& cg) {
+    // The pruned sstable sets are built in prepare(), where a failure leaves the table
+    // as it was and fails the truncation. execute(), where any failure is fatal, publishes them.
+    // The sstable sets can't change in between: the sstable list permit is held and compaction is disabled.
+    class sstables_pruner : public row_cache::external_updater_impl {
+        table& _t;
+        db_clock::time_point _truncated_at;
+        db::replay_position& _rp;
+        std::unordered_map<size_t, std::vector<removed_sstable>>& _per_cg_remove;
+        struct pruned_sets {
+            compaction_group& cg;
+            lw_shared_ptr<sstables::sstable_set> main;
+            lw_shared_ptr<sstables::sstable_set> maintenance;
+        };
+        std::vector<pruned_sets> _pruned;
+    public:
+        sstables_pruner(table& t, db_clock::time_point truncated_at, db::replay_position& rp, std::unordered_map<size_t, std::vector<removed_sstable>>& per_cg_remove)
+            : _t(t)
+            , _truncated_at(truncated_at)
+            , _rp(rp)
+            , _per_cg_remove(per_cg_remove)
+        {}
 
-            auto pruned = make_lw_shared<sstables::sstable_set>(cg.make_main_sstable_set());
-            auto maintenance_pruned = cg.make_maintenance_sstable_set();
+        virtual future<> prepare() override {
+            _t.for_each_compaction_group([&] (compaction_group& cg) {
 
-            auto prune = [&] (lw_shared_ptr<sstables::sstable_set>& pruned,
-                                            const lw_shared_ptr<sstables::sstable_set>& pruning,
-                                            replica::enable_backlog_tracker enable_backlog_tracker) mutable {
-                pruning->for_each_sstable([&] (const sstables::shared_sstable& p) mutable {
-                    if (p->max_data_age() <= truncated_at) {
-                        if (p->originated_on_this_node().value_or(false) && p->get_stats_metadata().position.shard_id() == this_shard_id()) {
-                            rp = std::max(p->get_stats_metadata().position, rp);
+                auto pruned = make_lw_shared<sstables::sstable_set>(cg.make_main_sstable_set());
+                auto maintenance_pruned = cg.make_maintenance_sstable_set();
+
+                auto prune = [&] (lw_shared_ptr<sstables::sstable_set>& pruned,
+                                                const lw_shared_ptr<sstables::sstable_set>& pruning,
+                                                replica::enable_backlog_tracker enable_backlog_tracker) mutable {
+                    pruning->for_each_sstable([&] (const sstables::shared_sstable& p) mutable {
+                        if (p->max_data_age() <= _truncated_at) {
+                            if (p->originated_on_this_node().value_or(false) && p->get_stats_metadata().position.shard_id() == this_shard_id()) {
+                                _rp = std::max(p->get_stats_metadata().position, _rp);
+                            }
+                            _per_cg_remove[cg.group_id()].emplace_back(removed_sstable{cg, p, enable_backlog_tracker});
+                            return;
                         }
-                        per_cg_remove[cg.group_id()].emplace_back(removed_sstable{cg, p, enable_backlog_tracker});
-                        return;
-                    }
-                    pruned->insert(p);
-                });
-            };
-            prune(pruned, cg.main_sstables(), enable_backlog_tracker::yes);
-            prune(maintenance_pruned, cg.maintenance_sstables(), enable_backlog_tracker::no);
+                        pruned->insert(p);
+                    });
+                };
+                prune(pruned, cg.main_sstables(), enable_backlog_tracker::yes);
+                prune(maintenance_pruned, cg.maintenance_sstables(), enable_backlog_tracker::no);
 
-            cg.set_main_sstables(std::move(pruned));
-            cg.set_maintenance_sstables(std::move(maintenance_pruned));
-        });
-        refresh_compound_sstable_set();
-        tlogger.debug("cleaning out row cache");
-    }));
+                _pruned.emplace_back(cg, std::move(pruned), std::move(maintenance_pruned));
+            });
+            return make_ready_future<>();
+        }
+
+        virtual void execute() override {
+            for (auto& p : _pruned) {
+                p.cg.set_main_sstables(std::move(p.main));
+                p.cg.set_maintenance_sstables(std::move(p.maintenance));
+            }
+            // FIXME: the following isn't exception safe.
+            _t.refresh_compound_sstable_set();
+            tlogger.debug("cleaning out row cache");
+        }
+    };
+
+    co_await _cache.invalidate(row_cache::external_updater(std::make_unique<sstables_pruner>(*this, truncated_at, rp, per_cg_remove)));
     rebuild_statistics();
 
     co_await coroutine::parallel_for_each(per_cg_remove, [&] (auto& entry) -> future<> {
