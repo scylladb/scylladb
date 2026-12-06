@@ -51,6 +51,11 @@ struct object_storage_page_cache_stats {
     uint64_t write_errors = 0;
     uint64_t hit_recording_errors = 0;
     uint64_t eviction_errors = 0;
+    // Ranges of the Data component which a read found failing their checksum,
+    // after it read them through the cache, so they were read again from the
+    // object store, replacing the pages which held them - which may have been
+    // corrupt (see storage::reread_data()).
+    uint64_t checksum_errors = 0;
     // Pages which weren't cached, because the cache was starting.
     uint64_t unwritten_pages = 0;
     // Reads of a component of an sstable whose keyspace has the
