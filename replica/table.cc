@@ -5235,6 +5235,7 @@ future<db::replay_position> table::discard_sstables(db_clock::time_point truncat
         db_clock::time_point _truncated_at;
         db::replay_position& _rp;
         std::unordered_map<size_t, std::vector<removed_sstable>>& _per_cg_remove;
+        // A sstable set is null if no sstable was pruned from it.
         struct pruned_sets {
             compaction_group& cg;
             lw_shared_ptr<sstables::sstable_set> main;
@@ -5258,29 +5259,40 @@ future<db::replay_position> table::discard_sstables(db_clock::time_point truncat
                 auto prune = [&] (lw_shared_ptr<sstables::sstable_set>& pruned,
                                                 const lw_shared_ptr<sstables::sstable_set>& pruning,
                                                 replica::enable_backlog_tracker enable_backlog_tracker) mutable {
+                    bool any_pruned = false;
                     pruning->for_each_sstable([&] (const sstables::shared_sstable& p) mutable {
                         if (p->max_data_age() <= _truncated_at) {
                             if (p->originated_on_this_node().value_or(false) && p->get_stats_metadata().position.shard_id() == this_shard_id()) {
                                 _rp = std::max(p->get_stats_metadata().position, _rp);
                             }
                             _per_cg_remove[cg.group_id()].emplace_back(removed_sstable{cg, p, enable_backlog_tracker});
+                            any_pruned = true;
                             return;
                         }
                         pruned->insert(p);
                     });
+                    if (!any_pruned) {
+                        pruned = nullptr;
+                    }
                 };
                 prune(pruned, cg.main_sstables(), enable_backlog_tracker::yes);
                 prune(maintenance_pruned, cg.maintenance_sstables(), enable_backlog_tracker::no);
 
-                _pruned.emplace_back(cg, std::move(pruned), std::move(maintenance_pruned));
+                if (pruned || maintenance_pruned) {
+                    _pruned.emplace_back(cg, std::move(pruned), std::move(maintenance_pruned));
+                }
             });
             return make_ready_future<>();
         }
 
         virtual void execute() override {
             for (auto& p : _pruned) {
-                p.cg.set_main_sstables(std::move(p.main));
-                p.cg.set_maintenance_sstables(std::move(p.maintenance));
+                if (p.main) {
+                    p.cg.set_main_sstables(std::move(p.main));
+                }
+                if (p.maintenance) {
+                    p.cg.set_maintenance_sstables(std::move(p.maintenance));
+                }
             }
             // FIXME: the following isn't exception safe.
             _t.refresh_compound_sstable_set();
