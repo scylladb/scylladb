@@ -26,6 +26,7 @@
 #include "sstables/object_storage_page_cache_stats.hh"
 #include "sstables/types.hh"
 #include "sstables/types_fwd.hh"
+#include "db_clock.hh"
 #include "db/timeout_clock.hh"
 #include "seastarx.hh"
 
@@ -76,6 +77,38 @@ public:
     // caches the page - and then fails with timed_out_error.
     virtual future<> put_page(sstable_id sst, component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) = 0;
+
+    // Caches the pages of an sstable's component which a compaction wrote
+    // with the data of pages that were cached (see
+    // object_storage_page_cache_compaction.hh). Each page gets the last hit
+    // of the pages whose data it holds, if any, so it looks as recently used
+    // as they were.
+    //
+    // A compaction must not wait for the memory of memtables, which only
+    // flushes free: a flush may wait for its table's compactions (see
+    // compaction_manager::maybe_wait_for_sstable_count_reduction()). So the
+    // pages aren't written through memtables, as those of put_page() are,
+    // but directly to sstables of the cache's tables, as they come, in
+    // offset order. They are cached only when finish() adds these sstables
+    // to the tables.
+    class copied_pages_writer {
+    public:
+        virtual ~copied_pages_writer() = default;
+        // Writes the page which starts at the given offset, after the pages
+        // written before it.
+        virtual future<> put(uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) = 0;
+        // Caches the written pages. If it isn't called, or fails, none of
+        // them are cached.
+        virtual future<> finish() = 0;
+        // Should be called, and waited for, before the writer is destroyed:
+        // a writer which is destroyed without it deletes what it wrote in
+        // the background.
+        virtual future<> close() noexcept = 0;
+    };
+
+    // Returns a writer of the copied pages of the sstable's component - or
+    // nothing, if the cache stopped, and caches no more pages.
+    virtual std::unique_ptr<copied_pages_writer> make_copied_pages_writer(sstable_id sst, component_type component) = 0;
 
     // Returns which pages of the sstable's component are cached, and when
     // they were last hit: those whose start offset is in [from, to), in

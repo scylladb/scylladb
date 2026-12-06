@@ -95,12 +95,21 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
             bytes += c.bytes;
             pages += c.pages;
         }
+        void subtract(const page_count& c) noexcept {
+            bytes -= std::min(bytes, c.bytes);
+            pages -= std::min(pages, c.pages);
+        }
     };
     using page_counts = std::unordered_map<utils::UUID, page_count>;
     page_counts _counts;
     // While recount_cache() counts the pages, those cached since it started,
     // which are added to its count when it ends.
     std::optional<page_counts> _counts_added;
+    // The pages which copies wrote, and counted, but whose sstables they
+    // didn't add to the cache's tables yet (see copied_pages_writer_impl).
+    // recount_cache() doesn't read them, so it counts them as if they were
+    // cached when it started (see count_pages_being_copied()).
+    page_counts _pages_being_copied;
 
     // The background fiber, which counts the cache's bytes when the node
     // starts, and flushes pagecache_hits as needed (see flush_if_needed()).
@@ -197,6 +206,8 @@ public:
 
     virtual future<> put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) override;
+    virtual std::unique_ptr<copied_pages_writer> make_copied_pages_writer(sstables::sstable_id sst,
+            sstables::component_type component) override;
     virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id sst, sstables::component_type component,
             uint64_t from, uint64_t to, size_t max_pages) override;
     virtual std::unique_ptr<page_cursor> read_pages(sstables::sstable_id sst, sstables::component_type component,
@@ -243,6 +254,7 @@ private:
     // Replaces the count of the cache's pages by the given count, and the
     // pages which were cached since it started.
     void replace_counts(page_counts counts);
+    void count_pages_being_copied();
     // Stops counting an sstable's pages, and returns how many there were.
     page_count forget_sstable(utils::UUID sstable);
     void register_metrics();
@@ -253,6 +265,11 @@ private:
     future<> record_hits(sstables::sstable_id sst, int8_t component_code, std::vector<int64_t> offsets,
             db::timeout_clock::time_point timeout = db::no_timeout);
     future<> apply(mutation m, db::timeout_clock::time_point timeout = db::no_timeout);
+    class copied_pages_writer_impl;
+    // Implements put_page(). Returns whether it wrote the page - which it
+    // doesn't once the cache was drained, for example.
+    future<bool> do_put_page(sstables::sstable_id sst, sstables::component_type component,
+            uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout);
 };
 
 } // namespace db
