@@ -616,6 +616,7 @@ class compressed_file_data_source_impl : public data_source_impl {
     sstables::framed_chunk_codec _codec;
     [[no_unique_address]] sstables::digest_members<check_digest> _digests;
     reader_permit _permit;
+    sstables::data_rereader _reread;
     uint64_t _underlying_pos;
     uint64_t _pos;
     uint64_t _beg_pos;
@@ -624,11 +625,12 @@ public:
     compressed_file_data_source_impl(sstables::stream_creator_fn stream_creator, sstables::compression* cm,
                 sstables::sstable_version_types version,
                 sstables::disk_read_range range, file_input_stream_options options,
-                reader_permit permit, std::optional<uint32_t> digest)
+                reader_permit permit, std::optional<uint32_t> digest, sstables::data_rereader reread)
             : _compression_metadata(cm)
             , _offsets(_compression_metadata->offsets.get_accessor())
             , _codec(version, cm->uncompressed_chunk_length())
             , _permit(std::move(permit))
+            , _reread(std::move(reread))
     {
         // This class is not supposed to be used with sstables indexed by physical position.
         // They are handled elsewhere.
@@ -698,7 +700,24 @@ public:
         auto chunk = _codec.parse(std::string_view(buf.get(), buf.size()));
         // FIXME: Do not always calculate checksum - Cassandra has a
         // probability (defaulting to 1.0, but still...)
-        auto actual_checksum = chunk.template verify_checksum<ChecksumType>(_underlying_pos);
+        auto actual_checksum = chunk.template compute_checksum<ChecksumType>();
+        if (actual_checksum != chunk.stored_checksum && _reread) {
+            // The chunk may have been read from a corrupt page of the object
+            // storage page cache: read it again from the object store, before
+            // failing - which may abort (see abort_on_malformed_sstable_error).
+            auto reread = co_await _reread(_underlying_pos, addr.chunk_len);
+            if (reread && reread->size() == addr.chunk_len) {
+                auto reread_chunk = _codec.parse(std::string_view(reread->get(), reread->size()));
+                auto reread_checksum = reread_chunk.template compute_checksum<ChecksumType>();
+                if (reread_checksum == reread_chunk.stored_checksum) {
+                    // The chunk's view of the data stays valid in buf.
+                    buf = std::move(*reread);
+                    chunk = reread_chunk;
+                    actual_checksum = reread_checksum;
+                }
+            }
+        }
+        chunk.verify_checksum(_underlying_pos, actual_checksum);
 
         if constexpr (check_digest) {
             if (_digests.can_calculate_digest) {
@@ -884,9 +903,9 @@ class compressed_file_data_source : public data_source {
 public:
     compressed_file_data_source(sstables::stream_creator_fn stream_creator, sstables::compression* cm,
             sstables::sstable_version_types version, sstables::disk_read_range range, file_input_stream_options options, reader_permit permit,
-            std::optional<uint32_t> digest)
+            std::optional<uint32_t> digest, sstables::data_rereader reread)
         : data_source(std::make_unique<compressed_file_data_source_impl<ChecksumType, check_digest, mode>>(
-                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest))
+                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(reread)))
         {}
 };
 
@@ -894,14 +913,14 @@ template <ChecksumUtils ChecksumType, compressed_checksum_mode mode>
 inline input_stream<char> make_compressed_file_input_stream(sstables::stream_creator_fn stream_creator, sstables::compression *cm,
         sstables::sstable_version_types version, sstables::disk_read_range range,
         file_input_stream_options options, reader_permit permit,
-        std::optional<uint32_t> digest)
+        std::optional<uint32_t> digest, sstables::data_rereader reread)
 {
     if (digest) [[unlikely]] {
         return input_stream<char>(compressed_file_data_source<ChecksumType, true, mode>(
-                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest));
+                std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(reread)));
     }
     return input_stream<char>(compressed_file_data_source<ChecksumType, false, mode>(
-            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest));
+            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(reread)));
 }
 
 // compressed_file_data_sink_impl works as a filter for a file output stream,
@@ -1065,18 +1084,18 @@ inline output_stream<char> make_compressed_file_output_stream(output_stream<char
 input_stream<char> sstables::make_compressed_file_k_l_format_input_stream(stream_creator_fn stream_creator,
         sstables::compression* cm, sstable_version_types version, disk_read_range range,
         class file_input_stream_options options, reader_permit permit,
-        std::optional<uint32_t> digest)
+        std::optional<uint32_t> digest, data_rereader reread)
 {
     return make_compressed_file_input_stream<adler32_utils, compressed_checksum_mode::checksum_chunks_only>(
-            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest);
+            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(reread));
 }
 
 input_stream<char> sstables::make_compressed_file_m_format_input_stream(stream_creator_fn stream_creator,
         sstables::compression *cm, sstable_version_types version, disk_read_range range,
         class file_input_stream_options options, reader_permit permit,
-        std::optional<uint32_t> digest) {
+        std::optional<uint32_t> digest, data_rereader reread) {
     return make_compressed_file_input_stream<crc32_utils, compressed_checksum_mode::checksum_all>(
-            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest);
+            std::move(stream_creator), cm, version, range, std::move(options), std::move(permit), digest, std::move(reread));
 }
 
 output_stream<char> sstables::make_compressed_file_m_format_output_stream(output_stream<char> out,

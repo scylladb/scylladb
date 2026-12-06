@@ -884,10 +884,16 @@ protected:
     future<> evict_from_page_cache(const sstable& sst) const noexcept;
     // A source of the given range of the sstable's component, which reads it
     // through the object storage page cache - or nothing, if it should not be
-    // read through the cache.
+    // read through the cache. With refresh::yes, the source doesn't look up
+    // the cache: it reads the whole range from the object store, and - with
+    // populate_disk_cache::yes - caches it, replacing the pages which were
+    // cached (see reread_data()).
+    using refresh = bool_class<struct refresh_tag>;
     future<std::optional<data_source>> maybe_make_page_cached_source(const sstable& sst, component_type type, uint64_t offset, uint64_t len,
-            populate_disk_cache populate, reader_permit permit) const;
+            populate_disk_cache populate, reader_permit permit, refresh refresh_pages = refresh::no) const;
     object_storage_page_cache* chunk_page_cache(const sstable& sst) const override;
+    future<std::optional<temporary_buffer<char>>> reread_data(sstable& sst, uint64_t offset, uint64_t len,
+            reader_permit permit, populate_disk_cache populate) const override;
 public:
     object_storage_base(sstring type, schema_ptr schema, shared_ptr<sstables::object_storage_client> client, sstring bucket, std::optional<sstring> loc, data_dictionary::storage_options::object_storage_layout layout, seastar::abort_source* as,
             data_dictionary::storage_options::disk_cache_mode disk_cache)
@@ -1351,20 +1357,27 @@ future<data_sink> object_storage_base::make_data_or_index_sink(sstable& sst, com
 // A source of the byte range [offset, offset + len) of an sstable component's
 // object, which reads it through the object storage page cache, in pages of the
 // given geometry, and reads any pages which are not cached from the object
-// store.
+// store - or, with refresh_pages, reads all of them from the object store, and
+// caches them if "populate", replacing the cached ones (see
+// make_page_refreshing_source()).
 static data_source make_cached_object_source(object_storage_page_cache& cache, sstable_id sid, component_type type,
         shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t len,
         shared_ptr<object_storage_client> client, object_name name, seastar::abort_source* as, populate_disk_cache populate,
-        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, reader_permit permit) {
-    return make_page_cached_source(cache, sid, type, std::move(geometry), offset, len,
-            [client = std::move(client), name = std::move(name), as] (uint64_t offset, uint64_t length) {
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, reader_permit permit, bool refresh_pages) {
+    auto read_range = [client = std::move(client), name = std::move(name), as] (uint64_t offset, uint64_t length) {
         return make_ready_future<data_source>(client->make_ranged_download_source(name, offset, length, as));
-    }, populate, std::move(table_stats), std::move(permit));
+    };
+    if (refresh_pages) {
+        return make_page_refreshing_source(cache, sid, type, std::move(geometry), offset, len, std::move(read_range),
+                populate, std::move(table_stats), std::move(permit));
+    }
+    return make_page_cached_source(cache, sid, type, std::move(geometry), offset, len, std::move(read_range),
+            populate, std::move(table_stats), std::move(permit));
 }
 
 future<std::optional<data_source>>
 object_storage_base::maybe_make_page_cached_source(const sstable& sst, component_type type, uint64_t offset, uint64_t len,
-        populate_disk_cache populate, reader_permit permit) const {
+        populate_disk_cache populate, reader_permit permit, refresh refresh_pages) const {
     // Besides Data, the older Index component is also sometimes read through a
     // data_source rather than through its file (see open_component()).
     if (_disk_cache != data_dictionary::storage_options::disk_cache_mode::pages
@@ -1412,11 +1425,12 @@ object_storage_base::maybe_make_page_cached_source(const sstable& sst, component
         // read, so its geometry ends at "size", like that of the file which
         // reads its index (see open_component()).
         auto src = co_await transformer->wrap_ranged_source(sst, type, offset, len, size,
-                [cache, sid, type, client = _client, name = make_object_name(sst, type), as = abort_source(), populate, table_stats, size, permit]
+                [cache, sid, type, client = _client, name = make_object_name(sst, type), as = abort_source(), populate, table_stats, size, permit,
+                        refresh_pages]
                 (uint64_t offset, uint64_t length) {
             return make_ready_future<data_source>(make_cached_object_source(*cache, sid, type,
                     make_shared<fixed_size_page_geometry>(std::max(offset + length, size)), offset, length, client, name, as, populate,
-                    table_stats, permit));
+                    table_stats, permit, bool(refresh_pages)));
         });
         if (!src) {
             // The extension can't read a range of the component through the
@@ -1443,7 +1457,7 @@ object_storage_base::maybe_make_page_cached_source(const sstable& sst, component
         geometry = make_shared<fixed_size_page_geometry>(sst.ondisk_data_size());
     }
     auto src = make_cached_object_source(*cache, sid, type, std::move(geometry), offset, len,
-            _client, make_object_name(sst, type), abort_source(), populate, std::move(table_stats), permit);
+            _client, make_object_name(sst, type), abort_source(), populate, std::move(table_stats), permit, bool(refresh_pages));
     co_return make_permit_tracked_source(std::move(src), std::move(permit));
 }
 
@@ -1452,6 +1466,56 @@ object_storage_page_cache* object_storage_base::chunk_page_cache(const sstable& 
         return nullptr;
     }
     return page_cache(sst);
+}
+
+// A corrupt page of the cache - for example, on a failing disk - may fail
+// every read of it, so the rereads are logged at most once a minute.
+static thread_local logging::logger::rate_limit reread_rate_limit{std::chrono::minutes(1)};
+
+future<std::optional<temporary_buffer<char>>>
+object_storage_base::reread_data(sstable& sst, uint64_t offset, uint64_t len, reader_permit permit,
+        populate_disk_cache populate) const {
+    // Only a read which may populate the cache replaces the cached pages (see
+    // storage::reread_data()).
+    auto src = co_await maybe_make_page_cached_source(sst, component_type::Data, offset, len, populate,
+            std::move(permit), refresh::yes);
+    if (!src) {
+        co_return std::nullopt;
+    }
+    if (auto* cache = page_cache(sst)) {
+        cache->get_stats().checksum_errors++;
+    }
+    sstlog.log(log_level::warn, reread_rate_limit,
+            "Bytes [{}, {}) of the Data component of sstable {}, read through the object storage page cache, failed their checksum: "
+            "reading them again from the object store{}",
+            offset, offset + len, sst.get_filename(), populate ? ", and replacing the cached pages which hold them" : "");
+    input_stream<char> in(std::move(*src));
+    std::exception_ptr ex;
+    temporary_buffer<char> data;
+    try {
+        data = co_await in.read_exactly(len);
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await in.close();
+    if (ex) {
+        co_return coroutine::exception(std::move(ex));
+    }
+    co_return std::move(data);
+}
+
+future<std::optional<temporary_buffer<char>>> storage::reread_data(sstable& sst, uint64_t offset, uint64_t len, reader_permit permit,
+        populate_disk_cache populate) const {
+    return make_ready_future<std::optional<temporary_buffer<char>>>();
+}
+
+data_rereader make_data_rereader(shared_sstable sst, reader_permit permit, populate_disk_cache populate) {
+    if (!sst->get_storage().caches_pages()) {
+        return {};
+    }
+    return [sst = std::move(sst), permit = std::move(permit), populate] (uint64_t offset, uint64_t length) {
+        return sst->get_storage().reread_data(*sst, offset, length, permit, populate);
+    };
 }
 
 future<data_source>

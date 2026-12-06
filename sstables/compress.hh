@@ -46,6 +46,7 @@
 #include <seastar/core/fstream.hh>
 
 #include "types/types.hh"
+#include "sstables/data_rereader.hh"
 #include "sstables/types.hh"
 #include "sstables/version.hh"
 #include "sstables/sstable_position.hh"
@@ -491,15 +492,19 @@ using stream_creator_fn = std::function<future<input_stream<char>>(uint64_t, uin
 // are open streams on it. This should happen naturally on a higher level -
 // as long as we have *sstables* work in progress, we need to keep the whole
 // sstable alive, and the compression metadata is only a part of it.
+//
+// If `reread` is given, a chunk which fails its checksum is read again with
+// it, and fails the read only if it fails its checksum again (see
+// data_rereader).
 input_stream<char> make_compressed_file_k_l_format_input_stream(stream_creator_fn stream_creator,
                 sstables::compression* cm, sstable_version_types version, disk_read_range range,
                 class file_input_stream_options options, reader_permit permit,
-                std::optional<uint32_t> digest);
+                std::optional<uint32_t> digest, data_rereader reread = {});
 
 input_stream<char> make_compressed_file_m_format_input_stream(stream_creator_fn stream_creator,
                 sstables::compression* cm, sstable_version_types version, disk_read_range range,
                 class file_input_stream_options options, reader_permit permit,
-                std::optional<uint32_t> digest);
+                std::optional<uint32_t> digest, data_rereader reread = {});
 
 // Raw compressed data stream function that return compressed chunks without decompression
 // while still calculating digests and verifying checksums. Compatible with SSTables version 3.x and later.

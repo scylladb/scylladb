@@ -588,6 +588,28 @@ is logged and ignored. But an I/O error of the local disk, including a full
 disk, isolates the node, as it does with any table on the local disk: the
 cache's tables go through Scylla's usual disk error handling.
 
+A cached page is a copy, on the local disk, of bytes which the object store
+holds, and may get corrupt. A reader of the Data which finds that a chunk
+which it read through the cache fails its checksum reads the chunk again from
+the object store (`storage::reread_data()`), and checks the chunk again: it
+fails, as before, only if the chunk fails its checksum again. Only a reader
+which populates the cache also replaces the cached pages which hold the
+chunk, and only while the cache adds pages, which it doesn't while the local
+disk is almost full (see "Eviction"). Otherwise - for example, after a read
+with `BYPASS CACHE`, or compaction's read - the corrupt pages stay cached,
+and later reads read the chunk again from the object store too, until a
+reader replaces the pages or they are evicted. The `errors` metric counts these, as the operation
+`checksum`. This uses the checksums which the sstables already have, and adds
+none: the checksum of each compressed chunk, which every read checks, and the
+CRC component of an uncompressed sstable, which only the reads which check the
+sstable's integrity check - compaction, scrub and streaming. User reads of an
+uncompressed sstable, and reads of the index components, which have no
+checksums, don't notice a corrupt page. Nor is a chunk read again if the
+corrupt byte is in one of the lengths which frame a chunk of a compressed
+sstable of the `mu` format: the reader finds that the chunk is malformed
+before it checks its checksum, and fails the read, as it does without the
+cache.
+
 Nor does the cache make a read wait for it. The cache's tables are written in
 the memory of user writes, in which a write waits when it is full - say,
 because writes are faster than memtables are flushed, or the cache's disk is

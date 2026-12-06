@@ -111,6 +111,19 @@ data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id
         object_storage_range_reader read_range, populate_disk_cache populate,
         lw_shared_ptr<object_storage_page_cache_table_stats> table_stats = {}, std::optional<reader_permit> permit = {});
 
+// Returns a data_source of the bytes [offset, offset + length) of an sstable
+// component like make_page_cached_source(), but which doesn't look up the cache:
+// it reads the whole range from the object store, with a single request, and
+// - if "populate" - caches its pages, replacing the pages which were cached -
+// for a reader which found that bytes which it read through the cache are
+// corrupt (see storage::reread_data()). A page is replaced only when the
+// source caches it; until then, other reads may still read the page which was
+// cached.
+data_source make_page_refreshing_source(object_storage_page_cache& cache, sstable_id sst, component_type component,
+        shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
+        object_storage_range_reader read_range, populate_disk_cache populate,
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats = {}, std::optional<reader_permit> permit = {});
+
 // Returns a source of the chunks of a compressed Data component of the `mu`
 // format, whose cached pages are its chunks (see framed_chunk_page_geometry),
 // which reads them through the object storage page cache: it looks up each

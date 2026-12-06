@@ -2105,6 +2105,9 @@ void object_storage_page_cache_table::register_metrics() {
                 sm::description("Pages which weren't cached in the object storage page cache, because the memory in which its tables are written was full, or the local disk was almost full, or the cache was starting")).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.eviction_errors; },
                 sm::description("Failures to evict pages from the object storage page cache"), {operation("evict")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_errors", [this] { return _stats.checksum_errors; },
+                sm::description("Ranges of sstables read through the object storage page cache which failed their checksum, "
+                        "and were read again from the object store, replacing the cached pages which held them"), {operation("checksum")}).set_skip_when_empty(),
         sm::make_counter("page_cache_bypasses", [this] { return _stats.dup_bypasses; },
                 sm::description("Index files of sstables which use the object storage page cache, duplicated for resharding, which read without it"), {reason("dup")}).set_skip_when_empty(),
         sm::make_counter("page_cache_bypasses", [this] { return _stats.transform_bypasses; },

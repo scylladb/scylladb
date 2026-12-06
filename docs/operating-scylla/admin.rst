@@ -621,9 +621,19 @@ A reversed read - which reads a partition's rows in reverse order, with
 range which isn't cached is a request: reading 10 MB of a partition backwards
 takes about 80 requests, while reading it forwards takes one.
 
-A failure to read or write the cache never fails a read: the read reads from
-the object store instead. But an I/O error of the local disk, including a full
-disk, isolates the node, as it does with any table on the local disk.
+A failure to read or write the cache never fails a read: the read reads from the
+object store instead. A corrupt cached page is read again from the object store
+when a checksum finds it. Every read of a compressed SSTable checks the checksum
+of each chunk, but the Data of an uncompressed SSTable is checked only by
+compaction, scrub and streaming, and the index components have no checksums - as
+for SSTables on the local disk. A read which may populate the cache also tries
+to replace the corrupt cached page, which the cache may refuse - say, when the
+local disk is almost full; compaction, and reads with ``BYPASS CACHE``, leave it
+cached. In the ``mu`` format, a corrupt byte in one of the lengths which frame
+each compressed chunk is found before the chunk's checksum is checked, so it
+fails the read, as a corrupt SSTable on the local disk does, rather than being
+read again. An I/O error of the local disk, including a full disk, isolates the
+node, as it does with any table on the local disk.
 
 .. _admin-object-storage-disk-cache-disk-usage:
 
@@ -737,7 +747,12 @@ The object storage page cache reports these metrics, per shard:
        ``operation``: ``read``, ``write``, ``record_hits``, ``evict`` and
        ``compaction`` (failures to find which data of the compacted SSTables
        was cached, or to copy pages to the cache), and ``flush`` (failures of
-       memtable flushes to copy pages to the cache).
+       memtable flushes to copy pages to the cache), and ``checksum`` (chunks
+       of data read from the cache which failed their checksum - their copy on
+       the local disk was corrupt - each of which is then read again from the
+       object store. A read which may populate the cache also tries to replace
+       the corrupt cached copy, which the cache may refuse; compaction, and
+       reads with ``BYPASS CACHE``, leave it cached).
    * - ``scylla_object_storage_page_cache_compaction_copies``,
        ``scylla_object_storage_page_cache_compaction_copied_bytes``
      - Pages, and their bytes, which compaction copied to the cache, because

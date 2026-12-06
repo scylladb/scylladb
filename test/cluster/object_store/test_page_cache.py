@@ -1750,8 +1750,8 @@ async def test_compaction_resistant_caching_many_index_blocks(manager: ScyllaClu
         assert cached_sstables(cql) == outputs
 
 
-async def write_wide_partition(manager: ScyllaClusterManager, server, ks, rows, value_bytes=500, static=False, table_options=''):
-    '''Creates the table ks.test, with a static column if static, and writes
+async def write_wide_partition(manager: ScyllaClusterManager, server, ks, rows, value_bytes=500, static=False, table_options='', table='test'):
+    '''Creates the table ks.table, with a static column if static, and writes
     to it a wide partition, p = 0, of the given number of rows, with
     random values of value_bytes bytes (as hex, so twice as many
     characters), in chunks, and then a second sstable which overwrites one
@@ -1759,16 +1759,16 @@ async def write_wide_partition(manager: ScyllaClusterManager, server, ks, rows, 
     rows as a list of (c, v).'''
     cql = manager.get_cql()
     static_column = ', s text static' if static else ''
-    await cql.run_async(f'CREATE TABLE {ks}.test (p int, c int, v text{static_column}, PRIMARY KEY (p, c)) {table_options}')
+    await cql.run_async(f'CREATE TABLE {ks}.{table} (p int, c int, v text{static_column}, PRIMARY KEY (p, c)) {table_options}')
     await manager.api.disable_autocompaction(server.ip_addr, ks)
     if static:
-        await cql.run_async(f"INSERT INTO {ks}.test (p, s) VALUES (0, 'static value')")
-    insert = cql.prepare(f'INSERT INTO {ks}.test (p, c, v) VALUES (0, ?, ?)')
+        await cql.run_async(f"INSERT INTO {ks}.{table} (p, s) VALUES (0, 'static value')")
+    insert = cql.prepare(f'INSERT INTO {ks}.{table} (p, c, v) VALUES (0, ?, ?)')
     rand = random.Random(1)
     data = [(c, rand.randbytes(value_bytes).hex()) for c in range(rows)]
     await execute_in_chunks(cql, insert, [[c, v] for c, v in data])
     await manager.api.flush_keyspace(server.ip_addr, ks)
-    update = cql.prepare(f'UPDATE {ks}.test SET v = ? WHERE p = 0 AND c = ?')
+    update = cql.prepare(f'UPDATE {ks}.{table} SET v = ? WHERE p = 0 AND c = ?')
     for c in range(0, rows, 10):
         data[c] = (c, f'updated {c}')
         await cql.run_async(update, [data[c][1], c])
@@ -2676,3 +2676,97 @@ async def test_point_read_requests_few_bytes(manager: ScyllaClusterManager, obje
             total_requested += requested
         # Check that the reads did miss the cache, and request pages.
         assert total_requested > 0
+
+
+async def test_corrupt_cached_data_is_read_again(manager: ScyllaClusterManager, object_storage, tmp_path):
+    '''A cached page of an sstable's Data - a copy, on the node's disk, of
+    bytes which the object store holds - may get corrupt. A read which finds
+    that a chunk which it read from the cache fails its checksum reads the
+    chunk again from the object store, replaces the cached pages which hold
+    it, and returns the right data. Scylla checks the checksum of every
+    compressed chunk which it reads, but the Data of an uncompressed sstable
+    - against its CRC component - only in reads which check the sstable's
+    integrity, such as compaction's. So the test corrupts a cached page of
+    each table of table_variants(), and checks that a forward read and a
+    reversed read (which reads the Data differently) of each compressed
+    table, and a compaction of every table, read the right data. A read which
+    doesn't populate the cache, such as one with BYPASS CACHE, reads the chunk
+    again too, but leaves the corrupt page in the cache. A corrupt
+    byte of an encrypted page garbles a 16-byte block of the decrypted data,
+    so its chunk's checksum misses that only with probability 2^-32.'''
+    server = await manager.server_add(config=page_cache_config(object_storage))
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        data = {}
+        for table, table_options in table_variants(tmp_path).items():
+            data[table] = await write_wide_partition(manager, server, ks, 400, table_options=table_options, table=table)
+
+        def read(table, order='ASC', bypass_cache=False):
+            bypass = ' BYPASS CACHE' if bypass_cache else ''
+            return [(row.c, row.v) for row in cql.execute(f'SELECT c, v FROM {ks}.{table} WHERE p = 0 ORDER BY c {order}{bypass}')]
+
+        def corrupt_page(table):
+            '''Corrupts a byte of a cached page of the Data of the table's
+            larger sstable, and returns the page's row of
+            system_cache.pagecache, as it was before.'''
+            sstables = table_sstables(cql, ks, table)
+            pages = [row for row in cql.execute('SELECT shard, sstable, component, offset, page FROM system_cache.pagecache')
+                     if row.component == 'Data' and row.sstable in sstables]
+            larger = max(sstables, key=lambda sstable: sum(row.sstable == sstable for row in pages))
+            pages = sorted((row for row in pages if row.sstable == larger), key=lambda row: row.offset)
+            row = pages[len(pages) // 2]
+            page = bytearray(row.page)
+            page[len(page) // 2] ^= 0xff
+            cql.execute('INSERT INTO system_cache.pagecache (shard, sstable, component, offset, page) VALUES (%s, %s, %s, %s, %s)',
+                        [row.shard, row.sstable, row.component, row.offset, bytes(page)])
+            return row
+
+        def cached_page(row):
+            return cql.execute('SELECT page FROM system_cache.pagecache WHERE shard = %s AND sstable = %s AND component = %s AND offset = %s',
+                               [row.shard, row.sstable, row.component, row.offset]).one().page
+
+        async def checksum_errors():
+            return await page_cache_metric(manager, server, 'errors', {'operation': 'checksum'})
+
+        # Cache the Data of every table - read from the sstables, not from
+        # the row cache, which their flushes populated.
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        for table in data:
+            assert read(table) == data[table]
+
+        # Check that a forward read and a reversed read of each compressed
+        # table read the corrupt chunk again, return the right rows, and
+        # replace the corrupt page.
+        for table in ['compressed', 'encrypted']:
+            for order in ['ASC', 'DESC']:
+                row = corrupt_page(table)
+                await manager.api.drop_sstable_caches(server.ip_addr)
+                errors = await checksum_errors()
+                assert read(table, order) == (data[table] if order == 'ASC' else list(reversed(data[table])))
+                assert await checksum_errors() > errors
+                assert cached_page(row) == row.page
+
+        # Check that a read with BYPASS CACHE of each compressed table reads
+        # the corrupt chunk again and returns the right rows, but doesn't
+        # replace the corrupt page. Then restore the page, which the next
+        # corrupt_page() would otherwise flip back.
+        for table in ['compressed', 'encrypted']:
+            row = corrupt_page(table)
+            await manager.api.drop_sstable_caches(server.ip_addr)
+            errors = await checksum_errors()
+            assert read(table, bypass_cache=True) == data[table]
+            assert await checksum_errors() > errors
+            assert cached_page(row) != row.page
+            cql.execute('INSERT INTO system_cache.pagecache (shard, sstable, component, offset, page) VALUES (%s, %s, %s, %s, %s)',
+                        [row.shard, row.sstable, row.component, row.offset, row.page])
+
+        # Check that a compaction of each table reads the corrupt chunk again
+        # - of an uncompressed table too - and writes the right rows.
+        for table in data:
+            corrupt_page(table)
+        errors = await checksum_errors()
+        await manager.api.keyspace_compaction(server.ip_addr, ks)
+        assert await checksum_errors() >= errors + len(data)
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        for table in data:
+            assert read(table) == data[table]

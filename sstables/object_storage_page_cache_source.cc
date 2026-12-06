@@ -70,11 +70,14 @@ class page_cached_source_impl : public data_source_impl {
     std::vector<object_storage_page_cache::page_hits> _cached_ahead;
     size_t _cached_ahead_next = 0;
     bool _more_cached_ahead = false;
+    // Whether the source looks up the cache - which it doesn't when it
+    // refreshes the cached pages (see make_page_refreshing_source()).
+    bool _lookup;
 public:
     page_cached_source_impl(object_storage_page_cache& cache, sstable_id sst, component_type component,
             shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
             object_storage_range_reader read_range, populate_disk_cache populate,
-            lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, std::optional<reader_permit> permit)
+            lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, std::optional<reader_permit> permit, bool lookup = true)
         : _cache(cache)
         , _sst(sst)
         , _component(component)
@@ -88,6 +91,7 @@ public:
         , _pos(offset)
         , _end(offset + length)
         , _pages_end(length && !_codec ? _geometry->pages_covering(offset, offset + length).end : _end)
+        , _lookup(lookup)
     {
         if (_codec) {
             _chunk_reader.emplace(*_codec);
@@ -107,7 +111,9 @@ public:
             _object.reset();
         }
         if (!_object) {
-            data = co_await get_cached_page(start);
+            if (_lookup) {
+                data = co_await get_cached_page(start);
+            }
             if (data.empty()) {
                 // The source reads the rest of the range from the object
                 // store, so it doesn't need the cursor - unless it skips far,
@@ -123,7 +129,7 @@ public:
                 _object_pos = start;
                 _cached_ahead.clear();
                 _cached_ahead_next = 0;
-                _more_cached_ahead = bool(_populate);
+                _more_cached_ahead = _lookup && _populate;
             } else {
                 _read_stats.hits++;
                 if (_table_stats) {
@@ -300,8 +306,10 @@ private:
     //
     // A page cached after its batch was read is cached again, and a page
     // evicted after it was read isn't cached by this read: both are rare and
-    // harmless. A failure to read which pages are cached doesn't fail the
-    // read: the source caches the pages as if none were.
+    // harmless. A source which refreshes the cached pages doesn't look up
+    // the cache, but caches every page it reads. A failure to read which
+    // pages are cached doesn't fail the read: the source caches the pages as
+    // if none were.
     future<bool> already_cached(uint64_t start, uint64_t size) {
         while (true) {
             while (_cached_ahead_next < _cached_ahead.size() && _cached_ahead[_cached_ahead_next].offset < start) {
@@ -550,6 +558,14 @@ data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id
         lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, std::optional<reader_permit> permit) {
     return data_source(std::make_unique<page_cached_source_impl>(cache, sst, component, std::move(geometry),
             offset, length, std::move(read_range), populate, std::move(table_stats), std::move(permit)));
+}
+
+data_source make_page_refreshing_source(object_storage_page_cache& cache, sstable_id sst, component_type component,
+        shared_ptr<const page_geometry> geometry, uint64_t offset, uint64_t length,
+        object_storage_range_reader read_range, populate_disk_cache populate,
+        lw_shared_ptr<object_storage_page_cache_table_stats> table_stats, std::optional<reader_permit> permit) {
+    return data_source(std::make_unique<page_cached_source_impl>(cache, sst, component, std::move(geometry),
+            offset, length, std::move(read_range), populate, std::move(table_stats), std::move(permit), false));
 }
 
 std::unique_ptr<framed_chunk_source> make_page_cached_chunk_source(object_storage_page_cache& cache, sstable_id sst,

@@ -3781,16 +3781,20 @@ future<input_stream<char>> sstable::logical_data_stream(disk_read_range range,
                 populate, permit));
     };
 
+    // A chunk which fails its checksum is read again from the object store,
+    // if it was read through the object storage page cache.
+    auto reread = make_data_rereader(shared_from_this(), permit, populate);
+
     if (_components->compression) {
         // Logical-position compressed formats (mc..me, ka/la) decompress on the
         // fly using the external compression offsets, verifying per-chunk
         // checksums (and the whole-file digest when `digest` is set).
         if (_version >= sstable_version_types::mc) {
             co_return make_compressed_file_m_format_input_stream(stream_creator, &_components->compression, _version,
-                    range, std::move(options), permit, digest);
+                    range, std::move(options), permit, digest, std::move(reread));
         }
         co_return make_compressed_file_k_l_format_input_stream(stream_creator, &_components->compression, _version,
-                range, std::move(options), permit, digest);
+                range, std::move(options), permit, digest, std::move(reread));
     }
 
     uint64_t pos = range.start.to_logical();
@@ -3801,10 +3805,10 @@ future<input_stream<char>> sstable::logical_data_stream(disk_read_range range,
         auto file_len = data_size();
         if (_version >= sstable_version_types::mc) {
             co_return make_checksummed_file_m_format_input_stream(stream_creator, file_len,
-                    *checksum, pos, len, std::move(options), digest, error_handler);
+                    *checksum, pos, len, std::move(options), digest, error_handler, std::move(reread));
         } else {
             co_return make_checksummed_file_k_l_format_input_stream(stream_creator, file_len,
-                    *checksum, pos, len, std::move(options), digest, error_handler);
+                    *checksum, pos, len, std::move(options), digest, error_handler, std::move(reread));
         }
     }
     co_return co_await stream_creator(pos, len, std::move(options));
