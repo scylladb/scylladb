@@ -473,6 +473,12 @@ public:
         });
     }
 
+    // Returns the index value of `key`, or nullopt if the index does not have the key.
+    std::optional<index_entry> find(const primary_index_key& key) const {
+        logalloc::reclaim_lock lock(_region);
+        return find_entry(key).transform([] (const primary_index_entry& e) { return e.entry(); });
+    }
+
     bool is_record_live(const primary_index_key& key, record_location location) const {
         logalloc::reclaim_lock lock(_region);
         return find_entry_at(key, location).has_value();

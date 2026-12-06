@@ -42,8 +42,8 @@ struct logstor_config {
     segment_manager_config segment_manager_cfg;
     seastar::scheduling_group flush_sg;
     // The fraction of segment_manager::usable_capacity() that the live records may take. Above it,
-    // a write fails with critical_disk_utilization_exception. The value must be in (0, 1], and 1
-    // disables the check.
+    // a write that adds to the live records fails with critical_disk_utilization_exception. The
+    // value must be in (0, 1], and 1 disables the check.
     utils::updateable_value<double> critical_disk_utilization_level{1.0};
 };
 
@@ -82,32 +82,38 @@ public:
     space_check(const space_check&) = delete;
     space_check& operator=(const space_check&) = delete;
 
-    // Starts to reject writes, with a warning, when the records that recovery added take the live
-    // records over the limit.
+    // Starts to reject the writes that add live records, with a warning, when the records that
+    // recovery added take the live records over the limit.
     void after_recovery() noexcept;
 
-    // Returns the pending frame of a write whose padded frame size is `padded_size`, or a
-    // critical_disk_utilization_exception when the frame would take the live records over the
-    // limit.
-    // An overwrite counts at its full size, because the check does not look up the old record.
-    std::expected<pending_frame, std::exception_ptr> admit(size_t padded_size);
+    // Returns the pending frame of a write to `key` at `ts` whose padded frame size is
+    // `padded_size`, or a critical_disk_utilization_exception when the write would take the live
+    // records over the limit and its index insert adds to the padded live record bytes.
+    // Under the limit the check does not look up the key, so the write path pays for the lookup
+    // only on a shard at its space level.
+    std::expected<pending_frame, std::exception_ptr> admit(const primary_index& index, const primary_index_key& key,
+            api::timestamp_type ts, size_t padded_size);
 
     uint64_t writes_rejected() const noexcept;
+    uint64_t writes_admitted_over_level() const noexcept;
 
 private:
     const segment_manager& _segment_manager;
-    // The padded live record bytes that the space level allows. A write fails when its frame
-    // would take the live records and the pending frames above this limit.
+    // The padded live record bytes that the space level allows. A write that adds to the live
+    // records fails when its frame would take the live records and the pending frames above this
+    // limit.
     uint64_t _limit{std::numeric_limits<uint64_t>::max()};
-    // The padded frame sizes of the writes that passed the check and are not in the index yet.
-    // The padded live record bytes do not count these frames, so without them many writes in
-    // flight could pass the check together and take the live records above the limit.
+    // The padded frame sizes of the writes that passed the check and are not in the index yet, the
+    // writes over the limit that add nothing to the live records included. The padded live record
+    // bytes do not count these frames, so without them many writes in flight could pass the check
+    // together and take the live records above the limit.
     uint64_t _pending_bytes{0};
     // Set when the shard rejects a write for space, and cleared when the live records are under the
     // limit by 1% of the usable capacity, or by a tenth of the limit when that is less, so that a
     // shard at the limit logs one warning, not one for each write.
     bool _over_level{false};
     uint64_t _writes_rejected{0};
+    uint64_t _writes_admitted_over_level{0};
     // The level that `_limit` comes from. It stays at the default level when the configured level
     // is not in (0, 1] at start.
     double _level_in_effect{default_critical_disk_utilization_level};
@@ -117,6 +123,13 @@ private:
     // Sets the limit to `level` of the usable capacity, and returns true.
     // Logs a warning, changes nothing and returns false when `level` is not in (0, 1].
     bool set_level(double level) noexcept;
+
+    // Returns true when the index insert of a write to `key` at `ts`, whose padded frame size is
+    // `padded_size`, would add to the padded live record bytes: the write of a key that `index`
+    // does not have, or a write that replaces a record with a smaller padded frame.
+    // A write older than the record in the index adds nothing, because the index keeps the newer
+    // record.
+    static bool adds_live_records(const primary_index& index, const primary_index_key& key, api::timestamp_type ts, size_t padded_size);
 
     // Counts a write that the space level rejects, and logs a warning when the shard starts to
     // reject writes.
