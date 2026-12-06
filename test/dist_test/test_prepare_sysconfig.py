@@ -218,6 +218,11 @@ def test_sysconfig_setup_nr_hugepages_zero(sysconfig_setup):
 
 
 KHO_RELEASE = '7.0.0-1014-aws'
+KHO_CONF = '/etc/scylla.d/kexec_handover.conf'
+# 62 GiB, 2.6 GiB of it kept by KHO.
+MEMINFO = 'MemTotal:       65011712 kB\nCmaTotal:        2726297 kB\nCmaFree:         2726297 kB\n'
+# 7% of (MemTotal - min_free_kbytes) + CmaTotal, in MiB.
+KHO_RESERVE = '--reserve-memory=7101M'
 
 
 @pytest.fixture
@@ -226,20 +231,65 @@ def kho(prepare, monkeypatch):
     monkeypatch.setattr('platform.release', lambda: KHO_RELEASE)
     prepare.file(f'/boot/config-{KHO_RELEASE}', 'CONFIG_KEXEC_HANDOVER=y\nCONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y\n')
     prepare.file('/proc/cmdline', 'BOOT_IMAGE=/vmlinuz ro\n')
+    prepare.file('/proc/meminfo', MEMINFO)
+    prepare.file('/proc/sys/vm/min_free_kbytes', '67584\n')
     prepare.file('/etc/sysconfig/scylla-server', sysconfig(NETWORK_MODE='virtio'))
+    prepare.fs.create_dir('/etc/scylla.d')
     return prepare
 
 
+def replace(scripts, path, contents):
+    if scripts.fs.exists(path):
+        scripts.fs.remove(path)
+    scripts.file(path, contents)
+
+
 @pytest.mark.parametrize('mem_conf', [None, '--lock-memory=1'], ids=['no-memory-conf', 'lock-memory'])
-def test_prepare_refuses_kexec_handover(kho, capsys, mem_conf):
-    """With KHO enabled, Scylla would be OOM-killed (SCYLLADB-6105), so prepare refuses to start and says how to fix it."""
+def test_prepare_kexec_handover_reserves_memory(kho, capsys, mem_conf):
+    """With KHO enabled, its memory comes out of the kernel's reserve and Scylla may be OOM-killed (SCYLLADB-6105),
+    so prepare leaves that memory to the kernel on top of Seastar's default reserve, and says a reboot gives it back.
+    Scylla still starts: no install or upgrade procedure reboots the machine to apply kho=off (SCYLLADB-6939)."""
     if mem_conf:
         kho.file('/etc/scylla.d/memory.conf', f'MEM_CONF={mem_conf}\n')
-    assert kho.run('scylla_prepare') == 1
-    out = capsys.readouterr().out
-    assert 'Kexec HandOver is enabled in the running kernel' in out
-    assert 'scylla_kernel_memory_setup' in out
-    assert not kho.cmd.calls
+    assert kho.run('scylla_prepare') == 0
+    assert f'KHO_MEM_CONF={KHO_RESERVE}\n' in kho.read(KHO_CONF)
+    err = capsys.readouterr().err
+    assert 'WARNING: Kexec HandOver is enabled in the running kernel. It keeps 2.6 GiB (CmaTotal in /proc/meminfo)' in err
+    assert f'({KHO_RESERVE}) and runs with 2.6 GiB less' in err
+    assert 'Reboot the machine with kho=off' in err
+    assert 'ip tuntap add' in kho.cmd
+
+
+def test_prepare_kexec_handover_small_machine(kho):
+    """Below 21 GiB Seastar reserves at least 1.5 GiB, and so does the KHO reserve, on top of what KHO keeps."""
+    replace(kho, '/proc/meminfo', 'MemTotal:        4194304 kB\nCmaTotal:         262144 kB\n')
+    kho.fs.remove('/proc/sys/vm/min_free_kbytes')
+    assert kho.run('scylla_prepare') == 0
+    assert 'KHO_MEM_CONF=--reserve-memory=1792M\n' in kho.read(KHO_CONF)
+
+
+@pytest.mark.parametrize('meminfo', [None, 'MemTotal:       65011712 kB\n', 'CmaTotal: garbage\nMemTotal: 65011712 kB\n',
+                                     'CmaTotal:        2726297 kB\n'],
+                         ids=['no-meminfo', 'no-cma', 'unparsable', 'no-memtotal'])
+def test_prepare_kexec_handover_unknown_size(kho, capsys, meminfo):
+    """If the KHO memory can't be read from /proc/meminfo, there is nothing to reserve, so prepare only warns."""
+    kho.fs.remove('/proc/meminfo')
+    if meminfo:
+        kho.file('/proc/meminfo', meminfo)
+    assert kho.run('scylla_prepare') == 0
+    assert not kho.fs.exists(KHO_CONF)
+    err = capsys.readouterr().err
+    assert 'WARNING: Kexec HandOver is enabled in the running kernel. It keeps memory the kernel' in err
+    assert 'may run out of memory and kill ScyllaDB' in err
+    assert 'ip tuntap add' in kho.cmd
+
+
+def test_prepare_kexec_handover_keeps_nothing(kho, capsys):
+    """KHO configured but keeping no memory (CmaTotal 0) takes nothing from the kernel: no reserve, no warning."""
+    replace(kho, '/proc/meminfo', 'MemTotal:       65011712 kB\nCmaTotal:              0 kB\n')
+    assert kho.run('scylla_prepare') == 0
+    assert not kho.fs.exists(KHO_CONF)
+    assert 'Kexec HandOver' not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('mem_conf,scylla_args', [
@@ -248,18 +298,42 @@ def test_prepare_refuses_kexec_handover(kho, capsys, mem_conf):
     ('"-m 100G"', None),
     (None, '"--log-to-syslog 1 --memory 100G"'),
 ], ids=['reserve-memory', 'memory', 'short-m', 'scylla-args'])
-def test_prepare_kexec_handover_explicit_memory(kho, mem_conf, scylla_args):
-    """Memory sized explicitly by the user is left to them: prepare goes on even with KHO enabled."""
+def test_prepare_kexec_handover_explicit_memory(kho, capsys, mem_conf, scylla_args):
+    """Memory sized explicitly by the user is left to them: no reserve and no warning, even with KHO enabled.
+    A reserve written at an earlier start is removed, so it can't clash with theirs."""
+    kho.file(KHO_CONF, f'KHO_MEM_CONF={KHO_RESERVE}\n')
     if mem_conf:
         kho.file('/etc/scylla.d/memory.conf', f'MEM_CONF={mem_conf}\n')
     if scylla_args:
-        kho.fs.remove('/etc/sysconfig/scylla-server')
-        kho.file('/etc/sysconfig/scylla-server', sysconfig(NETWORK_MODE='virtio', SCYLLA_ARGS=scylla_args))
+        replace(kho, '/etc/sysconfig/scylla-server', sysconfig(NETWORK_MODE='virtio', SCYLLA_ARGS=scylla_args))
     assert kho.run('scylla_prepare') == 0
+    assert not kho.fs.exists(KHO_CONF)
+    assert 'Kexec HandOver' not in capsys.readouterr().err
 
 
-def test_prepare_kexec_handover_off(kho):
-    """After the reboot that applies kho=off, prepare goes on as usual."""
-    kho.fs.remove('/proc/cmdline')
-    kho.file('/proc/cmdline', 'BOOT_IMAGE=/vmlinuz ro kho=off\n')
+def test_prepare_kexec_handover_off(kho, capsys):
+    """After the reboot that applies kho=off, the reserve written before is removed and Scylla gets its memory back."""
+    kho.file(KHO_CONF, f'KHO_MEM_CONF={KHO_RESERVE}\n')
+    replace(kho, '/proc/cmdline', 'BOOT_IMAGE=/vmlinuz ro kho=off\n')
     assert kho.run('scylla_prepare') == 0
+    assert not kho.fs.exists(KHO_CONF)
+    assert 'Kexec HandOver' not in capsys.readouterr().err
+
+
+def test_prepare_kexec_handover_check_fails(kho, capsys, monkeypatch):
+    """An error while checking KHO is reported, and prepare still goes on: it must not stop Scylla from starting."""
+    def broken():
+        raise OSError(5, 'Input/output error')
+    monkeypatch.setattr('scylla_util.kho_enabled', broken)
+    assert kho.run('scylla_prepare') == 0
+    assert 'Warning: could not check Kexec HandOver' in capsys.readouterr().err
+    assert 'ip tuntap add' in kho.cmd
+
+
+def test_scylla_server_unit_passes_kho_reserve():
+    """scylla_prepare's reserve reaches Scylla only if the unit passes $KHO_MEM_CONF, from a file /etc/scylla.d/*.conf reads."""
+    unit = (SCRIPTS_DIR.parent / 'systemd' / 'scylla-server.service').read_text()
+    assert 'EnvironmentFile=/etc/scylla.d/*.conf' in unit
+    exec_start = next(l for l in unit.splitlines() if l.startswith('ExecStart='))
+    assert '$KHO_MEM_CONF' in exec_start.split()
+    assert KHO_CONF.startswith('/etc/scylla.d/') and KHO_CONF.endswith('.conf')

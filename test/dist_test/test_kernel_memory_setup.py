@@ -195,3 +195,37 @@ def test_lowmem_reserve_old_kernel(kernel, monkeypatch, capsys, release):
     assert kernel.cmd.calls == [GRUBBY]
     assert not Path(SYSCTL_CONF).exists()
     assert 'keeping vm.lowmem_reserve_ratio' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('cmdline,config,writes', [
+    ('ro', KHO_DEFAULT_ON, True),
+    ('ro kho=off', KHO_DEFAULT_ON, False),
+    ('ro', 'CONFIG_KEXEC_HANDOVER=y\n', False),
+    ('ro', None, False),
+], ids=['kho-enabled', 'kho-off', 'kho-not-default', 'no-kernel-config'])
+def test_disable_kho(scripts, monkeypatch, cmdline, config, writes):
+    """Package install and upgrade (scylla_post_install.sh) only add kho=off, and only while KHO is enabled:
+    they never run scylla_setup again, and must not touch the bootloader or sysctls otherwise
+    (e.g. a container, which has no /boot/config file)."""
+    boot(scripts, monkeypatch, cmdline=cmdline, config=config)
+    scripts.distro('ubuntu')
+    tools(monkeypatch, 'update-grub')
+    assert scripts.run('scylla_kernel_memory_setup', '--disable-kho') == 0
+    assert scripts.cmd.calls == (['update-grub'] if writes else [])
+    assert Path(DROPIN).exists() == writes
+    assert not Path(SYSCTL_CONF).exists()
+
+
+def test_disable_kho_failure_is_not_fatal(kernel, monkeypatch, capsys):
+    """A bootloader failure is reported but exits 0, so it can't fail the package install."""
+    kernel.distro('ubuntu')
+    tools(monkeypatch, 'update-grub')
+    kernel.cmd.set('update-grub', returncode=1)
+    assert kernel.run('scylla_kernel_memory_setup', '--disable-kho') == 0
+    assert 'Disabling Kexec HandOver failed' in capsys.readouterr().out
+
+
+def test_post_install_disables_kho():
+    """scylla_post_install.sh, run by the deb and rpm scripts on install and upgrade, adds kho=off without failing them."""
+    script = (Path(__file__).parents[2] / 'scylla_post_install.sh').read_text()
+    assert 'scylla_kernel_memory_setup --disable-kho || true' in script

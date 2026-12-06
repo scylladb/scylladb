@@ -197,6 +197,24 @@ You should take note of the current version in case you want to :ref:`rollback <
       #. Run ``scylla_setup`` without ``running io_setup``.
       #. Run ``sudo /opt/scylladb/scylla-machine-image/scylla_cloud_io_setup``.
 
+Reboot to disable Kexec HandOver (Linux 7.0 kernels)
+----------------------------------------------------
+
+On Linux 7.0 kernels with Kexec HandOver enabled by default (e.g. Ubuntu 24.04 and 26.04 cloud kernels),
+installing the new release adds ``kho=off`` to the kernel command line. Until the node reboots,
+ScyllaDB runs with less memory: it leaves the memory Kexec HandOver keeps to the kernel.
+To check whether the node needs the reboot, run:
+
+.. code:: sh
+
+   grep -q CONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y /boot/config-$(uname -r) && ! grep -qw kho=off /proc/cmdline && echo "reboot needed"
+
+If it prints ``reboot needed``, reboot the node before you start it:
+
+.. code:: sh
+
+   sudo reboot
+
 Start the node
 --------------
 
