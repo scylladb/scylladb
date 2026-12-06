@@ -231,6 +231,12 @@ public:
     // Used to decide per-SSTable whether to clone or byte-stream during tablet migration.
     virtual bool is_object_storage() const = 0;
 
+    // Returns true if the sstables read through the object storage page
+    // cache (the 'disk_cache': 'pages' keyspace storage option).
+    virtual bool caches_pages() const noexcept {
+        return false;
+    }
+
     // The object storage page cache through which the reads of the sstable's
     // Data component which read its chunks one by one - its reversed reads -
     // read them, if its cached pages are its chunks, but its readers don't
