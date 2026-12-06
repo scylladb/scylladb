@@ -898,6 +898,8 @@ future<> sstables_manager::evict_orphans_from_page_cache() noexcept {
     if (!cache) {
         co_return;
     }
+    // This runs after the commitlog of the system tables was replayed.
+    cache->system_tables_replayed();
     try {
         // All the sstables of this shard, whether in use or being closed.
         std::unordered_set<sstable_id> live;

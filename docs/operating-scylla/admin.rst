@@ -661,11 +661,15 @@ ratio, so it writes little, on a node whose disk space is tight.
 The compaction strategy of the cache's tables is not configurable yet: the
 tables of the ``system_cache`` keyspace cannot be altered.
 
-A crash of the node may also leave behind pages which the cache doesn't count,
-and doesn't evict until their SSTable is deleted: the pages cached in about the
-last minute before the crash, whose rows in ``pagecache_hits`` were lost while
-the pages were not. (To limit this, the cache flushes its tables once a minute
-while pages are cached or evicted.)
+A crash of the node may also leave behind pages which the cache doesn't count:
+the pages which flushes of ``pagecache`` wrote in about the last minute before
+the crash, whose rows in ``pagecache_hits`` were lost while the pages were not.
+(To limit this, the cache flushes ``pagecache_hits`` within a minute after
+each flush of ``pagecache``.) So when a node starts after a crash - when no clean
+shutdown of the cache was recorded - each shard reads in the background the
+pages cached since ``pagecache_hits`` was last flushed, and counts again those
+it finds without their rows. The node logs when it does so, and how many such
+pages it found.
 
 So choose the cache's size with care. The size counts the pages in the cache,
 but the cache takes about 1.5 times as much disk space, and more for short

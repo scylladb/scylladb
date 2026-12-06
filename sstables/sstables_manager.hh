@@ -453,7 +453,9 @@ public:
     // are dropped when it is deleted, but they may be left behind: when the
     // node shut down, or crashed, before the sstable was deleted, or after its
     // table was dropped while the node was down. Called on startup, after all
-    // the sstables are loaded, and before reads start.
+    // the sstables are loaded, and before reads start - and after the
+    // commitlog of the system tables was replayed, which it tells the cache
+    // (see object_storage_page_cache::system_tables_replayed()).
     future<> evict_orphans_from_page_cache() noexcept;
     // Copies to this shard's object storage page cache the pages which another
     // shard cached for the given sstables of a table with the given storage

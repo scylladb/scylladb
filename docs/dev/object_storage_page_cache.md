@@ -69,15 +69,67 @@ until its sstable is deleted:
 * A crash loses what the memtables hold, and when memtables take too much
   memory, the largest is flushed - almost always `pagecache`'s - so the rows
   of `pagecache_hits` could stay in memory for long, while their pages were
-  flushed; and a flush of `pagecache_hits` could persist the deletion of an
-  evicted page's row there, while the deletion of the page itself was still in
-  `pagecache`'s memtable. So once a minute, the eviction fiber flushes the
-  tables, as needed: if pages were evicted, `pagecache` and then
-  `pagecache_hits` (between evictions); if pages were only cached, only
-  `pagecache_hits`; and if nothing changed, nothing - so an idle cache, or one
-  with room to spare, doesn't flush `pagecache` every minute. Then a crash
-  leaves without their rows only the pages cached in about the last minute
-  before it.
+  flushed. So once a minute, the eviction fiber flushes `pagecache_hits` if
+  `pagecache`'s memtable was sealed, to be flushed, since `pagecache_hits` was
+  last flushed, and pages were cached since then (`flush_if_needed()`).
+  Flushing it at other times would protect no page - until `pagecache`'s
+  memtable is flushed, a crash loses the pages in it along with their rows -
+  and would write tiny sstables, and compact them, even when the cache writes
+  only a few pages, as when nearly all reads hit it. After the flush, the
+  fiber records in `system.scylla_local`, through the commitlog, a timestamp
+  taken before it: the rows of the pages written before it are flushed. A
+  page is written after its row, with a later timestamp, so a crash leaves
+  without their rows only pages written after this timestamp - which flushes
+  of `pagecache` in about the last minute before it wrote. `pagecache`
+  itself is flushed only when its memtable fills, and when the hand starts a
+  pass (see below): flushing it often would make its sstables small, and the
+  compactions which merge them would rewrite the pages more times.
+  The price is that a crash, since `system_cache` has no commitlog,
+  loses all the pages in `pagecache`'s memtable - up to about 750 MB per
+  shard in a benchmark - and reads then fetch them from the object store
+  again. A clean shutdown flushes the memtable, and loses none.
+* Evicting a page deletes the page, but only the size of its row in
+  `pagecache_hits` (`evict_page()`): if it deleted the row, a flush of
+  `pagecache_hits` could persist the row's deletion while the page's
+  deletion was still in `pagecache`'s memtable - and a crash then would leave
+  the page, which may have been written long before the last flush of
+  `pagecache_hits`, without its row. The cache doesn't count a row without a
+  size, and the hand deletes it when it reaches it on its next pass - as of
+  a timestamp taken before it fetched the row, and before any write of a row
+  which was in flight then (`_hits_writes_in_flight`) - say, waiting for
+  memory - so that if a read cached the page again since, the page keeps the
+  row which that wrote. The pass
+  starts by flushing `pagecache`, if pages were evicted, and then records a
+  timestamp taken before that flush: the deletions of the pages evicted
+  before it are flushed (`flush_evictions()`). A crash which loses a page's
+  deletion, but not its size's, brings back the page with a row without a
+  size, deleted after this timestamp.
+* And after a crash, the cache adds the rows of such pages: `drain()`
+  flushes both tables, and then records a clean shutdown of each shard in
+  `system.scylla_local`. When the cache starts, before it adds any page, its
+  background fiber deletes the record (`check_clean_shutdown()`) - so a
+  crash after that isn't taken for a clean shutdown - and if it found none,
+  it reads in the background, by the sstables' metadata of their newest
+  writes, only the sstables of `pagecache` with writes since `pagecache_hits`
+  was last flushed - normally a few small ones - and of `pagecache_hits`
+  with writes since `pagecache` was last flushed, and looks up the pages
+  written since the one, and the rows whose size was deleted since the other
+  (`reconcile()`). A page without a row, or with a row without a size, gets
+  its size, without a hit, so that it is counted, and evicted first - and
+  `pagecache_hits` is flushed, so that a flush of `pagecache` alone can't
+  record a timestamp after a size which another crash would lose. Until
+  then, the flushes record no timestamps, and the hand doesn't delete rows
+  without a size. When a tablet moves to another shard before its old shard
+  did this, the copy of its pages (see "Migrating tablets") adds their
+  missing rows in the same way. The record and its deletion are flushed at
+  once: the system keyspace's commitlog may not have been replayed when the
+  cache starts, and a crash of the machine may lose its last writes. The
+  timestamps aren't flushed - a crash which loses the last write of one
+  leaves an older one, which only makes `reconcile()` read more - so
+  `reconcile()` reads them only after the commitlog of the system tables is
+  replayed (`system_tables_replayed()`). If the clock went back since they
+  were recorded, they are lowered then, to a timestamp before the cache's
+  first write since it started.
 
 Both tables use the `fixed_shard_partitioner`, which puts the `shard` column
 in the high bits of the token, so each shard's cache - the cache of the
@@ -204,7 +256,9 @@ cache.
   cutoff was chosen - a pass may evict too little; so if two passes didn't
   evict enough, the third evicts pages regardless of their hits, which
   keeps the cache within its limit even if all of its pages are hit all the
-  time.
+  time. Evicting a page deletes it, but only the size of its row in
+  `pagecache_hits`; the hand deletes the row on its next pass (see "The
+  tables").
 
   The cache doesn't evict pages until it knows its size: when a node
   starts, the cache has the option's default size until the cluster config
@@ -255,7 +309,10 @@ cache.
   holds by its share of the space used beyond that point - again at most
   once a minute, while compaction frees the space of the evicted pages,
   which otherwise would evict the whole cache before the first evictions
-  free anything. 2 points lower, it adds pages again, up to the lowered
+  free anything. While its limit is lowered, it also flushes `pagecache`
+  once a minute, if pages were evicted, rather than only when the hand
+  starts a pass: only after a flush can compaction drop the evicted pages.
+  2 points lower, it adds pages again, up to the lowered
   limit, and 4 points lower, its configured size applies again - so a disk
   whose utilization hovers around one of these points doesn't switch the
   cache back and forth on every poll. When the node starts, a shard lowers

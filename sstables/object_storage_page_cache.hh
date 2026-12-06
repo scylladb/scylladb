@@ -183,6 +183,11 @@ public:
     // shard (see sstables_manager::evict_orphans_from_page_cache()).
     virtual future<> evict_other_sstables(const std::unordered_set<sstable_id>& live) = 0;
 
+    // Tells the cache that the commitlog of the system tables was replayed,
+    // so their writes before a crash can be read (see
+    // sstables_manager::evict_orphans_from_page_cache()).
+    virtual void system_tables_replayed() noexcept = 0;
+
     // Copies to this shard's cache the pages which another shard cached for
     // the sstable - which moved from that shard to this one, keeping its
     // sstable_id (see sstables_manager::copy_cached_pages()).
