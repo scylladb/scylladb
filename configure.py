@@ -2138,6 +2138,22 @@ def conan_pkg_config_dependencies(install_result):
     return packages
 
 
+def conan_system_libraries():
+    """Return the pkg-config names of the system libraries that replace Conan's packages.
+
+    conandata.yml, which conanfile.py takes its requirements from, names the
+    system library of each package, so --no-conan follows the list of packages
+    without running Conan.
+    """
+    # Lazy import: only --no-conan reads conandata.yml here, so without it
+    # there is no reason to import yaml.
+    import yaml
+
+    with open(Path(curdir) / CONAN_DATA_FILE) as conan_data_file:
+        conan_data = yaml.safe_load(conan_data_file)
+    return [requirement['library'] for requirement in conan_data['requirements']]
+
+
 @dataclass(frozen=True)
 class ConanPkgConfigDependencies:
     by_mode: dict
@@ -2152,6 +2168,8 @@ ConanDependencies = Union[ConanPkgConfigDependencies, ConanCMakeDependencies]
 
 
 CONAN_EXECUTABLE = 'conan'
+# The packages that Conan provides, read by conanfile.py and by --no-conan.
+CONAN_DATA_FILE = 'conandata.yml'
 # Subdirectory of the build directory that holds the files Conan generates.
 CONAN_BUILD_SUBDIR = 'conan'
 # Lock file in the Conan home, serializing concurrent configure.py runs.
@@ -2931,8 +2949,8 @@ pkgs = ['libsystemd',
 pkgs.append('lua53' if have_pkg('lua53') else 'lua')
 if args.skip_conan:
     # The system's versions of the libraries that conanfile.py requires,
-    # whatever their version. Keep this list in sync with conanfile.py.
-    pkgs += ['libdeflate', 'libxxhash']
+    # whatever their version.
+    pkgs += conan_system_libraries()
 
 
 libs = ' '.join([maybe_static(args.staticyamlcpp, '-lyaml-cpp'), '-latomic', '-lz', '-lsnappy', '-lcrypto',
@@ -3735,7 +3753,7 @@ def write_build_file(f,
           command = ./configure.py --out={buildfile_final_name}.new --out-final-name={buildfile_final_name} $configure_args && mv {buildfile_final_name}.new {buildfile_final_name}
           generator = 1
           description = CONFIGURE $configure_args
-        build {buildfile_final_name} {build_ninja_list}: configure | configure.py conanfile.py SCYLLA-VERSION-GEN $builddir/SCYLLA-PRODUCT-FILE $builddir/SCYLLA-VERSION-FILE $builddir/SCYLLA-RELEASE-FILE {cmake_deps_list}
+        build {buildfile_final_name} {build_ninja_list}: configure | configure.py conanfile.py conandata.yml SCYLLA-VERSION-GEN $builddir/SCYLLA-PRODUCT-FILE $builddir/SCYLLA-VERSION-FILE $builddir/SCYLLA-RELEASE-FILE {cmake_deps_list}
         rule cscope
             command = find -name '*.[chS]' -o -name "*.cc" -o -name "*.hh" | cscope -bq -i-
             description = CSCOPE
