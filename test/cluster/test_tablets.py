@@ -1353,7 +1353,7 @@ async def test_failed_tablet_rebuild_is_retried(request: pytest.FixtureRequest, 
     log = await manager.server_open_log(coord_serv.server_id)
     mark = await log.mark()
 
-    # ALTER returns only after the topology goes idle, which the endless retries
+    # ALTER returns only after the rebuilds of ks1 finish, which the endless retries
     # prevent while the injection is enabled. So don't await ALTERs until it's disabled.
     alter1 = asyncio.create_task(alter_keyspace("'dc1': ['rack1a', 'rack1b']"))
 
@@ -1419,7 +1419,6 @@ async def test_failed_tablet_rebuild_is_retried_on_alter(manager: ScyllaClusterM
 
 # Reproduces SCYLLADB-6117: ALTER KEYSPACE must return after its RF change
 # rebuilds finish, even when other tablet work keeps the topology busy.
-@pytest.mark.xfail(reason="SCYLLADB-6117", strict=True)
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_alter_keyspace_returns_while_tablets_keep_repairing(manager: ScyllaClusterManager) -> None:
     injection = "tablet_keep_repairing"
