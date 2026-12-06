@@ -1055,15 +1055,15 @@ auto coordinator::query(schema_ptr schema,
                 continue;
             }
 
-        co_await utils::get_local_injector().inject("sc_coordinator_wait_before_query_read_barrier",
-            utils::wait_for_message(5min));
+            co_await utils::get_local_injector().inject("sc_coordinator_wait_before_query_read_barrier",
+                utils::wait_for_message(5min));
 
-        tracing::trace(trace_state, "Running a read barrier on raft group {}", op.replicas->group_id());
-        future<> f = co_await coroutine::as_future(op.raft_server->server().read_barrier(&aoe.abort_source()));
-        if (f.failed()) {
-            co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
-        }
-        tracing::trace(trace_state, "The read barrier on raft group {} completed", op.replicas->group_id());
+            tracing::trace(trace_state, "Running a read barrier on raft group {}", op.replicas->group_id());
+            future<> f = co_await coroutine::as_future(op.raft_server->server().read_barrier(&aoe.abort_source()));
+            if (f.failed()) {
+                co_await coroutine::return_exception_ptr(filter_error(std::move(f).get_exception()));
+            }
+            tracing::trace(trace_state, "The read barrier on raft group {} completed", op.replicas->group_id());
             // Check after the barrier because the barrier may be what applies start_resize.
             if (_groups_manager.should_handoff_requests(op.replicas->group_id())) {
                 auto move_result = co_await coroutine::as_future(op.move_to_child(std::nullopt));
