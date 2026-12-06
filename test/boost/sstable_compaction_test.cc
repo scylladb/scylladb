@@ -60,6 +60,7 @@
 #include <unistd.h>
 #include <boost/icl/interval_map.hpp>
 #include <boost/lexical_cast.hpp>
+#include "sstables/hyperloglog.hh"
 #include "test/lib/test_services.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/reader_concurrency_semaphore.hh"
@@ -6917,6 +6918,218 @@ SEASTAR_FIXTURE_TEST_CASE(produces_optimal_filter_by_estimating_correctly_partit
                           *tests::check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
     return test_env::do_with_async([](test_env& env) { produces_optimal_filter_by_estimating_correctly_partitions_per_sstable_fn(env); },
                                    test_env_config{.storage = make_test_object_storage_options("GS")});
+}
+
+// Overlapping inputs must not size the output filter from the sum of their key counts.
+SEASTAR_TEST_CASE(test_compaction_filter_sized_from_merged_cardinality) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto builder = schema_builder(this_smp_shard_count(), "tests", "test")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type);
+        auto s = builder.build();
+        // me writes the filter up front from the estimate; small filters aren't shrunk later.
+        auto sst_gen = env.make_sst_factory(s, sstable_version_types::me);
+
+        constexpr int keys = 100;
+        constexpr int copies = 4;
+        std::vector<shared_sstable> ssts;
+        for (int c = 0; c < copies; c++) {
+            utils::chunked_vector<mutation> muts;
+            for (int i = 0; i < keys; i++) {
+                mutation m(s, partition_key::from_exploded(*s, {to_bytes(to_sstring(i))}));
+                m.set_clustered_cell(clustering_key::make_empty(), bytes("value"), data_value(int32_t(c)), api::new_timestamp());
+                muts.push_back(std::move(m));
+            }
+            ssts.push_back(make_sstable_containing(sst_gen, std::move(muts)).get());
+        }
+
+        auto t = env.make_table_for_tests(s);
+        auto stop = deferred_stop(t);
+        t->disable_auto_compaction().get();
+        auto ret = compact_sstables(env, compaction::compaction_descriptor(ssts), t, sst_gen).get();
+        BOOST_REQUIRE_EQUAL(ret.new_sstables.size(), 1);
+
+        // The filter must be sized from the merged sketch, which is the exact union estimate here.
+        std::optional<hll::HyperLogLog> merged;
+        for (auto& sst : ssts) {
+            auto card = sst->read_cardinality_estimator().get();
+            BOOST_REQUIRE(card);
+            if (merged) {
+                merged->merge(*card);
+            } else {
+                merged = std::move(card);
+            }
+        }
+        uint64_t largest = 0;
+        for (auto& sst : ssts) {
+            largest = std::max(largest, sst->get_estimated_key_count());
+        }
+        auto expected = utils::i_filter::get_filter(uint64_t(ceil(std::max(merged->estimate(), double(largest)))), s->bloom_filter_fp_chance(), utils::filter_format::m_format);
+        auto optimal = utils::i_filter::get_filter(keys, s->bloom_filter_fp_chance(), utils::filter_format::m_format);
+        auto comp = ret.new_sstables.front()->get_open_info().get();
+        testlog.info("filter size: actual={}, expected={}, optimal={}", comp.components->filter->memory_size(), expected->memory_size(), optimal->memory_size());
+        BOOST_REQUIRE_EQUAL(comp.components->filter->memory_size(), expected->memory_size());
+        BOOST_REQUIRE_LT(expected->memory_size(), utils::i_filter::get_filter(keys * copies, s->bloom_filter_fp_chance(), utils::filter_format::m_format)->memory_size());
+    });
+}
+
+// Too many inputs to read sketches for: the output filter falls back to the sum of key counts.
+SEASTAR_TEST_CASE(test_compaction_filter_many_inputs_keep_sum) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "tests", "test")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type)
+                .build();
+        auto sst_gen = env.make_sst_factory(s, sstable_version_types::me);
+
+        // Above max_sketch_inputs in compaction.cc; every input holds the same key.
+        constexpr int inputs = 1100;
+        const auto dk = tests::generate_partition_key(s);
+        std::vector<shared_sstable> ssts;
+        for (int c = 0; c < inputs; c++) {
+            mutation m(s, dk.key());
+            m.set_clustered_cell(clustering_key::make_empty(), bytes("value"), data_value(int32_t(c)), api::new_timestamp());
+            ssts.push_back(make_sstable_containing(sst_gen, {std::move(m)}).get());
+        }
+
+        auto t = env.make_table_for_tests(s);
+        auto stop = deferred_stop(t);
+        t->disable_auto_compaction().get();
+        auto ret = compact_sstables(env, compaction::compaction_descriptor(ssts), t, sst_gen).get();
+        BOOST_REQUIRE_EQUAL(ret.new_sstables.size(), 1);
+
+        uint64_t sum = 0;
+        for (auto& sst : ssts) {
+            sum += sst->get_estimated_key_count();
+        }
+        auto expected = utils::i_filter::get_filter(sum, s->bloom_filter_fp_chance(), utils::filter_format::m_format);
+        auto comp = ret.new_sstables.front()->get_open_info().get();
+        BOOST_REQUIRE_EQUAL(comp.components->filter->memory_size(), expected->memory_size());
+    });
+}
+
+// Disjoint or barely overlapping inputs (under the 10% threshold) must keep the exact sum.
+SEASTAR_TEST_CASE(test_compaction_filter_disjoint_inputs_keep_sum) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "tests", "test")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type)
+                .build();
+        auto sst_gen = env.make_sst_factory(s, sstable_version_types::me);
+
+        constexpr int keys = 1000;
+        constexpr int parts = 4;
+        // Keys shared by consecutive inputs: 0 is disjoint, 50 overlaps by ~4%, where the sketch
+        // estimate (~3850) is reliably below the sum (4000) and would shrink the filter.
+        for (int shared : {0, 50}) {
+            std::vector<shared_sstable> ssts;
+            for (int c = 0; c < parts; c++) {
+                utils::chunked_vector<mutation> muts;
+                for (int i = 0; i < keys; i++) {
+                    mutation m(s, partition_key::from_exploded(*s, {to_bytes(to_sstring(shared) + "-" + to_sstring(c * (keys - shared) + i))}));
+                    m.set_clustered_cell(clustering_key::make_empty(), bytes("value"), data_value(int32_t(c)), api::new_timestamp());
+                    muts.push_back(std::move(m));
+                }
+                ssts.push_back(make_sstable_containing(sst_gen, std::move(muts)).get());
+            }
+
+            auto t = env.make_table_for_tests(s);
+            auto stop = deferred_stop(t);
+            t->disable_auto_compaction().get();
+            auto ret = compact_sstables(env, compaction::compaction_descriptor(ssts), t, sst_gen).get();
+            BOOST_REQUIRE_EQUAL(ret.new_sstables.size(), 1);
+
+            // A sketch estimate would differ from the exact sum, so the filter would differ in size.
+            uint64_t sum = 0;
+            for (auto& sst : ssts) {
+                sum += sst->get_estimated_key_count();
+            }
+            auto expected = utils::i_filter::get_filter(sum, s->bloom_filter_fp_chance(), utils::filter_format::m_format);
+            auto comp = ret.new_sstables.front()->get_open_info().get();
+            BOOST_REQUIRE_EQUAL(comp.components->filter->memory_size(), expected->memory_size());
+        }
+    });
+}
+
+// The deduplicated count must be divided by the number of outputs of the deduplicated size.
+SEASTAR_TEST_CASE(test_compaction_filter_overlapping_inputs_split_outputs) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "tests", "test")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("value", int32_type)
+                .build();
+        auto sst_gen = env.make_sst_factory(s, sstable_version_types::me);
+
+        constexpr int keys = 1000;
+        constexpr int copies = 4;
+        std::vector<shared_sstable> ssts;
+        for (int c = 0; c < copies; c++) {
+            utils::chunked_vector<mutation> muts;
+            for (int i = 0; i < keys; i++) {
+                mutation m(s, partition_key::from_exploded(*s, {to_bytes(to_sstring(i))}));
+                m.set_clustered_cell(clustering_key::make_empty(), bytes("value"), data_value(int32_t(c)), api::new_timestamp());
+                muts.push_back(std::move(m));
+            }
+            ssts.push_back(make_sstable_containing(sst_gen, std::move(muts)).get());
+        }
+
+        auto t = env.make_table_for_tests(s);
+        auto stop = deferred_stop(t);
+        t->disable_auto_compaction().get();
+        auto desc = compaction::compaction_descriptor(ssts);
+        // The undeduplicated inputs would need 4 outputs, the deduplicated data fits in one.
+        desc.max_sstable_bytes = ssts[0]->ondisk_data_size() * 2;
+        auto ret = compact_sstables(env, std::move(desc), t, sst_gen).get();
+        BOOST_REQUIRE_EQUAL(ret.new_sstables.size(), 1);
+
+        auto optimal = utils::i_filter::get_filter(keys, s->bloom_filter_fp_chance(), utils::filter_format::m_format);
+        auto comp = ret.new_sstables.front()->get_open_info().get();
+        testlog.info("filter size: actual={}, optimal={}", comp.components->filter->memory_size(), optimal->memory_size());
+        BOOST_REQUIRE_GE(comp.components->filter->memory_size(), optimal->memory_size() * 7 / 8);
+        BOOST_REQUIRE_LE(comp.components->filter->memory_size(), optimal->memory_size() * 5 / 4);
+    });
+}
+
+// Keys repeating in every TWCS window must not shrink the per-window filters.
+SEASTAR_TEST_CASE(test_compaction_filter_overlapping_inputs_twcs_windows) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "tests", "test")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("cl", int32_type, column_kind::clustering_key)
+                .with_column("value", int32_type)
+                .build();
+        auto sst_gen = env.make_sst_factory(s, sstable_version_types::me);
+
+        constexpr int keys = 1000;
+        constexpr int windows = 4;
+        const auto day = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::hours(24)).count();
+        const auto base = api::new_timestamp() - windows * day;
+        std::vector<shared_sstable> ssts;
+        for (int w = 0; w < windows; w++) {
+            utils::chunked_vector<mutation> muts;
+            for (int i = 0; i < keys; i++) {
+                mutation m(s, partition_key::from_exploded(*s, {to_bytes(to_sstring(i))}));
+                // One row per window, so merging keeps every window's data in the partition.
+                m.set_clustered_cell(clustering_key::from_exploded(*s, {int32_type->decompose(w)}), bytes("value"), data_value(int32_t(w)), base + w * day);
+                muts.push_back(std::move(m));
+            }
+            ssts.push_back(make_sstable_containing(sst_gen, std::move(muts)).get());
+        }
+
+        auto t = env.make_table_for_tests(s);
+        auto stop = deferred_stop(t);
+        t->disable_auto_compaction().get();
+        t->set_compaction_strategy(compaction::compaction_strategy_type::time_window);
+        auto ret = compact_sstables(env, compaction::compaction_descriptor(ssts), t, sst_gen).get();
+        BOOST_REQUIRE_EQUAL(ret.new_sstables.size(), windows);
+
+        auto optimal = utils::i_filter::get_filter(keys, s->bloom_filter_fp_chance(), utils::filter_format::m_format);
+        for (auto& sst : ret.new_sstables) {
+            auto comp = sst->get_open_info().get();
+            // A distinct-count estimate divided by the windows would give a quarter of the keys.
+            BOOST_REQUIRE_GE(comp.components->filter->memory_size(), optimal->memory_size() * 3 / 4);
+        }
+    });
 }
 
 void splitting_compaction_fn(test_env& env) {
