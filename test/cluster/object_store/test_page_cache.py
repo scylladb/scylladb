@@ -58,9 +58,12 @@ def storage_options(object_storage, **extra):
                          bucket=object_storage.bucket_name, **extra)
 
 
-def keyspace_options(object_storage, tablets=True, **extra):
+def keyspace_options(object_storage, tablets=True, initial_tablets=None, **extra):
+    tablets_options = f"'enabled': {'true' if tablets else 'false'}"
+    if initial_tablets:
+        tablets_options += f", 'initial': {initial_tablets}"
     return (f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}"
-            f" AND tablets = {{'enabled': {'true' if tablets else 'false'}}}"
+            f' AND tablets = {{{tablets_options}}}'
             f' AND STORAGE = {storage_options(object_storage, **extra)}')
 
 
@@ -156,6 +159,13 @@ async def read_requests(manager: ScyllaClusterManager, server, object_storage):
     '''The number of read requests that the server has sent to the object store.'''
     metrics = await manager.metrics.query(server.ip_addr)
     return metrics.get('scylla_object_storage_total_read_requests', {'type': object_storage.type.lower()}) or 0
+
+
+async def page_cache_metric(manager: ScyllaClusterManager, server, name, labels={}):
+    '''The value of the page cache's metric with the given name (after its
+    prefix), summed over the shards of the server.'''
+    metrics = await manager.metrics.query(server.ip_addr)
+    return metrics.get(f'scylla_object_storage_page_cache_{name}', labels) or 0
 
 
 PLAINTEXT_MARKER = 'plaintext-marker:Xq7Hz2Lw9Kp4Nr8Vt3'
@@ -286,13 +296,20 @@ async def test_scan_populates_cache(manager: ScyllaClusterManager, object_storag
 async def test_scan_populates_cache_uncompressed(manager: ScyllaClusterManager, s3_storage):
     '''Like test_scan_populates_cache, for a table without compression, whose
     Data component is cached in fixed-size pages rather than in compressed
-    chunks.'''
+    chunks. A point read before the scan caches pages in the middle of the
+    table's sstable, which the scan's request returns again - but they aren't
+    cached, or counted, again.'''
     server = await manager.server_add(config=page_cache_config(s3_storage))
     cql = manager.get_cql()
-    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+    async with new_test_keyspace(manager, keyspace_options(s3_storage, initial_tablets=1, disk_cache='pages')) as ks:
         data = await create_table(manager, server, ks, "WITH compression = {'sstable_compression': ''}")
         await manager.api.drop_sstable_caches(server.ip_addr)
+        assert cql.execute(f'SELECT v FROM {ks}.test WHERE p = 17').one().v == data[17]
+        await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
+        # Check that the cache counts each of its pages once.
+        cached_bytes = sum(row.size for row in cql.execute('SELECT size FROM system_cache.pagecache_hits'))
+        assert await page_cache_metric(manager, server, 'bytes') == cached_bytes
         # Check that the pages are of the fixed size, 4 KiB, apart from the
         # last page of each sstable.
         offsets = [offset for _, offset in cached_data_pages(cql)]
@@ -834,16 +851,18 @@ async def test_compaction_reads_cache(manager: ScyllaClusterManager, s3_storage)
             await manager.api.drop_sstable_caches(server.ip_addr)
             if scan_first:
                 assert scan(cql, ks) == data
-            requests_before = await read_requests(manager, server, s3_storage)
+            # Count only the requests of reads through the cache: deleting
+            # the compacted sstables lists their objects' references (a GET),
+            # maybe after the compaction completes.
+            requests_before = await page_cache_metric(manager, server, 'object_reads')
             await manager.api.keyspace_compaction(server.ip_addr, ks)
-            requests = await read_requests(manager, server, s3_storage) - requests_before
+            requests = await page_cache_metric(manager, server, 'object_reads') - requests_before
             assert scan(cql, ks) == data
             return requests
 
-    # Compaction also reads things which are never cached, such as the small
-    # Digest component, and the sstables which it wrote itself (when it
-    # compacts in several rounds), so it does send some requests even when
-    # its input is cached. Check that it sends fewer.
+    # Compaction also reads the sstables which it wrote itself (when it
+    # compacts in several rounds), which aren't cached, so it may send some
+    # requests even when its input is cached. Check that it sends fewer.
     uncached_requests = await compaction_requests(scan_first=False)
     cached_requests = await compaction_requests(scan_first=True)
     assert cached_requests < uncached_requests
@@ -1007,10 +1026,13 @@ async def test_intranode_migration_copies_pages(manager: ScyllaClusterManager, s
                                                    for _, sstable, component, offset, last_hit in hits)
 
         # Check that a scan, on the new shard, reads everything from the cache.
+        # The old shard's sstable may still be deleted meanwhile, and list its
+        # objects' references (a GET), so count only the requests of reads
+        # through the cache.
         await manager.api.drop_sstable_caches(server.ip_addr)
-        requests_before = await read_requests(manager, server, s3_storage)
+        requests_before = await page_cache_metric(manager, server, 'object_reads')
         assert scan(cql, ks) == data
-        assert await read_requests(manager, server, s3_storage) == requests_before
+        assert await page_cache_metric(manager, server, 'object_reads') == requests_before
 
 
 async def test_migration_to_another_node_evicts_pages(manager: ScyllaClusterManager, s3_storage):
@@ -1123,6 +1145,8 @@ async def test_cache_size_limit(manager: ScyllaClusterManager, s3_storage):
         async def within_limit():
             return True if cached_bytes(cql) <= 1024 * 1024 else None
         await wait_for(within_limit, time.time() + 60)
+        assert await page_cache_metric(manager, server, 'evictions', {'reason': 'capacity'}) > 0
+        assert await page_cache_metric(manager, server, 'capacity_bytes') == 1024 * 1024
 
         # Read many partitions, each only once, which fills the cache again
         # with pages which aren't hit - but read one partition again and
@@ -1185,6 +1209,7 @@ async def test_cache_errors(manager: ScyllaClusterManager, s3_storage):
         await manager.api.drop_sstable_caches(server.ip_addr)
         assert scan(cql, ks) == data
         assert cached_pages(cql) == []
+        assert await page_cache_metric(manager, server, 'errors', {'operation': 'write'}) > 0
         await manager.api.disable_injection(server.ip_addr, 'object_storage_page_cache_put_page')
 
         # Cache the table. Check that a scan, when reading the cache fails,
@@ -1197,6 +1222,7 @@ async def test_cache_errors(manager: ScyllaClusterManager, s3_storage):
         requests_before = await read_requests(manager, server, s3_storage)
         assert scan(cql, ks) == data
         assert await read_requests(manager, server, s3_storage) > requests_before
+        assert await page_cache_metric(manager, server, 'errors', {'operation': 'read'}) > 0
         await manager.api.disable_injection(server.ip_addr, 'object_storage_page_cache_read_pages')
 
         # Check that the cache works again, when its errors are gone.
@@ -1204,6 +1230,52 @@ async def test_cache_errors(manager: ScyllaClusterManager, s3_storage):
         requests_before = await read_requests(manager, server, s3_storage)
         assert scan(cql, ks) == data
         assert await read_requests(manager, server, s3_storage) == requests_before
+
+
+async def test_metrics(manager: ScyllaClusterManager, s3_storage):
+    '''The page cache's metrics count its hits and misses - separately for
+    reads which may populate the cache, and reads which must not - the bytes
+    in it, its requests to the object store, and its evictions.'''
+    server = await manager.server_add(config=page_cache_config(s3_storage))
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, keyspace_options(s3_storage, disk_cache='pages')) as ks:
+        data = await create_table(manager, server, ks)
+        populating = {'reads': 'populating'}
+        non_populating = {'reads': 'non_populating'}
+
+        # Check that a scan which misses the cache counts misses, but no hits,
+        # and the requests it sent to the object store.
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        requests_before = await read_requests(manager, server, s3_storage)
+        assert scan(cql, ks) == data
+        requests = await read_requests(manager, server, s3_storage) - requests_before
+        assert await page_cache_metric(manager, server, 'misses', populating) > 0
+        assert await page_cache_metric(manager, server, 'hits', populating) == 0
+        assert await page_cache_metric(manager, server, 'object_reads') == requests
+        assert await page_cache_metric(manager, server, 'object_read_bytes') > 0
+        # Check that the gauge of the cache's bytes shows its size. The cache
+        # counts its bytes in memory, which may count a page which was cached
+        # twice twice, until it recounts them.
+        gauge = await page_cache_metric(manager, server, 'bytes')
+        assert cached_bytes(cql) <= gauge <= cached_bytes(cql) * 1.1
+
+        # Check that scans which hit the cache count hits, of the right kind.
+        misses = await page_cache_metric(manager, server, 'misses', populating)
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        assert await page_cache_metric(manager, server, 'hits', populating) > 0
+        assert await page_cache_metric(manager, server, 'misses', populating) == misses
+        assert await page_cache_metric(manager, server, 'hits', non_populating) == 0
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert {row.p: row.v for row in cql.execute(f'SELECT p, v FROM {ks}.test BYPASS CACHE')} == data
+        assert await page_cache_metric(manager, server, 'hits', non_populating) > 0
+
+        # Check that dropping the table counts the evictions of its pages.
+        sstables = cached_sstables(cql)
+        await cql.run_async(f'DROP TABLE {ks}.test')
+        await wait_for_eviction(cql, sstables)
+        assert await page_cache_metric(manager, server, 'evictions', {'reason': 'sstable_deleted'}) > 0
+        assert await page_cache_metric(manager, server, 'evictions', {'reason': 'capacity'}) == 0
 
 
 async def test_lwt_populates_cache(manager: ScyllaClusterManager, s3_storage):

@@ -104,7 +104,9 @@ data_source make_page_cached_source(object_storage_page_cache& cache, sstable_id
 // which reads them through the object storage page cache: it looks up each
 // chunk in the cache, and reads the chunks which aren't cached from "inner" -
 // which reads them from the object store - and caches them, unless "populate"
-// is populate_disk_cache::no.
+// is populate_disk_cache::no. It counts its hits and misses like
+// make_page_cached_source(), while the file of the inner source counts the
+// requests to the object store (see make_object_read_counting_file()).
 //
 // It is for the readers which read the chunks one by one, in either
 // direction, in the range [from, to) of the component: the reversed reads (see
