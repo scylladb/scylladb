@@ -150,7 +150,7 @@ future<> logstor::write(const mutation& m, write_target target, db::timeout_cloc
 future<> logstor::write(const frozen_mutation& m, const schema& s, write_target target, db::timeout_clock::time_point timeout) noexcept {
     try {
         check_schema_version(m.schema_version(), s);
-        return do_write(s, m.decorated_key(s), record_timestamp(m), encode_record_value(m, s),
+        return do_write(s, m.decorated_key(s), record_timestamp(m), encode_record_value(m),
                 std::move(target), timeout);
     } catch (...) {
         return current_exception_as_future();
@@ -169,9 +169,10 @@ future<> logstor::do_write(const schema& s, dht::decorated_key dk, api::timestam
             .key = std::move(dk),
             .timestamp = ts,
             .table = s.id(),
+            .schema_version = s.version(),
         },
         .value = std::move(value),
-    });
+    }, _segment_manager.column_mappings().add(s));
 
     auto [location, op] = co_await coroutine::try_future(
             _write_buffer.write(std::move(writer), timeout, std::move(target)));
