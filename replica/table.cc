@@ -5289,6 +5289,14 @@ future<db::replay_position> table::discard_sstables(db_clock::time_point truncat
                     p.cg.set_maintenance_sstables(std::move(p.maintenance));
                 }
             }
+            // Keep the backlog trackers in sync with the main sstable sets.
+            for (auto& [_, removed] : _per_cg_remove) {
+                for (auto& r : removed) {
+                    if (r.enable_backlog_tracker) {
+                        remove_sstable_from_backlog_tracker(r.cg.get_backlog_tracker(), r.sst);
+                    }
+                }
+            }
             // FIXME: the following isn't exception safe.
             _t.refresh_compound_sstable_set();
             tlogger.debug("cleaning out row cache");
@@ -5303,9 +5311,6 @@ future<db::replay_position> table::discard_sstables(db_clock::time_point truncat
         std::vector<sstables::shared_sstable> del;
         del.reserve(removed.size());
         for (auto& r : removed) {
-            if (r.enable_backlog_tracker) {
-                remove_sstable_from_backlog_tracker(r.cg.get_backlog_tracker(), r.sst);
-            }
             erase_sstable_cleanup_state(r.sst);
             del.emplace_back(std::move(r.sst));
         }
