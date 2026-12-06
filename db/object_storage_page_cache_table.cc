@@ -540,19 +540,29 @@ bool object_storage_page_cache_table::over_limit() const noexcept {
 
 future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sstables::component_type component,
         uint64_t offset, temporary_buffer<char> data) {
+    return do_put_page(sst, component, offset, std::move(data), std::nullopt).discard_result();
+}
+
+future<bool> object_storage_page_cache_table::put_copied_page(sstables::sstable_id sst, sstables::component_type component,
+        uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) {
+    return do_put_page(sst, component, offset, std::move(data), last_hit);
+}
+
+future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id sst, sstables::component_type component,
+        uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) {
     utils::get_local_injector().inject("object_storage_page_cache_put_page", [] {
         throw std::runtime_error("object_storage_page_cache_put_page: injected error");
     });
     auto operation = _operations.try_hold();
     if (!operation) {
         // The cache was drained (see drain()). Not caching a page is harmless.
-        co_return;
+        co_return false;
     }
     auto component_name = fmt::to_string(component);
     hand_position key{this_shard(), sst.uuid(), component_name, int64_t(offset)};
     if (_page_being_evicted == key) {
         // See _pages_being_put. Not caching a page is harmless.
-        co_return;
+        co_return false;
     }
     ++_pages_being_put[key];
     auto put_done = defer([this, &key] () noexcept {
@@ -561,8 +571,7 @@ future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sst
             _pages_being_put.erase(it);
         }
     });
-    std::optional<db_clock::time_point> last_hit;
-    if (hit_in_pass(page_key{sst.uuid(), component, offset})) {
+    if (!last_hit && hit_in_pass(page_key{sst.uuid(), component, offset})) {
         // The page's hit was recorded in this pass, but the page may have
         // been evicted, with its hit, since - and the filter of pages hit in
         // the pass can't forget it, so its next hit in the pass wouldn't be
@@ -587,7 +596,7 @@ future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sst
     if (!co_await apply_if_memory(hits_mutation(this_shard(), sst.uuid(), component_name, int64_t(offset),
             int32_t(data.size()), last_hit))) {
         _stats.unwritten_pages++;
-        co_return;
+        co_return false;
     }
     co_await utils::get_local_injector().inject("object_storage_page_cache_put_page_between_writes",
             utils::wait_for_message(std::chrono::minutes(5)), false);
@@ -625,6 +634,7 @@ future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sst
     if (error) {
         std::rethrow_exception(std::move(error));
     }
+    co_return written;
 }
 
 // Reads the rows of an sstable's component in the given table of the cache,
@@ -1045,9 +1055,6 @@ object_storage_page_cache_table::get_pages(sstables::sstable_id sst, sstables::c
     if (ex) {
         std::rethrow_exception(ex);
     }
-    // If the hand evicts a page after it was read here, recording its hit
-    // leaves a row without a page and without a size, which the hand evicts
-    // once its hit is older than the hand's cutoff.
     if (populate && !pages.empty()) {
         std::vector<int64_t> offsets;
         for (const auto& p : pages) {
@@ -1123,8 +1130,12 @@ future<> object_storage_page_cache_table::write_hits(utils::UUID sstable, sstrin
 future<std::vector<sstables::object_storage_page_cache::page_hits>>
 object_storage_page_cache_table::get_page_hits(sstables::sstable_id sst, sstables::component_type component,
         uint64_t from, size_t max_pages) {
+    utils::get_local_injector().inject("object_storage_page_cache_get_page_hits", [] {
+        throw std::runtime_error("object_storage_page_cache_get_page_hits: injected error");
+    });
     // Read directly from the table, like cached_pages_reader: reads through the
-    // cache ask which pages are cached while they hold their permits.
+    // cache, and compaction, ask which pages are cached while they hold their
+    // permits.
     auto rs = co_await query_component(_db, PAGECACHE_HITS, sst, fmt::to_string(component),
             from, std::numeric_limits<int64_t>::max(), max_pages, "object_storage_page_cache_get_page_hits");
     std::vector<page_hits> ret;
@@ -1689,6 +1700,12 @@ void object_storage_page_cache_table::register_metrics() {
                 sm::description("Index files of sstables which use the object storage page cache, duplicated for resharding, which read without it"), {reason("dup")}).set_skip_when_empty(),
         sm::make_counter("page_cache_bypasses", [this] { return _stats.transform_bypasses; },
                 sm::description("Reads of sstables which use the object storage page cache, transformed by a file I/O extension in a way which prevents it"), {reason("transform")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_compaction_copies", [this] { return _stats.compaction_copied_pages; },
+                sm::description("Pages which compaction wrote and copied to the object storage page cache, because their data was cached in its input sstables")).set_skip_when_empty(),
+        sm::make_counter("page_cache_compaction_copied_bytes", [this] { return _stats.compaction_copied_bytes; },
+                sm::description("Bytes of the pages which compaction wrote and copied to the object storage page cache")).set_skip_when_empty(),
+        sm::make_counter("page_cache_errors", [this] { return _stats.compaction_errors; },
+                sm::description("Failures of compaction to find which data of its input sstables was in the object storage page cache, or to copy pages to it"), {operation("compaction")}).set_skip_when_empty(),
     });
 }
 

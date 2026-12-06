@@ -26,6 +26,7 @@
 #include "sstables/object_storage_page_cache_stats.hh"
 #include "sstables/types.hh"
 #include "sstables/types_fwd.hh"
+#include "db_clock.hh"
 #include "seastarx.hh"
 
 class reader_permit;
@@ -73,6 +74,14 @@ public:
     // a page doesn't count as a hit of it (see read_pages()).
     virtual future<> put_page(sstable_id sst, component_type component,
             uint64_t offset, temporary_buffer<char> data) = 0;
+
+    // Like put_page(), but for a page which compaction wrote with the data
+    // of pages that were cached (see object_storage_page_cache_compaction.hh):
+    // the page gets the last hit of those pages, so it is evicted when they
+    // would have been. Returns whether the page was cached: it isn't, for
+    // example, when the memory in which the cache is written is full.
+    virtual future<bool> put_copied_page(sstable_id sst, component_type component,
+            uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) = 0;
 
     // Returns which pages of the sstable's component are cached, and when
     // they were last hit: those whose start offset is at least "from", in

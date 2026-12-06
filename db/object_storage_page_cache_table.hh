@@ -364,6 +364,8 @@ public:
 
     virtual future<> put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data) override;
+    virtual future<bool> put_copied_page(sstables::sstable_id sst, sstables::component_type component,
+            uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) override;
     virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id sst, sstables::component_type component,
             uint64_t from, size_t max_pages) override;
     virtual std::unique_ptr<page_cursor> read_pages(sstables::sstable_id sst, sstables::component_type component,
@@ -466,6 +468,11 @@ private:
     // Applies the mutation to its table's memtable if there is memory for it
     // now, without waiting for memory, and returns whether it did.
     future<bool> apply_if_memory(const mutation& m);
+    // Implements put_page() and put_copied_page(): writes the page's last
+    // hit only if one is given. Returns whether it wrote the page - which it
+    // doesn't when there is no memory for it, for example.
+    future<bool> do_put_page(sstables::sstable_id sst, sstables::component_type component,
+            uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit);
     // Whether the given page's key is at the given position, or before it,
     // in the order in which the hand passes the pages.
     static bool at_or_before(const hand_position& pos, int16_t shard, utils::UUID sstable, std::string_view component, int64_t offset);
