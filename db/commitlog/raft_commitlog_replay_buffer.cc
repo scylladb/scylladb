@@ -211,6 +211,16 @@ void raft_commitlog_replay_buffer::note_committed(group_state& group, const raft
     }
 }
 
+future<> raft_commitlog_replay_buffer::apply_write(replica::database& db, db::system_keyspace& sys_ks,
+        frozen_mutation& mut) {
+    if (!_schemas) {
+        _schemas.emplace(db, sys_ks);
+    }
+    auto schema = co_await _schemas->resolve_and_upgrade(mut);
+    co_await db.apply_in_memory(mut, std::move(schema), db::rp_handle(), db::no_timeout,
+            db::noop_large_data_guardrail::instance());
+}
+
 future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db::system_keyspace& sys_ks,
         raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry) {
     if (!std::holds_alternative<raft::command>(entry->data)) {
@@ -230,12 +240,11 @@ future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db
         co_return;
     }
     if (auto* write = std::get_if<sc::write_mutation>(&cmd.change)) {
-        if (!_schemas) {
-            _schemas.emplace(db, sys_ks);
+        co_await apply_write(db, sys_ks, write->mutation);
+    } else if (auto* batch = std::get_if<sc::write_batch>(&cmd.change)) {
+        for (auto& mut : batch->mutations) {
+            co_await apply_write(db, sys_ks, mut);
         }
-        auto schema = co_await _schemas->resolve_and_upgrade(write->mutation);
-        co_await db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
-                db::noop_large_data_guardrail::instance());
     } else {
         // The same code the state machine runs. It drops the entries applied above, like
         // the truncate did before the crash, and advances the record the entries after it

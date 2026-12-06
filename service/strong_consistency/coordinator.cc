@@ -17,6 +17,9 @@
 #include "service/strong_consistency/state_machine.hh"
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/strong_consistency/serving_set.hh"
+#include "service/strong_consistency/raft_commitlog.hh"
+#include "service/strong_consistency/write_batcher.hh"
+#include "db/config.hh"
 #include "utils/error_injection.hh"
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
@@ -127,12 +130,26 @@ void stats::register_stats() {
             {reason_label("dropped_entry"), sg_label})
             .set_skip_when_empty(),
 
+        sm::make_counter("write_retries", write_retries_lost_leadership,
+            sm::description("number of times strong consistency write requests were retried"),
+            {reason_label("lost_leadership"), sg_label})
+            .set_skip_when_empty(),
+
         sm::make_counter("write_node_bounces", write_node_bounces,
             sm::description("number of strong consistency write requests bounced to another node"), {sg_label})
             .set_skip_when_empty(),
 
         sm::make_counter("write_shard_bounces", write_shard_bounces,
             sm::description("number of strong consistency write requests bounced to another shard"), {sg_label})
+            .set_skip_when_empty(),
+
+        sm::make_counter("write_batches", write_batches,
+            sm::description("number of committed raft entries of strong consistency writes; "
+                    "write_batched_writes / write_batches is the average number of writes per entry"), {sg_label})
+            .set_skip_when_empty(),
+
+        sm::make_counter("write_batched_writes", write_batched_writes,
+            sm::description("number of strong consistency writes in the raft entries counted by write_batches"), {sg_label})
             .set_skip_when_empty(),
 
         sm::make_summary("read_latency_summary", sm::description("Strong consistency read latency summary"),
@@ -529,6 +546,49 @@ auto coordinator::create_operation_ctx(const schema& schema, const dht::token& t
     });
 }
 
+namespace {
+
+// The raft group of a write, as its write_batcher uses it.
+class batcher_group final : public write_batcher::group {
+    raft_server& _srv;
+    stats& _stats;
+public:
+    batcher_group(raft_server& srv, stats& group_stats) noexcept : _srv(srv), _stats(group_stats) {}
+
+    std::optional<api::timestamp_type> next_timestamp() override {
+        const auto begun = _srv.try_begin_mutate();
+        return begun ? std::optional(begun->timestamp) : std::nullopt;
+    }
+
+    future<> append(write_batch batch) override {
+        const auto writes = batch.mutations.size();
+        raft::command raft_cmd;
+        ser::serialize(raft_cmd, raft_command{.change = std::move(batch)});
+        // No abort source: the entry carries the writes of several coordinators. The gate
+        // holder makes the group's teardown wait for the entry, which the abort of the
+        // raft server resolves.
+        // Counted on commit, so an entry raft refused or dropped is not counted.
+        return _srv.server().add_entry(std::move(raft_cmd), raft::wait_type::committed, nullptr)
+                .then([&stats = _stats, writes] {
+                    ++stats.write_batches;
+                    stats.write_batched_writes += writes;
+                }).finally([holder = _srv.hold_gate()] {});
+    }
+};
+
+}
+
+static write_batcher::limits batch_limits(const db::config& cfg) {
+    // The serialized write_batch adds a few bytes of its own to the writes; leave room.
+    constexpr size_t max_batch_bytes = raft_max_command_size - 1024;
+    constexpr size_t max_batch_writes = 1024;
+    return write_batcher::limits{
+        .max_in_flight = std::max(1u, cfg.strongly_consistent_write_batch_max_in_flight()),
+        .max_writes = std::clamp<size_t>(cfg.strongly_consistent_write_batch_max_writes(), 1, max_batch_writes),
+        .max_bytes = std::clamp<size_t>(cfg.strongly_consistent_write_batch_max_bytes(), 1, max_batch_bytes),
+    };
+}
+
 coordinator::coordinator(groups_manager& groups_manager, replica::database& db, gms::gossiper& gossiper,
         scheduling_group_key stats_key)
     : _groups_manager(groups_manager)
@@ -586,9 +646,9 @@ auto coordinator::mutate(schema_ptr schema,
             fmt::format_to(ctx.out(), "tablet {}, raft group {}{}, no timestamp yet",
                     op->replicas.tablet_id(), op->replicas.group_id(), op->replicas.stage_suffix());
         } else {
-            fmt::format_to(ctx.out(), "tablet {}, raft group {}{}, term {}, timestamp {}",
+            fmt::format_to(ctx.out(), "tablet {}, raft group {}{}, term {}",
                     op->replicas.tablet_id(), op->replicas.group_id(), op->replicas.stage_suffix(),
-                    ts_with_term->term, ts_with_term->timestamp);
+                    ts_with_term->term);
         }
     });
 
@@ -736,39 +796,29 @@ auto coordinator::mutate(schema_ptr schema,
             continue;
         }
 
+        // begin_mutate() confirmed that this replica leads the group. The write gets
+        // its timestamp from the batcher, right before the batcher appends it.
         ts_with_term = &get<raft_server::timestamp_with_term>(disposition);
 
-        // Nothing between begin_mutate() above and add_entry() below may
-        // suspend this coroutine, not even a co_await on a ready future
-        // (Seastar suspends on those too when the task quota is exhausted).
-        // begin_mutate() hands out timestamps in call order and raft appends
-        // entries in add_entry() call order. If another write could slip in
-        // between, the raft log order and the timestamp order would diverge:
-        // a reader could observe the first log entry alone, and then, after
-        // the second entry with the lower timestamp is applied, a state in
-        // which cells from the second entry are visible while the first entry
-        // still wins on the cells they share. Such a history is not
-        // linearizable.
-        write_mutation write {
-            .mutation{mutation_gen(ts_with_term->timestamp)}
-        };
-        logger.trace("mutate(): add_entry({}), {}",
-            write.mutation.pretty_printer(schema), state_fmt);
+        // The batcher takes the timestamps and appends the entry with nothing in
+        // between that suspends. raft appends entries in add_entry() call order, so
+        // the log order of the writes is their timestamp order. If they diverged, a
+        // reader could observe the first log entry alone, and then, after the second
+        // entry with the lower timestamp is applied, a state in which cells from the
+        // second entry are visible while the first entry still wins on the cells they
+        // share. Such a history is not linearizable.
+        tracing::trace(trace_state, "Queuing the write for raft group {} in term {}",
+            op->replicas.group_id(), ts_with_term->term);
+        batcher_group group(op->raft_server, get_stats());
+        auto write_result = co_await coroutine::as_future(op->raft_server.batcher().write(
+                group, mutation_gen, batch_limits(_db.get_config()), aoe.abort_source()));
+        if (write_result.failed()) {
+            co_await coroutine::return_exception_ptr(filter_error(std::move(write_result).get_exception()));
+        }
 
-        raft::command raft_cmd;
-        ser::serialize(raft_cmd, raft_command{.change = std::move(write)});
-        tracing::trace(trace_state, "Adding an entry of {} bytes to raft group {} in term {} with timestamp {}",
-            raft_cmd.size(), op->replicas.group_id(), ts_with_term->term, ts_with_term->timestamp);
-
-        // CAUTION: If a preemption point gets added between `begin_mutate`
-        // and `add_entry`, add an explicit check that the term has not
-        // changed since `begin_mutate`.
-        future<> add_entry_result = co_await coroutine::as_future(
-            op->raft_server.server().add_entry(std::move(raft_cmd),
-                raft::wait_type::committed,
-                &aoe.abort_source()));
-
-        if (!add_entry_result.failed()) {
+        std::string_view retry_reason;
+        switch (write_result.get()) {
+        case write_batcher::outcome::committed:
             logger.trace("The raft entry for table {}.{} was committed, {}.",
                 schema->ks_name(), schema->cf_name(), state_fmt);
             tracing::trace(trace_state, "The raft entry was committed");
@@ -779,23 +829,22 @@ auto coordinator::mutate(schema_ptr schema,
                         ? op->replicas.routing_info(locator::host_id{op->raft_server.server().id().uuid()}, *tablet_version_block)
                         : std::nullopt,
             };
+        case write_batcher::outcome::retry_not_a_leader:
+            ++get_stats().write_retries_not_a_leader;
+            retry_reason = "not_a_leader";
+            break;
+        case write_batcher::outcome::retry_dropped_entry:
+            ++get_stats().write_retries_dropped_entry;
+            retry_reason = "dropped_entry";
+            break;
+        case write_batcher::outcome::retry_lost_leadership:
+            ++get_stats().write_retries_lost_leadership;
+            retry_reason = "lost_leadership";
+            break;
         }
-
-        auto ex = std::move(add_entry_result).get_exception();
-        if (try_catch<raft::not_a_leader>(ex) || try_catch<raft::dropped_entry>(ex)) {
-            logger.debug("mutate(): add_entry, got retriable error {}, table {}.{}, {}",
-                ex, schema->ks_name(), schema->cf_name(), state_fmt);
-            tracing::trace(trace_state, "Adding the raft entry failed, retrying: {}", ex);
-
-            if (try_catch<raft::not_a_leader>(ex)) {
-                ++get_stats().write_retries_not_a_leader;
-            } else {
-                ++get_stats().write_retries_dropped_entry;
-            }
-            continue;
-        }
-
-        co_await coroutine::return_exception_ptr(filter_error(std::move(ex)));
+        logger.debug("mutate(): add_entry, got retriable error {}, table {}.{}, {}",
+            retry_reason, schema->ks_name(), schema->cf_name(), state_fmt);
+        tracing::trace(trace_state, "Adding the raft entry failed, retrying: {}", retry_reason);
     }
 }
 

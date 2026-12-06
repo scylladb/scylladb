@@ -20,6 +20,7 @@ target_sources(service
     strong_consistency/table_metrics.cc
     strong_consistency/state_machine.cc
     strong_consistency/coordinator.cc
+    strong_consistency/write_batcher.cc
     strong_consistency/raft_groups_storage.cc
     strong_consistency/raft_commitlog.cc
     strong_consistency/raft_resize_tracker.cc
