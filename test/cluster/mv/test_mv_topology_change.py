@@ -203,17 +203,12 @@ async def test_mv_write_to_dead_node(manager: ScyllaClusterManager):
         await manager.remove_node(servers[0].server_id, servers[-1].server_id, timeout=180)
 
 
-class StaleViewWriteStall(AssertionError):
-    pass
-
-
 # Reproduces SCYLLADB-6303
 # A remote view update has a 5 minute timeout, and its write response handler
 # pins the token_metadata version of its effective_replication_map until the
 # view replica answers. barrier_and_drain waits for stale versions, so a view
 # replica which does not answer must not block a topology change that long.
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-@pytest.mark.xfail(reason="SCYLLADB-6303", raises=StaleViewWriteStall)
 async def test_unanswered_view_write_during_topology_change(manager: ScyllaClusterManager):
     config = {"write_request_timeout_in_ms": 5000}
     servers = await manager.servers_add(2, config=config)
@@ -240,8 +235,8 @@ async def test_unanswered_view_write_during_topology_change(manager: ScyllaClust
             # 5 minute timeout of the view update.
             await asyncio.wait_for(asyncio.shield(add_node_task), timeout=150)
         except asyncio.TimeoutError:
-            raise StaleViewWriteStall("The topology change did not complete within 150 s: "
-                                      "an unanswered view update pinned a stale token_metadata version")
+            pytest.fail("The topology change did not complete within 150 s: "
+                        "an unanswered view update pinned a stale token_metadata version")
         finally:
             await manager.api.disable_injection(servers[1].ip_addr, "storage_proxy_write_response_pause")
             await manager.api.message_injection(servers[1].ip_addr, "storage_proxy_write_response_pause")
