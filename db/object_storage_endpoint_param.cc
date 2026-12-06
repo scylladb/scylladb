@@ -178,7 +178,7 @@ db::object_storage_endpoint_param db::object_storage_endpoint_param::decode(cons
         if (uri && ep.legacy_format) {
             throw std::invalid_argument(fmt::format("Endpoint {} has uri {}, expected an http:// or https:// URL", ep.name, endpoint));
         }
-        if (uri) {
+        if (!ep.legacy_format) {
             // The parser the client uses, so that what is accepted here can be connected to.
             utils::http::parse_simple_url(endpoint);
         }
@@ -209,9 +209,9 @@ db::object_storage_endpoint_param db::object_storage_endpoint_param::decode(cons
         if (uri) {
             ep.name = std::move(ep.endpoint);
             ep.endpoint = uri.as<std::string>();
-            if (ep.endpoint != "default") {
-                utils::http::parse_simple_url(ep.endpoint);
-            }
+        }
+        if (!ep.endpoint.empty() && ep.endpoint != "default") {
+            utils::http::parse_simple_url(ep.endpoint);
         }
         ep.credentials_file = get_opt(node, "credentials_file", ""s);
 

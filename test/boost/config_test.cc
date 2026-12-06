@@ -1119,6 +1119,8 @@ SEASTAR_THREAD_TEST_CASE(test_object_storage_endpoint_list_is_strict) {
             R"({"name": "store", "aws_region": "us-east-1"})",
             R"("store")",
             R"([{"name": "https://s3.us-east-1.amazonaws.com"}])",
+            R"([{"name": "https://", "aws_region": "us-east-1"}])",
+            R"([{"name": "not-an-address", "type": "gs"}])",
             R"([{"name": "store", "uri": "s3.us-east-1.amazonaws.com", "aws_region": "us-east-1"}])",
             R"([{"aws_region": "us-east-1"}])",
             R"([{"name": "store", "type": "gs", "uri": "default"}, {"name": "store", "type": "gs", "uri": "default"}])",
