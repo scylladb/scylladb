@@ -1612,9 +1612,10 @@ async def test_cache(manager: ScyllaClusterManager):
 async def test_full_shard_rejects_writes(manager: ScyllaClusterManager):
     """
     Check what the cluster does with a node whose logstor shard is over its space level:
-    a write that needs the node fails with the critical disk utilization reason, a write
-    that reaches its consistency level on the other nodes succeeds and leaves a hint for
-    the node, and the hint replays when the level is raised again.
+    a write that adds live records and needs the node fails with the critical disk utilization
+    reason, a delete or an overwrite that adds no live records succeeds, a write that reaches
+    its consistency level on the other nodes succeeds and leaves a hint for the node, and the
+    hint replays when the level is raised again.
     """
     cfg = {
         'logstor_disk_size_in_mb': 8,
@@ -1653,9 +1654,13 @@ async def test_full_shard_rejects_writes(manager: ScyllaClusterManager):
         with pytest.raises(WriteFailure, match=rejection) as failure:
             await cql.run_async(insert, [1000, value])
         assert "logstor store at" in str(failure.value), str(failure.value)
-        # A delete is a write of a tombstone, and the level rejects it too.
+        # A delete of an existing key and an overwrite with a smaller value add no live records,
+        # so they pass. A delete of a key that the node does not have adds a tombstone, and fails.
+        await cql.run_async(SimpleStatement(f"DELETE FROM {ks}.test WHERE pk = 0", consistency_level=ConsistencyLevel.ALL))
+        await cql.run_async(insert, [1, 'smaller'])
+        assert await full_node_metric("logstor_writes_admitted_over_space_level") == 2
         with pytest.raises(WriteFailure, match=rejection):
-            await cql.run_async(SimpleStatement(f"DELETE FROM {ks}.test WHERE pk = 0", consistency_level=ConsistencyLevel.ALL))
+            await cql.run_async(SimpleStatement(f"DELETE FROM {ks}.test WHERE pk = 3000", consistency_level=ConsistencyLevel.ALL))
 
         # The write reaches CL=ONE on the other nodes, and the coordinator keeps a hint for the
         # full node, which rejects its copy.

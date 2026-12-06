@@ -177,8 +177,8 @@ of the group.
 
 ## Space Level
 
-A shard rejects the writes to logstor tables before its store is full, because compaction needs
-free segments to reclaim the space of the dead records.
+A shard rejects the writes to logstor tables that add live records before its store is full,
+because compaction needs free segments to reclaim the space of the dead records.
 
 The limit is `logstor_critical_disk_utilization_level` (0.9 by default) of the usable capacity of
 the shard: its logstor disk less the segments that the segment pool keeps for compaction. The live
@@ -187,8 +187,9 @@ check also counts the writes in flight, so that many writes near the limit canno
 
 A write over the limit fails with the error of node critical disk utilization mode, so the shard
 affects the cluster as such a node does: the coordinator keeps a hint for the shard, or fails the
-write when it cannot reach its consistency level without the shard. The shard stays over the level
-until a truncate, a drop of a table or a tablet migration shrinks its live records.
+write when it cannot reach its consistency level without the shard. Over the limit, the shard still
+admits the writes that add no live records, such as a delete or an overwrite that is not larger than
+the old record, so that deletes can bring the shard back under the level.
 
 The default leaves room for compaction: a compaction of `n` segments frees a segment only when less
 than `1 - 1/n` of them is live, and a full segment can lose up to one frame or one 4 KiB block to

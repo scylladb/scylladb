@@ -90,22 +90,25 @@ space_check::space_check(const segment_manager& segment_manager, utils::updateab
 
 void space_check::after_recovery() noexcept {
     // Recovery adds the records on disk without the check, for example after a restart with a lower
-    // level, and the shard then rejects writes from the first one.
+    // level, and the shard then rejects the writes that add to the live records from the first one.
     if (_segment_manager.live_padded_record_bytes() > _limit) {
         _over_level = true;
         logstor_logger.warn("Live records take {} bytes after recovery, which is above the {} bytes that the critical disk utilization level allows. "
-                "The shard rejects writes until the live records take less",
+                "The shard rejects the writes that add live records until the live records take less",
                 _segment_manager.live_padded_record_bytes(), _limit);
     }
 }
 
-std::expected<space_check::pending_frame, std::exception_ptr> space_check::admit(size_t padded_size) {
+std::expected<space_check::pending_frame, std::exception_ptr> space_check::admit(const primary_index& index, const primary_index_key& key,
+        api::timestamp_type ts, size_t padded_size) {
     if (_segment_manager.live_padded_record_bytes() + _pending_bytes + padded_size > _limit) [[unlikely]] {
-        note_rejected();
-        return std::unexpected(std::make_exception_ptr(replica::critical_disk_utilization_exception(fmt::format(
-                "rejected write mutation: logstor store at {:.0f}% of its space", _segment_manager.space_utilization() * 100))));
-    }
-    if (_over_level) [[unlikely]] {
+        if (adds_live_records(index, key, ts, padded_size)) {
+            note_rejected();
+            return std::unexpected(std::make_exception_ptr(replica::critical_disk_utilization_exception(fmt::format(
+                    "rejected write mutation: logstor store at {:.0f}% of its space", _segment_manager.space_utilization() * 100))));
+        }
+        ++_writes_admitted_over_level;
+    } else if (_over_level) [[unlikely]] {
         check_under_level();
     }
     return pending_frame(*this, padded_size);
@@ -113,6 +116,10 @@ std::expected<space_check::pending_frame, std::exception_ptr> space_check::admit
 
 uint64_t space_check::writes_rejected() const noexcept {
     return _writes_rejected;
+}
+
+uint64_t space_check::writes_admitted_over_level() const noexcept {
+    return _writes_admitted_over_level;
 }
 
 bool space_check::set_level(double level) noexcept {
@@ -126,6 +133,11 @@ bool space_check::set_level(double level) noexcept {
             ? static_cast<uint64_t>(level * _segment_manager.usable_capacity())
             : std::numeric_limits<uint64_t>::max();
     return true;
+}
+
+bool space_check::adds_live_records(const primary_index& index, const primary_index_key& key, api::timestamp_type ts, size_t padded_size) {
+    const auto old = index.find(key);
+    return !old || (old->timestamp <= ts && padded_size > ondisk::padded_frame_size(old->location.size));
 }
 
 void space_check::note_rejected() noexcept {
@@ -173,6 +185,9 @@ logstor::logstor(logstor_config config, ::cache_tracker& shared_cache_tracker)
         sm::make_counter("writes_rejected_space", [this] { return _space_check.writes_rejected(); },
                        sm::description("Counts the writes that the shard rejected because the live records would take more of the usable logstor store "
                                "than logstor_critical_disk_utilization_level allows. write_failures does not count them.")),
+        sm::make_counter("writes_admitted_over_space_level", [this] { return _space_check.writes_admitted_over_level(); },
+                       sm::description("Counts the writes that the shard accepted over logstor_critical_disk_utilization_level, because they do not add "
+                               "to the live records: deletes and overwrites of existing keys whose record is not larger than the old one.")),
     });
 }
 
@@ -273,7 +288,7 @@ future<> logstor::do_write(const schema& s, dht::decorated_key dk, api::timestam
         .value = std::move(value),
     });
 
-    auto pending = _space_check.admit(ondisk::padded_frame_size(record_frame_size(writer)));
+    auto pending = _space_check.admit(cg.logstor_index(), key, ts, ondisk::padded_frame_size(record_frame_size(writer)));
     if (!pending) [[unlikely]] {
         co_await coroutine::return_exception_ptr(std::move(pending.error()));
     }

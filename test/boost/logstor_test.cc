@@ -1933,12 +1933,37 @@ public:
         return ls.get_segment_manager();
     }
 
-    future<> write(int key, sstring v) {
-        return ls.write(make_kv_mutation(schema, fmt::format("key{:06}", key), std::move(v)), write_target(&*cg, {}), db::no_timeout);
+    static sstring key_name(int key) {
+        return fmt::format("key{:06}", key);
+    }
+
+    future<> write(int key, sstring v, api::timestamp_type ts = api::min_timestamp) {
+        return write(make_kv_mutation(schema, key_name(key), std::move(v), ts));
+    }
+
+    future<> write(const mutation& m) {
+        return ls.write(m, write_target(&*cg, {}), db::no_timeout);
+    }
+
+    // Writes a partition tombstone of `key` at `ts`.
+    future<> remove(int key, api::timestamp_type ts) {
+        mutation m(schema, make_kv_mutation(schema, key_name(key), "").decorated_key());
+        m.partition().apply(tombstone(ts, gc_clock::now()));
+        return write(m);
+    }
+
+    mutation_opt read(int key) {
+        auto dk = make_kv_mutation(schema, key_name(key), "").decorated_key();
+        return read_mutation(ls, schema, cg->logstor_index(), dk, schema->full_slice()).get();
     }
 
     future<> write_new_key() {
         return write(next_key++, value);
+    }
+
+    // Returns a value whose record has a larger padded frame than the records of `value`.
+    sstring larger_value() const {
+        return value + sstring(ondisk::record_alignment, 'w');
     }
 
     // Writes new keys until a write fails, and returns the failure.
@@ -2014,8 +2039,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_usable_capacity_leaves_out_the_compaction_
 }
 
 // Checks that a write that would take the live records above the space level fails with the
-// critical disk utilization error, that an overwrite fails too and leaves the old value, and that
-// a truncate brings the shard back under the level.
+// critical disk utilization error, that an overwrite with a larger record fails too and leaves the
+// old value, and that a truncate brings the shard back under the level.
 SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_a_write_over_the_space_level) {
     space_level_test_store store(0.5);
     const uint64_t limit = store.sm().usable_capacity() / 2;
@@ -2029,10 +2054,9 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_a_write_over_the_space_level) {
     BOOST_REQUIRE_LE(store.sm().live_padded_record_bytes(), limit);
     BOOST_REQUIRE_GT(store.sm().live_padded_record_bytes() + store.padded_frame_size(), limit);
 
-    auto key = make_kv_mutation(store.schema, "key000000", "").decorated_key();
-    BOOST_REQUIRE(is_space_rejection(failure_of(store.write(0, sstring(store.value.size(), 'w')))));
+    BOOST_REQUIRE(is_space_rejection(failure_of(store.write(0, store.larger_value()))));
     BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_rejected_space"), 2);
-    auto old = read_mutation(store.ls, store.schema, store.cg->logstor_index(), key, store.schema->full_slice()).get();
+    auto old = store.read(0);
     BOOST_REQUIRE(old);
     assert_that(*old).is_equal_to(make_kv_mutation(store.schema, "key000000", store.value));
 
@@ -2040,6 +2064,68 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_rejects_a_write_over_the_space_level) {
     BOOST_REQUIRE_EQUAL(store.sm().live_padded_record_bytes(), 0);
     store.write(0, sstring(store.value.size(), 'w')).get();
     BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_rejected_space"), 2);
+}
+
+// Checks that a shard over its space level accepts the writes that add nothing to the live
+// records, and rejects the others.
+SEASTAR_THREAD_TEST_CASE(test_logstor_admits_a_write_over_the_space_level_that_adds_no_live_records) {
+    space_level_test_store store(1.0);
+    store.write_while_at_most(store.sm().usable_capacity() / 5);
+    // The live records stay far above this level, so every write of the test is over it.
+    store.level.set(0.1);
+
+    // An overwrite with a record of the same size, or a smaller one, passes.
+    const uint64_t full = store.sm().live_padded_record_bytes();
+    const sstring same_size(store.value.size(), 'w');
+    store.write(0, same_size).get();
+    BOOST_REQUIRE_EQUAL(store.sm().live_padded_record_bytes(), full);
+    assert_that(*store.read(0)).is_equal_to(make_kv_mutation(store.schema, store.key_name(0), same_size));
+    store.write(1, store.value.substr(0, 100)).get();
+    BOOST_REQUIRE_LT(store.sm().live_padded_record_bytes(), full);
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_admitted_over_space_level"), 2);
+
+    // A write older than the record in the index passes, also with a larger record, because the
+    // index keeps the newer record.
+    store.write(2, same_size, 10).get();
+    const uint64_t before_older_write = store.sm().live_padded_record_bytes();
+    store.write(2, store.larger_value(), 5).get();
+    BOOST_REQUIRE_EQUAL(store.sm().live_padded_record_bytes(), before_older_write);
+    assert_that(*store.read(2)).is_equal_to(make_kv_mutation(store.schema, store.key_name(2), same_size, 10));
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_admitted_over_space_level"), 4);
+
+    // A delete of an existing key passes, and a delete of a key that the index does not have fails.
+    store.remove(3, 1).get();
+    BOOST_REQUIRE_LT(store.sm().live_padded_record_bytes(), before_older_write);
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_admitted_over_space_level"), 5);
+    BOOST_REQUIRE(is_space_rejection(failure_of(store.remove(store.next_key, 1))));
+
+    // A newer overwrite with a larger record fails.
+    BOOST_REQUIRE(is_space_rejection(failure_of(store.write(4, store.larger_value()))));
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_rejected_space"), 2);
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "write_failures"), 0);
+}
+
+// Checks that deletes bring a shard over its space level back under it, so that the writes of new
+// keys pass again.
+SEASTAR_THREAD_TEST_CASE(test_logstor_deletes_bring_the_shard_under_the_space_level) {
+    space_level_test_store store(1.0);
+    store.write_while_at_most(store.sm().usable_capacity() / 5);
+    const uint64_t frame_size = store.padded_frame_size();
+    store.level.set(0.1);
+    const uint64_t limit = store.sm().usable_capacity() / 10;
+    BOOST_REQUIRE(is_space_rejection(failure_of(store.write_new_key())));
+    --store.next_key;
+
+    int deleted = 0;
+    while (store.sm().live_padded_record_bytes() + frame_size > limit) {
+        BOOST_REQUIRE_LT(deleted, store.next_key);
+        store.remove(deleted++, 1).get();
+    }
+    // The last deletes can pass under the limit, because the frame of a tombstone is small.
+    BOOST_REQUIRE_GT(read_metric("logstor", "writes_admitted_over_space_level"), deleted / 2);
+    BOOST_REQUIRE_LE(read_metric("logstor", "writes_admitted_over_space_level"), deleted);
+    store.write_new_key().get();
+    BOOST_REQUIRE_EQUAL(read_metric("logstor", "writes_rejected_space"), 1);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_logstor_space_level_applies_a_live_update) {
