@@ -687,9 +687,11 @@ private:
                         seastar::log_level l = seastar::log_level::warn;
                         if (std::holds_alternative<replica::rate_limit_exception>(errors.local.reason)
                                 || std::holds_alternative<replica::large_data_exception>(errors.local.reason)
-                                || std::holds_alternative<abort_requested_exception>(errors.local.reason)) {
-                            // ignore abort requests, rate limit and large-data rejections so that logs are not flooded.
-                            // database's total_writes_rate_limited or total_writes_rejected_due_to_large_partition counter was incremented.
+                                || std::holds_alternative<abort_requested_exception>(errors.local.reason)
+                                || std::holds_alternative<replica::critical_disk_utilization_exception>(errors.local.reason)) {
+                            // Ignore abort requests, rate limits, large-data rejections and critical disk utilization
+                            // rejections, so that a node that rejects each write does not flood the log. The component that
+                            // rejects the write counts each rejection, and it logs a warning when it starts to reject writes.
                             l = seastar::log_level::debug;
                         }
                         slogger.log(l, "Failed to apply mutation from {}#{}: {:t}", reply_to_host_id, shard, eptr);
