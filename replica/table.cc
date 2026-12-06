@@ -1307,9 +1307,13 @@ future<> compaction_group::split(compaction::compaction_type_options::split opt,
     }
 }
 
-future<> compaction_group::discard_logstor_segments() {
-    auto& sm = get_logstor_segment_manager();
-    co_await sm.discard_segments(as_logstor_group());
+future<> compaction_group::erase_logstor() {
+    // The erase cannot find a stopped group in the registry, so the call gives the group when it is
+    // stopped.
+    // A live group is registered, so the erase finds it and drains its writes like the writes of
+    // other groups.
+    // The gate of a stopped group is closed, so no write reaches its range during the erase.
+    co_await _t._logstor->erase(_t.schema()->id(), _t.logstor_index(), token_range(), stopped() ? &as_logstor_group() : nullptr);
 }
 
 class compaction_group_logstor_state final : public logstor::logstor_group {
@@ -1319,6 +1323,8 @@ public:
 
     ::table_id table_id() const noexcept override;
     bool automatic_compaction_disabled() const noexcept override;
+
+    const dht::token_range& token_range() const noexcept override;
 
     logstor::primary_index& logstor_index() noexcept override;
     const logstor::primary_index& logstor_index() const noexcept override;
@@ -1350,6 +1356,10 @@ compaction_group_logstor_state::compaction_group_logstor_state(compaction_group&
 
 ::table_id compaction_group_logstor_state::table_id() const noexcept {
     return _cg->schema()->id();
+}
+
+const dht::token_range& compaction_group_logstor_state::token_range() const noexcept {
+    return _cg->token_range();
 }
 
 logstor::primary_index& compaction_group_logstor_state::logstor_index() noexcept {
@@ -5249,16 +5259,19 @@ future<db::replay_position> table::discard_sstables(db_clock::time_point truncat
     co_return rp;
 }
 
-future<> table::discard_logstor_segments() {
+future<> table::truncate_logstor() {
     if (!uses_logstor()) {
         co_return;
     }
 
-    co_await _logstor_index->clear();
-
-    co_await parallel_foreach_compaction_group([] (compaction_group& cg) {
-        return cg.discard_logstor_segments();
-    });
+    // Logstor writes do not go through the commitlog, so there is no replay position to record, and
+    // the erased range alone makes the truncate durable.
+    // The caller must disable the compaction of every group of the table first, so that a tablet
+    // split adds no group during the erase.
+    // The erased range is exact only when no write to the table runs during the erase. A truncate
+    // does not stop the writes to the table, so a write that runs during the truncate can be lost
+    // or come back at the next restart (SCYLLADB-5484).
+    co_await _logstor->erase(_schema->id(), *_logstor_index, dht::token_range());
 }
 
 void table::mark_ready_for_writes(db::commitlog* cl) {
@@ -6350,8 +6363,7 @@ future<> compaction_group::cleanup() {
     _t.rebuild_statistics();
 
     if (_t.uses_logstor()) {
-        co_await _t.logstor_index().erase(token_range());
-        co_await discard_logstor_segments();
+        co_await erase_logstor();
     }
 
     if (!_sstables_compacted_but_not_deleted.empty()) {
