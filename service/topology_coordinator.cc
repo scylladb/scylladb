@@ -4839,7 +4839,20 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         });
                     }
                     updates.add_large(builder.build());
+                    updates.emplace_back(topology_mutation_builder(guard.write_timestamp())
+                            .set_version(_topo_sm._topology.version + 1)
+                            .build());
                     co_await update_topology_state(std::move(guard), std::move(updates), "Recording an injected split");
+                    // A request which finds start_resize applied looks the children up in the tablet
+                    // map it holds, so, as the finalization will, we wait until no request holds an
+                    // older map. Unlike the finalization, a test may record a split with a node down,
+                    // and such a node runs no request, so we leave the dead nodes out.
+                    std::unordered_set<raft::server_id> dead_nodes;
+                    for (const auto& host : get_dead_nodes()) {
+                        dead_nodes.insert(raft::server_id(host.uuid()));
+                    }
+                    guard = co_await global_token_metadata_barrier(co_await start_operation(), std::move(dead_nodes),
+                            nullptr, true);
                     co_return true;
                 }
             }
