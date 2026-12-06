@@ -40,6 +40,10 @@ class raft_group0_client;
 class raft_group_registry;
 class client_routes_service;
 
+namespace strong_consistency {
+class groups_manager;
+}
+
 } // namespace service
 
 class sstables_loader;
@@ -172,7 +176,7 @@ future<> set_server_task_manager_test(http_context& ctx, sharded<tasks::task_man
 future<> unset_server_task_manager_test(http_context& ctx);
 future<> set_server_tasks_compaction_module(http_context& ctx, sharded<replica::database>& db, sharded<db::snapshot_ctl>& snap_ctl);
 future<> unset_server_tasks_compaction_module(http_context& ctx);
-future<> set_server_raft(http_context&, sharded<service::raft_group_registry>&);
+future<> set_server_raft(http_context&, sharded<service::raft_group_registry>&, sharded<service::strong_consistency::groups_manager>&);
 future<> unset_server_raft(http_context&);
 future<> set_load_meter(http_context& ctx, service::load_meter& lm);
 future<> unset_load_meter(http_context& ctx);
