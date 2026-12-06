@@ -1260,6 +1260,7 @@ future<> object_storage_base::evict_from_page_cache(const sstable& sst) const no
         // sstable are on the shard which owns it - this one.
         co_await cache->evict_sstable(get_sstable_identifier(sst));
     } catch (...) {
+        cache->get_stats().eviction_errors++;
         sstlog.warn("Failed to evict {} from the object storage page cache: {}", sst.toc_filename(), std::current_exception());
     }
 }
@@ -1369,6 +1370,7 @@ object_storage_base::maybe_make_page_cached_source(const sstable& sst, component
         if (!ext->get_attributes(sst).empty()) {
             if (transformer) {
                 // Two transformations of the same sstable are not supported.
+                cache->get_stats().transform_bypasses++;
                 co_return std::nullopt;
             }
             transformer = ext;
@@ -1398,6 +1400,9 @@ object_storage_base::maybe_make_page_cached_source(const sstable& sst, component
                     permit));
         });
         if (!src) {
+            // The extension can't read a range of the component through the
+            // cache, so the component is read without it.
+            cache->get_stats().transform_bypasses++;
             co_return std::nullopt;
         }
         // The permit tracks the decrypted buffers.

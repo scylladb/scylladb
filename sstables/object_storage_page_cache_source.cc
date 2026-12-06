@@ -42,6 +42,8 @@ class page_cached_source_impl : public data_source_impl {
     std::optional<framed_chunk_stream_reader> _object_chunk_reader;
     object_storage_range_reader _read_object_range;
     populate_disk_cache _populate;
+    // The statistics of hits and misses of this kind of read.
+    object_storage_page_cache_read_stats& _read_stats;
     // The permit of the read which the source serves, if given, with which
     // the cursors read the cache.
     std::optional<reader_permit> _permit;
@@ -77,6 +79,7 @@ public:
         , _codec(_geometry->framed_chunks())
         , _read_object_range(std::move(read_range))
         , _populate(populate)
+        , _read_stats(populate ? cache.get_stats().populating : cache.get_stats().non_populating)
         , _permit(std::move(permit))
         , _pos(offset)
         , _end(offset + length)
@@ -106,11 +109,15 @@ public:
                 // store, so it doesn't need the cursor - unless it skips far,
                 // and then it looks up the cache with a new cursor.
                 co_await close_cursor();
+                _cache.get_stats().object_reads++;
+                _cache.get_stats().object_read_bytes += _pages_end - start;
                 _object = input_stream<char>(co_await _read_object_range(start, _pages_end - start));
                 _object_pos = start;
                 _cached_ahead.clear();
                 _cached_ahead_next = 0;
                 _more_cached_ahead = bool(_populate);
+            } else {
+                _read_stats.hits++;
             }
         }
         if (_object) {
@@ -197,6 +204,7 @@ private:
             co_return coroutine::exception(std::move(memory_limit));
         }
         if (ex) {
+            _cache.get_stats().read_errors++;
             sstlog.log(log_level::warn, cache_error_rate_limit,
                     "Failed to read the object storage page cache of {} component of sstable {}, reading from the object store: {}",
                     _component, _sst, ex);
@@ -240,6 +248,7 @@ private:
             }
         }
         _object_pos = start + data.size();
+        _read_stats.misses++;
         if (_populate && whole && !co_await already_cached(start, data.size())) {
             // A failure to cache the page doesn't fail the read, which has the
             // page anyway - but this source stops caching pages. A read
@@ -254,6 +263,7 @@ private:
                 // read is late already, so it doesn't wait for more.
                 _populate = populate_disk_cache::no;
             } catch (...) {
+                _cache.get_stats().write_errors++;
                 _populate = populate_disk_cache::no;
                 sstlog.log(log_level::warn, cache_error_rate_limit,
                         "Failed to write the object storage page cache of {} component of sstable {}: {}",
@@ -297,6 +307,7 @@ private:
             try {
                 _cached_ahead = co_await _cache.get_page_hits(_sst, _component, start, _pages_end, cached_ahead_batch);
             } catch (...) {
+                _cache.get_stats().read_errors++;
                 sstlog.log(log_level::warn, cache_error_rate_limit,
                         "Failed to read which pages of {} component of sstable {} are cached: {}",
                         _component, _sst, std::current_exception());
@@ -314,6 +325,7 @@ class page_cached_chunk_source_impl : public framed_chunk_source {
     framed_chunk_codec _codec;
     std::unique_ptr<framed_chunk_source> _inner;
     populate_disk_cache _populate;
+    object_storage_page_cache_read_stats& _read_stats;
     reader_permit _permit;
     // The range of the component which the reader reads.
     uint64_t _from;
@@ -335,6 +347,7 @@ public:
         , _codec(codec)
         , _inner(std::move(inner))
         , _populate(populate)
+        , _read_stats(populate ? cache.get_stats().populating : cache.get_stats().non_populating)
         , _permit(std::move(permit))
         , _from(from)
         , _to(to)
@@ -358,6 +371,7 @@ public:
             co_return raw_chunk{chunk.compressed.size(), std::move(data)};
         }
         auto raw = co_await _inner->read_chunk(chunk_start, extent_hint, dir, forward_limit);
+        _read_stats.misses++;
         // The bytes of the chunk after its header are at the start of
         // raw.rest, which may extend past the chunk - or be shorter, if the
         // file ends before the chunk does, which its parser reports.
@@ -389,6 +403,7 @@ public:
             co_return raw_previous_chunk{std::move(data), chunk.compressed.size()};
         }
         auto raw = co_await _inner->read_previous_chunk(chunk_end);
+        _read_stats.misses++;
         // raw.front holds the bytes of the chunk before its footer - unless
         // the file starts after the chunk would, which its parser reports.
         uint64_t footer_len = _codec.frame_len(raw.compressed_len);
@@ -435,6 +450,7 @@ private:
             memory_limit = std::current_exception();
         } catch (...) {
             failed = true;
+            _cache.get_stats().read_errors++;
             sstlog.log(log_level::warn, cache_error_rate_limit,
                     "Failed to read the object storage page cache of Data component of sstable {}, reading from the object store: {}",
                     _sst, std::current_exception());
@@ -456,6 +472,7 @@ private:
         } catch (...) {
             co_return std::nullopt;
         }
+        _read_stats.hits++;
         auto units = _permit.consume_memory(page->data.size());
         co_return std::pair(chunk, make_tracked_temporary_buffer(std::move(page->data), std::move(units)));
     }
@@ -471,6 +488,7 @@ private:
             // is late already, so it doesn't wait for more.
             _populate = populate_disk_cache::no;
         } catch (...) {
+            _cache.get_stats().write_errors++;
             _populate = populate_disk_cache::no;
             sstlog.log(log_level::warn, cache_error_rate_limit,
                     "Failed to write the object storage page cache of Data component of sstable {}: {}",
