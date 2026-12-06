@@ -525,6 +525,11 @@ async def test_node_operation_during_view_building(manager: ManagerClient, opera
     property_file = [{"dc": "dc1", "rack": rack} for rack in rack_layout]
     servers = await manager.servers_add(node_count, config={
         "hinted_handoff_enabled": False,
+        # The "stop" operation kills a node shortly after the base table is
+        # populated. In the default periodic mode, acked writes still sitting
+        # in the commitlog buffer would be lost, leaving the replicas
+        # inconsistent (hints are disabled and nothing repairs them).
+        "commitlog_sync": "batch",
     }, property_file=property_file)
     cql, _ = await manager.get_ready_cql(servers)
 
