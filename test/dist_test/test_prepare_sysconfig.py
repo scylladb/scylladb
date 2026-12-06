@@ -226,20 +226,34 @@ def kho(prepare, monkeypatch):
     monkeypatch.setattr('platform.release', lambda: KHO_RELEASE)
     prepare.file(f'/boot/config-{KHO_RELEASE}', 'CONFIG_KEXEC_HANDOVER=y\nCONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y\n')
     prepare.file('/proc/cmdline', 'BOOT_IMAGE=/vmlinuz ro\n')
+    prepare.file('/proc/meminfo', 'MemTotal:       65011712 kB\nCmaTotal:        2726297 kB\nCmaFree:         2726297 kB\n')
     prepare.file('/etc/sysconfig/scylla-server', sysconfig(NETWORK_MODE='virtio'))
     return prepare
 
 
 @pytest.mark.parametrize('mem_conf', [None, '--lock-memory=1'], ids=['no-memory-conf', 'lock-memory'])
-def test_prepare_refuses_kexec_handover(kho, capsys, mem_conf):
-    """With KHO enabled, Scylla would be OOM-killed (SCYLLADB-6105), so prepare refuses to start and says how to fix it."""
+def test_prepare_warns_kexec_handover(kho, capsys, mem_conf):
+    """With KHO enabled, Scylla may be OOM-killed (SCYLLADB-6105), so prepare warns and says how to fix it.
+    It still starts: no install or upgrade procedure reboots the machine to apply kho=off (SCYLLADB-6939)."""
     if mem_conf:
         kho.file('/etc/scylla.d/memory.conf', f'MEM_CONF={mem_conf}\n')
-    assert kho.run('scylla_prepare') == 1
-    out = capsys.readouterr().out
-    assert 'Kexec HandOver is enabled in the running kernel' in out
-    assert 'scylla_kernel_memory_setup' in out
-    assert not kho.cmd.calls
+    assert kho.run('scylla_prepare') == 0
+    err = capsys.readouterr().err
+    assert 'WARNING: Kexec HandOver is enabled in the running kernel. It keeps 2.6 GiB (CmaTotal in /proc/meminfo)' in err
+    assert 'scylla_kernel_memory_setup' in err
+    assert 'ip tuntap add' in kho.cmd
+
+
+@pytest.mark.parametrize('meminfo', [None, 'MemTotal:       65011712 kB\n', 'CmaTotal: garbage\n'],
+                         ids=['no-meminfo', 'no-cma', 'unparsable'])
+def test_prepare_warns_kexec_handover_unknown_size(kho, capsys, meminfo):
+    """If the KHO memory can't be read from /proc/meminfo, prepare still warns, without the size."""
+    kho.fs.remove('/proc/meminfo')
+    if meminfo:
+        kho.file('/proc/meminfo', meminfo)
+    assert kho.run('scylla_prepare') == 0
+    assert 'WARNING: Kexec HandOver is enabled in the running kernel. It keeps memory the kernel' in capsys.readouterr().err
+    assert 'ip tuntap add' in kho.cmd
 
 
 @pytest.mark.parametrize('mem_conf,scylla_args', [
@@ -248,18 +262,30 @@ def test_prepare_refuses_kexec_handover(kho, capsys, mem_conf):
     ('"-m 100G"', None),
     (None, '"--log-to-syslog 1 --memory 100G"'),
 ], ids=['reserve-memory', 'memory', 'short-m', 'scylla-args'])
-def test_prepare_kexec_handover_explicit_memory(kho, mem_conf, scylla_args):
-    """Memory sized explicitly by the user is left to them: prepare goes on even with KHO enabled."""
+def test_prepare_kexec_handover_explicit_memory(kho, capsys, mem_conf, scylla_args):
+    """Memory sized explicitly by the user is left to them: prepare doesn't warn even with KHO enabled."""
     if mem_conf:
         kho.file('/etc/scylla.d/memory.conf', f'MEM_CONF={mem_conf}\n')
     if scylla_args:
         kho.fs.remove('/etc/sysconfig/scylla-server')
         kho.file('/etc/sysconfig/scylla-server', sysconfig(NETWORK_MODE='virtio', SCYLLA_ARGS=scylla_args))
     assert kho.run('scylla_prepare') == 0
+    assert 'Kexec HandOver' not in capsys.readouterr().err
 
 
-def test_prepare_kexec_handover_off(kho):
-    """After the reboot that applies kho=off, prepare goes on as usual."""
+def test_prepare_kexec_handover_off(kho, capsys):
+    """After the reboot that applies kho=off, prepare goes on as usual, without the warning."""
     kho.fs.remove('/proc/cmdline')
     kho.file('/proc/cmdline', 'BOOT_IMAGE=/vmlinuz ro kho=off\n')
     assert kho.run('scylla_prepare') == 0
+    assert 'Kexec HandOver' not in capsys.readouterr().err
+
+
+def test_prepare_kexec_handover_check_fails(kho, capsys, monkeypatch):
+    """The KHO check only warns, so an error while checking is reported and prepare still goes on."""
+    def broken():
+        raise OSError(5, 'Input/output error')
+    monkeypatch.setattr('scylla_util.kho_enabled', broken)
+    assert kho.run('scylla_prepare') == 0
+    assert 'Warning: could not check Kexec HandOver' in capsys.readouterr().err
+    assert 'ip tuntap add' in kho.cmd
