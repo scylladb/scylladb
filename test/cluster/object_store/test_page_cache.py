@@ -415,6 +415,58 @@ async def test_cache_survives_restart(manager: ScyllaClusterManager, object_stor
         assert await read_requests(manager, server, object_storage) == requests_before
 
 
+async def test_crash_leaves_no_uncounted_pages(manager: ScyllaClusterManager, object_storage):
+    '''The cache's tables skip the commitlog, and are flushed separately, so a
+    crash may leave pages without their rows in pagecache_hits - which
+    eviction and the count of the cache's bytes go by - and such pages would
+    stay, uncounted, until their sstable is deleted. So when no clean shutdown
+    was recorded, the cache looks for them when it starts, and adds their
+    rows. A clean shutdown is recorded after flushing the tables, so a
+    restart after it doesn't look for them.'''
+    # One shard, which logs the count of the cache's bytes after looking for
+    # a record of a clean shutdown.
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
+    cql = manager.get_cql()
+    log = await manager.server_open_log(server.server_id)
+    no_clean_shutdown = 'No clean shutdown of the object storage page cache was recorded'
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        data = await create_table(manager, server, ks)
+
+        # Check that after a clean shutdown, the cache doesn't look for pages
+        # without rows: the count of its bytes comes after that.
+        mark = await log.mark()
+        await manager.server_restart(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+        await log.wait_for(r'Counted \d+ bytes in \d+ pages of the object storage page cache', from_mark=mark, timeout=60)
+        assert not await log.grep(no_clean_shutdown, from_mark=mark)
+
+        # Cache pages, and leave them without their rows in pagecache_hits,
+        # as a crash may - which loses their rows, which are only in memory,
+        # while their pages were flushed - by deleting the rows and flushing
+        # the tables. Then kill the node, so it records no clean shutdown.
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        pages = cached_pages_with_shard(cql)
+        assert pages
+        for shard, sstable in {(shard, sstable) for shard, sstable, _, _ in pages}:
+            cql.execute(f'DELETE FROM system_cache.pagecache_hits WHERE shard = {shard} AND sstable = {sstable}')
+        assert page_hits(cql) == {}
+        await manager.api.keyspace_flush(server.ip_addr, 'system_cache')
+        mark = await log.mark()
+        await manager.server_stop(server.server_id, convict=False)
+        await manager.server_start(server.server_id)
+        cql, _ = await manager.get_ready_cql([server])
+
+        # Check that the cache finds the pages, and adds their rows.
+        await log.wait_for(no_clean_shutdown, from_mark=mark, timeout=60)
+        await log.wait_for(f'Found {len(pages)} pages, of \\d+ bytes, of the object storage page cache without rows in pagecache_hits',
+                           from_mark=mark, timeout=60)
+        assert cached_pages_with_shard(cql) == pages
+        sizes = {(row.shard, row.sstable, row.component, row.offset): row.size for row in
+                 cql.execute('SELECT shard, sstable, component, offset, size FROM system_cache.pagecache_hits')}
+        assert all(sizes.get(page) for page in pages)
+
+
 async def test_restart_evicts_orphan_pages(manager: ScyllaClusterManager, object_storage):
     '''On startup, the pages of sstables which no longer exist - orphans,
     which a crash for example could leave behind - are evicted from the page

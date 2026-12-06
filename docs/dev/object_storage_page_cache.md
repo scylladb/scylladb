@@ -71,6 +71,19 @@ until its sstable is deleted:
   with room to spare, doesn't flush `pagecache` every minute. Then a crash
   leaves without their rows only the pages cached in about the last minute
   before it.
+* And after a crash, the cache adds the rows of such pages: `drain()`
+  flushes both tables, and then records a clean shutdown of each shard in
+  `system.scylla_local`. When the cache starts, before it adds any page, its
+  background fiber deletes the record (`check_clean_shutdown()`) - so a
+  crash after that isn't taken for a clean shutdown - and if it found none,
+  it reads all of the shard's pages, in the background, and adds the
+  missing rows in `pagecache_hits`, without a hit, so that the pages are
+  counted, and evicted first (`reconcile()`). It reads the pages in batches,
+  and then the rows of each batch's range of keys; eviction deletes a page
+  before its row, so a page without a row is looked up again, and gets a
+  row only if it still exists. The record and its deletion are flushed at
+  once: the system keyspace's commitlog may not have been replayed when the
+  cache starts, and a crash of the machine may lose its last writes.
 
 Both tables use the `fixed_shard_partitioner`, which puts the `shard` column
 in the high bits of the token, so each shard's cache - the cache of the
