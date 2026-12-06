@@ -486,8 +486,10 @@ struct unimplemented_backlog_tracker final : public compaction_backlog_tracker::
 };
 
 struct null_backlog_tracker final : public compaction_backlog_tracker::impl {
+    // Regular compaction never runs, so there is no target to meet: a flush rate as the
+    // target would make the shard look behind, and raise the shares for the other groups.
     virtual compaction_rates rates(const compaction_backlog_source& src) const override {
-        return achieved_compaction_rates(src);
+        return {};
     }
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         return 0;
