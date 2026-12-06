@@ -7,7 +7,7 @@ import asyncio
 import logging
 
 import pytest
-from cassandra import ConsistencyLevel, ReadFailure  # type: ignore
+from cassandra import ConsistencyLevel  # type: ignore
 from cassandra.policies import FallthroughRetryPolicy  # type: ignore
 from cassandra.query import SimpleStatement  # type: ignore
 
@@ -17,14 +17,7 @@ from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 logger = logging.getLogger(__name__)
 
 
-class ReadFailedOnReplicaError(AssertionError):
-    """A read failed on one replica error although a live replica was left (SCYLLADB-6423)."""
-
-
-@pytest.mark.parametrize("query", [
-    pytest.param("single_partition", marks=pytest.mark.xfail(reason="SCYLLADB-6423", raises=ReadFailedOnReplicaError)),
-    pytest.param("range_scan", marks=pytest.mark.xfail(reason="SCYLLADB-6423", raises=ReadFailedOnReplicaError)),
-])
+@pytest.mark.parametrize("query", ["single_partition", "range_scan"])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_quorum_read_survives_replica_error(manager: ScyllaClusterManager, query: str) -> None:
     """
@@ -67,9 +60,6 @@ async def test_quorum_read_survives_replica_error(manager: ScyllaClusterManager,
             await manager.api.disable_injection(failing.ip_addr, "storage_proxy::handle_read")
 
         failures = [r for r in results if isinstance(r, Exception)]
-        logger.info(f"{len(failures)} of {len(reads)} reads failed")
-        if any(isinstance(f, ReadFailure) for f in failures):
-            raise ReadFailedOnReplicaError(f"{len(failures)} of {len(reads)} reads failed, first: {failures[0]!r}")
         assert not failures, f"{len(failures)} of {len(reads)} reads failed, first: {failures[0]!r}"
         if query == "single_partition":
             assert [list(r)[0].v for r in results] == list(range(50))
