@@ -1,0 +1,35 @@
+# Copyright 2026-present ScyllaDB
+# SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+
+# The libraries that Conan provides to the ScyllaDB build, in one place.
+#
+# conanfile.py turns each entry into a Conan requirement, and
+# "configure.py --no-conan" links the system's version of each library instead.
+# conanfile.py checks this file before using it.
+#
+# Each entry has:
+#   name:    Conan package name.
+#   version: Conan package version. Always quoted: an unquoted 1.10 is the
+#            number 1.1 in YAML.
+#   library: pkg-config name of the system library that replaces the package
+#            when building with --no-conan.
+#   options: Conan options of the package. "shared" is mandatory, any other
+#            option of the package is optional.
+requirements:
+  # TODO: uncomment when the actual library is used. ClockBound ships no
+  # pkg-config file, so --no-conan needs another way to find it by then.
+  # - name: clock-bound
+  #   version: "3.0.0-rc.0"
+  #   library: clockbound
+  #   options:
+  #     shared: true
+  - name: libdeflate
+    version: "1.25"
+    library: libdeflate
+    options:
+      shared: true
+  - name: xxhash
+    version: "0.8.4"
+    library: libxxhash
+    options:
+      shared: true
