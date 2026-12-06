@@ -18,6 +18,7 @@
 #include <vector>
 #include <seastar/core/condition-variable.hh>
 #include <seastar/core/gate.hh>
+#include <seastar/core/metrics_registration.hh>
 #include <seastar/core/scheduling.hh>
 #include <seastar/core/shared_mutex.hh>
 #include "mutation/timestamp.hh"
@@ -128,6 +129,8 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     bool _pages_written = false;
     lowres_clock::time_point _last_flush = lowres_clock::now();
     int64_t _pages_memtable_switches = 0;
+
+    seastar::metrics::metric_groups _metrics;
 public:
     // A node-local keyspace for caches. Unlike the system keyspace, writes
     // to it skip the commitlog, and it may grow very large.
@@ -242,6 +245,7 @@ private:
     void replace_counts(page_counts counts);
     // Stops counting an sstable's pages, and returns how many there were.
     page_count forget_sstable(utils::UUID sstable);
+    void register_metrics();
     future<> run_in_background();
     // Records that the given pages of an sstable's component were hit. The
     // writes may wait for memory until the timeout - that of the read which

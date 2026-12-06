@@ -17,6 +17,7 @@
 #include <seastar/core/smp.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/core/with_scheduling_group.hh>
+#include <seastar/core/metrics.hh>
 #include "db/object_storage_page_cache_table.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
@@ -783,6 +784,7 @@ future<> object_storage_page_cache_table::record_hits(sstables::sstable_id sst, 
         // late already, so it doesn't wait for more.
     } catch (...) {
         static thread_local logging::logger::rate_limit rate_limit{std::chrono::minutes(1)};
+        _stats.hit_recording_errors++;
         pclogger.log(log_level::warn, rate_limit, "Failed to record hits in the object storage page cache: {}", std::current_exception());
     }
 }
@@ -826,7 +828,7 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
     });
     // Pages which are cached meanwhile are counted, although they may be
     // deleted here, until the bytes are recounted.
-    forget_sstable(sst.uuid());
+    _stats.sstable_evictions += forget_sstable(sst.uuid()).pages;
     for (const auto& component : cached_component_codes()) {
         co_await apply(component_deletion(this_shard(), sst.uuid(), component));
     }
@@ -1002,7 +1004,49 @@ future<> object_storage_page_cache_table::recount_cache() {
 }
 
 void object_storage_page_cache_table::start(scheduling_group sg) {
+    register_metrics();
     _background_fiber = with_scheduling_group(sg, [this] { return run_in_background(); });
+}
+
+void object_storage_page_cache_table::register_metrics() {
+    namespace sm = seastar::metrics;
+    auto reads = sm::label("reads");
+    auto reason = sm::label("reason");
+    auto operation = sm::label("operation");
+    // Every shard exports each of its metrics as a series of its own, and a
+    // node which has no keyspace with disk_cache never uses the cache. So the
+    // counters are exported only once they aren't zero: such a node exports
+    // only gauges.
+    _metrics.add_group("object_storage", {
+        sm::make_counter("page_cache_hits", [this] { return _stats.populating.hits; },
+                sm::description("Pages read from the object storage page cache, by reads which may populate it"), {reads("populating")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_hits", [this] { return _stats.non_populating.hits; },
+                sm::description("Pages read from the object storage page cache, by reads with BYPASS CACHE and background reads"), {reads("non_populating")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_misses", [this] { return _stats.populating.misses; },
+                sm::description("Pages read from the object store through the object storage page cache, by reads which may populate it"), {reads("populating")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_misses", [this] { return _stats.non_populating.misses; },
+                sm::description("Pages read from the object store through the object storage page cache, by reads with BYPASS CACHE and background reads"), {reads("non_populating")}).set_skip_when_empty(),
+        sm::make_gauge("page_cache_bytes", [this] { return _bytes; },
+                sm::description("Bytes in the object storage page cache")),
+        sm::make_counter("page_cache_object_reads", [this] { return _stats.object_reads; },
+                sm::description("Requests which reads through the object storage page cache sent to the object store")).set_skip_when_empty(),
+        sm::make_counter("page_cache_object_read_bytes", [this] { return _stats.object_read_bytes; },
+                sm::description("Bytes which reads through the object storage page cache requested from the object store")).set_skip_when_empty(),
+        sm::make_counter("page_cache_evictions", [this] { return _stats.sstable_evictions; },
+                sm::description("Pages evicted from the object storage page cache because their sstable was deleted"), {reason("sstable_deleted")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_errors", [this] { return _stats.read_errors; },
+                sm::description("Failures to read the object storage page cache, after which the object store was read instead"), {operation("read")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_errors", [this] { return _stats.write_errors; },
+                sm::description("Failures to write pages to the object storage page cache"), {operation("write")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_errors", [this] { return _stats.hit_recording_errors; },
+                sm::description("Failures to record hits of pages of the object storage page cache"), {operation("record_hits")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_errors", [this] { return _stats.eviction_errors; },
+                sm::description("Failures to evict pages from the object storage page cache"), {operation("evict")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_bypasses", [this] { return _stats.dup_bypasses; },
+                sm::description("Index files of sstables which use the object storage page cache, duplicated for resharding, which read without it"), {reason("dup")}).set_skip_when_empty(),
+        sm::make_counter("page_cache_bypasses", [this] { return _stats.transform_bypasses; },
+                sm::description("Reads of sstables which use the object storage page cache, transformed by a file I/O extension in a way which prevents it"), {reason("transform")}).set_skip_when_empty(),
+    });
 }
 
 future<> object_storage_page_cache_table::drain() noexcept {
@@ -1010,6 +1054,7 @@ future<> object_storage_page_cache_table::drain() noexcept {
         // Drained, or being drained, by an earlier call.
         co_return;
     }
+    _metrics.clear();
     _stopping = true;
     _background_wakeup.broken();
     if (_background_fiber) {
