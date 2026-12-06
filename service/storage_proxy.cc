@@ -31,6 +31,9 @@
 #include "mutation/mutation.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/async_utils.hh"
+#include "compaction/compaction_garbage_collector.hh"
+#include "keys/clustering_key_filter.hh"
+#include "tombstone_gc.hh"
 #include "query/query_result_merger.hh"
 #include <seastar/core/do_with.hh>
 #include "message/messaging_service.hh"
@@ -5466,6 +5469,21 @@ private:
         return false;
     }
 
+    // One step of the walk over the reconciled partitions, from the lowest one, which
+    // got_incomplete_information() and the clipping of the diffs in resolve() share: returns
+    // whether the partition is returned in full, up to the per-partition limit, without
+    // reaching the row or the partition limit, and if so takes it off the limits.
+    static bool take_partition_within_limits(const mutation_and_live_row_count& m_a_rc, uint64_t& rows_left, uint64_t& partitions_left) {
+        const auto row_count = m_a_rc.live_row_count;
+        const bool has_partition = row_count != 0;
+        if (row_count >= rows_left || partitions_left <= has_partition) {
+            return false;
+        }
+        rows_left -= row_count;
+        partitions_left -= has_partition;
+        return true;
+    }
+
     bool got_incomplete_information(const schema& s, const query::read_command& cmd, uint64_t original_row_limit, uint64_t original_per_partition_limit,
                             uint64_t original_partition_limit, std::vector<mutation_and_live_row_count>& rp, const utils::chunked_vector<std::vector<version>>& versions) {
         // We need to check whether the reconciled result contains all information from all available
@@ -5478,14 +5496,11 @@ private:
         // and clustering keys of the last row that is going to be returned to the client and check if
         // it is in range of rows returned by each replicas that returned as many rows as they were
         // asked for (if a replica returned less rows it means it returned everything it has).
-        auto rows_left = original_row_limit;
-        auto partitions_left = original_partition_limit;
+        uint64_t rows_left = original_row_limit;
+        uint64_t partitions_left = original_partition_limit;
         auto pv = versions.rbegin();
         for (auto&& m_a_rc : rp | std::views::reverse) {
-            auto row_count = m_a_rc.live_row_count;
-            if (row_count < rows_left && partitions_left > !!row_count) {
-                rows_left -= row_count;
-                partitions_left -= !!row_count;
+            if (take_partition_within_limits(m_a_rc, rows_left, partitions_left)) {
                 if (original_per_partition_limit < query:: max_rows_if_set) {
                     auto&& last_row = get_last_reconciled_row(s, m_a_rc, cmd, original_per_partition_limit);
                     if (got_incomplete_information_in_partition(s, last_row, *pv)) {
@@ -5670,18 +5685,85 @@ public:
             reported_higher_partition.resize(versions.front().size());
         }
 
+        // A replica gets data shadowed by a tombstone it holds if its diff carries it
+        // without the tombstone. That data then sits apart from the tombstone and can
+        // outlive it once the tombstone is purged (SCYLLADB-6092). So the diffs are
+        // computed from the reconciled mutation compacted without tombstone GC, and
+        // clipped to the rows each replica sent when its reply stopped at the row
+        // limit or short: it may hold tombstones past its last row which it didn't
+        // send. The rows returned are within such a reply, unless the per-partition
+        // limit is below the row limit, e.g. in reads with PER PARTITION LIMIT which
+        // skip the pager: the incomplete information check can then miss rows past a
+        // reply, so those replies aren't clipped. Logstor tables get whole partitions,
+        // which replace the replica's record, so they aren't clipped at all.
+        //
+        // Versions are sorted by replica and partitions are in descending order, so
+        // the first partition a replica sent is the one its reply stopped in.
+        const bool clip_diffs = !whole_partition_repair && original_per_partition_limit >= original_row_limit;
+        std::vector<bool> found_last_partition(_data_results.size());
+        auto clip_to_last_row = [&schema] (mutation_partition&& diff, const partition& p) {
+            query::clustering_row_ranges ranges;
+            if (auto last = p.mut().partition().last_row_key()) {
+                ranges.push_back(query::clustering_range::make_ending_with({std::move(*last), true}));
+            }
+            return mutation_partition(std::move(diff), schema, std::move(ranges));
+        };
+
+        // A replica which stopped a partition at the per-partition limit may hold tombstones
+        // past its last row in that partition too, so its diff for the partition is clipped
+        // to the rows it sent. That's safe in the partitions which are returned up to the
+        // per-partition limit: got_incomplete_information() checks that the rows returned
+        // from them are within what every such replica sent. The partition in which the row
+        // or the partition limit is reached isn't checked like that, so it isn't clipped.
+        //
+        // They are found with the same walk as got_incomplete_information() does, through
+        // take_partition_within_limits(), so the two always agree on them.
+        size_t partitions_within_limits = 0;
+        if (!whole_partition_repair && original_per_partition_limit < query::max_rows_if_set) {
+            uint64_t rows_left = original_row_limit;
+            uint64_t partitions_left = original_partition_limit;
+            for (const auto& m_a_rc : reconciled_partitions | std::views::reverse) {
+                if (!take_partition_within_limits(m_a_rc, rows_left, partitions_left)) {
+                    break;
+                }
+                ++partitions_within_limits;
+            }
+        }
+        const size_t first_partition_within_limits = reconciled_partitions.size() - partitions_within_limits;
+        size_t partition_index = 0;
+
         // Сalculate differences: iterate over the versions from all the nodes and calculate the difference with the reconciled result.
         for (auto z : std::views::zip(versions, reconciled_partitions)) {
-            const mutation& m = std::get<1>(z).mut;
+            const bool within_limits = partition_index++ >= first_partition_within_limits;
+            mutation m = std::get<1>(z).mut;
+            m.partition().compact_for_compaction(schema, never_gc, m.decorated_key(), cmd.timestamp, tombstone_gc_state::no_gc());
             size_t replica = 0;
             for (const version& v : std::get<0>(z)) {
                 const auto replica_index = replica++;
+                bool clip = false;
+                bool past_reply = false;
+                if (clip_diffs && !v.reached_end && !found_last_partition[replica_index]) {
+                    found_last_partition[replica_index] = bool(v.par);
+                    clip = bool(v.par);
+                    past_reply = !v.par;
+                }
+                if (within_limits && v.par && !v.reached_partition_end) {
+                    clip = true;
+                }
                 auto diff = v.par
                           ? m.partition().difference(schema, (co_await unfreeze_gently(v.par->mut(), _schema)).partition())
                           : mutation_partition(schema, m.partition());
+                // Decides about the incomplete information check below, so it
+                // doesn't depend on the clipping.
+                has_diff = has_diff || !diff.empty();
                 std::optional<mutation> mdiff;
+                if (past_reply) {
+                    // Past the last row of the replica's reply.
+                    diff = mutation_partition(schema);
+                } else if (clip) {
+                    diff = clip_to_last_row(std::move(diff), *v.par);
+                }
                 if (!diff.empty()) {
-                    has_diff = true;
                     if (whole_partition_repair) {
                         // The replica's result covers this partition when the replica returned
                         // everything it has for the range, or when it reported a higher
