@@ -13,6 +13,7 @@
 #include "lang/wasm.hh"
 #include "utils/managed_string.hh"
 
+#include <seastar/core/on_internal_error.hh>
 #include <seastar/core/thread.hh>
 
 #include <ranges>
