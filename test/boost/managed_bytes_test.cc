@@ -130,6 +130,63 @@ BOOST_AUTO_TEST_CASE(test_constructor_from_bytes_at_page_end) {
     }
 }
 
+// A view of bytes in fragments of at most frag_size bytes.
+struct chopped_view {
+    using fragment_type = bytes_view;
+    bytes_view v;
+    size_t frag_size;
+    bytes_view current_fragment() const { return v.substr(0, frag_size); }
+    bool empty() const { return v.empty(); }
+    size_t size_bytes() const { return v.size(); }
+    chopped_view prefix(size_t n) const { return {v.substr(0, n), frag_size}; }
+    void remove_prefix(size_t n) { v.remove_prefix(n); }
+    void remove_current() { v.remove_prefix(current_fragment().size()); }
+};
+static_assert(FragmentedView<chopped_view>);
+
+BOOST_AUTO_TEST_CASE(test_build) {
+    // Builds values from an integer and bytes which end close to an
+    // inaccessible page, in fragments of several sizes. Covers values which
+    // fit inline and values which do not.
+    const size_t page = ::sysconf(_SC_PAGESIZE);
+    auto mem = static_cast<int8_t*>(::mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    BOOST_REQUIRE(mem != MAP_FAILED);
+    auto unmap = seastar::defer([&] () noexcept { ::munmap(mem, 2 * page); });
+    BOOST_REQUIRE_EQUAL(::mprotect(mem + page, page, PROT_NONE), 0);
+    auto random = tests::random::get_bytes(page);
+    std::memcpy(mem, random.data(), page);
+    const uint64_t prefix = 0x8182838485868788;
+    for (size_t gap : {0, 1, 7, 8, 15, 16, 100}) {
+        for (size_t prefix_size : {0, 1, 2, 8}) {
+            for (size_t n = 0; n <= 20; ++n) {
+                for (size_t frag_size : {1, 3, 8, 32}) {
+                    auto src = bytes_view(mem + page - gap - n, n);
+                    auto m = managed_bytes::build(prefix_size + n, [&] (auto& out) {
+                        switch (prefix_size) {
+                        case 1: write<uint8_t>(out, uint8_t(prefix)); break;
+                        case 2: write<uint16_t>(out, uint16_t(prefix)); break;
+                        case 8: write<uint64_t>(out, prefix); break;
+                        }
+                        write_fragmented(out, chopped_view{src, frag_size});
+                    });
+                    bytes expected(bytes::initialized_later(), prefix_size + n);
+                    for (size_t i = 0; i < prefix_size; ++i) {
+                        // The integer's low prefix_size bytes, most significant first.
+                        expected[i] = int8_t(prefix >> (8 * (prefix_size - 1 - i)));
+                    }
+                    std::copy(src.begin(), src.end(), expected.begin() + prefix_size);
+                    BOOST_CHECK_EQUAL(m.size(), prefix_size + n);
+                    BOOST_CHECK_EQUAL(to_bytes(m), expected);
+                    auto copy = m;
+                    BOOST_CHECK_EQUAL(to_bytes(copy), expected);
+                    auto moved = std::move(copy);
+                    BOOST_CHECK_EQUAL(to_bytes(moved), expected);
+                }
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_copy_constructor) {
     fragmenting_allocation_strategy alloc_1(alloc_size);
     fragmenting_allocation_strategy alloc_2(alloc_size + 1);

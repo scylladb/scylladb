@@ -360,6 +360,39 @@ public:
     using size_type = multi_chunk_blob_storage::size_type;
     struct initialized_later {};
 
+    // Assembles a value of up to max_inline_size bytes in registers. build()
+    // passes it to its callback, which appends to it with write<T>() and
+    // write_fragmented().
+    class inline_writer {
+        unsigned __int128 _v = 0;
+        size_t _pos = 0;
+        friend class managed_bytes;
+    public:
+        // Appends the low n <= 8 bytes of w. The other bytes of w must be zero.
+        void append_int(uint64_t w, size_t n) noexcept {
+            _v |= (unsigned __int128)w << (8 * _pos);
+            _pos += n;
+        }
+        // Appends the n bytes at p.
+        void append_bytes(const bytes_view::value_type* p, size_t n) noexcept {
+            auto w = read_inline(p, n);
+            auto v = ((unsigned __int128)w.hi << 64 | w.lo) & (((unsigned __int128)1 << (8 * n)) - 1);
+            _v |= v << (8 * _pos);
+            _pos += n;
+        }
+    };
+private:
+    managed_bytes(const inline_writer& w, size_t size) noexcept {
+        store_inline({uint64_t(w._v), uint64_t(w._v >> 64)}, size);
+    }
+public:
+    // Returns a value of the given size, whose bytes fn(out) writes, in order,
+    // with write<T>(out, v) and write_fragmented(out, view). out is an
+    // inline_writer when the value fits inline, and a
+    // managed_bytes_mutable_view of the value otherwise.
+    template <typename Func>
+    static managed_bytes build(size_t size, Func&& fn);
+
     constexpr managed_bytes() noexcept {
         if (std::is_constant_evaluated()) {
             _s._inline_size = 0;
@@ -685,6 +718,36 @@ bytes_opt to_bytes_opt(const managed_bytes_opt&);
 ///
 /// \note copies data
 managed_bytes_opt to_managed_bytes_opt(const bytes_opt&);
+
+// Appends val to out in big-endian byte order.
+template <std::integral T>
+void write(managed_bytes::inline_writer& out, std::type_identity_t<T> val) noexcept {
+    out.append_int(std::make_unsigned_t<T>(net::ntoh(val)), sizeof(T));
+}
+
+template <FragmentedView Src>
+void write_fragmented(managed_bytes::inline_writer& out, Src src) noexcept {
+    while (!src.empty()) {
+        auto frag = src.current_fragment();
+        out.append_bytes(reinterpret_cast<const bytes_view::value_type*>(frag.data()), frag.size());
+        src.remove_prefix(frag.size());
+    }
+}
+
+template <typename Func>
+managed_bytes managed_bytes::build(size_t size, Func&& fn) {
+    if (size <= max_inline_size) {
+        // fn assembles the value in registers and one store writes it, so that
+        // a copy or move of the value forwards its loads from that store.
+        inline_writer out;
+        fn(out);
+        return managed_bytes(out, size);
+    }
+    managed_bytes b(initialized_later(), size);
+    managed_bytes_mutable_view out(b);
+    fn(out);
+    return b;
+}
 
 template<FragmentedView View>
 inline managed_bytes::managed_bytes(View v) {
