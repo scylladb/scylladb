@@ -14,6 +14,7 @@
 #include "mutation/atomic_cell.hh"
 #include "mutation/compact_and_expire_result.hh"
 #include "compaction/compaction_garbage_collector.hh"
+#include <seastar/core/byteorder.hh>
 #include <iosfwd>
 #include <forward_list>
 #include <iterator>
@@ -143,6 +144,10 @@ private:
 
     tombstone _tomb;
     int32_t _size{0};
+
+    void write_size(size_t size) {
+        write_be<int32_t>(reinterpret_cast<char*>(_out.write_place_holder(sizeof(int32_t))), size);
+    }
 public:
     explicit collection_mutation_writer(tombstone tomb);
 
