@@ -119,13 +119,19 @@ public:
     // After this, advance_to(lower_bound()) will always emit a range tombstone change for pos
     // if there is an active range tombstone and !out_of_range().
     void trim_front(position_in_partition pos) {
-        position_in_partition::less_compare less(_schema);
+        position_in_partition::tri_compare cmp(_schema);
 
         do {
-            if (!less(_current_start, pos)) {
+            const auto c = cmp(_current_start, pos);
+            if (c >= 0) {
+                if (c == 0) {
+                    // An earlier advance_to(pos) could have entered the range already.
+                    // Leave it, so that advance_to() emits the active tombstone at pos again.
+                    _in_current = false;
+                }
                 break;
             }
-            if (less(pos, _current_end)) {
+            if (cmp(pos, _current_end) < 0) {
                 _trim = std::move(pos);
                 _current_start = *_trim;
                 _in_current = false;
