@@ -1510,3 +1510,40 @@ async def test_observer_flush_does_not_block_group0_apply(manager: ScyllaCluster
         await manager.api.message_injection(dst.ip_addr, "stream_mutation_fragments")
         await manager.api.disable_injection(dst.ip_addr, "stream_mutation_fragments")
         await move
+
+# Reproducer for SCYLLADB-6801: a PROCESS_STAGING task must not have a view_id,
+# otherwise the worker flushes the base table for every staging batch.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_process_staging_task_has_no_view_id(manager: ScyllaClusterManager):
+    servers = await manager.servers_add(2, cmdline=cmdline_loggers, property_file=[
+        {"dc": "dc1", "rack": "r1"},
+        {"dc": "dc1", "rack": "r2"},
+    ])
+    cql, _ = await manager.get_ready_cql(servers)
+    await manager.disable_tablet_balancing()
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 2} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tab (key int PRIMARY KEY, c int, v int)")
+        for i in range(100):
+            await cql.run_async(f"INSERT INTO {ks}.tab (key, c, v) VALUES ({i}, {i}, 1)")
+
+        # Repairing a node which lost its base table sstables writes staging sstables on it.
+        await manager.api.keyspace_flush(servers[0].ip_addr, ks, "tab")
+        await delete_table_sstables(manager, servers[0], ks, "tab")
+        await manager.server_stop_gracefully(servers[0].server_id)
+        await manager.server_start(servers[0].server_id)
+        cql, _ = await manager.get_ready_cql(servers)
+
+        # A view in STARTED state makes the repair register PROCESS_STAGING tasks,
+        # and the paused build keeps them from running.
+        marks = await mark_all_servers(manager)
+        await pause_view_building_tasks(manager)
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.tab WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)")
+        await wait_for_some_view_build_tasks_to_get_stuck(manager, marks)
+        await manager.api.repair(servers[0].ip_addr, ks, "tab")
+
+        async def staging_tasks():
+            rows = await cql.run_async("SELECT type, view_id FROM system.view_building_tasks")
+            return [r for r in rows if r.type == 'PROCESS_STAGING'] or None
+        tasks = await wait_for(staging_tasks, time.time() + 60)
+        await unpause_view_building_tasks(manager)
+        assert all(t.view_id is None for t in tasks), tasks
