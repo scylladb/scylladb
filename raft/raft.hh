@@ -886,6 +886,12 @@ struct server_stats {
     uint64_t read_quorum_reply_received = 0;
     // Number of times adding an entry had to wait for log memory.
     uint64_t log_limiter_waits = 0;
+    // Number of terms in which this server, as a new leader, waited for the deposed
+    // leader's lease to expire before committing, and the time spent waiting.
+    uint64_t lease_waits = 0;
+    mono_clock::duration lease_wait_time{0};
+    // Number of ticks at which leases were enabled but the bounded clock was unusable.
+    uint64_t lease_clock_unusable_ticks = 0;
 };
 
 // Everything a server reports about itself on demand, read in one call so

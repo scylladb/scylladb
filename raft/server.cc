@@ -286,6 +286,8 @@ private:
     std::unique_ptr<state_machine> _state_machine;
     std::unique_ptr<persistence> _persistence;
     seastar::shared_ptr<failure_detector> _failure_detector;
+    // Private unless the creator passed a shared instance, see create_server().
+    lw_shared_ptr<server_stats> _stats;
     // Protocol deterministic finite-state machine
     std::unique_ptr<fsm> _fsm;
     // id of this server
@@ -318,9 +320,6 @@ private:
 
     // The io_fiber -> applier fiber hand-off, see the class comment.
     applier_mailbox _applier_mailbox;
-
-    // Private unless the creator passed a shared instance, see create_server().
-    lw_shared_ptr<server_stats> _stats;
 
     struct op_status {
         // The term the entry was added with. For an apply waiter, term_t{0}
@@ -535,8 +534,9 @@ server_impl::server_impl(server_id uuid, std::unique_ptr<rpc> rpc,
         lw_shared_ptr<server_stats> stats) :
                     _rpc(std::move(rpc)), _state_machine(std::move(state_machine)),
                     _persistence(std::move(persistence)), _failure_detector(failure_detector),
+                    _stats(stats ? std::move(stats) : make_lw_shared<server_stats>()),
                     _id(uuid), _tag(config.tag.empty() ? format("{}", uuid) : std::move(config.tag)),
-                    _config(config), _stats(stats ? std::move(stats) : make_lw_shared<server_stats>()),
+                    _config(config),
                     _do_on_leader_gate("raft::server_impl::do_on_leader_gate")
 {
     set_rpc_server(_rpc.get());
@@ -613,7 +613,7 @@ future<> server_impl::start() {
                                      .leaseguard = fsm_leaseguard,
                                      .priority_members = _config.priority_members
                                  },
-                                 _events);
+                                 _events, *_stats);
 
     _applied_idx = index_t{0};
     _snapshot_desc_idx = index_t{0};
@@ -911,7 +911,7 @@ future<entry_id> server_impl::add_entry_on_leader(command cmd, seastar::abort_so
     fsm::memory_permit memory_permit;
     try {
         memory_permit = co_await _fsm->wait_for_memory_permit(as,
-                log::memory_usage_of(cmd, _config.max_command_size), *_stats);
+                log::memory_usage_of(cmd, _config.max_command_size));
     } catch (semaphore_aborted&) {
         throw request_aborted(
             format("Semaphore aborted while waiting for memory availability for adding entry on leader in term: {}, on server: {}, current term: {}",

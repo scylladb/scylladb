@@ -264,6 +264,9 @@ struct leader {
     // wait for (no prior-term entry at election) or because that lease has
     // expired.
     bool lease_wait_done = false;
+    // LeaseGuard: when a commit was last deferred, empty before the first one.
+    // server_stats::lease_wait_time already holds the wait up to this time.
+    std::optional<mono_clock::time_point> lease_wait_counted_until;
     // LeaseGuard: true once we have warned that the clock is unusable while a
     // commit is deferred, so the warning is emitted once per leadership term
     // rather than once per tick.
@@ -438,6 +441,8 @@ private:
 
     // Signaled when there is a IO event to process.
     seastar::condition_variable& _sm_events;
+
+    server_stats& _stats;
 
     // Called when one of the replicas advances its match index
     // so it may be the case that some entries are committed now.
@@ -653,7 +658,7 @@ public:
 
     explicit fsm(server_id id, sstring tag, term_t current_term, server_id voted_for, log log,
             index_t commit_idx, failure_detector& failure_detector, fsm_config conf,
-            seastar::condition_variable& sm_events);
+            seastar::condition_variable& sm_events, server_stats& stats);
 
     bool is_leader() const {
         return std::holds_alternative<leader>(_state);
@@ -740,10 +745,9 @@ public:
 
     // Call this function to wait for the total size in bytes of log entries to
     // go below max_log_size.
-    // Can only be called on a leader. Counts a wait that had to block in `stats`.
+    // Can only be called on a leader. Counts a wait that had to block in the server stats.
     // On abort throws `semaphore_aborted`.
-    future<memory_permit> wait_for_memory_permit(seastar::abort_source* as, size_t size,
-            server_stats& stats);
+    future<memory_permit> wait_for_memory_permit(seastar::abort_source* as, size_t size);
 
     // Return current configuration.
     const configuration& get_configuration() const;
