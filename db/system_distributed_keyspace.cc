@@ -467,8 +467,6 @@ static std::vector<schema_ptr> ensured_tables() {
         snapshot_sstables(),
         snapshot_attempts(),
         snapshot_remote_locations(),
-        alternator_export_to_s3_exports(),
-        alternator_export_to_s3_client_tokens(),
         alternator_import_from_s3_imports(),
         alternator_import_from_s3_client_tokens(),
     };
@@ -484,6 +482,8 @@ std::vector<schema_ptr> system_distributed_keyspace::all_distributed_tables() {
         snapshot_nodes(),
         snapshot_sstables(),
         snapshot_attempts(),
+        // Created by 2026.4, which never wrote them. Alternator exports keep their state in group0
+        // (system.alternator_exports). Kept here so that tools can read their sstables.
         alternator_export_to_s3_exports(),
         alternator_export_to_s3_client_tokens(),
         alternator_import_from_s3_imports(),

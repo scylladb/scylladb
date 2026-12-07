@@ -2157,7 +2157,7 @@ async def test_alternator_mtls_and_plain_http(manager: ScyllaClusterManager, tmp
         alternator_bad.meta.client.list_tables()
 
 
-# The Alternator S3 export and import features store their metadata in tables
+# The Alternator S3 import feature stores its metadata in tables
 # under the replicated system_distributed keyspace. Like the rest of that
 # keyspace, these tables are created by system_distributed_keyspace::start() on
 # every cluster, whether or not Alternator is enabled. Verify that they are
@@ -2171,8 +2171,6 @@ async def test_s3_system_tables_readable_on_all_nodes(manager: ScyllaClusterMana
     # used to build a key value unique to each node ("%s" is replaced by the
     # node's index), and the default TTL of the table.
     table_name_primary_key_primary_value_pattern_list = [
-        ('alternator_export_to_s3_exports', 'export_arn', 'export-%s', 0),
-        ('alternator_export_to_s3_client_tokens', 'client_token', 'token-%s', 8 * 3600),
         ('alternator_import_from_s3_imports', 'import_arn', 'import-%s', 0),
         ('alternator_import_from_s3_client_tokens', 'client_token', 'token-%s', 8 * 3600),
     ]
