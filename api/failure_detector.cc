@@ -12,6 +12,9 @@
 #include "gms/application_state.hh"
 #include "gms/gossiper.hh"
 
+#include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/exception.hh>
+
 extern logging::logger apilog;
 
 namespace api {
@@ -19,31 +22,82 @@ using namespace seastar::httpd;
 
 namespace fd = httpd::failure_detector_json;
 
+// Write the string as a JSON string, escaping it in pieces of bounded size.
+static future<> write_json_string(output_stream<char>& out, const utils::chunked_string& str) {
+    constexpr size_t max_piece_size = 4096;
+    co_await out.write("\"");
+    for (bytes_view fragment : fragment_range(managed_bytes_view(str.data()))) {
+        auto rest = utils::to_string_view(fragment);
+        while (!rest.empty()) {
+            auto piece = rest.substr(0, max_piece_size);
+            rest.remove_prefix(piece.size());
+            // to_json() escapes each character on its own, so a piece can end anywhere.
+            auto quoted = json::formatter::to_json(piece);
+            co_await out.write(quoted.data() + 1, quoted.size() - 2);
+        }
+    }
+    co_await out.write("\"");
+}
+
+future<> write_endpoint_states(std::vector<endpoint_state_info> endpoints, output_stream<char>&& o) {
+    std::exception_ptr ex;
+    output_stream<char> out = std::move(o);
+    try {
+        bool first = true;
+        co_await out.write("[");
+        for (const auto& [eps, is_alive] : endpoints) {
+            if (!first) {
+                co_await out.write(", ");
+            }
+            first = false;
+            co_await out.write(fmt::format("{{\"addrs\":{},\"generation\":{},\"version\":{},\"update_time\":{},\"is_alive\":{}",
+                    json::formatter::to_json(fmt::to_string(eps.get_ip())),
+                    eps.get_heart_beat_state().get_generation().value(),
+                    eps.get_heart_beat_state().get_heart_beat_version().value(),
+                    eps.get_update_timestamp().time_since_epoch().count(),
+                    is_alive));
+            const auto& app_states = eps.get_application_state_map();
+            // Like an empty json_list, an empty map gives no "application_state" key.
+            if (!app_states.empty()) {
+                co_await out.write(",\"application_state\":[");
+            }
+            bool first_state = true;
+            for (const auto& [as_type, app_state] : app_states) {
+                if (!first_state) {
+                    co_await out.write(",");
+                }
+                first_state = false;
+                // We return the enum index and not it's name to stay compatible to origin
+                // method that the state index are static but the name can be changed.
+                co_await out.write(fmt::format("{{\"application_state\":{},\"value\":",
+                        static_cast<std::underlying_type_t<gms::application_state>>(as_type)));
+                co_await write_json_string(out, app_state.value());
+                co_await out.write(fmt::format(",\"version\":{}}}", app_state.version().value()));
+            }
+            co_await out.write(app_states.empty() ? "}" : "]}");
+        }
+        co_await out.write("]");
+        co_await out.flush();
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await out.close();
+    if (ex) {
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
+}
+
 void set_failure_detector(http_context& ctx, routes& r, gms::gossiper& g) {
     fd::get_all_endpoint_states.set(r, [&g](std::unique_ptr<request> req) {
         return g.container().invoke_on(0, [] (gms::gossiper& g) {
-            std::vector<fd::endpoint_state> res;
+            std::vector<endpoint_state_info> res;
             res.reserve(g.num_endpoints());
             g.for_each_endpoint_state([&] (const gms::endpoint_state& eps) {
-                fd::endpoint_state val;
-                val.addrs = fmt::to_string(eps.get_ip());
-                val.is_alive = g.is_alive(eps.get_host_id());
-                val.generation = eps.get_heart_beat_state().get_generation().value();
-                val.version = eps.get_heart_beat_state().get_heart_beat_version().value();
-                val.update_time = eps.get_update_timestamp().time_since_epoch().count();
-                for (const auto& [as_type, app_state] : eps.get_application_state_map()) {
-                    fd::version_value version_val;
-                    // We return the enum index and not it's name to stay compatible to origin
-                    // method that the state index are static but the name can be changed.
-                    version_val.application_state = static_cast<std::underlying_type<gms::application_state>::type>(as_type);
-                    version_val.value = app_state.value().linearize();
-                    version_val.version = app_state.version().value();
-                    val.application_state.push(version_val);
-                }
-                res.emplace_back(std::move(val));
+                res.push_back({eps, g.is_alive(eps.get_host_id())});
             });
-            return make_ready_future<json::json_return_type>(json::stream_range_as_array(res, [](const fd::endpoint_state& i){
-                return i;
+            return make_ready_future<json::json_return_type>(noncopyable_function<future<> (output_stream<char>&&)>(
+                    [res = std::move(res)] (output_stream<char>&& o) mutable {
+                return write_endpoint_states(std::move(res), std::move(o));
             }));
         });
     });
