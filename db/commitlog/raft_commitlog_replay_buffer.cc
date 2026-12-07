@@ -363,7 +363,8 @@ future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::qu
     }
 }
 
-future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3::query_processor& qp) {
+future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3::query_processor& qp,
+        db::system_keyspace& sys_ks) {
     // The floor persisted below says every index at or below commit_idx reached a
     // memtable. An index between the loaded floor and commit_idx that no batch carried
     // breaks that, and a group with no batch at all declares no commit_idx, so this
