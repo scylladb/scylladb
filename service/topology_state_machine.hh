@@ -200,6 +200,10 @@ struct topology {
     // absorbed into an existing tablet_migration round.
     std::unordered_set<utils::UUID> ongoing_restore_requests;
 
+    // The Alternator exports to S3 which have not finished yet (see system.alternator_exports).
+    // An export is added when it is accepted, and removed when it is COMPLETED or FAILED.
+    std::unordered_set<utils::UUID> ongoing_alternator_exports;
+
     // The IDs of the committed yet unpublished CDC generations sorted by timestamps.
     std::vector<cdc::generation_id> unpublished_cdc_generations;
 

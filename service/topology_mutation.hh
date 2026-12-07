@@ -44,6 +44,10 @@ protected:
     template<std::ranges::range C>
     requires std::convertible_to<std::ranges::range_value_t<C>, data_value>
     Builder& apply_set(const char* cell, collection_apply_mode apply_mode, const C& c);
+    // Removes the elements of `c` from the set, leaving the others in place.
+    template<std::ranges::range C>
+    requires std::convertible_to<std::ranges::range_value_t<C>, data_value>
+    Builder& remove_from_set(const char* cell, const C& c);
     Builder& set(const char* cell, node_state value);
     Builder& set(const char* cell, topology_request value);
     Builder& set(const char* cell, global_topology_request value);
@@ -158,6 +162,8 @@ public:
     // Several overwrites of one set at the same write timestamp merge into their union,
     // so callers finishing more than one request in a pass must use this.
     topology_mutation_builder& finish_restore_requests(const std::unordered_set<utils::UUID>& current, const std::unordered_set<utils::UUID>& req_ids);
+    topology_mutation_builder& start_alternator_export(const utils::UUID& export_id);
+    topology_mutation_builder& finish_alternator_export(const utils::UUID& export_id);
     topology_node_mutation_builder& with_node(raft::server_id);
     canonical_mutation build() { return canonical_mutation{std::move(_m)}; }
 };

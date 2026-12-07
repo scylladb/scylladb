@@ -209,6 +209,9 @@ public:
     gms::feature cluster_config { *this, "CLUSTER_CONFIG"sv };
     // Restore persists tablet transitions and a topology request that older nodes fail to parse.
     gms::feature tablet_aware_restore { *this, "TABLET_AWARE_RESTORE"sv };
+    // Alternator export to S3, run by the topology coordinator per tablet. Older nodes cannot
+    // apply the export tables, the tablet columns or the transitions it writes.
+    gms::feature alternator_tablet_export { *this, "ALTERNATOR_TABLET_EXPORT"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

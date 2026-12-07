@@ -216,6 +216,9 @@ public:
     static constexpr auto DICTS = "dicts";
     static constexpr auto VIEW_BUILDING_TASKS = "view_building_tasks";
     static constexpr auto CLIENT_ROUTES = "client_routes";
+    static constexpr auto ALTERNATOR_EXPORTS = "alternator_exports";
+    static constexpr auto ALTERNATOR_EXPORT_CLIENT_TOKENS = "alternator_export_client_tokens";
+    static constexpr auto ALTERNATOR_EXPORT_FILES = "alternator_export_files";
     static constexpr auto VERSIONS = "versions";
     static constexpr auto ONE_ROW = "one_row";
     static constexpr auto BATCHES = "batches";
@@ -273,6 +276,9 @@ public:
     static schema_ptr dicts();
     static schema_ptr view_building_tasks();
     static schema_ptr client_routes();
+    static schema_ptr alternator_exports();
+    static schema_ptr alternator_export_client_tokens();
+    static schema_ptr alternator_export_files();
     static schema_ptr views_builds_in_progress();
     static schema_ptr scylla_views_builds_in_progress();
 
@@ -446,6 +452,59 @@ public:
     };
     using topology_requests_entries = std::unordered_map<utils::UUID, system_keyspace::topology_requests_entry>;
 
+    // The values of alternator_export_entry::export_status. IN_PROGRESS, COMPLETED and FAILED are
+    // DynamoDB's ExportStatus values. ABORTING is internal: the export was aborted, and the topology
+    // coordinator ends it as FAILED once its tablet exports stop. DescribeExport reports it as
+    // IN_PROGRESS.
+    struct alternator_export_status {
+        static constexpr std::string_view in_progress = "IN_PROGRESS";
+        static constexpr std::string_view aborting = "ABORTING";
+        static constexpr std::string_view completed = "COMPLETED";
+        static constexpr std::string_view failed = "FAILED";
+    };
+
+    // An Alternator export to S3 (ExportTableToPointInTime), as stored in system.alternator_exports.
+    // The members up to `accepted_at` are written when the export is accepted, the optional
+    // ones as it finishes.
+    struct alternator_export_entry {
+        utils::UUID export_id;
+        sstring export_arn;
+        sstring client_token;
+        // The ExportTableToPointInTime request, as JSON. DescribeExport echoes its parameters.
+        sstring request;
+        ::table_id table_id;
+        // The datacenter of the node which accepted the request. The export reads and uploads
+        // from this datacenter only.
+        sstring dc;
+        sstring export_status;
+        db_clock::time_point export_time;
+        db_clock::time_point accepted_at;
+        std::optional<sstring> export_manifest;
+        std::optional<sstring> failure_code;
+        std::optional<sstring> failure_message;
+        std::optional<int64_t> item_count;
+        std::optional<int64_t> billed_size_bytes;
+        std::optional<db_clock::time_point> completed_at;
+    };
+
+    // The export which used a ClientToken, as stored in system.alternator_export_client_tokens.
+    struct alternator_export_client_token_entry {
+        sstring client_token;
+        utils::UUID export_id;
+        // The request which used the token, as JSON. Repeating the token with a different
+        // request is an error, so the two have to be compared.
+        sstring request;
+    };
+
+    // A data file an export uploaded, as stored in system.alternator_export_files.
+    struct alternator_export_file_entry {
+        sstring data_file_key;
+        sstring etag;
+        sstring md5;
+        int64_t item_count;
+        int64_t size_bytes;
+    };
+
     future<> update_repair_history(repair_history_entry);
     using repair_history_consumer = noncopyable_function<future<>(const repair_history_entry&)>;
     future<> get_repair_history(table_id, repair_history_consumer f);
@@ -453,6 +512,21 @@ public:
     future<mutation> get_update_repair_task_mutation(const repair_task_entry& entry, api::timestamp_type ts);
     using repair_task_consumer = noncopyable_function<future<>(const repair_task_entry&)>;
     future<> get_repair_task(tasks::task_id task_uuid, repair_task_consumer f);
+
+    // The rows of the Alternator export to S3 tables are group0 state: the mutations below are
+    // applied through group0, and the reads see what this node applied.
+    // Every row expires `ttl` after `accepted_at`; a later update of a row keeps that expiry.
+    future<mutation> make_alternator_export_mutation(const alternator_export_entry& entry, api::timestamp_type ts);
+    future<std::optional<alternator_export_entry>> get_alternator_export(utils::UUID export_id);
+    future<utils::chunked_vector<alternator_export_entry>> get_alternator_exports();
+    // `expiry` is when the token can be used for a new export again.
+    future<mutation> make_alternator_export_client_token_mutation(const alternator_export_client_token_entry& entry,
+            db_clock::time_point expiry, api::timestamp_type ts);
+    future<std::optional<alternator_export_client_token_entry>> get_alternator_export_client_token(const sstring& client_token);
+    future<mutation> make_alternator_export_file_mutation(utils::UUID export_id, const alternator_export_file_entry& entry,
+            db_clock::time_point expiry, api::timestamp_type ts);
+    future<utils::chunked_vector<alternator_export_file_entry>> get_alternator_export_files(utils::UUID export_id);
+    mutation make_delete_alternator_export_files_mutation(utils::UUID export_id, api::timestamp_type ts);
 
     future<> save_truncation_record(const replica::column_family&, db_clock::time_point truncated_at, db::replay_position);
     future<replay_positions> get_truncated_positions(table_id);

@@ -75,6 +75,30 @@ Builder& topology_mutation_builder_base<Builder>::apply_set(const char* cell, co
 }
 
 template<typename Builder>
+template<std::ranges::range C>
+requires std::convertible_to<std::ranges::range_value_t<C>, data_value>
+Builder& topology_mutation_builder_base<Builder>::remove_from_set(const char* cell, const C& c) {
+    const column_definition* cdef = self().schema().get_column_definition(cell);
+    if (!cdef) {
+        on_internal_error(rtlogger, format("column {} not found in the topology table", cell));
+    }
+    auto vtype = static_pointer_cast<const set_type_impl>(cdef->type)->get_elements_type();
+
+    std::set<bytes, serialized_compare> cset(vtype->as_less_comparator());
+    for (const auto& v : c) {
+        cset.insert(vtype->decompose(data_value(v)));
+    }
+
+    collection_mutation_writer cm{tombstone{}};
+    for (const bytes& raw : cset) {
+        cm.push_back(bytes_view(raw), atomic_cell::make_dead(self().timestamp(), gc_clock::now()));
+    }
+
+    self().row().apply(*cdef, std::move(cm).finish());
+    return self();
+}
+
+template<typename Builder>
 Builder& topology_mutation_builder_base<Builder>::del(const char* cell) {
     auto cdef = self().schema().get_column_definition(cell);
     if (!cdef) {
@@ -315,6 +339,14 @@ topology_mutation_builder& topology_mutation_builder::finish_restore_requests(co
         }
     }
     return apply_set("ongoing_restore_requests", collection_apply_mode::overwrite, new_values | std::views::transform([] (const auto& id) { return data_value{id}; }));
+}
+
+topology_mutation_builder& topology_mutation_builder::start_alternator_export(const utils::UUID& export_id) {
+    return apply_set("ongoing_alternator_exports", collection_apply_mode::update, std::vector<data_value>{export_id});
+}
+
+topology_mutation_builder& topology_mutation_builder::finish_alternator_export(const utils::UUID& export_id) {
+    return remove_from_set("ongoing_alternator_exports", std::vector<data_value>{export_id});
 }
 
 topology_mutation_builder& topology_mutation_builder::resume_rf_change_requests(const std::unordered_set<utils::UUID>& current, const std::unordered_set<utils::UUID>& ids) {

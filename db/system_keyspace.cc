@@ -141,6 +141,9 @@ namespace {
                 system_keyspace::VIEW_BUILDING_TASKS,
                 system_keyspace::CLIENT_ROUTES,
                 system_keyspace::REPAIR_TASKS,
+                system_keyspace::ALTERNATOR_EXPORTS,
+                system_keyspace::ALTERNATOR_EXPORT_CLIENT_TOKENS,
+                system_keyspace::ALTERNATOR_EXPORT_FILES,
             };
             if (builder.ks_name() == system_keyspace::NAME && tables.contains(builder.cf_name())) {
                 builder.set_is_group0_table();
@@ -318,6 +321,8 @@ schema_ptr system_keyspace::topology() {
             .with_column("paused_rf_change_requests", set_type_impl::get_instance(timeuuid_type, true), column_kind::static_column)
             .with_column("ongoing_rf_changes", set_type_impl::get_instance(timeuuid_type, true), column_kind::static_column)
             .with_column("ongoing_restore_requests", set_type_impl::get_instance(timeuuid_type, true), column_kind::static_column)
+            // The Alternator exports to S3 which have not finished yet, see system.alternator_exports.
+            .with_column("ongoing_alternator_exports", set_type_impl::get_instance(timeuuid_type, true), column_kind::static_column)
             .set_comment("Current state of topology change machine")
             .with_hash_version()
             .build();
@@ -486,6 +491,72 @@ schema_ptr system_keyspace::repair_tasks() {
             .with_column("timestamp", timestamp_type)
             .with_column("table_uuid", uuid_type, column_kind::static_column)
             .set_comment("Record tablet repair tasks")
+            .with_hash_version()
+            .build();
+    }();
+    return schema;
+}
+
+schema_ptr system_keyspace::alternator_exports() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, ALTERNATOR_EXPORTS);
+        return schema_builder(this_smp_shard_count(), NAME, ALTERNATOR_EXPORTS, std::optional(id))
+            // Also the id of the export's task in the task manager.
+            .with_column("export_id", timeuuid_type, column_kind::partition_key)
+            // ExportDescription.ExportArn
+            .with_column("export_arn", utf8_type)
+            // The ClientToken of the request, or the one generated for it.
+            .with_column("client_token", utf8_type)
+            // The ExportTableToPointInTime request, as JSON.
+            .with_column("request", utf8_type)
+            .with_column("table_id", uuid_type)
+            // The datacenter which reads the table and uploads to S3.
+            .with_column("dc", utf8_type)
+            // IN_PROGRESS, ABORTING, COMPLETED or FAILED.
+            .with_column("export_status", utf8_type)
+            .with_column("export_time", timestamp_type)
+            .with_column("accepted_at", timestamp_type)
+            // The columns below are set as the export finishes.
+            .with_column("export_manifest", utf8_type)
+            .with_column("failure_code", utf8_type)
+            .with_column("failure_message", utf8_type)
+            .with_column("item_count", long_type)
+            .with_column("billed_size_bytes", long_type)
+            .with_column("completed_at", timestamp_type)
+            .set_comment("Alternator exports to S3")
+            .with_hash_version()
+            .build();
+    }();
+    return schema;
+}
+
+schema_ptr system_keyspace::alternator_export_client_tokens() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, ALTERNATOR_EXPORT_CLIENT_TOKENS);
+        return schema_builder(this_smp_shard_count(), NAME, ALTERNATOR_EXPORT_CLIENT_TOKENS, std::optional(id))
+            .with_column("client_token", utf8_type, column_kind::partition_key)
+            .with_column("export_id", timeuuid_type)
+            .with_column("request", utf8_type)
+            .set_comment("ClientTokens of Alternator exports to S3")
+            .with_hash_version()
+            .build();
+    }();
+    return schema;
+}
+
+schema_ptr system_keyspace::alternator_export_files() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, ALTERNATOR_EXPORT_FILES);
+        return schema_builder(this_smp_shard_count(), NAME, ALTERNATOR_EXPORT_FILES, std::optional(id))
+            .with_column("export_id", timeuuid_type, column_kind::partition_key)
+            // The S3 key of the data file, without the bucket.
+            .with_column("data_file_key", utf8_type, column_kind::clustering_key)
+            .with_column("etag", utf8_type)
+            // Base64 md5 of the content.
+            .with_column("md5", utf8_type)
+            .with_column("item_count", long_type)
+            .with_column("size_bytes", long_type)
+            .set_comment("Data files uploaded by Alternator exports to S3")
             .with_hash_version()
             .build();
     }();
@@ -2332,7 +2403,8 @@ std::vector<schema_ptr> system_keyspace::all_tables(const db::config& cfg) {
                     cdc_local(),
                     raft(), raft_snapshots(), raft_snapshot_config(), group0_history(), discovery(),
                     topology(), cdc_generations_v3(), topology_requests(), service_levels_v2(), view_build_status_v2(),
-                    dicts(), view_building_tasks(), client_routes(), cdc_streams_state(), cdc_streams_history()
+                    dicts(), view_building_tasks(), client_routes(), cdc_streams_state(), cdc_streams_history(),
+                    alternator_exports(), alternator_export_client_tokens(), alternator_export_files()
     });
 
     r.insert(r.end(), {tablets()});
@@ -2598,6 +2670,152 @@ future<> system_keyspace::get_repair_task(tasks::task_id task_uuid, repair_task_
         co_await f(std::move(ent));
         co_return stop_iteration::no;
     });
+}
+
+// Group0 rows of the Alternator export tables expire at a fixed time; a row written later
+// gets the TTL left until that time, so that the whole row expires at once.
+static int32_t alternator_export_ttl_until(db_clock::time_point expiry) {
+    auto left = std::chrono::duration_cast<std::chrono::seconds>(expiry - db_clock::now()).count();
+    // A TTL of 0 means no expiry, so the shortest one is 1 second.
+    return int32_t(std::clamp<int64_t>(left, 1, max_ttl.count()));
+}
+
+// How long an export is described after it was accepted. DynamoDB keeps exports for 90 days.
+static constexpr auto alternator_export_retention = std::chrono::days(90);
+
+future<mutation> system_keyspace::make_alternator_export_mutation(const alternator_export_entry& e, api::timestamp_type ts) {
+    auto ttl = alternator_export_ttl_until(e.accepted_at + alternator_export_retention);
+    static const sstring req = format("INSERT INTO system.{} (export_id, export_arn, client_token, request, table_id, dc, export_status, "
+            "export_time, accepted_at, export_manifest, failure_code, failure_message, item_count, billed_size_bytes, completed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", ALTERNATOR_EXPORTS);
+    auto muts = co_await _qp.get_mutations_internal(req, internal_system_query_state(), ts, {
+            e.export_id, e.export_arn, e.client_token, e.request, e.table_id.uuid(), e.dc, e.export_status,
+            e.export_time, e.accepted_at, data_value(e.export_manifest), data_value(e.failure_code), data_value(e.failure_message),
+            data_value(e.item_count), data_value(e.billed_size_bytes), data_value(e.completed_at), ttl});
+    if (muts.size() != 1) {
+        on_internal_error(slogger, fmt::format("expected 1 mutation got {}", muts.size()));
+    }
+    co_return std::move(muts[0]);
+}
+
+static system_keyspace::alternator_export_entry alternator_export_entry_from_row(const cql3::untyped_result_set_row& row) {
+    auto opt_string = [&] (std::string_view column) -> std::optional<sstring> {
+        return row.has(column) ? std::optional(row.get_as<sstring>(column)) : std::nullopt;
+    };
+    auto opt_long = [&] (std::string_view column) -> std::optional<int64_t> {
+        return row.has(column) ? std::optional(row.get_as<int64_t>(column)) : std::nullopt;
+    };
+    return system_keyspace::alternator_export_entry{
+        .export_id = row.get_as<utils::UUID>("export_id"),
+        .export_arn = row.get_as<sstring>("export_arn"),
+        .client_token = row.get_as<sstring>("client_token"),
+        .request = row.get_as<sstring>("request"),
+        .table_id = ::table_id(row.get_as<utils::UUID>("table_id")),
+        .dc = row.get_as<sstring>("dc"),
+        .export_status = row.get_as<sstring>("export_status"),
+        .export_time = row.get_as<db_clock::time_point>("export_time"),
+        .accepted_at = row.get_as<db_clock::time_point>("accepted_at"),
+        .export_manifest = opt_string("export_manifest"),
+        .failure_code = opt_string("failure_code"),
+        .failure_message = opt_string("failure_message"),
+        .item_count = opt_long("item_count"),
+        .billed_size_bytes = opt_long("billed_size_bytes"),
+        .completed_at = row.has("completed_at") ? std::optional(row.get_as<db_clock::time_point>("completed_at")) : std::nullopt,
+    };
+}
+
+// The statement which creates an export row writes all of the columns that
+// alternator_export_entry_from_row() requires, in one mutation, so a row lacking one of
+// them is only the remains of an expired row.
+static bool is_complete_alternator_export_row(const cql3::untyped_result_set_row& row) {
+    return std::ranges::all_of(std::array{"export_arn", "client_token", "request", "table_id", "dc", "export_status", "export_time", "accepted_at"},
+            [&] (const char* column) { return row.has(column); });
+}
+
+future<std::optional<system_keyspace::alternator_export_entry>> system_keyspace::get_alternator_export(utils::UUID export_id) {
+    static const sstring req = format("SELECT * FROM system.{} WHERE export_id = ?", ALTERNATOR_EXPORTS);
+    auto rs = co_await execute_cql(req, export_id);
+    if (rs->empty() || !is_complete_alternator_export_row(rs->one())) {
+        co_return std::nullopt;
+    }
+    co_return alternator_export_entry_from_row(rs->one());
+}
+
+future<utils::chunked_vector<system_keyspace::alternator_export_entry>> system_keyspace::get_alternator_exports() {
+    static const sstring req = format("SELECT * FROM system.{}", ALTERNATOR_EXPORTS);
+    utils::chunked_vector<alternator_export_entry> ret;
+    co_await _qp.query_internal(req, db::consistency_level::ONE, {}, cql3::query_processor::default_internal_page_size,
+            [&ret] (const cql3::untyped_result_set::row& row) -> future<stop_iteration> {
+        if (is_complete_alternator_export_row(row)) {
+            ret.push_back(alternator_export_entry_from_row(row));
+        }
+        co_return stop_iteration::no;
+    });
+    co_return ret;
+}
+
+future<mutation> system_keyspace::make_alternator_export_client_token_mutation(const alternator_export_client_token_entry& e,
+        db_clock::time_point expiry, api::timestamp_type ts) {
+    static const sstring req = format("INSERT INTO system.{} (client_token, export_id, request) VALUES (?, ?, ?) USING TTL ?",
+            ALTERNATOR_EXPORT_CLIENT_TOKENS);
+    auto muts = co_await _qp.get_mutations_internal(req, internal_system_query_state(), ts,
+            {e.client_token, e.export_id, e.request, alternator_export_ttl_until(expiry)});
+    if (muts.size() != 1) {
+        on_internal_error(slogger, fmt::format("expected 1 mutation got {}", muts.size()));
+    }
+    co_return std::move(muts[0]);
+}
+
+future<std::optional<system_keyspace::alternator_export_client_token_entry>> system_keyspace::get_alternator_export_client_token(const sstring& client_token) {
+    static const sstring req = format("SELECT * FROM system.{} WHERE client_token = ?", ALTERNATOR_EXPORT_CLIENT_TOKENS);
+    auto rs = co_await execute_cql(req, client_token);
+    if (rs->empty() || !rs->one().has("export_id") || !rs->one().has("request")) {
+        co_return std::nullopt;
+    }
+    auto& row = rs->one();
+    co_return alternator_export_client_token_entry{
+        .client_token = row.get_as<sstring>("client_token"),
+        .export_id = row.get_as<utils::UUID>("export_id"),
+        .request = row.get_as<sstring>("request"),
+    };
+}
+
+future<mutation> system_keyspace::make_alternator_export_file_mutation(utils::UUID export_id, const alternator_export_file_entry& e,
+        db_clock::time_point expiry, api::timestamp_type ts) {
+    static const sstring req = format("INSERT INTO system.{} (export_id, data_file_key, etag, md5, item_count, size_bytes) "
+            "VALUES (?, ?, ?, ?, ?, ?) USING TTL ?", ALTERNATOR_EXPORT_FILES);
+    auto muts = co_await _qp.get_mutations_internal(req, internal_system_query_state(), ts,
+            {export_id, e.data_file_key, e.etag, e.md5, e.item_count, e.size_bytes, alternator_export_ttl_until(expiry)});
+    if (muts.size() != 1) {
+        on_internal_error(slogger, fmt::format("expected 1 mutation got {}", muts.size()));
+    }
+    co_return std::move(muts[0]);
+}
+
+future<utils::chunked_vector<system_keyspace::alternator_export_file_entry>> system_keyspace::get_alternator_export_files(utils::UUID export_id) {
+    static const sstring req = format("SELECT * FROM system.{} WHERE export_id = ?", ALTERNATOR_EXPORT_FILES);
+    utils::chunked_vector<alternator_export_file_entry> ret;
+    co_await _qp.query_internal(req, db::consistency_level::ONE, {export_id}, cql3::query_processor::default_internal_page_size,
+            [&ret] (const cql3::untyped_result_set::row& row) -> future<stop_iteration> {
+        if (row.has("etag") && row.has("md5") && row.has("item_count") && row.has("size_bytes")) {
+            ret.push_back(alternator_export_file_entry{
+                .data_file_key = row.get_as<sstring>("data_file_key"),
+                .etag = row.get_as<sstring>("etag"),
+                .md5 = row.get_as<sstring>("md5"),
+                .item_count = row.get_as<int64_t>("item_count"),
+                .size_bytes = row.get_as<int64_t>("size_bytes"),
+            });
+        }
+        co_return stop_iteration::no;
+    });
+    co_return ret;
+}
+
+mutation system_keyspace::make_delete_alternator_export_files_mutation(utils::UUID export_id, api::timestamp_type ts) {
+    auto s = alternator_export_files();
+    mutation m(s, partition_key::from_single_value(*s, timeuuid_type->decompose(export_id)));
+    m.partition().apply(tombstone(ts, gc_clock::now()));
+    return m;
 }
 
 future<gms::generation_type> system_keyspace::increment_and_get_generation() {
@@ -3304,6 +3522,12 @@ future<service::topology> system_keyspace::load_topology_state(const std::unorde
         if (some_row.has("ongoing_restore_requests")) {
             for (auto&& v : deserialize_set_column(*topology(), some_row, "ongoing_restore_requests")) {
                 ret.ongoing_restore_requests.insert(value_cast<utils::UUID>(v));
+            }
+        }
+
+        if (some_row.has("ongoing_alternator_exports")) {
+            for (auto&& v : deserialize_set_column(*topology(), some_row, "ongoing_alternator_exports")) {
+                ret.ongoing_alternator_exports.insert(value_cast<utils::UUID>(v));
             }
         }
 
