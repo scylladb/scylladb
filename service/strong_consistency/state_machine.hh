@@ -29,6 +29,10 @@ namespace service {
 class migration_manager;
 }
 
+namespace netw {
+class messaging_service;
+}
+
 namespace service::strong_consistency {
 
 class raft_resize_tracker;
@@ -107,6 +111,7 @@ std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     replica::database& db,
     service::migration_manager& mm,
     db::system_keyspace& sys_ks,
+    netw::messaging_service& ms,
     raft_groups_storage& storage,
     raft_resize_tracker& resize_tracker,
     lw_shared_ptr<state_machine_stats> stats);

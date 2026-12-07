@@ -1924,7 +1924,7 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
         service::strong_consistency::raft_resize_tracker resize_tracker;
         auto state_machine = service::strong_consistency::make_state_machine(
                 schema->id(), gid, env.local_db(), env.migration_manager().local(),
-                env.get_system_keyspace().local(), storage, resize_tracker,
+                env.get_system_keyspace().local(), env.get_messaging_service().local(), storage, resize_tracker,
                 make_lw_shared<service::strong_consistency::state_machine_stats>());
 
         std::vector<raft::log_entry_ptr> batch = {
@@ -1968,7 +1968,7 @@ SEASTAR_TEST_CASE(test_groups_applied_resize_marker_reaches_the_row) {
         raft_resize_tracker resize_tracker;
         auto state_machine = make_state_machine(
                 schema->id(), gid, env.local_db(), env.migration_manager().local(),
-                env.get_system_keyspace().local(), storage, resize_tracker,
+                env.get_system_keyspace().local(), env.get_messaging_service().local(), storage, resize_tracker,
                 make_lw_shared<state_machine_stats>());
 
         // An hour ahead of this node's clock, as a leader with a faster clock stamps it.

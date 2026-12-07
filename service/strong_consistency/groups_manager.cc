@@ -372,7 +372,7 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
         *commitlog, tablet.table, std::move(recovered),
         [this] { _seal_proposer.request_seal(); });
 
-    auto state_machine = make_state_machine(tablet.table, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
+    auto state_machine = make_state_machine(tablet.table, group_id, _db, _mm, _sys_ks, _ms, *storage, _resize_tracker, std::move(apply_stats));
 
     auto& state_machine_ref = *state_machine;
     auto rpc = std::make_unique<rpc_impl>(state_machine_ref, _ms, _raft_gr.failure_detector(), group_id, my_id,

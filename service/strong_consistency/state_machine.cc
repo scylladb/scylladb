@@ -61,6 +61,7 @@ class state_machine : public raft_state_machine {
     replica::database& _db;
     service::migration_manager& _mm;
     db::system_keyspace& _sys_ks;
+    [[maybe_unused]] netw::messaging_service& _ms;
     raft_groups_storage& _persistence;
     raft_resize_tracker& _resize_tracker;
     lw_shared_ptr<state_machine_stats> _stats;
@@ -74,6 +75,7 @@ public:
         replica::database& db,
         service::migration_manager& mm,
         db::system_keyspace& sys_ks,
+        netw::messaging_service& ms,
         raft_groups_storage& persistence,
         raft_resize_tracker& resize_tracker,
         lw_shared_ptr<state_machine_stats> stats)
@@ -82,6 +84,7 @@ public:
         , _db(db)
         , _mm(mm)
         , _sys_ks(sys_ks)
+        , _ms(ms)
         , _persistence(persistence)
         , _resize_tracker(resize_tracker)
         , _stats(std::move(stats))
@@ -423,11 +426,12 @@ std::unique_ptr<raft_state_machine> make_state_machine(table_id table,
     replica::database& db,
     service::migration_manager& mm,
     db::system_keyspace& sys_ks,
+    netw::messaging_service& ms,
     raft_groups_storage& persistence,
     raft_resize_tracker& resize_tracker,
     lw_shared_ptr<state_machine_stats> stats)
 {
-    return std::make_unique<state_machine>(table, gid, db, mm, sys_ks, persistence, resize_tracker, std::move(stats));
+    return std::make_unique<state_machine>(table, gid, db, mm, sys_ks, ms, persistence, resize_tracker, std::move(stats));
 }
 
 void record_promoted_seal(replica::table& table, raft::group_id gid, api::timestamp_type ts) {
