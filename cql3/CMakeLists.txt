@@ -53,6 +53,7 @@ target_sources(cql3
     statements/strong_consistency/modification_executor.cc
     statements/strong_consistency/batch_executor.cc
     statements/eventual_consistency/batch_executor.cc
+    statements/eventual_consistency/routing_info.cc
     statements/strong_consistency/statement_helpers.cc
     functions/vector_similarity_fcts.cc
     functions/scoring_fcts.cc

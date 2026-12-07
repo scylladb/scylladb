@@ -15,6 +15,7 @@
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/cas_request.hh"
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
+#include "cql3/statements/eventual_consistency/routing_info.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "db/large_data_handler.hh"
 #include "replica/database.hh"
@@ -81,14 +82,7 @@ std::optional<locator::tablet_routing_info_v2> routing_info_for(
 
     // Only the routing statement has a routing token.
     const schema& schema = *batch.get_statements()[*index].statement->s;
-
-    // The table may have been dropped since the batch was written.
-    const replica::table* table = schema.maybe_table();
-    if (!table) {
-        return std::nullopt;
-    }
-
-    return table->tablet_routing_info_v2_for(*routing_token, *options.get_tablet_version_block());
+    return tablet_routing_info_v2_for(schema, *routing_token, qs, options);
 }
 
 // The mutations of a batch, and the token of its routing statement.
