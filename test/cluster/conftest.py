@@ -149,6 +149,21 @@ async def object_storage_factory(request: pytest.FixtureRequest,
     return make_object_storage
 
 
+@pytest.fixture(params=["s3", "gs"])
+async def object_storage(request: pytest.FixtureRequest, object_storage_factory: StorageFactory) -> Storage:
+    return await object_storage_factory(request.param)
+
+
+@pytest.fixture
+async def s3_storage(object_storage_factory: StorageFactory) -> Storage:
+    return await object_storage_factory("s3")
+
+
+@pytest.fixture
+async def gs_storage(object_storage_factory: StorageFactory) -> Storage:
+    return await object_storage_factory("gs")
+
+
 @pytest.fixture
 async def manager(request: pytest.FixtureRequest,
                   scylla_cluster: ScyllaCluster) -> AsyncGenerator[ScyllaClusterManager]:
