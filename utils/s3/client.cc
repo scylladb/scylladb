@@ -1213,8 +1213,8 @@ static const rapidxml::xml_node<>* get_node_safe(const rapidxml::xml_node<>* nod
 // Returns "" if the body isn't well-formed XML, and throws if it is XML but not a
 // CopyPartResult carrying an ETag.
 // Neither outcome propagates past the callers: both fail the request, whose failure
-// their handle_exception() merely logs, leaving the part's tag empty. The upload does
-// fail on it, but only later, when finalize_upload() finds that empty tag. In
+// their handle_exception() logs and keeps, leaving the part's tag empty. The upload
+// does fail on it, but only later, when finalize_upload() finds that empty tag. In
 // parse_multipart_upload_etag() below there is no such later failure, the upload having
 // already completed by the time it runs - see its own comment for what a missing tag
 // does there.
@@ -1289,6 +1289,19 @@ protected:
     std::optional<promise<sstring>> _etag;
     // The tag of the object produced, kept here until the flush producing it resolves.
     sstring _produced_etag;
+    // A failed request of a part does not fail upload_part() or copy_part(). It
+    // leaves the ETag of the part empty. remember_part_failure() keeps the first
+    // failure and the index of its part in _part_etags. finalize_upload() reports
+    // that failure.
+    std::exception_ptr _part_failure;
+    unsigned _failed_part = 0;
+
+    void remember_part_failure(unsigned part_number, std::exception_ptr ex) noexcept {
+        if (!_part_failure) {
+            _part_failure = std::move(ex);
+            _failed_part = part_number;
+        }
+    }
 
     future<> start_upload();
     future<> finalize_upload();
@@ -1296,8 +1309,8 @@ protected:
     future<> upload_part(std::unique_ptr<upload_sink> source, uint64_t max_copy_part_size);
     // Copies source_object (only source_range of it, if given) into part
     // part_number (0-based) of this upload with UploadPartCopy, and stores the
-    // part's ETag. A failed copy is only logged and leaves the ETag empty, so
-    // that finalize_upload() fails the upload.
+    // part's ETag. A failed copy is logged and kept, and leaves the ETag empty,
+    // so that finalize_upload() fails the upload with it.
     future<> copy_part(sstring source_object, std::optional<s3::range> source_range, unsigned part_number);
     future<> abort_upload();
 
@@ -1523,6 +1536,16 @@ future<> client::multipart_upload::start_upload() {
     }, http::reply::status_type::ok, _as);
 }
 
+// Throws if the s3_upload_part_fail injection names this part index. The parts
+// upload at the same time, so the injection selects one part by its index. It is
+// separate from s3_copy_part_fail, because a jumbo piece and its target share
+// part indexes.
+static void maybe_inject_upload_part_failure(uint64_t part_number) {
+    if (utils::get_local_injector().inject_parameter<uint64_t>("s3_upload_part_fail") == part_number) {
+        throw std::runtime_error(seastar::format("injected failure of the upload of part {}", part_number));
+    }
+}
+
 future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
     if (!upload_started()) {
         co_await start_upload();
@@ -1565,14 +1588,16 @@ future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
     // will naturally be limited with the relevant http client's connections
     // limit not affecting other groups' requests concurrency
     //
-    // In case part upload goes wrong and doesn't happen, the _part_etags[part]
-    // is not set, so the finalize_upload() sees it and aborts the whole thing.
+    // If the request of the part fails, _part_etags[part] stays empty.
+    // finalize_upload() then fails the upload with the failure that
+    // remember_part_failure() kept.
     auto gh = _bg_flushes.hold();
     (void)_client->make_request(std::move(req), [this, size, part_number] (group_client& gc, const http::reply& rep, input_stream<char>&& in_) mutable -> future<> {
         auto in = std::move(in_);
         if (auto possible_error = aws::aws_error::parse(co_await util::read_entire_stream_contiguous(in))) {
             throw aws::aws_exception(std::move(possible_error.value()));
         }
+        maybe_inject_upload_part_failure(part_number);
         auto etag = rep.get_header("ETag");
         if (etag.empty()) {
             throw std::runtime_error("the reply to UploadPart has no ETag");
@@ -1581,8 +1606,8 @@ future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
         _part_etags[part_number] = std::move(etag);
         gc.write_bytes += size;
     }, http::reply::status_type::ok, _as).handle_exception([this, part_number] (auto ex) {
-        // ... the exact exception only remains in logs
         s3l.warn("couldn't upload part {}: {} (upload id {})", part_number, ex, _upload_id);
+        remember_part_failure(part_number, std::move(ex));
     }).finally([gh = std::move(gh), mpu = std::move(mpu)] {});
 }
 
@@ -1618,6 +1643,7 @@ future<> client::multipart_upload::copy_part(sstring source_object, std::optiona
         _part_etags[part_number] = std::move(etag);
     }, http::reply::status_type::ok, _as).handle_exception([this, part_number] (auto ex) {
         s3l.warn("couldn't copy-upload part {}: {} (upload id {})", part_number, ex, _upload_id);
+        remember_part_failure(part_number, std::move(ex));
     });
 }
 
@@ -1642,16 +1668,28 @@ future<> client::multipart_upload::finalize_upload() {
     s3l.trace("wait for {} parts to complete (upload id {})", _part_etags.size(), _upload_id);
     co_await _bg_flushes.close();
 
-    // Part uploads run in the background and only log their failures, so a part
-    // cancelled via _as leaves its ETag slot empty. Report the cancellation
-    // itself, not the hole it left in the list below.
+    // A part cancelled via _as fails and leaves its ETag slot empty. Report the
+    // cancellation, not the failure of the part.
     if (_as != nullptr && _as->abort_requested()) {
         co_await coroutine::return_exception_ptr(_as->abort_requested_exception_ptr());
     }
 
     unsigned parts_xml_len = prepare_multipart_upload_parts(_part_etags);
     if (parts_xml_len == 0) {
-        co_await coroutine::return_exception(std::runtime_error("Failed to parse ETag list. Aborting multipart upload."));
+        if (_part_failure) {
+            // Nest the failure of the part. Do not rethrow it. It is usually a
+            // storage_io_error, and the compaction manager stops on that type,
+            // while it retries other errors.
+            co_await coroutine::return_exception_ptr(make_nested_exception_ptr(
+                    std::runtime_error(seastar::format("Failed to upload part {} of {}", _failed_part + 1, _object_name)),
+                    _part_failure));
+        }
+        // Reached when a sink's upload_part() failed after it took the slot of its
+        // part and before it started the part's request (an allocation failure).
+        // That failure went to the caller of put() or flush(), and a later flush()
+        // got here.
+        co_await coroutine::return_exception(std::runtime_error(seastar::format(
+                "A part of {} was not uploaded. An earlier put() or flush() of the sink failed and reported why.", _object_name)));
     }
 
     s3l.trace("POST upload completion {} parts (upload id {})", _part_etags.size(), _upload_id);
@@ -1858,9 +1896,11 @@ future<> client::multipart_upload::upload_part(std::unique_ptr<upload_sink> piec
             const uint64_t offset = i * part_size;
             return copy_part(piece._object_name, s3::range(offset, std::min(part_size, piece_size - offset)), first_part + i);
         });
-    }).then_wrapped([this, &piece] (auto f) {
+    }).then_wrapped([this, first_part, &piece] (auto f) {
         if (f.failed()) {
-            s3l.warn("couldn't flush piece {}: {} (upload id {})", piece._object_name, f.get_exception(), _upload_id);
+            auto ex = f.get_exception();
+            s3l.warn("couldn't flush piece {}: {} (upload id {})", piece._object_name, ex, _upload_id);
+            remember_part_failure(first_part, std::move(ex));
         }
         return _client->delete_object(piece._object_name).handle_exception([&piece] (auto ex) {
             s3l.warn("failed to remove copy-upload piece {}", piece._object_name);
@@ -2367,6 +2407,7 @@ class client::do_upload_file : private multipart_upload {
             if (auto possible_error = aws::aws_error::parse(co_await util::read_entire_stream_contiguous(in))) {
                 throw aws::aws_exception(std::move(possible_error.value()));
             }
+            maybe_inject_upload_part_failure(part_number);
             auto etag = reply.get_header("ETag");
             if (etag.empty()) {
                 throw std::runtime_error("the reply to UploadPart has no ETag");
@@ -2376,6 +2417,7 @@ class client::do_upload_file : private multipart_upload {
             gc.write_bytes += part_size;
         }, http::reply::status_type::ok, _as).handle_exception([this, part_number] (auto ex) {
             s3l.warn("couldn't upload part {}: {} (upload id {})", part_number, ex, _upload_id);
+            remember_part_failure(part_number, std::move(ex));
         });
     }
 
