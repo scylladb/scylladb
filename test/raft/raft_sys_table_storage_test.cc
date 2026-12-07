@@ -1432,6 +1432,65 @@ SEASTAR_TEST_CASE(test_groups_remove_seals_up_to_a_seal) {
     });
 }
 
+// Replacing the seals leaves only the given ones, in the row and in memory: the pending
+// seals and the promoted one. A seal above the applied index is not reported as applied.
+SEASTAR_TEST_CASE(test_groups_replace_seals) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+        const std::vector<raft_seal> own{
+            {.idx = raft::index_t(2), .ts = 20},
+            {.idx = raft::index_t(3), .ts = 30},
+        };
+        const raft_seal promoted{.idx = raft::index_t(5), .ts = 50};
+        const std::vector<raft_seal> taken{
+            {.idx = raft::index_t(6), .ts = 60},
+            {.idx = raft::index_t(8), .ts = 80},
+        };
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        co_await storage.bootstrap(raft::configuration({srv}), false);
+        for (const auto& seal : own) {
+            auto m = make_seal_mutation(gid, test_shard, seal, storage.next_row_timestamp());
+            co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+            storage.add_seal(seal);
+        }
+        auto load = [&] {
+            return raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        };
+
+        auto m = make_replace_seals_mutation(gid, test_shard, taken, promoted, storage.next_row_timestamp());
+        co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        storage.replace_seals(taken, promoted);
+        BOOST_CHECK(storage.seals() == taken);
+        BOOST_CHECK(storage.promoted_seal() == promoted);
+        auto persisted = co_await load();
+        BOOST_CHECK(persisted.ledger.seals() == taken);
+        BOOST_CHECK(persisted.ledger.promoted_seal() == promoted);
+
+        BOOST_CHECK_EQUAL(storage.newest_applied_seal(), promoted.ts);
+        storage.note_applied(raft::index_t(7));
+        BOOST_CHECK_EQUAL(storage.newest_applied_seal(), taken[0].ts);
+        storage.note_applied(raft::index_t(8));
+        BOOST_CHECK_EQUAL(storage.newest_applied_seal(), taken[1].ts);
+
+        // No seals at all.
+        m = make_replace_seals_mutation(gid, test_shard, {}, std::nullopt, storage.next_row_timestamp());
+        co_await env.local_db().apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        storage.replace_seals({}, std::nullopt);
+        BOOST_CHECK(storage.seals().empty());
+        BOOST_CHECK(!storage.promoted_seal());
+        BOOST_CHECK_EQUAL(storage.newest_applied_seal(), api::min_timestamp);
+        persisted = co_await load();
+        BOOST_CHECK(persisted.ledger.seals().empty());
+        BOOST_CHECK(!persisted.ledger.promoted_seal());
+    });
+}
+
 // Promoting a seal records it and removes it and every older seal, from the row and
 // from memory. An older promotion applied again changes neither, and neither does
 // adding a seal at or below the promoted one again.

@@ -219,6 +219,28 @@ mutation make_promote_seal_mutation(raft::group_id gid, shard_id shard, const ra
     return m;
 }
 
+mutation make_replace_seals_mutation(raft::group_id gid, shard_id shard, std::span<const raft_seal> seals,
+        const std::optional<raft_seal>& promoted, api::timestamp_type ts) {
+    // Like a CQL assignment to a map: the old elements go with a tombstone just below the new ones.
+    collection_mutation_writer writer(tombstone{ts - 1, gc_clock::now()});
+    for (const auto& seal : seals) {
+        writer.push_back(managed_bytes_view(long_type->decompose(int64_t(seal.idx.value()))),
+                atomic_cell::make_live(*long_type, ts, long_type->decompose(int64_t(seal.ts)),
+                        atomic_cell::collection_member::yes));
+    }
+    auto m = make_seals_mutation(gid, shard, std::move(writer).finish());
+    const auto& def = *m.schema()->get_column_definition("promoted_seal");
+    if (promoted) {
+        const auto value = make_tuple_value(def.type, tuple_type_impl::native_type{
+                data_value(int64_t(promoted->idx.value())), data_value(int64_t(promoted->ts))});
+        m.set_clustered_cell(clustering_key::make_empty(), def,
+                atomic_cell::make_live(*def.type, ts, def.type->decompose(value)));
+    } else {
+        m.set_clustered_cell(clustering_key::make_empty(), def, atomic_cell::make_dead(ts, gc_clock::now()));
+    }
+    return m;
+}
+
 void seal_ledger::seed_row_timestamp(api::timestamp_type ts) {
     _last_row_timestamp = std::max(_last_row_timestamp, ts);
 }
@@ -270,6 +292,11 @@ raft::index_t seal_ledger::newest_seal_before(raft::index_t idx) const {
         newest = std::max(newest, _promoted_seal->idx);
     }
     return newest;
+}
+
+void seal_ledger::replace_seals(std::vector<raft_seal> seals, std::optional<raft_seal> promoted) noexcept {
+    _seals = std::move(seals);
+    _promoted_seal = std::move(promoted);
 }
 
 void seal_ledger::promote_seal(raft::index_t idx) {
@@ -557,6 +584,16 @@ void raft_groups_storage::release_all() {
         rgslog.warn("group_id={}: flush request while giving up the segments failed, "
                 "they stay on disk: {}", _group_id, std::current_exception());
     }
+}
+
+api::timestamp_type raft_groups_storage::newest_applied_seal() const noexcept {
+    const auto& promoted = _ledger.promoted_seal();
+    for (const auto& seal : _ledger.seals() | std::views::reverse) {
+        if (seal.idx <= _apply_index) {
+            return seal.ts;
+        }
+    }
+    return promoted ? promoted->ts : api::min_timestamp;
 }
 
 void raft_groups_storage::note_write(uint64_t bytes) {
