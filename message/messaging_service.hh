@@ -225,8 +225,10 @@ enum class messaging_verb : int32_t {
     WAIT_FOR_SNAPSHOT_TRANSFER = 94,
     SYNC_RAFT_GROUP_CONFIG = 95,
     TRUNCATE_STRONGLY_CONSISTENT_TABLET = 96,
+    ALTERNATOR_EXPORT_TABLET = 97,
+    ALTERNATOR_EXPORT_FINALIZE = 98,
 
-    LAST = 97,
+    LAST = 99,
 };
 
 } // namespace netw
