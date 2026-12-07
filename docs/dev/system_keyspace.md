@@ -6,6 +6,9 @@ This section describes the layouts and usage of `system.*` tables.
 
 - [System Table Categories](#system-table-categories)
 - [system.IndexInfo](#systemindexinfo)
+- [system.alternator_export_client_tokens](#systemalternator_export_client_tokens)
+- [system.alternator_export_files](#systemalternator_export_files)
+- [system.alternator_exports](#systemalternator_exports)
 - [system.batchlog](#systembatchlog)
 - [system.batchlog_v2](#systembatchlog_v2)
 - [system.built_views](#systembuilt_views)
@@ -84,6 +87,7 @@ This section describes the layouts and usage of `system.*` tables.
 | **Service Levels (QoS)** | [service_levels_v2](#systemservice_levels_v2) |
 | **Role-Based Access Control (RBAC)** | [roles](#systemroles), [role_members](#systemrole_members), [role_attributes](#systemrole_attributes), [role_permissions](#systemrole_permissions) |
 | **Storage** | [snapshots](#systemsnapshots), [size_estimates](#systemsize_estimates), [sstables](#systemsstables), [sstables_registry](#systemsstables_registry), [dicts](#systemdicts) |
+| **Alternator** | [alternator_exports](#systemalternator_exports), [alternator_export_client_tokens](#systemalternator_export_client_tokens), [alternator_export_files](#systemalternator_export_files) |
 | **Legacy/Compatibility** | [IndexInfo](#systemindexinfo) |
 
 ---
@@ -102,6 +106,95 @@ CREATE TABLE system."IndexInfo" (
 ```
 
 **Note:** This table name requires quoting due to the capital letters.
+
+---
+
+## system.alternator_exports
+
+The Alternator exports to S3 (ExportTableToPointInTime). A group0 table: it is changed through
+group0 commands, and read locally. A row expires 90 days after the export was accepted, as
+DynamoDB keeps exports for 90 days.
+
+Schema:
+```cql
+CREATE TABLE system.alternator_exports (
+    export_id timeuuid PRIMARY KEY,
+    accepted_at timestamp,
+    billed_size_bytes bigint,
+    client_token text,
+    completed_at timestamp,
+    dc text,
+    export_arn text,
+    export_manifest text,
+    export_status text,
+    export_time timestamp,
+    failure_code text,
+    failure_message text,
+    item_count bigint,
+    request text,
+    table_id uuid
+);
+```
+
+**Columns:**
+- `export_id`: Identifies the export. Also its id in the task manager, and, written as DynamoDB writes
+  export ids (`<milliseconds since the epoch>-<8 hex digits>`), the last part of `export_arn`
+- `export_arn`: The ExportArn
+- `client_token`: The ClientToken of the request
+- `request`: The parameters of the request, as JSON
+- `table_id`: The exported table
+- `dc`: The datacenter which exports the table: that of the node which accepted the request
+- `export_status`: `IN_PROGRESS`, `ABORTING` (reported as `IN_PROGRESS`), `COMPLETED` or `FAILED`
+- `export_time`, `accepted_at`, `completed_at`: The ExportTime, StartTime and EndTime of the export
+- `export_manifest`, `item_count`, `billed_size_bytes`: Set when the export completes
+- `failure_code`, `failure_message`: Set when the export fails
+
+See [Alternator export to S3](topology-over-raft.md#alternator-export-to-s3).
+
+**Related tables:** [alternator_export_client_tokens](#systemalternator_export_client_tokens),
+[alternator_export_files](#systemalternator_export_files), [tablets](#systemtablets), [topology](#systemtopology)
+
+---
+
+## system.alternator_export_client_tokens
+
+The ClientTokens of Alternator exports to S3, which make ExportTableToPointInTime idempotent. A group0
+table. A row expires 8 hours after its export ends, as in DynamoDB.
+
+Schema:
+```cql
+CREATE TABLE system.alternator_export_client_tokens (
+    client_token text PRIMARY KEY,
+    export_id timeuuid,
+    request text
+);
+```
+
+**Columns:**
+- `client_token`: The ClientToken
+- `export_id`: The export which the token started
+- `request`: The parameters of the request, as JSON. A request with the same token and different
+  parameters fails with ExportConflictException
+
+---
+
+## system.alternator_export_files
+
+The data files which an Alternator export to S3 in progress has uploaded, from which the manifest is
+written when the export ends. A group0 table. The rows of an export are deleted when it ends.
+
+Schema:
+```cql
+CREATE TABLE system.alternator_export_files (
+    export_id timeuuid,
+    data_file_key text,
+    etag text,
+    item_count bigint,
+    md5 text,
+    size_bytes bigint,
+    PRIMARY KEY (export_id, data_file_key)
+) WITH CLUSTERING ORDER BY (data_file_key ASC);
+```
 
 ---
 
@@ -1593,6 +1686,9 @@ CREATE TABLE system.tablets (
     sstables_repaired_at bigint,
     repair_incremental_mode text,
     pending_repair_request frozen<map<text, text>>,
+    pending_alternator_exports frozen<set<timeuuid>>,
+    alternator_export_id timeuuid,
+    alternator_export_worker frozen<list<frozen<tuple<uuid, int>>>>,
     PRIMARY KEY (table_id, last_token)
 ) WITH CLUSTERING ORDER BY (last_token ASC);
 ```
@@ -1657,10 +1753,16 @@ CREATE TYPE system.tablet_task_info (
   - `repair_hosts_filter`, `repair_dcs_filter`: As in `repair_task_info`
   - `repair_incremental_mode`: Incremental repair mode of the request (see below)
 
+- `pending_alternator_exports`: The Alternator exports to S3 which still have to export the tablet
+  (ids in [alternator_exports](#systemalternator_exports))
+- `alternator_export_id`, `alternator_export_worker`: In an `alternator_export` transition, the
+  export, and the replica `(host_id, shard_id)` which exports the tablet
+
 **Transition types:**
 - `migration`: One tablet replica is moving from one shard to another
 - `rebuild`: New tablet replica is created from the remaining replicas
 - `repair`: Tablet replicas are being repaired
+- `alternator_export`: One tablet replica exports the tablet to S3, for an Alternator export
 
 **Incremental repair modes (`repair_incremental_mode`):**
 - `regular`: The incremental repair logic is enabled. Unrepaired SSTables will be included for repair. Repaired SSTables will be skipped. The incremental repair states will be updated after repair.
@@ -1739,6 +1841,7 @@ CREATE TABLE system.topology (
     new_keyspace_rf_change_data frozen<map<text, text>> STATIC,
     new_keyspace_rf_change_ks_name text STATIC,
     paused_rf_change_requests frozen<set<timeuuid>> STATIC,
+    ongoing_alternator_exports set<timeuuid> STATIC,
     session uuid STATIC,
     tablet_balancing_enabled boolean STATIC,
     transition_state text STATIC,
@@ -1792,6 +1895,8 @@ CREATE TABLE system.topology (
 - `upgrade_state`: State of cluster upgrade process
 - `global_requests`: Set of global request IDs
 - `paused_rf_change_requests`: Set of paused replication factor change requests
+- `ongoing_alternator_exports`: The Alternator exports to S3 which have not ended (see
+  [alternator_exports](#systemalternator_exports))
 
 **Related tables:** [topology_requests](#systemtopology_requests), [tablets](#systemtablets), [discovery](#systemdiscovery)
 

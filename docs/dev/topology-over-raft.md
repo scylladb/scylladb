@@ -303,6 +303,8 @@ globally driven by the topology change coordinator and serialized per-tablet. Tr
 
 - restore - tablet replicas download SSTables from object storage during cluster-wide backup restore
 
+- alternator_export - one tablet replica exports the tablet to S3, see [Alternator export to S3](#alternator-export-to-s3)
+
 Each tablet has its own state machine for keeping state of transition stored in group0 which is part of the tablet state. It involves
 these properties of a tablet:
 
@@ -1354,3 +1356,54 @@ is propagated back to user by the API handler.
 Like `repair`, the `restore` transition does not change token ownership — replicas remain intact.
 Restore transitions are serialized per-tablet like any other transition (invariant [INV-TABL-2]),
 so they do not run concurrently with migrations or repairs on the same tablet.
+
+# Alternator export to S3
+
+An Alternator export to S3 (ExportTableToPointInTime) exports a table which uses tablets, tablet by
+tablet, each tablet by one of its replicas, in the datacenter of the node which accepted the
+request. The topology coordinator drives it, so it continues when nodes fail, including the
+coordinator itself. Its state is in group0:
+
+- `system.alternator_exports` - the export and its outcome, and `system.alternator_export_client_tokens`,
+  which makes a request idempotent.
+- `system.topology.ongoing_alternator_exports` - the exports which have not ended.
+- `pending_alternator_exports` of each tablet in `system.tablets` - the exports which still have to
+  export the tablet.
+- `system.alternator_export_files` - the data files which were exported so far.
+
+The request writes all of these in one group0 command, unless the ClientToken was used before, or
+the cluster config option `alternator_max_concurrent_exports` exports are already in progress.
+
+The load balancer plans the tablet exports. For a tablet with pending exports and no transition, it
+picks the first replica in the export's datacenter which is up and is not exporting another tablet,
+so every shard exports at most one tablet at a time. The topology coordinator runs the export of a
+tablet as an `alternator_export` transition, with a single `alternator_export` stage, which does not
+change the replicas or token ownership. The transition names the export (`alternator_export_id`) and
+the replica which exports the tablet (`alternator_export_worker`), and has a new session. The
+coordinator sends the `ALTERNATOR_EXPORT_TABLET` RPC to that replica, which reads the tablet's
+token range at `LOCAL_QUORUM` in the export/import (maintenance) scheduling group, and uploads it
+as one data file, named after the session. Then:
+
+- On success, the coordinator removes the export from the tablet's `pending_alternator_exports`,
+  records the data file in `system.alternator_export_files`, and ends the transition.
+- On an error which a retry may fix (for example, the replica went down), it ends the transition.
+  The load balancer plans the tablet again, possibly on another replica, with a new session and thus
+  a new data file. An attempt which the coordinator gave up on cannot overwrite the data file of a
+  later one.
+- On an error which a retry will not fix (for example, the bucket does not exist), the export
+  becomes `ABORTING`, with the error. No more of its tablets are exported.
+
+Aborting the export (through its task in the task manager) makes it `ABORTING`, removes it from the
+tablets, and deletes the sessions of its transitions, which stops the tablet exports in flight.
+
+When an export has no tablet left to export and no transition, the load balancer reports it, and the
+coordinator ends it. An `IN_PROGRESS` export first has one live node in its datacenter write the
+manifests, in the background, with the `ALTERNATOR_EXPORT_FINALIZE` RPC, which also deletes the data
+files of failed attempts. Then a single group0 command marks the export `COMPLETED` (or `FAILED`),
+makes its client token expire 8 hours later, deletes its rows in `system.alternator_export_files`
+and removes it from `ongoing_alternator_exports`. An `ABORTING` export, or an export of a table
+which was dropped, ends as `FAILED` without manifests.
+
+Two tablets are merged only if their `pending_alternator_exports` are equal, so that no data is
+exported twice or not at all, and a split copies the set to both new tablets. Tablet exports are not
+planned while a resize is being finalized.

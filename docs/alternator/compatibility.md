@@ -414,6 +414,51 @@ Alternator Streams differ in some respects from DynamoDB Streams:
   24 hours through the old StreamArn even after re-enabling.
   <https://scylladb.atlassian.net/browse/SCYLLADB-1873>
 
+## Export to S3
+
+Alternator supports ExportTableToPointInTime, DescribeExport and ListExports
+for tables which use tablets. All shards of the cluster's nodes in the
+datacenter of the node which accepted the request share the work, one tablet
+at a time on each shard. The export continues when nodes fail, and the
+export of a tablet is retried, on another replica if needed. Exports differ
+from DynamoDB as follows:
+
+* DynamoDB exports a table from its point-in-time recovery data, which
+  Alternator does not have. Alternator exports any table, without the
+  PointInTimeRecoveryUnavailableException of DynamoDB, but only as it is
+  now: ExportTime, if given, has to be the current time (up to a minute in
+  the past), and any other time is refused with InvalidExportTimeException.
+  The export is not of a point in time either: it reads the live table, a
+  tablet at a time, so an item written during the export may or may not be
+  in it. The reported ExportTime is the requested time, not a time at which
+  the exported data is consistent.
+* A table which uses vnodes cannot be exported, and nor can a table without
+  replicas in the datacenter of the node which got the request.
+* Each tablet is exported to a data file of its own, so the export has many
+  data files, as in DynamoDB. A failed export does not delete what it
+  uploaded to the directory of the export (`AWSDynamoDB/<export id>/` under
+  the prefix).
+* An export can be aborted through the task manager (module
+  `alternator_exports`, with the export's task id). It then ends as FAILED,
+  with failure code ExportAborted.
+* Only a full export in the DYNAMODB_JSON format is supported.
+  IncrementalExportSpecification, FilterSpecification, S3BucketOwner,
+  S3SseAlgorithm and S3SseKmsKeyId are rejected.
+* The bucket is reached through the one S3 endpoint of the
+  `object_storage_endpoints` configuration, with the credentials of the
+  nodes, not of the caller. Thus a role with MODIFY on ALL OBJECT STORAGE
+  can export a table to any bucket which these credentials can write to.
+  Without exactly one S3 endpoint, an export request gets a
+  ValidationException.
+* S3Prefix may contain only letters, digits and `/!-_.*'()`, and no `.` or
+  `..` segment between slashes.
+* The number of exports in progress in the cluster is limited by the
+  cluster config option `alternator_max_concurrent_exports` (300 by
+  default, as in DynamoDB). Above the limit, a request gets
+  LimitExceededException.
+* BilledSizeBytes is the size of the data files: ScyllaDB does not bill for
+  exports.
+
 ## Unimplemented API features
 
 In general, every DynamoDB API feature available in Amazon DynamoDB should
@@ -504,11 +549,6 @@ they should be easy to detect. Here is a list of these unimplemented features:
   Insights" are not yet supported. ScyllaDB has different ways to retrieve the
   same information, such as which items were accessed most often.
   <https://github.com/scylladb/scylla/issues/8788>
-
-* Alternator does not support the DynamoDB feature "export to S3",
-  and its operations DescribeExport, ExportTableToPointInTime, ListExports.
-  This feature was added to DynamoDB in November 2020.
-  <https://github.com/scylladb/scylla/issues/8789>
 
 * Alternator does not support the DynamoDB feature "import from S3",
   and its operations ImportTable, DescribeImport, ListImports.
