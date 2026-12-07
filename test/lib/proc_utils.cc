@@ -249,9 +249,12 @@ future<std::tuple<tests::proc::process_fixture, int>> tests::proc::start_docker_
 {
     std::string container_name;
 
-    auto exec = find_file_in_path("docker");
+    // Prefer podman: it is daemonless and works rootless, while docker
+    // may be installed with a socket the current user cannot access.
+    // Matches test/pylib/dockerized_service.py.
+    auto exec = find_file_in_path("podman");
     if (exec.empty()) {
-        exec = find_file_in_path("podman");
+        exec = find_file_in_path("docker");
     }
     if (exec.empty()) {
         throw std::runtime_error("Could not find docker or podman.");
