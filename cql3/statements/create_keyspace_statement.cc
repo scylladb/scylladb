@@ -50,6 +50,11 @@ const sstring& create_keyspace_statement::keyspace() const
     return _name;
 }
 
+const ks_prop_defs& create_keyspace_statement::attrs() const
+{
+    return *_attrs;
+}
+
 future<> create_keyspace_statement::check_access(query_processor& qp, const service::client_state& state) const
 {
     return state.has_all_keyspaces_access(auth::permission::CREATE);

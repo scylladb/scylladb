@@ -21,6 +21,10 @@
 #include "cdc/generation.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/description.hh"
+#include "cql3/dialect.hh"
+#include "cql3/statements/create_keyspace_statement.hh"
+#include "cql3/statements/ks_prop_defs.hh"
+#include "data_dictionary/storage_options.hh"
 #include "service/storage_proxy.hh"
 #include "replica/schema_describe_helper.hh"
 
@@ -1112,6 +1116,23 @@ snapshot_table_helper::get_snapshot_keyspaces(std::string_view snapshot_name, db
     );
 
     co_return entries;
+}
+
+future<std::unordered_map<sstring, data_dictionary::storage_options>>
+snapshot_table_helper::get_snapshot_storage_options(std::string_view snapshot_name, db::consistency_level cl) {
+    std::unordered_map<sstring, data_dictionary::storage_options> options;
+    const auto keyspaces = co_await get_snapshot_keyspaces(snapshot_name, cl);
+    for (const auto& e : keyspaces) {
+        // Parsing only so not to validate against the live cluster.
+        auto parsed = cql3::query_processor::parse_statements(std::string_view(e.keyspace_schema), cql3::internal_dialect());
+        auto* statement = parsed.empty() ? nullptr : dynamic_cast<cql3::statements::create_keyspace_statement*>(parsed.front().get());
+        if (!statement) {
+            throw std::runtime_error(format("Snapshot '{}': expected a CREATE KEYSPACE statement for keyspace {}: {}",
+                    snapshot_name, e.keyspace_name, e.keyspace_schema));
+        }
+        options.emplace(e.keyspace_name, statement->attrs().get_storage_options());
+    }
+    co_return options;
 }
 
 /**

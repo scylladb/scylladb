@@ -90,6 +90,20 @@ future<> db::snapshot::check_snapshot_has_tables(db::snapshot_table_helper& sth,
     }
 }
 
+// The storage options a table of the snapshot had when the snapshot was taken, from the schema
+// row of its keyspace. If the row is missing, those of the live table, if it still exists.
+static std::optional<data_dictionary::storage_options> snapshot_storage_options(replica::database& db,
+        const std::unordered_map<sstring, data_dictionary::storage_options>& recorded, const sstring& ks_name, const sstring& cf_name) {
+    if (auto it = recorded.find(ks_name); it != recorded.end()) {
+        return it->second;
+    }
+    if (auto tp = db.get_tables_metadata().get_table_if_exists(
+            db.get_tables_metadata().get_table_id_if_exists({std::string_view(ks_name), std::string_view(cf_name)}))) {
+        return tp->get_storage_options();
+    }
+    return std::nullopt;
+}
+
 future<> db::snapshot::collect_snapshot_residue(replica::database& db, const std::unordered_set<sstring>& datacenters, const sstring& name,
         const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth) {
     auto nodes = co_await sth.get_snapshot_nodes(name, {}, {}, db::consistency_level::QUORUM);
@@ -102,20 +116,21 @@ future<> db::snapshot::collect_snapshot_residue(replica::database& db, const std
     if (partitions.empty()) {
         co_return;
     }
+    // The table can be dropped by now, so its location comes from the snapshot's schema rows.
+    const auto storage = co_await sth.get_snapshot_storage_options(name);
     for (const auto& [ks_name, cf_name] : tables) {
-        auto tp = db.get_tables_metadata().get_table_if_exists(
-                db.get_tables_metadata().get_table_id_if_exists({std::string_view(ks_name), std::string_view(cf_name)}));
-        if (!tp) {
-            snap_log.warn("Snapshot '{}': table {}.{} no longer exists, deleting its catalog rows,"
+        const auto so = snapshot_storage_options(db, storage, ks_name, cf_name);
+        if (!so) {
+            snap_log.warn("Snapshot '{}': table {}.{} no longer exists and its keyspace has no schema row, deleting its catalog rows,"
                     " its leftover references can only be reclaimed by bucket healing", name, ks_name, cf_name);
         }
-        const bool remote_table = tp && tp->get_storage_options().is_object_storage_type();
+        const bool remote_table = so && so->is_object_storage_type();
         std::optional<data_dictionary::storage_options::s3> os;
         shared_ptr<sstables::object_storage_client> client;
         if (remote_table) {
-            os = std::get<data_dictionary::storage_options::s3>(tp->get_storage_options().value);
+            os = std::get<data_dictionary::storage_options::s3>(so->value);
             try {
-                client = tp->get_sstables_manager().get_endpoint_client(os->endpoint);
+                client = db.get_user_sstables_manager().get_endpoint_client(os->endpoint);
             } catch (const std::invalid_argument&) {
                 throw std::runtime_error(fmt::format("Snapshot '{}' of {}.{}: object-storage endpoint '{}' is not configured on this node,"
                         " cannot release the attempt's references", name, ks_name, cf_name, os->endpoint));

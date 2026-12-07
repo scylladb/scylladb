@@ -58,6 +58,8 @@ public:
     }
     virtual const sstring& keyspace() const override;
 
+    const ks_prop_defs& attrs() const;
+
     virtual future<> check_access(query_processor& qp, const service::client_state& state) const override;
 
     /**
