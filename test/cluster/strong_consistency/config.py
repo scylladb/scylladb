@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence, Set
 
 from test.cluster.util import FeatureConfigurations
 from test.pylib.internal_types import ServerInfo
@@ -89,3 +89,30 @@ async def boot_sc_cluster(
     await wait_for_cql_and_get_hosts(
         cql, servers, time.time() + cql_ready_timeout_s)
     return servers, cql
+
+
+async def boot_sc_cluster_in_racks(
+    manager: ScyllaClusterManager,
+    racks: Sequence[str],
+    follower_only_racks: Set[str],
+    *,
+    cmdline: Sequence[str] = SC_CMDLINE,
+) -> list[ServerInfo]:
+    """Boot one dc1 node per entry of ``racks``; returns them in boot order.
+
+    Nodes of ``follower_only_racks`` get avoid_being_raft_leader: they vote but never
+    campaign, in every raft group including group0, so the layout decides who leads.
+    They boot last because the first node has to elect itself as the only group0 voter.
+    Tablet balancing is disabled, so tablets stay where the test puts them.
+    """
+    eligible = [r for r in racks if r not in follower_only_racks]
+    follower_only = [r for r in racks if r in follower_only_racks]
+    assert eligible, "at least one rack must be able to lead"
+    servers = await manager.servers_add(len(eligible), config=SC_FEATURE.get_cluster_cfg(), cmdline=list(cmdline),
+                                        property_file=[{'dc': 'dc1', 'rack': r} for r in eligible])
+    if follower_only:
+        config = SC_FEATURE.get_cluster_cfg({'error_injections_at_startup': ['avoid_being_raft_leader']})
+        servers += await manager.servers_add(len(follower_only), config=config, cmdline=list(cmdline),
+                                             property_file=[{'dc': 'dc1', 'rack': r} for r in follower_only])
+    await manager.disable_tablet_balancing()
+    return servers
