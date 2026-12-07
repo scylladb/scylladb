@@ -10,6 +10,7 @@
 
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
 #include "cql3/statements/eventual_consistency/batch_executor.hh"
+#include "cql3/statements/eventual_consistency/routing_info.hh"
 
 #include "transport/cql_protocol_extension.hh"
 #include "transport/messages/result_message.hh"
@@ -292,26 +293,8 @@ modification_executor::commit(const modification_statement& stmt, query_processo
         co_await utils::get_local_injector().inject("modification_statement_before_routing_info", utils::wait_for_message(std::chrono::minutes(5)));
     }
 
-    // The table may have been dropped during the write.
-    const replica::table* table = stmt.s->maybe_table();
-
-    if (table && keys_size_one && stmt.may_use_token_aware_routing()) {
-        if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V2_EXPERIMENTAL)) {
-            // We only return routing information for EXECUTE requests.
-            // They will carry a tablet version block; QUERY requests
-            // will not.
-            if (options.get_tablet_version_block().has_value()) {
-                auto tablet_info_v2 = table->tablet_routing_info_v2_for(token, *options.get_tablet_version_block());
-                if (tablet_info_v2) {
-                    result->add_tablet_info_v2(std::move(*tablet_info_v2));
-                }
-            }
-        } else if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V1)) {
-            auto tablet_info = table->tablet_routing_info_for(token, qs.get_client_state().get_original_shard());
-            if (tablet_info.has_value()) {
-                result->add_tablet_info(std::move(*tablet_info));
-            }
-        }
+    if (keys_size_one && stmt.may_use_token_aware_routing()) {
+        add_statement_routing_info(*result, statement_routing_info_for(*stmt.s, token, qs, options));
     }
 
     co_return std::move(result);
