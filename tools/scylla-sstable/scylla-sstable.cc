@@ -1782,7 +1782,7 @@ public:
         _writer.Key("features");
         _writer.StartArray();
         for (const auto& [mask, name] : all_features) {
-            if (mask & val.enabled_features) {
+            if (val.is_enabled(mask)) {
                 _writer.String(name);
             }
         }

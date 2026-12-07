@@ -318,6 +318,9 @@ def test_scylla_sstable_dump_component(cql, test_keyspace, scylla_path, scylla_d
             assert sst_metadata["sharding"] != [], f"Expected non-empty sharding metadata in sstable scylla-metadata: sstable={sst_name}: {sst_metadata}"
             assert "scrub_time" in sst_metadata, f"Expected 'scrub_time' in json output: {json_out}"
             assert sst_metadata["scrub_time"] > 0, f"Expected non-zero 'scrub_time'"
+            # One name per set bit: the dump used to test enum ordinals instead of bits.
+            features = sst_metadata["features"]
+            assert len(features["features"]) == features["mask"].bit_count(), f"Feature names don't match mask: {features}"
 
 @pytest.mark.parametrize("components_spec", [
     None,                           # None -> --all-components
