@@ -5513,6 +5513,7 @@ static bool intranode_migration_needs_clone_on_startup(locator::tablet_transitio
         case locator::tablet_transition_stage::repair:
         case locator::tablet_transition_stage::end_repair:
         case locator::tablet_transition_stage::restore:
+        case locator::tablet_transition_stage::alternator_export:
             return false;
     }
     on_internal_error(slogger, format("Invalid tablet transition stage: {}", static_cast<int>(stage)));

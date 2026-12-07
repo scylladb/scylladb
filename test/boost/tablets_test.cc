@@ -9378,6 +9378,100 @@ SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_pending_repair_request) {
     BOOST_REQUIRE(!(b == a));
 }
 
+// Siblings merge only if they owe the same Alternator exports: an export which exported one sibling
+// but not the other would export the merged tablet again, with the items it already exported.
+SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_pending_alternator_exports) {
+    auto h1 = host_id(utils::UUID_gen::get_time_UUID());
+    auto export1 = utils::UUID_gen::get_time_UUID();
+    auto export2 = utils::UUID_gen::get_time_UUID();
+    auto with_exports = [&] (std::vector<utils::UUID> exports) {
+        tablet_info ti{tablet_replica_set{tablet_replica{h1, 0}}};
+        std::ranges::sort(exports);
+        ti.pending_alternator_exports = std::move(exports);
+        return ti;
+    };
+
+    auto merged = merge_tablet_info(with_exports({}), with_exports({}));
+    BOOST_REQUIRE(merged);
+    BOOST_REQUIRE(merged->pending_alternator_exports.empty());
+    merged = merge_tablet_info(with_exports({export1, export2}), with_exports({export2, export1}));
+    BOOST_REQUIRE(merged);
+    BOOST_REQUIRE(merged->pending_alternator_exports == with_exports({export1, export2}).pending_alternator_exports);
+    BOOST_REQUIRE(!merge_tablet_info(with_exports({export1}), with_exports({})));
+    BOOST_REQUIRE(!merge_tablet_info(with_exports({}), with_exports({export1})));
+    BOOST_REQUIRE(!merge_tablet_info(with_exports({export1}), with_exports({export2})));
+    BOOST_REQUIRE(!merge_tablet_info(with_exports({export1, export2}), with_exports({export1})));
+}
+
+// The columns of the Alternator exports in system.tablets: the exports a tablet still owes, and the
+// export of an alternator_export transition with its worker. A full read and an incremental
+// update read them back, and an empty set of pending exports is written as a dead cell.
+SEASTAR_TEST_CASE(test_tablet_metadata_persistence_alternator_export) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto h1 = host_id(utils::UUID_gen::get_time_UUID());
+        auto h2 = host_id(utils::UUID_gen::get_time_UUID());
+        auto export1 = utils::UUID_gen::get_time_UUID();
+        auto export2 = utils::UUID_gen::get_time_UUID();
+        std::vector<utils::UUID> both_exports{export1, export2};
+        std::ranges::sort(both_exports);
+
+        auto table = add_table(e).get();
+        auto ts = current_timestamp(e);
+        tablet_metadata tm = read_tablet_metadata(e.local_qp()).get();
+
+        {
+            tablet_map tmap(2);
+            auto tb = tmap.first_tablet();
+            tablet_info info{tablet_replica_set{tablet_replica{h1, 0}, tablet_replica{h2, 1}}};
+            info.pending_alternator_exports = both_exports;
+            tmap.set_tablet(tb, std::move(info));
+            tablet_transition_info trinfo{tablet_transition_stage::alternator_export, tablet_transition_kind::alternator_export,
+                    tablet_replica_set{tablet_replica{h1, 0}, tablet_replica{h2, 1}}, std::nullopt, service::session_id(utils::make_random_uuid())};
+            trinfo.alternator_export_id = export1;
+            trinfo.alternator_export_worker = tablet_replica{h2, 1};
+            tmap.set_tablet_transition_info(tb, std::move(trinfo));
+            tb = *tmap.next_tablet(tb);
+            tmap.set_tablet(tb, tablet_info{tablet_replica_set{tablet_replica{h2, 3}}});
+            tm.set_tablet_map(table, std::move(tmap));
+        }
+        auto tm2 = verify_tablet_metadata_persistence(e, tm, ts);
+        const auto& tmap2 = tm2.get_tablet_map(table);
+        BOOST_REQUIRE(tmap2.get_tablet_info(tmap2.first_tablet()).pending_alternator_exports == both_exports);
+        const auto* trinfo2 = tmap2.get_tablet_transition_info(tmap2.first_tablet());
+        BOOST_REQUIRE(trinfo2);
+        BOOST_REQUIRE_EQUAL(trinfo2->alternator_export_id, export1);
+        BOOST_REQUIRE((trinfo2->alternator_export_worker == tablet_replica{h2, 1}));
+
+        // The first tablet is done with export1, the second tablet now owes export2.
+        {
+            const auto& tmap = tm.get_tablet_map(table);
+            auto first = tmap.first_tablet();
+            auto second = *tmap.next_tablet(first);
+            replica::tablet_mutation_builder builder(ts++, table);
+            builder.set_pending_alternator_exports(tmap.get_last_token(first), {export2});
+            builder.del_transition(tmap.get_last_token(first), e.get_feature_service().local());
+            builder.set_pending_alternator_exports(tmap.get_last_token(second), {export2});
+            verify_tablet_metadata_update(e, tm, {builder.build()});
+            BOOST_REQUIRE(tm.get_tablet_map(table).get_tablet_info(first).pending_alternator_exports == std::vector{export2});
+            BOOST_REQUIRE(!tm.get_tablet_map(table).get_tablet_transition_info(first));
+            BOOST_REQUIRE(tm.get_tablet_map(table).get_tablet_info(second).pending_alternator_exports == std::vector{export2});
+        }
+
+        // Both tablets are done with export2: the empty set is a dead cell, which reads back empty.
+        {
+            const auto& tmap = tm.get_tablet_map(table);
+            auto first = tmap.first_tablet();
+            auto second = *tmap.next_tablet(first);
+            replica::tablet_mutation_builder builder(ts++, table);
+            builder.set_pending_alternator_exports(tmap.get_last_token(first), {});
+            builder.set_pending_alternator_exports(tmap.get_last_token(second), {});
+            verify_tablet_metadata_update(e, tm, {builder.build()});
+            BOOST_REQUIRE(tm.get_tablet_map(table).get_tablet_info(first).pending_alternator_exports.empty());
+            BOOST_REQUIRE(tm.get_tablet_map(table).get_tablet_info(second).pending_alternator_exports.empty());
+        }
+    }, tablet_cql_test_config());
+}
+
 // Test for tablet_map::get_secondary_replica() and specifically how it
 // relates to get_primary_replica().
 // We never officially documented given a list of replicas, which replica

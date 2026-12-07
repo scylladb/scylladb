@@ -59,6 +59,11 @@ public:
     tablet_mutation_builder& set_snapshot_name(dht::token last_token, sstring snapshot_name);
     tablet_mutation_builder& del_snapshot_name(dht::token last_token);
     tablet_mutation_builder& set_raft_resize_info(dht::token last_token, const locator::tablet_raft_resize_info& raft_resize);
+    // Needs the ALTERNATOR_TABLET_EXPORT feature. `exports` must be sorted. The column is a frozen
+    // set, so a group0 command sets it at most once for a tablet.
+    tablet_mutation_builder& set_pending_alternator_exports(dht::token last_token, const std::vector<utils::UUID>& exports);
+    // The parameters of an alternator_export transition; del_transition() clears them.
+    tablet_mutation_builder& set_alternator_export(dht::token last_token, utils::UUID export_id, locator::tablet_replica worker);
 
 
     bool empty() const {

@@ -1039,6 +1039,7 @@ private:
             case tablet_transition_stage::repair:
                 return true;
             case tablet_transition_stage::restore:
+            case tablet_transition_stage::alternator_export:
                 return false;
             case tablet_transition_stage::end_repair:
                 return false;

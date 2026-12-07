@@ -48,6 +48,7 @@ static thread_local auto replica_type = tuple_type_impl::get_instance({uuid_type
 static thread_local auto replica_set_type = list_type_impl::get_instance(replica_type, false);
 static thread_local auto tablet_info_type = tuple_type_impl::get_instance({long_type, long_type, replica_set_type});
 static thread_local auto tablet_info_v2_type = tuple_type_impl::get_instance({long_type, long_type, replica_set_type, long_type});
+static thread_local auto alternator_export_set_type = set_type_impl::get_instance(timeuuid_type, false);
 
 data_type get_replica_set_type() {
     return replica_set_type;
@@ -104,7 +105,12 @@ schema_ptr make_tablets_schema() {
             .with_column("resize_task_info", tablet_task_info_type, column_kind::static_column)
             .with_column("base_table", uuid_type, column_kind::static_column)
             .with_column("snapshot_name", utf8_type)
-            .with_column("cancel", boolean_type);
+            .with_column("cancel", boolean_type)
+            // The Alternator exports to S3 that still have to export the tablet.
+            .with_column("pending_alternator_exports", alternator_export_set_type)
+            // For an alternator_export transition: the export, and the one replica which runs it.
+            .with_column("alternator_export_id", timeuuid_type)
+            .with_column("alternator_export_worker", replica_set_type);
 
     if (strongly_consistent_tables_enabled) {
         builder
@@ -259,6 +265,11 @@ std::vector<data_value> replicas_to_data_value(const tablet_replica_set& replica
     return result;
 };
 
+static data_value alternator_exports_to_data_value(const std::vector<utils::UUID>& exports) {
+    return make_set_value(alternator_export_set_type, exports | std::views::transform([] (const utils::UUID& id) { return data_value(id); })
+            | std::ranges::to<std::vector<data_value>>());
+}
+
 data_value tablet_task_info_to_data_value(const locator::tablet_task_info& info) {
     data_value result = make_user_value(tablet_task_info_type, {
         data_value(locator::tablet_task_type_to_string(info.request_type)),
@@ -402,6 +413,10 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
             m.set_clustered_cell(ck, "sstables_repaired_at", data_value(tablet.sstables_repaired_at), ts);
         }
 
+        if (features.alternator_tablet_export && !tablet.pending_alternator_exports.empty()) {
+            m.set_clustered_cell(ck, "pending_alternator_exports", alternator_exports_to_data_value(tablet.pending_alternator_exports), ts);
+        }
+
         if (auto tr_info = tablets.get_tablet_transition_info(tid)) {
             m.set_clustered_cell(ck, "stage", tablet_transition_stage_to_string(tr_info->stage), ts);
             m.set_clustered_cell(ck, "transition", tablet_transition_kind_to_string(tr_info->transition), ts);
@@ -411,6 +426,13 @@ tablet_map_to_mutations(const tablet_map& tablets, table_id id, const sstring& k
             }
             if (features.tablet_transition_cancel && tr_info->cancelled) {
                 m.set_clustered_cell(ck, "cancel", data_value(true), ts);
+            }
+            if (features.alternator_tablet_export && tr_info->transition == locator::tablet_transition_kind::alternator_export) {
+                m.set_clustered_cell(ck, "alternator_export_id", data_value(tr_info->alternator_export_id), ts);
+                if (tr_info->alternator_export_worker) {
+                    m.set_clustered_cell(ck, "alternator_export_worker",
+                            make_list_value(replica_set_type, replicas_to_data_value({*tr_info->alternator_export_worker})), ts);
+                }
             }
         }
 
@@ -498,6 +520,30 @@ tablet_mutation_builder::del_transition(dht::token last_token, const gms::featur
         auto cancel_col = _s->get_column_definition("cancel");
         _m.set_clustered_cell(ck, *cancel_col, atomic_cell::make_dead(_ts, gc_clock::now()));
     }
+    if (features.alternator_tablet_export) {
+        for (auto col : {"alternator_export_id", "alternator_export_worker"}) {
+            _m.set_clustered_cell(ck, *_s->get_column_definition(col), atomic_cell::make_dead(_ts, gc_clock::now()));
+        }
+    }
+    return *this;
+}
+
+tablet_mutation_builder&
+tablet_mutation_builder::set_pending_alternator_exports(dht::token last_token, const std::vector<utils::UUID>& exports) {
+    auto ck = get_ck(last_token);
+    if (exports.empty()) {
+        _m.set_clustered_cell(ck, *_s->get_column_definition("pending_alternator_exports"), atomic_cell::make_dead(_ts, gc_clock::now()));
+    } else {
+        _m.set_clustered_cell(ck, "pending_alternator_exports", alternator_exports_to_data_value(exports), _ts);
+    }
+    return *this;
+}
+
+tablet_mutation_builder&
+tablet_mutation_builder::set_alternator_export(dht::token last_token, utils::UUID export_id, locator::tablet_replica worker) {
+    auto ck = get_ck(last_token);
+    _m.set_clustered_cell(ck, "alternator_export_id", data_value(export_id), _ts);
+    _m.set_clustered_cell(ck, "alternator_export_worker", make_list_value(replica_set_type, replicas_to_data_value({worker})), _ts);
     return *this;
 }
 
@@ -925,6 +971,15 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
         snapshot_name = row.get_as<sstring>("snapshot_name");
     }
 
+    std::vector<utils::UUID> pending_alternator_exports;
+    if (row.has("pending_alternator_exports")) {
+        auto v = alternator_export_set_type->deserialize_value(row.get_view("pending_alternator_exports"));
+        for (const auto& e : value_cast<set_type_impl::native_type>(v)) {
+            pending_alternator_exports.push_back(value_cast<utils::UUID>(e));
+        }
+        std::ranges::sort(pending_alternator_exports);
+    }
+
     locator::tablet_task_info migration_task_info;
     if (row.has("migration_task_info")) {
         migration_task_info = deserialize_tablet_task_info(row.get_view("migration_task_info"));
@@ -948,9 +1003,19 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
             session_id = service::session_id(row.get_as<utils::UUID>("session"));
         }
         bool cancelled = row.has("cancel") && row.get_as<bool>("cancel");
-        map.set_tablet_transition_info(tid, tablet_transition_info{stage, transition,
+        tablet_transition_info trinfo{stage, transition,
                 std::move(new_tablet_replicas), pending_replica, session_id, std::move(snapshot_name),
-                cancelled});
+                cancelled};
+        if (row.has("alternator_export_id")) {
+            trinfo.alternator_export_id = row.get_as<utils::UUID>("alternator_export_id");
+        }
+        if (row.has("alternator_export_worker")) {
+            auto worker = deserialize_replica_set(row.get_view("alternator_export_worker"));
+            if (worker.size() == 1) {
+                trinfo.alternator_export_worker = worker.front();
+            }
+        }
+        map.set_tablet_transition_info(tid, std::move(trinfo));
     }
 
     tablet_logger.debug("Set sstables_repaired_at={} table={} tablet={}", sstables_repaired_at, table, tid);
@@ -961,6 +1026,7 @@ tablet_id process_one_row(replica::database* db, table_id table, tablet_map& map
             migration_task_info.is_valid() ? std::make_unique<locator::tablet_task_info>(std::move(migration_task_info)) : nullptr,
             sstables_repaired_at};
     info.pending_repair_request = std::move(pending_repair_request);
+    info.pending_alternator_exports = std::move(pending_alternator_exports);
     if (is_updating) {
         auto old_last_token = map.get_last_token(tid);
         if (last_token != old_last_token) {

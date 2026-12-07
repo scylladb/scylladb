@@ -137,6 +137,7 @@ write_replica_set_selector get_selector_for_writes(tablet_transition_stage stage
         case tablet_transition_stage::end_migration:
             return write_replica_set_selector::next;
         case tablet_transition_stage::restore:
+        case tablet_transition_stage::alternator_export:
             return write_replica_set_selector::previous;
     }
     on_internal_error(tablet_logger, format("Invalid tablet transition stage: {}", static_cast<int>(stage)));
@@ -176,6 +177,7 @@ read_replica_set_selector get_selector_for_reads(tablet_transition_stage stage) 
         case tablet_transition_stage::end_migration:
             return read_replica_set_selector::next;
         case tablet_transition_stage::restore:
+        case tablet_transition_stage::alternator_export:
             return read_replica_set_selector::previous;
     }
     on_internal_error(tablet_logger, format("Invalid tablet transition stage: {}", static_cast<int>(stage)));
@@ -256,6 +258,15 @@ tablet_migration_streaming_info get_migration_streaming_info(const locator::topo
             result.written_to = std::move(s);
             return result;
         }
+        case tablet_transition_kind::alternator_export: {
+            // The export reads through the coordinator of its worker, and writes nothing to
+            // the replicas. The topology coordinator limits exports on its own, see
+            // make_alternator_export_plan().
+            if (trinfo.alternator_export_worker) {
+                result.read_from.insert(*trinfo.alternator_export_worker);
+            }
+            return result;
+        }
     }
     on_internal_error(tablet_logger, format("Invalid tablet transition kind: {}", static_cast<int>(trinfo.transition)));
 }
@@ -290,6 +301,7 @@ tablet_info::tablet_info(const tablet_info& o)
     , migration_task_info(o.migration_task_info ? std::make_unique<tablet_task_info>(*o.migration_task_info) : nullptr)
     , sstables_repaired_at(o.sstables_repaired_at)
     , pending_repair_request(o.pending_repair_request ? std::make_unique<tablet_task_info>(*o.pending_repair_request) : nullptr)
+    , pending_alternator_exports(o.pending_alternator_exports)
 {}
 
 tablet_info& tablet_info::operator=(const tablet_info& o) {
@@ -300,6 +312,7 @@ tablet_info& tablet_info::operator=(const tablet_info& o) {
         migration_task_info = o.migration_task_info ? std::make_unique<tablet_task_info>(*o.migration_task_info) : nullptr;
         sstables_repaired_at = o.sstables_repaired_at;
         pending_repair_request = o.pending_repair_request ? std::make_unique<tablet_task_info>(*o.pending_repair_request) : nullptr;
+        pending_alternator_exports = o.pending_alternator_exports;
     }
     return *this;
 }
@@ -313,7 +326,8 @@ bool tablet_info::operator==(const tablet_info& o) const {
         && eq(repair_task_info, o.repair_task_info)
         && eq(migration_task_info, o.migration_task_info)
         && sstables_repaired_at == o.sstables_repaired_at
-        && eq(pending_repair_request, o.pending_repair_request);
+        && eq(pending_repair_request, o.pending_repair_request)
+        && pending_alternator_exports == o.pending_alternator_exports;
 }
 
 std::optional<tablet_info> merge_tablet_info(tablet_info a, tablet_info b) {
@@ -337,6 +351,13 @@ std::optional<tablet_info> merge_tablet_info(tablet_info a, tablet_info b) {
         return {};
     }
 
+    // An export that has exported one sibling but not the other would export the merged
+    // tablet again, and with it the items it already exported. So siblings merge only once
+    // they owe the same exports.
+    if (a.pending_alternator_exports != b.pending_alternator_exports) {
+        return {};
+    }
+
     auto sorted = [] (tablet_replica_set rs) {
         std::ranges::sort(rs, std::less<tablet_replica>());
         return rs;
@@ -352,6 +373,7 @@ std::optional<tablet_info> merge_tablet_info(tablet_info a, tablet_info b) {
     if (pending_repair_request->is_valid()) {
         info.pending_repair_request = std::make_unique<tablet_task_info>(*pending_repair_request);
     }
+    info.pending_alternator_exports = std::move(a.pending_alternator_exports);
     return info;
 }
 
@@ -389,6 +411,7 @@ tablet_storage_state get_tablet_storage_state(const tablet_replica& replica, con
         case tablet_transition_stage::repair:                                  [[fallthrough]];
         case tablet_transition_stage::end_repair:                              [[fallthrough]];
         case tablet_transition_stage::restore:
+        case tablet_transition_stage::alternator_export:
             return as_replica;
         case tablet_transition_stage::cleanup:
             return is_leaving ? being_cleaned : as_replica;
@@ -1091,6 +1114,7 @@ static const std::unordered_map<tablet_transition_stage, sstring> tablet_transit
     {tablet_transition_stage::revert_migration, "revert_migration"},
     {tablet_transition_stage::end_migration, "end_migration"},
     {tablet_transition_stage::restore, "restore"},
+    {tablet_transition_stage::alternator_export, "alternator_export"},
 };
 
 static const std::unordered_map<sstring, tablet_transition_stage> tablet_transition_stage_from_name = std::invoke([] {
@@ -1120,6 +1144,7 @@ bool can_cancel_tablet_transition(tablet_transition_stage stage) {
         case tablet_transition_stage::end_migration:
         case tablet_transition_stage::end_repair:
         case tablet_transition_stage::restore:
+        case tablet_transition_stage::alternator_export:
             return false;
     }
     on_internal_error(tablet_logger, format("Invalid tablet transition stage: {}", static_cast<int>(stage)));
@@ -1156,6 +1181,7 @@ static const std::unordered_map<tablet_transition_kind, sstring> tablet_transiti
         {tablet_transition_kind::rebuild_v2, "rebuild_v2"},
         {tablet_transition_kind::repair, "repair"},
         {tablet_transition_kind::restore, "restore"},
+        {tablet_transition_kind::alternator_export, "alternator_export"},
 };
 
 static const std::unordered_map<sstring, tablet_transition_kind> tablet_transition_kind_from_name = std::invoke([] {
@@ -1271,6 +1297,7 @@ size_t tablet_map::external_memory_usage() const {
     result += _tablet_ids.external_memory_usage();
     for (auto&& tablet : _tablets) {
         result += tablet.replicas.external_memory_usage();
+        result += tablet.pending_alternator_exports.capacity() * sizeof(utils::UUID);
     }
     return result;
 }
@@ -1453,6 +1480,8 @@ std::optional<uint64_t> load_stats::get_tablet_size_in_transition(host_id host, 
             case tablet_transition_kind::intranode_migration:
                 [[fallthrough]];
             case tablet_transition_kind::restore:
+                [[fallthrough]];
+            case tablet_transition_kind::alternator_export:
                 [[fallthrough]];
             case tablet_transition_kind::repair:
                 break;

@@ -290,6 +290,9 @@ replica_set_view serving_replicas(const locator::tablet_info& tinfo, const locat
         case restore:
             // FIXME: nothing refuses to schedule a restore of a strongly consistent
             // tablet yet.
+        case alternator_export:
+            // Alternator tables are not strongly consistent, and an export of a table
+            // which is is refused.
             break;
     }
     on_internal_error(logger, format("serving_replicas: unexpected transition stage {} "

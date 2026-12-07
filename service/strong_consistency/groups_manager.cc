@@ -992,6 +992,7 @@ raft::config_member_set expected_raft_config(
         case tablet_transition_stage::repair:
         case tablet_transition_stage::end_repair:
         case tablet_transition_stage::restore:
+        case tablet_transition_stage::alternator_export:
             break;
     }
     on_internal_error(logger, format("expected_raft_config: unexpected transition stage {} of a strongly "
@@ -1045,6 +1046,7 @@ bool hosts_raft_group(const locator::tablet_info& tinfo,
         case tablet_transition_stage::repair:
         case tablet_transition_stage::end_repair:
         case tablet_transition_stage::restore:
+        case tablet_transition_stage::alternator_export:
             return locator::contains(tinfo.replicas, replica);
     }
     on_internal_error(logger, format("hosts_raft_group: unknown tablet transition stage {}",

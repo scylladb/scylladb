@@ -202,6 +202,10 @@ struct tablet_info {
     // coordinator moves it to repair_task_info when it starts the repair
     // transition of the tablet.
     std::unique_ptr<tablet_task_info> pending_repair_request;
+    // The Alternator exports to S3 (see system.alternator_exports) which still have to export
+    // this tablet. Sorted. The topology coordinator removes an export once it has exported the
+    // tablet, or once the export ends without it.
+    std::vector<utils::UUID> pending_alternator_exports;
 
     tablet_info() = default;
     tablet_info(tablet_replica_set, db_clock::time_point, std::unique_ptr<tablet_task_info> repair_task_info, std::unique_ptr<tablet_task_info> migration_task_info, int64_t sstables_repaired_at);
@@ -271,6 +275,7 @@ enum class tablet_transition_stage {
     repair,
     end_repair,
     restore,
+    alternator_export,
 
     start_migration = allow_write_both_read_old,
     sc_add_nonvoter = write_both_read_old,
@@ -301,6 +306,9 @@ enum class tablet_transition_kind {
 
     // Download sstables for tablet
     restore,
+
+    // Export the tablet's items to S3, for an Alternator ExportTableToPointInTime
+    alternator_export,
 };
 
 tablet_transition_kind choose_rebuild_transition_kind(const gms::feature_service& features);
@@ -331,6 +339,10 @@ struct tablet_transition_info {
     sstring snapshot_name;
     // Set by tablet_mutation_builder::cancel_transition(); the coordinator rolls the transition back.
     bool cancelled = false;
+    // For tablet_transition_kind::alternator_export: the export, and the replica whose shard
+    // runs it.
+    utils::UUID alternator_export_id;
+    std::optional<tablet_replica> alternator_export_worker;
     write_replica_set_selector writes;
     read_replica_set_selector reads;
 

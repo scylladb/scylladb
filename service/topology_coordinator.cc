@@ -3457,6 +3457,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     }
                 }
                     break;
+                case locator::tablet_transition_stage::alternator_export:
+                    // Nothing starts an alternator_export transition yet.
+                    on_internal_error(rtlogger, format("Unexpected alternator_export transition of tablet {}", gid));
                 case locator::tablet_transition_stage::end_repair: {
                     if (do_barrier()) {
                         if (tablet_state.session_id.uuid().is_null()) {
@@ -3631,6 +3634,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             case locator::tablet_transition_kind::repair:
                 [[fallthrough]];
             case locator::tablet_transition_kind::restore:
+                [[fallthrough]];
+            case locator::tablet_transition_kind::alternator_export:
                 [[fallthrough]];
             case locator::tablet_transition_kind::intranode_migration:
                 break;
