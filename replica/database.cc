@@ -4575,31 +4575,52 @@ bool database::check_rf_rack_validity_with_topology_change(locator::token_metada
     return valid;
 }
 
-void database::check_rack_list_everywhere(const bool enforce_rack_list) const {
-    const auto& keyspaces = get_keyspaces();
-    std::vector<std::string_view> invalid_keyspaces{};
-
-    for (const auto& [name, info] : keyspaces) {
+std::vector<sstring> database::tablet_keyspaces_without_rack_lists() const {
+    std::vector<sstring> result;
+    for (const auto& [name, info] : get_keyspaces()) {
         if (info->uses_tablets() && !locator::uses_rack_list_exclusively(info->get_replication_strategy().get_config_options())) {
-            if (enforce_rack_list) {
-                throw std::invalid_argument(std::format(
-                    "The option `enforce_rack_list` is enabled. It requires that all tablet keyspaces use rack lists exclusively. "
-                    "That condition is violated for keyspace '{}'", name.c_str()));
-            }
-
-            invalid_keyspaces.push_back(std::string_view(name));
+            result.push_back(name);
         }
     }
+    std::ranges::sort(result);
+    return result;
+}
+
+void database::check_rack_list_everywhere(const bool enforce_rack_list) const {
+    const auto invalid_keyspaces = tablet_keyspaces_without_rack_lists();
 
     if (invalid_keyspaces.empty()) {
         dblog.info("All tablet keyspaces use rack lists exclusively");
-    } else {
-        const auto ks_list = invalid_keyspaces
-                | std::views::join_with(std::string_view(", "))
-                | std::ranges::to<std::string>();
-
-        dblog.warn("Some existing tablet keyspaces ({}) use numeric replication factors.", ks_list);
+        return;
     }
+    if (enforce_rack_list) {
+        throw std::invalid_argument(fmt::format(
+            "The option `enforce_rack_list` is enabled. It requires that all tablet keyspaces use rack lists exclusively. "
+            "That condition is violated for keyspaces {}. Convert them to rack lists, or remove the explicit setting of "
+            "`enforce_rack_list` to let the node start with the option off.", fmt::join(invalid_keyspaces, ", ")));
+    }
+    dblog.warn("Some existing tablet keyspaces ({}) use numeric replication factors.", fmt::join(invalid_keyspaces, ", "));
+}
+
+future<> database::relax_default_enforce_rack_list(db::config& cfg) const {
+    if (!cfg.enforce_rack_list() || cfg.enforce_rack_list.is_set()) {
+        co_return;
+    }
+    const auto keyspaces = tablet_keyspaces_without_rack_lists();
+    if (keyspaces.empty()) {
+        co_return;
+    }
+    dblog.warn("Tablet keyspaces {} use numeric replication factors, so `enforce_rack_list` is off on this node."
+            " Convert them to rack lists and restart the node to turn it on."
+            " With `enforce_rack_list: true` set explicitly the node refuses to start instead.", fmt::join(keyspaces, ", "));
+    // The value is per shard, the source is shared: set the value everywhere,
+    // then record the source once, from this shard. The lock keeps a config
+    // reload from copying shard 0's value to the other shards in between.
+    auto lock = co_await cfg.lock_for_config_update();
+    co_await smp::invoke_on_all([&cfg] {
+        cfg.enforce_rack_list(false, utils::config_file::config_source::None);
+    });
+    cfg.enforce_rack_list(false, utils::config_file::config_source::Internal);
 }
 
 utils::chunked_vector<uint64_t> compute_random_sorted_ints(uint64_t max_value, uint64_t n_values) {

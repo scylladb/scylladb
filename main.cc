@@ -2395,6 +2395,11 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             checkpoint(stop_signal, "loading non-system sstables");
             replica::distributed_loader::init_non_system_keyspaces(db, proxy, sys_ks, group0_client, stop_signal.as_local_abort_source()).get();
+            // Before anything reads enforce_rack_list. A node joining for the first time
+            // has no schema yet, and a restarting node may learn only in join_cluster()
+            // about keyspaces created while it was down; the call after join_cluster()
+            // below covers both.
+            db.local().relax_default_enforce_rack_list(*cfg).get();
 
             checkpoint(stop_signal, "recovering logstor");
             db.invoke_on_all([] (replica::database& db) {
@@ -2801,7 +2806,11 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             db.local().check_rf_rack_validity(token_metadata.local().get());
 
             startlog.info("Verifying that all of the tablet keyspaces use rack list replication factors");
-            db.local().check_rack_list_everywhere(cfg->enforce_rack_list());
+            db.local().relax_default_enforce_rack_list(*cfg).get();
+            // A relaxed option has already logged its warning about these keyspaces.
+            if (cfg->enforce_rack_list.source() != utils::config_file::config_source::Internal) {
+                db.local().check_rack_list_everywhere(cfg->enforce_rack_list());
+            }
 
             // The table-based audit backend needs Raft (via join_cluster)
             // to create its keyspace and table.
