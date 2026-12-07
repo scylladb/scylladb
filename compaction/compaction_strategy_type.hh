@@ -24,6 +24,10 @@ enum class compaction_strategy_type {
     incremental,
 };
 
+/// Default value, in bytes, of the min_sstable_size option of the compaction strategies
+/// that tier sstables by their size, used when the caller doesn't provide one.
+inline constexpr uint64_t default_min_sstable_size = 50L * 1024L * 1024L;
+
 enum class reshape_mode { strict, relaxed };
 
 struct reshape_config {

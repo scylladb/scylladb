@@ -30,6 +30,15 @@ class compaction_backlog_tracker;
 class compaction_strategy_impl;
 struct compaction_descriptor;
 
+/// Provides the default values of the compaction strategy options that aren't plain
+/// constants, since they depend on the table the strategy is created for.
+///
+/// The defaults are used only for options that aren't set in the table's schema.
+struct strategy_options_defaults {
+    /// The default value of the min_sstable_size option, in bytes.
+    uint64_t min_sstable_size = default_min_sstable_size;
+};
+
 class compaction_strategy {
     ::shared_ptr<compaction_strategy_impl> _compaction_strategy_impl;
 public:
@@ -132,8 +141,12 @@ public:
 
 };
 
-// Creates a compaction_strategy object from one of the strategies available.
-compaction_strategy make_compaction_strategy(compaction_strategy_type strategy, const std::map<sstring, sstring>& options);
+/// Creates a compaction_strategy object from one of the strategies available.
+///
+/// @param defaults provides the values of the options that aren't set in @param options.
+/// It isn't referenced after this call returns.
+compaction_strategy make_compaction_strategy(compaction_strategy_type strategy, const std::map<sstring, sstring>& options,
+        const strategy_options_defaults& defaults = {});
 
 future<reshape_config> make_reshape_config(const sstables::storage& storage, reshape_mode mode);
 
