@@ -8,6 +8,7 @@
 
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/util/closeable.hh>
+#include <seastar/util/defer.hh>
 #include <seastar/testing/test_case.hh>
 
 #include <algorithm>
@@ -27,6 +28,7 @@
 #include "test/lib/sstable_utils.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/config.hh"
+#include "utils/error_injection.hh"
 
 BOOST_AUTO_TEST_SUITE(table_streaming_reader_test)
 
@@ -279,6 +281,120 @@ SEASTAR_TEST_CASE(test_logstor_streaming_reader_forwards_across_singular_ranges)
             require_keys(read_keys(reader), {keys[2]});
         }
     }, std::move(db_cfg));
+}
+
+// Compaction can't change a stream with no deletion time and no dropped
+// column, so the streaming reader skips it.
+SEASTAR_TEST_CASE(test_streaming_reader_compacts_only_when_needed) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    std::cerr << "Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n";
+    return make_ready_future<>();
+#else
+    if (this_smp_shard_count() > 1) {
+        std::cerr << "Cannot run test " << get_name() << " with this_smp_shard_count() > 1" << std::endl;
+        return make_ready_future<>();
+    }
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE KEYSPACE test_ks "
+                "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        tests::reader_concurrency_semaphore_wrapper semaphore;
+        utils::get_local_injector().enable("streaming_compaction_needed");
+        auto defer_disable = defer([] () noexcept { utils::get_local_injector().disable("streaming_compaction_needed"); });
+        // Clears the reported decision first, so a reader that reports nothing fails the test.
+        auto needed = [&] (std::function<mutation_reader()> make_reader) {
+            utils::get_local_injector().set_parameter("streaming_compaction_needed", "needed", "");
+            auto rd = make_reader();
+            auto close_rd = deferred_close(rd);
+            const auto reported = utils::get_local_injector().get_injection_parameters("streaming_compaction_needed").at("needed");
+            BOOST_REQUIRE(reported == "true" || reported == "false");
+            return reported == "true";
+        };
+        auto compaction_needed = [&] (replica::table& table, bool flush) {
+            if (flush) {
+                table.flush().get();
+            }
+            auto s = table.schema();
+            const auto range = dht::partition_range::make_open_ended_both_sides();
+            const bool single_needed = needed([&] {
+                return table.make_streaming_reader(s, semaphore.make_permit(), range, s->full_slice(), mutation_reader::forwarding::no, gc_clock::now());
+            });
+            const auto ranges = dht::partition_range_vector{range};
+            BOOST_REQUIRE_EQUAL(needed([&] { return table.make_streaming_reader(s, semaphore.make_permit(), ranges, gc_clock::now()); }), single_needed);
+            // This overload reads only the given sstables, so it checks no memtable.
+            const bool from_set_needed = needed([&] {
+                return table.make_streaming_reader(s, semaphore.make_permit(), range,
+                        make_lw_shared<sstables::sstable_set>(table.get_sstable_set()), gc_clock::now());
+            });
+            if (flush) {
+                BOOST_REQUIRE_EQUAL(from_set_needed, single_needed);
+            }
+            return single_needed;
+        };
+        // Each case gets a fresh table holding a single live row.
+        int tables = 0;
+        auto make_table = [&] () -> std::pair<sstring, replica::table*> {
+            auto name = format("test_ks.t{}", tables++);
+            e.execute_cql(format("CREATE TABLE {} (pk int, ck int, v int, w int, m map<int, int>, s int static, PRIMARY KEY (pk, ck))", name)).get();
+            e.execute_cql(format("INSERT INTO {} (pk, ck, v) VALUES (0, 0, 0)", name)).get();
+            auto& table = e.local_db().find_column_family("test_ks", format("t{}", tables - 1));
+            BOOST_REQUIRE(!compaction_needed(table, false));
+            BOOST_REQUIRE(!compaction_needed(table, true));
+            return {name, &table};
+        };
+        for (auto stmt : {"INSERT INTO {} (pk, ck, v) VALUES (0, 1, 1) USING TTL 1000",
+                          "DELETE v FROM {} WHERE pk = 0 AND ck = 0",
+                          "DELETE FROM {} WHERE pk = 0 AND ck = 0",
+                          "DELETE FROM {} WHERE pk = 0 AND ck > 5",
+                          "DELETE FROM {} WHERE pk = 0",
+                          "UPDATE {} SET m = {{1: 1}} WHERE pk = 0 AND ck = 0",
+                          "DELETE s FROM {} WHERE pk = 0"}) {
+            auto [name, table] = make_table();
+            e.execute_cql(fmt::format(fmt::runtime(stmt), name)).get();
+            BOOST_REQUIRE_MESSAGE(compaction_needed(*table, false), stmt);
+            BOOST_REQUIRE_MESSAGE(compaction_needed(*table, true), stmt);
+        }
+        auto [name, table] = make_table();
+        e.execute_cql(format("ALTER TABLE {} DROP w", name)).get();
+        BOOST_REQUIRE(compaction_needed(*table, false));
+
+        // A deletion in one tablet leaves the streams of the other tablets uncompacted.
+        e.execute_cql("CREATE KEYSPACE test_ks_tablets "
+                "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'enabled': true, 'initial': 4}").get();
+        e.execute_cql("CREATE TABLE test_ks_tablets.t (pk int PRIMARY KEY, v int) WITH tablets = {'min_tablet_count': 4}").get();
+        auto& tt = e.local_db().find_column_family("test_ks_tablets", "t");
+        auto ts = tt.schema();
+        const auto tm = e.local_db().get_shared_token_metadata().get();
+        const auto& tmap = tm->tablets().get_tablet_map(ts->id());
+        auto key = [&] (int32_t pk) {
+            return dht::decorate_key(*ts, partition_key::from_single_value(*ts, int32_type->decompose(pk)));
+        };
+        int32_t other = 1;
+        while (tmap.get_tablet_id(key(other).token()) == tmap.get_tablet_id(key(0).token())) {
+            ++other;
+        }
+        e.execute_cql("INSERT INTO test_ks_tablets.t (pk, v) VALUES (0, 0)").get();
+        e.execute_cql(format("INSERT INTO test_ks_tablets.t (pk, v) VALUES ({}, 0)", other)).get();
+        e.execute_cql(format("DELETE FROM test_ks_tablets.t WHERE pk = {}", other)).get();
+        const auto range_of = [&] (int32_t pk) { return dht::partition_range::make_singular(key(pk)); };
+        auto both = dht::partition_range_vector{range_of(0), range_of(other)};
+        if (key(other).less_compare(*ts, key(0))) {
+            std::ranges::reverse(both);
+        }
+        for (bool flush : {false, true}) {
+            if (flush) {
+                tt.flush().get();
+            }
+            BOOST_REQUIRE(!needed([&] { return tt.make_streaming_reader(ts, semaphore.make_permit(), range_of(0), gc_clock::now()); }));
+            BOOST_REQUIRE(needed([&] { return tt.make_streaming_reader(ts, semaphore.make_permit(), range_of(other), gc_clock::now()); }));
+            BOOST_REQUIRE(needed([&] { return tt.make_streaming_reader(ts, semaphore.make_permit(), both, gc_clock::now()); }));
+        }
+        // A reader that can be fast-forwarded may read the other tablet's sstable later.
+        BOOST_REQUIRE(needed([&] {
+            return tt.make_streaming_reader(ts, semaphore.make_permit(), range_of(0), ts->full_slice(), mutation_reader::forwarding::yes, gc_clock::now());
+        }));
+    });
+#endif
 }
 
 BOOST_AUTO_TEST_SUITE_END()
