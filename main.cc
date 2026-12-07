@@ -120,6 +120,7 @@
 #include "service/storage_proxy.hh"
 #include "service/mapreduce_service.hh"
 #include "alternator/controller.hh"
+#include "alternator/export_service.hh"
 #include "alternator/ttl.hh"
 #include "tools/entry_point.hh"
 #include "test/perf/entry_point.hh"
@@ -2620,6 +2621,15 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             sst_loader.start(std::ref(db), std::ref(ss), std::ref(messaging), std::ref(view_builder), std::ref(view_building_worker), std::ref(task_manager), std::ref(sstm), std::ref(sys_dist_ks), dbcfg.streaming_scheduling_group).get();
             auto stop_sst_loader = defer_verbose_shutdown("sstables loader", [&sst_loader] {
                 sst_loader.stop().get();
+            });
+            // Started on every node, whether or not it serves Alternator: the topology coordinator
+            // asks the replicas of a tablet to export it.
+            checkpoint(stop_signal, "starting alternator export service");
+            static sharded<alternator::export_service> alternator_export_service;
+            alternator_export_service.start(std::ref(proxy), std::ref(ss), std::ref(messaging), std::ref(sys_ks)).get();
+            alternator_export_service.invoke_on_all(&alternator::export_service::start).get();
+            auto stop_alternator_export_service = defer_verbose_shutdown("alternator export service", [] {
+                alternator_export_service.stop().get();
             });
             api::set_server_sstables_loader(ctx, sst_loader).get();
             auto stop_sstl_api = defer_verbose_shutdown("sstables loader API", [&ctx] {
