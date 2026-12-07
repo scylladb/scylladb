@@ -325,21 +325,22 @@ modification_statement::do_execute(query_processor& qp, service::query_state& qs
         result->add_warning(std::move(warning));
     }
 
-    auto&& table = s->table();
+    // The table may have been dropped during the write.
+    const replica::table* table = s->maybe_table();
 
-    if (keys_size_one && _may_use_token_aware_routing) {
+    if (table && keys_size_one && _may_use_token_aware_routing) {
         if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V2_EXPERIMENTAL)) {
             // We only return routing information for EXECUTE requests.
             // They will carry a tablet version block; QUERY reqeuests
             // will not.
             if (options.get_tablet_version_block().has_value()) {
-                auto tablet_info_v2 = table.tablet_routing_info_v2_for(token, *options.get_tablet_version_block());
+                auto tablet_info_v2 = table->tablet_routing_info_v2_for(token, *options.get_tablet_version_block());
                 if (tablet_info_v2) {
                     result->add_tablet_info_v2(std::move(*tablet_info_v2));
                 }
             }
         } else if (qs.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V1)) {
-            auto tablet_info = table.tablet_routing_info_for(token, qs.get_client_state().get_original_shard());
+            auto tablet_info = table->tablet_routing_info_for(token, qs.get_client_state().get_original_shard());
             if (tablet_info.has_value()) {
                 result->add_tablet_info(std::move(*tablet_info));
             }
