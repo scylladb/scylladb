@@ -274,8 +274,9 @@ if(NOT TARGET libdeflate::libdeflate)
   endif()
 endif()
 # The ClockBound client library is found through the config files Conan
-# generates.
-find_package(clockbound REQUIRED CONFIG)
+# generates. No distribution packages it, so a build without Conan goes on
+# without it, leaving out the clockbound lease clock source (HAVE_CLOCKBOUND).
+find_package(clockbound CONFIG)
 find_package(libxcrypt REQUIRED)
 find_package(p11-kit REQUIRED)
 find_package(Snappy REQUIRED)

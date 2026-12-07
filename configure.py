@@ -912,6 +912,11 @@ if args.help:
 if args.skip_conan and args.install_dependencies_only:
     arg_parser.error('--no-conan and --install-dependencies-only are mutually exclusive')
 
+# libclockbound, the ClockBound client library, is in conanfile.py, but no
+# distribution packages it. So --no-conan builds without it when the system
+# has none, leaving out the clockbound lease clock source (HAVE_CLOCKBOUND).
+have_clockbound = not args.skip_conan or have_pkg('clockbound')
+
 PROFILES_LIST_FILE_NAME = "coverage_sources.list"
 
 outdir = args.build_dir
@@ -1449,7 +1454,6 @@ scylla_core = (['message/messaging_service.cc',
                 'service/raft/group0_voter_handler.cc',
                 'service/raft/raft_sys_table_storage.cc',
                 'service/raft/bounded_clock_adjtimex.cc',
-                'service/raft/bounded_clock_clockbound.cc',
                 'serializer.cc',
                 'release.cc',
                 'service/raft/raft_metrics.cc',
@@ -1478,6 +1482,7 @@ scylla_core = (['message/messaging_service.cc',
                 'vector_search/truststore.cc'
                 ] + [Antlr3Grammar('cql3/Cql.g')] \
                   + scylla_raft_core
+                  + (['service/raft/bounded_clock_clockbound.cc'] if have_clockbound else [])
                )
 
 api = ['api/api.cc',
@@ -2954,7 +2959,7 @@ pkgs.append('lua53' if have_pkg('lua53') else 'lua')
 if args.skip_conan:
     # The system's versions of the libraries that conanfile.py requires,
     # whatever their version.
-    pkgs += conan_system_libraries()
+    pkgs += [lib for lib in conan_system_libraries() if lib != 'clockbound' or have_clockbound]
 
 
 libs = ' '.join([maybe_static(args.staticyamlcpp, '-lyaml-cpp'), '-latomic', '-lz', '-lsnappy', '-lcrypto',
@@ -3816,6 +3821,8 @@ def create_build_system(args):
         mode_config['per_src_extra_cxxflags']['release.cc'] = ' '.join(get_release_cxxflags(scylla_product, scylla_version, scylla_release))
         for src in cpp_jwt_encryption_sources:
             mode_config['per_src_extra_cxxflags'][src] = '-DCPP_JWT_USE_VENDORED_NLOHMANN_JSON'
+        if have_clockbound:
+            mode_config['per_src_extra_cxxflags']['service/strong_consistency/groups_manager.cc'] = '-DHAVE_CLOCKBOUND'
 
     prepare_advanced_optimizations(modes=modes, build_modes=build_modes, args=args)
 

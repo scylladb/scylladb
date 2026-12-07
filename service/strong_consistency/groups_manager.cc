@@ -283,9 +283,13 @@ groups_manager::groups_manager(netw::messaging_service& ms,
             backend_name = "adjtimex";
             break;
         case source::clockbound:
+#ifdef HAVE_CLOCKBOUND
             _bounded_clock = std::make_unique<service::bounded_clock_clockbound>();
             backend_name = "clockbound";
             break;
+#else
+            throw std::runtime_error("Failed to open ClockBound context: Scylla was built without libclockbound");
+#endif
         }
         // Log once per node (not once per shard) now that the backend has been
         // successfully constructed, so the line records a backend that is in use.
