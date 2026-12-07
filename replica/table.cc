@@ -941,6 +941,13 @@ private:
         return trinfo && trinfo->transition == locator::tablet_transition_kind::repair;
     }
 
+    // True if the tablet is being streamed into this replica by a tablet transition.
+    bool is_streaming_target(locator::tablet_id tid) const {
+        auto trinfo = tablet_map().get_tablet_transition_info(tid);
+        return trinfo && trinfo->stage == locator::tablet_transition_stage::streaming
+                && trinfo->pending_replica == locator::tablet_replica{_my_host_id, this_shard_id()};
+    }
+
     repair_classifier_func make_repair_sstable_classifier_func() const {
         return [this] (const sstables::shared_sstable& sst, int64_t sstables_repaired_at) {
             bool is_repaired = repair::is_repaired(sstables_repaired_at, sst);
@@ -1465,7 +1472,13 @@ future<> tablet_storage_group_manager::split_all_storage_groups(tasks::task_info
 
     co_await utils::get_local_injector().inject("split_storage_groups_wait", utils::wait_for_message{std::chrono::minutes{5}}, false);
 
-    co_await for_each_storage_group_gently([opt, tablet_split_task_info] (storage_group& storage_group) {
+    co_await for_each_storage_group_gently([this, opt, tablet_split_task_info] (storage_group& storage_group) {
+        // Streaming hands its sstables over to compaction only when it completes, so the tablet
+        // can't become split-ready before that. The split monitor retries.
+        if (auto tid = locator::tablet_id(storage_group.main_compaction_group()->group_id()); is_streaming_target(tid)) {
+            tlogger.debug("Not splitting tablet {} of {}.{} yet: it is being streamed", tid, schema()->ks_name(), schema()->cf_name());
+            return make_ready_future<>();
+        }
         return storage_group.split(opt, tablet_split_task_info);
     });
 }
