@@ -2923,6 +2923,45 @@ SEASTAR_THREAD_TEST_CASE(test_schema_changes) {
     });
 }
 
+// Elements written from their parts must serialize exactly like the cells they replace.
+SEASTAR_THREAD_TEST_CASE(test_collection_writer_from_parts) {
+    const auto a = to_bytes("a"), b = to_bytes("b"), c = to_bytes("c"), d = to_bytes("d"), e = to_bytes("e"), f = to_bytes("f"), g = to_bytes("g"),
+            value = to_bytes("value");
+    // Large enough to span several fragments, as a value read from an sstable may.
+    const auto large = bytes(300 * 1024, 'x');
+    const auto large_fragmented = managed_bytes(large);
+    size_t fragments = 0;
+    for (bytes_view frag : fragment_range(managed_bytes_view(large_fragmented))) {
+        fragments += !frag.empty();
+    }
+    BOOST_REQUIRE_GT(fragments, 1);
+    // The buffer type the sstable reader passes.
+    const auto large_buffer = fragmented_temporary_buffer(reinterpret_cast<const char*>(large.data()), large.size());
+    BOOST_REQUIRE_GT(std::distance(large_buffer.begin(), large_buffer.end()), 1);
+    const auto expiry = gc_clock::time_point(gc_clock::duration(1000));
+    const auto ttl = gc_clock::duration(100);
+    const auto tomb = tombstone(5, expiry);
+    collection_mutation_writer from_cells(tomb);
+    from_cells.push_back(bytes_view(a), atomic_cell::make_live(*bytes_type, 1, bytes_view(value), atomic_cell::collection_member::yes));
+    from_cells.push_back(bytes_view(b), atomic_cell::make_live(*bytes_type, 2, bytes_view(value), expiry, ttl, atomic_cell::collection_member::yes));
+    from_cells.push_back(bytes_view(c), atomic_cell::make_dead(3, expiry));
+    from_cells.push_back(bytes_view(d), atomic_cell::make_live(*bytes_type, 4, bytes_view(), atomic_cell::collection_member::yes));
+    from_cells.push_back(bytes_view(e), atomic_cell::make_live(*bytes_type, 5, bytes_view(large), atomic_cell::collection_member::yes));
+    from_cells.push_back(bytes_view(f), atomic_cell::make_live(*bytes_type, 6, bytes_view(large), atomic_cell::collection_member::yes));
+    from_cells.push_back(bytes_view(g), atomic_cell::make_live(*bytes_type, 7, bytes_view(), expiry, ttl, atomic_cell::collection_member::yes));
+    collection_mutation_writer from_parts(tomb);
+    from_parts.push_back_live(bytes_view(a), 1, single_fragment_range(bytes_view(value)), gc_clock::duration::zero(), gc_clock::time_point());
+    from_parts.push_back_live(bytes_view(b), 2, single_fragment_range(bytes_view(value)), ttl, expiry);
+    from_parts.push_back_dead(bytes_view(c), 3, expiry);
+    from_parts.push_back_live(bytes_view(d), 4, single_fragment_range(bytes_view()), gc_clock::duration::zero(), gc_clock::time_point());
+    from_parts.push_back_live(bytes_view(e), 5, fragment_range(managed_bytes_view(large_fragmented)), gc_clock::duration::zero(), gc_clock::time_point());
+    from_parts.push_back_live(bytes_view(f), 6, fragmented_temporary_buffer::view(large_buffer), gc_clock::duration::zero(), gc_clock::time_point());
+    from_parts.push_back_live(bytes_view(g), 7, single_fragment_range(bytes_view()), ttl, expiry);
+    const auto expected = std::move(from_cells).finish();
+    const auto actual = std::move(from_parts).finish();
+    BOOST_REQUIRE(managed_bytes(collection_mutation_view(actual).data) == managed_bytes(collection_mutation_view(expected).data));
+}
+
 SEASTAR_THREAD_TEST_CASE(test_collection_compaction) {
     auto key = to_bytes("key");
     auto value = data_value(to_bytes("value"));

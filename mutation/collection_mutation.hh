@@ -168,6 +168,38 @@ public:
         push_back(std::move(kv.first), std::move(kv.second));
     }
 
+    // Writes a live cell from its parts, sparing the caller a temporary atomic_cell per element.
+    // A zero ttl means the cell does not expire, and expiry is ignored.
+    template <FragmentRange Buffer>
+    void push_back_live(managed_bytes_view key, api::timestamp_type timestamp, const Buffer& value,
+            gc_clock::duration ttl, gc_clock::time_point expiry) {
+        write_size(key.size());
+        _out.write(key);
+        const bool expiring = ttl != gc_clock::duration::zero();
+        const size_t header_size = expiring ? atomic_cell_type::live_expiring_serialized_size(0) : atomic_cell_type::live_serialized_size(0);
+        write_size(header_size + value.size_bytes());
+        auto header = managed_bytes_mutable_view(bytes_mutable_view(_out.write_place_holder(header_size), header_size));
+        if (expiring) {
+            atomic_cell_type::write_live(header, timestamp, single_fragment_range(bytes_view()), expiry, ttl);
+        } else {
+            atomic_cell_type::write_live(header, timestamp, single_fragment_range(bytes_view()));
+        }
+        for (bytes_view frag : value) {
+            _out.write(frag);
+        }
+        ++_size;
+    }
+
+    // Writes a dead cell, sparing the caller a temporary atomic_cell per element.
+    void push_back_dead(managed_bytes_view key, api::timestamp_type timestamp, gc_clock::time_point deletion_time) {
+        write_size(key.size());
+        _out.write(key);
+        const size_t size = atomic_cell_type::dead_serialized_size();
+        write_size(size);
+        atomic_cell_type::write_dead(managed_bytes_mutable_view(bytes_mutable_view(_out.write_place_holder(size), size)), timestamp, deletion_time);
+        ++_size;
+    }
+
     collection_mutation finish() &&;
 };
 

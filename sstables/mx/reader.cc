@@ -412,14 +412,11 @@ public:
                     throw_malformed_sstable_exception(format("attempted to read multi-cell column, but expected type was {}", o.name()));
                 }
             ));
-            auto ac = is_deleted ? atomic_cell::make_dead(timestamp, local_deletion_time)
-                                 : make_atomic_cell(*column_def.type,
-                                                    timestamp,
-                                                    value,
-                                                    ttl,
-                                                    local_deletion_time,
-                                                    atomic_cell::collection_member::yes);
-            _cm->push_back(cell_path, std::move(ac));
+            if (is_deleted) {
+                _cm->push_back_dead(cell_path, timestamp, local_deletion_time);
+            } else {
+                _cm->push_back_live(cell_path, timestamp, value, ttl, local_deletion_time);
+            }
         } else {
             auto ac = is_deleted ? atomic_cell::make_dead(timestamp, local_deletion_time)
                                  : make_atomic_cell(*column_def.type, timestamp, value, ttl, local_deletion_time,
