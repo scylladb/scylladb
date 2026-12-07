@@ -33,9 +33,12 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/fstream.hh>
 #include <seastar/core/metrics.hh>
+#include <seastar/core/gate.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/all.hh>
 #include <vector>
+#include <unordered_set>
+#include <ranges>
 #include <cfloat>
 #include <filesystem>
 #include <array>
@@ -96,6 +99,10 @@ public:
     bool finished = false;
     // Held by the handlers of the requests of the stream operation, on the shard they run on.
     seastar::gate handlers;
+    // Engaged if the received sstables are collected here instead of being added to the table.
+    std::optional<std::vector<sstables::shared_sstable>> outside_table;
+    // With outside_table: the files which arrived on this shard, deleted if the stream fails.
+    std::vector<std::pair<sstables::shared_sstable, sstables::component_type>> received_files;
     void check_valid_stream();
 };
 
@@ -107,9 +114,12 @@ void tablet_stream_status::check_valid_stream() {
 
 static thread_local std::unordered_map<file_stream_id, lw_shared_ptr<tablet_stream_status>> tablet_streams;
 
-future<> mark_tablet_stream_start(file_stream_id ops_id) {
-    return seastar::smp::invoke_on_all([ops_id] {
+future<> mark_tablet_stream_start(file_stream_id ops_id, keep_outside_table keep) {
+    return seastar::smp::invoke_on_all([ops_id, keep] {
         auto status = make_lw_shared<tablet_stream_status>();
+        if (keep) {
+            status->outside_table.emplace();
+        }
         tablet_streams.emplace(ops_id, status);
     });
 }
@@ -124,7 +134,10 @@ future<> mark_tablet_stream_done(file_stream_id ops_id) {
         tablet_streams.erase(it);
         if (status) {
             status->finished = true;
-            co_await status->handlers.close();
+            // receive_tablet_stream() closes it earlier for a stream which keeps its sstables.
+            if (!status->handlers.is_closed()) {
+                co_await status->handlers.close();
+            }
         }
     });
 }
@@ -140,9 +153,9 @@ lw_shared_ptr<tablet_stream_status> get_tablet_stream(file_stream_id ops_id) {
     return status;
 }
 
-static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::database& db, db::view::view_building_worker& vbw, table_id id, sstables::sstable_state state, sstables::entry_descriptor desc, seastar::shard_id shard) {
+static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::database& db, db::view::view_building_worker& vbw, table_id id, sstables::sstable_state state, sstables::entry_descriptor desc, seastar::shard_id shard, keep_outside_table keep) {
     auto& sharded_vbw = vbw.container();
-    co_await db.container().invoke_on(shard, [&sharded_vbw, id, desc, state, ops_id] (replica::database& db) -> future<> {
+    co_await db.container().invoke_on(shard, [&sharded_vbw, id, desc, state, ops_id, keep] (replica::database& db) -> future<> {
         replica::table& t = db.find_column_family(id);
         // The guard has to be taken in the same continuation as the lookup: `t` is a bare
         // reference that nothing pins, and a concurrent DROP destroys the table across the
@@ -160,6 +173,16 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
         // registry entry — the registry entry is still in "creating" state at this point,
         // as left by clone() on the caller side.
         co_await sst->load(sharder, cfg);
+        if (keep) {
+            const auto stream = tablet_streams.find(ops_id);
+            if (stream == tablet_streams.end()) {
+                // The receiver took its list already, nobody would delete the sstable.
+                co_await sst->unlink();
+                throw std::runtime_error(format("stream_sstables[{}] The stream has finished already", ops_id));
+            }
+            stream->second->outside_table->push_back(std::move(sst));
+            co_return;
+        }
         // Held back from compaction until the streaming of the tablet completes.
         // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
         const bool defer_compaction = state == sstables::sstable_state::normal;
@@ -332,7 +355,7 @@ future<> stream_blob_handler(replica::database& db,
         blogger.debug("fstream[{}] Follower started peer={} file={}",
                 meta.ops_id, from, meta.filename);
 
-        auto [f, out] = co_await create_output(db, meta);
+        auto [f, out] = co_await create_output(db, meta, keep_outside_table(bool(status->outside_table)));
         finish = std::move(f);
         fstream.emplace(std::move(out));
 
@@ -502,7 +525,7 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
         rpc::sink<streaming::stream_blob_cmd_data> sink,
         rpc::source<streaming::stream_blob_cmd_data> source) {
 
-    co_await stream_blob_handler(db, ms, std::move(from), meta, std::move(sink), std::move(source), [&vbw] (replica::database& db, const streaming::stream_blob_meta& meta) -> future<output_result> {
+    co_await stream_blob_handler(db, ms, std::move(from), meta, std::move(sink), std::move(source), [&vbw] (replica::database& db, const streaming::stream_blob_meta& meta, keep_outside_table keep) -> future<output_result> {
         auto foptions = file_open_options();
         foptions.sloppy_size = true;
         foptions.extent_allocation_size_hint = 32 << 20;
@@ -526,9 +549,12 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
                 throw std::runtime_error(fmt::format("Cannot stream blob in {}.{}: file={}: {}", schema->ks_name(), schema->cf_name(), meta.filename, desc_result.error()));
             }
             auto sstable_sink = sstables::create_stream_sink(table.schema(), sstm, table.get_table_storage(), sstable_state(meta), *desc_result, cfg);
+            const auto received = keep ? sstm.make_sstable(table.schema(), table.get_table_storage(), desc_result->generation, desc_result->sid,
+                    sstable_state(meta), desc_result->version, desc_result->format) : sstables::shared_sstable();
+            const auto type = desc_result->component == sstables::component_type::TOC ? sstables::component_type::TemporaryTOC : desc_result->component;
             auto out = co_await sstable_sink->output(foptions, stream_options);
             co_return output_result{
-                [sstable_sink = std::move(sstable_sink), &meta, &db, &vbw](store_result res) -> future<> {
+                [sstable_sink = std::move(sstable_sink), &meta, &db, &vbw, keep, received, type](store_result res) -> future<> {
                     if (res != store_result::ok) {
                         co_await sstable_sink->abort();
                         co_return;
@@ -538,12 +564,20 @@ future<> stream_blob_handler(replica::database& db, db::view::view_building_work
                     // by comparing digests if available.
                     co_await sstable_sink->validate_integrity();
 
+                    if (received) {
+                        const auto stream = tablet_streams.find(meta.ops_id);
+                        if (stream == tablet_streams.end()) {
+                            throw std::runtime_error(format("stream_sstables[{}] The stream has finished already", meta.ops_id));
+                        }
+                        stream->second->received_files.emplace_back(received, type);
+                    }
+
                     auto sst = co_await sstable_sink->close();
                     if (sst) {
                         blogger.debug("stream_sstables[{}] Loading sstable {} on shard {}", meta.ops_id, sst->toc_filename(), meta.dst_shard_id);
                         auto desc = sst->get_descriptor(sstables::component_type::TOC);
                         sst = {};
-                        co_await load_sstable_for_tablet(meta.ops_id, db, vbw, meta.table, sstable_state(meta), std::move(desc), meta.dst_shard_id);
+                        co_await load_sstable_for_tablet(meta.ops_id, db, vbw, meta.table, sstable_state(meta), std::move(desc), meta.dst_shard_id, keep);
                     }
                 },
                 std::move(out)
@@ -990,6 +1024,7 @@ future<stream_files_response> clone_sstable_handler(replica::database& db, db::v
     // Keeps the stream operation from ending before this handler does.
     auto status = get_tablet_stream(req.ops_id);
     auto stream_op = status->handlers.hold();
+    const keep_outside_table keep(bool(status->outside_table));
 
     // Reuse the "stream_mutation_fragments" injection point so all existing
     // tablet-migration tests work for object-storage tables without
@@ -1040,24 +1075,56 @@ future<stream_files_response> clone_sstable_handler(replica::database& db, db::v
     auto desc = co_await orig_sst->clone(new_gen, /*leave_unsealed=*/true, /*may_use_reference_sharing=*/use_reference_sharing);
     blogger.debug("stream_sstables[{}] Cloned {} -> {} on destination using {}", req.ops_id, generation, new_gen,
         use_reference_sharing ? "reference sharing" : "server-side copy");
-    co_await load_sstable_for_tablet(req.ops_id, db, vbw, req.table, state, std::move(desc), req.dst_shard_id);
+    co_await load_sstable_for_tablet(req.ops_id, db, vbw, req.table, state, std::move(desc), req.dst_shard_id, keep);
     co_return resp;
 }
 
-// Runs on the node which receives the files. Registers the stream, calls stream_from_source(), which makes
-// the source send the files and resolves when the source is done, and unregisters the stream.
-static future<> receive_tablet_stream(file_stream_id ops_id, noncopyable_function<future<>()> stream_from_source) {
+future<std::vector<sstables::shared_sstable>> receive_tablet_stream(file_stream_id ops_id, keep_outside_table keep, noncopyable_function<future<>()> stream_from_source) {
+    std::vector<sstables::shared_sstable> outside_table;
     std::exception_ptr error;
     try {
-        co_await mark_tablet_stream_start(ops_id);
+        co_await mark_tablet_stream_start(ops_id, keep);
         co_await stream_from_source();
     } catch (...) {
         error = std::current_exception();
     }
+    if (keep) {
+        // The handlers finish on all shards first: the files of one sstable may have arrived
+        // on several, and a handler adds its sstable to the list of this shard.
+        co_await smp::invoke_on_all([ops_id, failed = bool(error)] -> future<> {
+            if (const auto it = tablet_streams.find(ops_id); it != tablet_streams.end()) {
+                const auto status = it->second;
+                // So that a handler which still receives a file gives up.
+                status->finished = failed;
+                co_await status->handlers.close();
+            }
+        });
+        if (const auto it = tablet_streams.find(ops_id); it != tablet_streams.end()) {
+            outside_table = std::exchange(*it->second->outside_table, {});
+        }
+    }
+    if (error && keep) {
+        const auto whole = outside_table | std::views::transform(&sstables::sstable::generation) | std::ranges::to<std::unordered_set>();
+        // The temporary TOC stays, so that the next start deletes whatever is left.
+        co_await smp::invoke_on_all([ops_id, &whole] -> future<> {
+            if (const auto it = tablet_streams.find(ops_id); it != tablet_streams.end()) {
+                const auto status = it->second;
+                for (const auto& [sst, type] : status->received_files) {
+                    if (type != sstables::component_type::TemporaryTOC && !whole.contains(sst->generation())) {
+                        co_await sst->unlink_component(type);
+                    }
+                }
+            }
+        });
+    }
     co_await mark_tablet_stream_done(ops_id);
     if (error) {
+        for (auto& sst : outside_table) {
+            co_await sst->unlink();
+        }
         std::rethrow_exception(error);
     }
+    co_return outside_table;
 }
 
 future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id,
@@ -1071,7 +1138,7 @@ future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id,
         service::frozen_topology_guard topo_guard,
         stream_reason reason) {
     stream_files_response resp;
-    co_await receive_tablet_stream(ops_id, [&] () -> future<> {
+    co_await receive_tablet_stream(ops_id, keep_outside_table::no, [&] () -> future<> {
         streaming::stream_files_request req;
         req.ops_id = ops_id;
         req.keyspace_name = table.schema()->ks_name();

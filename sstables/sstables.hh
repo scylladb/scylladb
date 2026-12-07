@@ -745,6 +745,9 @@ public:
     long use_count() const noexcept {
         return _refcount;
     }
+
+    // Deletes one component file. For an sstable which wasn't loaded, so has no list of its components.
+    future<> unlink_component(component_type type) noexcept;
 private:
     // Number of shared_sstable references to this sstable; see intrusive_ptr_add_ref()/intrusive_ptr_release()
     long _refcount = 0;
@@ -788,8 +791,6 @@ private:
     void write_digest(uint32_t full_checksum);
 
     future<file> new_sstable_component_file(const io_error_handler& error_handler, component_type f, open_flags flags, file_open_options options = {}) const noexcept;
-
-    future<> unlink_component(component_type type) noexcept;
 
     future<file_writer> make_component_file_writer(component_type c, file_output_stream_options options,
             open_flags oflags = sstable_write_open_flags) noexcept;

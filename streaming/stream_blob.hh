@@ -17,6 +17,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/rpc/rpc_types.hh>
 #include <seastar/util/noncopyable_function.hh>
+#include <seastar/util/bool_class.hh>
 #include "utils/UUID.hh"
 #include "utils/chunked_vector.hh"
 #include "dht/i_partitioner.hh"
@@ -26,6 +27,7 @@
 #include "service/topology_guard.hh"
 #include "streaming/stream_reason.hh"
 #include "sstables/open_info.hh"
+#include "sstables/shared_sstable.hh"
 
 #include <fmt/core.h>
 #include <fmt/ostream.h>
@@ -130,7 +132,9 @@ enum class store_result {
 using stream_blob_source_fn = noncopyable_function<future<input_stream<char>>(const file_input_stream_options&)>;
 using stream_blob_finish_fn = noncopyable_function<future<>(store_result)>;
 using output_result = std::tuple<stream_blob_finish_fn, output_stream<char>>;
-using stream_blob_create_output_fn = noncopyable_function<future<output_result>(replica::database&, const streaming::stream_blob_meta&)>;
+// Whether the receiver of a stream keeps the received sstables outside the table.
+using keep_outside_table = bool_class<struct keep_outside_table_tag>;
+using stream_blob_create_output_fn = noncopyable_function<future<output_result>(replica::database&, const streaming::stream_blob_meta&, keep_outside_table)>;
 
 struct stream_blob_info {
     sstring filename;
@@ -222,6 +226,16 @@ future<stream_files_response> clone_sstable_handler(replica::database& db, db::v
 // Ask the src node to stream sstables to dst node for table in the given token range using TABLET_STREAM_FILES verb.
 future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id, replica::table& table, const dht::token_range& range, const locator::host_id& src, const locator::host_id& dst, seastar::shard_id dst_shard_id, netw::messaging_service& ms, abort_source& as, service::frozen_topology_guard topo_guard, stream_reason reason);
 
+// Runs on the node which receives the files. Registers the stream `ops_id`, calls stream_from_source(),
+// which makes the source send the files and resolves when the source is done, and unregisters
+// the stream.
+//
+// With keep_outside_table::yes the received sstables are not added to the table but returned. They are
+// unsealed, so unless the caller seals them a restart deletes them. If stream_from_source() fails, they
+// are deleted. The source has to send the files to the shard which calls this. Without it the result
+// is empty.
+future<std::vector<sstables::shared_sstable>> receive_tablet_stream(file_stream_id ops_id, keep_outside_table keep, noncopyable_function<future<>()> stream_from_source);
+
 // Exposed for testability
 future<size_t> tablet_stream_files(netw::messaging_service& ms,
     std::list<stream_blob_info> sources,
@@ -238,7 +252,7 @@ uint64_t get_tablet_streaming_total_incoming_bytes(stream_reason reason);
 void register_tablet_streaming_metrics(seastar::metrics::metric_groups& metrics);
 
 
-future<> mark_tablet_stream_start(file_stream_id);
+future<> mark_tablet_stream_start(file_stream_id, keep_outside_table keep = keep_outside_table::no);
 future<> mark_tablet_stream_done(file_stream_id);
 
 }

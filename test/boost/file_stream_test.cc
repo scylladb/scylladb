@@ -9,6 +9,7 @@
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/s3_fixture.hh"
 #include "test/lib/cql_assertions.hh"
+#include "test/lib/eventually.hh"
 #include "test/lib/exception_utils.hh"
 #include "streaming/stream_blob.hh"
 #include "message/messaging_service.hh"
@@ -26,6 +27,10 @@
 #include "test/lib/test_utils.hh"
 #include "test/lib/gcs_fixture.hh"
 
+#include <filesystem>
+#include <ranges>
+#include <set>
+#include <fmt/ranges.h>
 #include <boost/lexical_cast.hpp>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/test_fixture.hh>
@@ -118,7 +123,7 @@ do_test_file_stream(replica::database& db, netw::messaging_service& ms, std::vec
                     return global_ms.local().register_stream_blob([&](const rpc::client_info& cinfo, streaming::stream_blob_meta meta, rpc::source<streaming::stream_blob_cmd_data> source) {
                         const auto& from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
                         auto sink = global_ms.local().make_sink_for_stream_blob(source);
-                        (void)stream_blob_handler(global_db.local(), global_ms.local(), from, meta, sink, source, [&suffix](auto&, const streaming::stream_blob_meta& meta) -> future<output_result> {
+                        (void)stream_blob_handler(global_db.local(), global_ms.local(), from, meta, sink, source, [&suffix](auto&, const streaming::stream_blob_meta& meta, streaming::keep_outside_table) -> future<output_result> {
                             auto path = meta.filename + suffix;
                             auto f = co_await open_file_dma(path, open_flags::wo|open_flags::create);
                             auto out = co_await make_file_output_stream(std::move(f));
@@ -239,7 +244,7 @@ do_test_sstable_stream(cql_test_env& env, compress_sstable compress, std::functi
                     return global_ms.local().register_stream_blob([&global_db, &global_ms](const rpc::client_info& cinfo, streaming::stream_blob_meta meta, rpc::source<streaming::stream_blob_cmd_data> source) {
                         const auto& from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
                         auto sink = global_ms.local().make_sink_for_stream_blob(source);
-                        (void)stream_blob_handler(global_db.local(), global_ms.local(), from, meta, sink, source, [](auto&, const streaming::stream_blob_meta& meta) -> future<output_result> {
+                        (void)stream_blob_handler(global_db.local(), global_ms.local(), from, meta, sink, source, [](auto&, const streaming::stream_blob_meta& meta, streaming::keep_outside_table) -> future<output_result> {
                             auto path = meta.filename;
                             auto f = co_await open_file_dma(path, open_flags::wo|open_flags::create);
                             auto out = co_await make_file_output_stream(std::move(f));
@@ -847,6 +852,179 @@ SEASTAR_THREAD_TEST_CASE(test_stream_files_picked_by_caller) {
         BOOST_REQUIRE(asked);
         BOOST_REQUIRE_EQUAL(resp.stream_bytes, 0);
     }).get();
+}
+
+SEASTAR_THREAD_TEST_CASE(test_sstable_stream_kept_outside_table) {
+    cql_test_config cfg;
+    cfg.ms_listen = true;
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& db = env.local_db();
+        auto& ms = env.get_messaging_service().local();
+        auto& vbw = env.view_building_worker();
+        auto& global_db = db.container();
+        auto& global_ms = ms.container();
+        smp::invoke_on_all([&global_db, &vbw, &global_ms] {
+            return global_ms.local().register_stream_blob([&global_db, &vbw, &global_ms](const rpc::client_info& cinfo, streaming::stream_blob_meta meta, rpc::source<streaming::stream_blob_cmd_data> source) {
+                const auto& from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+                auto sink = global_ms.local().make_sink_for_stream_blob(source);
+                (void)stream_blob_handler(global_db.local(), vbw.local(), global_ms.local(), from, meta, sink, source).handle_exception([sink, source, ms = global_ms.local().shared_from_this()] (std::exception_ptr eptr) {
+                    testlog.warn("Failed to run stream blob handler: {}", eptr);
+                });
+                return make_ready_future<rpc::sink<streaming::stream_blob_cmd_data>>(sink);
+            });
+        }).get();
+
+        env.execute_cql("CREATE KEYSPACE ks_outside WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'initial': 1};").get();
+        env.execute_cql("CREATE TABLE ks_outside.cf (pk text PRIMARY KEY, v int);").get();
+        for (int i = 0; i < 10; i++) {
+            env.execute_cql(format("INSERT INTO ks_outside.cf (pk, v) VALUES ('key_{}', {});", i, i * 10)).get();
+        }
+        auto& table = db.find_column_family("ks_outside", "cf");
+        table.flush().get();
+        const auto schema = table.schema();
+        table.disable_auto_compaction().get();
+        const auto before = table.get_sstables()->size();
+        BOOST_REQUIRE_GT(before, 0);
+
+        streaming::stream_files_request req;
+        req.ops_id = streaming::file_stream_id::create_random_id();
+        req.keyspace_name = schema->ks_name();
+        req.table_name = schema->cf_name();
+        req.table = schema->id();
+        req.range = dht::token_range::make_open_ended_both_sides();
+        req.targets = {streaming::node_and_shard{db.get_token_metadata().get_my_id(), this_shard_id()}};
+        req.topo_guard = service::null_topology_guard;
+
+        // The table streams its sstables to itself. They come back to the caller, and the
+        // table doesn't get a second copy.
+        auto received = streaming::receive_tablet_stream(req.ops_id, streaming::keep_outside_table::yes, [&] () -> future<> {
+            co_await streaming::tablet_stream_files_handler(db, ms, req, {});
+        }).get();
+        BOOST_REQUIRE_EQUAL(received.size(), before);
+        BOOST_REQUIRE_EQUAL(table.get_sstables()->size(), before);
+        for (auto& sst : received) {
+            sst->unlink().get();
+        }
+
+        // Without the flag the table gets them.
+        req.ops_id = streaming::file_stream_id::create_random_id();
+        received = streaming::receive_tablet_stream(req.ops_id, streaming::keep_outside_table::no, [&] () -> future<> {
+            co_await streaming::tablet_stream_files_handler(db, ms, req, {});
+        }).get();
+        BOOST_REQUIRE(received.empty());
+        BOOST_REQUIRE_EQUAL(table.get_sstables()->size(), 2 * before);
+
+        // With the flag, a stream which fails after the files arrived leaves nothing behind.
+        const auto dir = std::filesystem::path((*table.get_sstables()->begin())->toc_filename().format()).parent_path();
+        auto count_files = [&] {
+            return std::ranges::distance(std::filesystem::directory_iterator(dir), std::filesystem::directory_iterator());
+        };
+        const auto files_before = count_files();
+        req.ops_id = streaming::file_stream_id::create_random_id();
+        BOOST_REQUIRE_EXCEPTION(streaming::receive_tablet_stream(req.ops_id, streaming::keep_outside_table::yes, [&] () -> future<> {
+            co_await streaming::tablet_stream_files_handler(db, ms, req, {});
+            BOOST_REQUIRE_GT(count_files(), files_before);
+            throw std::runtime_error("the source failed");
+        }).get(), std::runtime_error, exception_predicate::message_equals("the source failed"));
+        BOOST_REQUIRE_EQUAL(table.get_sstables()->size(), 2 * before);
+        BOOST_REQUIRE_EQUAL(count_files(), files_before);
+
+        smp::invoke_on_all([&global_ms] {
+            return global_ms.local().unregister_stream_blob();
+        }).get();
+    }, cfg).get();
+}
+
+// A stream which fails in the middle of an sstable leaves only its temporary TOC behind,
+// which makes the next start delete whatever is left of it.
+SEASTAR_THREAD_TEST_CASE(test_sstable_stream_kept_outside_table_fails_midway) {
+    cql_test_config cfg;
+    cfg.ms_listen = true;
+    do_with_cql_env_thread([] (cql_test_env& env) {
+        sstables::scoped_no_abort_on_malformed_sstable_error no_abort;
+        auto& db = env.local_db();
+        auto& ms = env.get_messaging_service().local();
+        auto& vbw = env.view_building_worker();
+        auto& global_db = db.container();
+        auto& global_ms = ms.container();
+        smp::invoke_on_all([&global_db, &vbw, &global_ms] {
+            return global_ms.local().register_stream_blob([&global_db, &vbw, &global_ms](const rpc::client_info& cinfo, streaming::stream_blob_meta meta, rpc::source<streaming::stream_blob_cmd_data> source) {
+                const auto& from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+                auto sink = global_ms.local().make_sink_for_stream_blob(source);
+                (void)stream_blob_handler(global_db.local(), vbw.local(), global_ms.local(), from, meta, sink, source).handle_exception([sink, source, ms = global_ms.local().shared_from_this()] (std::exception_ptr eptr) {
+                    testlog.warn("Failed to run stream blob handler: {}", eptr);
+                });
+                return make_ready_future<rpc::sink<streaming::stream_blob_cmd_data>>(sink);
+            });
+        }).get();
+
+        env.execute_cql("CREATE KEYSPACE ks_midway WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} "
+                "AND tablets = {'initial': 1};").get();
+        // From src to dst, so that the received files don't take the names of the sent ones.
+        env.execute_cql("CREATE TABLE ks_midway.src (pk text PRIMARY KEY, v int);").get();
+        env.execute_cql("CREATE TABLE ks_midway.dst (pk text PRIMARY KEY, v int);").get();
+        for (int i = 0; i < 10; i++) {
+            env.execute_cql(format("INSERT INTO ks_midway.src (pk, v) VALUES ('key_{}', {});", i, i * 10)).get();
+        }
+        auto& table = db.find_column_family("ks_midway", "src");
+        table.flush().get();
+        table.disable_auto_compaction().get();
+        auto snapshots = table.take_storage_snapshot(dht::token_range::make_open_ended_both_sides()).get();
+        BOOST_REQUIRE_EQUAL(snapshots.size(), 1);
+        auto& snapshot = snapshots.front();
+        auto& dst = db.find_column_family("ks_midway", "dst");
+        const auto ks_dir = std::filesystem::path(snapshot.sst->toc_filename().format()).parent_path().parent_path();
+        const auto dir = std::ranges::find_if(std::filesystem::directory_iterator(ks_dir), [] (const auto& e) {
+            return e.path().filename().string().starts_with("dst-");
+        })->path();
+        auto list_files = [&] {
+            std::set<std::string> ret;
+            for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+                if (entry.is_regular_file()) {
+                    ret.insert(entry.path().filename().string());
+                }
+            }
+            return ret;
+        };
+        const auto files_before = list_files();
+
+        // The index is corrupt. It is sent after the data file, which has arrived by then.
+        auto permit = db.obtain_reader_permit(table, "test_stream", db::no_timeout, {}).get();
+        std::list<stream_blob_info> files;
+        for (auto& source : sstables::create_stream_sources(snapshot, permit).get()) {
+            auto& info = files.emplace_back();
+            info.filename = source->component_basename();
+            info.fops = file_ops::stream_sstables;
+            const auto type = source->type();
+            auto src = type == index_component_of(snapshot.sst)
+                    ? make_corrupted_sstable_stream_source(std::move(source), snapshot.sst, type)
+                    : std::move(source);
+            info.source = [src = std::move(src)] (const file_input_stream_options& foptions) mutable -> future<input_stream<char>> {
+                co_return co_await src->input(foptions);
+            };
+        }
+        files.back().fops = file_ops::load_sstables;
+
+        const auto ops_id = file_stream_id::create_random_id();
+        const std::vector<node_and_shard> targets{node_and_shard{db.get_token_metadata().get_my_id(), this_shard_id()}};
+        BOOST_REQUIRE_THROW(streaming::receive_tablet_stream(ops_id, streaming::keep_outside_table::yes, [&] () -> future<> {
+            co_await tablet_stream_files(ms, std::move(files), targets, dst.schema()->id(), ops_id,
+                    service::null_topology_guard, stream_reason::snapshot_transfer, false);
+        }).get(), std::exception);
+
+        // The handler of the corrupt file removes it by itself, maybe a moment later.
+        std::set<std::string> left;
+        BOOST_REQUIRE_MESSAGE(eventually_true([&] {
+            left.clear();
+            std::ranges::set_difference(list_files(), files_before, std::inserter(left, left.end()));
+            return std::ranges::all_of(left, [] (const std::string& name) { return name.ends_with("-TOC.txt.tmp"); });
+        }), fmt::format("the failed stream left {}", left));
+
+        smp::invoke_on_all([&global_ms] {
+            return global_ms.local().unregister_stream_blob();
+        }).get();
+    }, cfg).get();
 }
 
 // S3 variants: exercise reading SSTables from object storage.  Corruption
