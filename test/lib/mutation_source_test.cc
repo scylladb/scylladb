@@ -2346,7 +2346,7 @@ public:
                 };
                 // FIXME: generate expiring cells
                 auto cell = _bool_dist(_gen) ? get_live_cell() : get_dead_cell();
-                r.apply(_schema->column_at(kind, cid), std::move(cell));
+                r.apply(*_schema, _schema->column_at(kind, cid), std::move(cell));
             }
         };
 

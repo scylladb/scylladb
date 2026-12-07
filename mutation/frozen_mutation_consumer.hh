@@ -71,12 +71,12 @@ public:
 
     virtual void accept_static_cell(column_id id, atomic_cell cell) override {
         row& r = _static_row.maybe_create();
-        r.append_cell(id, atomic_cell_or_collection(std::move(cell)));
+        r.append_cell(_schema, column_kind::static_column, id, atomic_cell_or_collection(std::move(cell)));
     }
 
     virtual void accept_static_cell(column_id id, collection_mutation collection) override {
         row& r = _static_row.maybe_create();
-        r.append_cell(id, std::move(collection));
+        r.append_cell(_schema, column_kind::static_column, id, std::move(collection));
     }
 
     virtual stop_iteration accept_row_tombstone(range_tombstone rt) override {
@@ -99,12 +99,12 @@ public:
 
     void accept_row_cell(column_id id, atomic_cell cell) override {
         row& r = _current_row->cells();
-        r.append_cell(id, std::move(cell));
+        r.append_cell(_schema, column_kind::regular_column, id, std::move(cell));
     }
 
     virtual void accept_row_cell(column_id id, collection_mutation collection) override {
         row& r = _current_row->cells();
-        r.append_cell(id, std::move(collection));
+        r.append_cell(_schema, column_kind::regular_column, id, std::move(collection));
     }
 
     auto on_end_of_partition() {

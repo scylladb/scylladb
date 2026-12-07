@@ -193,20 +193,20 @@ public:
 
     // Merges cell's value into the row.
     // Weak exception guarantees.
-    void apply(const column_definition& column, const atomic_cell_or_collection& cell, cell_hash_opt hash = cell_hash_opt(),
+    void apply(const schema& s, const column_definition& column, const atomic_cell_or_collection& cell, cell_hash_opt hash = cell_hash_opt(),
             db::large_data_cache_tracker* tracker = nullptr);
 
     // Merges cell's value into the row.
     // Weak exception guarantees.
-    void apply(const column_definition& column, atomic_cell_or_collection&& cell, cell_hash_opt hash = cell_hash_opt(),
+    void apply(const schema& s, const column_definition& column, atomic_cell_or_collection&& cell, cell_hash_opt hash = cell_hash_opt(),
             db::large_data_cache_tracker* tracker = nullptr);
 
     // Monotonic exception guarantees. In case of exception the sum of cell and this remains the same as before the exception.
-    void apply_monotonically(const column_definition& column, atomic_cell_or_collection&& cell, cell_hash_opt hash = cell_hash_opt(),
+    void apply_monotonically(const schema& s, const column_definition& column, atomic_cell_or_collection&& cell, cell_hash_opt hash = cell_hash_opt(),
             db::large_data_cache_tracker* tracker = nullptr);
 
-    // Adds cell to the row. The column must not be already set.
-    void append_cell(column_id id, atomic_cell_or_collection cell);
+    // Adds cell to the row. The column (of `kind` in `s`) must not be already set.
+    void append_cell(const schema& s, column_kind kind, column_id id, atomic_cell_or_collection cell);
 
     // Weak exception guarantees
     void apply(const schema&, column_kind, const row& src);
@@ -391,24 +391,24 @@ public:
 
     // Merges cell's value into the row.
     // Weak exception guarantees.
-    void apply(const column_definition& column, const atomic_cell_or_collection& cell, cell_hash_opt hash = cell_hash_opt()) {
-        maybe_create().apply(column, cell, std::move(hash));
+    void apply(const schema& s, const column_definition& column, const atomic_cell_or_collection& cell, cell_hash_opt hash = cell_hash_opt()) {
+        maybe_create().apply(s, column, cell, std::move(hash));
     }
 
     // Merges cell's value into the row.
     // Weak exception guarantees.
-    void apply(const column_definition& column, atomic_cell_or_collection&& cell, cell_hash_opt hash = cell_hash_opt()) {
-        maybe_create().apply(column, std::move(cell), std::move(hash));
+    void apply(const schema& s, const column_definition& column, atomic_cell_or_collection&& cell, cell_hash_opt hash = cell_hash_opt()) {
+        maybe_create().apply(s, column, std::move(cell), std::move(hash));
     }
 
     // Monotonic exception guarantees. In case of exception the sum of cell and this remains the same as before the exception.
-    void apply_monotonically(const column_definition& column, atomic_cell_or_collection&& cell, cell_hash_opt hash = cell_hash_opt()) {
-        maybe_create().apply_monotonically(column, std::move(cell), std::move(hash));
+    void apply_monotonically(const schema& s, const column_definition& column, atomic_cell_or_collection&& cell, cell_hash_opt hash = cell_hash_opt()) {
+        maybe_create().apply_monotonically(s, column, std::move(cell), std::move(hash));
     }
 
     // Adds cell to the row. The column must not be already set.
-    void append_cell(column_id id, atomic_cell_or_collection cell) {
-        maybe_create().append_cell(id, std::move(cell));
+    void append_cell(const schema& s, column_kind kind, column_id id, atomic_cell_or_collection cell) {
+        maybe_create().append_cell(s, kind, id, std::move(cell));
     }
 
     // Weak exception guarantees

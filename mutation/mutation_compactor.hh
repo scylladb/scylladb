@@ -83,12 +83,12 @@ public:
         _tomb = tomb;
     }
     virtual void collect(column_id id, atomic_cell cell) override {
-        _row.apply(_schema.column_at(_kind, id), std::move(cell));
+        _row.apply(_schema, _schema.column_at(_kind, id), std::move(cell));
     }
     virtual void collect(column_id id, collection_mutation mut) override {
         if (!collection_mutation_view(mut).empty()) {
             const auto& cdef = _schema.column_at(_kind, id);
-            _row.apply(cdef, std::move(mut));
+            _row.apply(_schema, cdef, std::move(mut));
         }
     }
     virtual void collect(row_marker marker) override {

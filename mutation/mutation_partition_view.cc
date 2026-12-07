@@ -452,40 +452,43 @@ mutation_partition_view mutation_partition_view::from_view(ser::mutation_partiti
 
 clustering_row read_clustered_row(const schema& s, ser::clustering_row_view crv) {
     class clustering_row_builder {
+        const schema& _schema;
         clustering_row _row;
     public:
-        clustering_row_builder(clustering_key key, row_tombstone t, row_marker m)
-            : _row(std::move(key), std::move(t), std::move(m), row()) { }
+        clustering_row_builder(const schema& s, clustering_key key, row_tombstone t, row_marker m)
+            : _schema(s), _row(std::move(key), std::move(t), std::move(m), row()) { }
         void accept_atomic_cell(column_id id, atomic_cell ac) {
-            _row.cells().append_cell(id, std::move(ac));
+            _row.cells().append_cell(_schema, column_kind::regular_column, id, std::move(ac));
         }
         void accept_collection(column_id id, collection_mutation cm) {
-            _row.cells().append_cell(id, std::move(cm));
+            _row.cells().append_cell(_schema, column_kind::regular_column, id, std::move(cm));
         }
         clustering_row get() && { return std::move(_row); }
     };
 
     auto [key, marker, deleted_at, cells, shadowable_deleted_at] = crv.row().read_all();
     auto t = row_tombstone(deleted_at, shadowable_tombstone(shadowable_deleted_at));
-    clustering_row_builder builder(std::move(key), std::move(t), read_row_marker(marker));
+    clustering_row_builder builder(s, std::move(key), std::move(t), read_row_marker(marker));
     read_and_visit_row(cells, s.get_column_mapping(), column_kind::regular_column, builder);
     return std::move(builder).get();
 }
 
 static_row read_static_row(const schema& s, ser::static_row_view sr) {
     class static_row_builder {
+        const schema& _schema;
         static_row _row;
     public:
+        explicit static_row_builder(const schema& s) : _schema(s) { }
         void accept_atomic_cell(column_id id, atomic_cell ac) {
-            _row.cells().append_cell(id, std::move(ac));
+            _row.cells().append_cell(_schema, column_kind::static_column, id, std::move(ac));
         }
         void accept_collection(column_id id, collection_mutation cm) {
-            _row.cells().append_cell(id, std::move(cm));
+            _row.cells().append_cell(_schema, column_kind::static_column, id, std::move(cm));
         }
         static_row get() && { return std::move(_row); }
     };
 
-    static_row_builder builder;
+    static_row_builder builder(s);
     read_and_visit_row(sr.cells(), s.get_column_mapping(), column_kind::static_column, builder);
     return std::move(builder).get();
 }
