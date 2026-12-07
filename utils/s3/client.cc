@@ -1574,6 +1574,9 @@ future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
             throw aws::aws_exception(std::move(possible_error.value()));
         }
         auto etag = rep.get_header("ETag");
+        if (etag.empty()) {
+            throw std::runtime_error("the reply to UploadPart has no ETag");
+        }
         s3l.trace("uploaded {} part data -> etag = {} (upload id {})", part_number, etag, _upload_id);
         _part_etags[part_number] = std::move(etag);
         gc.write_bytes += size;
@@ -2365,6 +2368,9 @@ class client::do_upload_file : private multipart_upload {
                 throw aws::aws_exception(std::move(possible_error.value()));
             }
             auto etag = reply.get_header("ETag");
+            if (etag.empty()) {
+                throw std::runtime_error("the reply to UploadPart has no ETag");
+            }
             s3l.trace("uploaded {} part data -> etag = {} (upload id {})", part_number, etag, _upload_id);
             _part_etags[part_number] = std::move(etag);
             gc.write_bytes += part_size;
