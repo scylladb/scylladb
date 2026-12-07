@@ -237,7 +237,13 @@ future<raft::snapshot_reply> raft_rpc::apply_snapshot(raft::server_id from, raft
     if (_shutdown_gate.is_closed()) {
         throw raft::stopped_error{};
     }
-    co_return co_await _client->apply_snapshot(from, std::move(snp));
+    const auto id = snp.snp.id;
+    auto reply = co_await _client->apply_snapshot(from, std::move(snp));
+    // An aborted server replies with a failure too, also for a snapshot it has accepted.
+    if (!reply.success && !_shutdown_gate.is_closed()) {
+        co_await _sm.snapshot_not_accepted(id);
+    }
+    co_return reply;
 }
 
 future<raft::add_entry_reply> raft_rpc::execute_add_entry(raft::server_id from, raft::command cmd) {
