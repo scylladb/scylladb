@@ -107,7 +107,11 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
         // registry entry — the registry entry is still in "creating" state at this point,
         // as left by clone() on the caller side.
         co_await sst->load(sharder, cfg);
+        // Held back from compaction until the streaming of the tablet completes.
+        // See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
+        const bool defer_compaction = state == sstables::sstable_state::normal;
         auto on_add = [sst, &sstm] (sstables::shared_sstable loading_sst) -> future<> {
+            co_await utils::get_local_injector().inject("stream_sstables_pause_before_adding_sstable", utils::wait_for_message(std::chrono::minutes(5)));
             if (loading_sst == sst) {
                 auto cfg = sstm.configure_writer(sst->get_origin());
                 // seal_sstable() transitions the registry entry from "creating" to "sealed",
@@ -117,7 +121,7 @@ static future<> load_sstable_for_tablet(const file_stream_id& ops_id, replica::d
             }
             co_return;
         };
-        auto new_sstables = co_await t.add_new_sstable_and_update_cache(sst, on_add);
+        auto new_sstables = co_await t.add_new_sstable_and_update_cache(sst, on_add, sstables::offstrategy(defer_compaction));
         blogger.info("stream_sstables[{}] Loaded sstable {} successfully", ops_id, sst->toc_filename());
 
         if (state == sstables::sstable_state::staging) {
