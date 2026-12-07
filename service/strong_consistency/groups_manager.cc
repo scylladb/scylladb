@@ -718,8 +718,8 @@ future<groups_manager::applied_seal_per_group> groups_manager::get_applied_seals
         // Not the newest data: promotion picks among the seals, so it would not change the choice,
         // and a replica with no seals yet, such as a pending one before its snapshot transfer,
         // holds the promotion back.
-        if (const auto boundaries = seal_boundaries_for(gid)) {
-            res[gid] = boundaries->newest;
+        if (const auto it = _raft_groups.find(gid); it != _raft_groups.end() && it->second.storage) {
+            res[gid] = it->second.storage->newest_applied_seal();
         }
     }
     co_return res;

@@ -113,6 +113,12 @@ mutation make_seals_mutation(raft::group_id gid, shard_id shard, std::span<const
 mutation make_promote_seal_mutation(raft::group_id gid, shard_id shard, const raft_seal& seal,
         std::span<const raft_seal> seals);
 
+// Builds the mutation which makes `seals`, oldest first, and `promoted` the seals and the
+// promoted seal of the system.raft_groups row of the group `gid` hosted on `shard`, in place
+// of the ones it holds.
+mutation make_replace_seals_mutation(raft::group_id gid, shard_id shard, std::span<const raft_seal> seals,
+        const std::optional<raft_seal>& promoted);
+
 // The seals of a group as its system.raft_groups row holds them. Kept by the storage
 // of a running group and by commitlog replay, so that both read and write the row the
 // same way.
@@ -157,6 +163,9 @@ public:
     api::timestamp_type newest_seal_timestamp() const noexcept {
         return !_seals.empty() ? _seals.back().ts : _promoted_seal ? _promoted_seal->ts : api::min_timestamp;
     }
+    // Replaces the seals, oldest first, and the promoted seal. Only in memory:
+    // make_replace_seals_mutation() writes the row.
+    void replace_seals(std::vector<raft_seal> seals, std::optional<raft_seal> promoted) noexcept;
 };
 
 // Builds the mutation which changes, in the system.raft_groups row of the group `gid` hosted
@@ -289,6 +298,14 @@ public:
     api::timestamp_type newest_seal_timestamp() const noexcept {
         return _ledger.newest_seal_timestamp();
     }
+    // Takes the seals of another replica, which come with its data.
+    void replace_seals(std::vector<raft_seal> seals, std::optional<raft_seal> promoted) noexcept {
+        _unsealed = {};
+        _ledger.replace_seals(std::move(seals), std::move(promoted));
+    }
+    // The timestamp of the newest seal, pending or promoted, which the group has applied;
+    // api::min_timestamp if none.
+    api::timestamp_type newest_applied_seal() const noexcept;
     // The last truncate the group applied: a copy of the row's record, so that it can be read
     // without a yield. The caller of apply_truncate_command() updates the copy once the
     // record is in the row.
