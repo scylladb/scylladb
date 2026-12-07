@@ -1317,6 +1317,68 @@ SEASTAR_TEST_CASE(test_export_scan_table_basic) {
     });
 }
 
+// Scanning the ring piece by piece visits each item exactly once, in the piece holding its token.
+// The export to S3 scans each tablet separately like this.
+SEASTAR_TEST_CASE(test_export_scan_token_range_partitions_the_ring) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        alternator_test_executor exec;
+        exec.start(e);
+        auto stop_exec = defer([&] noexcept { try { exec.stop(); } catch (...) { std::terminate(); } });
+
+        exec.create_table(rjson::parse(R"({
+            "TableName": "ranges",
+            "BillingMode": "PAY_PER_REQUEST",
+            "AttributeDefinitions": [
+                {"AttributeName": "p", "AttributeType": "S"}
+            ],
+            "KeySchema": [
+                {"AttributeName": "p", "KeyType": "HASH"}
+            ]
+        })"));
+        auto schema = e.local_db().find_schema("alternator_ranges", "ranges");
+
+        constexpr int item_count = 100;
+        std::set<std::string> written;
+        for (int i = 0; i < item_count; ++i) {
+            auto pk = fmt::format("item{}", i);
+            exec.put_item(make_put_item_request("ranges", pk, std::nullopt, rjson::empty_object()));
+            written.insert(pk);
+        }
+
+        // (-inf, -2^62], (-2^62, 0], (0, 2^62], (2^62, +inf)
+        const std::array boundaries{dht::token::from_int64(-(int64_t(1) << 62)), dht::token::from_int64(0), dht::token::from_int64(int64_t(1) << 62)};
+        std::vector<dht::token_range> pieces;
+        pieces.push_back(dht::token_range::make_ending_with({boundaries.front(), true}));
+        for (size_t i = 1; i < boundaries.size(); ++i) {
+            pieces.push_back(dht::token_range({{boundaries[i - 1], false}}, {{boundaries[i], true}}));
+        }
+        pieces.push_back(dht::token_range::make_starting_with({boundaries.back(), false}));
+
+        auto& proxy = e.get_storage_proxy().local();
+        abort_source as;
+        seastar::semaphore scan_permit_sem{1};
+        std::set<std::string> scanned;
+        size_t nonempty_pieces = 0;
+        for (const auto& piece : pieces) {
+            size_t in_piece = 0;
+            alternator::export_scan_token_range(proxy, schema, piece, as, make_test_service_permit(scan_permit_sem),
+                    [&] (rjson::value item) -> future<> {
+                auto pk = get_string_attr(item, "p");
+                auto token = dht::get_token(*schema, partition_key::from_single_value(*schema, utf8_type->decompose(pk)));
+                BOOST_REQUIRE_MESSAGE(piece.contains(token, dht::token_comparator()),
+                        fmt::format("item {} with token {} visited in the scan of {}", pk, token, piece));
+                BOOST_REQUIRE_MESSAGE(scanned.insert(pk).second, fmt::format("item {} visited twice", pk));
+                ++in_piece;
+                return make_ready_future<>();
+            }).get();
+            nonempty_pieces += in_piece > 0;
+        }
+        BOOST_REQUIRE(scanned == written);
+        // The keys are fixed, so this does not depend on chance.
+        BOOST_REQUIRE_GT(nonempty_pieces, 1u);
+    });
+}
+
 // Test: callback failures are propagated and stop the scan.
 SEASTAR_TEST_CASE(test_export_scan_table_callback_exception) {
     return do_with_cql_env_thread([] (cql_test_env& e) {

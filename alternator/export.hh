@@ -20,6 +20,7 @@
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/util/noncopyable_function.hh>
+#include "dht/i_partitioner_fwd.hh"
 #include "schema/schema_fwd.hh"
 #include "service_permit.hh"
 #include "utils/rjson.hh"
@@ -191,6 +192,16 @@ future<std::unique_ptr<import_pipeline_interface>> create_source_pipeline(std::v
 seastar::future<> export_scan_table(
     service::storage_proxy& proxy,
     schema_ptr schema,
+    seastar::abort_source& as,
+    service_permit permit,
+    seastar::noncopyable_function<seastar::future<>(rjson::value)> cb);
+
+/// Like export_scan_table(), but scans only the items whose partition key token is in `range`.
+/// The export to S3 scans each tablet of the table separately, with this.
+seastar::future<> export_scan_token_range(
+    service::storage_proxy& proxy,
+    schema_ptr schema,
+    dht::token_range range,
     seastar::abort_source& as,
     service_permit permit,
     seastar::noncopyable_function<seastar::future<>(rjson::value)> cb);

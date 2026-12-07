@@ -19,6 +19,7 @@
 #include "db/consistency_level.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/timeout_clock.hh"
+#include "dht/i_partitioner.hh"
 #include "exceptions/exceptions.hh"
 #include "gms/feature_service.hh"
 #include "partition_slice_builder.hh"
@@ -1263,6 +1264,18 @@ seastar::future<> export_scan_table(
     service_permit permit,
     seastar::noncopyable_function<seastar::future<>(rjson::value)> cb)
 {
+    return export_scan_token_range(proxy, std::move(schema), dht::token_range::make_open_ended_both_sides(),
+            as, std::move(permit), std::move(cb));
+}
+
+seastar::future<> export_scan_token_range(
+    service::storage_proxy& proxy,
+    schema_ptr schema,
+    dht::token_range range,
+    abort_source& as,
+    service_permit permit,
+    seastar::noncopyable_function<seastar::future<>(rjson::value)> cb)
+{
     as.check();
 
     // Run as a maintenance job, so the scan doesn't compete with user traffic. Remote replicas
@@ -1356,9 +1369,8 @@ seastar::future<> export_scan_table(
             proxy.get_max_result_size(partition_slice),
             tombstone_limit());
 
-        // Scan the full token ring.
-        dht::partition_range_vector partition_ranges{
-            dht::partition_range::make_open_ended_both_sides()};
+        // A single range: with several, the pager may return wrong results (#9167).
+        dht::partition_range_vector partition_ranges{dht::to_partition_range(range)};
 
         pager = service::pager::query_pagers::pager(
             proxy, schema, selection, query_state, *query_options,
