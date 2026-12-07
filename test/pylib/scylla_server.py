@@ -144,6 +144,7 @@ def make_scylla_conf(mode: str, host_addr: str, seed_addrs: List[str], cluster_n
         },
 
         'rf_rack_valid_keyspaces': True,
+        'enforce_rack_list': True,
 
         'alternator_allow_system_table_write': True,
         'alternator_ttl_period_in_seconds': 0.5,

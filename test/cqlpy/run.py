@@ -354,6 +354,7 @@ def run_scylla_cmd(pid, dir):
         '--enable-user-defined-functions', '1',
         # Views with tablets refuse to work if this option is not on :-(
         '--rf-rack-valid-keyspaces=1',
+        '--enforce-rack-list=1',
         # Set up authentication in order to allow testing this module
         # and other modules dependent on it: e.g. service levels
         '--authenticator', 'PasswordAuthenticator',
@@ -445,6 +446,8 @@ def run_precompiled_scylla_cmd(exe, pid, dir):
         cmd.remove('--rf-rack-valid-keyspaces=1')
     if major < [2025,2]:
         cmd.remove('--group0-raft-op-timeout-in-ms=300000')
+    if major < [2026,1]:
+        cmd.remove('--enforce-rack-list=1')
     if major < [2026,2]:
         cmd.remove('--experimental-features=logstor')
         cmd.remove('--logstor-disk-size-in-mb=8')

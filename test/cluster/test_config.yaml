@@ -3,6 +3,7 @@ extra_scylla_config_options:
     authorizer: AllowAllAuthorizer
     enable_user_defined_functions: False
     rf_rack_valid_keyspaces: True
+    enforce_rack_list: True
     tablets_mode_for_new_keyspaces: enabled
     force_effective_capacity_to_raw_disk_capacity: True
 run_first:
