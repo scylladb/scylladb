@@ -108,24 +108,23 @@ public:
     template<typename Stream>
     void Parse(Stream& stream) {
         rapidjson::GenericReader<encoding, encoding, allocator> reader(&the_allocator);
-        reader.Parse(stream, *this);
+        // The document's handlers keep the values parsed so far on the document's
+        // private stack. Populate() runs our generator, which parses into this
+        // guarded handler, and then moves the parsed value from the stack into the
+        // document if the generator succeeded. Whether it succeeded, failed or threw,
+        // Populate() then destroys the values left on the stack - otherwise they
+        // would leak, because ~GenericDocument() frees the stack without destroying
+        // the values on it.
+        auto generator = [&] (handler_base&) {
+            reader.Parse(stream, *this);
+            return !reader.HasParseError();
+        };
+        handler_base::Populate(generator);
         if (reader.HasParseError()) {
             throw rjson::error(
                 format("Parsing JSON failed: {} at {}",
                     rapidjson::GetParseError_En(reader.GetParseErrorCode()), reader.GetErrorOffset()));
         }
-        //NOTICE: The handler has parsed the string, but in case of rapidjson::GenericDocument
-        // the data now resides in an internal stack_ variable, which is private instead of
-        // protected... which means we cannot simply access its data. Fortunately, another
-        // function for populating documents from SAX events can be abused to extract the data
-        // from the stack via gadget-oriented programming - we use an empty event generator
-        // which does nothing, and use it to call Populate(), which assumes that the generator
-        // will fill the stack with something. It won't, but our stack is already filled with
-        // data we want to steal, so once Populate() ends, our document will be properly parsed.
-        // A proper solution could be programmed once rapidjson declares this stack_ variable
-        // as protected instead of private, so that this class can access it.
-        auto dummy_generator = [](handler_base&){return true;};
-        handler_base::Populate(dummy_generator);
     }
     void Parse(const char* str, size_t length) {
         rapidjson::MemoryStream ms(static_cast<const char*>(str), length * sizeof(typename encoding::Ch));
