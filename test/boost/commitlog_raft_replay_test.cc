@@ -1710,7 +1710,7 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
         const auto refuses_with = [](db::raft_commitlog_replay_buffer& buffer, cql_test_env& env,
                 const sstring& detail) {
             BOOST_REQUIRE_EXCEPTION(
-                    buffer.finish_replay(env.local_db(), env.local_qp()).get(),
+                    buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get(),
                     std::runtime_error,
                     [&](const std::runtime_error& e) {
                         const sstring what(e.what());
@@ -1754,7 +1754,7 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
             run(gid, raft::index_t(3), raft::index_t(4), raft::index_t(0), 1, buffer);
             run(gid, raft::index_t(1), raft::index_t(4), raft::index_t(0), 2, buffer);
             run(gid, raft::index_t(5), raft::index_t(5), raft::index_t(2), 3, buffer);
-            BOOST_REQUIRE_NO_THROW(buffer.finish_replay(env.local_db(), env.local_qp()).get());
+            BOOST_REQUIRE_NO_THROW(buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get());
             buffer.stop().get();
         }
 
@@ -1770,7 +1770,7 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
                     raft::index_t(5), 1, buffer);
             run_in_term(gid, raft::term_t(2), raft::index_t(6), raft::index_t(6),
                     raft::index_t(5), 1, buffer);
-            BOOST_REQUIRE_NO_THROW(buffer.finish_replay(env.local_db(), env.local_qp()).get());
+            BOOST_REQUIRE_NO_THROW(buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get());
             buffer.stop().get();
         }
 
@@ -1847,7 +1847,7 @@ SEASTAR_TEST_CASE(test_the_damage_override_does_not_start_a_node_over_a_gap) {
         run(raft::index_t(11), raft::index_t(12), raft::index_t(10), 3, buffer);
         buffer.on_unreadable_segment(env.local_db(), 2);
         BOOST_REQUIRE_EXCEPTION(
-                buffer.finish_replay(env.local_db(), env.local_qp()).get(),
+                buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get(),
                 std::runtime_error,
                 [](const std::runtime_error& e) {
                     const sstring what(e.what());
@@ -1885,7 +1885,7 @@ SEASTAR_TEST_CASE(test_a_refused_replay_leaves_the_row_untouched) {
         const auto refuses_with = [&](db::raft_commitlog_replay_buffer& buffer,
                 const sstring& missing, const sstring& detail) {
             BOOST_REQUIRE_EXCEPTION(
-                    buffer.finish_replay(env.local_db(), env.local_qp()).get(),
+                    buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get(),
                     std::runtime_error,
                     [&](const std::runtime_error& e) {
                         const sstring what(e.what());
@@ -2013,7 +2013,7 @@ SEASTAR_TEST_CASE(test_replay_starts_on_a_damaged_segment_when_the_override_is_s
         db::raft_commitlog_replay_buffer buffer;
         fixture.read_one_batch(buffer);
         BOOST_REQUIRE_NO_THROW(buffer.on_unreadable_segment(env.local_db(), 3));
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
         // The tail replay recovered is handed over, so the group starts with index 6.
         auto data = buffer.take_replayed_group_entries(fixture.gid);
         BOOST_REQUIRE_EQUAL(data.entries.size(), 1u);
@@ -2109,7 +2109,7 @@ SEASTAR_TEST_CASE(test_replay_discards_groups_without_local_replica) {
 
         db::raft_commitlog_replay_buffer buffer;
         BOOST_CHECK(!buffer.find_hosted_group(env.local_db(), gid));
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
         drop_sc_tablet_metadata(env, table).get();
 
         auto data = buffer.take_replayed_group_entries(gid);
@@ -2128,7 +2128,7 @@ SEASTAR_TEST_CASE(test_replay_discards_groups_without_local_replica) {
         BOOST_CHECK(hosted->tablet == (locator::global_tablet_id{table, locator::tablet_id(0)}));
         owned_buffer.add_batch(env.local_db(), env.local_qp(), env.get_system_keyspace().local(),
                 gid, *hosted, 1, raft::index_t(0), batch).get();
-        owned_buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        owned_buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
 
         // Nothing is committed - the floor is 0 - so both entries are kept for the
         // group's log, each held by a record of the rewrite.
@@ -2201,7 +2201,7 @@ SEASTAR_TEST_CASE(test_second_replay_recovers_the_rewritten_tail) {
             for (const auto& batch : batches) {
                 replay_batch(env, buffer, gid, batch.segment, batch.commit_idx, batch.entries);
             }
-            buffer.finish_replay(env.local_db(), env.local_qp()).get();
+            buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
             auto data = buffer.take_replayed_group_entries(gid);
             buffer.stop().get();
             return data;
@@ -2352,7 +2352,7 @@ SEASTAR_TEST_CASE(test_second_replay_drops_the_copies_the_first_one_superseded) 
             for (const auto& batch : batches) {
                 replay_batch(env, buffer, gid, batch.segment, batch.commit_idx, batch.entries);
             }
-            buffer.finish_replay(env.local_db(), env.local_qp()).get();
+            buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
             auto data = buffer.take_replayed_group_entries(gid);
             buffer.stop().get();
             return data;
@@ -2438,7 +2438,7 @@ SEASTAR_TEST_CASE(test_replay_persists_the_committed_configuration) {
                 std::vector<raft::log_entry_ptr>{
                         make_dummy_entry(raft::term_t(1), raft::index_t(4)),
                         uncommitted_config});
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
 
         const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
                 env.local_qp(), gid, this_shard_id()).get();
@@ -2485,7 +2485,7 @@ SEASTAR_TEST_CASE(test_replay_keeps_the_floors_configuration_over_an_older_copy)
                 make_dummy_entry(raft::term_t(1), raft::index_t(12))}, buffer);
         add(3, raft::index_t(12), {make_dummy_entry(raft::term_t(1), raft::index_t(13)),
                 make_dummy_entry(raft::term_t(1), raft::index_t(14))}, buffer);
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
 
         const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
                 env.local_qp(), gid, this_shard_id()).get();
@@ -2530,7 +2530,7 @@ SEASTAR_TEST_CASE(test_replay_takes_the_commit_term_from_the_entry_at_the_floor)
         // was applied as read, never buffered, so the dedupe against the buffered tail
         // does not run. The copy reaches note_committed().
         add(2, raft::index_t(10), {make_dummy_entry(raft::term_t(2), raft::index_t(7))}, buffer);
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
 
         const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
                 env.local_qp(), gid, this_shard_id()).get();

@@ -171,7 +171,7 @@ public:
     // deleted and the memtables flushed. Persists each group's recovered descriptor
     // and rewrites the buffered tail to the new commitlog, split across as many
     // batches as it takes for each batch to fit a commitlog entry.
-    future<> finish_replay(replica::database& db, cql3::query_processor& qp);
+    future<> finish_replay(replica::database& db, cql3::query_processor& qp, db::system_keyspace& sys_ks);
 
     // Take a group's replayed data out of the buffer: the caller takes ownership
     // of the references.
