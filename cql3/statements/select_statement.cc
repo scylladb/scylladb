@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: (LicenseRef-ScyllaDB-Source-Available-1.1 and Apache-2.0)
  */
 
+#include "cql3/statements/eventual_consistency/routing_info.hh"
 #include "cql3/statements/strong_consistency/select_statement.hh"
 #include "cql3/statements/strong_consistency/statement_helpers.hh"
 #include "cql3/statements/select_statement.hh"
@@ -30,7 +31,6 @@
 #include "index/pattern_index.hh"
 #include "locator/tablets.hh"
 #include "service/qos/qos_common.hh"
-#include "transport/cql_protocol_extension.hh"
 #include "transport/messages/result_message.hh"
 #include "cql3/functions/functions.hh"
 #include "cql3/functions/as_json_function.hh"
@@ -426,6 +426,22 @@ select_statement::execute_without_checking_exception_message(query_processor& qp
 }
 
 future<shared_ptr<cql_transport::messages::result_message>>
+select_statement::with_tablet_routing_info(future<shared_ptr<cql_transport::messages::result_message>> f,
+        std::optional<dht::token> routing_token, const service::query_state& state, const query_options& options) const {
+    if (!routing_token) {
+        return f;
+    }
+    auto info = eventual_consistency::statement_routing_info_for(*_schema, *routing_token, state, options);
+    if (std::holds_alternative<std::monostate>(info)) {
+        return f;
+    }
+    return f.then([info = std::move(info)] (auto res) mutable {
+        eventual_consistency::add_statement_routing_info(*res, std::move(info));
+        return res;
+    });
+}
+
+future<shared_ptr<cql_transport::messages::result_message>>
 select_statement::do_execute(query_processor& qp,
                           service::query_state& state,
                           const query_options& options) const
@@ -491,24 +507,11 @@ select_statement::do_execute(query_processor& qp,
 
     auto key_ranges = _restrictions->get_partition_key_ranges(options);
 
-    auto token = dht::token();
-    std::optional<locator::tablet_routing_info> tablet_info = {};
-    std::optional<locator::tablet_routing_info_v2> tablet_info_v2 = {};
-
-    auto&& table = _schema->table();
+    // The token of the partition, if the read is for a single one and may get
+    // routing information. key_ranges is moved away below, so get it here.
+    std::optional<dht::token> routing_token;
     if (may_use_token_aware_routing() && key_ranges.size() == 1 && query::is_single_partition(key_ranges.front())) {
-        token = key_ranges[0].start()->value().as_decorated_key().token();
-
-        if (state.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V2_EXPERIMENTAL)) {
-            // We only return routing information for EXECUTE requests.
-            // They will carry a tablet version block; QUERY reqeuests
-            // will not.
-            if (options.get_tablet_version_block().has_value()) {
-                tablet_info_v2 = table.tablet_routing_info_v2_for(token, *options.get_tablet_version_block());
-            }
-        } else if (state.get_client_state().is_protocol_extension_set(cql_transport::cql_protocol_extension::TABLETS_ROUTING_V1)) {
-            tablet_info = table.tablet_routing_info_for(token, state.get_client_state().get_original_shard());
-        }
+        routing_token = key_ranges[0].start()->value().as_decorated_key().token();
     }
 
     std::optional<service::cas_shard> cas_shard;
@@ -539,21 +542,7 @@ select_statement::do_execute(query_processor& qp,
             nonpaged_filtering, parsed_limit, std::move(cas_shard));
     }
 
-    if (!tablet_info.has_value() && !tablet_info_v2.has_value()) {
-        return f;
-    }
-
-    if (tablet_info_v2.has_value()) {
-        return f.then([tablet_info_v2 = std::move(*tablet_info_v2)] (auto res) mutable {
-            res->add_tablet_info_v2(std::move(tablet_info_v2));
-            return res;
-        });
-    }
-
-    return f.then([tablet_info = std::move(*tablet_info)] (auto res) mutable {
-        res->add_tablet_info(std::move(tablet_info));
-        return res;
-    });
+    return with_tablet_routing_info(std::move(f), routing_token, state, options);
 }
 
 future<::shared_ptr<cql_transport::messages::result_message>>
