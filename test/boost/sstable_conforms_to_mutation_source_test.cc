@@ -169,6 +169,31 @@ SEASTAR_TEST_CASE(test_sstable_conforms_to_mutation_source_mt_large) {
 // This SCYLLA_ASSERT makes sure we don't miss writable vertions
 static_assert(writable_sstable_versions.size() == 5);
 
+// Reproducer for SCYLLADB-6972.
+SEASTAR_TEST_CASE(test_forwarding_to_touching_ranges_under_range_tombstone) {
+    return sstables::test_env::do_with_async([] (sstables::test_env& env) {
+        simple_schema ss;
+        auto s = ss.schema();
+        mutation m(s, ss.make_pkey());
+        ss.delete_range(m, ss.make_ckey_range(0, 10));
+        tmpdir dir;
+        auto source = make_sstable_mutation_source(env, s, dir.path().string(), {m}, env.manager().configure_writer(), sstable_version_types::me);
+
+        const auto pr = dht::partition_range::make_singular(m.decorated_key());
+        // [1, 5) and [5, 5].
+        const auto slice = partition_slice_builder(*s)
+            .with_range(query::clustering_range::make({ss.make_ckey(1), true}, {ss.make_ckey(5), false}))
+            .with_range(query::clustering_range::make_singular(ss.make_ckey(5)))
+            .build();
+        const std::vector<position_range> fwd_ranges = {
+            position_range(position_in_partition::before_key(ss.make_ckey(1)), position_in_partition::before_key(ss.make_ckey(5))),
+            position_range(position_in_partition::before_key(ss.make_ckey(5)), position_in_partition::after_key(*s, ss.make_ckey(5))),
+        };
+        auto rd = source.make_mutation_reader(s, env.make_reader_permit(), pr, slice, nullptr, streamed_mutation::forwarding::yes);
+        assert_that(forwardable_reader_to_mutation(std::move(rd), fwd_ranges)).is_equal_to(m, slice.row_ranges(*s, m.key()));
+    });
+}
+
 // `keys` may contain repetitions.
 // The generated position ranges are non-empty. The start of each range in the vector is greater than the end of the previous range.
 //
