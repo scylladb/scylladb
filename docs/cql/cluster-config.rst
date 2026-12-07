@@ -235,6 +235,23 @@ Available options
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
        those types. A type nested much deeper can crash a node.
+   * - ``auto_replication_enabled``
+     - boolean
+     - ``CLUSTER``
+     - Whether ScyllaDB adjusts the replication of the ``audit`` and ``system_traces`` keyspaces
+       to the racks the other tablet-based keyspaces use. With ``false``, it starts no new
+       adjustment; one already in progress completes, and the replication of those keyspaces can
+       be changed with ``ALTER KEYSPACE`` and stays as set. The change takes effect a moment after
+       the statement returns. See :doc:`Auditing </operating-scylla/security/auditing>`.
+       Default: ``true``.
+   * - ``auto_replication_ddl_wait_timeout_in_seconds``
+     - integer
+     - ``CLUSTER``
+     - How long ``CREATE KEYSPACE``, ``ALTER KEYSPACE`` and ``DROP KEYSPACE`` wait for the
+       replication of the ``audit`` and ``system_traces`` keyspaces to be adjusted to the change.
+       When the adjustment is not done in time, the statement succeeds with a warning and the
+       adjustment continues in the background. ``0`` means the statements do not wait. Must be
+       between ``0`` and ``315360000`` (ten years). Default: ``60``.
 
 .. _cql-cluster-config-yaml-options:
 

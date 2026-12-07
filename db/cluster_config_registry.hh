@@ -68,6 +68,8 @@ inline constexpr std::string_view repair_hints_batchlog_flush_discard_unreplayed
 inline constexpr std::string_view auto_scrub_period_seconds = "auto_scrub_period_seconds";
 inline constexpr std::string_view repair_hints_batchlog_flush_timeout_in_seconds = "repair_hints_batchlog_flush_timeout_in_seconds";
 inline constexpr std::string_view max_type_nesting = "max_type_nesting";
+inline constexpr std::string_view auto_replication_enabled = "auto_replication_enabled";
+inline constexpr std::string_view auto_replication_ddl_wait_timeout_in_seconds = "auto_replication_ddl_wait_timeout_in_seconds";
 
 }
 

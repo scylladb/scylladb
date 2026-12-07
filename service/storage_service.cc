@@ -122,6 +122,9 @@
 #include "service/task_manager_module.hh"
 #include "service/topology_mutation.hh"
 #include "db/view/view_build_status.hh"
+#include "service/topology_utils.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "cql3/query_processor.hh"
 #include <csignal>
 #include "utils/labels.hh"
@@ -1373,34 +1376,7 @@ public:
 };
 
 future<bool> storage_service::ongoing_rf_change(const group0_guard& guard, sstring ks) const {
-    auto ongoing_ks_rf_change = [&] (utils::UUID request_id) -> future<bool> {
-        auto req_entry = co_await _sys_ks.local().get_topology_request_entry(request_id);
-        co_return std::holds_alternative<global_topology_request>(req_entry.request_type) &&
-            std::get<global_topology_request>(req_entry.request_type) == global_topology_request::keyspace_rf_change &&
-            req_entry.new_keyspace_rf_change_ks_name.has_value() && req_entry.new_keyspace_rf_change_ks_name.value() == ks;
-    };
-    if (_topology_state_machine._topology.global_request_id.has_value()) {
-        auto req_id = _topology_state_machine._topology.global_request_id.value();
-        if (co_await ongoing_ks_rf_change(req_id)) {
-            co_return true;
-        }
-    }
-    for (auto request_id : _topology_state_machine._topology.paused_rf_change_requests) {
-        if (co_await ongoing_ks_rf_change(request_id)) {
-            co_return true;
-        }
-    }
-    for (auto request_id : _topology_state_machine._topology.global_requests_queue) {
-        if (co_await ongoing_ks_rf_change(request_id)) {
-            co_return true;
-        }
-    }
-    for (auto request_id : _topology_state_machine._topology.ongoing_rf_changes) {
-        if (co_await ongoing_ks_rf_change(request_id)) {
-            co_return true;
-        }
-    }
-    co_return false;
+    return service::ongoing_rf_change(_topology_state_machine._topology, _sys_ks.local(), guard, ks);
 }
 
 future<std::optional<utils::UUID>> storage_service::ongoing_prepare_migration(const group0_guard& guard, std::optional<sstring> ks) const {
@@ -3339,6 +3315,99 @@ future<> storage_service::wait_for_topology_not_busy(abort_source* as) {
     const auto group0_sub = utils::chain_abort_source(wait_as, _group0_as);
     const auto caller_sub = utils::chain_abort_source(wait_as, as);
     co_await _topology_state_machine.await_not_busy(wait_as);
+}
+
+future<std::optional<sstring>> storage_service::wait_for_auto_rf(bool wait, abort_source* as) {
+    SCYLLA_ASSERT(this_shard_id() == 0);
+    // As the coordinator's own gate: without enforce_rack_list it does not manage the
+    // keyspaces, and there is nothing to wait for. The option is expected on every node;
+    // where it differs, the statement may wait for the bound or not wait at all.
+    if (!_feature_service.auto_replication_factor || !_db.local().get_config().enforce_rack_list()) {
+        co_return std::nullopt;
+    }
+    auto& db = _db.local();
+    if (std::ranges::none_of(auto_rf_keyspaces(), [&] (const auto_rf_keyspace& ks) { return bool(auto_rf_keyspace_metadata(db, ks.name)); })) {
+        co_return std::nullopt;
+    }
+    const auto& ccm = _cluster_config.local();
+    const auto* timeout_option = db::cluster_config_registry::find(db::cluster_config_registry::option_name::auto_replication_ddl_wait_timeout_in_seconds);
+    if (!timeout_option) {
+        on_internal_error(slogger, "auto_replication_ddl_wait_timeout_in_seconds is not a registered cluster config option");
+    }
+    const auto timeout = std::chrono::seconds(ccm.resolve_integer_config(*timeout_option, {}));
+    // A schema change does not signal the topology event: re-check at least this often.
+    constexpr auto recheck_period = std::chrono::seconds(1);
+
+    // Applying a group0 command updates the schema, the topology and the tablet metadata
+    // one after the other, with suspension points in between: a plain RF change can be
+    // visible as done before its transitions are. The apply holds the read/apply mutex
+    // throughout, so evaluate under it.
+    auto converged = [&] (abort_source& abort) -> future<bool> {
+        auto holder = co_await _group0->client().hold_read_apply_mutex(abort);
+        co_return co_await auto_rf_converged(db, _topology_state_machine._topology, _sys_ks.local());
+    };
+    auto dead_nodes = [&] {
+        std::vector<locator::host_id> dead;
+        const auto& topo = _topology_state_machine._topology;
+        for (const auto& [id, rs] : topo.normal_nodes) {
+            if (topo.excluded_tablet_nodes.contains(id)) {
+                continue;
+            }
+            const auto host = locator::host_id(id.uuid());
+            bool alive = false;
+            try {
+                alive = _gossiper.is_alive(host);
+            } catch (...) {}
+            if (!alive) {
+                dead.push_back(host);
+            }
+        }
+        return dead;
+    };
+    static constexpr std::string_view keyspaces = "the audit and system_traces keyspaces";
+
+    if (!wait || timeout == std::chrono::seconds::zero()) {
+        if (co_await converged(_group0_as)) {
+            co_return std::nullopt;
+        }
+        if (!auto_rf_switch_on(ccm, _feature_service)) {
+            // While auto-RF is off, its keyspaces stay as they are on purpose: only a
+            // statement which changed what auto-RF follows is told.
+            if (!wait) {
+                co_return std::nullopt;
+            }
+            co_return seastar::format("Auto-RF is switched off (auto_replication_enabled = false), so the replication of {} is not adjusted to this change", keyspaces);
+        }
+        co_return seastar::format("Auto-RF has not finished adjusting the replication of {} yet; it continues in the background", keyspaces);
+    }
+
+    abort_source wait_as;
+    const auto group0_sub = utils::chain_abort_source(wait_as, _group0_as);
+    const auto caller_sub = utils::chain_abort_source(wait_as, as);
+    const auto wake_up = wait_as.subscribe([this] () noexcept { _topology_state_machine.event.broadcast(); });
+    const auto deadline = lowres_clock::now() + timeout;
+    while (true) {
+        if (co_await converged(wait_as)) {
+            co_return std::nullopt;
+        }
+        if (!auto_rf_switch_on(ccm, _feature_service)) {
+            co_return seastar::format("Auto-RF is switched off (auto_replication_enabled = false), so the replication of {} is not adjusted to this change", keyspaces);
+        }
+        if (auto dead = dead_nodes(); !dead.empty()) {
+            co_return seastar::format("Auto-RF has not finished adjusting the replication of {}: it waits until node(s) {} are alive again or excluded",
+                    keyspaces, fmt::join(dead, ", "));
+        }
+        const auto now = lowres_clock::now();
+        if (now >= deadline) {
+            co_return seastar::format("Auto-RF has not finished adjusting the replication of {} within {}s{}; it continues in the background",
+                    keyspaces, timeout.count(), _topology_state_machine._topology.is_busy() ? " (a topology operation is in progress)" : "");
+        }
+        wait_as.check();
+        try {
+            co_await _topology_state_machine.event.wait(std::min<lowres_clock::duration>(deadline - now, recheck_period));
+        } catch (const condition_variable_timed_out&) {
+        }
+    }
 }
 
 future<> storage_service::alter_table_with_tablet_hints(table_id tid,

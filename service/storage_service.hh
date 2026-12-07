@@ -1090,6 +1090,14 @@ public:
 
     future<> wait_for_topology_not_busy(abort_source* as = nullptr);
 
+    // Waits until auto-RF has adjusted the replication of its keyspaces to the current
+    // placement of the other tablets keyspaces (auto_rf_converged()), for at most
+    // auto_replication_ddl_wait_timeout_in_seconds. Returns a warning for the client when
+    // it is not adjusted yet: the wait timed out, auto-RF is switched off, or it waits for
+    // a dead node. With `wait` unset, or a timeout of 0, it only checks. Called by keyspace
+    // DDL statements after their change is applied. Must be called on shard 0.
+    future<std::optional<sstring>> wait_for_auto_rf(bool wait, abort_source* as);
+
     future<> abort_rf_change(utils::UUID request_id);
 
 private:

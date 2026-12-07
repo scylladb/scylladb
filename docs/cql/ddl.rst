@@ -601,6 +601,25 @@ functions in it, and all the data contained in those tables.
 If the keyspace does not exist, the statement will return an error unless ``IF EXISTS`` is used, in which case the
 operation is a no-op.
 
+.. _keyspace-ddl-waits-for-auto-replication:
+
+Waiting for the audit and system_traces keyspaces
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Where the ``audit`` and ``system_traces`` keyspaces use tablets, ScyllaDB adjusts their replication to the
+racks the other tablet-based keyspaces use (see :ref:`Replication of the Audit Table <audit-table-replication>`).
+A ``CREATE KEYSPACE``, ``ALTER KEYSPACE`` or ``DROP KEYSPACE`` statement that changes those racks, or that changes
+one of the two keyspaces, returns only once their replication is adjusted to it. When that takes longer than the
+``auto_replication_ddl_wait_timeout_in_seconds`` cluster configuration option (60 seconds by default), or cannot
+proceed because a node is down, the statement succeeds with a warning and the adjustment continues in the
+background. While the adjustment is switched off (``auto_replication_enabled``), the statement does not wait and
+warns that the two keyspaces were not adjusted. See :ref:`cluster-config`.
+Other ``CREATE KEYSPACE``, ``ALTER KEYSPACE`` and ``DROP KEYSPACE`` statements do not wait, but warn while an
+adjustment is still in progress, for example when a statement which timed out is retried, also as
+``CREATE KEYSPACE ... IF NOT EXISTS``.
+The statement is applied even if the client times out while it waits, so a retry of a ``CREATE KEYSPACE`` or
+``DROP KEYSPACE`` can fail because the keyspace already exists, or no longer exists.
+
 .. _create-table-statement:
 
 CREATE TABLE

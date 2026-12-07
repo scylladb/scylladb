@@ -120,8 +120,9 @@ Add New DC
    * **listen_address** - IP address that ScyllaDB used to connect to the other ScyllaDB nodes in the cluster.
    * **endpoint_snitch** - Set the selected snitch.
    * **rpc_address** - Address for CQL client connections.
+   * **enforce_rack_list** - Set it as on the existing nodes.
 
-   The parameters ``seeds``, ``cluster_name`` and ``endpoint_snitch`` need to match the existing cluster.
+   The parameters ``seeds``, ``cluster_name``, ``endpoint_snitch`` and ``enforce_rack_list`` need to match the existing cluster.
 
 #. In the **new datacenter**, set the DC and Rack Names (see step number **three** for more details).
 
@@ -159,8 +160,17 @@ Add New DC
 #. When all nodes are up and running ``ALTER`` the following Keyspaces in the new nodes:
 
    * Keyspace created by the user (which needed to replicate to the new DC).
-   * System: ``system_distributed``, ``system_traces``, for example, replicate the data to three nodes in the new DC.
-   * ``audit`` - if enabled - replicate the data to three nodes in the new DC.
+   * System: ``system_distributed``, and ``system_traces`` where it uses vnodes, for example, replicate the data to three nodes in the new DC.
+   * ``audit`` - if enabled and where it uses vnodes - replicate the data to three nodes in the new DC.
+
+   .. note::
+         Check how ``system_traces`` and ``audit`` are stored with ``DESCRIBE KEYSPACE``. Where one of them uses
+         tablets (``tablets = {'enabled': true}``), its replication is managed automatically, as long as
+         ``enforce_rack_list`` stays set, and the ``ALTER`` statements below do not apply to it: once one of your
+         tablets keyspaces replicates to the new DC, ScyllaDB extends it to the DC, one rack at a time, up to two
+         (``system_traces``) or three (``audit``) racks. If the option was turned off, add the new DC to the
+         keyspace yourself with ``ALTER KEYSPACE``, listing its racks.
+         See :ref:`Replication of the Audit Table <audit-table-replication>`.
 
    For example:
 
@@ -178,7 +188,10 @@ Add New DC
 
       ALTER KEYSPACE mykeyspace WITH replication = { 'class' : 'NetworkTopologyStrategy', '<existing_dc>' : 3, '<new_dc>' : 3};
       ALTER KEYSPACE system_distributed WITH replication = { 'class' : 'NetworkTopologyStrategy', '<existing_dc>' : 3, '<new_dc>' : 3};
+      -- where the keyspace uses vnodes:
       ALTER KEYSPACE system_traces WITH replication = { 'class' : 'NetworkTopologyStrategy', '<existing_dc>' : 3, '<new_dc>' : 3};
+      -- if auditing is enabled and the keyspace uses vnodes:
+      ALTER KEYSPACE audit WITH replication = { 'class' : 'NetworkTopologyStrategy', '<existing_dc>' : 3, '<new_dc>' : 3};
 
    After
 
@@ -204,7 +217,7 @@ Add New DC
       ALTER KEYSPACE mykeyspace2 WITH replication = { 'class' : 'NetworkTopologyStrategy', '<existing_dc>' : 3, '<new_dc>' : 3} AND tablets = { 'enabled': true };
 
    .. note::
-         If ``rf_rack_valid_keyspaces`` option is set, a tablet keyspace needs to use rack list replication factor, so that a new DC (rack) can be added. See :ref:`the conversion procedure <conversion-to-rack-list-rf>`. In this case, to add a datacenter:
+         If the ``rf_rack_valid_keyspaces`` or ``enforce_rack_list`` option is set, a tablet keyspace needs to use rack list replication factor, so that a new DC (rack) can be added. With ``enforce_rack_list`` it already does; otherwise see :ref:`the conversion procedure <conversion-to-rack-list-rf>`. In this case, to add a datacenter:
 
          Before
 
@@ -270,6 +283,13 @@ Add New DC
       CREATE KEYSPACE mykeyspace4 WITH REPLICATION = {'class': 'NetworkTopologyStrategy', '<existing_dc>' : ['<existing_rack1>', '<existing_rack2>', '<existing_rack3>'], '<new_dc>' : ['<new_rack1>', '<new_rack2>', '<new_rack3>']} AND tablets = { 'enabled': true };
 
    You can abort the keyspace alteration using :doc:`Task manager </operating-scylla/admin-tools/task-manager>`.
+
+#. Where ``system_traces`` or ``audit`` uses tablets and its replication is managed automatically, the
+   ``ALTER KEYSPACE`` statements above return once ScyllaDB has extended it to the new DC. If one of them returned
+   with a warning that the adjustment is not finished, wait until it is: ``DESCRIBE KEYSPACE`` lists the new DC
+   with as many of its racks as your tablets keyspaces use there, up to two (``system_traces``) or three
+   (``audit``), and the task manager shows no ``keyspace_rf_change`` task of the keyspace in progress. Until then,
+   keep the clients on ``LOCAL_*`` consistency levels and away from the new DC.
 
 #. If any vnode keyspace was altered, run ``nodetool rebuild`` on each node in the new datacenter, specifying the existing datacenter name in the rebuild command.
 

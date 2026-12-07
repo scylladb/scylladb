@@ -29,6 +29,10 @@
 #include "cql3/statements/batch_statement.hh"
 #include "cql3/statements/modification_statement.hh"
 #include "cql3/statements/eventual_consistency/modification_executor.hh"
+#include "cql3/statements/alter_keyspace_statement.hh"
+#include "cql3/statements/create_keyspace_statement.hh"
+#include "cql3/statements/drop_keyspace_statement.hh"
+#include "service/topology_utils.hh"
 #include "cql3/util.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db/config.hh"
@@ -1240,13 +1244,31 @@ query_processor::execute_schema_statement(const statements::schema_altering_stat
     co_return result;
 }
 
-future<> query_processor::announce_schema_statement(const statements::schema_altering_statement& stmt, service::group0_batch& mc,
+future<cql_warnings_vec> query_processor::announce_schema_statement(const statements::schema_altering_statement& stmt, service::group0_batch& mc,
         abort_source* as) {
     auto description = format("CQL DDL statement: \"{}\"", stmt.raw_cql_statement.linearize());
     auto [remote_, holder] = remote();
+    // A keyspace change waits for auto-RF to follow it, if it changes what auto-RF
+    // follows or is a change of an auto-RF keyspace itself. Read under the guard, so
+    // that it is the state the statement changes.
+    const bool keyspace_ddl = dynamic_cast<const statements::create_keyspace_statement*>(&stmt)
+            || dynamic_cast<const statements::alter_keyspace_statement*>(&stmt)
+            || dynamic_cast<const statements::drop_keyspace_statement*>(&stmt);
+    std::optional<service::rack_map> auto_rf_eligible_before;
+    if (keyspace_ddl) {
+        auto_rf_eligible_before = service::get_auto_rf_eligible_racks(_proxy.local_db());
+    }
     auto [m, guard] = co_await std::move(mc).extract();
     if (m.empty()) {
-        co_return;
+        if (!auto_rf_eligible_before) {
+            co_return cql_warnings_vec{};
+        }
+        // Nothing to apply, as for CREATE KEYSPACE IF NOT EXISTS retried after a client
+        // timeout: still report an adjustment in progress. The check takes the read/apply
+        // mutex, which the guard holds.
+        { auto released = std::move(guard); }
+        auto warning = co_await remote_.get().ss.wait_for_auto_rf(false, as);
+        co_return warning ? cql_warnings_vec{std::move(*warning)} : cql_warnings_vec{};
     }
     auto alter_ks_stmt_ptr = dynamic_cast<const statements::alter_keyspace_statement*>(&stmt);
     if (alter_ks_stmt_ptr && alter_ks_stmt_ptr->changes_tablets(*this)) {
@@ -1261,9 +1283,31 @@ future<> query_processor::announce_schema_statement(const statements::schema_alt
             throw exceptions::request_execution_exception(exceptions::exception_code::INVALID, error);
         }
         co_await remote_.get().ss.wait_for_topology_not_busy(as);
-        co_return;
+    } else {
+        co_await remote_.get().mm.announce(std::move(m), std::move(guard), description, std::nullopt, as);
     }
-    co_await remote_.get().mm.announce(std::move(m), std::move(guard), description, std::nullopt, as);
+    if (!auto_rf_eligible_before) {
+        co_return cql_warnings_vec{};
+    }
+    // Read after the change is applied: for an ALTER on the multi-RF path, only once the
+    // request completed. A concurrent keyspace change can make the comparison wrong both
+    // ways; a statement which does not wait still reports a pending adjustment.
+    const bool wait = service::is_auto_rf_keyspace(stmt.keyspace())
+            || service::get_auto_rf_eligible_racks(_proxy.local_db()) != *auto_rf_eligible_before;
+    std::optional<sstring> warning;
+    try {
+        warning = co_await remote_.get().ss.wait_for_auto_rf(wait, as);
+    } catch (const abort_requested_exception&) {
+        throw;
+    } catch (...) {
+        // The change is applied; failing the statement now would only mislead the client.
+        warning = seastar::format("Auto-RF state could not be checked: {}", std::current_exception());
+    }
+    if (!warning) {
+        co_return cql_warnings_vec{};
+    }
+    log.info("CQL statement \"{}\": {}", stmt.raw_cql_statement.linearize(), *warning);
+    co_return cql_warnings_vec{std::move(*warning)};
 }
 
 future<> query_processor::wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout) {
