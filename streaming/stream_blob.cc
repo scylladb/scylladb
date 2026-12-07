@@ -1023,6 +1023,22 @@ future<stream_files_response> clone_sstable_handler(replica::database& db, db::v
     co_return resp;
 }
 
+// Runs on the node which receives the files. Registers the stream, calls stream_from_source(), which makes
+// the source send the files and resolves when the source is done, and unregisters the stream.
+static future<> receive_tablet_stream(file_stream_id ops_id, noncopyable_function<future<>()> stream_from_source) {
+    std::exception_ptr error;
+    try {
+        co_await mark_tablet_stream_start(ops_id);
+        co_await stream_from_source();
+    } catch (...) {
+        error = std::current_exception();
+    }
+    co_await mark_tablet_stream_done(ops_id);
+    if (error) {
+        std::rethrow_exception(error);
+    }
+}
+
 future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id,
         replica::table& table,
         const dht::token_range& range,
@@ -1034,32 +1050,18 @@ future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id,
         service::frozen_topology_guard topo_guard,
         stream_reason reason) {
     stream_files_response resp;
-    std::exception_ptr error;
-    try {
-        co_await mark_tablet_stream_start(ops_id);
-    } catch (...) {
-        error = std::current_exception();
-    }
-    if (!error) {
-        try {
-            streaming::stream_files_request req;
-            req.ops_id = ops_id;
-            req.keyspace_name = table.schema()->ks_name();
-            req.table_name = table.schema()->cf_name();
-            req.table = table.schema()->id();
-            req.range = range;
-            req.targets = std::vector<node_and_shard>{node_and_shard{dst_host, dst_shard_id}};
-            req.reason = reason;
-            req.topo_guard = topo_guard;
-            resp = co_await ser::streaming_rpc_verbs::send_tablet_stream_files(&ms, src_host, as, req);
-        } catch (...) {
-            error = std::current_exception();
-        }
-    }
-    co_await mark_tablet_stream_done(ops_id);
-    if (error) {
-        std::rethrow_exception(error);
-    }
+    co_await receive_tablet_stream(ops_id, [&] () -> future<> {
+        streaming::stream_files_request req;
+        req.ops_id = ops_id;
+        req.keyspace_name = table.schema()->ks_name();
+        req.table_name = table.schema()->cf_name();
+        req.table = table.schema()->id();
+        req.range = range;
+        req.targets = std::vector<node_and_shard>{node_and_shard{dst_host, dst_shard_id}};
+        req.reason = reason;
+        req.topo_guard = topo_guard;
+        resp = co_await ser::streaming_rpc_verbs::send_tablet_stream_files(&ms, src_host, as, req);
+    });
     co_return resp;
 }
 
