@@ -63,6 +63,7 @@ table_metrics::table_metrics(const sstring& ks_name, const sstring& cf_name, rep
     register_raft_server_stats_metrics(_metrics, *_server_stats, options);
     register_raft_rpc_stats_metrics(_metrics, *_rpc_stats, options);
     register_table_gauges(options);
+    register_lease_metrics(options);
     register_request_metrics(options);
     register_apply_metrics(options);
 }
@@ -100,6 +101,23 @@ void table_metrics::register_table_gauges(const raft_metrics_options& options) {
             sm::description("Number of followers the tablet raft group leaders cannot send entries to, the reason label can be probe (waiting for the reply to a probe of the follower's log), pipeline_full (the maximal number of append requests is in flight), snapshot (waiting for a snapshot transfer) or log_full (the follower reported that its log is full); followers the failure detector reports down are not counted"), with_reason("snapshot")).aggregate(aggregate),
         sm::make_gauge("blocked_followers", sampler, [] (const sample& s) { return s.blocked.log_full; },
             sm::description("Number of followers the tablet raft group leaders cannot send entries to, the reason label can be probe (waiting for the reply to a probe of the follower's log), pipeline_full (the maximal number of append requests is in flight), snapshot (waiting for a snapshot transfer) or log_full (the follower reported that its log is full); followers the failure detector reports down are not counted"), with_reason("log_full")).aggregate(aggregate),
+    });
+}
+
+void table_metrics::register_lease_metrics(const raft_metrics_options& options) {
+    const auto& labels = options.labels;
+    const auto& aggregate = options.aggregate_labels;
+    const auto& s = *_server_stats;
+    _metrics.add_group("strong_consistency_raft", {
+        sm::make_counter("lease_waits", s.lease_waits,
+            sm::description("Number of leader changes in the tablet raft groups of the table after which the new leader on this node waited for the lease of the deposed leader to expire before committing"), labels)
+            .aggregate(aggregate).set_skip_when_empty(),
+        sm::make_counter("lease_wait_time_ms", [&s] { return std::chrono::duration_cast<std::chrono::milliseconds>(s.lease_wait_time).count(); },
+            sm::description("Time new leaders on this node spent waiting for the lease of the deposed leader to expire before committing, summed over the tablet raft groups of the table, in milliseconds"), labels)
+            .aggregate(aggregate).set_skip_when_empty(),
+        sm::make_counter("lease_clock_unusable_ticks", s.lease_clock_unusable_ticks,
+            sm::description("Number of raft ticks at which leases were enabled but the bounded clock was unusable, summed over the tablet raft groups of the table on this node, followers included; a leader holds no lease while its clock is unusable"), labels)
+            .aggregate(aggregate).set_skip_when_empty(),
     });
 }
 

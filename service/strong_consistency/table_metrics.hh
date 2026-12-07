@@ -63,6 +63,7 @@ class table_metrics : public seastar::weakly_referencable<table_metrics> {
     seastar::metrics::metric_groups _metrics;
 
     void register_table_gauges(const raft_metrics_options& options);
+    void register_lease_metrics(const raft_metrics_options& options);
     void register_request_metrics(const raft_metrics_options& options);
     void register_apply_metrics(const raft_metrics_options& options);
 
