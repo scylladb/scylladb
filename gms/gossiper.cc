@@ -2582,25 +2582,6 @@ int gossiper::get_up_endpoint_count() const noexcept {
     });
 }
 
-void gossiper::append_endpoint_state(std::stringstream& ss, const endpoint_state& state) {
-    ss << "  generation:" << state.get_heart_beat_state().get_generation() << "\n";
-    ss << "  heartbeat:" << state.get_heart_beat_state().get_heart_beat_version() << "\n";
-    for (const auto& entry : state.get_application_state_map()) {
-        auto& app_state = entry.first;
-        auto& versioned_val = entry.second;
-        if (app_state == application_state::TOKENS) {
-            continue;
-        }
-        fmt::print(ss, "  {}:{}:{}\n", app_state, versioned_val.version(), versioned_val.value().linearize());
-    }
-    const auto& app_state_map = state.get_application_state_map();
-    if (app_state_map.contains(application_state::TOKENS)) {
-        ss << "  TOKENS:" << app_state_map.at(application_state::TOKENS).version() << ":<hidden>\n";
-    } else {
-        ss << "  TOKENS: not present" << "\n";
-    }
-}
-
 locator::token_metadata_ptr gossiper::get_token_metadata_ptr() const noexcept {
     return _shared_token_metadata.get();
 }

@@ -12,12 +12,61 @@
 #include "gms/application_state.hh"
 #include "gms/gossiper.hh"
 
+#include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/exception.hh>
+
 extern logging::logger apilog;
 
 namespace api {
 using namespace seastar::httpd;
 
 namespace fd = httpd::failure_detector_json;
+
+// Write the string as the content of a JSON string, escaping it in pieces of bounded size.
+static future<> write_json_string_content(output_stream<char>& out, std::string_view str) {
+    constexpr size_t max_piece_size = 4096;
+    while (!str.empty()) {
+        auto piece = str.substr(0, max_piece_size);
+        str.remove_prefix(piece.size());
+        // to_json() escapes each character on its own, so a piece can end anywhere.
+        auto quoted = json::formatter::to_json(piece);
+        co_await out.write(quoted.data() + 1, quoted.size() - 2);
+    }
+}
+
+future<> write_endpoint_state(gms::endpoint_state state, output_stream<char>&& o) {
+    std::exception_ptr ex;
+    output_stream<char> out = std::move(o);
+    try {
+        co_await out.write("\"");
+        co_await write_json_string_content(out, fmt::format("  generation:{}\n  heartbeat:{}\n",
+                state.get_heart_beat_state().get_generation(), state.get_heart_beat_state().get_heart_beat_version()));
+        const auto& app_state_map = state.get_application_state_map();
+        for (const auto& [app_state, versioned_val] : app_state_map) {
+            if (app_state == gms::application_state::TOKENS) {
+                continue;
+            }
+            co_await write_json_string_content(out, fmt::format("  {}:{}:", app_state, versioned_val.version()));
+            for (bytes_view fragment : fragment_range(managed_bytes_view(versioned_val.value().data()))) {
+                co_await write_json_string_content(out, utils::to_string_view(fragment));
+            }
+            co_await write_json_string_content(out, "\n");
+        }
+        if (auto it = app_state_map.find(gms::application_state::TOKENS); it != app_state_map.end()) {
+            co_await write_json_string_content(out, fmt::format("  TOKENS:{}:<hidden>\n", it->second.version()));
+        } else {
+            co_await write_json_string_content(out, "  TOKENS: not present\n");
+        }
+        co_await out.write("\"");
+        co_await out.flush();
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await out.close();
+    if (ex) {
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
+}
 
 void set_failure_detector(http_context& ctx, routes& r, gms::gossiper& g) {
     fd::get_all_endpoint_states.set(r, [&g](std::unique_ptr<request> req) {
@@ -102,9 +151,12 @@ void set_failure_detector(http_context& ctx, routes& r, gms::gossiper& g) {
             if (!state) {
                 return make_ready_future<json::json_return_type>(format("unknown endpoint {}", req->get_path_param("addr")));
             }
-            std::stringstream ss;
-            g.append_endpoint_state(ss, *state);
-            return make_ready_future<json::json_return_type>(sstring(ss.str()));
+            // The body writer runs on the shard of the request. It reads a private copy, so it does not
+            // touch the state of the gossiper.
+            return make_ready_future<json::json_return_type>(json::json_return_type::body_writer_type(
+                    [state = gms::endpoint_state(*state)] (output_stream<char>&& o) mutable {
+                return write_endpoint_state(std::move(state), std::move(o));
+            }));
         });
     });
 

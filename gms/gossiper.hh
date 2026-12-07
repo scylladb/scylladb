@@ -620,8 +620,6 @@ private:
 private:
     seastar::metrics::metric_groups _metrics;
 public:
-    void append_endpoint_state(std::stringstream& ss, const endpoint_state& state);
-public:
     void check_snitch_name_matches(sstring local_snitch_name) const;
     int get_down_endpoint_count() const noexcept;
     int get_up_endpoint_count() const noexcept;
