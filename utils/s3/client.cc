@@ -303,8 +303,12 @@ future<> client::authorize(http::request& req) {
     }
     std::map<std::string_view, std::string_view> signed_headers;
     sstring signed_headers_list = "";
-    // AWS requires all x-... and Host: headers to be signed
+    // AWS requires all x-... and Host: headers to be signed, and Content-MD5 too if
+    // the request has it (DeleteObjects does): S3 rejects the request otherwise
     signed_headers["host"] = req._headers["Host"];
+    if (auto it = req._headers.find("Content-MD5"); it != req._headers.end()) {
+        signed_headers["content-md5"] = it->second;
+    }
     for (const auto& [name, value] : req._headers) {
         if (name.starts_with("x-")) {
             signed_headers[name] = value;
