@@ -466,33 +466,41 @@ def test_routing_information_of_routing_statement(cql, connect):
             assert info.last_token == tablet_of(routing_pk)
 
 
-# A BATCH request gets routing information once the batch has succeeded. If the
-# table has been dropped by then, it gets none.
-@pytest.mark.parametrize("conditional", [False, True], ids=["regular", "conditional"])
-def test_routing_information_of_dropped_table(cql, connect, conditional):
-    injection = "batch_statement_before_routing_info"
+# A request gets routing information once its statement is done. If the table
+# has been dropped by then, it gets none, but it still succeeds. {} in the query
+# stands for the table. The "insert" case reproduces SCYLLADB-6975.
+@pytest.mark.parametrize("query,values,batched,injection", [
+    pytest.param("INSERT INTO {} (pk, v) VALUES (?, ?)", [1, 1], True,
+                 "batch_statement_before_routing_info", id="batch"),
+    pytest.param("INSERT INTO {} (pk, v) VALUES (?, ?) IF NOT EXISTS", [1, 1], True,
+                 "batch_statement_before_routing_info", id="conditional-batch"),
+    pytest.param("INSERT INTO {} (pk, v) VALUES (?, ?)", [1, 1], False,
+                 "modification_statement_before_routing_info", id="insert"),
+])
+def test_routing_information_of_dropped_table(cql, connect, query, values, batched, injection):
     keyspace_options = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
-    # The test drops the table, so it's in a keyspace of its own, whose drop
-    # cleans up whatever is left.
-    with new_test_keyspace(cql, keyspace_options) as keyspace, \
-            connect() as first, connect() as second, scylla_inject_error(cql, injection):
-        table = f"{keyspace}.t"
-        cql.execute(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)")
-        insert = f"INSERT INTO {table} (pk, v) VALUES (?, ?)" + (" IF NOT EXISTS" if conditional else "")
-        statements = [batch_statement(cql.prepare(insert).query_id, [1, 1])]
+    with scylla_inject_error(cql, injection):
+        with new_test_keyspace(cql, keyspace_options) as keyspace, \
+                connect() as first, connect() as second:
+            table = f"{keyspace}.t"
+            cql.execute(f"CREATE TABLE {table} (pk int PRIMARY KEY, v int)")
+            statement_id = cql.prepare(query.format(table)).query_id
 
-        # Each batch gets one of the blocks, so if the table still existed, at
-        # least one of them would get routing information.
-        for sock, block in zip((first, second), (0x00, 0x01)):
-            send_batch(sock, statements, cql_frames.QUORUM, (0, block))
+            # Each request gets one of the blocks, so if the table still existed, at
+            # least one of them would get routing information.
+            for sock, block in zip((first, second), (0x00, 0x01)):
+                if batched:
+                    send_batch(sock, [batch_statement(statement_id, values)], cql_frames.QUORUM, (0, block))
+                else:
+                    cql_frames.send_execute(sock, statement_id, values, tablet_version_block=block)
 
-        # Both batches have been written and wait to compute their routing information.
-        wait_for_injection_enter(cql, injection, count=2)
-        cql.execute(f"DROP TABLE {table}")
-        message_injection(cql, injection)
+            # Both statements are done and wait to compute their routing information.
+            wait_for_injection_enter(cql, injection, count=2)
+            cql.execute(f"DROP TABLE {table}")
+            message_injection(cql, injection)
 
-        for sock in (first, second):
-            assert routing_information_of(cql_frames.read_frame(sock)) is None
+            for sock in (first, second):
+                assert routing_information_of(cql_frames.read_frame(sock)) is None
 
 
 # The ID of a prepared statement doesn't depend on the schema, so after its table
