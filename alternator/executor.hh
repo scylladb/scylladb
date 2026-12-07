@@ -55,6 +55,7 @@ namespace cql3::selection {
 
 namespace service {
     class storage_proxy;
+    class storage_service;
     class cas_shard;
 }
 
@@ -105,6 +106,7 @@ class executor : public peering_sharded_service<executor> {
     service::migration_manager& _mm;
     db::system_distributed_keyspace& _sdks;
     db::system_keyspace& _system_keyspace;
+    service::storage_service& _ss;
     cdc::metadata& _cdc_metadata;
     vector_search::vector_store_client& _vsc;
     utils::updateable_value<bool> _enforce_authorization;
@@ -155,6 +157,7 @@ public:
              service::migration_manager& mm,
              db::system_distributed_keyspace& sdks,
              db::system_keyspace& system_keyspace,
+             service::storage_service& ss,
              cdc::metadata& cdc_metadata,
              vector_search::vector_store_client& vsc,
              smp_service_group ssg,

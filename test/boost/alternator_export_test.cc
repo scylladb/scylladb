@@ -1018,6 +1018,7 @@ public:
             std::ref(e.migration_manager()),
             std::ref(e.get_system_distributed_keyspace()),
             std::ref(e.get_system_keyspace()),
+            std::ref(e.get_storage_service()),
             std::ref(_cdc_md),
             std::ref(e.vector_store_client()),
             default_smp_service_group(),
