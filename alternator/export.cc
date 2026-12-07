@@ -17,7 +17,13 @@
 #include "db_clock.hh"
 #include "db/config.hh"
 #include "db/consistency_level.hh"
-#include "db/system_distributed_keyspace.hh"
+#include "alternator/export_service.hh"
+#include "db/object_storage_endpoint_param.hh"
+#include "db/system_keyspace.hh"
+#include "locator/tablet_replication_strategy.hh"
+#include "service/migration_manager.hh"
+#include "service/storage_service.hh"
+#include "sstables/sstables_manager.hh"
 #include "db/timeout_clock.hh"
 #include "dht/i_partitioner.hh"
 #include "exceptions/exceptions.hh"
@@ -930,133 +936,122 @@ static arn_parts parse_arn_reporting_validation(std::string_view arn, std::strin
     }
 }
 
-future<executor::request_return_type> executor::export_table_to_point_in_time(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
-    _stats.api_operations.export_table_to_point_in_time++;
+// DynamoDB refuses a ClientToken with a '$' or with more than 1024 characters.
+static constexpr size_t max_client_token_length = 1024;
+static bool is_valid_client_token(std::string_view token) {
+    return token.size() <= max_client_token_length && token.find('$') == std::string_view::npos;
+}
 
-    // Required parameter
-    auto table_arn = get_non_empty_string_attribute(request, "TableArn");
+static bool is_ascii_alnum(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
 
-    // Validate that the table exists
-    arn_parts parts;
-    try {
-        parts = parse_arn_reporting_validation(table_arn, "TableArn", "table", "");
+// The bucket and the prefix of a request become part of the path of the S3 requests of the export.
+// s3::client URI-encodes that path, but it keeps '/' and '.' as they are, so a '/' in the bucket
+// would send the requests to a different bucket. For the bucket, we accept the characters and the
+// length which DynamoDB accepts. DynamoDB also requires a letter or a digit as the first and the
+// last character, so we require it too.
+static bool is_valid_s3_bucket_name(std::string_view bucket) {
+    return bucket.size() >= 3 && bucket.size() <= 255
+            && is_ascii_alnum(bucket.front()) && is_ascii_alnum(bucket.back())
+            && std::ranges::all_of(bucket, [] (char c) {
+        return is_ascii_alnum(c) || c == '.' || c == '-' || c == '_';
+    });
+}
+
+// DynamoDB accepts any S3 key as a prefix, but we accept only letters, digits and "/!-_.*'()",
+// which S3 documents as safe in a key name (see docs/alternator/compatibility.md).
+// A "." or ".." segment between slashes is refused: the encoding keeps it, and an HTTP server or
+// proxy can resolve such a segment, so the export would write elsewhere than DescribeExport
+// reports, e.g. to another bucket with "../".
+// DynamoDB refuses a prefix of fewer than 3 or more than 948 characters. The upper limit leaves
+// space in the 1024 bytes of an S3 key for the keys that the export appends. An empty `prefix`
+// means that the request has no S3Prefix.
+static bool is_valid_s3_prefix(std::string_view prefix) {
+    static constexpr std::string_view other_safe_characters = "/!-_.*'()";
+    if ((!prefix.empty() && prefix.size() < 3) || prefix.size() > 948 || !std::ranges::all_of(prefix, [] (char c) {
+            return is_ascii_alnum(c) || other_safe_characters.find(c) != std::string_view::npos;
+        })) {
+        return false;
     }
-    catch (api_error& e) {
-        co_return std::move(e);
-    }
-    maybe_audit(audit_info, audit::statement_category::QUERY, parts.keyspace_name, parts.table_name, "ExportTableToPointInTime", request);
+    return std::ranges::none_of(prefix | std::views::split('/'), [] (auto segment) {
+        std::string_view s(segment.begin(), segment.end());
+        return s == "." || s == "..";
+    });
+}
 
-    if (!parts.keyspace_name.starts_with(executor::KEYSPACE_NAME_PREFIX)) {
-        co_return api_error::table_not_found(
-                fmt::format("TableArn: Invalid table ARN `{}` - not found", table_arn));
-    }
+using export_entry = db::system_keyspace::alternator_export_entry;
 
-    schema_ptr schema;
-    try {
-        schema = _proxy.data_dictionary().find_schema(parts.keyspace_name, parts.table_name);
-    } catch (const data_dictionary::no_such_column_family&) {
-        co_return api_error::table_not_found(
-                fmt::format("TableArn: Invalid table ARN `{}` - not found", table_arn));
-    }
-    get_stats_from_schema(_proxy, *schema)->api_operations.export_table_to_point_in_time++;
+// DynamoDB reports no ExportStatus but IN_PROGRESS, COMPLETED and FAILED. An export being aborted
+// is still in progress.
+static rjson::value reported_export_status(std::string_view status) {
+    using st = db::system_keyspace::alternator_export_status;
+    return rjson::from_string(status == st::completed || status == st::failed ? status : st::in_progress);
+}
 
-    // Reading the table needs SELECT on it, writing it out to S3 needs MODIFY on ALL OBJECT STORAGE.
-    co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, schema, auth::permission::SELECT, _stats);
-    co_await verify_object_storage_permission(_enforce_authorization, _warn_authorization, client_state, auth::permission::MODIFY, _stats);
+// The request whose response an ExportDescription is: the two differ in DestinationType.
+enum class export_description_request { export_table_to_point_in_time, describe_export };
 
-    // Required parameter
-    auto s3_bucket = get_non_empty_string_attribute(request, "S3Bucket");
-
-    // Optional parameters
-    auto s3_prefix = get_non_empty_string_attribute(request, "S3Prefix", "");
-
-    auto export_format = get_non_empty_string_attribute(request, "ExportFormat", "DYNAMODB_JSON");
-    if (export_format != "DYNAMODB_JSON") {
-        co_return api_error::validation(
-                fmt::format("ExportFormat attribute: must be DYNAMODB_JSON, not `{}`", export_format));
-    }
-
-    auto export_type = get_non_empty_string_attribute(request, "ExportType", "FULL_EXPORT");
-    if (export_type != "FULL_EXPORT") {
-        co_return api_error::validation(
-                fmt::format("ExportType attribute: must be FULL_EXPORT, not `{}`", export_type));
-    }
-
-    constexpr std::array unsupported_parameters{
-            "IncrementalExportSpecification",
-            "S3BucketOwner",
-            "S3SseAlgorithm",
-            "S3SseKmsKeyId",
-    };
-    for (auto name : unsupported_parameters) {
-        if (rjson::find(request, name)) {
-            co_return api_error::validation(fmt::format("{} attribute is not supported", name));
-        }
-    }
-
-    // ExportTime - only "now" (or close to now) is supported
-    // If not specified, use current time. If specified, must be within 5 minutes of now.
-    auto now = to_epoch_seconds(db_clock::now());
-    auto export_time = now;
-    const rjson::value* export_time_v = rjson::find(request, "ExportTime");
-    if (export_time_v) {
-        if (!export_time_v->IsNumber()) {
-            co_return api_error::validation("Expected a number attribute ExportTime");
-        }
-        export_time = export_time_v->GetDouble();
-        if (std::isnan(export_time) || std::isinf(export_time) || export_time < 0) {
-            co_return api_error::invalid_export_time("ExportTime number is out of range of valid values for this field");
-        }
-        auto diff = export_time > now ? export_time - now : now - export_time;
-        if (diff > 300) {
-            co_return api_error::invalid_export_time(fmt::format("ExportTime must be within 5 minutes of current time. "
-                                "ExportTime: {} s , current time: {} s", export_time, now));
-        }
-        // DynamoDB rounds a requested ExportTime to the nearest millisecond.
-        export_time = std::chrono::duration<double>(std::chrono::round<std::chrono::milliseconds>(
-                std::chrono::duration<double>(export_time))).count();
-    }
-
-    auto client_token = get_non_empty_string_attribute(request, "ClientToken", "");
-
-    // Build the ExportDescription response
-    // The actual export functionality is not implemented yet - this just returns
-    // a FAILED status to indicate the export has been accepted, but immediately failed.
+// The ExportDescription of DescribeExport, also returned by ExportTableToPointInTime.
+static rjson::value make_export_description_response(const export_entry& exp, export_description_request request) {
     rjson::value export_desc = rjson::empty_object();
+    rjson::add(export_desc, "ExportArn", rjson::from_string(exp.export_arn));
+    rjson::add(export_desc, "ExportStatus", reported_export_status(exp.export_status));
+    rjson::add(export_desc, "StartTime", rjson::value(to_epoch_seconds(exp.accepted_at)));
 
-    // FIXME: Currently, when export is called without a client token, we use
-    // the fixed name "<empty>". This is wrong - we should return a uniquely
-    // generated client token, like AWS does, not a fixed one.
-    if (client_token.empty()) {
-        client_token = "<empty>";
+    // The fields describing the request are echoed back from the request that started the export,
+    // with the ExportFormat ExportTableToPointInTime defaults to. That request was validated when it
+    // was accepted, so one that cannot be read back is a corrupt row, and not the caller's error.
+    try {
+        auto exported_request = rjson::parse(exp.request);
+        rjson::add(export_desc, "TableArn", rjson::copy(rjson::get(exported_request, "TableArn")));
+        rjson::add(export_desc, "S3Bucket", rjson::copy(rjson::get(exported_request, "S3Bucket")));
+        if (const rjson::value* s3_prefix = rjson::find(exported_request, "S3Prefix")) {
+            rjson::add(export_desc, "S3Prefix", rjson::copy(*s3_prefix));
+        }
+        const rjson::value* export_format = rjson::find(exported_request, "ExportFormat");
+        rjson::add(export_desc, "ExportFormat", export_format ? rjson::copy(*export_format) : rjson::from_string("DYNAMODB_JSON"));
+        if (const rjson::value* export_type = rjson::find(exported_request, "ExportType")) {
+            rjson::add(export_desc, "ExportType", rjson::copy(*export_type));
+        }
+    } catch (const rjson::error& e) {
+        throw std::runtime_error(fmt::format("Export '{}' has a malformed request: {}", exp.export_arn, e.what()));
     }
-    rjson::add(export_desc, "ClientToken", rjson::from_string(client_token));
+    // DynamoDB reports DestinationType S3 in DescribeExport (and in ListExports), but not in the
+    // response of ExportTableToPointInTime.
+    if (request == export_description_request::describe_export) {
+        rjson::add(export_desc, "DestinationType", rjson::from_string("S3"));
+    }
 
-    // FIXME: We create fake arn here, the content up to `/export/` will be likely the same in future,
-    // the last part (after `/export/`) will change - we need to encode a unique identifier of some sort there to
-    // recognise the export in future (we don't have it yet so we don't do it now).
-    rjson::add(export_desc, "ExportArn",
-            rjson::from_string(fmt::format("arn:aws:dynamodb:us-east-1:000000000000:table/{}@{}/export/export-placeholder",
-                    parts.keyspace_name, parts.table_name)));
-    rjson::add(export_desc, "ExportFormat", rjson::from_string(export_format));
-    rjson::add(export_desc, "ExportStatus", "FAILED");
-    rjson::add(export_desc, "FailureCode", "NotImplemented");
-    rjson::add(export_desc, "FailureMessage", "Not yet implemented - this is a placeholder response for testing the export API.");
-    rjson::add(export_desc, "ExportTime", rjson::value(export_time));
-    // DynamoDB echoes ExportType only when the request carried one; a request that relied on the
-    // FULL_EXPORT default gets none back.
-    if (rjson::find(request, "ExportType")) {
-        rjson::add(export_desc, "ExportType", rjson::from_string(export_type));
+    // TableId identifies the table the export was taken from, not whatever table now answers to
+    // the export's name - names can be reused, ids cannot.
+    rjson::add(export_desc, "TableId", rjson::from_string(exp.table_id.to_sstring()));
+    rjson::add(export_desc, "ExportTime", rjson::value(to_epoch_seconds(exp.export_time)));
+    rjson::add(export_desc, "ClientToken", rjson::from_string(exp.client_token));
+
+    // Everything below describes a finished export.
+    if (exp.export_manifest) {
+        rjson::add(export_desc, "ExportManifest", rjson::from_string(*exp.export_manifest));
     }
-    rjson::add(export_desc, "S3Bucket", rjson::from_string(s3_bucket));
-    if (!s3_prefix.empty()) {
-        rjson::add(export_desc, "S3Prefix", rjson::from_string(s3_prefix));
+    if (exp.failure_code) {
+        rjson::add(export_desc, "FailureCode", rjson::from_string(*exp.failure_code));
     }
-    rjson::add(export_desc, "TableArn", rjson::from_string(table_arn));
+    if (exp.failure_message) {
+        rjson::add(export_desc, "FailureMessage", rjson::from_string(*exp.failure_message));
+    }
+    if (exp.item_count) {
+        rjson::add(export_desc, "ItemCount", rjson::value(*exp.item_count));
+    }
+    if (exp.billed_size_bytes) {
+        rjson::add(export_desc, "BilledSizeBytes", rjson::value(*exp.billed_size_bytes));
+    }
+    if (exp.completed_at) {
+        rjson::add(export_desc, "EndTime", rjson::value(to_epoch_seconds(*exp.completed_at)));
+    }
 
     rjson::value response = rjson::empty_object();
     rjson::add(response, "ExportDescription", std::move(export_desc));
-    co_return rjson::print(std::move(response));
+    return response;
 }
 
 // An export ARN is a table ARN followed by `/export/<id>`.
@@ -1068,82 +1063,231 @@ static arn_parts parse_export_arn(std::string_view export_arn, std::string_view 
         throw api_error::validation(fmt::format("{}: Invalid Export ARN `{}` - no export id after `{}`",
                 arn_field_name, export_arn, export_infix));
     }
-    // FIXME: DynamoDB also answers an id of any shape but its own with ValidationException. Check
-    // that once SCYLLADB-1893 mints ids of that shape.
     return parts;
 }
 
-// The persisted state of a single Alternator "export to S3", as needed to answer DescribeExport.
-// The columns above the optional ones must all be written by the statement that creates the export
-// row, so that a row is either complete or not there at all. Everything that describes a finished
-// export is optional, because it is only filled in as the export runs.
-struct export_row {
-    sstring client_token;
-    // The original ExportTableToPointInTime request, as JSON. It is the source of truth for the
-    // request-derived fields of ExportDescription (S3Bucket, ExportFormat, TableArn, ...).
-    sstring request;
-    sstring export_status;
-    ::table_id table_id;  // The exported table, as resolved when the export was accepted
-    db_clock::time_point export_time;  // The point in time the data was exported from
-    db_clock::time_point accepted_at;
-    std::optional<sstring> export_manifest;
-    std::optional<sstring> failure_code;
-    std::optional<sstring> failure_message;
-    std::optional<int64_t> item_count;
-    std::optional<int64_t> billed_size_bytes;
-    std::optional<db_clock::time_point> completed_at;
-};
-
-// Reads at most `row_limit` rows of the given partitions of the exports table, whose schema is `schema`.
-static future<foreign_ptr<lw_shared_ptr<query::result>>> read_exports(service::storage_proxy& proxy, schema_ptr schema, dht::partition_range_vector partition_ranges,
-        const query::partition_slice& partition_slice, query::row_limit row_limit, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit) {
-    auto command = ::make_lw_shared<query::read_command>(schema->id(), schema->version(), partition_slice,
-            proxy.get_max_result_size(partition_slice), query::tombstone_limit(proxy.get_tombstone_limit()), row_limit);
-    // system_distributed has RF=3, and QUORUM of that cannot be reached with a single token owner.
-    auto cl = proxy.get_token_metadata_ptr()->count_normal_token_owners() > 1 ? db::consistency_level::QUORUM : db::consistency_level::ONE;
-    service::storage_proxy::result<service::storage_proxy::coordinator_query_result> rqr =
-            co_await proxy.query_result(schema, std::move(command), std::move(partition_ranges), cl,
-                    service::storage_proxy::coordinator_query_options(executor::default_timeout(), std::move(permit), client_state, std::move(trace_state)));
-    if (!rqr) {
-        co_await coroutine::return_exception(create_api_error_from_coordinators_exception(std::move(rqr).assume_error()));
+// The export ids are group0 state, of which this node may not have applied the latest changes:
+// the export may have just been started through another node. Only an export which is not found
+// needs a read barrier.
+static future<std::optional<export_entry>> get_export(db::system_keyspace& sys_ks, service::migration_manager& mm, utils::UUID export_id) {
+    auto exp = co_await sys_ks.get_alternator_export(export_id);
+    if (!exp) {
+        co_await mm.get_group0_barrier().trigger();
+        exp = co_await sys_ks.get_alternator_export(export_id);
     }
-    co_return std::move(rqr.assume_value().query_result);
+    co_return exp;
 }
 
-// Returns the export with the given ARN, or nullopt if there is no such export.
-static future<std::optional<export_row>> get_export(service::storage_proxy& proxy, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, sstring export_arn) {
-    using sdks = db::system_distributed_keyspace;
-    schema_ptr schema = proxy.data_dictionary().find_schema(sdks::NAME, sdks::ALTERNATOR_EXPORT_TO_S3_EXPORTS);
-    partition_key pk = partition_key::from_single_value(*schema, utf8_type->decompose(export_arn));
-    dht::partition_range_vector partition_ranges{dht::partition_range(dht::decorate_key(*schema, pk))};
-    const query::partition_slice& partition_slice = schema->full_slice();
-    auto result = co_await read_exports(proxy, schema, std::move(partition_ranges), partition_slice, query::row_limit::max, client_state, std::move(trace_state), std::move(permit));
-    query::result_set rs = query::result_set::from_raw_result(schema, partition_slice, *result);
-    if (rs.empty()) {
-        co_return std::nullopt;
+future<executor::request_return_type> executor::export_table_to_point_in_time(client_state& client_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
+    _stats.api_operations.export_table_to_point_in_time++;
+    // Older nodes cannot take part in an export, see service/topology_coordinator.cc.
+    if (!_proxy.features().alternator_tablet_export) {
+        co_return api_error::unknown_operation("ExportTableToPointInTime is not supported until all nodes are upgraded to a version that supports it");
     }
-    const query::result_set_row& row = rs.row(0);
-    // The statement creating the export row must fill all of these in, so a row missing any of them
-    // is corrupt.
-    for (auto column : {"client_token", "request", "export_status", "table_id", "export_time", "accepted_at"}) {
-        if (!row.get_data_value(column)) {
-            throw std::runtime_error(fmt::format("Export '{}' has no {} in {}.{}", export_arn, column, sdks::NAME, sdks::ALTERNATOR_EXPORT_TO_S3_EXPORTS));
+
+    // Required parameter
+    auto table_arn = get_non_empty_string_attribute(request, "TableArn");
+    // DynamoDB's limit. The table lookup ignores some parts of the ARN (e.g. the account), and
+    // the export row stores the TableArn of the request, so it must be bounded.
+    if (table_arn.size() > 1024) {
+        co_return api_error::validation("TableArn attribute: must have at most 1024 characters");
+    }
+
+    // Validate that the table exists
+    arn_parts parts;
+    try {
+        parts = parse_arn_reporting_validation(table_arn, "TableArn", "table", "");
+    }
+    catch (api_error& e) {
+        co_return std::move(e);
+    }
+    maybe_audit(audit_info, audit::statement_category::QUERY, parts.keyspace_name, parts.table_name, "ExportTableToPointInTime", request);
+
+    std::optional<data_dictionary::table> table;
+    if (is_alternator_keyspace(parts.keyspace_name)) {
+        table = _proxy.data_dictionary().try_find_table(parts.keyspace_name, parts.table_name);
+    }
+    if (!table) {
+        co_return api_error::table_not_found(
+                fmt::format("TableArn: Invalid table ARN `{}` - not found", table_arn));
+    }
+    schema_ptr schema = table->schema();
+    get_stats_from_schema(_proxy, *schema)->api_operations.export_table_to_point_in_time++;
+
+    // Reading the table needs SELECT on it, writing it out to S3 needs MODIFY on ALL OBJECT STORAGE.
+    co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, schema, auth::permission::SELECT, _stats);
+    co_await verify_object_storage_permission(_enforce_authorization, _warn_authorization, client_state, auth::permission::MODIFY, _stats);
+
+    // Required parameter
+    auto s3_bucket = get_non_empty_string_attribute(request, "S3Bucket");
+
+    // Optional parameters
+    auto s3_prefix = get_non_empty_string_attribute(request, "S3Prefix", "");
+    auto export_format = get_non_empty_string_attribute(request, "ExportFormat", "DYNAMODB_JSON");
+    auto export_type = get_non_empty_string_attribute(request, "ExportType", "");
+    // DynamoDB requires a ClientToken, although its documentation does not. The SDKs fill one in.
+    auto client_token = sstring(get_non_empty_string_attribute(request, "ClientToken"));
+
+    // Validate the parameters before the ClientToken lookup, the same as DynamoDB: an invalid
+    // request with a used token gets the validation error, not ExportConflictException. Conditions
+    // that can change after we accept a request (ExportTime no longer the current time, no single
+    // S3 endpoint, the limit on exports) are checked after the lookup, so that a retry finds its
+    // export.
+    if (export_format != "DYNAMODB_JSON") {
+        co_return api_error::validation(
+                fmt::format("ExportFormat attribute: must be DYNAMODB_JSON, not `{}`", export_format));
+    }
+    if (!export_type.empty() && export_type != "FULL_EXPORT") {
+        co_return api_error::validation(
+                fmt::format("ExportType attribute: must be FULL_EXPORT, not `{}`", export_type));
+    }
+    if (!is_valid_client_token(client_token)) {
+        co_return api_error::validation(fmt::format(
+                "ClientToken attribute: must not contain '$', and must have at most {} characters", max_client_token_length));
+    }
+    constexpr std::array unsupported_parameters{
+            "FilterSpecification",
+            "IncrementalExportSpecification",
+            "S3BucketOwner",
+            "S3SseAlgorithm",
+            "S3SseKmsKeyId",
+    };
+    for (auto name : unsupported_parameters) {
+        if (rjson::find(request, name)) {
+            co_return api_error::validation(fmt::format("{} attribute is not supported", name));
         }
     }
-    co_return export_row {
-        .client_token = row.get_nonnull<sstring>("client_token"),
-        .request = row.get_nonnull<sstring>("request"),
-        .export_status = row.get_nonnull<sstring>("export_status"),
-        .table_id = ::table_id(row.get_nonnull<utils::UUID>("table_id")),
-        .export_time = row.get_nonnull<db_clock::time_point>("export_time"),
-        .accepted_at = row.get_nonnull<db_clock::time_point>("accepted_at"),
-        .export_manifest = row.get<sstring>("export_manifest"),
-        .failure_code = row.get<sstring>("failure_code"),
-        .failure_message = row.get<sstring>("failure_message"),
-        .item_count = row.get<int64_t>("item_count"),
-        .billed_size_bytes = row.get<int64_t>("billed_size_bytes"),
-        .completed_at = row.get<db_clock::time_point>("completed_at"),
+    if (!is_valid_s3_bucket_name(s3_bucket)) {
+        co_return api_error::validation(fmt::format("S3Bucket attribute: `{}` is not a valid bucket name - "
+                "it must have 3 to 255 characters, each of them a letter, a digit, '.', '-' or '_'", s3_bucket));
+    }
+    if (!is_valid_s3_prefix(s3_prefix)) {
+        co_return api_error::validation(fmt::format("S3Prefix attribute: `{}` is not a valid key prefix - "
+                "it must have 3 to 948 characters, each of them a letter, a digit or one of \"/!-_.*'()\", "
+                "and no \".\" or \"..\" segment between slashes", s3_prefix));
+    }
+
+    auto now = db_clock::now();
+    // The ExportTime of the request, rounded to the millisecond. Without it, the export uses its
+    // accept time.
+    std::optional<db_clock::time_point> requested_export_time;
+    if (const rjson::value* export_time_v = rjson::find(request, "ExportTime")) {
+        if (!export_time_v->IsNumber()) {
+            co_return api_error::validation("Expected a number attribute ExportTime");
+        }
+        double seconds = export_time_v->GetDouble();
+        // ExportTime becomes int64 milliseconds (db_clock). The cap, 9999-12-31T23:59:59Z, is far
+        // below the limit of that type, so the conversion below cannot overflow.
+        constexpr double max_export_time = 253402300799;
+        if (std::isnan(seconds) || seconds < 0 || seconds > max_export_time) {
+            co_return api_error::invalid_export_time("ExportTime number is out of range of valid values for this field");
+        }
+        // DynamoDB rounds a requested ExportTime to the nearest millisecond.
+        requested_export_time = db_clock::time_point(std::chrono::round<db_clock::duration>(
+                std::chrono::duration<double>(seconds)));
+    }
+
+    // The request that we store and compare on a retry: only the members which we support. We
+    // validated each of them above, so the stored request is small.
+    rjson::value request_to_compare = rjson::empty_object();
+    for (std::string_view name : {"TableArn", "S3Bucket", "S3Prefix", "ExportFormat", "ExportType", "ExportTime"}) {
+        if (const rjson::value* v = rjson::find(request, name)) {
+            rjson::add_with_string_name(request_to_compare, name, rjson::copy(*v));
+        }
+    }
+
+    // DynamoDB makes a parameter with its default value equal to the absent parameter. We add the
+    // default values before the comparison, but we do not store them: DescribeExport shows
+    // ExportType only if the request had it.
+    auto with_defaults = [] (rjson::value r) {
+        for (auto [name, value] : {std::pair{"ExportFormat", "DYNAMODB_JSON"}, std::pair{"ExportType", "FULL_EXPORT"}}) {
+            if (!rjson::find(r, name)) {
+                rjson::add_with_string_name(r, name, rjson::from_string(value));
+            }
+        }
+        return r;
     };
+    // Answers a request with a ClientToken which an earlier export used: describes that export if
+    // the requests are the same, as DynamoDB does.
+    auto describe_earlier_export = [&] (utils::UUID export_id, const sstring& stored_request) -> future<executor::request_return_type> {
+        auto stored = rjson::try_parse(stored_request);
+        if (!stored || with_defaults(std::move(*stored)) != with_defaults(rjson::copy(request_to_compare))) {
+            co_return api_error::export_conflict("Duplicate request detected - an export with this ClientToken already exists with different parameters");
+        }
+        auto exp = co_await get_export(_system_keyspace, _mm, export_id);
+        if (!exp) {
+            co_return api_error::internal(fmt::format("Export {} of ClientToken `{}` was not found", export_id, client_token));
+        }
+        co_return rjson::print(make_export_description_response(*exp, export_description_request::export_table_to_point_in_time));
+    };
+
+    // A retry does not start an export, so answer it before the checks below. The lookup can miss
+    // a token which was just used through another node, but registering the export finds it.
+    if (auto token = co_await _system_keyspace.get_alternator_export_client_token(client_token)) {
+        co_return co_await describe_earlier_export(token->export_id, token->request);
+    }
+
+    // Alternator has no point-in-time recovery data: it exports the table as it is when each
+    // tablet is exported. So the only ExportTime it accepts is the current time, the default. A
+    // request for the current time is made some time before we get it, so ExportTime may be up to
+    // `export_time_now_tolerance` in the past. DynamoDB refuses a time in the future.
+    if (requested_export_time) {
+        constexpr auto export_time_now_tolerance = std::chrono::minutes(1);
+        // `now` is cut down to the millisecond, while ExportTime is rounded to the nearest
+        // millisecond. Thus a request for the current time can be one millisecond after `now`.
+        if (*requested_export_time > now + std::chrono::milliseconds(1)
+                || now - *requested_export_time > export_time_now_tolerance) {
+            co_return api_error::invalid_export_time(fmt::format("ExportTime must be the current time: Alternator "
+                    "cannot export a table as of an earlier time. ExportTime: {} s, current time: {} s",
+                    to_epoch_seconds(*requested_export_time), to_epoch_seconds(now)));
+        }
+    }
+
+    // The S3 endpoint comes from the configuration, which must have exactly one. The nodes which
+    // export the tablets check it again.
+    auto endpoints = _proxy.local_db().get_user_sstables_manager().endpoints(db::object_storage_endpoint_param::s3_type);
+    if (endpoints.size() != 1) {
+        co_return api_error::validation(fmt::format(
+                "Export to S3 needs exactly one S3 endpoint in object_storage_endpoints, found {}", endpoints.size()));
+    }
+
+    // The tablets are exported by their replicas in this node's datacenter.
+    auto erm = _proxy.local_db().find_column_family(schema->id()).get_effective_replication_map();
+    const auto* rs = erm->get_replication_strategy().maybe_as_tablet_aware();
+    if (!rs) {
+        co_return api_error::validation(fmt::format("Table {} does not use tablets, which ExportTableToPointInTime needs", parts.table_name));
+    }
+    auto dc = erm->get_topology().get_datacenter();
+    if (rs->get_replication_factor(dc) == 0) {
+        co_return api_error::validation(fmt::format("Table {} has no replicas in datacenter {} of this node", parts.table_name, dc));
+    }
+
+    auto accepted_at = db_clock::now();
+    auto export_id = make_export_id(accepted_at);
+    export_entry entry{
+        .export_id = export_id,
+        .export_arn = fmt::format("{}/export/{}",
+                rjson::to_string_view(generate_arn_for_table(parts.keyspace_name, parts.table_name)), export_id_to_string(export_id)),
+        .client_token = client_token,
+        .request = rjson::print(request_to_compare),
+        .table_id = schema->id(),
+        .dc = dc,
+        .export_status = sstring(db::system_keyspace::alternator_export_status::in_progress),
+        .export_time = requested_export_time.value_or(accepted_at),
+        .accepted_at = accepted_at,
+    };
+    service::storage_service::alternator_export_registration registration;
+    try {
+        registration = co_await _ss.register_alternator_export(entry);
+    } catch (const service::storage_service::alternator_export_limit_exceeded& e) {
+        co_return api_error::limit_exceeded(e.what());
+    }
+    if (!registration.created) {
+        co_return co_await describe_earlier_export(registration.export_id, registration.request);
+    }
+    xlogger.info("Started export {} of table {}.{} to s3://{}/{}", entry.export_arn, parts.keyspace_name, parts.table_name,
+            s3_bucket, export_s3_key_prefix(s3_prefix, export_id));
+    co_return rjson::print(make_export_description_response(entry, export_description_request::export_table_to_point_in_time));
 }
 
 future<executor::request_return_type> executor::describe_export(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
@@ -1152,6 +1296,11 @@ future<executor::request_return_type> executor::describe_export(client_state& cl
     // Parsing the export ARN also tells us which table the export belongs to.
     auto export_arn = get_non_empty_string_attribute(request, "ExportArn");
     auto parts = parse_export_arn(export_arn, "ExportArn");
+    auto export_id_string = std::string_view(parts.postfix).substr(std::string_view("/export/").size());
+    auto export_id = export_id_from_string(export_id_string);
+    if (!export_id) {
+        co_return api_error::validation(fmt::format("ExportArn: Invalid Export ARN `{}` - malformed export id `{}`", export_arn, export_id_string));
+    }
 
     maybe_audit(audit_info, audit::statement_category::QUERY, parts.keyspace_name, parts.table_name, "DescribeExport", request);
 
@@ -1167,7 +1316,11 @@ future<executor::request_return_type> executor::describe_export(client_state& cl
     // Unlike the export itself, needs no permission on the table, which may have been deleted since.
     co_await verify_object_storage_permission(_enforce_authorization, _warn_authorization, client_state, auth::permission::SELECT, _stats);
 
-    auto exp = co_await get_export(_proxy, client_state, std::move(trace_state), std::move(permit), sstring(export_arn));
+    auto exp = co_await get_export(_system_keyspace, _mm, *export_id);
+    // The id alone finds the export, so the rest of the ARN must match too.
+    if (exp && exp->export_arn != export_arn) {
+        exp.reset();
+    }
     // DynamoDB answers ExportNotFoundException also when the ARN names a table it does not have,
     // but ValidationException when no table can have the name the ARN gives.
     if (!exp) {
@@ -1177,63 +1330,7 @@ future<executor::request_return_type> executor::describe_export(client_state& cl
         validate_table_name(parts.table_name, "ExportArn: Invalid Export ARN - table name");
         co_return api_error::export_not_found(fmt::format("ExportArn: Export `{}` not found", export_arn));
     }
-
-    rjson::value export_desc = rjson::empty_object();
-    rjson::add(export_desc, "ExportArn", rjson::from_string(export_arn));
-    // DynamoDB reports no ExportStatus but these three, so any other stored status is reported as
-    // IN_PROGRESS.
-    rjson::add(export_desc, "ExportStatus", rjson::from_string(exp->export_status == "COMPLETED" || exp->export_status == "FAILED" ? exp->export_status : "IN_PROGRESS"));
-    rjson::add(export_desc, "StartTime", rjson::value(to_epoch_seconds(exp->accepted_at)));
-
-    // The fields describing the request are echoed back from the request that started the export,
-    // with the ExportFormat ExportTableToPointInTime defaults to. That request was validated when it
-    // was accepted, so one that cannot be read back is a corrupt row, like a row missing a column,
-    // and not the caller's error.
-    try {
-        auto exported_request = rjson::parse(exp->request);
-        rjson::add(export_desc, "TableArn", rjson::copy(rjson::get(exported_request, "TableArn")));
-        rjson::add(export_desc, "S3Bucket", rjson::copy(rjson::get(exported_request, "S3Bucket")));
-        if (const rjson::value* s3_prefix = rjson::find(exported_request, "S3Prefix")) {
-            rjson::add(export_desc, "S3Prefix", rjson::copy(*s3_prefix));
-        }
-        const rjson::value* export_format = rjson::find(exported_request, "ExportFormat");
-        rjson::add(export_desc, "ExportFormat", export_format ? rjson::copy(*export_format) : rjson::from_string("DYNAMODB_JSON"));
-        if (const rjson::value* export_type = rjson::find(exported_request, "ExportType")) {
-            rjson::add(export_desc, "ExportType", rjson::copy(*export_type));
-        }
-    } catch (const rjson::error& e) {
-        throw std::runtime_error(fmt::format("Export '{}' has a malformed request: {}", export_arn, e.what()));
-    }
-
-    // TableId identifies the table the export was taken from, not whatever table now answers to
-    // the export's name - names can be reused, ids cannot.
-    rjson::add(export_desc, "TableId", rjson::from_string(exp->table_id.to_sstring()));
-    rjson::add(export_desc, "ExportTime", rjson::value(to_epoch_seconds(exp->export_time)));
-    rjson::add(export_desc, "ClientToken", rjson::from_string(exp->client_token));
-
-    // Everything below describes a finished export, so it is only there once one has run.
-    if (exp->export_manifest) {
-        rjson::add(export_desc, "ExportManifest", rjson::from_string(*exp->export_manifest));
-    }
-    if (exp->failure_code) {
-        rjson::add(export_desc, "FailureCode", rjson::from_string(*exp->failure_code));
-    }
-    if (exp->failure_message) {
-        rjson::add(export_desc, "FailureMessage", rjson::from_string(*exp->failure_message));
-    }
-    if (exp->item_count) {
-        rjson::add(export_desc, "ItemCount", rjson::value(*exp->item_count));
-    }
-    if (exp->billed_size_bytes) {
-        rjson::add(export_desc, "BilledSizeBytes", rjson::value(*exp->billed_size_bytes));
-    }
-    if (exp->completed_at) {
-        rjson::add(export_desc, "EndTime", rjson::value(to_epoch_seconds(*exp->completed_at)));
-    }
-
-    rjson::value response = rjson::empty_object();
-    rjson::add(response, "ExportDescription", std::move(export_desc));
-    co_return rjson::print(std::move(response));
+    co_return rjson::print(make_export_description_response(*exp, export_description_request::describe_export));
 }
 
 // Consistency level of the scan: LOCAL_QUORUM for NetworkTopologyStrategy, QUORUM otherwise
@@ -1507,8 +1604,7 @@ seastar::future<> export_scan_token_range(
     }
 }
 
-// An export reduced to what ListExports reports about it. The optional members are unset in a row
-// which lacks the column.
+// An export reduced to what ListExports reports about it.
 struct export_summary_row {
     sstring export_arn;
     // The export's status, as stored. ListExports reports it as ExportStatus.
@@ -1517,38 +1613,20 @@ struct export_summary_row {
     std::optional<sstring> request;
 };
 
-// Returns every export there is, in no particular order. The table is read a page at a time, as an
-// unpaged read fails once its result outgrows max_memory_for_unlimited_query_hard_limit.
-static future<std::vector<export_summary_row>> get_all_exports(service::storage_proxy& proxy, service::client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit) {
-    using sdks = db::system_distributed_keyspace;
-    static constexpr uint64_t page_size = 1000;
-    schema_ptr schema = proxy.data_dictionary().find_schema(sdks::NAME, sdks::ALTERNATOR_EXPORT_TO_S3_EXPORTS);
-    auto partition_slice = partition_slice_builder(*schema)
-            .with_regular_column(to_bytes("export_status"))
-            .with_regular_column(to_bytes("request"))
-            .with_option<query::partition_slice::option::allow_short_read>()
-            .build();
-    dht::partition_range_vector partition_ranges{dht::partition_range::make_open_ended_both_sides()};
+// Returns every export there is, in no particular order.
+static future<std::vector<export_summary_row>> get_all_exports(db::system_keyspace& sys_ks) {
+    auto entries = co_await sys_ks.get_alternator_exports();
     std::vector<export_summary_row> exports;
-    while (true) {
-        auto result = co_await read_exports(proxy, schema, std::move(partition_ranges), partition_slice, query::row_limit(page_size), client_state, trace_state, permit);
-        query::result_set rs = query::result_set::from_raw_result(schema, partition_slice, *result);
-        for (const query::result_set_row& row : rs.rows()) {
-            exports.push_back(export_summary_row {
-                .export_arn = row.get_nonnull<sstring>("export_arn"),
-                .status = row.get<sstring>("export_status"),
-                .request = row.get<sstring>("request"),
-            });
-        }
-        // As in query_pager, a short read can end a page early, even before any row.
-        if (rs.rows().size() < page_size && !result->is_short_read()) {
-            co_return exports;
-        }
-        // Each partition holds a single row, so the next page starts after the last partition read.
-        auto last_key = dht::decorate_key(*schema, result->get_or_calculate_last_position().partition);
-        partition_ranges = {dht::partition_range::make_starting_with(dht::partition_range::bound(std::move(last_key), false))};
+    exports.reserve(entries.size());
+    for (auto& e : entries) {
+        exports.push_back(export_summary_row{
+            .export_arn = std::move(e.export_arn),
+            .status = std::move(e.export_status),
+            .request = std::move(e.request),
+        });
         co_await coroutine::maybe_yield();
     }
+    co_return exports;
 }
 
 // Throws std::runtime_error for an incomplete row, or for a row whose request is not valid JSON.
@@ -1559,7 +1637,7 @@ static rjson::value make_export_summary(const export_summary_row& exp) {
     rjson::value summary = rjson::empty_object();
     rjson::add(summary, "ExportArn", rjson::from_string(exp.export_arn));
     // DynamoDB's ExportStatus is IN_PROGRESS, COMPLETED or FAILED; report any other value as IN_PROGRESS.
-    rjson::add(summary, "ExportStatus", rjson::from_string(*exp.status == "COMPLETED" || *exp.status == "FAILED" ? *exp.status : "IN_PROGRESS"));
+    rjson::add(summary, "ExportStatus", reported_export_status(*exp.status));
     // ListExports always reports ExportType, also when the ExportTableToPointInTime request did not
     // specify ExportType. Then report the default value, FULL_EXPORT.
     try {
@@ -1569,6 +1647,7 @@ static rjson::value make_export_summary(const export_summary_row& exp) {
     } catch (const rjson::error& e) {
         throw std::runtime_error(fmt::format("Export '{}' has a malformed request: {}", exp.export_arn, e.what()));
     }
+    rjson::add(summary, "DestinationType", rjson::from_string("S3"));
     return summary;
 }
 
@@ -1641,7 +1720,7 @@ future<executor::request_return_type> executor::list_exports(client_state& clien
         co_return rjson::print(rjson::empty_object());
     }
 
-    auto exports = co_await get_all_exports(_proxy, client_state, std::move(trace_state), std::move(permit));
+    auto exports = co_await get_all_exports(_system_keyspace);
 
     // The exports table is partitioned by export ARN, so the TableArn filter is applied here, to the
     // table part of each export ARN. A row with a malformed ARN is skipped with a warning.
@@ -1660,7 +1739,6 @@ future<executor::request_return_type> executor::list_exports(client_state& clien
 
     // DynamoDB documents this order, ExportArn descending. Within one table it is also newest first,
     // because an export id starts with its zero-padded start time.
-    // FIXME: not until SCYLLADB-1893 mints export ids - ExportTableToPointInTime's is a placeholder.
     std::ranges::sort(listed, [] (const export_summary_row* lhs, const export_summary_row* rhs) {
         return lhs->export_arn > rhs->export_arn;
     });
