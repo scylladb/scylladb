@@ -1510,3 +1510,23 @@ async def test_observer_flush_does_not_block_group0_apply(manager: ScyllaCluster
         await manager.api.message_injection(dst.ip_addr, "stream_mutation_fragments")
         await manager.api.disable_injection(dst.ip_addr, "stream_mutation_fragments")
         await move
+
+# An idle coordinator must not start group0 operations.
+# Reproduces SCYLLADB-6800
+async def test_idle_coordinator_does_not_start_group0_operations(manager: ScyllaClusterManager):
+    servers = await manager.servers_add(1, cmdline=cmdline_loggers, auto_rack_dc="dc1")
+    cql, _ = await manager.get_ready_cql(servers)
+    log = await manager.server_open_log(servers[0].server_id)
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tab (key int PRIMARY KEY, c int)")
+        await cql.run_async(f"INSERT INTO {ks}.tab (key, c) VALUES (1, 1)")
+        mark = await log.mark()
+        await cql.run_async(f"CREATE MATERIALIZED VIEW {ks}.mv AS SELECT * FROM {ks}.tab WHERE key IS NOT NULL AND c IS NOT NULL PRIMARY KEY (c, key)")
+        await wait_for_view(cql, "mv", 1)
+        mark, _ = await log.wait_for("Finished processing base table", from_mark=mark, timeout=60)
+        mark, _ = await log.wait_for("No base table to process", from_mark=mark, timeout=60)
+
+        # The GC fiber runs every 200ms, so 1s of idleness is enough to see it.
+        await asyncio.sleep(1)
+        ops = await log.grep("view_building_coordinator - starting new operation", from_mark=mark)
+        assert not ops, f"idle view building coordinator started {len(ops)} group0 operations"
