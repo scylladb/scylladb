@@ -54,3 +54,18 @@ BOOST_AUTO_TEST_CASE(test_parsing_map_from_null) {
     BOOST_REQUIRE(map1 == map2);
     BOOST_REQUIRE(map1 == empty_map);
 }
+
+// Reproduces SCYLLADB-6989: when parsing failed after some values were already
+// parsed, rjson::parse() leaked them. The leak is only detected in build modes
+// with LeakSanitizer (debug and sanitize), which reports it when the test exits.
+BOOST_AUTO_TEST_CASE(test_failed_parse_does_not_leak) {
+    // Check that a parse error after a complete array frees the array.
+    BOOST_REQUIRE_THROW(rjson::parse("{\"a\": [1, 2, 3], "), rjson::error);
+    // Check that garbage after a complete document frees the document.
+    BOOST_REQUIRE_THROW(rjson::parse("{\"a\": \"hello\"} garbage"), rjson::error);
+    // Check that try_parse() also frees what it parsed before the error.
+    BOOST_REQUIRE(!rjson::try_parse("{\"a\": [1, 2, 3], "));
+    // Check that exceeding the maximum nesting level after a complete
+    // array frees the array.
+    BOOST_REQUIRE_THROW(rjson::parse("[[1, 2, 3], [[]]]", 2), rjson::error);
+}
