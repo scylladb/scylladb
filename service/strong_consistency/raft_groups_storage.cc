@@ -306,6 +306,16 @@ mutation make_sstables_to_delete_mutation(raft::group_id gid, shard_id shard,
     return m;
 }
 
+future<> apply_to_raft_groups_without_commitlog(replica::database& db, mutation m, bool flush) {
+    auto& cf = db.find_column_family(m.schema()->id());
+    // A table which is being stopped skips a flush.
+    const auto holder = cf.async_gate().hold();
+    cf.apply(m);
+    if (flush) {
+        co_await cf.flush();
+    }
+}
+
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
         replayed_data_per_group replayed_data, flush_request_fn request_flush)

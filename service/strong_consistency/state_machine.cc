@@ -7,8 +7,10 @@
  */
 
 #include <seastar/core/abort_source.hh>
+#include <seastar/core/gate.hh>
 #include <seastar/core/shard_id.hh>
 #include <seastar/core/on_internal_error.hh>
+#include <ranges>
 #include "state_machine.hh"
 #include "db/schema_tables.hh"
 #include "mutation/frozen_mutation.hh"
@@ -25,6 +27,14 @@
 #include "schema/schema_registry.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
+#include "service/strong_consistency/snapshot_state.hh"
+#include "message/messaging_service.hh"
+#include "service/topology_state_machine.hh"
+#include "idl/strong_consistency/groups_manager.dist.hh"
+#include "sstables/sstables.hh"
+#include "sstables/sstables_manager.hh"
+#include "sstables/storage.hh"
+#include "streaming/stream_blob.hh"
 #include "utils/latency.hh"
 
 using namespace std::chrono_literals;
@@ -32,6 +42,19 @@ using namespace std::chrono_literals;
 namespace service::strong_consistency {
 
 static logging::logger logger("sc_state_machine");
+
+namespace {
+
+// The data of a group received from another replica, and the state which goes with it.
+struct received_snapshot {
+    // Sealed, but not a part of the table.
+    std::vector<sstables::shared_sstable> sstables;
+    snapshot_state state;
+    // Of the table, when the data was received.
+    size_t tablet_count;
+};
+
+} // anonymous namespace
 
 mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker, api::timestamp_type ts) {
     auto s = db::system_keyspace::raft_groups();
@@ -52,13 +75,14 @@ class state_machine : public raft_state_machine {
     replica::database& _db;
     service::migration_manager& _mm;
     db::system_keyspace& _sys_ks;
-    [[maybe_unused]] netw::messaging_service& _ms;
+    netw::messaging_service& _ms;
     raft_groups_storage& _persistence;
     raft_resize_tracker& _resize_tracker;
     lw_shared_ptr<state_machine_stats> _stats;
 
     abort_source _as;
     gate _repair_time_updates;
+    gate _transfer_gate;
 
 public:
     state_machine(locator::global_tablet_id tablet,
@@ -301,7 +325,108 @@ public:
     future<> abort() override {
         logger.debug("abort(): Aborting state machine for group {}", _group_id);
         _as.request_abort();
-        return _repair_time_updates.close();
+        co_await _repair_time_updates.close();
+        co_await _transfer_gate.close();
+    }
+
+    // The id the group's tablet has now. The one the state machine was created with goes
+    // stale when a resize replaces the tablet map; the range doesn't.
+    locator::global_tablet_id current_tablet() const {
+        const auto& tmap = _db.get_token_metadata().tablets().get_tablet_map(_tablet.table);
+        return {_tablet.table, tmap.get_tablet_id(_range.end()->value())};
+    }
+
+    // Received sstables go into the table as they are, and a split would leave them uncut.
+    // FIXME: receive a snapshot while the tablets are resized.
+    void check_not_resizing(size_t tablet_count) const {
+        const auto& tmap = _db.get_token_metadata().tablets().get_tablet_map(_tablet.table);
+        if (tmap.resize_decision().split_or_merge() || tmap.tablet_count() != tablet_count) {
+            throw std::runtime_error(fmt::format("group {}: can't receive a snapshot while the tablets of table {} are resized",
+                    _group_id, _tablet.table));
+        }
+    }
+
+    future<> store_sstables_to_delete(std::span<const sstables::generation_type> added,
+            std::span<const sstables::generation_type> removed) {
+        auto m = make_sstables_to_delete_mutation(_group_id, this_shard_id(), added, removed, _persistence.next_row_timestamp());
+        // An sstable has to be on the list before it is sealed. A removal lost in a crash
+        // leaves the name of a file which is gone.
+        co_await apply_to_raft_groups_without_commitlog(_db, std::move(m), !added.empty());
+    }
+
+    // Deletes the sstables and takes them off the group's list. Doesn't fail: what could not
+    // be deleted stays on the list.
+    future<> unlink_sstables_to_delete(std::vector<sstables::shared_sstable> to_unlink) noexcept {
+        try {
+            std::vector<sstables::generation_type> deleted;
+            for (const auto& sst : to_unlink) {
+                // unlink() doesn't report a failure. An sstable which lost its TOC is deleted
+                // at the next start, so it can go off the list. Object storage removes the
+                // objects with the last reference, and keeps the mark for it unless the removal
+                // could not be recorded.
+                co_await sst->unlink();
+                const bool failed = sst->get_storage().is_object_storage()
+                        ? !sst->marked_for_deletion()
+                        : co_await sst->get_storage().exists(*sst, sstables::component_type::TOC);
+                if (failed) {
+                    logger.warn("group {}: failed to delete {}", _group_id, sst->toc_filename());
+                } else {
+                    deleted.push_back(sst->generation());
+                }
+            }
+            co_await store_sstables_to_delete({}, deleted);
+        } catch (...) {
+            logger.warn("group {}: failed to delete sstables: {}", _group_id, std::current_exception());
+        }
+    }
+
+    // Gets the data of the group from the replica `from`, which has applied the log up to `idx`,
+    // and the state which goes with it. The tablet keeps its own data: the received sstables
+    // are left beside it, recorded as sstables to delete until they replace it.
+    future<received_snapshot> receive_snapshot(raft::server_id from, raft::index_t idx) {
+        const auto holder = _transfer_gate.hold();
+        const auto tablet_count = _db.get_token_metadata().tablets().get_tablet_map(_tablet.table).tablet_count();
+        check_not_resizing(tablet_count);
+        logger.info("group {}: receiving the snapshot at {} from {}", _group_id, idx, from);
+        co_await utils::get_local_injector().inject("sc_snapshot_transfer_receiver_fetch", utils::wait_for_message(5min, &_as));
+
+        const snapshot_request req{
+            .tablet = current_tablet(),
+            .group_id = _group_id,
+            .idx = idx,
+            .ops_id = streaming::file_stream_id::create_random_id(),
+            .target_host = _db.get_token_metadata().get_my_id(),
+            .target_shard = this_shard_id(),
+        };
+        std::optional<snapshot_state> state;
+        auto sstables = co_await streaming::receive_tablet_stream(req.ops_id, streaming::keep_outside_table::yes, [&] () -> future<> {
+            state = co_await ser::groups_manager_rpc_verbs::send_stream_group_snapshot(&_ms, locator::host_id{from.uuid()}, _as, from, req);
+        });
+        std::exception_ptr ex;
+        try {
+            // The source may know columns this node doesn't yet. A reader refuses an sstable
+            // with such a column, so learn them before the sstables can become the tablet's.
+            if (const auto s = local_schema_registry().get_or_null(state->schema_version); !s || !s->is_synced()) {
+                logger.debug("group {}: the snapshot from {} has schema version {}, unknown here, running a group0 read barrier",
+                        _group_id, from, state->schema_version);
+                co_await _mm.get_group0_barrier().trigger(false, &_as);
+            }
+            check_not_resizing(tablet_count);
+
+            // Recorded before they are sealed: a sealed sstable which is not recorded would
+            // become a part of the table at the next start.
+            const auto generations = sstables | std::views::transform(&sstables::sstable::generation) | std::ranges::to<std::vector>();
+            co_await store_sstables_to_delete(generations, {});
+            for (const auto& sst : sstables) {
+                co_await sst->seal_sstable(sst->manager().configure_writer(sst->get_origin()).backup);
+            }
+            logger.info("group {}: received the snapshot at {} from {}, {} sstables", _group_id, idx, from, sstables.size());
+            co_return received_snapshot{.sstables = std::move(sstables), .state = std::move(*state), .tablet_count = tablet_count};
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        co_await unlink_sstables_to_delete(std::move(sstables));
+        std::rethrow_exception(ex);
     }
 
     // FIXME: once implemented, the transfer has to carry the group's metadata (resize markers) stored in system.raft_groups

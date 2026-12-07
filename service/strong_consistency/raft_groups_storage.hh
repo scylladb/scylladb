@@ -163,6 +163,11 @@ mutation make_sstables_to_delete_mutation(raft::group_id gid, shard_id shard,
         std::span<const sstables::generation_type> added, std::span<const sstables::generation_type> removed,
         api::timestamp_type ts);
 
+// Writes `m` to system.raft_groups without the commitlog: a write of a group must not wait
+// for commitlog space which only the group can free. With `flush` the write is durable
+// when the future resolves; without it a crash may lose it.
+future<> apply_to_raft_groups_without_commitlog(replica::database& db, mutation m, bool flush);
+
 // Ask table `id` to flush, in the background. `pos` only decides whether the
 // table skips the request.
 using flush_request_fn = std::function<void(db::cf_id_type id, db::replay_position pos)>;
