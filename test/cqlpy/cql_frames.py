@@ -229,12 +229,13 @@ def supported(sock: socket.socket, version: int = 4) -> dict[str, list[str]]:
     return response.body.read_string_multimap()
 
 # Sends an EXECUTE request of a prepared statement at QUORUM, with the given int
-# values. The result is paged if `page_size` is given, and continues from
-# `paging_state` if given. With the tablets-routing-v2 protocol extension, the
-# request ends with `tablet_version_block`; None leaves it out.
-def execute(sock: socket.socket, statement_id: bytes, values: list[int], *,
-            page_size: int | None = None, paging_state: bytes | None = None,
-            tablet_version_block: int | None = None, version: int = 4) -> Response:
+# values, without waiting for the response. The result is paged if `page_size`
+# is given, and continues from `paging_state` if given. With the
+# tablets-routing-v2 protocol extension, the request ends with
+# `tablet_version_block`; None leaves it out.
+def send_execute(sock: socket.socket, statement_id: bytes, values: list[int], *,
+                 page_size: int | None = None, paging_state: bytes | None = None,
+                 tablet_version_block: int | None = None, version: int = 4) -> None:
     flags = VALUES_FLAG
     if page_size is not None:
         flags |= PAGE_SIZE_FLAG
@@ -251,7 +252,15 @@ def execute(sock: socket.socket, statement_id: bytes, values: list[int], *,
         body += encode_bytes(paging_state)
     if tablet_version_block is not None:
         body += encode_byte(tablet_version_block)
-    return request(sock, EXECUTE, body, version)
+    send_frame(sock, opcode=EXECUTE, stream=3, body=body, version=version)
+
+# Sends an EXECUTE request, like send_execute(), and returns the response.
+def execute(sock: socket.socket, statement_id: bytes, values: list[int], *,
+            page_size: int | None = None, paging_state: bytes | None = None,
+            tablet_version_block: int | None = None, version: int = 4) -> Response:
+    send_execute(sock, statement_id, values, page_size=page_size, paging_state=paging_state,
+                 tablet_version_block=tablet_version_block, version=version)
+    return read_frame(sock)
 
 # The paging state of a Rows result, or None if it's the last page.
 def paging_state_of(response: Response) -> bytes | None:
