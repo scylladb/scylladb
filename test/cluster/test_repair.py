@@ -527,6 +527,148 @@ async def test_small_table_optimization_repair_ignores_stale_data(manager: Scyll
         assert _row_states(cql, lagging_host, table, missed_pk)[0], "the repair didn't sync a row between the replicas"
 
 
+@pytest.mark.parametrize("operation", ["rebuild", "bootstrap"])
+async def test_small_table_optimization_node_ops_ignore_stale_data(manager: ScyllaClusterManager, operation: str):
+    """Node operations with small_table_optimization must not sync the data of a node which doesn't own it.
+
+    With small_table_optimization, a repair based node operation syncs the whole ring of a small
+    table as a single range, with the neighbors of all ranges of the operation participating. A node
+    which has data for tokens it no longer owns (it wasn't cleaned up after a topology change)
+    doesn't receive the tombstones of this data. If the operation synced its data to the other
+    nodes, deleted data would be resurrected once the replicas purged the tombstone.
+
+    1. Start node1 (and node2 for rebuild), create a vnodes keyspace and write rows.
+    2. Add node3. node1 loses some tokens to it, but keeps their data.
+    3. Delete a row which node1 no longer owns and purge the tombstone on the replicas.
+    4. Rebuild node2 (RF=2), or bootstrap a 3rd node (RF=1). node1 participates in both.
+       The deleted row must not reach any other node.
+
+    Ignoring the data of non-owners must not drop the data which the operation has to sync, so the
+    test also checks that the operation synced a row from a source whose ownership is checked:
+    * rebuild: node2 gets a row it missed from node3, the only participant which has it.
+    * bootstrap: the new node gets a row from node1, the only participant which has it.
+    """
+    cmdline = ["--hinted-handoff-enabled", "0"]
+    config = {
+        # bootstrap is not repair based by default.
+        "allowed_repair_based_node_ops": "replace,removenode,rebuild,bootstrap",
+    }
+    property_file = {"dc": "dc1", "rack": "rack1"}
+
+    # The nodes get fixed tokens, so that which keys each node owns is the same in every run. With
+    # random tokens, a new node sometimes takes none of the keys which the test needs. node1 gets
+    # the token 0, and the 2nd node 2**62, so node1 loses (0, 2**62], which holds the deleted row,
+    # to the 2nd node (RF=1) or to the 3rd node (RF=2, below).
+    # * rebuild (RF=2): the 3rd node gets -2**62. node2 ends up a replica of (-2**62, 0] together
+    #   with node1, and of (0, 2**62] together with the 3rd node, so both participate in its rebuild.
+    # * bootstrap (RF=1): the 3rd node gets -2**62 and 2**62-1. It takes (2**62, -2**62] from
+    #   node1, so node1 participates, and (0, 2**62-1] from node2, so it writes the deleted row
+    #   if it syncs node1's stale copy.
+    tokens = iter([[0], [2**62], [-2**62] if operation == "rebuild" else [-2**62, 2**62 - 1]])
+
+    async def add_server() -> ServerInfo:
+        node_tokens = next(tokens)
+        return await manager.server_add(config=config | {"num_tokens": len(node_tokens),
+                                                         "initial_token": ", ".join(str(t) for t in node_tokens)},
+                                        cmdline=cmdline, property_file=property_file)
+
+    rf = 2 if operation == "rebuild" else 1
+    servers = [await add_server() for _ in range(rf)]
+    stale_node = servers[0]
+
+    cql = manager.get_cql()
+
+    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {rf}}}"
+                                          " AND tablets = {'enabled': false}") as ks:
+        table = f"{ks}.tbl"
+        await cql.run_async(f"CREATE TABLE {table} (pk int, ck int, v int, PRIMARY KEY (pk, ck))"
+                            " WITH tombstone_gc = {'mode': 'immediate'}"
+                            " AND compaction = {'class': 'NullCompactionStrategy'}")
+
+        async def insert(keys, cl):
+            await asyncio.gather(*[cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, ck, v) VALUES ({pk}, 0, {pk})",
+                                                                consistency_level=cl)) for pk in keys])
+
+        async def endpoints(key: int) -> list[str]:
+            return await manager.api.natural_endpoints(stale_node.ip_addr, ks, "tbl", str(key))
+
+        # Whether the node has the partition in its sstables. Unlike a read with CQL, this works on a
+        # node which is not a replica of the partition.
+        async def has_partition(server: ServerInfo, key: int) -> bool:
+            return bool(await manager.api.client.get_json(f"/column_family/sstables/by_key/{ks}:tbl",
+                                                          host=server.ip_addr, params={"key": str(key)}))
+
+        async def find_key(candidates, owner: ServerInfo | None = None, non_owner: ServerInfo | None = None) -> int:
+            for key in candidates:
+                eps = await endpoints(key)
+                if (owner is None or owner.ip_addr in eps) and (non_owner is None or non_owner.ip_addr not in eps):
+                    return key
+            pytest.fail(f"Failed to find a partition owned by {owner} and not by {non_owner}")
+
+        keys = range(64)
+        await insert(keys, ConsistencyLevel.ALL)
+
+        for server in servers:
+            await manager.api.keyspace_flush(server.ip_addr, ks, "tbl")
+
+        new_node = await add_server()
+
+        if operation == "rebuild":
+            # Rows which node2 misses, written after node3 joined, so that its bootstrap doesn't sync them.
+            rebuilt_node = servers[1]
+            missed_keys = range(64, 128)
+            await manager.server_stop_gracefully(rebuilt_node.server_id)
+            await insert(missed_keys, ConsistencyLevel.ONE)
+            await manager.server_start(rebuilt_node.server_id)
+            await manager.servers_see_each_other(await manager.running_servers())
+            await manager.api.keyspace_flush(new_node.ip_addr, ks, "tbl")
+
+        pk = await find_key(keys, non_owner=stale_node)
+        assert await has_partition(stale_node, pk)
+        replicas = [server for server in await manager.running_servers() if server.ip_addr in await endpoints(pk)]
+
+        await cql.run_async(SimpleStatement(f"DELETE FROM {table} WHERE pk = {pk} AND ck = 0", consistency_level=ConsistencyLevel.ALL))
+        for server in replicas:
+            await manager.api.keyspace_flush(server.ip_addr, ks, "tbl")
+        # The tombstone is purgeable once its deletion time, which has second resolution, is in the past.
+        await asyncio.sleep(2)
+        for server in replicas:
+            await manager.api.keyspace_compaction(server.ip_addr, ks, "tbl")
+            assert not await has_partition(server, pk), f"the tombstone was not purged on {server.ip_addr}"
+        assert await has_partition(stale_node, pk)
+
+        if operation == "rebuild":
+            missed_pk = await find_key(missed_keys, non_owner=stale_node)
+            assert await has_partition(new_node, missed_pk)
+            assert not await has_partition(rebuilt_node, missed_pk)
+
+            log = await manager.server_open_log(rebuilt_node.server_id)
+            mark = await log.mark()
+            await manager.rebuild_node(rebuilt_node.server_id)
+            # rebuild_node() stops the node when the rebuild is done.
+            await manager.server_start(rebuilt_node.server_id)
+
+            assert await has_partition(rebuilt_node, missed_pk), "the rebuild didn't sync a row from a replica"
+        else:
+            stale_node_keys = [key for key in keys if stale_node.ip_addr in await endpoints(key)]
+
+            joining_node = await add_server()
+            log = await manager.server_open_log(joining_node.server_id)
+            mark = None
+
+            # A partition which the new node took from the stale node: only the stale node had it among
+            # the participants of the bootstrap.
+            taken_pk = await find_key(stale_node_keys, owner=joining_node)
+            assert await has_partition(joining_node, taken_pk), "the bootstrap didn't sync a row from the stale node"
+
+        await log.wait_for(f"sync data for keyspace={ks}, status=started, reason={operation}, "
+                           f"small_table_optimization_tables=1, normal_tables=0", from_mark=mark)
+
+        for server in await manager.running_servers():
+            if server.server_id != stale_node.server_id:
+                assert not await has_partition(server, pk), f"deleted row was resurrected on {server.ip_addr}"
+
+
 @pytest.mark.parametrize("reason", ["rebuild", "bootstrap", "decommission"])
 async def test_small_table_optimization_for_rbno_auto_detect_by_size(manager, reason):
     """Verify that the small table optimization is automatically enabled for a
