@@ -91,6 +91,28 @@ class InjectingHandler(BaseHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         return parse_qs(parsed_url.query, keep_blank_values=True)
 
+    # AWS rejects a signed request which has a header that must be signed (Host, Content-MD5 or any x-amz-
+    # header), but is not among the headers that the Authorization header lists as signed. Sends that error and
+    # returns True if the request has such a header.
+    def reject_unsigned_headers(self):
+        authorization = self.headers['Authorization']
+        if not authorization or 'SignedHeaders=' not in authorization:
+            return False
+        signed = authorization.split('SignedHeaders=')[1].split(',')[0].split(';')
+        unsigned = [name.lower() for name in self.headers.keys()
+                    if (name.lower() in ('host', 'content-md5') or name.lower().startswith('x-amz-')) and name.lower() not in signed]
+        if not unsigned:
+            return False
+        response = f"""<?xml version="1.0" encoding="UTF-8"?>
+<Error><Code>AccessDenied</Code><Message>There were headers present in the request which were not signed</Message><HeadersNotSigned>{', '.join(unsigned)}</HeadersNotSigned></Error>""".encode('utf-8')
+        self.send_response(403)
+        self.send_header('Content-Type', 'application/xml')
+        self.send_header('Connection', 'keep-alive')
+        self.send_header('Content-Length', str(len(response)))
+        self.end_headers()
+        self.wfile.write(response)
+        return True
+
     def do_GET(self):
         content_length = self.headers['Content-Length']
         if content_length:
@@ -119,6 +141,8 @@ class InjectingHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         content_length = self.headers['Content-Length']
         put_data = self.rfile.read(int(content_length)) if content_length else b''
+        if self.reject_unsigned_headers():
+            return
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain; charset=utf-8')
         self.send_header('Connection', 'keep-alive')
@@ -133,6 +157,8 @@ class InjectingHandler(BaseHTTPRequestHandler):
         content_length = self.headers['Content-Length']
         if content_length:
             put_data = self.rfile.read(int(content_length))
+        if self.reject_unsigned_headers():
+            return
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain; charset=utf-8')
         self.send_header('Connection', 'keep-alive')
@@ -166,6 +192,8 @@ class InjectingHandler(BaseHTTPRequestHandler):
 
     # Processes DELETE method, does nothing except providing in the response expected headers and response code
     def do_DELETE(self):
+        if self.reject_unsigned_headers():
+            return
         query_components = self.parsed_qs()
         if 'uploadId' in query_components and self.policies.get(
                 urlparse(self.path).path) == Policy.NONRETRYABLE_FAILURE:
