@@ -155,6 +155,11 @@ docker_common_args=()
 
 docker_common_args+=("${SCYLLADB_DBUILD[@]}")
 
+# The run directory and the container store of the nested engine, both
+# private to this dbuild run (see storage.conf below).
+nested_runroot=/run/containers/storage
+nested_graphroot=/var/lib/containers/storage
+
 if [ -z "$is_podman" ]; then
     unset TMP_PASSWD
     uid="$(id -u)"
@@ -189,8 +194,9 @@ if [ -z "$is_podman" ]; then
     # Fixing that up requires root, so instead we start the container as
     # root, grant the setuid bit on newuidmap/newgidmap, and then drop
     # privileges to the host uid/gid/groups with setpriv before exec'ing
-    # the real command.
-    privdrop_prelude='for f in /usr/bin/newuidmap /usr/bin/newgidmap /usr/sbin/newuidmap /usr/sbin/newgidmap; do [ -e "$f" ] && chmod u+s "$f" 2>/dev/null; done'
+    # the real command.  The rootless nested engine also needs to own its run
+    # directory and container store, which would otherwise be owned by root.
+    privdrop_prelude='for f in /usr/bin/newuidmap /usr/bin/newgidmap /usr/sbin/newuidmap /usr/sbin/newgidmap; do [ -e "$f" ] && chmod u+s "$f" 2>/dev/null; done; mkdir -p '"$nested_runroot $nested_graphroot"' && chown '"$uid:$gid $nested_runroot $nested_graphroot"
     args=(/bin/bash -c "$privdrop_prelude"'; exec setpriv --reuid='"$uid"' --regid='"$gid"' --groups='"$groups_csv"' -- "$@"' -- "${args[@]}")
 fi
 
@@ -223,21 +229,31 @@ label = false
 
 EOF
 
-# Nested containers (e.g. mock services started by test.py) get a container
-# store of their own rather than sharing the host's.  The host's engine is
-# updated independently of the frozen toolchain, and when it picks a different
+# Nested containers (e.g. mock services started by test.py) are kept in a
+# container store private to this dbuild run: an anonymous volume, removed
+# with the dbuild container.  The store holds the container database, and the
+# nested engine, whose runroot is new on every dbuild run, takes its first
+# command in a run for the first one since a reboot: it "refreshes" every
+# container in the database as if none were running, and removes those
+# started with --rm.  In a store shared with other dbuild runs, that
+# destroys the containers they are running, e.g. test.py's S3 server right
+# after it started (SCYLLADB-6761).
+#
+# Images are kept apart from the containers, in an image store that all
+# dbuild runs share, so that they do not pull the same images over and over.
+# It is not the host's image store: the host's engine is updated
+# independently of the frozen toolchain, and when it picks a different
 # storage driver than the nested engine, the nested engine refuses the store:
 #   database graph driver "vfs" does not match our graph driver "overlay":
 #       database configuration mismatch
-# Sharing the store also had the nested engine, whose runroot is new on every
-# dbuild run, "refresh" the host's containers as if the machine had rebooted.
-#
-# The store is keyed by the storage driver, which is what makes stores
-# incompatible, so that all toolchain images using the same driver share a
-# store and do not pull the same images over and over.
+# The image store is keyed by the storage driver, which is what makes stores
+# incompatible, so that all toolchain images using the same driver share it.
+# The image store does not see the containers of other dbuild runs, so a
+# nested engine must not remove images (podman rmi, podman image prune): it
+# would remove the layers of images which those containers use.
 nested_storage_driver=overlay
-nested_graphroot="$XDG_CACHE_HOME/scylladb/dbuild-containers-storage/$nested_storage_driver"
-mkdir -p "$nested_graphroot"
+nested_imagestore="$XDG_CACHE_HOME/scylladb/dbuild-containers-storage/$nested_storage_driver"
+mkdir -p "$nested_imagestore"
 
 storage_conf="$(mktemp)"
 tmpfiles+=("$storage_conf")
@@ -245,12 +261,9 @@ cat > "$storage_conf" <<EOF
 
 [storage]
 driver = "$nested_storage_driver"
-runroot = "/run/containers/storage"
+runroot = "$nested_runroot"
 graphroot = "$nested_graphroot"
-# Under docker, the nested engine runs rootless, and a rootless engine
-# ignores graphroot in the system storage.conf, defaulting to
-# ~/.local/share/containers/storage, which is not mounted.
-rootless_storage_path = "$nested_graphroot"
+imagestore = "$nested_imagestore"
 
 EOF
 
@@ -258,6 +271,11 @@ if grep -q 'cgroup2.*/sys/fs/cgroup ' /proc/mounts; then
     docker_common_args+=(
         -v "$containers_conf:/etc/containers/containers.conf.d/nested.conf"
         -v "$storage_conf:/etc/containers/storage.conf"
+        # Under docker, the nested engine runs rootless, and a rootless engine
+        # ignores the runroot, graphroot and imagestore of the system
+        # storage.conf, unless CONTAINERS_STORAGE_CONF names it.
+        --env CONTAINERS_STORAGE_CONF=/etc/containers/storage.conf
+        -v "$nested_graphroot"
         --pids-limit -1
         --annotation run.oci.keep_original_groups=1
     )
@@ -347,15 +365,18 @@ if [[ -n "$interactive" || -n "$is_podman" ]]; then
     exit $ret
 fi
 
+# --rm: if this script is killed (e.g. SIGKILL by the OOM killer) and cannot
+# remove the container, docker still removes it, and with it the nested
+# container store, when it exits.
 container=$(
-    $tool run \
-       "--detach=true" \
+    $tool create --rm \
        "${docker_common_args[@]}"
 )
 
 kill_it() {
     if [[ -n "$container" ]]; then
-        $tool rm -f "$container" > /dev/null
+        # -v: also remove the nested container store
+        $tool rm -f -v "$container" > /dev/null 2>&1
         container=
     fi
     cleanup
@@ -363,19 +384,16 @@ kill_it() {
 
 trap kill_it SIGTERM SIGINT SIGHUP EXIT
 
-$tool logs --follow "$container"
-
-if [[ -n "$container" ]]; then
-    exitcode="$($tool wait "$container")"
-else
-    exitcode=99
-fi
+# "start --attach" shows the container's output and returns its exit code,
+# which it gets before docker removes the container.  It runs in the
+# background because bash runs a trap only after the foreground command
+# ends, and the container usually ignores the signals forwarded to it.
+$tool start --attach "$container" &
+wait $!
+exitcode=$?
 
 kill_it
 
 trap - SIGTERM SIGINT SIGHUP EXIT
-
-# after "docker kill", docker wait will not print anything
-[[ -z "$exitcode" ]] && exitcode=1
 
 exit "$exitcode"
