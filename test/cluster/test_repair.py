@@ -1267,7 +1267,6 @@ async def test_topology_barrier_aborts_vnode_repair_pinning_stale_versions(manag
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-@pytest.mark.xfail(reason="SCYLLADB-6604", raises=TimeoutError)
 async def test_topology_barrier_aborts_vnode_repair_flushing_hints(manager: ManagerClient):
     """Verify that a topology barrier aborts a user-requested vnode repair
     which still flushes hints and batchlog.

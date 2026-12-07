@@ -660,6 +660,19 @@ void repair::task_manager_module::remove_shard_repair_state(int id) {
     _repairs.erase(id);
 }
 
+void repair::task_manager_module::pin_user_repair(tasks::task_id id, locator::token_metadata::version_t version, sstring keyspace, std::vector<sstring> tables) {
+    _user_repair_pins.emplace(id, user_repair_pin{.version = version, .keyspace = std::move(keyspace), .tables = std::move(tables)});
+}
+
+void repair::task_manager_module::unpin_user_repair(tasks::task_id id) {
+    _user_repair_pins.erase(id);
+}
+
+bool repair::task_manager_module::user_repair_abort_requested(tasks::task_id id) const {
+    auto it = _user_repair_pins.find(id);
+    return it != _user_repair_pins.end() && it->second.abort_requested;
+}
+
 std::vector<int> repair::task_manager_module::get_active() const {
     return _status | std::views::filter([] (auto& x) {
         return x.second == repair_status::RUNNING;
@@ -700,14 +713,44 @@ void repair::task_manager_module::abort_all_repairs() {
 }
 
 void repair::task_manager_module::abort_repairs_pinning_stale_versions(locator::token_metadata::version_t current_version) {
+    auto log_abort = [current_version] (tasks::task_id id, locator::token_metadata::version_t pinned_version,
+            std::string_view keyspace, const std::vector<sstring>& tables) {
+        rlogger.warn("repair[{}]: Aborting repair job because it pins stale token metadata version {} which blocks a topology barrier for version {}, keyspace={}, tables={}",
+                id, pinned_version, current_version, keyspace, tables);
+    };
+    // A user-requested repair pins its version before it creates the shard
+    // repair states, for example while it flushes hints and batchlog.
+    for (auto& [task_id, pin] : _user_repair_pins) {
+        if (pin.version >= current_version || pin.abort_requested) {
+            continue;
+        }
+        auto it = get_local_tasks().find(task_id);
+        if (it != get_local_tasks().end() && it->second->abort_requested()) {
+            continue;
+        }
+        log_abort(task_id, pin.version, pin.keyspace, pin.tables);
+        // run_user_requested_repair() aborts the repair when it starts.
+        pin.abort_requested = true;
+        // An abort before the task starts would fail it with no repair status.
+        if (it != get_local_tasks().end() && it->second->get_status().state != tasks::task_manager::task_state::created) {
+            it->second->abort();
+        }
+    }
     for (auto& [id, rstate] : _repairs) {
         if (rstate->reason() != streaming::stream_reason::repair) {
             continue;
         }
+        // Skip a repair already aborted through its parent task or by an
+        // earlier barrier call, so that a retry does not log it again.
+        if (rstate->abort_requested()) {
+            continue;
+        }
         auto pinned_version = rstate->pinned_token_metadata_version();
         if (pinned_version && *pinned_version < current_version) {
-            rlogger.warn("repair[{}]: Aborting repair job because it pins stale token metadata version {} which blocks a topology barrier for version {}, keyspace={}, tables={}",
-                    rstate->global_repair_id.uuid(), *pinned_version, current_version, rstate->get_keyspace(), rstate->table_names());
+            // The loop above already logged the abort of a repair that this shard coordinates.
+            if (!_user_repair_pins.contains(rstate->global_repair_id.uuid())) {
+                log_abort(rstate->global_repair_id.uuid(), *pinned_version, rstate->get_keyspace(), rstate->table_names());
+            }
             rstate->abort();
         }
     }
@@ -1401,6 +1444,11 @@ future<int> repair_service::do_repair_start(gms::gossip_address_map& addr_map, s
     }
 
     auto germs = make_lw_shared(co_await locator::make_global_static_effective_replication_map(sharded_db, keyspace));
+    // Lets a topology barrier abort the repair from the time it pins the version.
+    _repair_module->pin_user_repair(id.uuid(), germs->get().get_token_metadata().get_version(), keyspace, cfs);
+    auto unpin = defer([module = _repair_module, id] () noexcept {
+        module->unpin_user_repair(id.uuid());
+    });
     auto* ermp = germs->get().maybe_as_vnode_effective_replication_map();
 
     if (!ermp) {
@@ -1555,9 +1603,10 @@ future<int> repair_service::do_repair_start(gms::gossip_address_map& addr_map, s
                 .set_workload_fn([workload = ranges.size() * cfs.size() * this_smp_shard_count()] () {
                     return make_ready_future<std::optional<double>>(workload);
                 });
-    auto task = co_await std::move(task_builder).build([module = _repair_module, keyspace = std::move(keyspace), germs, cfs = std::move(cfs), ranges = std::move(ranges), hosts = std::move(options.hosts), data_centers = std::move(options.data_centers), ignore_nodes = std::move(ignore_nodes), small_table_optimization, ranges_parallelism] (tasks::task_manager::task::impl& self) mutable {
+    auto task = co_await std::move(task_builder).build([module = _repair_module, keyspace = std::move(keyspace), germs, cfs = std::move(cfs), ranges = std::move(ranges), hosts = std::move(options.hosts), data_centers = std::move(options.data_centers), ignore_nodes = std::move(ignore_nodes), small_table_optimization, ranges_parallelism, unpin = std::move(unpin)] (tasks::task_manager::task::impl& self) mutable {
         auto& rs = module->get_repair_service();
-        return rs.run_user_requested_repair(std::move(germs), std::move(cfs), std::move(ranges), std::move(hosts), std::move(data_centers), std::move(ignore_nodes), small_table_optimization, ranges_parallelism, self.get_abort_source(), std::move(keyspace), self.info(), module->get_repair_uniq_id(self));
+        return rs.run_user_requested_repair(std::move(germs), std::move(cfs), std::move(ranges), std::move(hosts), std::move(data_centers), std::move(ignore_nodes), small_table_optimization, ranges_parallelism, self.get_abort_source(), std::move(keyspace), self.info(), module->get_repair_uniq_id(self))
+                .finally([unpin = std::move(unpin)] {});
     });
     co_return id.id;
 }
@@ -1578,8 +1627,14 @@ future<> repair_service::run_user_requested_repair(
     auto& sharded_db = get_db();
     auto& db = sharded_db.local();
 
+    // A topology barrier can ask to abort the repair before its task starts.
+    if (_repair_module->user_repair_abort_requested(id.uuid())) {
+        as.request_abort();
+    }
+
     auto f = co_await coroutine::as_future(_repair_module->run(id, [this, &db, id, keyspace = std::move(keyspace), germs = std::move(germs),
             cfs = std::move(cfs), ranges = std::move(ranges), hosts = std::move(hosts), data_centers = std::move(data_centers), ignore_nodes = std::move(ignore_nodes), &task_as = as, small_table_optimization, ranges_parallelism, task_data = std::move(task_data)] () mutable {
+        task_as.check();
         auto uuid = node_ops_id{id.uuid().uuid()};
         auto start_time = std::chrono::steady_clock::now();
 
