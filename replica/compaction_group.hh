@@ -271,6 +271,10 @@ public:
     // another. If this fails, nothing is changed.
     future<> set_run_identifier(std::vector<sstables::shared_sstable> sstables, sstables::run_id run_identifier);
 
+    // Moves all the sstables of the maintenance set into the main set of this group, as they
+    // are, atomically. Returns the number of sstables moved.
+    future<size_t> integrate_maintenance_sstables();
+
     // Merges all sstables from another group into this one.
     future<> merge_sstables_from(compaction_group& group);
 
