@@ -744,7 +744,9 @@ public:
     // Precondition: table needs tablet splitting.
     // Returns true if all storage of table is ready for splitting.
     bool all_storage_groups_split();
-    future<> split_all_storage_groups(tasks::task_info tablet_split_task_info);
+    // Returns true if it left out tablets which are being streamed into this replica, and
+    // can't be split before streaming completes.
+    future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info);
 
     // Splits compaction group of a single tablet, if and only if the underlying table has
     // split request emitted by coordinator (found in tablet metadata).

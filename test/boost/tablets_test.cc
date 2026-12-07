@@ -7097,7 +7097,7 @@ SEASTAR_THREAD_TEST_CASE(test_split_ready_groups_own_their_post_split_range) {
 
         e.db().invoke_on_all([] (replica::database& db) {
             auto& table = db.find_column_family("ks", "cf");
-            return table.split_all_storage_groups(tasks::make_empty_task_info());
+            return table.split_all_storage_groups(tasks::make_empty_task_info()).discard_result();
         }).get();
 
         e.db().invoke_on_all([] (replica::database& db) {

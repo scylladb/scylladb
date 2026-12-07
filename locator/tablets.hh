@@ -310,6 +310,11 @@ tablet_transition_kind choose_rebuild_transition_kind(const gms::feature_service
 // streaming, where writes still go to the leaving replica, and repair.
 bool can_cancel_tablet_transition(tablet_transition_stage);
 
+// True for the stages in which the pending replica receives the sstables of the tablet by file
+// streaming, and holds them back from compaction until all of them arrived.
+// See "Compaction of streamed SSTables" in docs/dev/topology-over-raft.md.
+bool pending_replica_holds_streamed_sstables(tablet_transition_stage);
+
 sstring tablet_transition_stage_to_string(tablet_transition_stage);
 tablet_transition_stage tablet_transition_stage_from_string(const sstring&);
 sstring tablet_transition_kind_to_string(tablet_transition_kind);

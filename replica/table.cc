@@ -884,7 +884,7 @@ public:
     }
 
     bool all_storage_groups_split() override { return true; }
-    future<> split_all_storage_groups(tasks::task_info tablet_split_task_info) override { return make_ready_future(); }
+    future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info) override { return make_ready_future<bool>(false); }
     future<> maybe_split_compaction_group_of(size_t idx) override { return make_ready_future(); }
     future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst) override {
         return make_ready_future<std::vector<sstables::shared_sstable>>(std::vector<sstables::shared_sstable>{sst});
@@ -1000,6 +1000,22 @@ private:
         return trinfo && trinfo->transition == locator::tablet_transition_kind::repair;
     }
 
+    // True if the storage group holds sstables which file streaming of the tablet delivered
+    // before the tablet entered split mode, and which stay in the maintenance set of a group
+    // that isn't split-ready until streaming completes. Sstables which are streamed in split mode
+    // are split when they are added, and go to the split-ready groups.
+    bool holds_unsplit_streamed_sstables(const storage_group& sg) const {
+        auto tid = locator::tablet_id(sg.main_compaction_group()->group_id());
+        auto trinfo = tablet_map().get_tablet_transition_info(tid);
+        if (!trinfo || !locator::pending_replica_holds_streamed_sstables(trinfo->stage)
+                || trinfo->pending_replica != locator::tablet_replica{_my_host_id, this_shard_id()}) {
+            return false;
+        }
+        return std::ranges::any_of(sg.split_unready_groups(), [] (const compaction_group_ptr& cg) {
+            return cg->maintenance_sstables()->size() != 0;
+        });
+    }
+
     repair_classifier_func make_repair_sstable_classifier_func() const {
         return [this] (const sstables::shared_sstable& sst, int64_t sstables_repaired_at) {
             bool is_repaired = repair::is_repaired(sstables_repaired_at, sst);
@@ -1083,7 +1099,7 @@ public:
 
     locator::combined_load_stats table_load_stats(bool report_unrepaired_sizes) const override;
     bool all_storage_groups_split() override;
-    future<> split_all_storage_groups(tasks::task_info tablet_split_task_info) override;
+    future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info) override;
     future<> maybe_split_compaction_group_of(size_t idx) override;
     future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst) override;
     dht::token_range get_token_range_after_split(const dht::token& token) const noexcept override {
@@ -1544,18 +1560,27 @@ compaction::compaction_type_options::split tablet_storage_group_manager::split_c
     return compaction::compaction_type_options::split(split_classifier(tablet_map(), id));
 }
 
-future<> tablet_storage_group_manager::split_all_storage_groups(tasks::task_info tablet_split_task_info) {
+future<bool> tablet_storage_group_manager::split_all_storage_groups(tasks::task_info tablet_split_task_info) {
     co_await utils::get_local_injector().inject("split_storage_groups_wait", utils::wait_for_message{std::chrono::minutes{5}}, false);
 
-    co_await for_each_storage_group_gently([this, tablet_split_task_info] (storage_group& storage_group) {
+    bool waits_for_streaming = false;
+    co_await for_each_storage_group_gently([this, tablet_split_task_info, &waits_for_streaming] (storage_group& storage_group) {
         auto id = locator::tablet_id(storage_group.main_compaction_group()->group_id());
+        // Streaming hands these sstables over to compaction only when it completes, and
+        // splitting the tablet starts with off-strategy compaction, which would take them.
+        if (holds_unsplit_streamed_sstables(storage_group)) {
+            tlogger.debug("Not splitting tablet {} of {}.{} yet: it is being streamed", id, schema()->ks_name(), schema()->cf_name());
+            waits_for_streaming = true;
+            return make_ready_future<>();
+        }
         return storage_group.split(split_compaction_options(id), tablet_split_task_info);
     });
+    co_return waits_for_streaming;
 }
 
-future<> table::split_all_storage_groups(tasks::task_info tablet_split_task_info) {
+future<bool> table::split_all_storage_groups(tasks::task_info tablet_split_task_info) {
     auto holder = async_gate().hold();
-    co_await _sg_manager->split_all_storage_groups(tablet_split_task_info);
+    co_return co_await _sg_manager->split_all_storage_groups(tablet_split_task_info);
 }
 
 future<> tablet_storage_group_manager::maybe_split_compaction_group_of(size_t idx) {

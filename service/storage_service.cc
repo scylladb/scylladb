@@ -4677,10 +4677,11 @@ future<> storage_service::process_tablet_split_candidate(table_id table) noexcep
         }, bool{true}, std::logical_and<bool>());
     };
 
-    auto split_all_compaction_groups = [&] () -> future<> {
-        return _db.invoke_on_all([table, tablet_split_task_info] (replica::database& db) -> future<> {
+    // Returns true if a shard left out tablets which can't be split before their streaming completes.
+    auto split_all_compaction_groups = [&] () -> future<bool> {
+        return _db.map_reduce0([table, tablet_split_task_info] (replica::database& db) -> future<bool> {
             return db.find_column_family(table).split_all_storage_groups(tablet_split_task_info);
-        });
+        }, false, std::logical_or<bool>());
     };
 
     co_await utils::get_local_injector().inject("tablet_split_monitor_wait", utils::wait_for_message(1min));
@@ -4708,7 +4709,15 @@ future<> storage_service::process_tablet_split_candidate(table_id table) noexcep
                 break;
             } else {
                 release_guard(std::move(guard));
-                co_await split_all_compaction_groups();
+                // Tablets which hold sstables that were streamed into this node before the split
+                // started can't be split until their streaming completes. Don't spin on them, nor
+                // hold back the tables which are next in line: every change of token metadata
+                // registers the table as a candidate again, and the tablet leaving the streaming
+                // stage is such a change.
+                if (co_await split_all_compaction_groups()) {
+                    slogger.debug("Splitting of table {} waits for tablets which are being streamed", table);
+                    break;
+                }
             }
         } catch (const locator::no_such_tablet_map& ex) {
             slogger.warn("Failed to complete splitting of table {} due to {:t}", table, ex);

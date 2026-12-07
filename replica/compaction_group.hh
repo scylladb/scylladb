@@ -620,7 +620,8 @@ public:
     // each tablet; measuring it walks every sstable of the table, so it is skipped otherwise.
     virtual locator::combined_load_stats table_load_stats(bool report_unrepaired_sizes) const = 0;
     virtual bool all_storage_groups_split() = 0;
-    virtual future<> split_all_storage_groups(tasks::task_info tablet_split_task_info) = 0;
+    // Returns true if it left out tablets which can't be split before their streaming completes.
+    virtual future<bool> split_all_storage_groups(tasks::task_info tablet_split_task_info) = 0;
     virtual future<> maybe_split_compaction_group_of(size_t idx) = 0;
     virtual future<std::vector<sstables::shared_sstable>> maybe_split_new_sstable(const sstables::shared_sstable& sst) = 0;
     virtual dht::token_range get_token_range_after_split(const dht::token&) const noexcept = 0;
