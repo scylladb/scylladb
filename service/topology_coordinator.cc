@@ -2546,6 +2546,16 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         return false;
     }
 
+    // Ends a node transition which can end a join. Only a join can preempt tablet migration,
+    // so go back to it while tablet transitions remain, otherwise clear the transition state.
+    void finish_node_transition(topology_mutation_builder& builder) const {
+        if (has_tablet_transitions()) {
+            builder.set_transition_state(topology::transition_state::tablet_migration);
+        } else {
+            builder.del_transition_state();
+        }
+    }
+
     // This function must not release and reacquire the guard, callers rely
     // on the fact that the block which calls this is atomic.
     std::variant<group0_guard, node_to_work_on> get_bootstrap_to_preempt_tablet_migration(group0_guard guard) {
@@ -4063,6 +4073,22 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
             guard = std::get<group0_guard>(std::move(work));
 
+            // Only a join can preempt tablet migration, and every way a join ends goes back to it
+            // while tablet transitions remain (see finish_node_transition()). If one did not, resume
+            // the migration here, before the work below: a global request (e.g. TRUNCATE) must not
+            // run in the middle of it.
+            if (has_tablet_transitions()) {
+                rtlogger.warn("tablet transitions exist but no transition state is set, resuming tablet migration");
+                utils::chunked_vector<canonical_mutation> updates;
+                updates.emplace_back(
+                    topology_mutation_builder(guard.write_timestamp())
+                        .set_transition_state(topology::transition_state::tablet_migration)
+                        .set_version(_topo_sm._topology.version + 1)
+                        .build());
+                co_await update_topology_state(std::move(guard), std::move(updates), "Resuming tablet migration");
+                co_return true;
+            }
+
             if (_topo_sm._topology.global_request || !_topo_sm._topology.global_requests_queue.empty()) {
                 co_await handle_global_request(std::move(guard));
                 co_return true;
@@ -4118,8 +4144,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 if (!accepted) {
                     topology_mutation_builder builder(node.guard.write_timestamp());
                     topology_request_tracking_mutation_builder rtbuilder(node.rs->request_id);
-                    builder.del_transition_state()
-                           .with_node(node.id)
+                    finish_node_transition(builder);
+                    builder.with_node(node.id)
                            .set("node_state", node_state::left);
                     rtbuilder.done("join is not accepted");
                     auto reason = ::format("bootstrap: failed to accept {}", node.id);
@@ -4146,8 +4172,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         // random tokens and prepare a new CDC generation.
                         if (num_tokens == 0 && tokens_string.empty()) {
                             topology_request_tracking_mutation_builder rtbuilder(node.rs->request_id);
-                            builder.del_transition_state()
-                                   .with_node(node.id)
+                            finish_node_transition(builder);
+                            builder.with_node(node.id)
                                    .set("node_state", node_state::normal);
                             rtbuilder.done();
                             auto reason = ::format("bootstrap: joined a zero-token node {}", node.id);
@@ -4573,11 +4599,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     // Since after bootstrapping a new node some nodes lost some ranges they need to cleanup
                     muts = mark_nodes_as_cleanup_needed(node, false);
                     topology_mutation_builder builder(node.guard.write_timestamp());
-                    if (has_tablet_transitions()) {
-                        builder.set_transition_state(topology::transition_state::tablet_migration);
-                    } else {
-                        builder.del_transition_state();
-                    }
+                    finish_node_transition(builder);
                     builder.set_version(_topo_sm._topology.version + 1)
                            .with_node(node.id)
                            .set("node_state", node_state::normal);
@@ -4723,11 +4745,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
                     topology_mutation_builder builder(node.guard.write_timestamp());
                     cleanup_ignored_nodes_on_left(builder, node.id);
-                    if (has_tablet_transitions()) {
-                        builder.set_transition_state(topology::transition_state::tablet_migration);
-                    } else {
-                        builder.del_transition_state();
-                    }
+                    finish_node_transition(builder);
                     builder.with_node(node.id)
                             .set("node_state", node_state::left);
                     muts.push_back(builder.build());
@@ -5532,17 +5550,6 @@ future<std::optional<group0_guard>> topology_coordinator::maybe_start_tablet_mig
     rtlogger.debug("Evaluating tablet balance");
 
     auto tm = get_token_metadata_ptr();
-    if (has_tablet_transitions()) {
-        utils::chunked_vector<canonical_mutation> updates;
-        updates.emplace_back(
-            topology_mutation_builder(guard.write_timestamp())
-                .set_transition_state(topology::transition_state::tablet_migration)
-                .set_version(_topo_sm._topology.version + 1)
-                .build());
-        co_await update_topology_state(std::move(guard), std::move(updates), "Resuming tablet migration");
-        co_return std::nullopt;
-    }
-
     auto plan = co_await _tablet_allocator.balance_tablets(tm, &_topo_sm._topology, &_sys_ks, {}, get_dead_nodes());
     if (plan.empty()) {
         rtlogger.debug("Tablet load balancer did not make any plan");
