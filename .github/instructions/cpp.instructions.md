@@ -43,6 +43,11 @@ seastar::future<T> func() {
 - In data path: avoid exceptions, use `std::expected` (or `boost::outcome`) instead
 - Use standard exceptions (`std::runtime_error`, `std::invalid_argument`)
 - Database-specific: throw appropriate schema/query exceptions
+- When catching an error only to log it, wrap it in another error or rethrow it, use
+  `catch (...)` and format `std::current_exception()` with `{}`, rather than
+  `catch (const std::exception& e)` and `e.what()`. Not every exception derives from
+  `std::exception`, and the `std::exception_ptr` formatter also prints the exception type and
+  nested exceptions. Catch a specific exception type only to handle it specially.
 
 ## Invariant Checking
 - Prefer `throwing_assert()` (`utils/assert.hh`), it logs and throws instead of aborting
