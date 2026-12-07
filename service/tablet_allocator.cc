@@ -526,6 +526,12 @@ struct fmt::formatter<service::plan_summary> : fmt::formatter<std::string_view> 
         if (!plan.restore_completions().empty()) {
             fmt::format_to(ctx.out(), "{}restore completed for: {}", get_delim(), plan.restore_completions() | std::views::transform(&service::restore_completion_info::table));
         }
+        if (!plan.alternator_exports().empty()) {
+            fmt::format_to(ctx.out(), "{}alternator exports: {}", get_delim(), plan.alternator_exports().size());
+        }
+        if (!plan.alternator_export_completions().empty()) {
+            fmt::format_to(ctx.out(), "{}alternator exports ending: {}", get_delim(), plan.alternator_export_completions());
+        }
         if (delim.empty()) {
             fmt::format_to(ctx.out(), "empty");
         }
@@ -1210,6 +1216,107 @@ public:
         }
     }
 
+    // The replica of a tablet which should export it for an Alternator export from the datacenter
+    // `dc`: the first replica in `dc` which can work and isn't exporting another tablet. The tablet
+    // is not exported now if there is no such replica.
+    std::optional<tablet_replica> pick_alternator_export_worker(const tablet_info& info, const sstring& dc,
+            const std::unordered_set<tablet_replica>& busy) const {
+        const auto& topo = _tm->get_topology();
+        auto in_dc = [&] (const tablet_replica& r) {
+            auto* node = topo.find_node(r.host);
+            return node && node->dc_rack().dc == dc;
+        };
+        // The request checks that the keyspace has replicas in the datacenter, but its replication
+        // can change later. Then any replica will do.
+        bool has_replica_in_dc = std::ranges::any_of(info.replicas, in_dc);
+        for (const auto& r : info.replicas) {
+            auto* node = topo.find_node(r.host);
+            if (!node || node->is_excluded() || node->get_state() != locator::node::state::normal || _skiplist.contains(r.host)) {
+                continue;
+            }
+            if ((!has_replica_in_dc || in_dc(r)) && !busy.contains(r)) {
+                return r;
+            }
+        }
+        return std::nullopt;
+    }
+
+    // Starts tablet exports for the Alternator exports to S3 in progress, keeping at most one on each
+    // shard, and finds the exports with no tablet export left to start or wait for, which the topology
+    // coordinator then ends. A tablet which an export still has to export lists the export in
+    // pending_alternator_exports.
+    future<> make_alternator_export_plan(migration_plan& plan) {
+        if (!_topology || !_sys_ks || _topology->ongoing_alternator_exports.empty()) {
+            co_return;
+        }
+        using status = db::system_keyspace::alternator_export_status;
+
+        struct export_state {
+            sstring dc;
+            bool in_progress;
+            bool has_pending_tablets = false;
+        };
+        std::unordered_map<utils::UUID, export_state> exports;
+        std::unordered_set<table_id> base_tables;
+        for (auto id : _topology->ongoing_alternator_exports) {
+            auto exp = co_await _sys_ks->get_alternator_export(id);
+            if (!exp || !_tm->tablets().has_tablet_map(exp->table_id)) {
+                // The table was dropped.
+                plan.add_alternator_export_completion(id);
+                continue;
+            }
+            base_tables.insert(_tm->tablets().get_base_table(exp->table_id));
+            exports.emplace(id, export_state{.dc = exp->dc, .in_progress = exp->export_status == status::in_progress});
+        }
+
+        std::unordered_set<tablet_replica> busy;
+        std::unordered_set<utils::UUID> in_flight;
+        for (auto base_table : base_tables) {
+            for (const auto& [tid, trinfo] : _tm->tablets().get_tablet_map(base_table).transitions()) {
+                if (trinfo.transition == locator::tablet_transition_kind::alternator_export) {
+                    in_flight.insert(trinfo.alternator_export_id);
+                    if (trinfo.alternator_export_worker) {
+                        busy.insert(*trinfo.alternator_export_worker);
+                    }
+                }
+            }
+        }
+
+        auto migration_tablet_ids = co_await plan.get_migration_tablet_ids();
+        const auto& repairs = plan.repair_plan().repairs();
+        for (auto base_table : base_tables) {
+            const auto& tmap = _tm->tablets().get_tablet_map(base_table);
+            co_await tmap.for_each_tablet([&] (locator::tablet_id tid, const tablet_info& info) -> future<> {
+                auto gid = locator::global_tablet_id{base_table, tid};
+                bool can_start = !tmap.get_tablet_transition_info(tid) && !migration_tablet_ids.contains(gid) && !repairs.contains(gid);
+                for (auto id : info.pending_alternator_exports) {
+                    auto it = exports.find(id);
+                    if (it == exports.end()) {
+                        continue;
+                    }
+                    auto& e = it->second;
+                    e.has_pending_tablets = true;
+                    if (!can_start || !e.in_progress) {
+                        continue;
+                    }
+                    if (auto worker = pick_alternator_export_worker(info, e.dc, busy)) {
+                        busy.insert(*worker);
+                        can_start = false;
+                        plan.add_alternator_export(alternator_export_assignment{.tablet = gid, .export_id = id, .worker = *worker});
+                    }
+                }
+                co_return;
+            });
+        }
+
+        for (const auto& [id, e] : exports) {
+            // An aborted export ends when its tablet exports stop, whatever is left of the tablets.
+            if (!in_flight.contains(id) && (!e.has_pending_tablets || !e.in_progress)) {
+                plan.add_alternator_export_completion(id);
+            }
+        }
+    }
+
     future<migration_plan> make_plan() {
         const locator::topology& topo = _tm->get_topology();
         migration_plan plan;
@@ -1255,6 +1362,12 @@ public:
         }
 
         co_await check_restore_completions(plan);
+
+        // Like repairs, tablet exports would delay the finalization of a resize: tablets of
+        // different exports cannot be merged.
+        if (plan.resize_plan().finalize_resize.empty()) {
+            co_await make_alternator_export_plan(plan);
+        }
 
         auto level = plan.empty() ? seastar::log_level::debug : seastar::log_level::info;
         lblogger.log(level, "Prepared plan: {}", plan_summary(plan));

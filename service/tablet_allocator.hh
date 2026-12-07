@@ -222,6 +222,14 @@ struct restore_completion_info {
     sstring error;
 };
 
+// A tablet export for an Alternator export to S3, see make_alternator_export_plan().
+struct alternator_export_assignment {
+    locator::global_tablet_id tablet;
+    utils::UUID export_id;
+    // The replica which exports the tablet.
+    locator::tablet_replica worker;
+};
+
 struct rf_change_completion_info {
     utils::UUID request_id;
     sstring ks_name;
@@ -260,6 +268,9 @@ private:
     tablet_rack_list_colocation_plan _rack_list_colocation_plan;
     keyspace_rf_change_plan _rf_change_plan;
     std::vector<restore_completion_info> _restore_completions;
+    std::vector<alternator_export_assignment> _alternator_exports;
+    // Alternator exports with no tablet export left to start or wait for.
+    std::vector<utils::UUID> _alternator_export_completions;
     bool _has_nodes_to_drain = false;
     std::vector<drain_failure> _drain_failures;
 public:
@@ -275,7 +286,9 @@ public:
                                + _rack_list_colocation_plan.size()
                                + _drain_failures.size()
                                + _rf_change_plan.size()
-                               + _restore_completions.size();
+                               + _restore_completions.size()
+                               + _alternator_exports.size()
+                               + _alternator_export_completions.size();
                         }
     size_t tablet_migration_count() const { return _migrations.size(); }
     size_t resize_decision_count() const { return _resize_plan.size(); }
@@ -302,6 +315,8 @@ public:
         std::move(other._migrations.begin(), other._migrations.end(), std::back_inserter(_migrations));
         std::move(other._drain_failures.begin(), other._drain_failures.end(), std::back_inserter(_drain_failures));
         std::move(other._restore_completions.begin(), other._restore_completions.end(), std::back_inserter(_restore_completions));
+        std::move(other._alternator_exports.begin(), other._alternator_exports.end(), std::back_inserter(_alternator_exports));
+        std::move(other._alternator_export_completions.begin(), other._alternator_export_completions.end(), std::back_inserter(_alternator_export_completions));
         _has_nodes_to_drain |= other._has_nodes_to_drain;
         _resize_plan.merge(std::move(other._resize_plan));
         _repair_plan.merge(std::move(other._repair_plan));
@@ -341,6 +356,18 @@ public:
 
     void add_restore_completion(restore_completion_info info) {
         _restore_completions.emplace_back(std::move(info));
+    }
+
+    const std::vector<alternator_export_assignment>& alternator_exports() const { return _alternator_exports; }
+
+    void add_alternator_export(alternator_export_assignment assignment) {
+        _alternator_exports.push_back(std::move(assignment));
+    }
+
+    const std::vector<utils::UUID>& alternator_export_completions() const { return _alternator_export_completions; }
+
+    void add_alternator_export_completion(utils::UUID export_id) {
+        _alternator_export_completions.push_back(export_id);
     }
 
     void maybe_add_rack_list_request_to_resume(const utils::UUID& id) {

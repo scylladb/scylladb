@@ -81,6 +81,7 @@
 #include "idl/strong_consistency/groups_manager.dist.hh"
 #include "service/strong_consistency/serving_set.hh"
 #include "idl/storage_service.dist.hh"
+#include "idl/alternator_export.dist.hh"
 #include "replica/exceptions.hh"
 #include "service/paxos/prepare_response.hh"
 #include "idl/storage_proxy.dist.hh"
@@ -2183,6 +2184,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         background_action_holder repair;
         background_action_holder repair_update_compaction_ctrl;
         background_action_holder restore;
+        background_action_holder alternator_export;
+        // What the alternator export of the tablet adds to group0 state when it ends.
+        std::vector<mutation> alternator_export_updates;
         std::unordered_map<locator::tablet_transition_stage, background_action_holder> barriers;
         // Driving the tablet's raft group to the configuration a stage implies, for
         // the stages of a strongly consistent migration which change it. Per tablet
@@ -2205,6 +2209,13 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
     bool _tablets_ready = false;
 
     seastar::named_gate _async_gate;
+
+    // Writing the manifests of an Alternator export, once all of its tablets were exported.
+    struct alternator_export_finalization {
+        background_action_holder action;
+        std::optional<service::alternator_export_finalize_result> result;
+    };
+    std::unordered_map<utils::UUID, alternator_export_finalization> _alternator_export_finalizations;
 
     bool action_failed(background_action_holder& holder) const {
         return holder && holder->failed();
@@ -2276,6 +2287,34 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         return builders.try_emplace(table, guard.write_timestamp(), table).first->second;
     }
 
+    // The new pending_alternator_exports of the tablets which one group0 command changes. The
+    // column is a frozen set, so all changes to the set of a tablet are collected, and written once.
+    using alternator_export_pending_edits = std::unordered_map<locator::global_tablet_id, std::vector<utils::UUID>>;
+
+    void remove_pending_alternator_export(alternator_export_pending_edits& edits, const locator::tablet_map& tmap,
+            locator::global_tablet_id gid, utils::UUID export_id) {
+        auto [it, inserted] = edits.try_emplace(gid);
+        if (inserted) {
+            it->second = tmap.get_tablet_info(gid.tablet).pending_alternator_exports;
+        }
+        std::erase(it->second, export_id);
+    }
+
+    future<> flush_alternator_export_pending_edits(group0_update_collector& out, const group0_guard& guard, alternator_export_pending_edits& edits) {
+        tablet_builder_map builders;
+        auto tm = get_token_metadata_ptr();
+        for (const auto& [gid, pending] : edits) {
+            co_await coroutine::maybe_yield();
+            if (!tm->tablets().has_tablet_map(gid.table)) {
+                continue;
+            }
+            auto last_token = tm->tablets().get_tablet_map(gid.table).get_last_token(gid.tablet);
+            get_tablet_builder(builders, guard, gid.table).set_pending_alternator_exports(last_token, pending);
+        }
+        edits.clear();
+        co_await flush_tablet_builders(out, builders);
+    }
+
     future<> flush_tablet_builders(group0_update_collector& out, tablet_builder_map& builders) {
         for (auto& [table, builder] : builders) {
             co_await out.add(builder.build());
@@ -2327,6 +2366,194 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         if (info.pending_repair_request && info.pending_repair_request->tablet_task_id == repair_task_info.tablet_task_id) {
             builder.del_pending_repair_request(last_token, _feature_service);
         }
+    }
+
+    void generate_alternator_export_update(tablet_builder_map& builders, const group0_guard& guard, const alternator_export_assignment& assignment) {
+        auto& gid = assignment.tablet;
+        auto& tmap = get_token_metadata_ptr()->tablets().get_tablet_map(gid.table);
+        if (tmap.get_tablet_transition_info(gid.tablet)) {
+            rtlogger.warn("Tablet already in transition, ignoring Alternator export {}: {}", assignment.export_id, gid);
+            return;
+        }
+        auto last_token = tmap.get_last_token(gid.tablet);
+        rtlogger.debug("Exporting tablet {} for Alternator export {} on {}", gid, assignment.export_id, assignment.worker);
+        // Each attempt gets a new session, which names its data file: see export_service::export_tablet().
+        get_tablet_builder(builders, guard, gid.table)
+            .set_new_replicas(last_token, tmap.get_tablet_info(gid.tablet).replicas)
+            .set_stage(last_token, locator::tablet_transition_stage::alternator_export)
+            .set_transition(last_token, locator::tablet_transition_kind::alternator_export)
+            .set_alternator_export(last_token, assignment.export_id, assignment.worker)
+            .set_session(last_token, session_id(utils::UUID_gen::get_time_UUID()));
+    }
+
+    // A live node of the datacenter `dc`, preferably this one.
+    std::optional<locator::host_id> pick_live_node_in_dc(const sstring& dc) {
+        const auto& topo = get_token_metadata_ptr()->get_topology();
+        if (topo.get_location().dc == dc) {
+            return topo.my_host_id();
+        }
+        std::optional<locator::host_id> ret;
+        topo.for_each_node([&] (const locator::node& node) {
+            if (!ret && node.dc_rack().dc == dc && node.get_state() == locator::node::state::normal && !node.is_excluded()
+                    && _gossiper.is_alive(node.host_id())) {
+                ret = node.host_id();
+            }
+        });
+        return ret;
+    }
+
+    // Asks a live node in the datacenter of an Alternator export to write its manifests.
+    future<> finalize_alternator_export(utils::UUID export_id, sstring dc) {
+        auto host = pick_live_node_in_dc(dc);
+        if (!host) {
+            throw std::runtime_error(fmt::format("No live node in datacenter {} to finish Alternator export {}", dc, export_id));
+        }
+        rtlogger.info("Writing the manifests of Alternator export {} on {}", export_id, *host);
+        auto res = co_await ser::alternator_export_rpc_verbs::send_alternator_export_finalize(&_messaging, *host, _as,
+                raft::server_id(host->uuid()), export_id);
+        _alternator_export_finalizations[export_id].result = std::move(res);
+    }
+
+    // Exports a tablet for an Alternator export on `worker`, and keeps the mutations which record
+    // the result, to be written when the transition ends.
+    future<> export_tablet_for_alternator_export(locator::global_tablet_id gid, utils::UUID export_id,
+            std::optional<locator::tablet_replica> worker) {
+        if (!worker) {
+            on_internal_error(rtlogger, format("Alternator export transition of tablet {} has no worker", gid));
+        }
+        // The verb has no timeout, so don't wait for a node which is down.
+        if (!_gossiper.is_alive(worker->host)) {
+            throw std::runtime_error(fmt::format("Cannot export tablet {} because host {} is down", gid, worker->host));
+        }
+        rtlogger.debug("Exporting tablet {} for Alternator export {} on {}", gid, export_id, *worker);
+        auto res = co_await ser::alternator_export_rpc_verbs::send_alternator_export_tablet(&_messaging, worker->host, _as,
+                raft::server_id(worker->host.uuid()), gid, export_id);
+        std::vector<mutation> muts;
+        auto ts = api::new_timestamp();
+        if (res.failure_code.empty()) {
+            if (auto exp = co_await _sys_ks.get_alternator_export(export_id)) {
+                db::system_keyspace::alternator_export_file_entry file{
+                    .data_file_key = std::move(res.data_file_key),
+                    .etag = std::move(res.etag),
+                    .md5 = std::move(res.md5),
+                    .item_count = res.item_count,
+                    .size_bytes = res.size_bytes,
+                };
+                // Expires with the export.
+                muts.push_back(co_await _sys_ks.make_alternator_export_file_mutation(export_id, file,
+                        exp->accepted_at + std::chrono::days(90), ts));
+            }
+        } else if (auto exp = co_await _sys_ks.get_alternator_export(export_id);
+                exp && exp->export_status == db::system_keyspace::alternator_export_status::in_progress) {
+            // A retry will not help, so the whole export fails. The other tablet exports
+            // in flight end on their own, and the planner starts no more.
+            rtlogger.warn("Alternator export {} failed exporting tablet {}: {}: {}", export_id, gid, res.failure_code, res.failure_message);
+            exp->export_status = sstring(db::system_keyspace::alternator_export_status::aborting);
+            exp->failure_code = std::move(res.failure_code);
+            exp->failure_message = std::move(res.failure_message);
+            muts.push_back(co_await _sys_ks.make_alternator_export_mutation(*exp, ts));
+        }
+        _tablets[gid].alternator_export_updates = std::move(muts);
+    }
+
+    // Ends an Alternator export which has no tablet export left to start or wait for (see
+    // make_alternator_export_plan()). An export in progress first has its manifests written, in the
+    // background. Until that's done, this does nothing.
+    future<> generate_alternator_export_completion_update(group0_update_collector& out, alternator_export_pending_edits& edits,
+            const group0_guard& guard, utils::UUID export_id) {
+        using status = db::system_keyspace::alternator_export_status;
+        auto ts = guard.write_timestamp();
+        auto exp = co_await _sys_ks.get_alternator_export(export_id);
+        auto tm = get_token_metadata_ptr();
+
+        auto finish = [&] (std::string_view final_status, std::optional<sstring> failure_code, std::optional<sstring> failure_message,
+                std::optional<sstring> manifest) -> future<> {
+            auto& tablets = tm->tablets();
+            if (tablets.has_tablet_map(exp->table_id)) {
+                // Tablets an aborted export did not get to.
+                auto base_table = tablets.get_base_table(exp->table_id);
+                const auto& tmap = tablets.get_tablet_map(base_table);
+                co_await tmap.for_each_tablet([&] (locator::tablet_id tid, const locator::tablet_info& info) -> future<> {
+                    if (std::ranges::binary_search(info.pending_alternator_exports, export_id)) {
+                        remove_pending_alternator_export(edits, tmap, locator::global_tablet_id{base_table, tid}, export_id);
+                    }
+                    return make_ready_future<>();
+                });
+            }
+            auto now = db_clock::now();
+            exp->export_status = sstring(final_status);
+            exp->failure_code = std::move(failure_code);
+            exp->failure_message = std::move(failure_message);
+            exp->export_manifest = std::move(manifest);
+            // As in DynamoDB, only a completed export reports what it exported.
+            if (final_status == status::completed) {
+                auto files = co_await _sys_ks.get_alternator_export_files(export_id);
+                exp->item_count = std::ranges::fold_left(files | std::views::transform(&db::system_keyspace::alternator_export_file_entry::item_count), int64_t(0), std::plus{});
+                exp->billed_size_bytes = std::ranges::fold_left(files | std::views::transform(&db::system_keyspace::alternator_export_file_entry::size_bytes), int64_t(0), std::plus{});
+            }
+            exp->completed_at = now;
+            rtlogger.info("Alternator export {} of table {} ended: {} {}", export_id, exp->table_id, final_status, exp->failure_message.value_or(""));
+            out.add_small(co_await _sys_ks.make_alternator_export_mutation(*exp, ts));
+            if (!exp->client_token.empty()) {
+                // As in DynamoDB, the client token can be used for a new export 8 hours after this one ended.
+                db::system_keyspace::alternator_export_client_token_entry token{
+                    .client_token = exp->client_token,
+                    .export_id = export_id,
+                    .request = exp->request,
+                };
+                out.add_small(co_await _sys_ks.make_alternator_export_client_token_mutation(token, now + std::chrono::hours(8), ts));
+            }
+            out.add_small(_sys_ks.make_delete_alternator_export_files_mutation(export_id, ts));
+        };
+
+        if (!exp) {
+            rtlogger.warn("Alternator export {} has no entry in system.{}, dropping it", export_id, db::system_keyspace::ALTERNATOR_EXPORTS);
+        } else if (!tm->tablets().has_tablet_map(exp->table_id)) {
+            co_await finish(status::failed, "TableNotFoundException", "The table was deleted during the export", std::nullopt);
+        } else if (exp->export_status == status::aborting) {
+            co_await finish(status::failed, exp->failure_code.value_or("ExportAborted"), exp->failure_message.value_or("The export was aborted"), std::nullopt);
+        } else if (exp->export_status == status::in_progress) {
+            auto& finalization = _alternator_export_finalizations[export_id];
+            if (!finalization.action || finalization.action->failed()) {
+                if (finalization.action) {
+                    finalization.action->ignore_ready_future();
+                }
+                finalization.result.reset();
+                finalization.action = finalize_alternator_export(export_id, exp->dc).then_wrapped([this, export_id] (future<> f) {
+                    if (f.failed()) {
+                        auto ep = f.get_exception();
+                        rtlogger.warn("Writing the manifests of Alternator export {} failed: {}", export_id, ep);
+                        return seastar::sleep_abortable(std::chrono::seconds(5), _as).then([ep] () mutable {
+                            std::rethrow_exception(ep);
+                        });
+                    }
+                    return f;
+                }).finally([this, g = _async_gate.hold()] () noexcept {
+                    _tablets_ready = true;
+                    _topo_sm.event.broadcast();
+                });
+                co_return;
+            }
+            if (!finalization.action->available()) {
+                co_return;
+            }
+            auto res = std::move(*finalization.result);
+            if (res.failure_code.empty()) {
+                co_await finish(status::completed, std::nullopt, std::nullopt, std::move(res.manifest_key));
+            } else {
+                co_await finish(status::failed, std::move(res.failure_code), std::move(res.failure_message), std::nullopt);
+            }
+        }
+        if (auto it = _alternator_export_finalizations.find(export_id); it != _alternator_export_finalizations.end()
+                && (!it->second.action || it->second.action->available())) {
+            if (it->second.action) {
+                it->second.action->ignore_ready_future();
+            }
+            _alternator_export_finalizations.erase(it);
+        }
+        out.add(topology_mutation_builder(ts)
+                .finish_alternator_export(export_id)
+                .build());
     }
 
     void generate_resize_update(group0_update_collector& out, const group0_guard& guard, table_id table_id, locator::resize_decision resize_decision) {
@@ -2441,8 +2668,15 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         }
     }
 
-    future<> generate_migration_updates(group0_update_collector& out, const group0_guard& guard, const migration_plan& plan) {
+    // `edits` collects the changes of the command to pending_alternator_exports, which the caller
+    // writes. Without it, this function writes its own.
+    future<> generate_migration_updates(group0_update_collector& out, const group0_guard& guard, const migration_plan& plan,
+            alternator_export_pending_edits* edits = nullptr) {
         tablet_builder_map migration_builders;
+        alternator_export_pending_edits own_edits;
+        if (!edits) {
+            edits = &own_edits;
+        }
 
         if (plan.resize_plan().finalize_resize.empty() || plan.has_nodes_to_drain()) {
             // schedule tablet migration only if there are no pending resize finalisations or if the node is draining.
@@ -2504,7 +2738,17 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             generate_repair_update(migration_builders, guard, gid, sched_time);
         }
 
+        for (const auto& assignment : plan.alternator_exports()) {
+            co_await coroutine::maybe_yield();
+            generate_alternator_export_update(migration_builders, guard, assignment);
+        }
+
+        for (auto export_id : plan.alternator_export_completions()) {
+            co_await generate_alternator_export_completion_update(out, *edits, guard, export_id);
+        }
+
         co_await flush_tablet_builders(out, migration_builders);
+        co_await flush_alternator_export_pending_edits(out, guard, own_edits);
 
         for (auto [table_id, resize_decision] : plan.resize_plan().resize) {
             co_await coroutine::maybe_yield();
@@ -2645,6 +2889,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         bool needs_barrier = false;
         bool has_transitions = false;
         tablet_builder_map tablet_builders;
+        alternator_export_pending_edits alternator_export_edits;
         // Published only once the round commits, as a retried round would count again.
         uint64_t cancelled_transitions = 0;
 
@@ -3457,9 +3702,42 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     }
                 }
                     break;
-                case locator::tablet_transition_stage::alternator_export:
-                    // Nothing starts an alternator_export transition yet.
-                    on_internal_error(rtlogger, format("Unexpected alternator_export transition of tablet {}", gid));
+                case locator::tablet_transition_stage::alternator_export: {
+                    auto export_id = trinfo.alternator_export_id;
+                    auto end_transition = [&] {
+                        _tablets.erase(gid);
+                        get_mutation_builder().del_transition(last_token, _feature_service).del_session(last_token);
+                    };
+                    if (!trinfo.session_id) {
+                        // The export was aborted. Deleting the session stops the tablet export.
+                        if (!tablet_state.alternator_export || tablet_state.alternator_export->available()) {
+                            if (tablet_state.alternator_export) {
+                                tablet_state.alternator_export->ignore_ready_future();
+                            }
+                            end_transition();
+                        }
+                        break;
+                    }
+                    if (action_failed(tablet_state.alternator_export)) {
+                        // The planner starts the tablet export again, maybe on another replica.
+                        tablet_state.alternator_export->ignore_ready_future();
+                        end_transition();
+                        break;
+                    }
+                    // The action is a plain lambda: advance_in_background() does not keep it
+                    // alive while the coroutine it calls runs.
+                    if (advance_in_background(gid, tablet_state.alternator_export, "alternator export",
+                            [this, gid, export_id, worker = trinfo.alternator_export_worker] {
+                        return export_tablet_for_alternator_export(gid, export_id, worker);
+                    })) {
+                        for (auto& m : tablet_state.alternator_export_updates) {
+                            updates.add_small(std::move(m));
+                        }
+                        remove_pending_alternator_export(alternator_export_edits, tmap, gid, export_id);
+                        end_transition();
+                    }
+                }
+                    break;
                 case locator::tablet_transition_stage::end_repair: {
                     if (do_barrier()) {
                         if (tablet_state.session_id.uuid().is_null()) {
@@ -3528,9 +3806,10 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             has_nodes_to_drain = plan.has_nodes_to_drain();
             requires_schema_changes = plan.requires_schema_changes();
             if (!drain || plan.has_nodes_to_drain()) {
-                co_await generate_migration_updates(updates, guard, plan);
+                co_await generate_migration_updates(updates, guard, plan, &alternator_export_edits);
             }
         }
+        co_await flush_alternator_export_pending_edits(updates, guard, alternator_export_edits);
 
         // The updates have to be executed under the same guard which was used to read tablet metadata
         // to ensure that we don't reinsert tablet rows which were concurrently deleted by schema change
