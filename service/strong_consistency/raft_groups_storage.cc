@@ -463,19 +463,23 @@ future<truncate_record> raft_groups_storage::load_truncate_record(cql3::query_pr
     co_return (co_await load_descriptor(qp, gid, shard)).truncate;
 }
 
-future<> raft_groups_storage::store_truncate_record(replica::database& db, raft::group_id gid, shard_id shard,
-        truncate_record& record) {
-    auto& cf = db.find_column_family(db::system_keyspace::raft_groups()->id());
-    auto s = cf.schema();
+mutation make_truncate_record_mutation(raft::group_id gid, shard_id shard, const truncate_record& record, api::timestamp_type ts) {
+    auto s = db::system_keyspace::raft_groups();
     mutation m(s, partition_key::from_exploded(*s, {short_type->decompose(int16_t(shard)), timeuuid_type->decompose(gid.id)}));
     // No clustering key: the whole row is one clustered row at the empty key.
     const auto ckey = clustering_key::make_empty();
-    const auto ts = std::max(api::new_timestamp(), record.written_at + 1);
-    record.written_at = ts;
     m.set_clustered_cell(ckey, "truncated_at", data_value(int64_t(record.truncated_at)), ts);
     m.set_clustered_cell(ckey, "last_truncate_request_id", data_value(record.last_truncate_request_id), ts);
     m.set_clustered_cell(ckey, "truncate_index", data_value(int64_t(record.truncate_index.value())), ts);
-    co_await db.apply(s, freeze(m), tracing::trace_state_ptr(), db::commitlog_force_sync::yes, db::no_timeout);
+    return m;
+}
+
+future<> raft_groups_storage::store_truncate_record(replica::database& db, raft::group_id gid, shard_id shard,
+        truncate_record& record) {
+    const auto ts = std::max(api::new_timestamp(), record.written_at + 1);
+    record.written_at = ts;
+    const auto m = make_truncate_record_mutation(gid, shard, record, ts);
+    co_await db.apply(m.schema(), freeze(m), tracing::trace_state_ptr(), db::commitlog_force_sync::yes, db::no_timeout);
 }
 
 future<raft::log_entries> raft_groups_storage::load_log() {

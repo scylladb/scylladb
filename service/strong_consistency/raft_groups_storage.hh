@@ -66,6 +66,11 @@ struct truncate_record {
     bool operator==(const truncate_record&) const = default;
 };
 
+// Builds the mutation which writes `record`, but for its written_at, to the system.raft_groups
+// row of the group `gid` hosted on `shard`, at `ts`, which must be above the written_at of the
+// record the row holds.
+mutation make_truncate_record_mutation(raft::group_id gid, shard_id shard, const truncate_record& record, api::timestamp_type ts);
+
 // A point in the raft log of a strongly consistent tablet at which its data is cut.
 struct raft_seal {
     raft::index_t idx;
