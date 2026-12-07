@@ -1147,7 +1147,10 @@ future<std::unordered_map<component_type, file>> sstable::readable_file_for_all_
 }
 
 future<entry_descriptor> sstable::clone(generation_type new_generation, bool leave_unsealed, bool may_use_reference_sharing) {
-    return _storage->clone(*this, new_generation, leave_unsealed, may_use_reference_sharing);
+    return _storage->clone(*this, new_generation, {
+        .leave_unsealed = leave_unsealed,
+        .may_use_reference_sharing = may_use_reference_sharing,
+    });
 }
 
 future<std::unique_ptr<scylla_metadata>> sstable::copy_scylla_metadata() {
@@ -1907,7 +1910,11 @@ future<shared_sstable> sstable::link_with_rewritten_component(std::function<shar
         new_sst->_components->digest = _components->digest;
         new_sst->_components->checksum = _components->checksum;
 
-        _storage->link_with_excluded_components(*this, generation, excluded_components, *sid).get();
+        _storage->clone(*this, generation, {
+            .leave_unsealed = true,
+            .excluded_components = excluded_components,
+            .sid = *sid,
+        }).get();
 
         // The destination sstable is fully linked but not sealed yet: it has a
         // TemporaryTOC and no TOC. Let tests hold the directory in that state.
