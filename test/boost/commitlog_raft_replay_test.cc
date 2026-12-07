@@ -2607,7 +2607,7 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
                         locator::global_tablet_id{schema->id(), locator::tablet_id(0)}, dht::token_range::make_open_ended_both_sides(), gid, db,
-                        env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                        env.migration_manager().local(), env.get_system_keyspace().local(), env.get_messaging_service().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
 
@@ -2777,7 +2777,7 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
                         locator::global_tablet_id{table, locator::tablet_id(0)}, dht::token_range::make_open_ended_both_sides(), gid, db,
-                        env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                        env.migration_manager().local(), env.get_system_keyspace().local(), env.get_messaging_service().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
 
@@ -2993,7 +2993,7 @@ SEASTAR_TEST_CASE(test_apply_cuts_the_tablet_at_a_seal) {
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
                         locator::global_tablet_id{table, locator::tablet_id(0)}, dht::token_range::make_open_ended_both_sides(), gid, db,
-                        env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                        env.migration_manager().local(), env.get_system_keyspace().local(), env.get_messaging_service().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
 
@@ -3208,7 +3208,7 @@ SEASTAR_TEST_CASE(test_apply_promotes_a_seal) {
                 service::strong_consistency::raft_resize_tracker resize_tracker;
                 auto state_machine = service::strong_consistency::make_state_machine(
                         locator::global_tablet_id{table, locator::tablet_id(0)}, dht::token_range::make_open_ended_both_sides(), gid, db,
-                        env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                        env.migration_manager().local(), env.get_system_keyspace().local(), env.get_messaging_service().local(), storage, resize_tracker,
                         make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
 
