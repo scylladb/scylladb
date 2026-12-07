@@ -2187,7 +2187,8 @@ struct reversed_read_corruption_fixture {
     std::vector<uint64_t> prev_size_pos;
 };
 
-reversed_read_corruption_fixture make_reversed_read_corruption_fixture(test_env& env) {
+reversed_read_corruption_fixture make_reversed_read_corruption_fixture(test_env& env,
+        sstable_version_types version = sstables::get_highest_sstable_version()) {
     auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
             .with_column("pk", int32_type, column_kind::partition_key)
             .with_column("ck", int32_type, column_kind::clustering_key)
@@ -2199,7 +2200,7 @@ reversed_read_corruption_fixture make_reversed_read_corruption_fixture(test_env&
     for (int32_t i = 0; i < 3; ++i) {
         m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(reversed_read_ck_base + i)), to_bytes("v"), data_value(i), 1);
     }
-    auto sst = make_sstable_containing(env.make_sstable(s), {std::move(m)}).get();
+    auto sst = make_sstable_containing(env.make_sstable(s, version), {std::move(m)}).get();
     BOOST_REQUIRE(!sst->has_component(component_type::CompressionInfo));
     auto data = util::read_entire_file_contiguous(test(sst).filename(component_type::Data).native()).get();
 
@@ -2257,5 +2258,47 @@ SEASTAR_TEST_CASE(test_reversed_read_truncated_data) {
         // A single partition Data.db ends with the end of partition flag.
         write_data(fx.sst, std::string_view(fx.data).substr(0, fx.data.size() - 1));
         BOOST_REQUIRE_EXCEPTION(read_reversed(fx, env), malformed_sstable_exception, message_contains("no end of partition"));
+    });
+}
+
+// A previous-row size that reaches before the first row must fail a reversed
+// read, not parse bytes of the partition header as a row (SCYLLADB-6534).
+// Reading the first row itself starts exactly at the first row.
+SEASTAR_TEST_CASE(test_reversed_read_prev_row_size_before_first_row) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto fx = make_reversed_read_corruption_fixture(env);
+        BOOST_REQUIRE(read_reversed(fx, env));
+        auto data = fx.data;
+        ++data[fx.prev_size_pos[1]];
+        write_data(fx.sst, data);
+        BOOST_REQUIRE_EXCEPTION(read_reversed(fx, env), malformed_sstable_exception, message_contains("previous row start"));
+    });
+}
+
+// Same, when the range ends before the last row, so the read starts from the
+// first row after the range, found through the promoted index.
+SEASTAR_TEST_CASE(test_reversed_read_prev_row_size_before_first_row_at_range_end) {
+    return test_env::do_with_async([] (test_env& env) {
+        env.manager().set_promoted_index_block_size(1);
+        auto fx = make_reversed_read_corruption_fixture(env);
+        BOOST_REQUIRE(read_reversed(fx, env, 0));
+        auto data = fx.data;
+        ++data[fx.prev_size_pos[1]];
+        write_data(fx.sst, data);
+        BOOST_REQUIRE_EXCEPTION(read_reversed(fx, env, 0), malformed_sstable_exception, message_contains("previous row start"));
+    });
+}
+
+// Same, when the range ends before the first row. Only the bsearch promoted
+// index of `me` gives the first row's start as the reverse upper bound.
+SEASTAR_TEST_CASE(test_reversed_read_range_before_first_row) {
+    return test_env::do_with_async([] (test_env& env) {
+        env.manager().set_promoted_index_block_size(1);
+        auto fx = make_reversed_read_corruption_fixture(env, sstable_version_types::me);
+        read_reversed(fx, env, -1);
+        auto data = fx.data;
+        ++data[fx.prev_size_pos[0]];
+        write_data(fx.sst, data);
+        BOOST_REQUIRE_EXCEPTION(read_reversed(fx, env, -1), malformed_sstable_exception, message_contains("doesn't lead to the partition start"));
     });
 }
