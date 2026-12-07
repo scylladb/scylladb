@@ -1946,6 +1946,13 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     stop_signal.as_local_abort_source(), raft_gr.local(), messaging,
                     gossiper.local(), feature_service.local(), group0_client, dbcfg.gossip_scheduling_group};
 
+            // Before the tablet allocator, which resolves cluster config options through it.
+            checkpoint(stop_signal, "starting cluster config manager");
+            cluster_config_manager.start(std::ref(cluster_config_manager), std::ref(db), std::ref(qp)).get();
+            auto stop_cluster_config_manager = defer_verbose_shutdown("cluster config manager", [] {
+                cluster_config_manager.stop().get();
+            });
+
             checkpoint(stop_signal, "starting tablet allocator");
             service::tablet_allocator::config tacfg {
                 .background_sg = dbcfg.maintenance_scheduling_group,
@@ -2050,11 +2057,6 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 view_building_worker.stop().get();
             });
 
-            checkpoint(stop_signal, "starting cluster config manager");
-            cluster_config_manager.start(std::ref(cluster_config_manager), std::ref(db), std::ref(qp)).get();
-            auto stop_cluster_config_manager = defer_verbose_shutdown("cluster config manager", [] {
-                cluster_config_manager.stop().get();
-            });
             // Stopped before the manager, which unregisters its callbacks.
             static sharded<db::cluster_config_db_config_bridge> cluster_config_db_config_bridge;
             cluster_config_db_config_bridge.start(std::ref(cluster_config_manager), std::ref(*cfg)).get();

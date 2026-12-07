@@ -16,7 +16,7 @@ from test.pylib.util import start_writes, scale_timeout_by_mode
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import (
     wait_for_cql_and_get_hosts, new_test_keyspace, reconnect_driver, wait_for,
-    wait_for_no_pending_topology_transition, get_topology_coordinator,
+    wait_for_no_pending_topology_transition, get_topology_coordinator, set_cluster_config,
     FeatureConfig,
     feature_configs,
     FeatureConfigurations
@@ -1305,7 +1305,11 @@ async def test_disable_balancing_cancels_a_repair(manager: ScyllaClusterManager,
     transitioning tablets only. The injection parks the repair before it checks the topology
     guard, so this doesn't show how promptly a running repair is aborted."""
     injection = "repair_tablet_repair_task_impl_run"
-    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(manager)
+    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(
+        manager, cmdline=["--logger-log-level", "cluster_config_manager=debug"])
+    # The count limits have to keep some of the tablets waiting, and batching would let the
+    # repairs of these small tablets past them.
+    await set_cluster_config(manager, cql, servers, hosts, "tablet_streaming_min_batch_size_in_bytes", "0")
     for s in servers:
         await manager.api.enable_injection(s.ip_addr, injection, one_shot=False)
 
