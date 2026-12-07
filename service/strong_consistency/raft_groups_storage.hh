@@ -166,6 +166,11 @@ mutation make_sstables_to_delete_mutation(raft::group_id gid, shard_id shard,
         std::span<const sstables::generation_type> added, std::span<const sstables::generation_type> removed,
         api::timestamp_type ts);
 
+// Writes `m` to system.raft_groups without the commitlog: a write of a group must not wait
+// for commitlog space which only the group can free. With `flush` the write is durable
+// when the future resolves; without it a crash may lose it.
+future<> apply_to_raft_groups_without_commitlog(replica::database& db, mutation m, bool flush);
+
 // Raft persistence for strongly consistent tablet groups: the raft log is stored
 // in the commitlog, one commitlog entry per batch, and system.raft_groups keeps
 // the snapshot details. raft_commitlog owns everything about segments.
