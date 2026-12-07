@@ -2626,7 +2626,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // asks the replicas of a tablet to export it.
             checkpoint(stop_signal, "starting alternator export service");
             static sharded<alternator::export_service> alternator_export_service;
-            alternator_export_service.start(std::ref(proxy), std::ref(ss), std::ref(messaging), std::ref(sys_ks)).get();
+            alternator_export_service.start(std::ref(proxy), std::ref(ss), std::ref(messaging), std::ref(sys_ks), std::ref(task_manager)).get();
             alternator_export_service.invoke_on_all(&alternator::export_service::start).get();
             auto stop_alternator_export_service = defer_verbose_shutdown("alternator export service", [] {
                 alternator_export_service.stop().get();

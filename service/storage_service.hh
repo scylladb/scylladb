@@ -1070,6 +1070,8 @@ public:
     // Stops an export which is in progress. It ends as FAILED. Does nothing if the export already
     // ended or is being aborted.
     future<> abort_alternator_export(utils::UUID export_id);
+    // Waits until the export ends, i.e. is COMPLETED or FAILED.
+    future<> wait_for_alternator_export(utils::UUID export_id);
     // When disabling, waits for the in-flight tablet transitions. Those still in flight after
     // grace_period are cancelled where possible; zero cancels nothing. Without grace_period, the
     // tablet_transition_abort_grace_period_in_seconds option applies.

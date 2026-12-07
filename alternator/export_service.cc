@@ -44,6 +44,10 @@
 #include "utils/rjson.hh"
 #include "utils/s3/client.hh"
 #include "utils/UUID_gen.hh"
+#include "tasks/task_handler.hh"
+#include "tasks/task_manager.hh"
+#include "tasks/virtual_task_hint.hh"
+#include <seastar/coroutine/maybe_yield.hh>
 
 namespace alternator {
 
@@ -191,12 +195,155 @@ static sstring format_manifest_time(db_clock::time_point tp) {
     return fmt::format("{:%FT%T}.{:03}Z", fmt::gmtime(db_clock::to_time_t(tp)), millis);
 }
 
+
+class export_task_module : public tasks::task_manager::module {
+public:
+    explicit export_task_module(tasks::task_manager& tm) noexcept
+        : tasks::task_manager::module(tm, "alternator_exports")
+    {}
+};
+
+// An export runs on the whole cluster, and its state is in group0, so any node can describe it.
+class export_virtual_task : public tasks::task_manager::virtual_task::impl {
+    export_service& _es;
+public:
+    export_virtual_task(tasks::task_manager::module_ptr module, export_service& es)
+        : tasks::task_manager::virtual_task::impl(std::move(module))
+        , _es(es)
+    {}
+    virtual tasks::task_manager::task_group get_group() const noexcept override {
+        return tasks::task_manager::task_group::alternator_export_group;
+    }
+    virtual future<std::optional<tasks::virtual_task_hint>> contains(tasks::task_id task_id) const override {
+        if (!task_id.uuid().is_timestamp() || !co_await _es._sys_ks.local().get_alternator_export(task_id.uuid())) {
+            co_return std::nullopt;
+        }
+        co_return tasks::virtual_task_hint{};
+    }
+    virtual future<tasks::is_abortable> is_abortable(tasks::virtual_task_hint) const override {
+        return make_ready_future<tasks::is_abortable>(tasks::is_abortable::yes);
+    }
+    virtual future<std::optional<tasks::task_status>> get_status(tasks::task_id id, tasks::virtual_task_hint) override {
+        auto exp = co_await _es._sys_ks.local().get_alternator_export(id.uuid());
+        if (!exp) {
+            co_return std::nullopt;
+        }
+        auto stats = make_stats(*exp);
+        sstring error;
+        if (exp->failure_code) {
+            error = fmt::format("{}: {}", *exp->failure_code, exp->failure_message.value_or(""));
+        }
+        co_return tasks::task_status{
+            .task_id = stats.task_id,
+            .type = stats.type,
+            .kind = stats.kind,
+            .scope = stats.scope,
+            .state = stats.state,
+            .is_abortable = tasks::is_abortable(stats.state == tasks::task_manager::task_state::running),
+            .start_time = stats.start_time,
+            .end_time = stats.end_time,
+            .error = error,
+            .parent_id = tasks::task_id::create_null_id(),
+            .sequence_number = stats.sequence_number,
+            .shard = stats.shard,
+            .keyspace = stats.keyspace,
+            .table = stats.table,
+            .entity = stats.entity,
+            .progress_units = "tablets",
+            .progress = co_await get_progress(*exp),
+            .children = {},
+        };
+    }
+    virtual future<std::optional<tasks::task_status>> wait(tasks::task_id id, tasks::virtual_task_hint hint) override {
+        if (!co_await get_status(id, hint)) {
+            co_return std::nullopt;
+        }
+        co_await _es._ss.local().wait_for_alternator_export(id.uuid());
+        co_return co_await get_status(id, std::move(hint));
+    }
+    virtual future<> abort(tasks::task_id id, tasks::virtual_task_hint) noexcept override {
+        try {
+            co_await _es._ss.local().abort_alternator_export(id.uuid());
+        } catch (...) {
+            elogger.warn("Failed to abort export {}: {}", id, std::current_exception());
+        }
+    }
+    virtual future<std::vector<tasks::task_stats>> get_stats() override {
+        auto exports = co_await _es._sys_ks.local().get_alternator_exports();
+        auto oldest = db_clock::now() - get_task_manager().get_user_task_ttl();
+        std::vector<tasks::task_stats> ret;
+        for (const auto& exp : exports) {
+            if (!exp.completed_at || *exp.completed_at >= oldest) {
+                ret.push_back(make_stats(exp));
+            }
+            co_await coroutine::maybe_yield();
+        }
+        co_return ret;
+    }
+private:
+    static tasks::task_manager::task_state get_state(const db::system_keyspace::alternator_export_entry& exp) {
+        using status = db::system_keyspace::alternator_export_status;
+        if (exp.export_status == status::completed) {
+            return tasks::task_manager::task_state::done;
+        }
+        if (exp.export_status == status::failed) {
+            return tasks::task_manager::task_state::failed;
+        }
+        return tasks::task_manager::task_state::running;
+    }
+    tasks::task_stats make_stats(const db::system_keyspace::alternator_export_entry& exp) const {
+        sstring ks, table;
+        if (auto t = _es._proxy.local().local_db().get_tables_metadata().get_table_if_exists(exp.table_id)) {
+            ks = t->schema()->ks_name();
+            table = t->schema()->cf_name();
+        }
+        return tasks::task_stats{
+            .task_id = tasks::task_id{exp.export_id},
+            .type = "alternator_export",
+            .kind = tasks::task_kind::cluster,
+            .scope = "table",
+            .state = get_state(exp),
+            .sequence_number = 0,
+            .keyspace = ks,
+            .table = table,
+            .entity = exp.export_arn,
+            .shard = 0,
+            .start_time = exp.accepted_at,
+            .end_time = exp.completed_at.value_or(db_clock::time_point{}),
+        };
+    }
+    // The tablets which the export no longer has to export, of all tablets.
+    future<tasks::task_manager::task::progress> get_progress(const db::system_keyspace::alternator_export_entry& exp) const {
+        auto tm = _es._proxy.local().get_token_metadata_ptr();
+        if (get_state(exp) == tasks::task_manager::task_state::done) {
+            co_return tasks::task_manager::task::progress{.completed = 1, .total = 1};
+        }
+        if (!tm->tablets().has_tablet_map(exp.table_id)) {
+            co_return tasks::task_manager::task::progress{};
+        }
+        const auto& tmap = tm->tablets().get_tablet_map(tm->tablets().get_base_table(exp.table_id));
+        double left = 0;
+        for (auto tid : tmap.tablet_ids()) {
+            auto* trinfo = tmap.get_tablet_transition_info(tid);
+            if (std::ranges::binary_search(tmap.get_tablet_info(tid).pending_alternator_exports, exp.export_id)
+                    || (trinfo && trinfo->transition == locator::tablet_transition_kind::alternator_export && trinfo->alternator_export_id == exp.export_id)) {
+                ++left;
+            }
+            co_await coroutine::maybe_yield();
+        }
+        double total = tmap.tablet_count();
+        co_return tasks::task_manager::task::progress{.completed = total - left, .total = total};
+    }
+};
+
 export_service::export_service(sharded<service::storage_proxy>& proxy, sharded<service::storage_service>& ss,
-        netw::messaging_service& ms, sharded<db::system_keyspace>& sys_ks)
+        netw::messaging_service& ms, sharded<db::system_keyspace>& sys_ks, tasks::task_manager& tm)
     : _proxy(proxy)
     , _ss(ss)
     , _ms(ms)
     , _sys_ks(sys_ks)
+    , _tm(tm)
+    , _task_module(make_shared<export_task_module>(tm))
 {
     namespace sm = seastar::metrics;
     _metrics.add_group("alternator", {
@@ -218,6 +365,10 @@ export_service::export_service(sharded<service::storage_proxy>& proxy, sharded<s
 export_service::~export_service() = default;
 
 future<> export_service::start() {
+    _tm.register_module(_task_module->get_name(), _task_module);
+    if (this_shard_id() == 0) {
+        _task_module->make_virtual_task<export_virtual_task>(*this);
+    }
     ser::alternator_export_rpc_verbs::register_alternator_export_tablet(&_ms,
             [this] (raft::server_id dst_id, locator::global_tablet_id gid, utils::UUID export_id) {
         return _ss.local().handle_raft_rpc(dst_id, [&container = container(), gid, export_id] (service::storage_service& ss) {
@@ -259,6 +410,7 @@ future<> export_service::stop() {
     co_await ser::alternator_export_rpc_verbs::unregister(&_ms);
     _as.request_abort();
     co_await _gate.close();
+    co_await _task_module->stop();
 }
 
 future<service::tablet_operation_alternator_export_result> export_service::export_tablet(locator::global_tablet_id gid,

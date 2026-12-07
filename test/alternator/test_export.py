@@ -1997,6 +1997,45 @@ def test_export_one_tablet_per_shard(dynamodb, scylla_only, rest_api, metrics, s
             release_paused()
             assert wait_for_export(client, export_arn)['ExportStatus'] == 'COMPLETED'
         assert all(get_metric(metrics, 'scylla_alternator_export_tablets_running', {'shard': s}) == 0 for s in shards)
+
+
+# Returns the task of the task manager of the export `export_arn`, as the task manager lists it.
+def export_task(rest_api, export_arn):
+    response = requests.get(f'{rest_api}/task_manager/list_module_tasks/alternator_exports', timeout=30)
+    response.raise_for_status()
+    tasks = [task for task in response.json() if task['entity'] == export_arn]
+    assert len(tasks) == 1, response.json()
+    return tasks[0]
+
+
+# Test that an export is a task of the task manager, which shows the export while it runs, and which
+# aborts it: the export ends as FAILED, and writes no manifest.
+def test_export_task_abort(dynamodb, scylla_only, rest_api, s3):
+    with new_table_s(dynamodb) as table, new_s3_bucket(s3) as bucket:
+        table.put_item(Item={'p': 'item'})
+        client = table.meta.client
+        with paused_exports(rest_api) as (wait_until_paused, _):
+            export_arn = client.export_table_to_point_in_time(
+                TableArn=get_table_arn(table), S3Bucket=bucket)['ExportDescription']['ExportArn']
+            wait_until_paused(1)
+            task = export_task(rest_api, export_arn)
+            assert task['state'] == 'running'
+            assert task['type'] == 'alternator_export'
+            assert task['table'] == table.name
+            status = requests.get(f'{rest_api}/task_manager/task_status/{task["task_id"]}', timeout=30)
+            status.raise_for_status()
+            assert status.json()['is_abortable']
+            requests.post(f'{rest_api}/task_manager/abort_task/{task["task_id"]}', timeout=30).raise_for_status()
+            # The paused tablet export is released when paused_exports() ends, and its result is
+            # discarded.
+        desc = wait_for_export(client, export_arn)
+        assert desc['ExportStatus'] == 'FAILED', desc
+        assert 'ExportManifest' not in desc
+        assert export_task(rest_api, export_arn)['state'] == 'failed'
+        assert not [obj['Key'] for obj in s3.list_objects_v2(Bucket=bucket).get('Contents', [])
+                    if obj['Key'].endswith('manifest-summary.json')]
+
+
 # Test that an export fails if its table is deleted while a tablet is exported. It must not report
 # a part of the table as COMPLETED.
 def test_export_table_deleted_during_export(dynamodb, scylla_only, rest_api, s3):

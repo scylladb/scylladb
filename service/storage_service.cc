@@ -6454,6 +6454,18 @@ future<> storage_service::abort_alternator_export(utils::UUID export_id) {
     slogger.info("Aborted Alternator export {}", export_id);
 }
 
+future<> storage_service::wait_for_alternator_export(utils::UUID export_id) {
+    auto holder = _async_gate.hold();
+    if (this_shard_id() != 0) {
+        co_return co_await container().invoke_on(0, [export_id] (auto& ss) {
+            return ss.wait_for_alternator_export(export_id);
+        });
+    }
+    co_await _topology_state_machine.event.when([this, export_id] {
+        return !_topology_state_machine._topology.ongoing_alternator_exports.contains(export_id);
+    });
+}
+
 future<> storage_service::restore_tablets(table_id table, sstring snap_name) {
     auto holder = _async_gate.hold();
 

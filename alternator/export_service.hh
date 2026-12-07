@@ -31,6 +31,7 @@ struct tablet_operation_alternator_export_result;
 struct alternator_export_finalize_result;
 }
 namespace netw { class messaging_service; }
+namespace tasks { class task_manager; }
 namespace db { class system_keyspace; }
 
 namespace alternator {
@@ -54,11 +55,17 @@ sstring export_s3_key_prefix(std::string_view s3_prefix, utils::UUID export_id);
 // for them over RPC, see `alternator_export` in service/topology_coordinator.cc. Runs on every
 // node, whether or not it serves Alternator requests, because any node can hold a tablet.
 // Exports run in the export/import scheduling group, a maintenance group.
+class export_task_module;
+
+// Each export is also a task of the task manager, in module "alternator_exports", with the export's
+// UUID as its id. It shows the progress of the export (in tablets), and aborting it aborts the export.
 class export_service : public seastar::peering_sharded_service<export_service> {
     sharded<service::storage_proxy>& _proxy;
     sharded<service::storage_service>& _ss;
     netw::messaging_service& _ms;
     sharded<db::system_keyspace>& _sys_ks;
+    tasks::task_manager& _tm;
+    shared_ptr<export_task_module> _task_module;
     abort_source _as;
     gate _gate;
 
@@ -74,14 +81,15 @@ class export_service : public seastar::peering_sharded_service<export_service> {
 
 public:
     export_service(sharded<service::storage_proxy>& proxy, sharded<service::storage_service>& ss,
-            netw::messaging_service& ms, sharded<db::system_keyspace>& sys_ks);
+            netw::messaging_service& ms, sharded<db::system_keyspace>& sys_ks, tasks::task_manager& tm);
     ~export_service();
 
-    // Registers the RPC verbs. Called on every shard.
+    // Registers the RPC verbs and the task manager module. Called on every shard.
     future<> start();
     future<> stop();
 
 private:
+    friend class export_virtual_task;
     // Runs on the shard of the tablet replica that the topology coordinator chose.
     future<service::tablet_operation_alternator_export_result> export_tablet(locator::global_tablet_id gid, utils::UUID export_id,
             service::session_id session, dht::token_range range);
