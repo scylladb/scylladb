@@ -107,10 +107,10 @@ class ThreadsCalculator:
     """
     Number of test jobs to run at once.
 
-    CPU: debug jobs are bounded by physical cores (1.2 jobs per core, at most one per logical CPU),
-    other modes get one job per logical CPU.  Memory: MemAvailable minus a reserve of 1/16 of it,
-    clamped to 5-8 GB, divided by the per-job budget (3.5 GB debug, 3 GB otherwise, 1.4x that for
-    sanitize).  The smaller of the two wins, scaled by --threads-multiplier.
+    CPU: debug jobs get 0.6 per logical CPU (debug tests saturate the CPU at about that density on both
+    SMT x86 and non-SMT aarch64), other modes one job per logical CPU.  Memory: MemAvailable (which
+    already excludes what other programs use) divided by the per-job budget (3.5 GB debug, 3 GB
+    otherwise, 1.4x that for sanitize).  The smaller of the two wins, scaled by --threads-multiplier.
     """
 
     def __init__(self, modes: list[str], threads_multiplier: float = 1.0):
@@ -119,33 +119,20 @@ class ThreadsCalculator:
         self.threads_multiplier = threads_multiplier
 
     @staticmethod
-    def count_physical_cores(cpus: set[int]) -> int:
-        cores = set()
-        for cpu in cpus:
-            topology = pathlib.Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
-            try:
-                cores.add(((topology / "physical_package_id").read_text().strip(),
-                           (topology / "core_id").read_text().strip()))
-            except OSError:
-                return len(cpus)  # no topology (some containers): treat every CPU as a core
-        return len(cores)
-
-    @staticmethod
-    def compute_jobs(logical: int, physical: int, mem_available: float,
+    def compute_jobs(logical: int, mem_available: float,
                      is_debug: bool, is_sanitize: bool, threads_multiplier: float = 1.0) -> int:
         if is_debug:
-            cpu_jobs = min(round(1.2 * physical), logical)
+            cpu_jobs = round(0.6 * logical)
             per_job = 3.5e9
         else:
             cpu_jobs = logical
             per_job = 3e9 * (1.4 if is_sanitize else 1.0)
-        reserve = min(max(mem_available / 16, 5e9), 8e9)
-        mem_jobs = max(1, int((mem_available - reserve) // per_job))
+        mem_jobs = int(mem_available // per_job)
         return max(1, int(min(cpu_jobs, mem_jobs) * threads_multiplier))
 
     def get_number_of_threads(self, cpus: set[int]) -> int:
         import psutil
-        return self.compute_jobs(len(cpus), self.count_physical_cores(cpus), psutil.virtual_memory().available,
+        return self.compute_jobs(len(cpus), psutil.virtual_memory().available,
                                  self.is_debug, self.is_sanitize, self.threads_multiplier)
 
 
