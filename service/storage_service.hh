@@ -1047,6 +1047,29 @@ public:
     future<> del_tablet_replica(table_id, dht::token, locator::tablet_replica dst, loosen_constraints force = loosen_constraints::no);
     future<> restore_tablets(table_id, sstring snap_name);
     future<> abort_restore_tablets(table_id);
+
+    // The outcome of register_alternator_export().
+    struct alternator_export_registration {
+        // The export that has the client token of the request: the new one, or an earlier one.
+        utils::UUID export_id;
+        // The request of that export, as JSON.
+        sstring request;
+        // False if an earlier export has the client token, and no export was started.
+        bool created;
+    };
+    // Thrown by register_alternator_export() when alternator_max_concurrent_exports exports are
+    // already in progress.
+    class alternator_export_limit_exceeded : public std::runtime_error {
+    public:
+        using std::runtime_error::runtime_error;
+    };
+    // Starts the Alternator export to S3 `entry` (an IN_PROGRESS export), unless an export with the
+    // same client token exists. The topology coordinator then exports every tablet of the table,
+    // see "Alternator export" in docs/dev/topology-over-raft.md.
+    future<alternator_export_registration> register_alternator_export(db::system_keyspace::alternator_export_entry entry);
+    // Stops an export which is in progress. It ends as FAILED. Does nothing if the export already
+    // ended or is being aborted.
+    future<> abort_alternator_export(utils::UUID export_id);
     // When disabling, waits for the in-flight tablet transitions. Those still in flight after
     // grace_period are cancelled where possible; zero cancels nothing. Without grace_period, the
     // tablet_transition_abort_grace_period_in_seconds option applies.

@@ -126,6 +126,14 @@ constexpr std::array registry_options = {
         // 0 would reject every collection, tuple, vector and user type.
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<unsigned>::max()},
     },
+    option{
+        .name = option_name::alternator_max_concurrent_exports,
+        .description = "Maximum number of Alternator exports to S3 (ExportTableToPointInTime) in progress in the cluster at the same time. A request for one more fails with LimitExceededException",
+        .scopes = scope_set::of<scope::cluster>(),
+        // DynamoDB's limit.
+        .default_value = int64_t{300},
+        .valid_range = integer_range{.min = 1, .max = 100000},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

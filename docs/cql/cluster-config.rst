@@ -235,6 +235,13 @@ Available options
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
        those types. A type nested much deeper can crash a node.
+   * - ``alternator_max_concurrent_exports``
+     - integer
+     - ``CLUSTER``
+     - Maximum number of :doc:`Alternator </alternator/alternator>` exports to S3
+       (``ExportTableToPointInTime``) in progress in the cluster at the same time. A request for
+       one more fails with ``LimitExceededException``. Accepts ``1`` to ``100000``. Default:
+       ``300``, as in DynamoDB.
 
 .. _cql-cluster-config-yaml-options:
 

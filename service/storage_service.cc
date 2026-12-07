@@ -121,6 +121,8 @@
 #include "node_ops/task_manager_module.hh"
 #include "service/task_manager_module.hh"
 #include "service/topology_mutation.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/view/view_build_status.hh"
 #include "cql3/query_processor.hh"
 #include <csignal>
@@ -6312,6 +6314,144 @@ future<> storage_service::abort_restore_tablets(table_id table) {
         }
     }
     slogger.info("Aborted tablet restore for table_id={}", table);
+}
+
+// How long a client token refers to its export while the export runs. Once the export ends, the
+// token expires 8 hours after the end (see the topology coordinator), as in DynamoDB.
+static constexpr auto alternator_export_client_token_retention = std::chrono::days(90);
+
+future<storage_service::alternator_export_registration> storage_service::register_alternator_export(db::system_keyspace::alternator_export_entry entry) {
+    auto holder = _async_gate.hold();
+
+    if (this_shard_id() != 0) {
+        // group0 is only set on shard 0.
+        co_return co_await container().invoke_on(0, [&] (auto& ss) {
+            return ss.register_alternator_export(entry);
+        });
+    }
+
+    if (!_feature_service.alternator_tablet_export) {
+        throw std::runtime_error("The ALTERNATOR_TABLET_EXPORT feature is not enabled on the cluster yet");
+    }
+
+    using status = db::system_keyspace::alternator_export_status;
+    while (true) {
+        auto guard = co_await get_guard_for_tablet_update();
+
+        // The client token rows are group0 state, so under the guard this sees every export
+        // that was registered before.
+        if (!entry.client_token.empty()) {
+            if (auto token = co_await _sys_ks.local().get_alternator_export_client_token(entry.client_token)) {
+                co_return alternator_export_registration{.export_id = token->export_id, .request = std::move(token->request), .created = false};
+            }
+        }
+
+        const auto& opt = *db::cluster_config_registry::find(db::cluster_config_registry::option_name::alternator_max_concurrent_exports);
+        auto max_exports = _cluster_config.local().resolve_integer_config(opt, {});
+        auto ongoing = _topology_state_machine._topology.ongoing_alternator_exports.size();
+        if (int64_t(ongoing) >= max_exports) {
+            throw alternator_export_limit_exceeded(fmt::format(
+                    "There are already {} exports in progress, the limit (alternator_max_concurrent_exports) is {}", ongoing, max_exports));
+        }
+
+        auto& tablets = get_token_metadata().tablets();
+        if (!tablets.has_tablet_map(entry.table_id)) {
+            throw std::invalid_argument(fmt::format("Table {} does not use tablets", entry.table_id));
+        }
+        // The pending exports are tablet state, which colocated tables share with their base table,
+        // so they are kept in the base table's tablet map. The tablets of the two have the same
+        // token ranges.
+        auto base_table = tablets.get_base_table(entry.table_id);
+        auto& tmap = tablets.get_tablet_map(base_table);
+        // The tablets of a strongly consistent table have no alternator_export transition.
+        if (tmap.has_raft_info()) {
+            throw std::invalid_argument(fmt::format("Table {} is strongly consistent, and cannot be exported", entry.table_id));
+        }
+
+        entry.export_status = sstring(status::in_progress);
+        group0_update_collector updates;
+        updates.add_small(co_await _sys_ks.local().make_alternator_export_mutation(entry, guard.write_timestamp()));
+        if (!entry.client_token.empty()) {
+            db::system_keyspace::alternator_export_client_token_entry token{
+                .client_token = entry.client_token,
+                .export_id = entry.export_id,
+                .request = entry.request,
+            };
+            updates.add_small(co_await _sys_ks.local().make_alternator_export_client_token_mutation(token,
+                    entry.accepted_at + alternator_export_client_token_retention, guard.write_timestamp()));
+        }
+        replica::tablet_mutation_builder builder(guard.write_timestamp(), base_table);
+        co_await tmap.for_each_tablet([&] (locator::tablet_id tid, const locator::tablet_info& info) -> future<> {
+            auto pending = info.pending_alternator_exports;
+            pending.insert(std::ranges::upper_bound(pending, entry.export_id), entry.export_id);
+            builder.set_pending_alternator_exports(tmap.get_last_token(tid), pending);
+            co_return;
+        });
+        updates.add_large(builder.build());
+        updates.add(topology_mutation_builder(guard.write_timestamp())
+                .start_alternator_export(entry.export_id)
+                .build());
+
+        sstring reason = format("Starting Alternator export {} of table {}", entry.export_id, entry.table_id);
+        if (co_await exec_tablet_update(std::move(guard), std::move(updates), std::move(reason))) {
+            break;
+        }
+    }
+    co_return alternator_export_registration{.export_id = entry.export_id, .request = std::move(entry.request), .created = true};
+}
+
+future<> storage_service::abort_alternator_export(utils::UUID export_id) {
+    auto holder = _async_gate.hold();
+
+    if (this_shard_id() != 0) {
+        // group0 is only set on shard 0.
+        co_return co_await container().invoke_on(0, [&] (auto& ss) {
+            return ss.abort_alternator_export(export_id);
+        });
+    }
+
+    using status = db::system_keyspace::alternator_export_status;
+    while (true) {
+        auto guard = co_await get_guard_for_tablet_update();
+
+        auto exp = co_await _sys_ks.local().get_alternator_export(export_id);
+        if (!exp || exp->export_status != status::in_progress) {
+            co_return;
+        }
+        exp->export_status = sstring(status::aborting);
+        group0_update_collector updates;
+        updates.add_small(co_await _sys_ks.local().make_alternator_export_mutation(*exp, guard.write_timestamp()));
+
+        // Nothing more is exported. Deleting the session of a tablet export which is running
+        // stops it, and the topology coordinator then ends the export.
+        auto& tablets = get_token_metadata().tablets();
+        if (tablets.has_tablet_map(exp->table_id)) {
+            auto base_table = tablets.get_base_table(exp->table_id);
+            auto& tmap = tablets.get_tablet_map(base_table);
+            replica::tablet_mutation_builder builder(guard.write_timestamp(), base_table);
+            co_await tmap.for_each_tablet([&] (locator::tablet_id tid, const locator::tablet_info& info) -> future<> {
+                auto last_token = tmap.get_last_token(tid);
+                if (std::ranges::binary_search(info.pending_alternator_exports, export_id)) {
+                    auto pending = info.pending_alternator_exports;
+                    std::erase(pending, export_id);
+                    builder.set_pending_alternator_exports(last_token, pending);
+                }
+                auto* trinfo = tmap.get_tablet_transition_info(tid);
+                if (trinfo && trinfo->transition == locator::tablet_transition_kind::alternator_export
+                        && trinfo->alternator_export_id == export_id && trinfo->session_id) {
+                    builder.del_session(last_token);
+                }
+                co_return;
+            });
+            updates.add_large(builder.build());
+        }
+
+        sstring reason = format("Aborting Alternator export {}", export_id);
+        if (co_await exec_tablet_update(std::move(guard), std::move(updates), std::move(reason))) {
+            break;
+        }
+    }
+    slogger.info("Aborted Alternator export {}", export_id);
 }
 
 future<> storage_service::restore_tablets(table_id table, sstring snap_name) {
