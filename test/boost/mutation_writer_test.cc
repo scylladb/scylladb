@@ -479,9 +479,9 @@ SEASTAR_THREAD_TEST_CASE(test_timestamp_based_splitting_mutation_writer_shadowab
         row.apply(row_marker(t2));
         row.apply(row_tombstone(tombstone(t1, now), shadowable_tombstone(t2, now)));
         if (ck == 1) {
-            row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, t2 + 1, int32_type->decompose(ck)));
+            row.cells().apply(*s, v_def, atomic_cell::make_live(*v_def.type, t2 + 1, int32_type->decompose(ck)));
         } else if (ck == 2) {
-            row.cells().apply(v_def, atomic_cell::make_live(*v_def.type, t1 + 1, int32_type->decompose(ck)));
+            row.cells().apply(*s, v_def, atomic_cell::make_live(*v_def.type, t1 + 1, int32_type->decompose(ck)));
         }
     }
 

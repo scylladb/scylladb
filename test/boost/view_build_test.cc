@@ -448,7 +448,7 @@ SEASTAR_TEST_CASE(test_view_update_generator) {
         auto col = s->get_column_definition("v");
         for (int i = 1024; i < 1280; ++i) {
             auto& row = m.partition().clustered_row(*s, clustering_key::from_exploded(*s, {to_bytes(fmt::format("c{}", i))}));
-            row.cells().apply(*col, atomic_cell::make_live(*col->type, 2345, col->type->decompose(sstring(fmt::format("v{}", i)))));
+            row.cells().apply(*s, *col, atomic_cell::make_live(*col->type, 2345, col->type->decompose(sstring(fmt::format("v{}", i)))));
             // Scatter the data in a bunch of different sstables, so we
             // can test the registration semaphore of the view update
             // generator
@@ -544,7 +544,7 @@ SEASTAR_THREAD_TEST_CASE(test_view_update_generator_deadlock) {
         const auto filler_val = sstring(filler_val_size, 'a');
         for (int i = 0; i < 1024; ++i) {
             auto& row = m.partition().clustered_row(*s, clustering_key::from_exploded(*s, {to_bytes(fmt::format("c{}", i))}));
-            row.cells().apply(*col, atomic_cell::make_live(*col->type, 2345, col->type->decompose(filler_val)));
+            row.cells().apply(*s, *col, atomic_cell::make_live(*col->type, 2345, col->type->decompose(filler_val)));
         }
 
         auto sst = t->make_streaming_staging_sstable();
@@ -616,7 +616,7 @@ SEASTAR_THREAD_TEST_CASE(test_view_update_generator_register_semaphore_unit_leak
             const auto val = sstring(10, 'a');
             for (int i = 0; i < 1024; ++i) {
                 auto& row = m.partition().clustered_row(*s, clustering_key::from_exploded(*s, {to_bytes(fmt::format("c{}", i))}));
-                row.cells().apply(*col, atomic_cell::make_live(*col->type, 2345, col->type->decompose(val)));
+                row.cells().apply(*s, *col, atomic_cell::make_live(*col->type, 2345, col->type->decompose(val)));
             }
 
             auto sst = t->make_streaming_staging_sstable();
@@ -718,7 +718,7 @@ SEASTAR_THREAD_TEST_CASE(test_view_update_generator_stop_during_process_staging_
         auto col = s->get_column_definition("v");
         for (int i = 0; i < 1024; ++i) {
             auto& row = m.partition().clustered_row(*s, clustering_key::from_exploded(*s, {to_bytes(fmt::format("c{}", i))}));
-            row.cells().apply(*col, atomic_cell::make_live(*col->type, 2345, col->type->decompose(sstring("x"))));
+            row.cells().apply(*s, *col, atomic_cell::make_live(*col->type, 2345, col->type->decompose(sstring("x"))));
         }
 
         auto sst = table->make_streaming_staging_sstable();

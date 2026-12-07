@@ -509,7 +509,7 @@ public:
     data_consumer::proceed consume_row_end() {
         auto fill_cells = [this] (column_kind kind, row& cells) {
             for (auto &&c : _cells) {
-                cells.apply(_schema->column_at(kind, c.id), std::move(c.val));
+                cells.apply(*_schema, _schema->column_at(kind, c.id), std::move(c.val));
             }
             _cells.clear();
         };

@@ -221,7 +221,7 @@ void test_main_thread(cql_test_env& env) {
         while (size < sstable_size) {
             auto ckey = clustering_key::from_single_value(*s, serialized(ck));
             auto& row = m.partition().clustered_row(*s, ckey);
-            row.cells().apply(value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
+            row.cells().apply(*s, value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
             size += row.cells().external_memory_usage(*s, column_kind::regular_column);
             ++rows;
             ++ck;

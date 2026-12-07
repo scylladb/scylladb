@@ -259,11 +259,11 @@ private:
             auto ac = atomic_cell_or_collection::from_collection_mutation(std::move(writer).finish());
             if (_cdef->is_static()) {
                 mf.mutate_as_static_row(s, [&] (static_row& sr) mutable {
-                    sr.set_cell(*_cdef, std::move(ac));
+                    sr.set_cell(s, *_cdef, std::move(ac));
                 });
             } else {
                 mf.mutate_as_clustering_row(s, [&] (clustering_row& cr) {
-                    cr.set_cell(*_cdef, std::move(ac));
+                    cr.set_cell(s, *_cdef, std::move(ac));
                 });
             }
         }
@@ -554,11 +554,11 @@ public:
 
             if (col.is_static) {
                 _in_progress->mutate_as_static_row(*_schema, [&] (static_row& sr) mutable {
-                    sr.set_cell(*(col.cdef), std::move(ac));
+                    sr.set_cell(*_schema, *(col.cdef), std::move(ac));
                 });
             } else {
                 _in_progress->mutate_as_clustering_row(*_schema, [&] (clustering_row& cr) mutable {
-                    cr.set_cell(*(col.cdef), atomic_cell_or_collection(std::move(ac)));
+                    cr.set_cell(*_schema, *(col.cdef), atomic_cell_or_collection(std::move(ac)));
                 });
             }
         });
@@ -615,12 +615,12 @@ public:
                                        atomic_cell::collection_member::no);
             if (col.is_static) {
                 _in_progress->mutate_as_static_row(*_schema, [&] (static_row& sr) mutable {
-                    sr.set_cell(*(col.cdef), std::move(ac));
+                    sr.set_cell(*_schema, *(col.cdef), std::move(ac));
                 });
                 return;
             }
             _in_progress->mutate_as_clustering_row(*_schema, [&] (clustering_row& cr) mutable {
-                cr.set_cell(*(col.cdef), atomic_cell_or_collection(std::move(ac)));
+                cr.set_cell(*_schema, *(col.cdef), atomic_cell_or_collection(std::move(ac)));
             });
         });
     }
@@ -662,11 +662,11 @@ public:
             update_pending_collection(col.cdef, to_bytes(col.collection_extra_data), std::move(ac));
         } else if (col.is_static) {
             _in_progress->mutate_as_static_row(*_schema, [&] (static_row& sr) {
-                sr.set_cell(*col.cdef, atomic_cell_or_collection(std::move(ac)));
+                sr.set_cell(*_schema, *col.cdef, atomic_cell_or_collection(std::move(ac)));
             });
         } else {
             _in_progress->mutate_as_clustering_row(*_schema, [&] (clustering_row& cr) mutable {
-                cr.set_cell(*col.cdef, atomic_cell_or_collection(std::move(ac)));
+                cr.set_cell(*_schema, *col.cdef, atomic_cell_or_collection(std::move(ac)));
             });
         }
         return ret;

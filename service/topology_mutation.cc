@@ -41,7 +41,7 @@ Builder& topology_mutation_builder_base<Builder>::apply_atomic(const char* cell,
     if (!cdef) {
         on_internal_error(rtlogger, format("column {} not found in the topology table", cell));
     }
-    self().row().apply(*cdef, atomic_cell::make_live(*cdef->type, self().timestamp(), cdef->type->decompose(value), self().ttl()));
+    self().row().apply(self().schema(), *cdef, atomic_cell::make_live(*cdef->type, self().timestamp(), cdef->type->decompose(value), self().ttl()));
     return self();
 }
 
@@ -70,7 +70,7 @@ Builder& topology_mutation_builder_base<Builder>::apply_set(const char* cell, co
         cm.push_back(bytes_view(raw), atomic_cell::make_live(*bytes_type, self().timestamp(), bytes_view(), self().ttl()));
     }
 
-    self().row().apply(*cdef, std::move(cm).finish());
+    self().row().apply(self().schema(), *cdef, std::move(cm).finish());
     return self();
 }
 
@@ -81,9 +81,9 @@ Builder& topology_mutation_builder_base<Builder>::del(const char* cell) {
         on_internal_error(rtlogger, format("column {} not found in the topology table", cell));
     }
     if (!cdef->type->is_multi_cell()) {
-        self().row().apply(*cdef, atomic_cell::make_dead(self().timestamp(), gc_clock::now()));
+        self().row().apply(self().schema(), *cdef, atomic_cell::make_dead(self().timestamp(), gc_clock::now()));
     } else {
-        self().row().apply(*cdef, collection_mutation_writer(tombstone{self().timestamp(), gc_clock::now()}).finish());
+        self().row().apply(self().schema(), *cdef, collection_mutation_writer(tombstone{self().timestamp(), gc_clock::now()}).finish());
     }
     return self();
 }

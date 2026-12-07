@@ -1493,7 +1493,7 @@ SEASTAR_TEST_CASE(test_topology_change_hint) {
             auto& version_cdef = *s->get_column_definition("version");
 
             mutation mut(s, partition_key::from_singular(*s, sstring(db::system_keyspace::TOPOLOGY)));
-            mut.partition().static_row().maybe_create().apply(version_cdef, atomic_cell::make_dead(ts++, gc_clock::now()));
+            mut.partition().static_row().maybe_create().apply(*s, version_cdef, atomic_cell::make_dead(ts++, gc_clock::now()));
             utils::chunked_vector<canonical_mutation> muts{canonical_mutation(mut)};
 
             BOOST_REQUIRE(db::get_topology_change_hint(muts).get().reload_scope == scope::full);

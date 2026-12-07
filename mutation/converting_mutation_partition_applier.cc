@@ -33,16 +33,16 @@ converting_mutation_partition_applier::upgrade_cell(const abstract_type& new_typ
 }
 
 void
-converting_mutation_partition_applier::accept_cell(row& dst, column_kind kind, const column_definition& new_def, const abstract_type& old_type, atomic_cell_view cell,
+converting_mutation_partition_applier::accept_cell(const schema& s, row& dst, column_kind kind, const column_definition& new_def, const abstract_type& old_type, atomic_cell_view cell,
         db::large_data_cache_tracker* tracker) {
     if (!is_compatible(new_def, old_type, kind) || cell.timestamp() <= new_def.dropped_at()) {
         return;
     }
-    dst.apply(new_def, upgrade_cell(*new_def.type, old_type, cell), {}, tracker);
+    dst.apply(s, new_def, upgrade_cell(*new_def.type, old_type, cell), {}, tracker);
 }
 
 void
-converting_mutation_partition_applier::accept_cell(row& dst, column_kind kind, const column_definition& new_def, const abstract_type& old_type, collection_mutation_view cell,
+converting_mutation_partition_applier::accept_cell(const schema& s, row& dst, column_kind kind, const column_definition& new_def, const abstract_type& old_type, collection_mutation_view cell,
         db::large_data_cache_tracker* tracker) {
     if (!is_compatible(new_def, old_type, kind)) {
         return;
@@ -86,7 +86,7 @@ converting_mutation_partition_applier::accept_cell(row& dst, column_kind kind, c
     ));
 
     if (!new_view.empty()) {
-        dst.apply(new_def, std::move(new_view).finish(), {}, tracker);
+        dst.apply(s, new_def, std::move(new_view).finish(), {}, tracker);
     }
 }
 
@@ -115,7 +115,7 @@ converting_mutation_partition_applier::accept_static_cell(column_id id, atomic_c
     const column_mapping_entry& col = _visited_column_mapping.static_column_at(id);
     const column_definition* def = _p_schema.get_column_definition(col.name());
     if (def) {
-        accept_cell(_p._static_row.maybe_create(), column_kind::static_column, *def, *col.type(), cell);
+        accept_cell(_p_schema, _p._static_row.maybe_create(), column_kind::static_column, *def, *col.type(), cell);
     }
 }
 
@@ -124,7 +124,7 @@ converting_mutation_partition_applier::accept_static_cell(column_id id, collecti
     const column_mapping_entry& col = _visited_column_mapping.static_column_at(id);
     const column_definition* def = _p_schema.get_column_definition(col.name());
     if (def) {
-        accept_cell(_p._static_row.maybe_create(), column_kind::static_column, *def, *col.type(), collection);
+        accept_cell(_p_schema, _p._static_row.maybe_create(), column_kind::static_column, *def, *col.type(), collection);
     }
 }
 
@@ -151,7 +151,7 @@ converting_mutation_partition_applier::accept_row_cell(column_id id, atomic_cell
     const column_mapping_entry& col = _visited_column_mapping.regular_column_at(id);
     const column_definition* def = _p_schema.get_column_definition(col.name());
     if (def) {
-        accept_cell(_current_row->cells(), column_kind::regular_column, *def, *col.type(), cell);
+        accept_cell(_p_schema, _current_row->cells(), column_kind::regular_column, *def, *col.type(), cell);
     }
 }
 
@@ -160,16 +160,16 @@ converting_mutation_partition_applier::accept_row_cell(column_id id, collection_
     const column_mapping_entry& col = _visited_column_mapping.regular_column_at(id);
     const column_definition* def = _p_schema.get_column_definition(col.name());
     if (def) {
-        accept_cell(_current_row->cells(), column_kind::regular_column, *def, *col.type(), collection);
+        accept_cell(_p_schema, _current_row->cells(), column_kind::regular_column, *def, *col.type(), collection);
     }
 }
 
 void
-converting_mutation_partition_applier::append_cell(row& dst, column_kind kind, const column_definition& new_def, const column_definition& old_def, atomic_cell_or_collection_view cell,
+converting_mutation_partition_applier::append_cell(const schema& s, row& dst, column_kind kind, const column_definition& new_def, const column_definition& old_def, atomic_cell_or_collection_view cell,
         db::large_data_cache_tracker* tracker) {
     if (new_def.is_atomic()) {
-        accept_cell(dst, kind, new_def, *old_def.type, cell.as_atomic_cell(old_def), tracker);
+        accept_cell(s, dst, kind, new_def, *old_def.type, cell.as_atomic_cell(old_def), tracker);
     } else {
-        accept_cell(dst, kind, new_def, *old_def.type, cell.as_collection_mutation(), tracker);
+        accept_cell(s, dst, kind, new_def, *old_def.type, cell.as_collection_mutation(), tracker);
     }
 }

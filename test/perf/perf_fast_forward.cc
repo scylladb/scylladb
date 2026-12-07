@@ -1065,7 +1065,7 @@ public:
             auto ts = api::new_timestamp();
             mutation m(s, pk);
             auto& row = m.partition().clustered_row(*s, make_ck(*s, ck));
-            row.cells().apply(value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
+            row.cells().apply(*s, value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
             ++ck;
             return m;
         };
@@ -1087,7 +1087,7 @@ public:
             auto ts = api::new_timestamp();
             mutation m(s, pk);
             auto& row = m.partition().clustered_row(*s, make_ck(*s, ck));
-            row.cells().apply(value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
+            row.cells().apply(*s, value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
             ++ck;
             return m;
         };
@@ -1111,7 +1111,7 @@ public:
             auto ts = api::new_timestamp();
             mutation m(s, partition_key::from_single_value(*s, serialized<int64_t>(pk)));
             auto& row = m.partition().clustered_row(*s, ck);
-            row.cells().apply(value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
+            row.cells().apply(*s, value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
             ++pk;
             return m;
         };
@@ -1137,7 +1137,7 @@ public:
             auto ts = api::new_timestamp();
             mutation m(s, partition_key::from_single_value(*s, serialized(pk)));
             auto& row = m.partition().clustered_row(*s, clustering_key::make_empty());
-            row.cells().apply(value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
+            row.cells().apply(*s, value_cdef, atomic_cell::make_live(*value_cdef.type, ts, value));
             ++pk;
             return m;
         };

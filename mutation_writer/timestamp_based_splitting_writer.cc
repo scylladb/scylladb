@@ -331,10 +331,10 @@ timestamp_based_splitting_mutation_writer::split_row(column_kind kind, row&& r) 
     r.for_each_cell([&, this, kind] (column_id id, atomic_cell_or_collection& cell) {
         const auto& cdef = _schema->column_at(kind, id);
         if (cdef.type->is_atomic()) {
-            rows_by_bucket[_classifier(cell.as_atomic_cell(cdef).timestamp())].append_cell(id, std::move(cell));
+            rows_by_bucket[_classifier(cell.as_atomic_cell(cdef).timestamp())].append_cell(*_schema, kind, id, std::move(cell));
         } else if (cdef.type->is_collection() || cdef.type->is_user_type()) {
             for (auto&& [bucket, cell_piece] : split_collection(std::move(cell), cdef)) {
-                rows_by_bucket[bucket].append_cell(id, std::move(cell_piece));
+                rows_by_bucket[bucket].append_cell(*_schema, kind, id, std::move(cell_piece));
             }
         } else {
             throw std::runtime_error(fmt::format("Cannot classify cell {} of unknown type {}", cdef.name_as_text(), cdef.type->name()));

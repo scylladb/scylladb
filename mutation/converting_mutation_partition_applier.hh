@@ -36,9 +36,9 @@ private:
     static bool is_compatible(const column_definition& new_def, const abstract_type& old_type, column_kind kind);
     static atomic_cell upgrade_cell(const abstract_type& new_type, const abstract_type& old_type, atomic_cell_view cell,
                                     atomic_cell::collection_member cm = atomic_cell::collection_member::no);
-    static void accept_cell(row& dst, column_kind kind, const column_definition& new_def, const abstract_type& old_type, atomic_cell_view cell,
+    static void accept_cell(const schema& s, row& dst, column_kind kind, const column_definition& new_def, const abstract_type& old_type, atomic_cell_view cell,
             db::large_data_cache_tracker* tracker = nullptr);
-    static void accept_cell(row& dst, column_kind kind, const column_definition& new_def, const abstract_type& old_type, collection_mutation_view cell,
+    static void accept_cell(const schema& s, row& dst, column_kind kind, const column_definition& new_def, const abstract_type& old_type, collection_mutation_view cell,
             db::large_data_cache_tracker* tracker = nullptr);
 public:
     converting_mutation_partition_applier(
@@ -57,6 +57,6 @@ public:
 
     // Appends the cell to dst upgrading it to the new schema.
     // Cells must have monotonic names.
-    static void append_cell(row& dst, column_kind kind, const column_definition& new_def, const column_definition& old_def, atomic_cell_or_collection_view cell,
+    static void append_cell(const schema& s, row& dst, column_kind kind, const column_definition& new_def, const column_definition& old_def, atomic_cell_or_collection_view cell,
             db::large_data_cache_tracker* tracker = nullptr);
 };

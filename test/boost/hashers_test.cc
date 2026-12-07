@@ -214,7 +214,7 @@ SEASTAR_THREAD_TEST_CASE(mutation_fragment_sanity_check) {
                     atomic_cell::make_live(*bytes_type, 1, bytes(32, int8_t(e)), atomic_cell::collection_member::yes));
         }
         clustering_row cr(clustering_key::from_singular(*ms, int32_t(1)));
-        cr.cells().apply(*ms->get_column_definition(to_bytes("m")), atomic_cell_or_collection(std::move(w).finish()));
+        cr.cells().apply(*ms, *ms->get_column_definition(to_bytes("m")), atomic_cell_or_collection(std::move(w).finish()));
         auto mpermit = semaphore.make_tracking_only_permit(ms, "test", db::no_timeout, {});
         mutation_fragment f(*ms, mpermit, std::move(cr));
         xx_hasher h;

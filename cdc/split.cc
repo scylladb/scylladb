@@ -656,11 +656,11 @@ void process_changes_with_splitting(const mutation& base_mutation, change_proces
             auto& row = m.partition().clustered_row(*base_schema, cr_insert.key);
             for (auto& atomic_update : cr_insert.atomic_entries) {
                 auto& cdef = base_schema->column_at(column_kind::regular_column, atomic_update.id);
-                row.cells().apply(cdef, std::move(atomic_update.cell));
+                row.cells().apply(*base_schema, cdef, std::move(atomic_update.cell));
             }
             for (auto& nonatomic_update : cr_insert.nonatomic_entries) {
                 auto& cdef = base_schema->column_at(column_kind::regular_column, nonatomic_update.id);
-                row.cells().apply(cdef, [&]() {
+                row.cells().apply(*base_schema, cdef, [&]() {
                     collection_mutation_writer w(nonatomic_update.t);
                     for (auto& [k, v] : nonatomic_update.cells) {
                         w.push_back(bytes_view(k), atomic_cell_view(v));
@@ -679,11 +679,11 @@ void process_changes_with_splitting(const mutation& base_mutation, change_proces
             auto& row = m.partition().clustered_row(*base_schema, cr_update.key).cells();
             for (auto& atomic_update : cr_update.atomic_entries) {
                 auto& cdef = base_schema->column_at(column_kind::regular_column, atomic_update.id);
-                row.apply(cdef, std::move(atomic_update.cell));
+                row.apply(*base_schema, cdef, std::move(atomic_update.cell));
             }
             for (auto& nonatomic_update : cr_update.nonatomic_entries) {
                 auto& cdef = base_schema->column_at(column_kind::regular_column, nonatomic_update.id);
-                row.apply(cdef, [&]() {
+                row.apply(*base_schema, cdef, [&]() {
                     collection_mutation_writer w(nonatomic_update.t);
                     for (auto& [k, v] : nonatomic_update.cells) {
                         w.push_back(bytes_view(k), atomic_cell_view(v));

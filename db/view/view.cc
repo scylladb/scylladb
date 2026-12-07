@@ -874,7 +874,7 @@ static void add_cells_to_view(const schema& base, const schema& view, column_kin
         auto* view_col = view_column(base, view, kind, id);
         if (view_col && !view_col->is_primary_key()) {
             maybe_make_virtual(c, view_col);
-            view_cells.append_cell(view_col->id, std::move(c));
+            view_cells.append_cell(view, view_col->kind, view_col->id, std::move(c));
         }
     });
 }

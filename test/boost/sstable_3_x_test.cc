@@ -6119,11 +6119,11 @@ SEASTAR_TEST_CASE(test_write_column_order) {
         const auto& cdef = *s->get_column_definition(to_bytes(name));
         auto& row = cdef.is_static() ? mut.partition().static_row().maybe_create() : mut.partition().clustered_row(*s, ckey).cells();
         if (cdef.is_atomic()) {
-            row.apply(cdef, atomic_cell::make_live(*int32_type, write_timestamp, int32_type->decompose(value)));
+            row.apply(*s, cdef, atomic_cell::make_live(*int32_type, write_timestamp, int32_type->decompose(value)));
         } else {
             collection_mutation_writer w(tombstone{});
             w.push_back(bytes_view(int32_type->decompose(value)), atomic_cell::make_live(*bytes_type, write_timestamp, bytes_view{}));
-            row.apply(cdef, std::move(w).finish());
+            row.apply(*s, cdef, std::move(w).finish());
         }
     };
     for (const auto& [name, value] : static_values) {

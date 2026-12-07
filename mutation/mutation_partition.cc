@@ -1164,16 +1164,16 @@ apply_monotonically(const column_definition& def, cell_and_hash& dst,
 }
 
 void
-row::apply(const column_definition& column, const atomic_cell_or_collection& value, cell_hash_opt hash,
+row::apply(const schema& s, const column_definition& column, const atomic_cell_or_collection& value, cell_hash_opt hash,
         db::large_data_cache_tracker* tracker) {
     auto tmp = value.copy(*column.type);
-    apply_monotonically(column, std::move(tmp), std::move(hash), tracker);
+    apply_monotonically(s, column, std::move(tmp), std::move(hash), tracker);
 }
 
 void
-row::apply(const column_definition& column, atomic_cell_or_collection&& value, cell_hash_opt hash,
+row::apply(const schema& s, const column_definition& column, atomic_cell_or_collection&& value, cell_hash_opt hash,
         db::large_data_cache_tracker* tracker) {
-    apply_monotonically(column, std::move(value), std::move(hash), tracker);
+    apply_monotonically(s, column, std::move(value), std::move(hash), tracker);
 }
 
 template<typename Func>
@@ -1186,7 +1186,7 @@ void row::consume_with(Func&& func) {
 }
 
 void
-row::apply_monotonically(const column_definition& column, atomic_cell_or_collection&& value, cell_hash_opt hash,
+row::apply_monotonically(const schema&, const column_definition& column, atomic_cell_or_collection&& value, cell_hash_opt hash,
         db::large_data_cache_tracker* tracker) {
     static_assert(std::is_nothrow_move_constructible<atomic_cell_or_collection>::value
                   && std::is_nothrow_move_assignable<atomic_cell_or_collection>::value,
@@ -1206,7 +1206,7 @@ row::apply_monotonically(const column_definition& column, atomic_cell_or_collect
 }
 
 void
-row::append_cell(column_id id, atomic_cell_or_collection value) {
+row::append_cell(const schema&, column_kind, column_id id, atomic_cell_or_collection value) {
     _cells.emplace(id, std::move(value), cell_hash_opt());
     _size++;
 }
@@ -1624,7 +1624,7 @@ void row::apply_monotonically(const schema& s, column_kind kind, row&& other, db
         return;
     }
     other.consume_with([&] (column_id id, cell_and_hash& c_a_h) {
-        apply_monotonically(s.column_at(kind, id), std::move(c_a_h.cell), std::move(c_a_h.hash), tracker);
+        apply_monotonically(s, s.column_at(kind, id), std::move(c_a_h.cell), std::move(c_a_h.hash), tracker);
     });
 }
 
@@ -1633,7 +1633,7 @@ void row::apply_monotonically(const schema& s, column_kind kind, const row& othe
         return;
     }
     other.for_each_cell([&] (column_id id, const cell_and_hash& c_a_h) {
-        apply(s.column_at(kind, id), c_a_h.cell, c_a_h.hash, tracker);
+        apply(s, s.column_at(kind, id), c_a_h.cell, c_a_h.hash, tracker);
     });
 }
 
@@ -1645,7 +1645,7 @@ void row::apply_monotonically(const schema& our_schema, const schema& their_sche
         const column_definition& their_col = their_schema.column_at(kind, id);
         const column_definition* our_col = our_schema.get_column_definition(their_col.name());
         if (our_col) {
-            converting_mutation_partition_applier::append_cell(*this, kind, *our_col, their_col, c_a_h.cell, tracker);
+            converting_mutation_partition_applier::append_cell(our_schema, *this, kind, *our_col, their_col, c_a_h.cell, tracker);
         }
     });
 }
@@ -1658,7 +1658,7 @@ void row::apply_monotonically(const schema& our_schema, const schema& their_sche
         const column_definition& their_col = their_schema.column_at(kind, id);
         const column_definition* our_col = our_schema.get_column_definition(their_col.name());
         if (our_col) {
-            converting_mutation_partition_applier::append_cell(*this, kind, *our_col, their_col, c_a_h.cell, tracker);
+            converting_mutation_partition_applier::append_cell(our_schema, *this, kind, *our_col, their_col, c_a_h.cell, tracker);
         }
     });
 }
@@ -1832,21 +1832,21 @@ row row::difference(const schema& s, column_kind kind, const row& other) const
         }
         auto& cdef = s.column_at(kind, c.key());
         if (it == it_end || it.key() != c.key()) {
-            r.append_cell(c.key(), c->cell.copy(*cdef.type));
+            r.append_cell(s, kind, c.key(), c->cell.copy(*cdef.type));
         } else if (cdef.is_counter()) {
             auto cell = counter_cell_view::difference(c->cell.as_atomic_cell(cdef), it->cell.as_atomic_cell(cdef));
             if (cell) {
-                r.append_cell(c.key(), std::move(*cell));
+                r.append_cell(s, kind, c.key(), std::move(*cell));
             }
         } else if (cdef.is_atomic()) {
             if (compare_atomic_cell_for_merge(c->cell.as_atomic_cell(cdef), it->cell.as_atomic_cell(cdef)) > 0) {
-                r.append_cell(c.key(), c->cell.copy(*cdef.type));
+                r.append_cell(s, kind, c.key(), c->cell.copy(*cdef.type));
             }
         } else {
             auto diff = ::difference(*cdef.type,
                     c->cell.as_collection_mutation(), it->cell.as_collection_mutation());
             if (!static_cast<collection_mutation_view>(diff).empty()) {
-                r.append_cell(c.key(), std::move(diff));
+                r.append_cell(s, kind, c.key(), std::move(diff));
             }
         }
         c++;

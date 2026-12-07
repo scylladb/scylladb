@@ -53,7 +53,7 @@ private:
     static void set_cell(const ::schema& schema, row& cr, const column_definition& cdef, data_value value) {
         auto ts = api::new_timestamp();
         if (!value.is_null()) {
-            cr.apply(cdef, atomic_cell::make_live(*cdef.type, ts, value.serialize_nonnull()));
+            cr.apply(schema, cdef, atomic_cell::make_live(*cdef.type, ts, value.serialize_nonnull()));
         }
     }
     static void set_cell(const ::schema& schema, row& cr, const bytes& column_name, data_value value) {

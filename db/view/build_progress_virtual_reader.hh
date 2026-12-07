@@ -124,9 +124,9 @@ class build_progress_virtual_reader {
                         // Drop the first_token from the regular columns
                         scylla_in_progress_row.cells().for_each_cell([&, this] (column_id id, atomic_cell_or_collection& c) {
                             if (id == _scylla_next_token_col) {
-                                legacy_in_progress_row.append_cell(_legacy_last_token_col, std::move(c));
+                                legacy_in_progress_row.append_cell(*_schema, column_kind::regular_column, _legacy_last_token_col, std::move(c));
                             } else if (id == _scylla_generation_number_col) {
-                                legacy_in_progress_row.append_cell(_legacy_generation_number_col, std::move(c));
+                                legacy_in_progress_row.append_cell(*_schema, column_kind::regular_column, _legacy_generation_number_col, std::move(c));
                             }
                         });
                         auto ck = adjust_ckey(scylla_in_progress_row.key());
