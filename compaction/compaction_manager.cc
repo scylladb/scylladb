@@ -633,7 +633,7 @@ public:
 
     virtual ~sstables_task_executor() = default;
 protected:
-    virtual void release() noexcept override;
+    virtual void do_release() noexcept override;
 };
 
 class major_compaction_task_executor : public compaction_task_executor {
@@ -738,7 +738,7 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_com
     auto task_executor = seastar::make_shared<TaskExecutor>(*this, do_throw_if_stopping, std::forward<Args>(args)...);
     _tasks.push_back(*task_executor);
     auto unregister_task = defer([task_executor] noexcept {
-        // Through the base, as the executors' own overrides of release() are not accessible here.
+        // Through the base, as release() is private to it.
         compaction_task_executor& executor = *task_executor;
         executor.release();
         executor.unlink();
@@ -1071,13 +1071,17 @@ void compaction::compaction_state::set_cleanup_owned_ranges(compaction::owned_ra
     _cleanup_state->owned_ranges_ptr = std::move(ranges);
 }
 
-void sstables_task_executor::release() noexcept {
+void sstables_task_executor::do_release() noexcept {
     _cm._stats.pending_tasks -= _sstables.size() - (_state == state::pending);
     _sstables = {};
-    compaction_task_executor::release();
+    compaction_task_executor::do_release();
+}
+
+void compaction_task_executor::do_release() noexcept {
 }
 
 void compaction_task_executor::release() noexcept {
+    do_release();
 }
 
 future<compaction_manager::compaction_stats_opt> compaction_task_executor::run_compaction() noexcept {
@@ -2178,10 +2182,10 @@ public:
     {}
 
 protected:
-    virtual void release() noexcept override {
+    virtual void do_release() noexcept override {
         _compacting.release_all();
         _owned_ranges_ptr = nullptr;
-        sstables_task_executor::release();
+        sstables_task_executor::do_release();
     }
 
     virtual future<compaction_manager::compaction_stats_opt> do_run() override {
@@ -2876,12 +2880,12 @@ public:
 
     virtual ~cleanup_sstables_compaction_task_executor() = default;
 protected:
-    virtual void release() noexcept override {
+    virtual void do_release() noexcept override {
         _cm._stats.pending_tasks -= _pending_cleanup_jobs.size();
         _pending_cleanup_jobs = {};
         _compacting.release_all();
         _owned_ranges_ptr = nullptr;
-        compaction_task_executor::release();
+        compaction_task_executor::do_release();
     }
 
     virtual future<compaction_manager::compaction_stats_opt>  do_run() override {

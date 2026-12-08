@@ -649,8 +649,8 @@ protected:
     virtual future<compaction_manager::compaction_stats_opt> do_run() = 0;
 
     // Called once the executor won't run any more, whether it ran or not,
-    // before its state is reset.
-    virtual void release() noexcept;
+    // before its state is reset, through release().
+    virtual void do_release() noexcept;
 
     state switch_state(state new_state);
 
@@ -728,6 +728,9 @@ private:
     future<compaction_manager::compaction_stats_opt> compaction_done() noexcept {
         return _compaction_done.get_future();
     }
+
+    // The entry point of do_release(), for callers outside of the executors.
+    void release() noexcept;
 
     future<sstables::sstable_set> sstable_set_for_tombstone_gc(::compaction::compaction_group_view& t, const schema_ptr& s);
 public:
