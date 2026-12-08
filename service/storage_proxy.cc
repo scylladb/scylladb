@@ -6505,6 +6505,14 @@ storage_proxy::query_singular(schema_ptr query_schema, lw_shared_ptr<query::read
         dht::partition_range_vector&& partition_ranges,
         db::consistency_level cl,
         storage_proxy::coordinator_query_options query_options) {
+    // keeps sp alive for the co-routine lifetime
+    auto p = shared_from_this();
+    utils::latency_counter lc;
+    lc.start();
+    auto mark_latency = defer([this, &lc] () noexcept {
+        get_stats().read.mark(lc.stop().latency());
+    });
+
     utils::small_vector<std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>, 1> exec;
     exec.reserve(partition_ranges.size());
 
@@ -6548,9 +6556,6 @@ storage_proxy::query_singular(schema_ptr query_schema, lw_shared_ptr<query::read
     }
 
     replicas_per_token_range used_replicas;
-
-    // keeps sp alive for the co-routine lifetime
-    auto p = shared_from_this();
 
     ::result<foreign_ptr<lw_shared_ptr<query::result>>> result = nullptr;
 
@@ -7028,24 +7033,17 @@ storage_proxy::do_query(schema_ptr s,
         auto f = do_query_with_paxos(std::move(s), std::move(cmd), std::move(partition_ranges), cl, std::move(query_options), std::move(*cas_shard));
         return utils::then_ok_result<result<storage_proxy::coordinator_query_result>>(std::move(f));
     } else {
+        if (query::is_single_partition(partition_ranges[0])) { // do not support mixed partitions (yet?)
+            // Accounts its own latency.
+            return query_singular(std::move(s), std::move(cmd),
+                    std::move(partition_ranges),
+                    cl,
+                    std::move(query_options));
+        }
+
         utils::latency_counter lc;
         lc.start();
         auto p = shared_from_this();
-
-        if (query::is_single_partition(partition_ranges[0])) { // do not support mixed partitions (yet?)
-            try {
-                return query_singular(s, cmd,
-                        std::move(partition_ranges),
-                        cl,
-                        std::move(query_options)).finally([lc, p] () mutable {
-                    p->get_stats().read.mark(lc.stop().latency());
-                });
-            } catch (const replica::no_such_column_family&) {
-                get_stats().read.mark(lc.stop().latency());
-                return make_empty();
-            }
-        }
-
         return query_partition_key_range(cmd,
                 std::move(partition_ranges),
                 cl,
