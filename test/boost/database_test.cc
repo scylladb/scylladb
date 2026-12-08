@@ -15,6 +15,7 @@
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/bitops.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/core/shared_future.hh>
 #include <seastar/util/file.hh>
 
 #undef SEASTAR_TESTING_MAIN
@@ -66,6 +67,7 @@
 #include "dht/i_partitioner.hh"
 #include <seastar/core/reactor.hh>
 #include <seastar/core/with_scheduling_group.hh>
+#include <seastar/core/with_timeout.hh>
 #include "service/qos/service_level_controller.hh"
 
 using namespace std::chrono_literals;
@@ -2687,6 +2689,88 @@ SEASTAR_TEST_CASE(test_flush_empty_table_waits_on_outstanding_flush) {
         }, false, std::logical_or<bool>()).get();
         BOOST_REQUIRE(found);
     });
+}
+
+// Several flushes of the same compaction group may wait at once for compaction
+// to catch up. Check that they all stop waiting when auto-compaction is
+// disabled: stopping the compactions used to wake none of them, and a
+// completed compaction woke only one, so the others could wait forever.
+SEASTAR_TEST_CASE(test_flushes_waiting_for_compaction_continue_when_it_is_disabled) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.info("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).");
+    return make_ready_future();
+#else
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        // Each compaction of table a takes two sstables.
+        cquery_nofail(e, "create table a (p int, c int, primary key (p, c)) with compaction = {'class': 'IncrementalCompactionStrategy', 'min_threshold': 2, 'max_threshold': 2}");
+        e.db().invoke_on_all([] (replica::database& db) {
+            return db.find_column_family("ks", "a").disable_auto_compaction();
+        }).get();
+        // All rows are in partition 0, so all the sstables are on the same shard.
+        for (int i = 0; i < 4; i++) {
+            cquery_nofail(e, fmt::format("insert into a (p, c) values (0, {})", i));
+            replica::database::flush_table_on_all_shards(e.db(), "ks", "a").get();
+        }
+        auto& a_local = e.local_db().find_column_family("ks", "a");
+        auto key = dht::decorate_key(*a_local.schema(), partition_key::from_singular(*a_local.schema(), 0));
+        auto shard = a_local.shard_for_reads(key.token());
+        e.db().invoke_on(shard, [] (replica::database& db) -> future<> {
+            auto& a = db.find_column_family("ks", "a");
+            auto& cm = db.get_compaction_manager();
+            auto& view = a.try_get_compaction_group_view_with_static_sharding();
+
+            auto& injector = utils::get_local_injector();
+            // The flushes of a wait while a has at least two sstables which
+            // aren't being compacted, and the compactions of a pause until the
+            // injection is disabled.
+            injector.enable("set_sstable_count_reduction_threshold", false, {{"value", "1"}});
+            injector.enable("compaction_wait_before_reading", false, {{"table_name", "ks.a"}});
+            auto disable_injections = defer([&injector] () noexcept {
+                injector.disable("compaction_wait_before_reading");
+                injector.disable("set_sstable_count_reduction_threshold");
+            });
+            a.enable_auto_compaction();
+
+            // Wait for the sstable count to go down twice, as two flushes of a
+            // do.
+            int waiting = 0;
+            shared_future<> wait1(cm.maybe_wait_for_sstable_count_reduction(view, [&waiting] { ++waiting; }));
+            shared_future<> wait2(cm.maybe_wait_for_sstable_count_reduction(view, [&waiting] { ++waiting; }));
+            auto deadline = lowres_clock::now() + 60s;
+            while (waiting < 2) {
+                BOOST_REQUIRE(lowres_clock::now() < deadline);
+                co_await sleep(1ms);
+            }
+            // Disable auto-compaction while both wait, so no compaction may
+            // run anymore and both should stop waiting.
+            auto disabled = a.disable_auto_compaction();
+            injector.disable("compaction_wait_before_reading");
+            co_await std::move(disabled);
+            bool done1 = true;
+            bool done2 = true;
+            try {
+                co_await with_timeout(lowres_clock::now() + 60s, wait1.get_future());
+            } catch (const timed_out_error&) {
+                done1 = false;
+            }
+            try {
+                co_await with_timeout(lowres_clock::now() + 60s, wait2.get_future());
+            } catch (const timed_out_error&) {
+                done2 = false;
+            }
+            // Wake up the waits which didn't end, so they end before the test.
+            while (!wait1.available() || !wait2.available()) {
+                co_await cm.perform_major_compaction(view, tasks::make_empty_task_info());
+            }
+            co_await wait1.get_future();
+            co_await wait2.get_future();
+
+            // Check that both waits ended when auto-compaction was disabled.
+            BOOST_REQUIRE(done1);
+            BOOST_REQUIRE(done2);
+        }).get();
+    });
+#endif
 }
 
 struct scoped_execption_log_level {
