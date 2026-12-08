@@ -388,7 +388,7 @@ public:
 
     data_consumer::proceed consume_column(const column_translation::column_info& column_info,
                                    bytes_view cell_path,
-                                   fragmented_temporary_buffer::view value,
+                                   const fragmented_temporary_buffer::view& value,
                                    api::timestamp_type timestamp,
                                    gc_clock::duration ttl,
                                    gc_clock::time_point local_deletion_time,
@@ -2180,7 +2180,7 @@ public:
         return row_processing_result::do_proceed;
     }
 
-    data_consumer::proceed consume_column(const column_translation::column_info& column_info, bytes_view cell_path, fragmented_temporary_buffer::view value,
+    data_consumer::proceed consume_column(const column_translation::column_info& column_info, bytes_view cell_path, const fragmented_temporary_buffer::view& value,
             api::timestamp_type timestamp, gc_clock::duration ttl, gc_clock::time_point local_deletion_time, bool is_deleted) {
         return data_consumer::proceed::yes;
     }
