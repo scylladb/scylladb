@@ -107,7 +107,7 @@ unsigned cql3_type::max_nesting(const db::cluster_config_manager& ccm) {
 cql3_type cql3_type::raw::prepare(data_dictionary::database db, const sstring& keyspace) {
     try {
         auto&& ks = db.find_keyspace(keyspace);
-        auto type = prepare_internal(keyspace, ks.metadata()->user_types());
+        auto type = prepare_internal(keyspace, ks.user_types());
         check_nesting(*type.get_type(), _max_nesting);
         return type;
     } catch (data_dictionary::no_such_keyspace& nsk) {
