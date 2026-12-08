@@ -173,6 +173,18 @@ public:
         }
     }
 
+    static void check_udt_field_index(const user_type_impl& utype, bytes_view cell_path) {
+        if (cell_path.size() != sizeof(int16_t)) {
+            throw_malformed_sstable_exception(format("wrong size of field index while reading UDT column: expected {}, got {}",
+                        sizeof(int16_t), cell_path.size()));
+        }
+        auto field_idx = deserialize_field_index(cell_path);
+        if (field_idx >= utype.size()) {
+            throw_malformed_sstable_exception(format("field index too big while reading UDT column: type has {} fields, got {}",
+                        utype.size(), field_idx));
+        }
+    }
+
     void check_column_missing_in_current_schema(const column_translation::column_info& column_info,
                                                 api::timestamp_type timestamp) const {
         if (!column_info.id) {
@@ -394,24 +406,17 @@ public:
         }
         check_schema_mismatch(column_info, column_def);
         if (column_def.is_multi_cell()) {
-            visit(*column_def.type, make_visitor(
-                [] (const collection_type_impl&) { },
-                [&] (const user_type_impl& utype) {
-                    if (cell_path.size() != sizeof(int16_t)) {
-                        throw_malformed_sstable_exception(format("wrong size of field index while reading UDT column: expected {}, got {}",
-                                    sizeof(int16_t), cell_path.size()));
-                    }
-
-                    auto field_idx = deserialize_field_index(cell_path);
-                    if (field_idx >= utype.size()) {
-                        throw_malformed_sstable_exception(format("field index too big while reading UDT column: type has {} fields, got {}",
-                                    utype.size(), field_idx));
-                    }
-                },
-                [] (const abstract_type& o) {
-                    throw_malformed_sstable_exception(format("attempted to read multi-cell column, but expected type was {}", o.name()));
-                }
-            ));
+            switch (column_def.type->get_kind()) {
+            case abstract_type::kind::list:
+            case abstract_type::kind::map:
+            case abstract_type::kind::set:
+                break;
+            case abstract_type::kind::user:
+                check_udt_field_index(static_cast<const user_type_impl&>(*column_def.type), cell_path);
+                break;
+            default:
+                throw_malformed_sstable_exception(format("attempted to read multi-cell column, but expected type was {}", column_def.type->name()));
+            }
             if (is_deleted) {
                 _cm->push_back_dead(cell_path, timestamp, local_deletion_time);
             } else {
