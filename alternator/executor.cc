@@ -2564,7 +2564,15 @@ future<executor::request_return_type> executor::commit_table_creation(
         auto group0_guard = co_await _mm.start_group0_operation(std::nullopt, &_stop_as);
         auto ts = group0_guard.write_timestamp();
         utils::chunked_vector<mutation> schema_mutations;
-        auto ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
+        // A keyspace that the user created before the table keeps its own replication.
+        // Build the default one only for a keyspace that CreateTable creates.
+        const auto existing_keyspace = _proxy.data_dictionary().try_find_keyspace(keyspace_name);
+        lw_shared_ptr<keyspace_metadata> ksm;
+        if (existing_keyspace) {
+            ksm = existing_keyspace->metadata();
+        } else {
+            ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
+        }
         locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
         const auto& topo = _proxy.local_db().get_token_metadata().get_topology();
         auto rs = locator::abstract_replication_strategy::create_replication_strategy(ksm->strategy_name(), params, topo);
@@ -2638,12 +2646,11 @@ future<executor::request_return_type> executor::commit_table_creation(
             }
         }
         bool table_already_exists = false;
-        try {
+        if (existing_keyspace) {
+            // Not validated again: its replication may name a datacenter that has no nodes any more.
+            table_already_exists = _proxy.data_dictionary().has_schema(keyspace_name, table_name);
+        } else {
             schema_mutations = service::prepare_new_keyspace_announcement(_proxy.local_db(), ksm, ts);
-        } catch (exceptions::already_exists_exception&) {
-            if (_proxy.data_dictionary().has_schema(keyspace_name, table_name)) {
-                table_already_exists = true;
-            }
         }
         if (table_already_exists) {
             // The user may have retried a CreateTable operation after it timed

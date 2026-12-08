@@ -897,6 +897,53 @@ async def test_rf_rack_flag_enforces_rf_rack_validity(manager: ScyllaClusterMana
             AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}]
         )
 
+async def test_create_table_in_keyspace_created_before_it(manager: ScyllaClusterManager):
+    """
+    The user may create a table's keyspace before CreateTable, to choose its
+    replication. Alternator's default for 3 nodes, RF=3, cannot be built when
+    the cluster requires rack lists (test.py enables rf_rack_valid_keyspaces)
+    and has only one rack. CreateTable must use the existing keyspace instead
+    of building the default one.
+
+    Reproduces SCYLLADB-6548.
+    """
+    servers = await manager.servers_add(3, config=alternator_config, property_file={'dc': 'dc1', 'rack': 'rack1'})
+    table_name = unique_table_name()
+    cql = manager.get_cql()
+    # Quoted: the table name has upper case letters.
+    await cql.run_async(f'CREATE KEYSPACE "alternator_{table_name}" WITH replication = '
+                        "{'class': 'NetworkTopologyStrategy', 'dc1': 1}")
+
+    alternator = get_alternator(servers[0].ip_addr)
+    # Before the fix, CreateTable built its default RF=3 keyspace even though
+    # this one exists, and failed: 3 exceeds the 1 rack in dc1.
+    alternator.create_table(TableName=table_name,
+                            BillingMode='PAY_PER_REQUEST',
+                            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+                            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+
+async def test_create_table_in_keyspace_naming_a_removed_dc(manager: ScyllaClusterManager):
+    """
+    A keyspace that the user created before CreateTable may name a datacenter
+    that has no nodes any more. CreateTable must use the keyspace as it is,
+    without checking its replication against the current topology, which
+    rejects the missing datacenter.
+    """
+    server = await manager.server_add(config=alternator_config, property_file={'dc': 'dc1', 'rack': 'rack1'})
+    dc2_server = await manager.server_add(config=alternator_config, property_file={'dc': 'dc2', 'rack': 'rack1'})
+    table_name = unique_table_name()
+    cql = manager.get_cql()
+    # Quoted: the table name has upper case letters.
+    await cql.run_async(f'CREATE KEYSPACE "alternator_{table_name}" WITH replication = '
+                        "{'class': 'NetworkTopologyStrategy', 'dc1': 1, 'dc2': 1} AND tablets = {'enabled': false}")
+    await manager.decommission_node(dc2_server.server_id)
+
+    alternator = get_alternator(server.ip_addr)
+    alternator.create_table(TableName=table_name,
+                            BillingMode='PAY_PER_REQUEST',
+                            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+                            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+
 # Unfortunately by default a Python thread print the exception that kills
 # it (e.g., pytest assert failures) but it doesn't propagate the exception
 # to the join() - so the overall test doesn't fail. The following ThreadWrapper
