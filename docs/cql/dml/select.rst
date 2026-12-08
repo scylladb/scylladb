@@ -5,7 +5,7 @@
 SELECT
 ^^^^^^
 
-Querying data from data is done using a ``SELECT`` statement:
+Querying data from a table is done using a ``SELECT`` statement:
 
 .. code-block::
    
