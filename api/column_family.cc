@@ -1391,8 +1391,18 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
     });
 
     hs::get_chosen_sstable_version.set(r, [&db] (std::unique_ptr<http::request> req) {
-        return smp::submit_to(0, [&db] {
-            auto format = db.local().get_user_sstables_manager().get_preferred_sstable_version();
+        auto keyspace = req->get_query_param("keyspace");
+        auto table = req->get_query_param("table");
+        if (keyspace.empty() != table.empty()) {
+            throw bad_param_exception("The keyspace and table parameters must be given together");
+        }
+        return smp::submit_to(0, [&db, keyspace = std::move(keyspace), table = std::move(table)] {
+            if (table.empty()) {
+                auto format = db.local().get_user_sstables_manager().get_preferred_sstable_version();
+                return make_ready_future<json::json_return_type>(seastar::to_sstring(format));
+            }
+            auto id = validate_table(db.local().as_data_dictionary(), keyspace, table);
+            auto format = db.local().find_column_family(id).get_preferred_sstable_version();
             return make_ready_future<json::json_return_type>(seastar::to_sstring(format));
         });
     });

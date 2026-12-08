@@ -221,7 +221,24 @@
                "produces":[
                   "application/json"
                ],
-               "parameters":[]
+               "parameters":[
+                  {
+                     "name":"keyspace",
+                     "description":"The keyspace of the table to get the version for. Must be given together with the table parameter. When neither is given, the version chosen by the node configuration is returned",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "paramType":"query"
+                  },
+                  {
+                     "name":"table",
+                     "description":"The table to get the version for, which may differ from the node's if the sstable_format cluster config option is set for the table, for its keyspace or for the cluster. Must be given together with the keyspace parameter",
+                     "required":false,
+                     "allowMultiple":false,
+                     "type":"string",
+                     "paramType":"query"
+                  }
+               ]
             }
          ]
       },
