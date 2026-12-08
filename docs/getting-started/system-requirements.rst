@@ -106,3 +106,63 @@ Network Requirements
 ====================
 
 A network speed of 10 Gbps or more is recommended, especially for large nodes. To tune the interrupts and their queues, run the ScyllaDB setup scripts.
+
+.. _system-requirements-software:
+
+Software Requirements
+=====================
+
+The ``scylla_setup`` script and the :ref:`setup scripts <system-configuration-scripts>`
+it runs use system tools that may not be installed on your system. If a tool is
+missing, the script installs the package that provides it with the system
+package manager (``yum``, ``apt-get``, or ``zypper``).
+
+If your organization needs to approve the software installed on its servers,
+review the following list and install the packages you need before you run
+``scylla_setup``:
+
+.. list-table::
+   :widths: 30 30 40
+   :header-rows: 1
+
+   * - Package
+     - Installed by
+     - When
+   * - ``xfsprogs``
+     - ``scylla_raid_setup``, ``scylla_kernel_check``
+     - ``mkfs.xfs`` is not available.
+   * - ``mdadm``
+     - ``scylla_raid_setup``
+     - ``mdadm`` is not available.
+   * - ``initramfs-tools``
+     - ``scylla_raid_setup``
+     - Debian and Ubuntu: ``update-initramfs`` is not available.
+   * - ``libselinux-utils``, ``policycoreutils``, ``policycoreutils-python-utils``
+       (``policycoreutils-python`` on Amazon Linux 2)
+     - ``scylla_raid_setup``
+     - CentOS, RHEL, and similar: the SELinux tools ``matchpathcon``,
+       ``restorecon``, or ``semanage`` are not available.
+   * - ``libselinux-utils``, ``policycoreutils``
+     - ``scylla_coredump_setup``
+     - RHEL 9 and similar: ``getenforce`` or ``semodule`` is not available.
+   * - ``systemd-coredump``
+     - ``scylla_coredump_setup``
+     - Debian, Ubuntu, and SUSE: ``coredumpctl`` is not available.
+   * - ``cpufrequtils``
+     - ``scylla_cpuscaling_setup``
+     - Debian and Ubuntu: ``cpufreq-set`` is not available.
+   * - ``cpupowerutils`` (``cpupower`` on SUSE)
+     - ``scylla_cpuscaling_setup``
+     - Other distributions: ``cpupower`` is not available.
+   * - ``chrony``, ``systemd-timesyncd``, ``ntp``, ``ntpdate``
+     - ``scylla_ntp_setup``
+     - No time synchronization service is running. The script uses the
+       service that is already installed. If none is installed, it installs
+       ``chrony`` on CentOS, RHEL, and similar, and ``systemd-timesyncd`` on
+       other distributions.
+
+If you install ScyllaDB with the :doc:`Unified Installer </getting-started/installation-common/unified-installer>`
+(an offline installation), the scripts don't install any packages. Instead,
+``scylla_setup`` skips the NTP setup and any setup step whose required package
+is missing, and prints a warning that names the package. If you run a setup script directly and a package is missing,
+the script prints ``Package "<name>" required.`` and exits.
