@@ -53,11 +53,11 @@ using namespace std::chrono_literals;
 // but with a delay schedule tuned for a local mock server rather than a remote
 // AWS endpoint.
 //
-// Two very different things make a request fail here. The common one is the s3
-// proxy (test/pylib/s3_proxy.py) injecting a retryable error into a request the
-// server would have served immediately; retrying that after a millisecond keeps
-// the tests fast, and the proxy gives up injecting after at most
-// `--max-retries` errors on the same path. The uncommon one is the mock server
+// Two very different things make a request fail here. The common one is the
+// server failing a request at random on its fuzzed port (PROXY_S3_SERVER_*, see
+// test/pylib/s3mock_server.py), which it would have served immediately; retrying
+// that after a millisecond keeps the tests fast, and the server fails the same
+// request at most `FUZZ_MAX_PER_REQUEST` times. The uncommon one is the mock server
 // itself going unresponsive for tens of seconds under the load of the whole
 // test suite running against it concurrently (SCYLLADB-4576), which no number
 // of millisecond retries can ride out.
