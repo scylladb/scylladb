@@ -16,6 +16,7 @@
 #include "keyspace_metadata.hh"
 #include "schema/schema.hh"
 #include "cql3/util.hh"
+#include "cql3/functions/functions.hh"
 #include "gms/feature_service.hh"
 #include <fmt/core.h>
 #include <fmt/ranges.h>
@@ -261,6 +262,16 @@ impl::make_snapshot(database) const {
 
 void
 impl::validate_snapshot() const {
+}
+
+std::vector<seastar::shared_ptr<db::functions::function>>
+database::find_functions(const db::functions::function_name& name) const {
+    return _ops->find_functions(*this, name);
+}
+
+std::vector<seastar::shared_ptr<db::functions::function>>
+impl::find_functions(database, const db::functions::function_name& name) const {
+    return cql3::functions::instance().find(name) | std::views::values | std::ranges::to<std::vector>();
 }
 
 snapshot::snapshot(std::unique_ptr<impl> impl, database live_database)

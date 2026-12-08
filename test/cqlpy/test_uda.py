@@ -494,3 +494,16 @@ def test_aggregate_with_final_func_and_initcond(scylla_only, cql, test_keyspace)
                 # A function which doesn't exist can't be the final function
                 with pytest.raises(InvalidRequest, match='Final function .* not found'):
                     cql.execute(f'CREATE AGGREGATE {test_keyspace}.{unique_name()}(int) SFUNC {plus} STYPE int FINALFUNC {unique_name()}')
+
+# INITCOND is saved as CQL text, and prepared again without a current keyspace
+# when the aggregate is loaded from the schema tables. An unqualified function
+# call in that text must resolve to a native function in this case too.
+# The quotes in this INITCOND aren't escaped when it is saved, so it reads
+# back as a list which contains a function call.
+def test_initcond_reading_back_as_function_call(scylla_only, cql, test_keyspace):
+    row_body = "(acc list<text>, val int) CALLED ON NULL INPUT RETURNS list<text> LANGUAGE lua AS 'return acc'"
+    with new_function(cql, test_keyspace, row_body) as row_f:
+        with new_aggregate(cql, test_keyspace, f"(int) SFUNC {row_f} STYPE list<text> INITCOND ['x'', blobastext(0x61), ''y']"):
+            # Check that later schema changes still work
+            with new_test_table(cql, test_keyspace, "p int primary key"):
+                pass
