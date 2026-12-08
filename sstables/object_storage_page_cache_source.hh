@@ -76,15 +76,15 @@ constexpr uint64_t max_read_through_skip = 1024 * 1024;
 //   positions to which it skips. The part of a chunk at the end of the range
 //   which the range holds is returned, but not cached.
 //
-// skip() only moves the position: the pages it skips are not looked up in
-// the cache (although the cursor may read over them in the cache's table, to
-// the next page). Once a request to the object store has started, the source keeps
-// reading from it, and also caches the pages that a short skip() passed
-// over, as they arrive anyway (if it caches pages). But after a skip of more
-// than max_read_through_skip bytes beyond what the request returned, the
-// source closes the request, and continues as at the start of the range:
-// from the cache, with a new cursor, and with a new request at the first page
-// which isn't cached.
+// skip() only moves the position: the pages it skips are not looked up in the
+// cache, nor counted as hits (although the cursor may read over them in the
+// cache's table, to the next page). Once a request to the object store has
+// started, the source keeps reading from it, and also caches the pages that a
+// short skip() passed over, as they arrive anyway (if it caches pages). But
+// after a skip of more than max_read_through_skip bytes beyond what the
+// request returned, the source closes the request, and continues as at the
+// start of the range: from the cache, with a new cursor, and with a new
+// request at the first page which isn't cached.
 //
 // The buffers which the source returns are not tracked by any permit: their
 // holder tracks them, for example with make_permit_tracked_source(). If the
