@@ -436,6 +436,36 @@ SEASTAR_TEST_CASE(test_cluster_config_registry_rejects_text_value_that_would_bre
     });
 }
 
+// sstable_format accepts only the formats a user may choose, although the sstable code
+// knows more.
+SEASTAR_TEST_CASE(test_sstable_format_option_accepts_only_selectable_formats) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const auto* opt = db::cluster_config_registry::find(db::cluster_config_registry::option_name::sstable_format);
+        BOOST_REQUIRE(opt != nullptr);
+        for (const auto* format : {"me", "mt", "mu"}) {
+            BOOST_REQUIRE(!db::cluster_config_registry::validate_value(*opt, format));
+        }
+        for (const auto* format : {"", "ka", "la", "mc", "md", "ms", "MT", "mt ", "big"}) {
+            BOOST_REQUIRE(db::cluster_config_registry::validate_value(*opt, format));
+        }
+
+        e.execute_cql("CREATE KEYSPACE ks_fmt WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        e.execute_cql("CREATE TABLE ks_fmt.t1 (pk int PRIMARY KEY)").get();
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER CLUSTER WITH sstable_format = 'me'").get());
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER KEYSPACE ks_fmt WITH sstable_format = 'mt'").get());
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER TABLE ks_fmt.t1 WITH sstable_format = 'mu'").get());
+        BOOST_REQUIRE_EXCEPTION(
+            e.execute_cql("ALTER TABLE ks_fmt.t1 WITH sstable_format = 'ms'").get(),
+            exceptions::configuration_exception, [] (const exceptions::configuration_exception& ex) {
+            return std::string_view(ex.what()).find("expected one of 'me', 'mt', 'mu', got 'ms'") != std::string_view::npos;
+        });
+        // The option resolves per table, so the node-oriented scopes refuse it.
+        BOOST_REQUIRE_THROW(
+            e.execute_cql("ALTER DATACENTER datacenter1 WITH sstable_format = 'mt'").get(),
+            exceptions::invalid_request_exception);
+    });
+}
+
 // The node-oriented resolution domain: an override on the node shadows the rack's, the
 // rack's shadows the datacenter's, and the datacenter's shadows the cluster's. Verified
 // by stacking overrides on every scope and peeling them off one at a time.

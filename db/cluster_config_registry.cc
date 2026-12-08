@@ -66,6 +66,11 @@ constexpr bool is_single_domain(scope_set scopes) {
 // Declared here so that the options below may take their address.
 config_value parse_auto_scrub_period_seconds(std::string_view value);
 
+// The formats sstable_format offers, the same ones as the sstable_format option of
+// db::config. The sstable code can also write older formats and 'ms', which 'mt'
+// supersedes; a user has no reason to choose those.
+constexpr std::string_view selectable_sstable_formats[] = {"me", "mt", "mu"};
+
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
 // auto_repair_enabled_default and auto_repair_threshold_default_in_seconds instead of the
@@ -158,6 +163,18 @@ constexpr std::array registry_options = {
         .scopes = table_oriented_scopes,
         .default_value = int64_t(10 * 1024 * 1024),
         .valid_range = integer_range{.min = 0, .max = std::numeric_limits<int64_t>::max()},
+    },
+    // Shares its name with the sstable_format option of db::config, which a table keeps
+    // following when no scope stores an override. It is a native option rather than a
+    // db_config one because it resolves per table, whereas db::config holds one value per
+    // node. The default matches the db::config default and is not read: the consumer falls
+    // back to db::config instead.
+    option{
+        .name = option_name::sstable_format,
+        .description = "The sstable format which new sstables of a table are written with",
+        .scopes = table_oriented_scopes,
+        .default_value = std::string_view("mt"),
+        .valid_range = text_set{selectable_sstable_formats},
     },
 };
 

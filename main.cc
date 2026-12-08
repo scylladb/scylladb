@@ -2091,6 +2091,46 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 });
             }).get();
 
+            static sharded<std::optional<db::cluster_config_manager::config_callback_registration>> sstable_format_registrations;
+            sstable_format_registrations.start(std::nullopt).get();
+            auto stop_sstable_format_registrations = defer_verbose_shutdown("sstable format config callbacks", [] {
+                sstable_format_registrations.stop().get();
+            });
+
+            cluster_config_manager.invoke_on_all([&db] (db::cluster_config_manager& ccm) {
+                sstable_format_registrations.local() = ccm.register_config_callback(
+                        sstring(db::cluster_config_registry::option_name::sstable_format),
+                        [&db] (const db::cluster_config_registry::option& opt, const db::cluster_config_manager::lookup_context& ctx, std::optional<sstring> value) {
+                    const auto& tables = db.local().get_tables_metadata();
+                    auto id = tables.get_table_id_if_exists({*ctx.keyspace_name, *ctx.table_name});
+                    if (!id) {
+                        return make_ready_future<>();
+                    }
+                    auto t = tables.get_table_if_exists(id);
+                    if (!t) {
+                        return make_ready_future<>();
+                    }
+                    // No value means that no scope sets the option: the table goes back to
+                    // following the node's sstable_format config, not the registered default.
+                    std::optional<sstables::sstable_version_types> format;
+                    if (value) {
+                        // ALTER validated the value on its coordinator, which may run a
+                        // version that knows formats this node does not. Keep the format
+                        // in use rather than apply it.
+                        if (auto error = db::cluster_config_registry::validate_value(opt, *value)) {
+                            if (this_shard_id() == 0) {
+                                startlog.warn("Ignoring cluster config value {} = {} for {}.{}: {}",
+                                        opt.name, *value, *ctx.keyspace_name, *ctx.table_name, *error);
+                            }
+                            return make_ready_future<>();
+                        }
+                        format = sstables::version_from_string(*value);
+                    }
+                    t->set_sstable_format(format);
+                    return make_ready_future<>();
+                });
+            }).get();
+
             // Must stop before cluster_config_manager, which the registrations point to.
             sharded<db::cluster_config_manager::config_callback_registration> background_reclaim_goal_registrations;
             background_reclaim_goal_registrations.start().get();
