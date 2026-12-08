@@ -23,6 +23,7 @@
 
 #include <seastar/core/future.hh>
 #include <seastar/core/lowres_clock.hh>
+#include <seastar/util/noncopyable_function.hh>
 
 #include "seastarx.hh"
 #include "raft_commitlog.hh"
@@ -208,6 +209,9 @@ class raft_groups_storage : public raft::persistence {
     // The configuration the last release persisted, so that a record carrying
     // no configuration of its own re-persists it.
     raft::configuration _snapshot_config;
+    // Set while update_snapshot_on_disk() writes the row: a release in that time would put the
+    // index of its record over the snapshot's.
+    bool _updating_snapshot = false;
     seal_ledger _ledger;
     truncate_record _truncate;
     unsealed_writes _unsealed;
@@ -227,6 +231,10 @@ public:
     // A no-op: the record releases write the descriptor, from the indexes the
     // group has made durable.
     future<> store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) override;
+    // Makes `snap`, which came with the data of another replica, the snapshot of the group.
+    // `add_to_row` adds what else changes in the group's row. The log at or below the
+    // snapshot is forgotten in the same step in which the write completes.
+    future<> update_snapshot_on_disk(raft::snapshot_descriptor snap, noncopyable_function<void (mutation&)> add_to_row);
     // Also drops what the entries replace: the entries raft truncated right before
     // the call. See account_batch().
     future<> store_log_entries(const std::vector<raft::log_entry_ptr>& entries) override;
@@ -325,6 +333,9 @@ public:
         truncate_record truncate;
         seal_ledger ledger;
         std::unordered_set<sstables::generation_type> sstables_to_delete;
+        // The tablet's data up to this index came with a snapshot from another replica:
+        // replay drops the group's entries at or below it.
+        raft::index_t received_snapshot_idx{0};
     };
 
     // The statics below read and write a group's row without a raft_groups_storage,

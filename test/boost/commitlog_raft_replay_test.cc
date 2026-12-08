@@ -2639,6 +2639,87 @@ SEASTAR_TEST_CASE(test_replay_applies_again_the_entries_at_or_below_the_row_inde
     }, sc_replay_config());
 }
 
+// Test that replay drops the entries at or below the snapshot which the tablet's data came
+// with, and takes the log as starting right above it.
+SEASTAR_TEST_CASE(test_replay_drops_the_entries_below_a_received_snapshot) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        replayed_writes_fixture fx(env);
+        const auto term = raft::term_t(1);
+        constexpr api::timestamp_type ts = 1000;
+        auto seed_group_with_snapshot_at_5 = [&] {
+            const auto gid = make_group_id();
+            seed_hosted_group(env, fx.group_table, gid, raft::index_t(5), term);
+            env.local_qp().execute_internal(
+                    format("UPDATE system.{} SET received_snapshot_idx = 5 WHERE shard = ? AND group_id = ?",
+                            db::system_keyspace::RAFT_GROUPS),
+                    {int16_t(this_shard_id()), gid.id}, cql3::query_processor::cache_internal::no).get();
+            return gid;
+        };
+
+        // The log ended at 3 when the snapshot came, and went on from 6.
+        {
+            const auto gid = seed_group_with_snapshot_at_5();
+            auto buffer = make_replay_buffer(env);
+            replay_batch(buffer, gid, raft::index_t(0), std::vector<raft::log_entry_ptr>{
+                    fx.write(term, raft::index_t(1), 1, 1, ts),
+                    fx.write(term, raft::index_t(2), 2, 2, ts),
+                    fx.write(term, raft::index_t(3), 3, 3, ts)});
+            replay_batch(buffer, gid, raft::index_t(5), std::vector<raft::log_entry_ptr>{
+                    fx.write(term, raft::index_t(6), 6, 6, ts)});
+            replay_batch(buffer, gid, raft::index_t(6), std::vector<raft::log_entry_ptr>{
+                    fx.write(term, raft::index_t(7), 7, 7, ts)});
+            auto logs = finalize(buffer);
+            fx.require_rows({{6, 6}});
+            auto data = take_log(logs, gid);
+            BOOST_REQUIRE_EQUAL(log_shape(data.entries), "1:7");
+        }
+
+        // Nothing was written after the snapshot.
+        {
+            const auto gid = seed_group_with_snapshot_at_5();
+            auto data = replay_pass(env, gid, {{raft::index_t(0), {
+                    fx.write(term, raft::index_t(1), 11, 11, ts),
+                    fx.write(term, raft::index_t(2), 12, 12, ts)}}});
+            fx.require_rows({{6, 6}});
+            BOOST_REQUIRE(data.entries.empty());
+            const auto row = service::strong_consistency::raft_groups_storage::load_descriptor(
+                    env.local_qp(), gid, this_shard_id()).get();
+            BOOST_REQUIRE_EQUAL(row->idx, raft::index_t(5));
+        }
+
+        // The snapshot is in the middle of a batch.
+        {
+            const auto gid = seed_group_with_snapshot_at_5();
+            auto data = replay_pass(env, gid, {
+                    {raft::index_t(0), {
+                            fx.write(term, raft::index_t(4), 24, 24, ts),
+                            fx.write(term, raft::index_t(5), 25, 25, ts),
+                            fx.write(term, raft::index_t(6), 26, 26, ts),
+                            fx.write(term, raft::index_t(7), 27, 27, ts)}},
+                    {raft::index_t(6), {
+                            fx.write(term, raft::index_t(8), 28, 28, ts)}}});
+            fx.require_rows({{6, 6}, {26, 26}});
+            BOOST_REQUIRE_EQUAL(log_shape(data.entries), "1:7,1:8");
+        }
+
+        // Raft replaced the log from 4 before the snapshot came, which cut 6 and 7 off.
+        {
+            const auto gid = seed_group_with_snapshot_at_5();
+            auto data = replay_pass(env, gid, {
+                    {raft::index_t(0), {
+                            fx.write(term, raft::index_t(4), 34, 34, ts),
+                            fx.write(term, raft::index_t(5), 35, 35, ts),
+                            fx.write(term, raft::index_t(6), 36, 36, ts),
+                            fx.write(term, raft::index_t(7), 37, 37, ts)}},
+                    {raft::index_t(0), {
+                            fx.write(raft::term_t(2), raft::index_t(4), 44, 44, ts),
+                            fx.write(raft::term_t(2), raft::index_t(5), 45, 45, ts)}}});
+            fx.require_rows({{6, 6}, {26, 26}});
+            BOOST_REQUIRE(data.entries.empty());
+        }
+    }, sc_replay_config());
+}
+
 // Test: a batch header that no run of the group can have written is an internal error,
 // not a damaged log. A group's commit index never goes back, also across a restart:
 // replay leaves the row at or above every commit index the old batches carried. And a

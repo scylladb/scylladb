@@ -2042,6 +2042,83 @@ SEASTAR_TEST_CASE(test_groups_seals_are_loaded_with_the_descriptor) {
     });
 }
 
+// Installing a snapshot moves the row's snapshot index to it and forgets the stored entries
+// it covers: what they said about terms and configurations is not written by a later release.
+SEASTAR_TEST_CASE(test_groups_update_snapshot_on_disk) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        const auto snapshot_config = make_single_voter_config();
+        co_await storage.bootstrap(snapshot_config, false);
+        // The snapshot at 3 covers a configuration and two terms which the group must forget.
+        std::vector<raft::log_entry_ptr> entries{
+            make_command_entry(raft::term_t(1), raft::index_t(1)),
+            make_config_entry(raft::term_t(1), raft::index_t(2), make_single_voter_config()),
+            make_dummy_entry(raft::term_t(2), raft::index_t(3)),
+            make_command_entry(raft::term_t(3), raft::index_t(4)),
+            make_command_entry(raft::term_t(3), raft::index_t(5)),
+        };
+        co_await storage.store_log_entries(entries);
+        auto load = [&] {
+            return raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        };
+        auto holds = [&] (raft::index_t idx) {
+            seastar::testing::scoped_no_abort_on_internal_error no_abort;
+            try {
+                storage.pin_target_table_for_apply(idx);
+                return true;
+            } catch (...) {
+                return false;
+            }
+        };
+
+        // Across the only record: the entries above the snapshot stay.
+        int row_writes = 0;
+        co_await storage.update_snapshot_on_disk(raft::snapshot_descriptor{.idx = raft::index_t(3), .term = raft::term_t(2),
+                .config = snapshot_config}, [&] (mutation&) { ++row_writes; });
+        BOOST_CHECK_EQUAL(row_writes, 1);
+        auto persisted = co_await load();
+        BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(3));
+        BOOST_CHECK_EQUAL(persisted->term, raft::term_t(2));
+        BOOST_CHECK_EQUAL(persisted->received_snapshot_idx, raft::index_t(3));
+        BOOST_CHECK(!holds(raft::index_t(3)));
+        BOOST_CHECK(holds(raft::index_t(4)));
+
+        // The release of what is left writes its own term, and the configuration of the
+        // snapshot: the one in the log was below it.
+        co_await release_everything(storage, entries);
+        persisted = co_await load();
+        BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(5));
+        BOOST_CHECK_EQUAL(persisted->term, raft::term_t(3));
+        BOOST_CHECK(persisted->config == snapshot_config);
+        // A release leaves it alone.
+        BOOST_CHECK_EQUAL(persisted->received_snapshot_idx, raft::index_t(3));
+
+        // Above the whole log. A release which becomes possible while the row is written
+        // has to wait: its write would be the newer one and move the index back to 7.
+        const std::vector<raft::log_entry_ptr> more{
+            make_command_entry(raft::term_t(3), raft::index_t(6)),
+            make_command_entry(raft::term_t(3), raft::index_t(7)),
+        };
+        co_await storage.store_log_entries(more);
+        co_await storage.store_commit_idx(raft::index_t(7));
+        co_await storage.update_snapshot_on_disk(raft::snapshot_descriptor{.idx = raft::index_t(10), .term = raft::term_t(3),
+                .config = snapshot_config}, [&] (mutation&) {
+            storage.note_applied(raft::index_t(7));
+            storage.mark_segment_closed(round_past_every_segment());
+        });
+        BOOST_CHECK(!holds(raft::index_t(7)));
+        persisted = co_await load();
+        BOOST_CHECK_EQUAL(persisted->idx, raft::index_t(10));
+        BOOST_CHECK_EQUAL(persisted->received_snapshot_idx, raft::index_t(10));
+    });
+}
+
 // Replacing the seals leaves only the given ones, in the row and in memory: the pending
 // seals and the promoted one. A seal above the applied index is not reported as applied.
 SEASTAR_TEST_CASE(test_groups_replace_seals) {

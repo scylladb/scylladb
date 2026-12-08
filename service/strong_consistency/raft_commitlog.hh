@@ -77,6 +77,9 @@ struct segment_record {
     // Drop everything at or above `idx` after a truncation, and clamp `max_index`.
     void trim_from(raft::index_t idx);
 
+    // Drop everything at or below `idx`, which is below `max_index`.
+    void trim_up_to(raft::index_t idx) noexcept;
+
     // Give up the reference without decrementing, so the segment outlives this
     // record and the next replay reads it. Shutdown paths only.
     void detach() {
@@ -266,6 +269,10 @@ public:
     segment_record* front_releasable(raft::index_t commit_idx, raft::index_t apply_idx);
     void pop_released();
 
+    // Forget the entries at or below `idx`, which a received snapshot replaced, and give up
+    // the references of the records which hold nothing else.
+    void forget_up_to(raft::index_t idx) noexcept;
+
     // Give up every reference this group holds, for good: for a group destroyed
     // deliberately, whose log nothing will ever replay. Call only after the raft
     // server has been aborted.
@@ -297,6 +304,11 @@ public:
 // starting commit index. Every committed command that is read is applied again, in
 // log order. The row's index only bounds where applying may start, and is taken
 // into account again at the end.
+//
+// A group which took the data of another replica jumped ahead in its log, to the
+// index its row records as received_snapshot_idx. Its own entries at or below that
+// index are dropped as they are read: their effects are in the received data and
+// state, or they were never committed. The log starts again right above it.
 class raft_replay_consumer {
 public:
     // A raft group this shard hosts, and where its tablet is.
