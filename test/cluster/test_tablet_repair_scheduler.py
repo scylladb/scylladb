@@ -955,6 +955,48 @@ async def test_tablet_auto_repair_plan_ordered_by_urgency(manager: ScyllaCluster
     assert triggers == sorted(triggers, key=lambda t: 0 if t == "time" else 1), \
             f"The tablets overdue by many intervals must be planned before the ones a few multiples past their fraction, got {triggers}"
 
+async def test_tablet_auto_repair_logs_trigger(manager: ScyllaClusterManager):
+    """The topology coordinator logs which trigger selected each tablet it schedules for auto
+    repair, with the unrepaired fraction for the size-based one and the urgency that ordered
+    it. The trigger is not persisted, so this line is the only way to tell afterwards why a
+    tablet was repaired when it was."""
+    cmdline = ["--auto-repair-enabled-default", "0",
+               "--auto-repair-threshold-default-in-seconds", str(AUTO_REPAIR_THRESHOLD_NEVER_IN_SECONDS)]
+    servers, cql, hosts, ks, table_id = await create_table_insert_data_for_repair(
+            manager, cmdline=cmdline, fast_stats_refresh=True, disable_flush_cache_time=True)
+    await cql.run_async(f"CREATE TABLE {ks}.timed (pk int PRIMARY KEY, c int) WITH tombstone_gc = {{'mode':'repair'}}")
+    await asyncio.gather(*[cql.run_async(f"INSERT INTO {ks}.timed (pk, c) VALUES ({k}, {k})") for k in range(256)])
+    timed_id = await manager.get_table_id(ks, "timed")
+    await asyncio.gather(*[manager.api.keyspace_flush(s.ip_addr, ks) for s in servers])
+
+    async def scheduling_lines(table):
+        # Written by whichever node is the topology coordinator.
+        lines = []
+        for s in servers:
+            log = await manager.server_open_log(s.server_id)
+            lines += [line for line, _ in await log.grep(rf"Scheduling tablet repair tablet={table}:\d+ request_type=auto_repair")]
+        return lines
+
+    # Size alone can select the first table, and the interval alone the second.
+    await cql.run_async(f"ALTER TABLE {ks}.test WITH auto_repair_enabled = true "
+                        f"AND auto_repair_threshold_size_fraction = 0.5 "
+                        f"AND auto_repair_threshold_min_size_in_bytes = 1")
+    await cql.run_async(f"ALTER TABLE {ks}.timed WITH auto_repair_enabled = true "
+                        f"AND auto_repair_threshold_in_seconds = 1 "
+                        f"AND auto_repair_threshold_size_fraction = 0")
+    await check_has_repair_time(cql, hosts[0:1], table_id)
+    await check_has_repair_time(cql, hosts[0:1], timed_id)
+
+    by_size = await scheduling_lines(table_id)
+    assert by_size, "no scheduling line for the table repaired on size"
+    for line in by_size:
+        assert re.search(r"request_type=auto_repair trigger=size unrepaired_fraction=[0-9.]+ urgency=[0-9.]+$", line), line
+
+    by_time = await scheduling_lines(timed_id)
+    assert by_time, "no scheduling line for the table repaired on the interval"
+    for line in by_time:
+        assert re.search(r"request_type=auto_repair trigger=time urgency=[0-9.]+$", line), line
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_tablet_auto_repair_size_based_trigger_below_min_size(manager: ScyllaClusterManager):
     """A tablet holding less unrepaired data than the configured floor is left to the

@@ -142,6 +142,14 @@ unrepaired or more counts the same against interval-selected tablets. Such table
 repaired in order of their unrepaired fraction among themselves. Repairs requested through
 the API come before all automatic ones.
 
+The node acting as the topology coordinator logs which trigger selected each tablet it
+schedules for automatic repair, with the tablet's unrepaired fraction when it was selected on
+size and the multiple it was ordered by:
+
+.. code-block:: none
+
+    Scheduling tablet repair tablet=<table id>:<tablet> request_type=auto_repair trigger=size unrepaired_fraction=0.231 urgency=2.310
+
 Repairing a tablet resets the repair interval for it, whichever trigger started the repair —
 including one requested through the API. The next time-based repair of that tablet is
 therefore due one interval after the last repair *began*, not one interval after the last
