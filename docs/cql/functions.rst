@@ -213,12 +213,20 @@ Function name         Input type      Description
 ``toDate``            ``timestamp``   Converts the ``timestamp`` argument into a ``date`` type
 ``toTimestamp``       ``timeuuid``    Converts the ``timeuuid`` argument into a ``timestamp`` type
 ``toTimestamp``       ``date``        Converts the ``date`` argument into a ``timestamp`` type
-``toUnixTimestamp``   ``timeuuid``    Converts the ``timeuuid`` argument into a ``bigInt`` raw value
-``toUnixTimestamp``   ``timestamp``   Converts the ``timestamp`` argument into a ``bigInt`` raw value
-``toUnixTimestamp``   ``date``        Converts the ``date`` argument into a ``bigInt`` raw value
+``toUnixTimestamp``   ``timeuuid``    Converts the ``timeuuid`` argument into a ``bigint`` (see below)
+``toUnixTimestamp``   ``timestamp``   Converts the ``timestamp`` argument into a ``bigint`` (see below)
+``toUnixTimestamp``   ``date``        Converts the ``date`` argument into a ``bigint`` (see below)
 ``dateOf``            ``timeuuid``    Similar to ``toTimestamp(timeuuid)`` (DEPRECATED)
 ``unixTimestampOf``   ``timeuuid``    Similar to ``toUnixTimestamp(timeuuid)`` (DEPRECATED)
 ===================== =============== ===================================================================
+
+``toUnixTimestamp`` returns the number of milliseconds since the Unix epoch (00:00:00 UTC, January 1, 1970)
+as a ``bigint``:
+
+* For a ``timeuuid``, the result is the time encoded in the UUID, in milliseconds.
+* For a ``timestamp``, the result is the value stored in the timestamp, which is already a number of
+  milliseconds since the epoch.
+* For a ``date``, the result is the time of 00:00:00 UTC on that date.
 
 .. Blob conversion functions
 .. `````````````````````````
