@@ -126,6 +126,17 @@ the cost of higher write latency and reduced availability.
 See :ref:`Synchronous materialized views <synchronous-materialized-views>` for
 more information.
 
+Removing Ghost Rows
+-------------------
+
+A ghost row is a row in a materialized view that does not correspond to any
+row in the base table. ScyllaDB tries to prevent such inconsistencies. If
+they occur, use the ``PRUNE MATERIALIZED VIEW`` statement to delete ghost
+rows without rebuilding the view from scratch.
+
+See :ref:`PRUNE MATERIALIZED VIEW statements <prune-materialized-view-statements>`
+for the syntax and examples.
+
 More information 
 -------------------
 
