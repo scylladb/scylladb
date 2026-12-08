@@ -26,6 +26,13 @@ requirements:
     library: clockbound
     options:
       shared: true
+  - name: c-ares
+    version: "1.34.9"
+    library: libcares
+    seastar_dependency: true
+    options:
+      shared: true
+      tools: false
   - name: libdeflate
     version: "1.25"
     library: libdeflate
