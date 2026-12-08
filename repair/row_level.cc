@@ -30,6 +30,7 @@
 #include "utils/xx_hasher.hh"
 #include "utils/UUID.hh"
 #include "replica/database.hh"
+#include "replica/compaction_group.hh"
 #include <seastar/util/bool_class.hh>
 #include <seastar/core/metrics_registration.hh>
 #include <seastar/core/coroutine.hh>
@@ -591,6 +592,18 @@ struct sharder_helper {
     {}
 };
 
+// Classifies tokens of a single tablet of `table` with replica::split_classifier(),
+// created for the tablet of the first token it is given.
+static mutation_writer::classify_by_token_group make_single_tablet_split_classifier(lw_shared_ptr<replica::table> table) {
+    return [table = std::move(table), split = mutation_writer::classify_by_token_group()] (dht::token t) mutable {
+        if (!split) {
+            auto& tmap = table->get_effective_replication_map()->get_token_metadata().tablets().get_tablet_map(table->schema()->id());
+            split = replica::split_classifier(tmap, tmap.get_tablet_id(t));
+        }
+        return split(t);
+    };
+}
+
 sharder_helper get_sharder_helper(replica::table& t, const schema& s, service::frozen_topology_guard frozen_topo_guard) {
     if (frozen_topo_guard == service::default_session_id) {
         // The sharder is valid only when the erm is valid. Keep a reference of the erm to keep the sharder valid.
@@ -793,6 +806,33 @@ void repair_writer_impl::create_writer(lw_shared_ptr<repair_writer> w) {
             auto classify = [&tmap] (dht::token t) -> mutation_writer::token_group_id {
                 return tmap.get_tablet_id(t).value();
             };
+            co_await mutation_writer::segregate_by_token_group(std::move(reader), std::move(classify), consumer);
+        };
+    } else if (t.uses_tablets()) {
+        // While a tablet split is pending, write one sstable per half of the tablet. This
+        // saves the split compaction of an sstable which spans both halves.
+        consumer = [&db = _db, consumer = std::move(consumer)] (mutation_reader reader) -> future<> {
+            // Runs on the destination shard.
+            mutation_writer::classify_by_token_group classify;
+            std::exception_ptr ex;
+            try {
+                auto& table = db.local().find_column_family(reader.schema());
+                if (table.get_effective_replication_map()->get_token_metadata().tablets().get_tablet_map(table.schema()->id()).needs_split()) {
+                    // The stream covers the single tablet of the tablet repair it belongs to.
+                    classify = make_single_tablet_split_classifier(table.shared_from_this());
+                } else {
+                    co_await utils::get_local_injector().inject("repair_writer_unsegregated_wait", utils::wait_for_message(5min));
+                }
+            } catch (...) {
+                ex = std::current_exception();
+            }
+            if (ex) {
+                co_await reader.close();
+                co_await coroutine::return_exception_ptr(std::move(ex));
+            }
+            if (!classify) {
+                co_return co_await consumer(std::move(reader));
+            }
             co_await mutation_writer::segregate_by_token_group(std::move(reader), std::move(classify), consumer);
         };
     }
