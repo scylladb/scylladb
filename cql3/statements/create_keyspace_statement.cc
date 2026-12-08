@@ -23,6 +23,8 @@
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
 #include "db/config.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
@@ -103,20 +105,22 @@ void create_keyspace_statement::validate(query_processor& qp, const service::cli
 #endif
 }
 
-future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chunked_vector<mutation>, cql3::cql_warnings_vec>> create_keyspace_statement::prepare_schema_mutations(query_processor& qp, const query_options&, api::timestamp_type ts) const {
+future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, cql3::cql_warnings_vec>> create_keyspace_statement::prepare_schema_mutations(query_processor& qp, service::query_state&, const query_options&, service::group0_batch& mc) const {
     using namespace cql_transport;
     if (_if_not_exists && qp.db().has_keyspace(_name)) {
-        co_return std::make_tuple(created_event(), utils::chunked_vector<mutation>{}, cql3::cql_warnings_vec{});
+        co_return std::make_tuple(created_event(), cql3::cql_warnings_vec{});
     }
     const auto tmptr = qp.proxy().get_token_metadata_ptr();
     const auto& feat = qp.proxy().features();
     const auto& cfg = qp.db().get_config();
+    const bool enforce_rack_list = co_await db::cluster_config_manager::read_cluster_scope_boolean_config(
+            qp, mc.guard(), db::cluster_config_registry::option_name::enforce_rack_list);
     utils::chunked_vector<mutation> m;
     std::vector<sstring> warnings;
 
     try {
-        auto ksm = _attrs->as_ks_metadata(_name, *tmptr, feat, cfg);
-        m = service::prepare_new_keyspace_announcement(qp.db().real_database(), ksm, ts);
+        auto ksm = _attrs->as_ks_metadata(_name, *tmptr, feat, cfg, enforce_rack_list);
+        m = service::prepare_new_keyspace_announcement(qp.db().real_database(), ksm, mc.write_timestamp());
         // If the new keyspace uses tablets, as long as there are features
         // which aren't supported by tablets we want to warn the user that
         // they will not be usable on the new keyspace - and suggest how a
@@ -169,7 +173,8 @@ future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chun
     // are not yet aware of new schema or client's metadata may be outdated.
     // To force synchronization always emit the event (see
     // github.com/scylladb/scylladb/issues/16909).
-    co_return std::make_tuple(created_event(), std::move(m), std::move(warnings));
+    mc.add_mutations(std::move(m));
+    co_return std::make_tuple(created_event(), std::move(warnings));
 }
 
 std::unique_ptr<cql3::statements::prepared_statement>
@@ -378,7 +383,8 @@ create_keyspace_statement::execute(query_processor& qp, service::query_state& st
 
 lw_shared_ptr<data_dictionary::keyspace_metadata> create_keyspace_statement::get_keyspace_metadata(const locator::token_metadata& tm, const gms::feature_service& feat, const db::config& cfg) {
     _attrs->validate(feat);
-    return _attrs->as_ks_metadata(_name, tm, feat, cfg);
+    // Used offline, by the schema loader, where no cluster value applies.
+    return _attrs->as_ks_metadata(_name, tm, feat, cfg, false);
 }
 
 ::shared_ptr<schema_altering_statement::event_t> create_keyspace_statement::created_event() const {
