@@ -30,6 +30,7 @@ import pytest
 from cassandra import AlreadyExists, AuthenticationFailed, ConsistencyLevel, InvalidRequest, Unauthorized, Unavailable, WriteFailure
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import NoHostAvailable, Session, EXEC_PROFILE_DEFAULT
+from cassandra.protocol import ServerError
 from cassandra.connection import UnixSocketEndPoint
 from cassandra.policies import WhiteListRoundRobinPolicy
 from cassandra.query import BatchStatement, BatchType, SimpleStatement, named_tuple_factory
@@ -1452,8 +1453,8 @@ class CQLAuditTester(AuditTester):
             expected_entry = AuditEntry(category="DCL", cl="ONE", error=True, ks="", table="", user="cassandra",
                                         statement="ALTER ROLE role3 WITH HASHED PASSWORD = '***'")
             with self.assert_entries_were_added(session, [expected_entry]):
-                # The driver wraps the server error in NoHostAvailable.
-                with pytest.raises(NoHostAvailable, match="Server error"):
+                # Older drivers wrap the server error in NoHostAvailable.
+                with pytest.raises((NoHostAvailable, ServerError), match="Server error"):
                     session.execute(f"ALTER ROLE role3 WITH HASHED PASSWORD = '{hashed_password}'")
             self.execute_and_validate_new_audit_entry(
                 session,

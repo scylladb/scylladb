@@ -12,7 +12,7 @@ import re
 import pytest
 import requests
 from cassandra.concurrent import execute_concurrent_with_args
-from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException
+from cassandra.protocol import ConfigurationException, InvalidRequest, ServerError, SyntaxException
 from cassandra.cluster import NoHostAvailable
 
 from .util import new_test_table, new_type, unique_key_int, new_user, new_session
@@ -156,9 +156,9 @@ def test_lwt_batch_empty_in_member_null_in_multi_column_restriction(cql, test_ke
                            f'DELETE FROM {table} WHERE p IN ? AND (c1, c2) = (?, ?); '
                            f'APPLY BATCH')
         # ScyllaDB answers InvalidRequest. Cassandra rejects any IN on the
-        # partition key in a conditional batch, with a server error that the
-        # driver reports as NoHostAvailable.
-        with pytest.raises((InvalidRequest, NoHostAvailable)):
+        # partition key in a conditional batch, with a server error that
+        # older drivers wrap in NoHostAvailable.
+        with pytest.raises((InvalidRequest, ServerError, NoHostAvailable)):
             cql.execute(stmt, [unique_key_int(), [], 1, None])
 
 # The same, for a clustering key IN list longer than
@@ -169,11 +169,11 @@ def test_lwt_batch_empty_in_member_clustering_in_list_over_limit(cql, test_keysp
                            f'UPDATE {table} SET r = 1 WHERE p = ? AND c1 = 0 AND c2 = 0 IF EXISTS; '
                            f'UPDATE {table} SET r = 2 WHERE p IN ? AND c1 = 0 AND c2 IN ?; '
                            f'APPLY BATCH')
-        # Both answer with a server error, which the driver reports as
+        # Both answer with a server error, which older drivers wrap in
         # NoHostAvailable: ScyllaDB reports an IN list over the limit that way
         # in every statement (see test_in_clause_cartesian_product_limits),
         # and Cassandra rejects the IN on the partition key as above.
-        with pytest.raises((InvalidRequest, NoHostAvailable)):
+        with pytest.raises((InvalidRequest, ServerError, NoHostAvailable)):
             cql.execute(stmt, [unique_key_int(), [], list(range(101))])
 
 

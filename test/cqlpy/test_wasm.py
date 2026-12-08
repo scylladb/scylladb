@@ -7,7 +7,7 @@
 # Tests for user defined functions defined with WebAssembly backend
 #############################################################################
 
-from cassandra.protocol import InvalidRequest
+from cassandra.protocol import InvalidRequest, ServerError
 from cassandra.cluster import NoHostAvailable
 from .util import new_test_table, unique_name, new_function, new_aggregate
 from cassandra.query import SimpleStatement
@@ -29,7 +29,7 @@ def scylla_with_wasm_only(scylla_only, cql, test_keyspace):
         f42_body = f'(module(func ${f42} (param $n i64) (result i64)(return i64.const 42))(export "{f42}" (func ${f42})))'
         cql.execute(f"CREATE FUNCTION {test_keyspace}.{f42} (input int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE wasm AS '{f42_body}'")
         cql.execute(f"DROP FUNCTION {test_keyspace}.{f42}")
-    except NoHostAvailable as err:
+    except (NoHostAvailable, ServerError) as err:
         if "not enabled" in str(err):
             skip_env("WASM support was not enabled in Scylla, skipping")
     yield
