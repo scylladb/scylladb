@@ -1818,7 +1818,6 @@ deps['test/boost/combined_tests'] += [
     'test/boost/group0_voter_calculator_test.cc',
     'test/boost/hints_batchlog_flusher_test.cc',
     'test/boost/index_with_paging_test.cc',
-    'test/boost/json_cql_query_test.cc',
     'test/boost/large_data_guardrail_test.cc',
     'test/boost/large_paging_state_test.cc',
     'test/boost/largest_k_test.cc',
