@@ -44,8 +44,13 @@ async def test_batchlog_replay_while_a_node_is_down(manager: ScyllaClusterManage
 
         s0_log = await manager.server_open_log(servers[0].server_id)
 
+        coordinator = next(h for h in hosts if h.address == servers[2].ip_addr)
+
         try:
-            await cql.run_async(f"BEGIN BATCH INSERT INTO {ks}.tab (key, c, v) VALUES (0,0,0); INSERT INTO {ks}.tab (key, c, v) VALUES (1,1,1); APPLY BATCH")
+            # A batch coordinator never stores its own batchlog entry, so pin the coordinator to
+            # server 2. This guarantees server 0 (which the test inspects and expects to replay
+            # the batch) holds an entry, regardless of the driver's load balancing and retries.
+            await cql.run_async(f"BEGIN BATCH INSERT INTO {ks}.tab (key, c, v) VALUES (0,0,0); INSERT INTO {ks}.tab (key, c, v) VALUES (1,1,1); APPLY BATCH", host=coordinator)
         except Exception as e:
             # injected error is expected
             logger.error(f"Error executing batch: {e}")
@@ -105,8 +110,13 @@ async def test_batchlog_replay_aborted_on_shutdown(manager: ScyllaClusterManager
 
         s0_log = await manager.server_open_log(servers[0].server_id)
 
+        coordinator = next(h for h in hosts if h.address == servers[2].ip_addr)
+
         try:
-            await cql.run_async(f"BEGIN BATCH INSERT INTO {ks}.tab (key, c, v) VALUES (0,0,0); INSERT INTO {ks}.tab (key, c, v) VALUES (1,1,1); APPLY BATCH")
+            # A batch coordinator never stores its own batchlog entry, so pin the coordinator to
+            # server 2. This guarantees server 0 (which the test inspects and expects to replay
+            # the batch) holds an entry, regardless of the driver's load balancing and retries.
+            await cql.run_async(f"BEGIN BATCH INSERT INTO {ks}.tab (key, c, v) VALUES (0,0,0); INSERT INTO {ks}.tab (key, c, v) VALUES (1,1,1); APPLY BATCH", host=coordinator)
         except Exception as e:
             # injected error is expected
             logger.error(f"Error executing batch: {e}")
