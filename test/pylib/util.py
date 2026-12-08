@@ -269,8 +269,12 @@ async def start_writes(cql: Session, keyspace: str, table: str, concurrency: int
         stmt = cql.prepare(f"INSERT INTO {keyspace}.{table} (pk, c) VALUES (?, ?) USING TIMESTAMP ?")
         base_timestamp = int(time.time() * 1_000_000)
     stmt.consistency_level = ConsistencyLevel.QUORUM
+    # The write sets fixed values, so repeating it is safe. Without this the driver doesn't
+    # retry it on another host after a server error or a lost connection.
+    stmt.is_idempotent = True
     rd_stmt = cql.prepare(f"SELECT * FROM {keyspace}.{table} WHERE pk = ?")
     rd_stmt.consistency_level = ConsistencyLevel.QUORUM
+    rd_stmt.is_idempotent = True
 
     key_gen = KeyGenerator()
 
