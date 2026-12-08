@@ -218,7 +218,7 @@ jobs:
               }
               // GitHub starts no workflow run for a label removed with GITHUB_TOKEN, so the 'unlabeled'
               // trigger of scylla-ci-route.yaml does not run, and CI would not start until the next push
-              // or '@scylladbbot trigger-ci'. A workflow_dispatch is the exception, so start CI routing that
+              // or '/trigger-ci'. A workflow_dispatch is the exception, so start CI routing that
               // way. check_trust keeps the trusted-contributor check that a PR event gets. A draft gets no
               // CI from scylla-ci-route.yaml anyway, so it is not dispatched.
               if (prDetails.draft) {
