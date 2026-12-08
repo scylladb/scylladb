@@ -8,6 +8,8 @@ import asyncio
 import pytest
 import logging
 import time
+from cassandra.policies import FallthroughRetryPolicy
+from cassandra.query import SimpleStatement
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for
 from test.cluster.util import new_test_keyspace, reconnect_driver, wait_for_cql_and_get_hosts
@@ -44,8 +46,17 @@ async def test_batchlog_replay_while_a_node_is_down(manager: ScyllaClusterManage
 
         s0_log = await manager.server_open_log(servers[0].server_id)
 
+        coordinator = next(h for h in hosts if h.address == servers[2].ip_addr)
+
         try:
-            await cql.run_async(f"BEGIN BATCH INSERT INTO {ks}.tab (key, c, v) VALUES (0,0,0); INSERT INTO {ks}.tab (key, c, v) VALUES (1,1,1); APPLY BATCH")
+            # In this three-node cluster, the other two nodes are the batchlog endpoints.
+            # Pin the coordinator to server 2 so server 0 is one of them (see #33947).
+            # Do not retry the injected failure, including with older drivers.
+            batch = SimpleStatement(
+                f"BEGIN BATCH INSERT INTO {ks}.tab (key, c, v) VALUES (0,0,0); INSERT INTO {ks}.tab (key, c, v) VALUES (1,1,1); APPLY BATCH",
+                retry_policy=FallthroughRetryPolicy(),
+            )
+            await cql.run_async(batch, host=coordinator)
         except Exception as e:
             # injected error is expected
             logger.error(f"Error executing batch: {e}")
@@ -105,8 +116,17 @@ async def test_batchlog_replay_aborted_on_shutdown(manager: ScyllaClusterManager
 
         s0_log = await manager.server_open_log(servers[0].server_id)
 
+        coordinator = next(h for h in hosts if h.address == servers[2].ip_addr)
+
         try:
-            await cql.run_async(f"BEGIN BATCH INSERT INTO {ks}.tab (key, c, v) VALUES (0,0,0); INSERT INTO {ks}.tab (key, c, v) VALUES (1,1,1); APPLY BATCH")
+            # In this three-node cluster, the other two nodes are the batchlog endpoints.
+            # Pin the coordinator to server 2 so server 0 is one of them (see #33947).
+            # Do not retry the injected failure, including with older drivers.
+            batch = SimpleStatement(
+                f"BEGIN BATCH INSERT INTO {ks}.tab (key, c, v) VALUES (0,0,0); INSERT INTO {ks}.tab (key, c, v) VALUES (1,1,1); APPLY BATCH",
+                retry_policy=FallthroughRetryPolicy(),
+            )
+            await cql.run_async(batch, host=coordinator)
         except Exception as e:
             # injected error is expected
             logger.error(f"Error executing batch: {e}")
@@ -230,6 +250,7 @@ async def test_drop_mutations_for_dropped_table(manager: ScyllaClusterManager) -
 
     cql, hosts = await manager.get_ready_cql(servers)
     host1, _ = hosts
+    coordinator = next(h for h in hosts if h.address == servers[1].ip_addr)
 
     async def get_batchlog_row_count():
         rows = await cql.run_async("SELECT COUNT(*) FROM system.batchlog_v2", host=host1)
@@ -258,8 +279,14 @@ async def test_drop_mutations_for_dropped_table(manager: ScyllaClusterManager) -
         s1_log = await manager.server_open_log(s1.server_id)
 
         try:
-            await cql.run_async(f"BEGIN BATCH INSERT INTO {ks}.my_table (pk, ck, v) VALUES (0,0,0);"
-                                f"INSERT INTO {ks}.my_table (pk, ck, v) VALUES (1,1,1); APPLY BATCH")
+            # In this two-node cluster, pin the other node so host1 stores the batchlog (see #33947).
+            # Do not retry the injected failure, including with older drivers.
+            batch = SimpleStatement(
+                f"BEGIN BATCH INSERT INTO {ks}.my_table (pk, ck, v) VALUES (0,0,0);"
+                f"INSERT INTO {ks}.my_table (pk, ck, v) VALUES (1,1,1); APPLY BATCH",
+                retry_policy=FallthroughRetryPolicy(),
+            )
+            await cql.run_async(batch, host=coordinator)
         except Exception as e:
             # Injected error is expected.
             logger.error(f"Error executing batch: {e}")
@@ -324,6 +351,7 @@ async def test_batchlog_replay_failure_during_repair(manager: ScyllaClusterManag
 
     cql, hosts = await manager.get_ready_cql(servers)
     host1, _ = hosts
+    coordinator = next(h for h in hosts if h.address == servers[1].ip_addr)
 
     async def get_batchlog_row_count():
         rows = await cql.run_async("SELECT COUNT(*) FROM system.batchlog_v2", host=host1)
@@ -364,8 +392,14 @@ async def test_batchlog_replay_failure_during_repair(manager: ScyllaClusterManag
         s1_log = await manager.server_open_log(s1.server_id)
 
         try:
-            await cql.run_async(f"BEGIN BATCH INSERT INTO {ks}.my_table (pk, ck, v) VALUES (0,0,1);"
-                                f"INSERT INTO {ks}.my_table (pk, ck, v) VALUES (1,1,2); APPLY BATCH")
+            # In this two-node cluster, pin the other node so host1 stores the batchlog (see #33947).
+            # Do not retry the injected failure, including with older drivers.
+            batch = SimpleStatement(
+                f"BEGIN BATCH INSERT INTO {ks}.my_table (pk, ck, v) VALUES (0,0,1);"
+                f"INSERT INTO {ks}.my_table (pk, ck, v) VALUES (1,1,2); APPLY BATCH",
+                retry_policy=FallthroughRetryPolicy(),
+            )
+            await cql.run_async(batch, host=coordinator)
         except Exception as e:
             # Injected error is expected.
             logger.error(f"Error executing batch: {e}")
