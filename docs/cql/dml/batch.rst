@@ -32,7 +32,8 @@ statement. It serves several purposes:
 
 - It saves network round-trips between the client and the server (and sometimes between the server coordinator and the
   replicas) when batching multiple updates.
-- All updates in a ``BATCH`` belonging to a given partition key are performed atomically.
+- All updates in a ``BATCH`` that belong to the same partition of the same table are performed atomically and in
+  isolation.
 - By default, all operations in the batch are performed as *logged*, to ensure all mutations eventually complete (or
   none will). See the notes on :ref:`UNLOGGED batches <unlogged-batches>` for more details.
 
@@ -44,7 +45,9 @@ Note that:
   (either one generated automatically, or the timestamp provided at the batch level). Due to ScyllaDB's conflict
   resolution procedure in the case of timestamp ties, operations may be applied in an order that is different from the order they are listed in the ``BATCH`` statement. To force a
   particular operation ordering, you must specify per-operation timestamps.
-- A LOGGED batch to a single partition will be converted to an UNLOGGED batch as an optimization.
+- A LOGGED batch to a single partition of a single table will be converted to an UNLOGGED batch as an optimization.
+- A batch that spans multiple tables is never converted to an UNLOGGED batch, even if all its statements use the same
+  partition key. Such a LOGGED batch always goes through the batch log. This is different from Apache Cassandra.
 
 ``BATCH`` supports the ``TIMESTAMP`` option with the same semantics as the TIMESTAMP parameter in ``UPDATE`` statement.
 For more information on the :token:`update_parameter` refer to the :ref:`UPDATE <update-parameters>` section.
@@ -55,9 +58,11 @@ For more information on the :token:`update_parameter` refer to the :ref:`UPDATE 
 ~~~~~~~~~~~~~~~~~~~~
 
 By default, ScyllaDB uses a batch log to ensure all operations in a batch eventually complete or none will (note,
-however, that operations are only isolated within a single partition).
+however, that operations are only isolated within a single partition of a single table).
 
-There is a performance penalty for batch atomicity when a batch spans multiple partitions. If you do not want to incur
+There is a performance penalty for batch atomicity when a batch spans multiple partitions or multiple tables.
+A batch is subject to the single-partition optimization only if all its statements target the same partition of the
+same table. If you do not want to incur
 this penalty, you can tell ScyllaDB to skip the batchlog with the ``UNLOGGED`` option. If the ``UNLOGGED`` option is
 used, a failed batch might leave the batch only partly applied.
 
