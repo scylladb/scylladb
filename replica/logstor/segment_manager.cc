@@ -677,6 +677,8 @@ public:
         utils::chunked_vector<std::optional<ondisk::chunk_header>> first_chunk_headers;
         segment_sequence max_segment_seq{0};
         segments_by_schema_version schema_version_segments;
+        // The lowest segment sequence found. It is empty when no segment holds a valid chunk.
+        std::optional<segment_sequence> min_segment_seq;
         // The records that an erased range covers, which the scan left out.
         uint64_t erased_records{0};
     };
@@ -2562,7 +2564,10 @@ class segment_manager_impl::recovery {
     file_manager::recovery _files;
     recovery_summary _summary;
     recovery_stats _stats;
+    // The highest and the lowest segment sequence on disk. The lowest is empty when no segment
+    // holds a valid chunk.
     segment_sequence _max_segment_seq{0};
+    std::optional<segment_sequence> _min_segment_seq;
     // The header of the first chunk of each found segment, by segment id, which the scan returns.
     // The placement of the used segments reads it, so it does not read the segments again.
     utils::chunked_vector<std::optional<ondisk::chunk_header>> _first_chunk_headers;
@@ -2589,6 +2594,7 @@ private:
     future<> trim_column_mappings();
     future<> retire_unused_files();
     void resume_segment_sequence();
+    future<> drop_obsolete_erased_ranges();
 };
 
 future<recovery_summary> segment_manager_impl::recovery::run() {
@@ -2601,6 +2607,7 @@ future<recovery_summary> segment_manager_impl::recovery::run() {
     co_await trim_column_mappings();
     co_await retire_unused_files();
     resume_segment_sequence();
+    co_await drop_obsolete_erased_ranges();
     co_await _files.finish();
 
     _summary.dropped_records = _stats.dropped_records;
@@ -2656,6 +2663,7 @@ future<> segment_manager_impl::recovery::index_found_segments() {
         co_await coroutine::maybe_yield();
     }
     _max_segment_seq = rebuilt.max_segment_seq;
+    _min_segment_seq = rebuilt.min_segment_seq;
     logstor_logger.info("Recovery indexed {} live records", _sm._stats.live_record_count);
 }
 
@@ -2742,6 +2750,21 @@ void segment_manager_impl::recovery::resume_segment_sequence() {
     _summary.next_segment_seq = _sm._next_segment_seq;
 }
 
+// An erased range below every chunk on the shard has nothing left to erase, so it is obsolete.
+future<> segment_manager_impl::recovery::drop_obsolete_erased_ranges() {
+    if (!co_await _sm._erased_ranges.drop_obsolete(_min_segment_seq)) {
+        co_return;
+    }
+    logstor_logger.info("Recovery: {} erased ranges left after dropping the obsolete ones", _sm._erased_ranges.size());
+    // The file keeps the dropped erased ranges until the next save, and they match nothing, so a
+    // save that fails only keeps them in the file and does not fail the recovery.
+    auto saved = co_await coroutine::as_future(_sm._erased_ranges.save(_sm._cfg.base_dir, _sm._file_mgr.shard()));
+    if (saved.failed()) {
+        logstor_logger.warn("Recovery: failed to save the erased ranges after dropping the obsolete ones, the file keeps them: {}",
+                saved.get_exception());
+    }
+}
+
 future<recovery_summary> segment_manager_impl::do_recovery(recovery_catalog& catalog) {
     check_lifecycle(lifecycle::created, "do_recovery()");
     recovery r(*this, catalog);
@@ -2815,6 +2838,7 @@ future<segment_manager_impl::rebuild_index_result> segment_manager_impl::rebuild
                 const auto seq = first_chunk->segment.segment_seq;
                 logstor_logger.trace("Recovering segment {} with sequence {}", seg_id, seq);
                 result.max_segment_seq = std::max(result.max_segment_seq, seq);
+                result.min_segment_seq = result.min_segment_seq ? std::min(*result.min_segment_seq, seq) : seq;
                 first_chunk_headers[seg_idx] = std::move(first_chunk);
                 const auto indexed = co_await index_segment_records(seg_id, seq, cmp_with_seq, resolve, erased);
                 for (auto schema_version : indexed.schema_versions) {
