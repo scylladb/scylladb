@@ -62,9 +62,9 @@ Procedure
  
     - **listen_address** - IP address that ScyllaDB uses to connect to other ScyllaDB nodes in the cluster
 
-    - **seeds** - Set the seed nodes
+    - **seeds** - Set the seed nodes. See :doc:`ScyllaDB Seed Nodes </kb/seed-nodes>`.
 
-    - **endpoint_snitch** - Set the selected snitch
+    - **endpoint_snitch** - Set the selected snitch. See :doc:`ScyllaDB Snitches </operating-scylla/system-configuration/snitch>`.
 
     - **rpc_address** - Address for CQL client connection
 
