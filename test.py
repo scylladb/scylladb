@@ -234,8 +234,8 @@ def parse_cmd_line() -> argparse.Namespace:
                              "To exclude e.g. slow tests you can write --markers 'not slow'.")
     parser.add_argument('--coverage', action = 'store_true', default = False,
                         help="When running code instrumented with coverage support"
-                             "Will route the profiles to `tmpdir`/mode/coverage/`suite` and post process them in order to generate "
-                             "lcov file per suite, lcov file per mode, and an lcov file for the entire run, "
+                             "Will route the profiles to `tmpdir`/mode/coverage and post process them in order to generate "
+                             "an lcov file per mode and an lcov file for the entire run, "
                              "The lcov files can eventually be used for generating coverage reports")
     parser.add_argument("--coverage-mode",action = 'append', type = str, dest = "coverage_modes",
                         help = "Collect and process coverage only for the modes specified. implies: --coverage, default: All built modes")
@@ -575,90 +575,58 @@ async def process_coverage(options):
                                                                logger = logger)
     sources_to_exclude = [line for line in open("coverage_excludes.txt", 'r').read().split('\n') if line and not line.startswith('#')]
 
-    # The retired TestSuite registry used to hand out the suites that ran; the
-    # pytest runner instead writes per-suite raw profiles to
-    # `<tmpdir>/<mode>/coverage/<suite>/*.profraw`, so discover them from disk.
-    ran_suites = []
-    for mode in modes_for_coverage:
-        coverage_root = coverage_utils.coverage_dir(pathlib.Path(options.tmpdir) / mode)
-        if not coverage_root.is_dir():
-            continue
-        for suite_dir in sorted(p for p in coverage_root.iterdir() if p.is_dir()):
-            ran_suites.append((suite_dir.name, mode, suite_dir))
+    # All suites of a mode write their raw profiles into one directory, so a binary run
+    # by several suites (e.g. Scylla) has one profile per mode.
+    async def process_mode(mode):
+        coverage_path = coverage_utils.coverage_dir(pathlib.Path(options.tmpdir) / mode)
+        raw_profiles = sorted(coverage_path.glob("*.profraw"))
+        if not raw_profiles:
+            logger.warning(f"Couldn't find any raw profiles for mode '{mode}' in {coverage_path}: either no "
+                           "instrumented binary ran, or they were killed instead of terminating, which skips "
+                           "the profile dump.")
+            return None
 
-    # a map of: mode -> suite -> unified_coverage_file
-    suits_trace_files = {}
-    for name, mode, coverage_path in ran_suites:
-        # 1. Transform every suite raw profiles into indexed profiles
-        raw_profiles = list(coverage_path.glob("*.profraw"))
-        if len(raw_profiles) == 0:
-            logger.warning(f"Couldn't find any raw profiles for suite '{name}' in mode '{mode}' ({coverage_path}):\n\t"
-                "1. The binaries are killed instead of terminating which bypasses profile dump.\n\t"
-                "2. The suite tempres with the LLVM_PROFILE_FILE which causes the profile to be dumped\n\t"
-                "   to somewhere else.")
-            continue
+        # 1. Index the raw profiles, merging the ones of the same binary.
         merge_result = await coverage_utils.merge_profiles(profiles = raw_profiles,
-                                            path_for_merged = coverage_path,
-                                            clear_on_success = (not options.coverage_keep_raw),
-                                            semaphore = semaphore,
-                                            logger = logger)
+                                                           path_for_merged = coverage_path,
+                                                           clear_on_success = (not options.coverage_keep_raw),
+                                                           semaphore = semaphore,
+                                                           logger = logger)
         for error in merge_result.errors:
             # Like a profile lost to a killed process, a broken one only loses its own coverage.
-            logger.warning(f"Part of the coverage of suite '{name}' in mode '{mode}' is lost: {error}")
+            logger.warning(f"Part of the coverage of mode '{mode}' is lost: {error}")
         if not merge_result.generated_profiles:
-            continue
+            return None
 
-        # 2. Transform every indexed profile into an lcov trace file,
-        #    after this step, the dependency upon the build artifacts
-        #    ends and processing of the files can be done using the source
-        #    code only.
+        # 2. Export each binary's profile as an lcov trace; after this step only the sources are needed.
         await coverage_utils.profdata_to_lcov(profiles = merge_result.generated_profiles,
                                               excludes = sources_to_exclude,
                                               known_file_ids = files_to_ids_map,
                                               clear_on_success = (not options.coverage_keep_indexed),
                                               semaphore = semaphore,
-                                              logger = logger
-                                              )
+                                              logger = logger)
 
-        # 3. combine all tracefiles
-        trace_files = list(coverage_path.glob("**/*.info"))
-        target_trace_file = coverage_path / (name + ".info")
-        if len(trace_files) == 0: # No coverage data, can skip
-            logger.warning(f"{name} in mode  {mode}: No coverage tracefiles found")
-            continue
-        elif len(trace_files) == 1: # No need to merge, we can just rename the file
-            trace_files[0].rename(str(target_trace_file))
-        else:
-            await coverage_utils.lcov_combine_traces(lcovs = trace_files,
-                                                     output_lcov = target_trace_file,
-                                                     clear_on_success = (not options.coverage_keep_lcovs),
-                                                     semaphore = semaphore,
-                                                     logger = logger)
-        suits_trace_files.setdefault(mode, {})[name] = target_trace_file
-
-    #4. combine the suite lcovs into per mode trace files
-    modes_trace_files  = {}
-    for mode, suite_traces in suits_trace_files.items():
-        target_trace_file = coverage_utils.coverage_dir(pathlib.Path(options.tmpdir) / mode) / f"{mode}_coverage.info"
-        await coverage_utils.lcov_combine_traces(lcovs = suite_traces.values(),
-                                                 output_lcov = target_trace_file,
-                                                 clear_on_success = False,
+        # 3. Merge the traces of the binaries into the mode's trace.
+        mode_trace = coverage_path / f"{mode}_coverage.info"
+        await coverage_utils.lcov_combine_traces(lcovs = [p.with_suffix(".info") for p in merge_result.generated_profiles],
+                                                 output_lcov = mode_trace,
+                                                 clear_on_success = (not options.coverage_keep_lcovs),
                                                  semaphore = semaphore,
                                                  logger = logger)
-        modes_trace_files[mode] = target_trace_file
-    #5. create one consolidated file with all trace information
-    if not modes_trace_files:
+        return mode_trace
+
+    mode_traces = [trace for mode in modes_for_coverage if (trace := await process_mode(mode))]
+    if not mode_traces:
         logger.warning("No coverage trace files were produced, skipping the reports.")
         return
+
+    # 4. Merge the traces of the modes.
     target_trace_file = pathlib.Path(options.tmpdir) / "test_coverage.info"
-    if len(modes_trace_files) == 1: # Already a merge output, so normalized.
-        shutil.copyfile(next(iter(modes_trace_files.values())), target_trace_file)
+    if len(mode_traces) == 1: # Already a merge output, so normalized.
+        shutil.copyfile(mode_traces[0], target_trace_file)
     else:
-        await coverage_utils.lcov_combine_traces(lcovs = modes_trace_files.values(),
-                                                 output_lcov = target_trace_file,
-                                                 clear_on_success = False,
-                                                 semaphore = semaphore,
-                                                 logger = logger)
+        await coverage_utils.lcov_combine_traces(lcovs = mode_traces, output_lcov = target_trace_file,
+                                                 semaphore = semaphore, logger = logger)
 
     # Read the final trace once and summarize it here: `lcov --summary` and `lcov --list` re-parse it in Perl.
     final_trace = lcov_utils.LcovFile(target_trace_file)
