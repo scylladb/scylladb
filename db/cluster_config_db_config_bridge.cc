@@ -164,8 +164,9 @@ void cluster_config_db_config_bridge::bind(cluster_config_manager& manager, util
     if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
         // Every value ALTER accepts must fit the entry, or an override could wrap when applied.
         // Without a valid_range ALTER accepts any int64_t.
-        const auto range = opt->valid_range.value_or(cluster_config_registry::integer_range{
-                .min = std::numeric_limits<int64_t>::min(), .max = std::numeric_limits<int64_t>::max()});
+        const auto* declared = opt->valid_integer_range();
+        const auto range = declared ? *declared : cluster_config_registry::integer_range{
+                .min = std::numeric_limits<int64_t>::min(), .max = std::numeric_limits<int64_t>::max()};
         if (std::cmp_less(range.min, std::numeric_limits<T>::min()) || std::cmp_greater(range.max, std::numeric_limits<T>::max())) {
             utils::on_internal_error(fmt::format("cluster config option '{}' needs a valid_range within the range of its db::config entry", entry.name()));
         }
