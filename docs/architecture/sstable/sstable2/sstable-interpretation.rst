@@ -526,6 +526,3 @@ Note how the cell has the DELETION\_MASK bit (written as a "d"), its
 timestamp
 
 .. include:: /rst_include/architecture-index.rst
-
-.. include:: /rst_include/apache-copyrights.rst
-
