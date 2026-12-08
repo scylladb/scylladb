@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 
 import asyncio
+import glob
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -217,6 +219,126 @@ async def test_auto_scrub_period_rejects_invalid_values_and_node_scopes(manager:
         await cql.run_async('ALTER DATACENTER "dc1" WITH auto_scrub_period_seconds = 86400')
     with pytest.raises(InvalidRequest):
         await cql.run_async('ALTER RACK "dc1" "rack1" WITH auto_scrub_period_seconds = 86400')
+
+
+async def written_sstable_versions(manager: ScyllaClusterManager, server, cql, ks: str, table: str) -> set[str]:
+    """Replace the table's content with one freshly flushed row and return the versions of
+    its sstables, so that only what the table writes now is reported."""
+    await cql.run_async(f"TRUNCATE {ks}.{table}")
+    await cql.run_async(f"INSERT INTO {ks}.{table} (pk) VALUES (0)")
+    await manager.api.keyspace_flush(server.ip_addr, ks, table)
+    workdir = await manager.server_get_workdir(server.server_id)
+    # A data file is named <version>-<generation>-<format>-Data.db.
+    data_files = glob.glob(os.path.join(workdir, "data", ks, f"{table}-*", "*-Data.db"))
+    assert data_files, f"no sstables found for {ks}.{table}"
+    return {os.path.basename(f).split("-", 1)[0] for f in data_files}
+
+
+async def wait_for_written_sstable_versions(manager: ScyllaClusterManager, server, cql, ks: str, table: str, expected: set[str]) -> None:
+    """Wait until the table writes only sstables of the expected versions. A changed format
+    reaches each shard's table on its own, and the table logs it on shard 0 only, so the log
+    does not tell when the other shards have it."""
+    async def writes_expected_versions():
+        versions = await written_sstable_versions(manager, server, cql, ks, table)
+        if versions == expected:
+            return True
+        logger.info("%s.%s writes %s, waiting for %s", ks, table, versions, expected)
+        return None
+
+    await wait_for(writes_expected_versions, time.time() + 60)
+
+
+@pytest.mark.asyncio
+async def test_sstable_format_follows_the_narrowest_scope_and_falls_back_to_yaml(manager: ScyllaClusterManager) -> None:
+    """sstable_format set through cluster config decides the format a table writes, the
+    narrowest scope that sets it wins, and a table that no scope covers follows the node's
+    scylla.yaml value."""
+    server = await manager.server_add(config={"sstable_format": "mt"})
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([server])
+    log = await manager.server_open_log(server.server_id)
+
+    await cql.run_async("CREATE KEYSPACE ks_fmt WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    await cql.run_async("CREATE TABLE ks_fmt.t1 (pk int PRIMARY KEY)")
+    await cql.run_async("CREATE TABLE ks_fmt.t2 (pk int PRIMARY KEY)")
+
+    async def expect_versions(t1: str, t2: str) -> None:
+        await wait_for_written_sstable_versions(manager, server, cql, "ks_fmt", "t1", {t1})
+        await wait_for_written_sstable_versions(manager, server, cql, "ks_fmt", "t2", {t2})
+
+    async def alter(statement: str, *expected_log: str) -> None:
+        # The value reaches a table asynchronously, after the statement returned.
+        mark = await log.mark()
+        await cql.run_async(statement)
+        for line in expected_log:
+            await log.wait_for(line, from_mark=mark)
+
+    await expect_versions("mt", "mt")
+
+    await alter("ALTER CLUSTER WITH sstable_format = 'me'",
+                "SSTable format for ks_fmt.t1 set to me", "SSTable format for ks_fmt.t2 set to me")
+    await expect_versions("me", "me")
+
+    await alter("ALTER KEYSPACE ks_fmt WITH sstable_format = 'mu'",
+                "SSTable format for ks_fmt.t1 set to mu", "SSTable format for ks_fmt.t2 set to mu")
+    await expect_versions("mu", "mu")
+
+    await alter("ALTER TABLE ks_fmt.t1 WITH sstable_format = 'me'", "SSTable format for ks_fmt.t1 set to me")
+    await expect_versions("me", "mu")
+
+    # Removing a value falls back to the next broader scope that sets one.
+    await alter("ALTER TABLE ks_fmt.t1 WITH sstable_format = null", "SSTable format for ks_fmt.t1 set to mu")
+    await alter("ALTER KEYSPACE ks_fmt WITH sstable_format = null",
+                "SSTable format for ks_fmt.t1 set to me", "SSTable format for ks_fmt.t2 set to me")
+    await expect_versions("me", "me")
+
+    # With no scope left, the tables follow scylla.yaml again, also when it changes.
+    await alter("ALTER CLUSTER WITH sstable_format = null",
+                "SSTable format for ks_fmt.t1 follows the sstable_format config option",
+                "SSTable format for ks_fmt.t2 follows the sstable_format config option")
+    await expect_versions("mt", "mt")
+    await cql.run_async("UPDATE system.config SET value = 'mu' WHERE name = 'sstable_format'")
+    await expect_versions("mu", "mu")
+
+    # The formats which can no longer be chosen, and the node-oriented scopes, are refused.
+    for bad in ("ms", "md", "MT", ""):
+        with pytest.raises(ConfigurationException):
+            await cql.run_async(f"ALTER TABLE ks_fmt.t1 WITH sstable_format = '{bad}'")
+    host_id = await manager.get_host_id(server.server_id)
+    with pytest.raises(InvalidRequest):
+        await cql.run_async(f"ALTER NODE {host_id} WITH sstable_format = 'mt'")
+
+
+@pytest.mark.asyncio
+async def test_sstable_format_reaches_new_tables_and_survives_restart(manager: ScyllaClusterManager) -> None:
+    """The format is kept in memory on each table, so a table created after the value was
+    stored and a restarted node both have to be handed it again."""
+    server = await manager.server_add(config={"sstable_format": "mt"})
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([server])
+    log = await manager.server_open_log(server.server_id)
+
+    await cql.run_async("CREATE KEYSPACE ks_fmt WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}")
+    await cql.run_async("ALTER KEYSPACE ks_fmt WITH sstable_format = 'me'")
+
+    mark = await log.mark()
+    await cql.run_async("CREATE TABLE ks_fmt.t1 (pk int PRIMARY KEY)")
+    await log.wait_for("SSTable format for ks_fmt.t1 set to me", from_mark=mark)
+    await wait_for_written_sstable_versions(manager, server, cql, "ks_fmt", "t1", {"me"})
+
+    # A table dropped and created again under the same name is a new table.
+    await cql.run_async("DROP TABLE ks_fmt.t1")
+    mark = await log.mark()
+    await cql.run_async("CREATE TABLE ks_fmt.t1 (pk int PRIMARY KEY)")
+    await log.wait_for("SSTable format for ks_fmt.t1 set to me", from_mark=mark)
+    await wait_for_written_sstable_versions(manager, server, cql, "ks_fmt", "t1", {"me"})
+
+    mark = await log.mark()
+    await manager.server_restart(server.server_id)
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([server])
+    await log.wait_for("SSTable format for ks_fmt.t1 set to me", from_mark=mark)
+    await wait_for_written_sstable_versions(manager, server, cql, "ks_fmt", "t1", {"me"})
 
 
 @pytest.mark.asyncio
