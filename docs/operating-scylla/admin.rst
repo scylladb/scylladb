@@ -11,7 +11,7 @@ Make sure you have met the :doc:`System Requirements </getting-started/system-re
 Download and Install
 ---------------------------
 
-See the :doc:`getting started page </getting-started/index>` for info on installing ScyllaDB on your platform.
+See :doc:`Install ScyllaDB </getting-started/install-scylla/index>` for info on installing ScyllaDB on your platform.
 
 
 System Configuration
