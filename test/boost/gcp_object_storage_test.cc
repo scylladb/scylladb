@@ -169,65 +169,55 @@ static std::string make_name() {
 
 using fault_counts = std::map<sstring, unsigned>;
 
-// Talk to the control path of the validator sitting in front of the test server, and return
-// the faults still armed afterwards. Only reachable when the validator is running -
-// see local_gcs_wrapper::validating_uploads().
-// See test/pylib/gcs_upload_validator.py for the fault names.
-static future<fault_counts> control(const local_gcs_wrapper& env, std::vector<std::pair<sstring, sstring>> params) {
-    auto url = utils::http::parse_simple_url(env.endpoint);
-    auto cln = seastar::http::client(socket_address(net::inet_address(url.host), url.port));
-
-    fault_counts left;
-    std::exception_ptr ex;
-    try {
-        auto req = seastar::http::request::make("PUT", url.host, "/__inject");
-        req._headers["Content-Length"] = "0";
-        for (auto& [name, value] : params) {
-            req.set_query_param(name, value);
-        }
-        co_await cln.make_request(std::move(req), [&left](const seastar::http::reply&, seastar::input_stream<char>&& in) -> future<> {
-            auto body = std::move(in);
-            auto text = co_await util::read_entire_stream_contiguous(body);
-            auto counts = rjson::parse(std::string_view(text));
-            for (auto it = counts.MemberBegin(); it != counts.MemberEnd(); ++it) {
-                left.emplace(sstring(rjson::to_string_view(it->name)), it->value.GetUint());
-            }
-        }, seastar::http::reply::status_type::ok);
-    } catch (...) {
-        ex = std::current_exception();
-    }
-    co_await cln.close();
-    if (ex) {
-        std::rethrow_exception(ex);
-    }
-    co_return left;
+// Arms a fault in the test server, Labaz (see gcs_fixture::takes_faults()), for this
+// test's bucket only, and in the group "<bucket>/<name>", by which faults_left() counts
+// and disarm_faults() removes it.
+static future<> arm(const local_gcs_wrapper& env, std::string_view name, std::string_view rule) {
+    co_await gcs_fixture::active()->request_faults("POST", "",
+            fmt::format(R"({{"rules": [{{"bucket": "{}", "group": "{}/{}", {}}}]}})", env.bucket, env.bucket, name, rule), {});
 }
 
 static future<> inject(const local_gcs_wrapper& env, std::string_view fault, unsigned count) {
-    co_await control(env, {{sstring(fault), std::to_string(count)}});
+    static const std::map<std::string_view, std::string_view> rules = {
+        // a Range-less 308, so the client asks where the session stands
+        {"unacknowledged_chunks", R"("point": "gcs-chunk", "action": "unacknowledged", "held": 0)"},
+        {"failed_chunks", R"("point": "gcs-chunk", "status": 400)"},
+        {"failed_cancels", R"("facade": "gcs", "method": "DELETE", "query": "upload_id", "status": 403)"},
+    };
+    co_await arm(env, fault, fmt::format(R"({}, "count": {})", rules.at(fault), count));
 }
 
 // What is still armed. A fault the test expected to fire must be back to zero: an
 // injection that never took effect otherwise leaves the test green over an upload it
 // did not fault at all.
 static future<fault_counts> faults_left(const local_gcs_wrapper& env) {
-    return control(env, {});
+    fault_counts left;
+    auto prefix = env.bucket + "/";
+    co_await gcs_fixture::active()->request_faults("GET", "", "", [&] (std::string_view state) {
+        auto json = rjson::parse(state);
+        for (auto& r : json["rules"].GetArray()) {
+            auto group = rjson::find(r, "group");
+            if (group && rjson::to_string_view(*group).starts_with(prefix)) {
+                left[sstring(rjson::to_string_view(*group).substr(prefix.size()))] += r["remaining"].GetUint();
+            }
+        }
+    });
+    co_return left;
 }
 
-// Faults are process-global in the validator and it serves the whole suite, so a test
-// that arms more than it consumes has to take the rest back down.
-static future<> disarm_faults(const local_gcs_wrapper& env) {
-    co_await control(env, {{"reset", "1"}});
+// The server serves every test at once, so a test that arms more than it consumes has
+// to take the rest back down.
+static future<> disarm_faults(const local_gcs_wrapper&) {
+    co_await gcs_fixture::active()->reset_faults();
 }
 
-// The faults are armed over the validator's control path, so there is nothing to
-// exercise when uploads are not going through it: GCP_STORAGE_SKIP_UPLOAD_VALIDATOR
-// is set, or the test is pointed at a real GCS endpoint.
-static bool needs_upload_validator(const local_gcs_wrapper& env) {
-    if (env.validating_uploads()) {
+// The faults are armed over the test server's control path, so there is nothing to
+// exercise when the test is pointed at a real GCS endpoint.
+static bool needs_fault_injection(const local_gcs_wrapper& env) {
+    if (env.takes_faults()) {
         return true;
     }
-    BOOST_TEST_MESSAGE("Skipping: uploads are not going through the validator");
+    BOOST_TEST_MESSAGE("Skipping: the server takes no faults");
     return false;
 }
 
@@ -460,7 +450,7 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_resend_unacknowledged_chunk, local_gc
     // with a 308.
     constexpr size_t dest_size = 300*1024;
 
-    if (!needs_upload_validator(*this)) {
+    if (!needs_fault_injection(*this)) {
         co_return;
     }
 
@@ -484,7 +474,7 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_resend_unacknowledged_chunk, local_gc
 //
 // https://scylladb.atlassian.net/browse/SCYLLADB-4027
 SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_failed_upload_error_survives_cancel, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
-    if (!needs_upload_validator(*this)) {
+    if (!needs_fault_injection(*this)) {
         co_return;
     }
 
@@ -515,8 +505,8 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_failed_upload_error_survives_cancel, 
 }
 
 // The other half of the same rule: 499 is how GCS reports a cancel that worked, so the
-// cancel must be treated as done rather than failed. Only the validator can produce it -
-// fake-gcs-server answers the DELETE with a 2xx.
+// cancel must be treated as done rather than failed. The test server answers it the
+// way GCS does.
 //
 // The caller cannot see the difference: close() swallows whatever the cancel raises, so
 // the chunk's 400 comes out either way. What does change is the log - a recognized 499
@@ -526,7 +516,7 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_failed_upload_error_survives_cancel, 
 //
 // https://scylladb.atlassian.net/browse/SCYLLADB-4027
 SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_cancelled_upload_is_not_an_error, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
-    if (!needs_upload_validator(*this)) {
+    if (!needs_fault_injection(*this)) {
         co_return;
     }
 
@@ -534,7 +524,6 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_cancelled_upload_is_not_an_error, loc
     objects_to_delete.emplace_back(name);
 
     co_await inject(*this, "failed_chunks", 1);
-    co_await inject(*this, "cancelled_uploads", 1);
 
     // The line this test reads is a debug one; the level comes from custom_args in
     // test/boost/test_config.yaml.
@@ -568,7 +557,6 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_cancelled_upload_is_not_an_error, loc
     // ...and never reported as one that failed
     BOOST_REQUIRE(!log.contains("Could not cancel upload"));
     BOOST_REQUIRE_EQUAL(left["failed_chunks"], 0u);
-    BOOST_REQUIRE_EQUAL(left["cancelled_uploads"], 0u);
 }
 
 // A server that keeps reporting no progress must fail the upload rather than spin. The
@@ -577,7 +565,7 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_cancelled_upload_is_not_an_error, loc
 //
 // https://scylladb.atlassian.net/browse/SCYLLADB-4027
 SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_stalled_upload_gives_up, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
-    if (!needs_upload_validator(*this)) {
+    if (!needs_fault_injection(*this)) {
         co_return;
     }
 
@@ -606,7 +594,7 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_stalled_upload_gives_up, local_gcs_wr
 //
 // https://scylladb.atlassian.net/browse/SCYLLADB-4027
 SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_upload_fails_when_session_falls_behind, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
-    if (!needs_upload_validator(*this)) {
+    if (!needs_fault_injection(*this)) {
         co_return;
     }
 
@@ -614,11 +602,11 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_upload_fails_when_session_falls_behin
     objects_to_delete.emplace_back(name);
 
     // Uploads are serialized, and a chunk goes out once 8M has accumulated, so a 9M
-    // object sends one at 0 and one at 8M. Drop the second and answer the query that
-    // follows with a session that is behind it.
+    // object sends one at 0 and one at 8M. Drop the second with a Range-less 308, so the
+    // client asks where the session stands, and answer that with a session behind it.
     constexpr size_t second_chunk = 8*1024*1024;
-    co_await control(*this, {{"unacknowledged_at", std::to_string(second_chunk)}});
-    co_await control(*this, {{"status_answers", std::to_string(second_chunk / 2)}});
+    co_await arm(*this, "unacknowledged_at", fmt::format(R"("point": "gcs-chunk", "action": "unacknowledged", "offset": {}, "held": 0)", second_chunk));
+    co_await arm(*this, "status_answers", fmt::format(R"("point": "gcs-status", "action": "answer", "held": {})", second_chunk / 2));
 
     std::string what;
     try {

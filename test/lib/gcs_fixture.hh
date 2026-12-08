@@ -8,10 +8,12 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 #include <memory>
 
 #include <seastar/core/future.hh>
+#include <seastar/core/sstring.hh>
 
 #include "utils/gcp/object_storage.hh"
 
@@ -50,14 +52,18 @@ public:
     const std::string& project() const;
     const std::string& bucket() const;
 
-    // True when uploads go through test/pylib/gcs_upload_validator.py, i.e. the
-    // endpoint is the local mock and GCP_STORAGE_SKIP_UPLOAD_VALIDATOR is unset.
-    // Only then can a test arm a fault over the validator's control path.
-    bool validating_uploads() const;
+    // True when the endpoint is the test environment's server, Labaz, which takes
+    // faults over its control path (https://github.com/xemul/labaz/blob/master/docs/faults.md).
+    bool takes_faults() const;
 
-    // Disarm every fault armed in the validator. The faults are process-wide and the
-    // validator serves the whole suite, so one a test leaves behind fires in the next.
-    seastar::future<> reset_upload_faults();
+    // Sends `method` to the control path, with `query` and a JSON `body`, and hands the
+    // state the server replies with to `on_state`.
+    seastar::future<> request_faults(seastar::sstring method, seastar::sstring query, seastar::sstring body,
+                                     std::function<void(std::string_view)> on_state);
+
+    // Removes the rules of the groups named "<bucket>/...". The server serves every
+    // test at once, so a test names its rules' groups that way and removes only them.
+    seastar::future<> reset_faults();
 
     void add_object_to_delete(const std::string&);
 
@@ -82,7 +88,7 @@ public:
     ~local_gcs_wrapper();
 
     utils::gcp::storage::client& client() const;
-    bool validating_uploads() const;
+    bool takes_faults() const;
 
     std::string endpoint;
     std::string project;
