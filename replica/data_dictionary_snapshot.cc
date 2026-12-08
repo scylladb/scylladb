@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 #include "replica/data_dictionary_impl.hh"
+#include "cql3/functions/functions.hh"
 
 namespace replica {
 
@@ -29,6 +30,7 @@ class data_dictionary_snapshot_impl final : public data_dictionary_impl {
     mutable std::unordered_set<table_id> _tables;
     mutable std::unordered_set<sstring> _keyspaces;
     mutable std::unordered_set<sstring> _keyspace_table_sets;
+    mutable std::unordered_set<db::functions::function_name> _function_names;
     mutable bool _depends_on_keyspace_set = false;
     mutable bool _depends_on_table_set = false;
     mutable bool _depends_on_everything = false;
@@ -68,6 +70,11 @@ private:
     void check_table_set() const {
         check_unchanged(_db.get_tables_metadata().get_tables_change_generation(), [] {
             return sstring("the set of tables");
+        });
+    }
+    void check_function_name(const db::functions::function_name& name) const {
+        check_unchanged(cql3::functions::instance().get_change_generation(name), [&] {
+            return fmt::format("functions named {}", name);
         });
     }
     void check_everything() const {
@@ -217,6 +224,12 @@ public:
         note_keyspace_tables(s.ks_name());
         return data_dictionary_impl::get_cdc_base_table(db, s);
     }
+    virtual std::vector<seastar::shared_ptr<db::functions::function>> find_functions(data_dictionary::database db, const db::functions::function_name& name) const override {
+        // Found or not, the result depends on the functions with this name.
+        check_function_name(name);
+        _function_names.insert(name);
+        return data_dictionary_impl::find_functions(db, name);
+    }
     virtual void validate_snapshot() const override {
         if (_depends_on_everything) {
             check_everything();
@@ -240,6 +253,9 @@ public:
                 throw data_dictionary::schema_changed_since_snapshot(fmt::format("dropped keyspace {}", name));
             }
             check_keyspace(*ks);
+        }
+        for (const auto& name : _function_names) {
+            check_function_name(name);
         }
         for (const auto& name : _keyspace_table_sets) {
             auto* ks = find_keyspace(name);

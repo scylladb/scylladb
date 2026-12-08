@@ -165,7 +165,8 @@ public:
 // snapshot reads the live schema and throws schema_changed_since_snapshot when
 // the keyspace or table it reads changed after the snapshot was taken (or, for
 // a lookup that finds nothing, when the set it searched changed). Changes to
-// other keyspaces and tables don't affect it.
+// other keyspaces and tables don't affect it. The same holds for user
+// functions and aggregates, tracked by name.
 //
 // As with the live database, handles obtained from the snapshot must not be
 // held across a yield; look them up again. Data that belongs to the node rather
