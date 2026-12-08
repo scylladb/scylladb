@@ -24,7 +24,7 @@ import random
 from test.pylib.skip_types import skip_env
 from test.pylib.connect_options import add_host_option, add_cql_connection_options, add_s3_options
 from test.pylib.scylla_cluster import ScyllaCluster
-from .util import unique_name, new_test_keyspace, new_function, keyspace_has_tablets, cql_session, local_process_id, is_scylla, config_value_context, is_cassandra_older_than, Clock
+from .util import unique_name, new_test_keyspace, new_function, keyspace_has_tablets, cql_session, local_process_id, local_process_command, is_scylla, config_value_context, is_cassandra_older_than, Clock
 from .nodetool import scylla_log
 from ..conftest import dynamic_scope
 from .vector_store_mock import VectorStoreMock
@@ -280,19 +280,21 @@ def random_seed():
 # this test. We do this by trying to find a local process which is listening
 # to the address and port to which our our CQL connection is connected.
 # If such a process exists, we verify that it is Scylla, and return the
-# executable's path. If we can't find the Scylla executable we use
-# skip_env() to skip tests relying on this executable.
+# path of the command that started it, not of its executable: in the
+# relocatable package, only the command (bin/scylla) sets up the libraries
+# that the executable needs. If we can't find it we use skip_env() to skip
+# tests relying on this executable.
 @pytest.fixture(scope=dynamic_scope())
 def scylla_path(cql):
     pid = local_process_id(cql)
     if not pid:
         skip_env("Can't find local Scylla process")
-    # Now that we know the process id, use /proc to find the executable.
+    # Now that we know the process id, use /proc to find the command.
     try:
-        path = os.readlink(f'/proc/{pid}/exe')
-    except:
+        path = local_process_command(pid)
+    except OSError:
         skip_env("Can't find local Scylla executable")
-    # Confirm that this executable is a real tool-providing Scylla by trying
+    # Confirm that this command is a real tool-providing Scylla by trying
     # to run it with the "--list-tools" option
     try:
         subprocess.check_output([path, '--list-tools'])
