@@ -228,6 +228,55 @@ write timestamp and TTL. You can retrieve the per-field timestamp or TTL using d
     SELECT TTL(addr.street) FROM person WHERE pk = 1;
     -- Returns the remaining TTL in seconds for addr.street
 
+.. _select-distinct:
+
+Selecting distinct partitions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``DISTINCT`` keyword makes the query return one row per partition instead of one row per CQL row.
+Use it to list the partition keys in a table, or to read the static columns of each partition.
+
+For example::
+
+    CREATE TABLE test (k int, c int, v int, PRIMARY KEY (k, c));
+    INSERT INTO test (k, c, v) VALUES (1, 1, 1);
+    INSERT INTO test (k, c, v) VALUES (2, 1, 2);
+    INSERT INTO test (k, c, v) VALUES (2, 2, 2);
+    INSERT INTO test (k, c, v) VALUES (3, 1, 3);
+    INSERT INTO test (k, c, v) VALUES (3, 2, 3);
+    INSERT INTO test (k, c, v) VALUES (3, 3, 3);
+
+    SELECT k FROM test;
+
+    //  k
+    // ---
+    //  1
+    //  2
+    //  2
+    //  3
+    //  3
+    //  3
+
+    SELECT DISTINCT k FROM test;
+
+    //  k
+    // ---
+    //  1
+    //  2
+    //  3
+
+A ``SELECT DISTINCT`` query has the following restrictions:
+
+- The selection can include only partition key columns and static columns. You cannot use ``DISTINCT`` to
+  get the unique values of a clustering column or a regular column.
+- If the query is not restricted to specific partitions, the selection must include all the partition key columns.
+- The ``WHERE`` clause can restrict only partition key columns.
+- ``PER PARTITION LIMIT`` is not allowed.
+- ``GROUP BY`` on clustering columns is not allowed.
+
+.. note:: Unlike Cassandra, ScyllaDB does not allow a ``SELECT DISTINCT`` query to filter on static columns.
+   See `#10354 <https://github.com/scylladb/scylladb/issues/10354>`_.
+
 .. _where-clause:
 
 The ``WHERE`` clause
