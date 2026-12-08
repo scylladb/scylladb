@@ -200,6 +200,12 @@ public:
     virtual future<std::optional<file>> open_non_populating_component(const sstable& sst, component_type type) {
         return make_ready_future<std::optional<file>>();
     }
+    // Opens a component for reading like open_component() does, but without
+    // the object storage page cache (see bypass_disk_cache). Returns nothing
+    // if open_component() opens the component without the cache.
+    virtual future<std::optional<file>> open_uncached_component(const sstable& sst, component_type type) {
+        return make_ready_future<std::optional<file>>();
+    }
     virtual future<data_sink> make_data_or_index_sink(sstable& sst, component_type type) = 0;
     // Reads the byte range [offset, offset + len) of the component - through
     // the object storage page cache, for a keyspace with the 'disk_cache'
