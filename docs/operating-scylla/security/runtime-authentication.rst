@@ -19,11 +19,20 @@ Procedure
 
        authenticator:  com.scylladb.auth.TransitionalAuthenticator
 
-#. Run the :doc:`nodetool drain </operating-scylla/nodetool-commands/drain>` command (ScyllaDB stops listening to its connections from the client and other nodes).
+#. Restart the nodes one by one to apply the effect. Perform the following steps on one node at a time,
+   and move to the next node only after the current node is up and running:
 
-#. Restart the nodes one by one to apply the effect.
+   #. Run the :doc:`nodetool drain </operating-scylla/nodetool-commands/drain>` command on the node
+      (ScyllaDB stops listening to its connections from the client and other nodes).
 
-   .. include:: /rst_include/scylla-commands-restart-index.rst
+   #. Restart the node.
+
+      .. include:: /rst_include/scylla-commands-restart-index.rst
+
+   #. Verify that the node is up and has returned to the cluster (its status is ``UN``) using
+      :doc:`nodetool status </operating-scylla/nodetool-commands/status>`.
+
+   See :doc:`Rolling Restart Procedure </operating-scylla/procedures/config-change/rolling-restart>` for details.
 
 #. Login over the maintenance socket and create an authenticated user with strong password.
 
