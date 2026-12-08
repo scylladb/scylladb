@@ -25,7 +25,8 @@ Note that sharing the stack trace as part of your support ticket or Github issue
 Install Debug Binary files
 --------------------------
 
-Install the Debug binaries according to your OS distribution
+Install the Debug binaries according to your OS distribution. The version of the Debug binaries must be the same as
+the version of the installed ``scylla-server`` package. The following commands install the matching version:
 
 .. tabs::
 
@@ -33,13 +34,13 @@ Install the Debug binaries according to your OS distribution
 
       .. code-block:: none
 
-         yum install scylla-debuginfo
+         yum install scylla-debuginfo-$(rpm -q --qf '%{VERSION}-%{RELEASE}' scylla-server)
 
    .. group-tab:: DEB based distributions
 
       .. code-block:: none
 
-         apt-get install scylla-server-dbg
+         apt-get install scylla-server-dbg=$(dpkg-query -W -f='${Version}' scylla-server)
 
 
 Validate the debug binary file name
