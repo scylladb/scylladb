@@ -1866,8 +1866,13 @@ async def test_tombstone_gc_no_resurrection_full_repair_demotes_repaired(manager
         await manager.api.set_logger_level(s.ip_addr, 'compaction', 'debug')
 
     key = 42
-    await cql.run_async(f"INSERT INTO {ks}.test (pk, c) VALUES ({key}, 1) USING TIMESTAMP 1")
-    await insert_keys(cql, ks, 1000, 3000)
+    # Every replica has to hold each write before the flush that follows it. A replica that
+    # applies a write late puts it in the next sstable, so on that replica A and C differ in
+    # size and don't land in one bucket.
+    def write(stmt):
+        return cql.run_async(SimpleStatement(stmt, consistency_level=ConsistencyLevel.ALL))
+    await write(f"INSERT INTO {ks}.test (pk, c) VALUES ({key}, 1) USING TIMESTAMP 1")
+    await asyncio.gather(*[write(f"INSERT INTO {ks}.test (pk, c) VALUES ({k}, {k})") for k in range(1000, 3000)])
     for s in servers:
         await manager.api.flush_keyspace(s.ip_addr, ks)
     await manager.api.tablet_repair(servers[0].ip_addr, ks, "test", "all", incremental_mode='incremental')
@@ -1876,12 +1881,12 @@ async def test_tombstone_gc_no_resurrection_full_repair_demotes_repaired(manager
     # holds a key on each side of T's key in token order. Both hold two tombstones, so that
     # they have the same size and land in one bucket.
     key_below, key_above = _keys_around(key)
-    await cql.run_async(f"DELETE FROM {ks}.test USING TIMESTAMP 2 WHERE pk = {key}")
-    await cql.run_async(f"DELETE FROM {ks}.test USING TIMESTAMP 2 WHERE pk = {key_above}")
+    await write(f"DELETE FROM {ks}.test USING TIMESTAMP 2 WHERE pk = {key}")
+    await write(f"DELETE FROM {ks}.test USING TIMESTAMP 2 WHERE pk = {key_above}")
     for s in servers:
         await manager.api.flush_keyspace(s.ip_addr, ks)
-    await cql.run_async(f"DELETE FROM {ks}.test USING TIMESTAMP 2 WHERE pk = {key_below}")
-    await cql.run_async(f"DELETE FROM {ks}.test USING TIMESTAMP 2 WHERE pk = {key_above}")
+    await write(f"DELETE FROM {ks}.test USING TIMESTAMP 2 WHERE pk = {key_below}")
+    await write(f"DELETE FROM {ks}.test USING TIMESTAMP 2 WHERE pk = {key_above}")
     for s in servers:
         await manager.api.flush_keyspace(s.ip_addr, ks)
     # Make T GC-eligible (T.deletion_time < repair_time).
