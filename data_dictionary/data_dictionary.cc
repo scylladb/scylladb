@@ -8,6 +8,7 @@
 
 #include <ranges>
 #include "data_dictionary.hh"
+#include "schema_change_generation.hh"
 #include "cql3/description.hh"
 #include "data_dictionary/consistency_config_options.hh"
 #include "impl.hh"
@@ -27,6 +28,16 @@
 #include "locator/abstract_replication_strategy.hh"
 
 namespace data_dictionary {
+
+static thread_local uint64_t schema_change_generation_counter = 0;
+
+schema_change_generation current_schema_change_generation() noexcept {
+    return schema_change_generation(schema_change_generation_counter);
+}
+
+schema_change_generation next_schema_change_generation() noexcept {
+    return schema_change_generation(++schema_change_generation_counter);
+}
 
 schema_ptr
 table::schema() const {
