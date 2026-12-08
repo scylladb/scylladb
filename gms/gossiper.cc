@@ -862,6 +862,12 @@ future<> gossiper::force_remove_endpoint(inet_address endpoint, permit_id pid) {
         auto permit = co_await gossiper.lock_endpoint(endpoint, pid);
 
         pid = permit.id();
+        // The state can be gone by the time the lock is taken, for example when a
+        // node leaves. evict_from_membership() dereferences the state.
+        if (!gossiper.get_endpoint_state_ptr(endpoint)) {
+            logger.debug("Force remove node {}: no gossip state, nothing to remove", endpoint);
+            co_return;
+        }
         try {
             co_await gossiper.remove_endpoint(endpoint, pid);
             co_await gossiper.evict_from_membership(endpoint, pid);

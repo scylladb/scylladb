@@ -314,6 +314,7 @@ add_scylla_test(combined_tests
     error_injection_test.cc
     extensions_test.cc
     filtering_test.cc
+    gossiper_test.cc
     group0_cmd_merge_test.cc
     group0_test.cc
     index_with_paging_test.cc
