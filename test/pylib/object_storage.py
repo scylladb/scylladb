@@ -10,6 +10,7 @@ Classes, factory functions, and shared pytest fixtures used by
 test/cluster/object_store/ and test/cqlpy/ tests.
 """
 
+import contextlib
 import logging
 import os
 import urllib.parse
@@ -26,6 +27,7 @@ import requests
 
 from test.pylib.host_registry import HostRegistry
 from test.pylib.s3mock_server import S3MockServer, create_bucket, create_conf
+from test.pylib.skip_types import skip_env
 
 
 @dataclass
@@ -159,6 +161,27 @@ class S3Server:
 
 # Keep the old name as an alias for backward compatibility
 S3_Server = S3Server
+
+
+@contextlib.contextmanager
+def server_faults(storage: Storage, rule: dict):
+    """Fails the requests to the test bucket of storage that rule matches,
+    until the block ends. The rule is armed in the test server, Labaz (see
+    its docs/faults.md), and applies to this bucket only."""
+    control = f'{storage.address}/__labaz/faults'
+    # A server without the control path refuses it; any other failure is the
+    # test setup's, and fails the test.
+    r = requests.get(control, timeout=10)
+    if 400 <= r.status_code < 500:
+        skip_env(f'{storage} takes no faults')
+    r.raise_for_status()
+    group = storage.bucket_name
+    rules = [{**rule, 'bucket': storage.bucket_name, 'group': group}]
+    requests.post(control, json={'rules': rules}, timeout=10).raise_for_status()
+    try:
+        yield
+    finally:
+        requests.delete(control, params={'group': group}, timeout=10).raise_for_status()
 
 
 class S3MockWrapper(S3Server):

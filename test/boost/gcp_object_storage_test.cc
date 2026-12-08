@@ -341,10 +341,9 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_download_source_short_range, local_gc
 // count that follows it. The object is one byte-range chunk plus a little, so the
 // first GET names a strict sub-range.
 SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_download_source_whole_object_reply, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
-#ifndef SCYLLA_ENABLE_ERROR_INJECTION
-    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
-    co_return;
-#endif
+    if (!needs_fault_injection(*this)) {
+        co_return;
+    }
     auto& c = client();
     auto name = make_name();
     constexpr size_t object_size = 8*1024*1024 + 1024;
@@ -352,10 +351,7 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_download_source_whole_object_reply, l
     objects_to_delete.emplace_back(name);
     co_await create_object_of_size(c, bucket, name, object_size);
 
-    utils::get_local_injector().enable("gcp_source_whole_object_reply");
-    auto disable = seastar::defer([] () noexcept {
-        utils::get_local_injector().disable("gcp_source_whole_object_reply");
-    });
+    co_await arm(*this, "whole_object_reply", R"("method": "GET", "action": "ignore-range", "count": null)");
     try {
         auto is = seastar::input_stream<char>(c.create_download_source(bucket, name));
         while (!(co_await is.read()).empty()) {
@@ -371,13 +367,11 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_download_source_whole_object_reply, l
 }
 
 // A reply that carried the whole object instead of the range delivers the right
-// number of bytes from offset zero, so no byte count can tell it apart. Only
-// error injection can produce one -- fake-gcs answers the range it was asked for.
+// number of bytes from offset zero, so no byte count can tell it apart.
 SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_readable_file_whole_object_reply, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
-#ifndef SCYLLA_ENABLE_ERROR_INJECTION
-    testlog.debug("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
-    co_return;
-#endif
+    if (!needs_fault_injection(*this)) {
+        co_return;
+    }
     auto& c = client();
     auto name = make_name();
     constexpr size_t object_size = 8192;
@@ -389,10 +383,7 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_readable_file_whole_object_reply, loc
     auto buf = temporary_buffer<char>::aligned(f.memory_dma_alignment(), 4096);
 
     testlog.info("A whole-object reply to a strict sub-range must fail");
-    utils::get_local_injector().enable("gcp_client_whole_object_reply");
-    auto disable_whole = seastar::defer([] () noexcept {
-        utils::get_local_injector().disable("gcp_client_whole_object_reply");
-    });
+    co_await arm(*this, "whole_object_reply", R"("method": "GET", "action": "ignore-range", "count": null)");
     try {
         co_await f.dma_read(0, buf.get_write(), buf.size());
         BOOST_ERROR("a whole-object reply to a sub-range should not have produced a successful read");
@@ -886,10 +877,9 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_read_in_parallel, local_gcs_wrapper, 
     auto f = create_file_for_seekable_source(std::move(source));
     auto total = total_size(written);
 
-    utils::get_local_injector().enable("gcp_storage_stall_requests", true);
-    auto def = defer([]() noexcept {
-        utils::get_local_injector().disable("gcp_storage_stall_requests");
-    });
+    if (takes_faults()) {
+        co_await arm(*this, "stall", R"("action": "delay", "delay_ms": 150)");
+    }
 
     auto read_file = [&]() -> future<std::tuple<seastar::input_stream<char>, size_t>> {
         std::vector<temporary_buffer<char>> bufs;
@@ -1059,10 +1049,9 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_metrics_across_config_update, local_g
     // Hold a request in flight: the client's gate, which its close() waits on,
     // cannot be closed while it runs, so the replaced client stays alive and
     // the window this test is about stays open.
-    utils::get_local_injector().enable("gcp_storage_stall_requests", true);
-    auto stop_stalling = defer([]() noexcept {
-        utils::get_local_injector().disable("gcp_storage_stall_requests");
-    });
+    if (env.takes_faults()) {
+        co_await arm(env, "stall", R"("action": "delay", "delay_ms": 150)");
+    }
     auto stalled = client->object_exists(sstables::object_name(env.bucket, name));
     BOOST_REQUIRE(!stalled.available());
 

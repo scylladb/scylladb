@@ -17,8 +17,7 @@ from cassandra.query import SimpleStatement, ConsistencyLevel
 from test.pylib.rest_client import ScyllaMetricsClient
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
-from test.pylib.object_storage import format_tuples, keyspace_options
-from test.cqlpy.rest_api import scylla_inject_error
+from test.pylib.object_storage import format_tuples, keyspace_options, server_faults
 from test.cluster.test_alternator import alternator_config, get_alternator, unique_table_name
 from test.cluster.test_config import wait_for_config
 from test.cluster.util import new_test_keyspace, wait_for_token_ring_and_group0_consistency
@@ -315,7 +314,7 @@ async def test_memtable_flush_retries(manager: ScyllaClusterManager, tmpdir, obj
         res = cql.execute(f"SELECT * FROM {ks}.test;")
         rows = {x.name: x.value for x in res}
 
-        with scylla_inject_error(cql, "s3_client_fail_authorization"):
+        with server_faults(object_storage, {'status': 403, 'count': None}):
             print(f'Flush keyspace')
             flush = asyncio.create_task(manager.api.flush_keyspace(server.ip_addr, ks))
             print(f'Wait few seconds')

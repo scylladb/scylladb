@@ -450,15 +450,11 @@ public:
                                 _bucket, _object_name, pos, _size, int(rep._status)));
                     }
                     verify_reply_offset(_bucket, _object_name, pos, rep);
-                    auto status = rep._status;
-                    utils::get_local_injector().inject("gcp_client_whole_object_reply", [&status] {
-                        status = seastar::http::reply::status_type::ok;
-                    });
                     // 200 means the reply carries the whole object rather than the
                     // range, and copying its first to_read bytes would give the right
                     // count from the wrong offset. A request that already covers the
                     // whole object is answered this way legitimately.
-                    if (status == seastar::http::reply::status_type::ok && (pos != 0 || to_read != _size)) {
+                    if (rep._status == seastar::http::reply::status_type::ok && (pos != 0 || to_read != _size)) {
                         throw storage_io_error(EIO, fmt::format("Read of {}:{} answered the whole object for the {} bytes asked for at offset {}"
                             , _bucket, _object_name, to_read, pos
                         ));
@@ -665,10 +661,6 @@ utils::gcp::storage::client::impl::send_with_retry(const std::string& path, cons
 
             std::exception_ptr eptr;
             try {
-                // TODO: rename the fault injection point to something more generic
-                if (utils::get_local_injector().enter("s3_client_fail_authorization")) {
-                    throw httpd::unexpected_status_error(status_type::unauthorized);
-                }
                 co_await handler(rep, _in);
             } catch (...) {
                 eptr = std::current_exception();
@@ -677,8 +669,6 @@ utils::gcp::storage::client::impl::send_with_retry(const std::string& path, cons
                 co_await coroutine::return_exception_ptr(std::move(eptr));
             }
         };
-
-        co_await utils::get_local_injector().inject("gcp_storage_stall_requests", std::chrono::milliseconds(150));
 
         object_storage_retry_strategy retry_strategy(10,10ms,10000ms, as);
         co_return co_await rest::simple_send(_client, req, wrapped_handler, &retry_strategy, as);
@@ -1123,17 +1113,13 @@ future<temporary_buffer<char>> utils::gcp::storage::client::object_data_source::
                     }
                     // Before anything is committed, like the length checks below.
                     verify_reply_offset(_bucket, _object_name, s.position, rep);
-                    auto status = rep._status;
-                    utils::get_local_injector().inject("gcp_source_whole_object_reply", [&status] {
-                        status = status_type::ok;
-                    });
                     // Before reading, because read_entire_stream() below accumulates
                     // whatever arrives into the shared buffers, past the memory lease
                     // taken for to_read. 200 means the reply carries the whole object,
                     // which for a Data file is gigabytes, starting at offset zero rather
                     // than at s.position. A request that already covers the whole
                     // object is answered this way legitimately.
-                    if (status == status_type::ok && (s.position != 0 || to_read != _size)) {
+                    if (rep._status == status_type::ok && (s.position != 0 || to_read != _size)) {
                         throw storage_io_error(EIO, fmt::format("Read of {}:{} answered the whole object for the {} bytes asked for at offset {} of {}",
                                 _bucket, _object_name, to_read, s.position, _size));
                     }
