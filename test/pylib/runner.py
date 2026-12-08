@@ -306,26 +306,59 @@ def scale_timeout(build_mode: str) -> Callable[[int | float], int | float]:
 type ClusterFactory = Callable[[_pytest.nodes.Node, str], AbstractAsyncContextManager[ScyllaCluster]]
 
 
+def coverage_enabled(config: pytest.Config, build_mode: str, suite_config: TestSuiteConfig | None) -> bool:
+    """Whether profiles of instrumented binaries run for the suite should be routed to its coverage dir.
+
+    Any mode can be instrumented (`configure.py --coverage`), so besides the coverage mode itself,
+    route the profiles of every mode coverage was requested for.
+    """
+    if suite_config is None or not suite_config.cfg.get("coverage", True):
+        return False
+    options = config.option
+    return build_mode == "coverage" or (options.coverage and (not options.coverage_modes or build_mode in options.coverage_modes))
+
+
+@pytest.fixture(scope="module")
+def coverage_env(request: pytest.FixtureRequest, build_mode: str, suite_log_dir: pathlib.Path) -> dict[str, str]:
+    """Environment routing the coverage profile of an instrumented process started for the current suite."""
+    suite_config = get_params_stash(node=request.node)[TEST_SUITE]
+
+    if coverage_enabled(request.config, build_mode, suite_config):
+        # Set the coverage data from each instrumented object to use the same file (and merged into it with locking)
+        # as long as we don't need test specific coverage data, this looks sufficient. The benefit of doing this in
+        # this way is that the storage will not be bloated with coverage files (each can weigh 10s of MBs so for several
+        # thousands of tests it can easily reach 10 of GBs)
+        # ref: https://clang.llvm.org/docs/SourceBasedCodeCoverage.html#running-the-instrumented-program
+        return {"LLVM_PROFILE_FILE": str(coverage_dir(suite_log_dir) / suite_config.name / "%m.profraw")}
+    return {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def route_coverage_profiles(coverage_env: dict[str, str]) -> Generator[None]:
+    """Route the profiles of instrumented binaries the tests run themselves (e.g. Scylla tools).
+
+    Processes inheriting the environment pick it up as is; ones started with an explicit environment
+    have to add test.llvm_profile_env() to it.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        for name, value in coverage_env.items():
+            mp.setenv(name, value)
+        yield
+
+
 @pytest.fixture(scope="module")
 def testpy_cluster_factory(request: pytest.FixtureRequest,
                            build_mode: str,
                            suite_log_dir: pathlib.Path,
                            scylla_binary: str,
+                           coverage_env: dict[str, str],
                            testpy_logger: logging.Logger) -> ClusterFactory:
     """A factory of Scylla clusters configured for the current suite and build mode."""
     suite_config = get_params_stash(node=request.node)[TEST_SUITE]
     options = request.config.option
 
     # environment variables that should be the base of all processes running in this suit
-    base_env = {}
-
-    if options.coverage and (build_mode in options.coverage_modes) and bool(suite_config.cfg.get("coverage", True)):
-        # Set the coverage data from each instrumented object to use the same file (and merged into it with locking)
-        # as long as we don't need test specific coverage data, this looks sufficient. The benefit of doing this in
-        # this way is that the storage will not be bloated with coverage files (each can weigh 10s of MBs so for several
-        # thousands of tests it can easily reach 10 of GBs)
-        # ref: https://clang.llvm.org/docs/SourceBasedCodeCoverage.html#running-the-instrumented-program
-        base_env["LLVM_PROFILE_FILE"] = str(coverage_dir(suite_log_dir) / suite_config.name / "%m.profraw")
+    base_env = dict(coverage_env)
 
     @asynccontextmanager
     async def cluster_for_test(node: _pytest.nodes.Node, test_name: str) -> AsyncGenerator[ScyllaCluster]:
@@ -437,9 +470,13 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
     # Run stuff just once for the main pytest process (not in xdist workers).
     if not is_xdist_worker:
+        modes = get_modes_to_run(session.config)
+        options = session.config.option
         prepare_environment(
             tempdir_base=temp_dir,
-            modes=get_modes_to_run(session.config),
+            modes=modes,
+            # The modes test.py processes the coverage of after the run.
+            coverage_modes=[mode for mode in modes if options.coverage and (not options.coverage_modes or mode in options.coverage_modes)],
             gather_metrics=gather_metrics,
             save_log_on_success=session.config.getoption("--save-log-on-success"),
             toxiproxy_byte_limit= session.config.getoption("--byte-limit"),
@@ -912,9 +949,14 @@ def prepare_dir(dirname: pathlib.Path, pattern: str, save_log_on_success: bool) 
 def prepare_dirs(tempdir_base: pathlib.Path,
                  modes: list[str],
                  gather_metrics: bool,
+                 coverage_modes: list[str],
                  save_log_on_success: bool = False) -> None:
     setup_cgroup(gather_metrics)
     prepare_dir(tempdir_base, "*.log", save_log_on_success)
+    if coverage_modes:
+        # Even with --save-log-on-success: a run that produces no coverage would leave an earlier run's reports in place.
+        for report in tempdir_base.glob("test_coverage*"):
+            report.unlink()
     prepare_dir(tempdir_base/ PYTEST_TESTS_LOGS_FOLDER, "*.log", save_log_on_success)
     for directory in ['report', 'ldap_instances']:
         full_path_directory = tempdir_base / directory
@@ -992,10 +1034,11 @@ async def start_3rd_party_services(tempdir_base: pathlib.Path, toxiproxy_byte_li
 
 def prepare_environment(tempdir_base: pathlib.Path,
                         modes: list[str],
+                        coverage_modes: list[str],
                         gather_metrics: bool,
                         save_log_on_success: bool,
                         toxiproxy_byte_limit: int) -> None:
-    prepare_dirs(tempdir_base, modes, gather_metrics, save_log_on_success=save_log_on_success)
+    prepare_dirs(tempdir_base, modes, gather_metrics, coverage_modes, save_log_on_success=save_log_on_success)
     start_3rd_party_services(tempdir_base=tempdir_base, toxiproxy_byte_limit=toxiproxy_byte_limit)
 
 

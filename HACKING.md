@@ -391,9 +391,16 @@ Instruct `configure.py` to generate build files for `coverage` mode:
 
     $ ./configure.py --mode=coverage
 
+or for the CMake build:
+
+    $ ./configure.py --use-cmake --mode=coverage
+
+Any other mode can be instrumented too, with both build systems, by adding `--coverage`
+(e.g. `./configure.py --mode=dev --coverage`); see `docs/dev/code-coverage.md`.
+
 Build the tests you want to run, then run them via `test.py` (important!):
 
-    $ ./test.py --mode=coverage [...]
+    $ ./test.py --mode=coverage --coverage-report [...]
 
 Alternatively, you can run individual tests via `./scripts/coverage.py --run`.
 

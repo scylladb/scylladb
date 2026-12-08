@@ -97,8 +97,8 @@ import humanfriendly
 import treelib
 
 from scripts import coverage
-from test import ALL_MODES, HOST_ID, TOP_SRC_DIR, path_to, DEBUG_MODES, SANITIZE_MODE
-from test.pylib import coverage_utils
+from test import ALL_MODES, BUILD_DIR, HOST_ID, TOP_SRC_DIR, path_to, use_traditional_build, DEBUG_MODES, SANITIZE_MODE
+from test.pylib import coverage_utils, lcov_utils
 from test.pylib.runner import drop_disabled_tests
 from test.pylib.util import LogPrefixAdapter, get_configured_modes, palette
 
@@ -238,6 +238,9 @@ def parse_cmd_line() -> argparse.Namespace:
                              "The lcov files can eventually be used for generating coverage reports")
     parser.add_argument("--coverage-mode",action = 'append', type = str, dest = "coverage_modes",
                         help = "Collect and process coverage only for the modes specified. implies: --coverage, default: All built modes")
+    parser.add_argument("--coverage-report", action = 'store_true',
+                        help = "Also generate an html coverage report (scripts/coverage.py) for every mode coverage "
+                               "is collected for. Implies: --coverage")
     parser.add_argument("--coverage-keep-raw",action = 'store_true',
                         help = "Do not delete llvm raw profiles when processing coverage reports.")
     parser.add_argument("--coverage-keep-indexed",action = 'store_true',
@@ -303,6 +306,8 @@ def parse_cmd_line() -> argparse.Namespace:
                  'import os; print(len(os.sched_getaffinity(0)))']))
         args.jobs = ThreadsCalculator(args.modes, args.threads_multiplier).get_number_of_threads(nr_cpus)
 
+    if args.coverage_report:
+        args.coverage = True
     if not args.coverage_modes and args.coverage:
         args.coverage_modes = list(args.modes)
         if not args.coverage_modes:
@@ -492,11 +497,17 @@ async def main() -> int:
         print(palette.fail("No tests were collected. Please check the test names and modes you provided, as well as"
                            "the test markers if you used the '--markers' option."
                            "Alternatively you can check with --list option if there any errors."))
-    if 'coverage' in options.modes:
-        coverage.generate_coverage_report(
-            str(coverage_utils.coverage_dir(pathlib.Path(options.tmpdir) / "coverage")),
-            path_to("coverage", "test"),
-        )
+    if options.coverage_report:
+        for mode in options.coverage_modes:
+            def suite_build_dir(suite: str) -> str:
+                # path_to() takes the path of a file: the cmake build puts the mode
+                # directory between the suite's directory and the file name.
+                return os.path.dirname(path_to(mode, "test", suite, "combined_tests"))
+            coverage.generate_coverage_report(
+                str(coverage_utils.coverage_dir(pathlib.Path(options.tmpdir) / mode)),
+                path_to(mode, "test"),
+                suite_build_dir = suite_build_dir,
+            )
 
     if options.coverage:
         await process_coverage(options)
@@ -514,8 +525,12 @@ async def process_coverage(options):
     concurrency = max(int(multiprocessing.cpu_count() * 0.75), 1)
     logger.info(f"Processing coverage information for modes: {modes_for_coverage}, using {concurrency} cpus")
     semaphore = asyncio.Semaphore(concurrency)
-    build_paths = [pathlib.Path(f"build/{mode}") for mode in modes_for_coverage]
-    paths_for_id_search = [bp / p for bp, p in itertools.product(build_paths, ["scylla", "test", "seastar"])]
+    paths_for_id_search = [path_to(mode, p) for mode, p in itertools.product(modes_for_coverage, ["scylla", "seastar"])]
+    for mode in modes_for_coverage:
+        if use_traditional_build():
+            paths_for_id_search.append(path_to(mode, "test"))
+        else: # cmake puts the mode directory below each suite's directory
+            paths_for_id_search.extend(BUILD_DIR.glob(f"test/*/{ALL_MODES[mode]}"))
     logger.info("Getting binary ids for coverage conversion...")
     files_to_ids_map = await coverage_utils.get_binary_ids_map(paths = paths_for_id_search,
                                                                filter = coverage_utils.PROFILED_ELF_TYPES,
@@ -722,6 +737,9 @@ async def process_coverage(options):
         modes_trace_files[mode] = target_trace_file
         logger.info(f"Done consolidating trace files for mode {mode} - time: {humanfriendly.format_timespan(stat.data.time)}.")
     #5. create one consolidated file with all trace information
+    if not modes_trace_files:
+        logger.warning("No coverage trace files were produced, skipping the reports.")
+        return
     logger.info(f"Consolidating all trace files for this run.")
     start_time = time.time()
     target_trace_file = pathlib.Path(options.tmpdir) / "test_coverage.info"
@@ -745,6 +763,10 @@ async def process_coverage(options):
     proc = await asyncio.create_subprocess_shell(f"lcov --list --rc lcov_branch_coverage=1 {options.tmpdir}/test_coverage.info  2>/dev/null >> {options.tmpdir}/test_coverage_report.txt")
     await proc.wait()
     logger.info(f"Done creating textual report. ({options.tmpdir}/test_coverage_report.txt)")
+
+    cobertura_report = pathlib.Path(options.tmpdir) / "test_coverage.cobertura.xml"
+    lcov_utils.LcovFile(target_trace_file).write_cobertura(cobertura_report)
+    logger.info(f"Done creating the Cobertura report for SonarQube. ({cobertura_report})")
     total_processing_time = time.time() - total_processing_time
     ROOT_NODE.data.time = total_processing_time
 
