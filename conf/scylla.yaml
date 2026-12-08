@@ -102,7 +102,8 @@ seed_provider:
 # If you set broadcast_address, then you can set listen_address to 0.0.0.0.
 listen_address: localhost
 
-# Address to broadcast to other Scylla nodes
+# Address that this node publishes to other Scylla nodes, that is, the
+# address other nodes use to contact this node.
 # Leaving this blank will set it to the same value as listen_address
 # broadcast_address: 1.2.3.4
 
@@ -268,7 +269,8 @@ batch_size_fail_threshold_in_kb: 1024
 # that do not have vnodes enabled.
 # initial_token:
 
-# RPC address to broadcast to drivers and other Scylla nodes. This cannot
+# RPC address that this node publishes to drivers and other Scylla nodes,
+# that is, the address clients use to contact this node. This cannot
 # be set to 0.0.0.0. If left blank, this will be set to the value of
 # rpc_address. If rpc_address is set to 0.0.0.0, broadcast_rpc_address must
 # be set.
