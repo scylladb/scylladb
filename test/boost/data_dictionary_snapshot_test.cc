@@ -15,6 +15,7 @@
 #include "cql3/statements/raw/parsed_statement.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
+#include "db/config.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "index/secondary_index_manager.hh"
 #include "replica/database.hh"
@@ -359,6 +360,96 @@ SEASTAR_TEST_CASE(test_snapshot_exception_names_changed_table) {
         BOOST_REQUIRE_EXCEPTION(db.find_schema("ks1", "t1"), schema_changed_since_snapshot, [] (const schema_changed_since_snapshot& ex) {
             return std::string_view(ex.what()).find("table ks1.t1") != std::string_view::npos;
         });
+    });
+}
+
+static future<> with_udf_enabled(std::function<void(cql_test_env&)> func) {
+    auto db_cfg_ptr = make_shared<db::config>();
+    auto& db_cfg = *db_cfg_ptr;
+    db_cfg.enable_user_defined_functions({true}, db::config::config_source::CommandLine);
+    db_cfg.experimental_features({db::experimental_features_t::feature::UDF}, db::config::config_source::CommandLine);
+    return do_with_cql_env_thread(std::move(func), db_cfg_ptr);
+}
+
+static void create_function(cql_test_env& e, std::string_view name, std::string_view body) {
+    e.execute_cql(fmt::format("CREATE OR REPLACE FUNCTION {}(i int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE lua AS '{}'", name, body)).get();
+}
+
+// Replacing a user function invalidates a snapshot that resolved it, but not one
+// that resolved only other functions.
+SEASTAR_TEST_CASE(test_snapshot_throws_on_replaced_function) {
+    return with_udf_enabled([] (cql_test_env& e) {
+        create_tables(e);
+        create_function(e, "ks1.f", "return i");
+        create_function(e, "ks1.g", "return i");
+        auto snapshot = e.data_dictionary().take_snapshot();
+        auto db = snapshot.get();
+        prepare_with(e, db, "SELECT ks1.f(v) FROM ks1.t1");
+        prepare_with(e, db, "SELECT ks1.g(v) FROM ks1.t1");
+
+        create_function(e, "ks1.f", "return i + 1");
+
+        BOOST_REQUIRE_EXCEPTION(prepare_with(e, db, "SELECT ks1.f(v) FROM ks1.t1"), schema_changed_since_snapshot,
+                [] (const schema_changed_since_snapshot& ex) {
+            return std::string_view(ex.what()).find("functions named ks1.f") != std::string_view::npos;
+        });
+        BOOST_REQUIRE_THROW(snapshot.validate(), schema_changed_since_snapshot);
+        prepare_with(e, db, "SELECT ks1.g(v) FROM ks1.t1");
+
+        auto new_snapshot = e.data_dictionary().take_snapshot();
+        prepare_with(e, new_snapshot.get(), "SELECT ks1.f(v) FROM ks1.t1");
+        new_snapshot.validate();
+    });
+}
+
+SEASTAR_TEST_CASE(test_snapshot_throws_on_dropped_function) {
+    return with_udf_enabled([] (cql_test_env& e) {
+        create_tables(e);
+        create_function(e, "ks1.f", "return i");
+        auto snapshot = e.data_dictionary().take_snapshot();
+        auto db = snapshot.get();
+        prepare_with(e, db, "SELECT ks1.f(v) FROM ks1.t1");
+
+        e.execute_cql("DROP FUNCTION ks1.f").get();
+
+        BOOST_REQUIRE_THROW(prepare_with(e, db, "SELECT ks1.f(v) FROM ks1.t1"), schema_changed_since_snapshot);
+        BOOST_REQUIRE_THROW(snapshot.validate(), schema_changed_since_snapshot);
+    });
+}
+
+// A function created after a snapshot failed to find it didn't exist when the
+// snapshot was taken.
+SEASTAR_TEST_CASE(test_snapshot_throws_on_created_function) {
+    return with_udf_enabled([] (cql_test_env& e) {
+        create_tables(e);
+        auto snapshot = e.data_dictionary().take_snapshot();
+        auto db = snapshot.get();
+        BOOST_REQUIRE_THROW(prepare_with(e, db, "SELECT ks1.f(v) FROM ks1.t1"), exceptions::invalid_request_exception);
+        snapshot.validate();
+
+        create_function(e, "ks1.f", "return i");
+
+        BOOST_REQUIRE_THROW(prepare_with(e, db, "SELECT ks1.f(v) FROM ks1.t1"), schema_changed_since_snapshot);
+        BOOST_REQUIRE_THROW(snapshot.validate(), schema_changed_since_snapshot);
+    });
+}
+
+// Replacing a function an aggregate uses rewrites the aggregate, so a snapshot
+// that resolved the aggregate is invalidated even though it never looked up the
+// function by name.
+SEASTAR_TEST_CASE(test_snapshot_throws_on_aggregate_whose_function_was_replaced) {
+    return with_udf_enabled([] (cql_test_env& e) {
+        create_tables(e);
+        e.execute_cql("CREATE FUNCTION ks1.sf(state int, v int) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return state + v'").get();
+        e.execute_cql("CREATE AGGREGATE ks1.agg(int) SFUNC sf STYPE int INITCOND 0").get();
+        auto snapshot = e.data_dictionary().take_snapshot();
+        auto db = snapshot.get();
+        prepare_with(e, db, "SELECT ks1.agg(v) FROM ks1.t1");
+
+        e.execute_cql("CREATE OR REPLACE FUNCTION ks1.sf(state int, v int) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return state + v + 1'").get();
+
+        BOOST_REQUIRE_THROW(prepare_with(e, db, "SELECT ks1.agg(v) FROM ks1.t1"), schema_changed_since_snapshot);
+        BOOST_REQUIRE_THROW(snapshot.validate(), schema_changed_since_snapshot);
     });
 }
 
