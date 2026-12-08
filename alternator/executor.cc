@@ -2569,7 +2569,11 @@ future<executor::request_return_type> executor::commit_table_creation(
         if (auto ks = _proxy.data_dictionary().try_find_keyspace(keyspace_name)) {
             ksm = ks->metadata();
         } else {
-            ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
+            try {
+                ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
+            } catch (const exceptions::configuration_exception& e) {
+                co_return api_error::validation(fmt::format("Cannot create table '{}': {}", table_name, e.what()));
+            }
         }
         locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
         const auto& topo = _proxy.local_db().get_token_metadata().get_topology();
