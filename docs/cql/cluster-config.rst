@@ -321,6 +321,18 @@ Available options
        maintain, so that allocations do not have to reclaim memory synchronously. Must be ``0`` or
        greater; a value above the shard's memory is capped at it. ``0`` disables background
        reclaiming. Default: ``60``.
+   * - ``enforce_rack_list``
+     - boolean
+     - ``CLUSTER``
+     - Require every tablet keyspace to use rack lists. ``CREATE KEYSPACE`` turns a numeric
+       replication factor into a rack list, ``ALTER KEYSPACE`` cannot change a numeric replication
+       factor, a keyspace cannot be migrated from vnodes to tablets, and a node refuses to start
+       while a tablet keyspace has a numeric replication factor. Setting it to ``true`` is rejected
+       while such a keyspace exists or a keyspace is being migrated to tablets. ``= NULL`` is
+       rejected. A new cluster stores ``true``. A cluster upgraded from a version without the
+       option stores ``false`` when every node is upgraded, and uses ``false`` until then. The
+       ``enforce_rack_list`` option in ``scylla.yaml`` is ignored. See
+       :ref:`Enforcing Rack-List Replication <keyspace-rf-rack-valid-to-enforce-rack-list>`.
 
 .. _cql-cluster-config-yaml-options:
 

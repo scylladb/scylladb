@@ -79,8 +79,8 @@ Keyspace and table configuration
   If the keyspace has materialized views or secondary indexes, or the
   ``rf_rack_valid_keyspaces`` option is enabled, the migration refuses to
   start unless the keyspace is RF-rack-valid. Migration with the
-  ``enforce_rack_list`` option enabled is not currently supported. Check the
-  Limitations section below for more details.
+  ``enforce_rack_list`` option enabled, the default in a new cluster, is not
+  currently supported. Check the Limitations section below for more details.
 * All tables, materialized views and secondary indexes in the keyspace should
   have ``tombstone_gc`` mode set to ``repair`` to prevent tombstone garbage
   collection from running during migration. For guidance, see
@@ -96,11 +96,12 @@ Limitations
 
 The current migration procedure has the following limitations:
 
-* Clusters with the ``enforce_rack_list`` option enabled are not yet
-  supported: the migrated keyspace would keep its numeric replication factors,
-  which the option rejects. Disable the option, run the migration, convert the
-  replication factors to rack lists with ``ALTER KEYSPACE``, then enable it
-  again.
+* Clusters with the ``enforce_rack_list`` option enabled, as new clusters
+  have it, are not yet supported: the migrated keyspace would keep its numeric
+  replication factors, which the option rejects. Disable the option with
+  ``ALTER CLUSTER WITH enforce_rack_list = false``, run the migration, convert
+  the replication factors to rack lists with ``ALTER KEYSPACE``, then enable it
+  again with ``ALTER CLUSTER WITH enforce_rack_list = true``.
 
 * **Limited schema changes** during the migration. Creating tables, views, or
   indexes, dropping the migrating keyspace, and dropping its last table are
@@ -166,6 +167,13 @@ Procedure
    The ``--no-continue`` option deletes the local snapshots of backup tasks.
    Otherwise, these snapshots would keep a copy of the pre-migration SSTables
    on disk throughout the migration, as resharding rewrites all SSTables.
+
+#. If the ``enforce_rack_list`` option is enabled, as it is in a new cluster, disable it (see
+   `Limitations`_):
+
+   .. code-block:: cql
+
+      ALTER CLUSTER WITH enforce_rack_list = false;
 
 #. Prepare the keyspace for migration:
 
@@ -410,6 +418,15 @@ Procedure
          t2      converging   2176      2048
          t3      converged    2048      -
 
+#. If you disabled the ``enforce_rack_list`` option, convert the replication factors of the
+   keyspace to rack lists with the procedure of
+   :ref:`conversion to rack list replication factor <conversion-to-rack-list-rf>`, then enable
+   the option again:
+
+   .. code-block:: cql
+
+      ALTER CLUSTER WITH enforce_rack_list = true;
+
 #. If you suspended ScyllaDB Manager in the first step, resume it:
 
    .. code-block:: console
@@ -642,6 +659,13 @@ following:
    .. code-block:: console
 
       nodetool migrate-to-tablets finalize <keyspace>
+
+#. If you disabled the ``enforce_rack_list`` option for the migration (see
+   `Limitations`_), enable it again:
+
+   .. code-block:: cql
+
+      ALTER CLUSTER WITH enforce_rack_list = true;
 
 #. If you suspended ScyllaDB Manager before starting the migration, resume it:
 
