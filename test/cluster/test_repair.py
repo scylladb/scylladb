@@ -1516,3 +1516,91 @@ async def test_repair_pulls_missing_rows_from_local_dc(manager: ScyllaClusterMan
 
         res = await cql.run_async(f"SELECT pk, mutation_fragment_kind FROM MUTATION_FRAGMENTS({ks}.tbl)", host=host1)
         assert {r.pk for r in res if r.mutation_fragment_kind == 'clustering row'} == expected_pks
+
+
+@pytest.mark.parametrize("case", ["default", "one_holder", "feature_off"])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_repair_relay_across_dcs(manager: ScyllaClusterManager, case):
+    """Repair with the remote DCs synced through a relay converges.
+
+    Three DCs of two nodes, RF 2 per DC, repair from node1 in dc1. Writes are
+    rejected on chosen nodes so that node1 misses rows, a remote DC holds rows
+    on one member only, and a whole remote DC misses rows. Cases:
+    - default: the master logs relay pushes;
+    - one_holder: only one dc2 member has the rows, so the master pulls all of
+      them from it and the relay copies them to the other member;
+    - feature_off: one node does not know the option, so it cannot be set and
+      the relay is not used.
+    Afterwards every node has every row, it received each row it missed once,
+    and a repair without the relay finds nothing to move.
+    """
+    cfg = {'tablets_mode_for_new_keyspaces': 'disabled'}
+    cmdline = ["--smp", "1", "--hinted-handoff-enabled", "0", "--logger-log-level", "repair=debug",
+               "--logger-log-level", "cluster_config_manager=debug"]
+    nodes = []
+    for dc in ("dc1", "dc2", "dc3"):
+        for rack in ("r1", "r2"):
+            node_cfg = dict(cfg)
+            # The first node, so the cluster never enables the feature; a node without
+            # an enabled feature cannot join.
+            if case == "feature_off" and (dc, rack) == ("dc1", "r1"):
+                node_cfg["error_injections_at_startup"] = [{"name": "suppress_features", "value": "CLUSTER_CONFIG_REPAIR_RELAY_ROWS_ACROSS_DCS"}]
+            nodes.append(await manager.server_add(config=node_cfg, cmdline=cmdline, property_file={"dc": dc, "rack": rack}))
+    n1, n2, n3, n4, n5, n6 = nodes
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, nodes, time.time() + 60)
+    if case == "feature_off":
+        with pytest.raises(Exception, match="not yet supported"):
+            await cql.run_async("ALTER CLUSTER WITH repair_relay_rows_across_dcs = true")
+    else:
+        await set_cluster_config(manager, cql, nodes, hosts, "repair_relay_rows_across_dcs", "true")
+
+    nr_rows = 30
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 2, 'dc2': 2, 'dc3': 2}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY, v int)")
+        stmt = cql.prepare(f"INSERT INTO {ks}.tbl (pk, v) VALUES (?, ?)")
+        stmt.consistency_level = ConsistencyLevel.QUORUM
+
+        async def write_without(rejecting, first):
+            for n in rejecting:
+                await manager.api.enable_injection(n.ip_addr, "database_apply", False, parameters={"ks_name": ks, "cf_name": "tbl", "what": "throw"})
+            await asyncio.gather(*[cql.run_async(stmt, [pk, pk]) for pk in range(first, first + nr_rows)])
+            for n in rejecting:
+                await manager.api.disable_injection(n.ip_addr, "database_apply")
+
+        if case == "one_holder":
+            stmt.consistency_level = ConsistencyLevel.ONE
+            await write_without([n1, n2, n3, n5, n6], 0)
+            expected = set(range(nr_rows))
+        else:
+            # node1 and one dc2 member miss rows; dc2 misses rows as a whole; node1 and one dc3 member miss rows.
+            await write_without([n1, n3], 0)
+            await write_without([n3, n4], nr_rows)
+            await write_without([n1, n5], 2 * nr_rows)
+            expected = set(range(3 * nr_rows))
+
+        async def received_rows():
+            return sum([(await manager.metrics.query(n.ip_addr)).get("scylla_repair_rx_row_nr") or 0 for n in nodes])
+
+        log = await manager.server_open_log(n1.server_id)
+        mark = await log.mark()
+        rx_before = await received_rows()
+        await manager.api.repair(n1.ip_addr, ks, "tbl")
+        if case == "feature_off":
+            assert not await log.grep(r"relay_put_row_diff: relay=", from_mark=mark)
+        else:
+            assert await log.grep(r"relay_put_row_diff: relay=", from_mark=mark)
+
+        # Six node misses of nr_rows rows each, fewer if a write reached a rejecting node late.
+        assert await received_rows() - rx_before <= 6 * nr_rows
+
+        for host in hosts:
+            res = await cql.run_async(f"SELECT pk, mutation_fragment_kind FROM MUTATION_FRAGMENTS({ks}.tbl)", host=host)
+            assert {r.pk for r in res if r.mutation_fragment_kind == 'clustering row'} == expected
+
+        if case != "feature_off":
+            await set_cluster_config(manager, cql, nodes, hosts, "repair_relay_rows_across_dcs", "false")
+        before = sum([(await manager.metrics.query(n.ip_addr)).get("scylla_repair_rx_row_nr") or 0 for n in nodes])
+        await manager.api.repair(n1.ip_addr, ks, "tbl")
+        after = sum([(await manager.metrics.query(n.ip_addr)).get("scylla_repair_rx_row_nr") or 0 for n in nodes])
+        assert after == before

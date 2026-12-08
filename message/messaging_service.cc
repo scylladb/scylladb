@@ -829,6 +829,11 @@ static constexpr unsigned do_get_rpc_client_idx(messaging_verb verb) {
     case messaging_verb::WAIT_FOR_SNAPSHOT_TRANSFER:
     case messaging_verb::SYNC_RAFT_GROUP_CONFIG:
     case messaging_verb::TRUNCATE_STRONGLY_CONSISTENT_TABLET:
+    case messaging_verb::REPAIR_RELAY_GET_FULL_ROW_HASHES:
+    case messaging_verb::REPAIR_GET_FULL_ROW_HASHES_FOR:
+    case messaging_verb::REPAIR_RELAY_PUT_ROW_DIFF:
+    case messaging_verb::REPAIR_PUT_ROW_DIFF_FOR:
+    case messaging_verb::REPAIR_GET_ROW_DIFF_FOR:
         return 1;
     case messaging_verb::CLIENT_ID:
     case messaging_verb::MUTATION:
