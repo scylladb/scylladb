@@ -507,8 +507,8 @@ public:
             uint64_t offset, temporary_buffer<char> data) override;
     virtual void note_cached_page_read(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, uint64_t size) noexcept override;
-    virtual future<bool> put_copied_page(sstables::sstable_id sst, sstables::component_type component,
-            uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) override;
+    virtual std::unique_ptr<copied_pages_writer> make_copied_pages_writer(sstables::sstable_id sst,
+            sstables::component_type component) override;
     virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id sst, sstables::component_type component,
             uint64_t from, size_t max_pages) override;
     virtual std::unique_ptr<page_cursor> read_pages(sstables::sstable_id sst, sstables::component_type component,
@@ -679,11 +679,15 @@ private:
     // Applies the mutation to its table's memtable if there is memory for it
     // now, without waiting for memory, and returns whether it did.
     future<bool> apply_if_memory(const mutation& m);
-    // Implements put_page() and put_copied_page(): writes the page's last
-    // hit only if one is given. Returns whether it wrote the page - which it
+    class copied_pages_writer_impl;
+    // Counts a page which is cached, whose hits row was written - which
+    // put_page() and copied_pages_writer do for each page they write.
+    void count_cached_page(sstables::sstable_id sst, const sstring& component_name, uint64_t offset, uint64_t size,
+            std::optional<db_clock::time_point> last_hit);
+    // Implements put_page(). Returns whether it wrote the page - which it
     // doesn't when there is no memory for it, for example.
     future<bool> do_put_page(sstables::sstable_id sst, sstables::component_type component,
-            uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit);
+            uint64_t offset, temporary_buffer<char> data);
     // Whether the given page's key is at the given position, or before it,
     // in the order in which the hand passes the pages.
     static bool at_or_before(const hand_position& pos, int16_t shard, utils::UUID sstable, std::string_view component, int64_t offset);

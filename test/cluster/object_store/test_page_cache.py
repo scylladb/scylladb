@@ -1271,7 +1271,8 @@ async def test_compaction_cache_errors(manager: ScyllaClusterManager, object_sto
     '''A failure to find which data of the compacted sstables was cached
     doesn't fail the compaction, which then copies nothing to the cache - nor
     does a failure to copy the pages of its output to the cache, nor a
-    failure to copy the pages of a flush which caches its pages.'''
+    failure to copy the pages of a flush which caches its pages, nor a
+    failure to add the sstables to which the flush copied its pages.'''
     # One shard: the line which the cache logs when the option of a table
     # changes is logged by shard 0, so that every shard has the new value
     # after it is logged.
@@ -1319,6 +1320,17 @@ async def test_compaction_cache_errors(manager: ScyllaClusterManager, object_sto
         assert cached_pages(cql) == []
         assert await page_cache_metric(manager, server, 'errors', {'operation': 'flush'}) > 0
         await manager.api.disable_injection(server.ip_addr, 'object_storage_page_cache_put_page')
+
+        # Check that so does a flush which fails to add the sstables to which
+        # it copied its pages.
+        errors = await page_cache_metric(manager, server, 'errors', {'operation': 'flush'})
+        await manager.api.enable_injection(server.ip_addr, 'object_storage_page_cache_copy_finish', one_shot=False)
+        data[27] = 'flushed again'
+        await cql.run_async(f"UPDATE {ks}.test SET v = 'flushed again' WHERE p = 27")
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+        await manager.api.disable_injection(server.ip_addr, 'object_storage_page_cache_copy_finish')
+        assert cached_pages(cql) == []
+        assert await page_cache_metric(manager, server, 'errors', {'operation': 'flush'}) > errors
         assert scan(cql, ks) == data
 
 

@@ -8,6 +8,8 @@
 
 // Tests for the object storage page cache.
 
+#include <filesystem>
+#include <set>
 #include <boost/test/unit_test.hpp>
 
 #undef SEASTAR_TESTING_MAIN
@@ -19,6 +21,7 @@
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
+#include <seastar/util/closeable.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/util/memory-data-sink.hh>
 #include <seastar/util/memory-data-source.hh>
@@ -157,6 +160,24 @@ static temporary_buffer<char> make_page(char fill, size_t size = 4096) {
     temporary_buffer<char> buf(size);
     std::fill_n(buf.get_write(), size, fill);
     return buf;
+}
+
+// Copies pages of the sstable's Data component to the cache, with the given
+// last hit, through a copied_pages_writer - as compaction and caching on
+// flush do: "count" pages of 4096 bytes filled with "fill", the first at
+// "first", and each one after the previous one. Returns how many of them
+// were cached.
+static size_t copy_pages(db::object_storage_page_cache_table& cache, sstables::sstable_id sst, uint64_t first, size_t count,
+        char fill, std::optional<db_clock::time_point> last_hit) {
+    auto writer = cache.make_copied_pages_writer(sst, Data);
+    BOOST_REQUIRE(writer);
+    auto close_writer = deferred_close(*writer);
+    size_t cached = 0;
+    for (size_t i = 0; i < count; i++) {
+        cached += writer->put(first + i * 4096, make_page(fill), last_hit).get();
+    }
+    writer->finish().get();
+    return cached;
 }
 
 struct expected_page {
@@ -1294,9 +1315,7 @@ SEASTAR_TEST_CASE(test_page_cache_stops_caching_never_hit_pages_far_over_limit) 
         auto sst = new_sstable_id();
         // Half again as many pages as the limit holds, all hit.
         const size_t pages = limit / 4096 * 3 / 2;
-        for (size_t i = 0; i < pages; i++) {
-            BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-        }
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', db_clock::now()), pages);
         auto put_never_hit = [&] (uint64_t offset, char c) {
             cache.put_page(sst, Data, offset, make_page(c)).get();
             return cache.get_pages(sst, Data, offset, offset + 4096, 1, no_hits).get().size() == 1;
@@ -1310,9 +1329,9 @@ SEASTAR_TEST_CASE(test_page_cache_stops_caching_never_hit_pages_far_over_limit) 
         BOOST_REQUIRE(!put_never_hit(offset, 'c'));
         BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 1);
         BOOST_REQUIRE_EQUAL(cache.get_stats().unwritten_pages, 0);
-        BOOST_REQUIRE(!cache.put_copied_page(sst, Data, offset, make_page('d'), std::nullopt).get());
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, offset, 1, 'd', std::nullopt), 0);
         BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 2);
-        BOOST_REQUIRE(cache.put_copied_page(sst, Data, offset, make_page('e'), db_clock::now()).get());
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, offset, 1, 'e', db_clock::now()), 1);
         check_pages(cache.get_pages(sst, Data, offset, offset + 4096, 1, no_hits).get(), {{offset, 'e'}});
 
         // Check that once the hand evicted enough pages, pages which were
@@ -1344,9 +1363,7 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_only_never_hit_pages_while_they_overflo
         // isn't cached. These are more than the cache must evict, but fewer
         // than a quarter of it.
         const size_t hit_pages = limit / 4096 * 86 / 100;
-        for (size_t i = 0; i < hit_pages; i++) {
-            BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-        }
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, hit_sst, 0, hit_pages, 'a', db_clock::now()), hit_pages);
         cache.recount_cache().get();
         uint64_t offset = 0;
         while (cache.cached_bytes() <= limit + limit / 10) {
@@ -1387,9 +1404,7 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_a_quarter_without_overflow) {
         // fifth of the limit: more than the cache must evict, but less than
         // a quarter of it, and not 10% over its limit.
         const size_t hit_pages = limit_pages * 85 / 100;
-        for (size_t i = 0; i < hit_pages; i++) {
-            BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-        }
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, hit_sst, 0, hit_pages, 'a', db_clock::now()), hit_pages);
         cache.recount_cache().get();
         for (size_t i = 0; i < limit_pages / 5; i++) {
             cache.put_page(never_hit_sst, Data, i * 4096, make_page('b')).get();
@@ -1421,9 +1436,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_counts_pages_cached_since_its_histogram) 
         // pass chooses its cutoff - and then pages which were never hit,
         // more than a quarter of the cache, but not 10% over its limit.
         const size_t hit_pages = limit_pages * 6 / 10;
-        for (size_t i = 0; i < hit_pages; i++) {
-            BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-        }
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, hit_sst, 0, hit_pages, 'a', db_clock::now()), hit_pages);
         cache.recount_cache().get();
         for (size_t i = 0; i < limit_pages * 45 / 100; i++) {
             cache.put_page(never_hit_sst, Data, i * 4096, make_page('b')).get();
@@ -1457,9 +1470,7 @@ static void check_pass_counts_added_never_hit_pages(cql_test_env& env, std::func
     auto hit_sst = ids[0];
     auto never_hit_sst = ids[1];
     const size_t hit_pages = limit_pages * 6 / 10;
-    for (size_t i = 0; i < hit_pages; i++) {
-        BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-    }
+    BOOST_REQUIRE_EQUAL(copy_pages(cache, hit_sst, 0, hit_pages, 'a', db_clock::now()), hit_pages);
     cache.recount_cache().get();
     add_never_hit_pages(cache, never_hit_sst, limit_pages * 45 / 100);
     BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
@@ -1528,9 +1539,7 @@ SEASTAR_TEST_CASE(test_page_cache_copy_skips_never_hit_pages_far_over_limit) {
         const uint64_t limit = small_shard_limit();
         // Half again as many pages as the limit holds, all hit.
         auto full_sst = new_sstable_id();
-        for (size_t i = 0; i < limit / 4096 * 3 / 2; i++) {
-            BOOST_REQUIRE(cache.put_copied_page(full_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-        }
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, full_sst, 0, limit / 4096 * 3 / 2, 'a', db_clock::now()), limit / 4096 * 3 / 2);
         BOOST_REQUIRE_GT(cache.cached_bytes(), limit + limit / 10);
         // Shard 1 caches 3 pages of another sstable: one hit, one never hit,
         // and one never hit without its row.
@@ -1538,7 +1547,7 @@ SEASTAR_TEST_CASE(test_page_cache_copy_skips_never_hit_pages_far_over_limit) {
         smp::submit_to(1, [&env, sst] {
             return seastar::async([&env, sst] {
                 db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited(), remembered_hits());
-                BOOST_REQUIRE(cache.put_copied_page(sst, Data, 0, make_page('b'), db_clock::now()).get());
+                BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, 1, 'b', db_clock::now()), 1);
                 cache.put_page(sst, Data, 4096, make_page('c')).get();
                 cache_page_without_row(env, sst, 8192);
             });
@@ -1638,9 +1647,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_bytes_changed_during_it) {
         // over its limit, as it does below - so the pages cached during the
         // pass are cached with a hit, as compaction copies them.
         auto put_hit = [&] (sstables::sstable_id sst, size_t pages) {
-            for (size_t i = 0; i < pages; i++) {
-                BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-            }
+            BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', db_clock::now()), pages);
         };
         auto hit1 = new_sstable_id();
         auto hit2 = new_sstable_id();
@@ -1744,14 +1751,13 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_least_recently_hit) {
         auto sst = new_sstable_id();
         const size_t pages = limit / 4096 * 3 / 2;
         const size_t half = pages / 2;
-        for (size_t i = 0; i < pages; i++) {
-            cache.put_page(sst, Data, i * 4096, make_page('a')).get();
-        }
-        // Hit the second half of the pages, and a while later the first half.
+        // Pages of the second half were last hit an hour ago, and pages of
+        // the first half a second ago. Their ages are in different buckets
+        // of the histogram (a bucket spans a factor of 2^(1/4), about 1.19)
+        // however long the test takes.
         auto start = db_clock::now();
-        cache.get_pages(sst, Data, half * 4096, pages * 4096, pages, sstables::populate_disk_cache::yes).get();
-        sleep(std::chrono::milliseconds(50)).get();
-        cache.get_pages(sst, Data, 0, half * 4096, pages, sstables::populate_disk_cache::yes).get();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, half, 'a', start - std::chrono::seconds(1)), half);
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, half * 4096, pages - half, 'a', start - std::chrono::hours(1)), pages - half);
         // The histogram of the pages' hits, from which the hand chooses
         // which pages to evict, is built when the node starts.
         cache.recount_cache().get();
@@ -1768,12 +1774,11 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_least_recently_hit) {
         BOOST_REQUIRE_GT(cache.get_stats().capacity_evictions, 0);
         BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, 0);
         // Check that the eviction age is about how long ago the second half
-        // was hit: at least the 50 ms between the hits, less the precision of
-        // the histogram (a bucket spans a factor of 2^(1/4), about 1.19), and
+        // was hit: at least an hour, less the precision of the histogram, and
         // at most the time since the second half was hit.
         auto age = cache.eviction_age();
-        BOOST_REQUIRE_GE(age, std::chrono::milliseconds(40));
-        BOOST_REQUIRE_LE(age, db_clock::now() - start);
+        BOOST_REQUIRE_GE(age, std::chrono::minutes(50));
+        BOOST_REQUIRE_LE(age, db_clock::now() - start + std::chrono::hours(1));
     });
 }
 
@@ -1824,9 +1829,7 @@ SEASTAR_TEST_CASE(test_page_cache_flushed_page_last_hit) {
         // several sstables, and the first ones were cached - although the
         // count doesn't describe them.
         auto flushed = new_sstable_id();
-        for (int i = 0; i < 4; i++) {
-            cache.put_copied_page(flushed, Data, i * 4096, make_page('f'), std::nullopt).get();
-        }
+        copy_pages(cache, flushed, 0, 4, 'f', std::nullopt);
         BOOST_REQUIRE(!cache.flushed_page_last_hit());
         cache.evict_sstable(flushed).get();
 
@@ -1834,10 +1837,8 @@ SEASTAR_TEST_CASE(test_page_cache_flushed_page_last_hit) {
         auto now = db_clock::now();
         auto old_hit = now - std::chrono::days(10);
         auto recent_hit = now - std::chrono::hours(1);
-        cache.put_copied_page(sst, Data, 0, make_page('a'), old_hit).get();
-        for (int i = 1; i < 4; i++) {
-            cache.put_copied_page(sst, Data, i * 4096, make_page('b'), recent_hit).get();
-        }
+        copy_pages(cache, sst, 0, 1, 'a', old_hit);
+        copy_pages(cache, sst, 4096, 3, 'b', recent_hit);
         cache.recount_cache().get();
         // Check that a flushed page is evicted after the page which was hit
         // longest ago, a quarter of the cache, and before the other pages.
@@ -1873,9 +1874,7 @@ SEASTAR_TEST_CASE(test_page_cache_estimate_of_pages_copied_as_never_hit) {
         }
         // Check that reading pages which a flush cached as never hit, as it
         // does in an empty cache, isn't estimated to miss at any size.
-        for (int i = 1; i <= 4; i++) {
-            cache.put_copied_page(sst, Data, i * 4096, make_page('f'), std::nullopt).get();
-        }
+        copy_pages(cache, sst, 4096, 4, 'f', std::nullopt);
         BOOST_REQUIRE(!cache.flushed_page_last_hit());
         BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, 4096, 5 * 4096, 100, sstables::populate_disk_cache::yes).get().size(), 4);
         for (size_t i = 0; i < sizes; i++) {
@@ -2136,9 +2135,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_pages_cached_in_its_batch) {
         // over its limit, as it does below - so the pages cached during the
         // pass are cached with a hit, as compaction copies them.
         auto put_hit = [&] (sstables::sstable_id sst, size_t pages) {
-            for (size_t i = 0; i < pages; i++) {
-                BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-            }
+            BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', db_clock::now()), pages);
         };
         // Cache pages of several sstables, hit them, and cache them twice
         // more, so the cache seems larger than its limit although it holds
@@ -2204,9 +2201,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_pages_cached_during_fetch) {
         // over its limit, as it does below - so the pages cached during the
         // pass are cached with a hit, as compaction copies them.
         auto put_hit = [&] (sstables::sstable_id sst, size_t pages) {
-            for (size_t i = 0; i < pages; i++) {
-                BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-            }
+            BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', db_clock::now()), pages);
         };
         // Cache pages of several sstables, hit them, and cache them twice
         // more, so the cache seems larger than its limit although it holds
@@ -2508,9 +2503,7 @@ SEASTAR_TEST_CASE(test_page_cache_third_pass_keeps_hit_pages_when_never_hit_page
         for (size_t i = 0; i < never_hit_pages; i++) {
             cache.put_page(never_hit_sst, Data, i * 4096, make_page('a')).get();
         }
-        for (size_t i = 0; i < hit_pages; i++) {
-            BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('b'), db_clock::now()).get());
-        }
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, hit_sst, 0, hit_pages, 'b', db_clock::now()), hit_pages);
         BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
         BOOST_REQUIRE_LE(cache.cached_bytes(), limit + limit / 10);
 
@@ -2855,7 +2848,7 @@ SEASTAR_TEST_CASE(test_page_cache_evict_sstable_while_hand_evicts_its_page) {
             cache.put_page(sst, Data, i * 4096, make_page('a')).get();
         }
         auto other_sst = new_sstable_id();
-        BOOST_REQUIRE(cache.put_copied_page(other_sst, Data, 0, make_page('b'), db_clock::now()).get());
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, other_sst, 0, 1, 'b', db_clock::now()), 1);
 
         // Pause the hand between the deletions of the first page it evicts,
         // and evict the sstable meanwhile.
@@ -3066,9 +3059,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_without_hit_filter) {
         const uint64_t limit = small_shard_limit();
         const size_t pages = limit / 4096 * 3 / 2;
         auto sst = new_sstable_id();
-        for (size_t i = 0; i < pages; i++) {
-            BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-        }
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', db_clock::now()), pages);
         const auto allocation = "object_storage_page_cache_hit_filter_allocation";
         auto& injector = utils::get_local_injector();
         injector.enable(allocation);
@@ -3547,9 +3538,7 @@ SEASTAR_TEST_CASE(test_page_cache_eviction_keeps_rows_without_size) {
         auto sst = new_sstable_id();
         // Pages which were hit, which are cached also far over the limit.
         const size_t pages = limit / 4096 * 3 / 2;
-        for (size_t i = 0; i < pages; i++) {
-            BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
-        }
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', db_clock::now()), pages);
         cache.evict_if_needed().get();
 
         std::set<int64_t> cached;
@@ -3653,7 +3642,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_keeps_row_of_page_cached_again) {
             injector.enable(injection, false);
             auto eviction = paused_operation(injection, cache.evict_if_needed());
             wait_for_injection(injection);
-            BOOST_REQUIRE(cache.put_copied_page(evicted, Data, 0, make_page('b'), db_clock::now()).get());
+            BOOST_REQUIRE_EQUAL(copy_pages(cache, evicted, 0, 1, 'b', db_clock::now()), 1);
             injector.disable(injection);
             eviction.get();
             // Check that the page kept its row, with its size.
@@ -3974,7 +3963,7 @@ BOOST_AUTO_TEST_CASE(test_pages_covering) {
 class fake_page_cache : public sstables::object_storage_page_cache {
 public:
     std::map<std::pair<sstables::component_type, uint64_t>, sstring> pages;
-    // The last hits of the pages, which put_copied_page() sets.
+    // The last hits of the pages, which a copied_pages_writer sets.
     std::map<std::pair<sstables::component_type, uint64_t>, std::optional<db_clock::time_point>> last_hits;
     // The cached 4 KiB Data pages of other sstables, by their offsets, with
     // their last hits - which only get_page_hits() returns.
@@ -4021,10 +4010,40 @@ public:
     virtual void note_cached_page_read(sstables::sstable_id, sstables::component_type, uint64_t, uint64_t) noexcept override {
         cached_page_reads++;
     }
-    virtual future<bool> put_copied_page(sstables::sstable_id sst, sstables::component_type component,
-            uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) override {
+    // Caches a page with the given last hit, as the writer below does.
+    future<> put_page_with_hit(sstables::sstable_id sst, sstables::component_type component,
+            uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) {
         last_hits[{component, offset}] = last_hit;
-        return put_page(sst, component, offset, std::move(data)).then([] { return true; });
+        return put_page(sst, component, offset, std::move(data));
+    }
+    // Caches the pages when it finishes, as the cache's writer does.
+    class writer : public copied_pages_writer {
+        fake_page_cache& _cache;
+        sstables::sstable_id _sst;
+        sstables::component_type _component;
+        std::vector<std::tuple<uint64_t, temporary_buffer<char>, std::optional<db_clock::time_point>>> _pages;
+    public:
+        writer(fake_page_cache& cache, sstables::sstable_id sst, sstables::component_type component)
+            : _cache(cache), _sst(sst), _component(component) {}
+        virtual future<bool> put(uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) override {
+            if (_cache.fail_puts) {
+                return make_exception_future<bool>(std::runtime_error("fake_page_cache: put failed"));
+            }
+            _pages.emplace_back(offset, std::move(data), last_hit);
+            return make_ready_future<bool>(true);
+        }
+        virtual future<> finish() override {
+            for (auto& [offset, data, last_hit] : _pages) {
+                co_await _cache.put_page_with_hit(_sst, _component, offset, std::move(data), last_hit);
+            }
+        }
+        virtual future<> close() noexcept override {
+            return make_ready_future<>();
+        }
+    };
+    virtual std::unique_ptr<copied_pages_writer> make_copied_pages_writer(sstables::sstable_id sst,
+            sstables::component_type component) override {
+        return std::make_unique<writer>(*this, sst, component);
     }
     virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id sst, sstables::component_type component,
             uint64_t from, size_t max_pages) override {
@@ -5220,7 +5239,8 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_file_forwards_size) {
 }
 
 // get_page_hits() returns the cached pages from an offset, with their sizes
-// and last hits, and put_copied_page() caches a page with a given last hit.
+// and last hits, and a copied_pages_writer caches a page with a given last
+// hit.
 SEASTAR_TEST_CASE(test_page_cache_get_page_hits) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
@@ -5228,8 +5248,8 @@ SEASTAR_TEST_CASE(test_page_cache_get_page_hits) {
         auto copied_hit = db_clock::time_point(std::chrono::milliseconds(123456789));
         cache.put_page(sst, Data, 0, make_page('a')).get();
         cache.put_page(sst, Data, 4096, make_page('b', 100)).get();
-        cache.put_copied_page(sst, Data, 8192, make_page('c'), copied_hit).get();
-        cache.put_copied_page(sst, Data, 12288, make_page('d'), std::nullopt).get();
+        copy_pages(cache, sst, 8192, 1, 'c', copied_hit);
+        copy_pages(cache, sst, 12288, 1, 'd', std::nullopt);
         cache.put_page(sst, Index, 0, make_page('e')).get();
         cache.get_pages(sst, Data, 0, 4096, 100, sstables::populate_disk_cache::yes).get();
 
@@ -5261,6 +5281,114 @@ SEASTAR_TEST_CASE(test_page_cache_get_page_hits) {
 
 static const auto hit1 = db_clock::time_point(std::chrono::milliseconds(1000000));
 static const auto hit2 = db_clock::time_point(std::chrono::milliseconds(2000000));
+
+// The names of the files in the directory of one of the cache's tables.
+static std::set<std::string> table_files(replica::table& table) {
+    std::set<std::string> files;
+    auto& dir = std::get<data_dictionary::storage_options::local>(table.get_storage_options().value).dir;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.is_regular_file()) {
+            files.insert(entry.path().filename().string());
+        }
+    }
+    return files;
+}
+
+// A copied_pages_writer writes the pages which compaction and caching on
+// flush copy to the cache directly to sstables of the cache's tables - one
+// of pagecache and one of pagecache_hits - rather than through memtables
+// (see "Copies without memtables" in docs/dev/object_storage_page_cache.md).
+// The pages are cached only when it finishes; if it is closed before, none
+// are, and its sstables are deleted.
+SEASTAR_TEST_CASE(test_page_cache_copied_pages_writer) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        using cache_table = db::object_storage_page_cache_table;
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
+        auto& pages_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE);
+        auto& hits_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE_HITS);
+        // The sstables are counted, so compactions mustn't merge them.
+        pages_table.disable_auto_compaction().get();
+        hits_table.disable_auto_compaction().get();
+        auto memtable_partitions = [] (replica::table& table) {
+            size_t partitions = 0;
+            table.for_each_active_memtable([&] (replica::memtable& m) {
+                partitions += m.partition_count();
+            });
+            return partitions;
+        };
+        auto pages_sstables = pages_table.sstables_count();
+        auto hits_sstables = hits_table.sstables_count();
+        auto pages_files = table_files(pages_table);
+        auto hits_files = table_files(hits_table);
+        auto sst = new_sstable_id();
+
+        auto writer = cache.make_copied_pages_writer(sst, Data);
+        BOOST_REQUIRE(writer);
+        BOOST_REQUIRE(writer->put(0, make_page('a'), hit1).get());
+        BOOST_REQUIRE(writer->put(4096, make_page('b'), std::nullopt).get());
+        BOOST_REQUIRE(writer->put(8192, make_page('c', 100), hit2).get());
+        // Check that the pages aren't cached before the writer finishes, but
+        // are counted.
+        BOOST_REQUIRE(cache.get_pages(sst, Data, 0, 1 << 20, 100, no_hits).get().empty());
+        BOOST_REQUIRE(cache.get_page_hits(sst, Data, 0, 100).get().empty());
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 2 * 4096 + 100);
+        writer->finish().get();
+        writer->close().get();
+        // Check that the pages are cached, with their last hits.
+        check_pages(cache.get_pages(sst, Data, 0, 1 << 20, 100, no_hits).get(), {{0, 'a'}, {4096, 'b'}, {8192, 'c', 100}});
+        auto hits = cache.get_page_hits(sst, Data, 0, 100).get();
+        BOOST_REQUIRE_EQUAL(hits.size(), 3);
+        BOOST_REQUIRE(hits[0].last_hit == hit1);
+        BOOST_REQUIRE(!hits[1].last_hit);
+        BOOST_REQUIRE(hits[2].last_hit == hit2);
+        BOOST_REQUIRE_EQUAL(hits[2].size, 100);
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 2 * 4096 + 100);
+        // Check that they were written to one new sstable of each table,
+        // not to the memtables.
+        BOOST_REQUIRE_EQUAL(pages_table.sstables_count(), pages_sstables + 1);
+        BOOST_REQUIRE_EQUAL(hits_table.sstables_count(), hits_sstables + 1);
+        BOOST_REQUIRE_EQUAL(memtable_partitions(pages_table), 0);
+        BOOST_REQUIRE_EQUAL(memtable_partitions(hits_table), 0);
+
+        // Check that the pages of a writer which is closed without finishing
+        // aren't cached or counted, and that its sstables are deleted.
+        pages_files = table_files(pages_table);
+        hits_files = table_files(hits_table);
+        writer = cache.make_copied_pages_writer(sst, Index);
+        BOOST_REQUIRE(writer->put(0, make_page('d'), hit1).get());
+        writer->close().get();
+        BOOST_REQUIRE(cache.get_pages(sst, Index, 0, 1 << 20, 100, no_hits).get().empty());
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 2 * 4096 + 100);
+        BOOST_REQUIRE_EQUAL(pages_table.sstables_count(), pages_sstables + 1);
+        BOOST_REQUIRE_EQUAL(hits_table.sstables_count(), hits_sstables + 1);
+        BOOST_REQUIRE(table_files(pages_table) == pages_files);
+        BOOST_REQUIRE(table_files(hits_table) == hits_files);
+
+        // Check that a writer which writes no page adds no sstables.
+        writer = cache.make_copied_pages_writer(sst, Index);
+        writer->finish().get();
+        writer->close().get();
+        BOOST_REQUIRE_EQUAL(pages_table.sstables_count(), pages_sstables + 1);
+        BOOST_REQUIRE_EQUAL(hits_table.sstables_count(), hits_sstables + 1);
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+        // Check that when finishing fails after the sstables were written,
+        // the pages aren't cached or counted, and the sstables are deleted.
+        utils::get_local_injector().enable("object_storage_page_cache_copy_finish");
+        writer = cache.make_copied_pages_writer(sst, Index);
+        BOOST_REQUIRE(writer->put(0, make_page('e'), hit1).get());
+        BOOST_REQUIRE_THROW(writer->finish().get(), std::runtime_error);
+        utils::get_local_injector().disable("object_storage_page_cache_copy_finish");
+        writer->close().get();
+        BOOST_REQUIRE(cache.get_pages(sst, Index, 0, 1 << 20, 100, no_hits).get().empty());
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 2 * 4096 + 100);
+        BOOST_REQUIRE_EQUAL(pages_table.sstables_count(), pages_sstables + 1);
+        BOOST_REQUIRE_EQUAL(hits_table.sstables_count(), hits_sstables + 1);
+        BOOST_REQUIRE(table_files(pages_table) == pages_files);
+        BOOST_REQUIRE(table_files(hits_table) == hits_files);
+#endif
+    });
+}
 
 static void check_hotness(sstables::page_cache_hotness h, bool hot, std::optional<db_clock::time_point> last_hit = std::nullopt) {
     BOOST_REQUIRE_EQUAL(h.hot, hot);
@@ -5336,8 +5464,8 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_copies_hot_pages) {
     // The input's Data component is uncompressed, so it is cached in 4 KiB
     // pages: the page at 4096 was hit, and the one at 12288 was cached but
     // never hit.
-    cache.put_copied_page(test_sstable, Data, 4096, make_page('a'), hit1).get();
-    cache.put_copied_page(test_sstable, Data, 12288, make_page('b'), std::nullopt).get();
+    cache.put_page_with_hit(test_sstable, Data, 4096, make_page('a'), hit1).get();
+    cache.put_page_with_hit(test_sstable, Data, 12288, make_page('b'), std::nullopt).get();
     auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
     auto& input = compaction->add_input(test_sstable, nullptr, false);
     // Another input, with nothing cached.
@@ -5417,7 +5545,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_copies_blocks) {
     auto keys = sorted_keys(*s, 1);
     auto start = position_in_partition::for_partition_start();
     fake_page_cache cache;
-    cache.put_copied_page(test_sstable, Data, 0, make_page('a'), hit1).get();
+    cache.put_page_with_hit(test_sstable, Data, 0, make_page('a'), hit1).get();
     auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
     auto& input = compaction->add_input(test_sstable, nullptr, false);
     input.on_read(0, 4096).get();
@@ -5477,7 +5605,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_copies_block_of_hot_first_ro
     auto keys = sorted_keys(*s, 1);
     auto start = position_in_partition::for_partition_start();
     fake_page_cache cache;
-    cache.put_copied_page(test_sstable, Data, 0, make_page('a'), hit1).get();
+    cache.put_page_with_hit(test_sstable, Data, 0, make_page('a'), hit1).get();
     auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
     auto& input = compaction->add_input(test_sstable, nullptr, false);
     input.on_read(0, 4096).get();
@@ -5602,7 +5730,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_copies_mostly_hot_pages) {
     auto start = position_in_partition::for_partition_start();
     auto end = position_in_partition::after_all_clustered_rows();
     fake_page_cache cache;
-    cache.put_copied_page(test_sstable, Data, 0, make_page('a'), hit1).get();
+    cache.put_page_with_hit(test_sstable, Data, 0, make_page('a'), hit1).get();
     auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
     auto& input = compaction->add_input(test_sstable, nullptr, false);
     input.on_read(0, 4096).get();
@@ -5645,7 +5773,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_compressed_input) {
     {
         fake_page_cache cache;
         // The second chunk is cached.
-        cache.put_copied_page(test_sstable, Data, 1000, make_page('a', 1500), hit1).get();
+        cache.put_page_with_hit(test_sstable, Data, 1000, make_page('a', 1500), hit1).get();
         auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
         auto& input = compaction->add_input(test_sstable, &c, false);
         input.on_read(0, 16384).get();
@@ -5661,7 +5789,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_compressed_input) {
         fake_page_cache cache;
         // The first 4 KiB of the stored chunks are cached, which holds all
         // of them.
-        cache.put_copied_page(test_sstable, Data, 0, make_page('a', 4000), hit2).get();
+        cache.put_page_with_hit(test_sstable, Data, 0, make_page('a', 4000), hit2).get();
         auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
         auto& input = compaction->add_input(test_sstable, &c, true);
         input.on_read(0, 16384).get();
@@ -5683,7 +5811,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_index_intervals) {
     auto start = position_in_partition::for_partition_start();
     auto end = position_in_partition::after_all_clustered_rows();
     fake_page_cache cache;
-    cache.put_copied_page(test_sstable, Data, 4096, make_page('a'), hit1).get();
+    cache.put_page_with_hit(test_sstable, Data, 4096, make_page('a'), hit1).get();
     auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
     auto& input = compaction->add_input(test_sstable, nullptr, false);
     input.on_read(0, 10000).get();
@@ -5771,7 +5899,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_lookup_failure) {
     auto s = compaction_test_schema();
     auto keys = sorted_keys(*s, 1);
     fake_page_cache cache;
-    cache.put_copied_page(test_sstable, Data, 0, make_page('a'), hit1).get();
+    cache.put_page_with_hit(test_sstable, Data, 0, make_page('a'), hit1).get();
     cache.fail_gets = true;
     auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
     auto& input = compaction->add_input(test_sstable, nullptr, false);
@@ -5794,7 +5922,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_start) {
     auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
     compaction->start(inputs).get();
     BOOST_REQUIRE(compaction->nothing_cached());
-    cache.put_copied_page(test_sstable, Index, 0, make_page('a'), hit1).get();
+    cache.put_page_with_hit(test_sstable, Index, 0, make_page('a'), hit1).get();
     compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
     compaction->start(inputs).get();
     BOOST_REQUIRE(compaction->nothing_cached());
@@ -6179,7 +6307,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cache_compaction_hot_fragments_limited) {
     auto s = compaction_test_schema();
     auto keys = sorted_keys(*s, 1);
     fake_page_cache cache;
-    cache.put_copied_page(test_sstable, Data, 0, make_page('a'), hit1).get();
+    cache.put_page_with_hit(test_sstable, Data, 0, make_page('a'), hit1).get();
     auto compaction = make_lw_shared<sstables::page_cache_compaction>(cache, s);
     auto& input = compaction->add_input(test_sstable, nullptr, false);
     input.on_read(0, 4096).get();

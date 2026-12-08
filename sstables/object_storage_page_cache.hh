@@ -83,13 +83,38 @@ public:
     // as it counts the pages which put_page() caches.
     virtual void note_cached_page_read(sstable_id sst, component_type component, uint64_t offset, uint64_t size) noexcept = 0;
 
-    // Like put_page(), but for a page which compaction wrote with the data
-    // of pages that were cached (see object_storage_page_cache_compaction.hh):
-    // the page gets the last hit of those pages, so it is evicted when they
-    // would have been. Returns whether the page was cached: it isn't, for
-    // example, when the memory in which the cache is written is full.
-    virtual future<bool> put_copied_page(sstable_id sst, component_type component,
-            uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) = 0;
+    // Caches the pages of an sstable's component which a compaction wrote
+    // with the data of pages that were cached, or which a memtable flush
+    // caches (see object_storage_page_cache_compaction.hh). Each page gets
+    // the last hit of the pages whose data it holds, if any, so it is evicted
+    // when they would have been.
+    //
+    // A flush must not wait for the memory of memtables, which only flushes
+    // free - nor must a compaction, which a flush may wait for (see
+    // compaction_manager::maybe_wait_for_sstable_count_reduction()). So the
+    // pages aren't written through memtables, as those of put_page() are,
+    // but directly to sstables of the cache's tables, as they come, in
+    // offset order. They are cached only when finish() adds these sstables
+    // to the tables.
+    class copied_pages_writer {
+    public:
+        virtual ~copied_pages_writer() = default;
+        // Writes the page which starts at the given offset, after the pages
+        // written before it. Returns whether it will be cached: it isn't,
+        // for example, when the local disk is almost full.
+        virtual future<bool> put(uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) = 0;
+        // Caches the written pages. If it isn't called, or fails, none of
+        // them are cached.
+        virtual future<> finish() = 0;
+        // Should be called, and waited for, before the writer is destroyed:
+        // a writer which is destroyed without it deletes what it wrote in
+        // the background.
+        virtual future<> close() noexcept = 0;
+    };
+
+    // Returns a writer of the copied pages of the sstable's component - or
+    // nothing, if the cache stopped, and caches no more pages.
+    virtual std::unique_ptr<copied_pages_writer> make_copied_pages_writer(sstable_id sst, component_type component) = 0;
 
     // Returns which pages of the sstable's component are cached, and when
     // they were last hit: those whose start offset is at least "from", in

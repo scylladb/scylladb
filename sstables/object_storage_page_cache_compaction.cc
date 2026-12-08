@@ -738,7 +738,15 @@ class page_cache_compaction_sink_impl : public data_sink_impl {
         std::vector<temporary_buffer<char>> bufs;
     };
     std::deque<written_page> _written;
-    // Set after a failure to copy a page, after which no more are copied.
+    // Writes the copied pages, which are cached when the component ends.
+    // Made when the first page is copied, if the cache didn't stop.
+    std::unique_ptr<object_storage_page_cache::copied_pages_writer> _writer;
+    bool _writer_made = false;
+    // The pages which _writer will cache, and their bytes.
+    uint64_t _copied_pages = 0;
+    uint64_t _copied_bytes = 0;
+    // Set after a failure to copy a page, after which no more are copied,
+    // and none of the component's pages are cached.
     bool _failed = false;
 public:
     page_cache_compaction_sink_impl(data_sink sink, shared_ptr<page_cache_compaction_output> output, page_cache_hot_ranges& ranges,
@@ -775,6 +783,20 @@ public:
         }
         _ranges.set_all_decided();
         co_await copy_decided_pages();
+        if (_writer) {
+            if (!_failed) {
+                try {
+                    co_await _writer->finish();
+                    auto& stats = _output->cache().get_stats();
+                    bool flush = _output->is_flush();
+                    (flush ? stats.flush_copied_pages : stats.compaction_copied_pages) += _copied_pages;
+                    (flush ? stats.flush_copied_bytes : stats.compaction_copied_bytes) += _copied_bytes;
+                } catch (...) {
+                    stop_copying();
+                }
+            }
+            co_await _writer->close();
+        }
         co_await _sink.close();
     }
 
@@ -917,10 +939,15 @@ private:
             if (!hotness.hot || _failed) {
                 continue;
             }
-            auto& cache = _output->cache();
-            auto& stats = cache.get_stats();
-            bool flush = _output->is_flush();
             try {
+                if (!_writer_made) {
+                    _writer = _output->cache().make_copied_pages_writer(_sst, _type);
+                    _writer_made = true;
+                }
+                if (!_writer) {
+                    // The cache stopped. Not caching a page is harmless.
+                    continue;
+                }
                 temporary_buffer<char> data;
                 if (page.bufs.size() == 1) {
                     data = std::move(page.bufs.front());
@@ -939,9 +966,9 @@ private:
                 // Lets tests stop a compaction while it copies pages.
                 co_await utils::get_local_injector().inject("object_storage_page_cache_compaction_copy",
                         utils::wait_for_message(std::chrono::minutes(5)), false);
-                if (co_await cache.put_copied_page(_sst, _type, page.start, std::move(data), hotness.last_hit)) {
-                    (flush ? stats.flush_copied_pages : stats.compaction_copied_pages)++;
-                    (flush ? stats.flush_copied_bytes : stats.compaction_copied_bytes) += size;
+                if (co_await _writer->put(page.start, std::move(data), hotness.last_hit)) {
+                    _copied_pages++;
+                    _copied_bytes += size;
                 }
             } catch (...) {
                 stop_copying();

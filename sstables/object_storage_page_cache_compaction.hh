@@ -612,12 +612,13 @@ data_source make_page_cache_compaction_source(input_stream<char> in, page_cache_
 // A data_sink which writes an output sstable's component to the given sink,
 // which writes it to the object store as it is stored (after compression
 // and file I/O extensions), and copies to the cache, with
-// object_storage_page_cache::put_copied_page(), its pages which hold data in
-// the output's hot ranges of the component. The pages are those in which
+// object_storage_page_cache::copied_pages_writer, its pages which hold data
+// in the output's hot ranges of the component. The pages are those in which
 // reads cache the component (see object_storage_page_cache_geometry.hh): the
 // compressed chunks of a compressed Data component, given its compression -
 // unless fixed_size_pages - and otherwise 4 KiB pages. A failure to copy a
-// page is logged, and stops the copying, but doesn't fail the write.
+// page is logged, and stops the copying - none of the component's pages are
+// cached then - but doesn't fail the write.
 data_sink make_page_cache_compaction_sink(data_sink sink, shared_ptr<page_cache_compaction_output> output,
         component_type type, const compression* compression, std::function<bool()> fixed_size_pages);
 

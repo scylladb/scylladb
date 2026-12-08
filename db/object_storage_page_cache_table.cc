@@ -38,12 +38,14 @@
 #include "partition_slice_builder.hh"
 #include "query/query-result-set.hh"
 #include "readers/mutation_reader.hh"
+#include "readers/queue.hh"
 #include "replica/database.hh"
 #include "schema/caching_options.hh"
 #include "schema/schema_builder.hh"
 #include "service/storage_proxy.hh"
 #include "sstables/compressor.hh"
 #include "sstables/sstables.hh"
+#include "sstables/sstables_manager.hh"
 #include "tombstone_gc_options.hh"
 #include "types/types.hh"
 #include "utils/chunked_vector.hh"
@@ -705,24 +707,12 @@ future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sst
         uint64_t offset, temporary_buffer<char> data) {
     // A read which may populate the cache missed the page.
     note_reference(sst, component, offset, data.size());
-    return do_put_page(sst, component, offset, std::move(data), std::nullopt).discard_result();
+    return do_put_page(sst, component, offset, std::move(data)).discard_result();
 }
 
 void object_storage_page_cache_table::note_cached_page_read(sstables::sstable_id sst, sstables::component_type component,
         uint64_t offset, uint64_t size) noexcept {
     note_reference(sst, component, offset, size);
-}
-
-future<bool> object_storage_page_cache_table::put_copied_page(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) {
-    auto size = data.size();
-    // A copy which isn't written isn't a read, so the estimate isn't told of
-    // it.
-    bool written = co_await do_put_page(sst, component, offset, std::move(data), last_hit);
-    if (written) {
-        note_copy(sst, component, offset, size, last_hit);
-    }
-    co_return written;
 }
 
 uint64_t object_storage_page_cache_table::estimator_group(sstables::sstable_id sst) noexcept {
@@ -771,7 +761,7 @@ void object_storage_page_cache_table::note_copy(sstables::sstable_id sst, sstabl
 }
 
 future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) {
+        uint64_t offset, temporary_buffer<char> data) {
     utils::get_local_injector().inject("object_storage_page_cache_put_page", [] {
         throw std::runtime_error("object_storage_page_cache_put_page: injected error");
     });
@@ -798,7 +788,8 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
             _pages_being_put.erase(it);
         }
     });
-    if (!last_hit && hit_in_pass(page_key{sst.uuid(), component, offset})) {
+    std::optional<db_clock::time_point> last_hit;
+    if (hit_in_pass(page_key{sst.uuid(), component, offset})) {
         // The page's hit was recorded in this pass, but the page may have
         // been evicted, with its hit, since - and the filter of pages hit in
         // the pass can't forget it, so its next hit in the pass wouldn't be
@@ -873,21 +864,261 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
     // A hits row without its page is counted like a page, because the hand
     // subtracts its size when it evicts it (see above).
     _pages_written = true;
-    count_written_page(this_shard(), sst.uuid(), component_name, int64_t(offset), int32_t(data.size()), last_hit);
-    // A page which was already cached is counted twice, until the bytes are
-    // recounted.
-    _bytes += data.size();
-    _bytes_added += data.size();
-    if (!last_hit) {
-        _never_hit_bytes_added += data.size();
-    }
-    if (over_limit()) {
-        _eviction_needed.signal();
-    }
+    count_cached_page(sst, component_name, offset, data.size(), last_hit);
     if (error) {
         std::rethrow_exception(std::move(error));
     }
     co_return written;
+}
+
+void object_storage_page_cache_table::count_cached_page(sstables::sstable_id sst, const sstring& component_name, uint64_t offset,
+        uint64_t size, std::optional<db_clock::time_point> last_hit) {
+    count_written_page(this_shard(), sst.uuid(), component_name, int64_t(offset), int32_t(size), last_hit);
+    // A page which was already cached is counted twice, until the bytes are
+    // recounted.
+    _bytes += size;
+    _bytes_added += size;
+    if (!last_hit) {
+        _never_hit_bytes_added += size;
+    }
+    if (over_limit()) {
+        _eviction_needed.signal();
+    }
+}
+
+namespace {
+
+// An sstable of one of the cache's tables which is written directly, not
+// through a memtable, with one partition, whose rows are given in their
+// order (see copied_pages_writer_impl). Started by start(); then finish()
+// and add() add it to the table, and abort() deletes it if it isn't added.
+class direct_sstable_writer {
+    replica::table& _table;
+    reader_permit _permit;
+    sstables::sstable_writer_config _cfg;
+    sstables::shared_sstable _sst;
+    std::optional<queue_reader_handle> _handle;
+    std::optional<future<>> _written;
+public:
+    direct_sstable_writer(replica::table& table, reader_permit permit)
+        : _table(table)
+        , _permit(std::move(permit))
+        , _cfg(table.get_sstables_manager().configure_writer("object_storage_page_cache"))
+    {
+        // The sstable is sealed only when it is added to the table, so a
+        // crash before that leaves nothing of it in the table: the next
+        // startup deletes it.
+        _cfg.leave_unsealed = true;
+    }
+
+    bool started() const noexcept {
+        return bool(_sst);
+    }
+
+    // Starts the sstable, and its partition.
+    future<> start(const partition_key& key) {
+        auto s = _table.schema();
+        auto [reader, handle] = make_queue_reader(s, _permit);
+        _sst = _table.make_sstable();
+        _handle.emplace(std::move(handle));
+        _written = _sst->write_components(std::move(reader), 1, s, _cfg, encoding_stats{});
+        co_await _handle->push(mutation_fragment_v2(*s, _permit, partition_start(dht::decorate_key(*s, key), tombstone())));
+    }
+
+    // Writes the only row of the mutation, which must be of the sstable's
+    // partition, and come after the rows written before it.
+    future<> push(mutation m) {
+        auto s = m.schema();
+        auto& row = *m.partition().clustered_rows().begin();
+        co_await _handle->push(mutation_fragment_v2(*s, _permit, clustering_row(std::move(row))));
+    }
+
+    // Ends the sstable, and waits until it is written.
+    future<> finish() {
+        auto s = _table.schema();
+        co_await _handle->push(mutation_fragment_v2(*s, _permit, partition_end()));
+        _handle->push_end_of_stream();
+        co_await std::exchange(_written, std::nullopt).value();
+        co_await _sst->open_data();
+    }
+
+    // Adds the finished sstable to the table.
+    future<> add() {
+        auto on_add = [sst = _sst, backup = _cfg.backup] (sstables::shared_sstable added) -> future<> {
+            if (added == sst) {
+                co_await added->seal_sstable(backup);
+            }
+        };
+        // If it fails, add_new_sstable_and_update_cache() deletes the sstable.
+        co_await _table.add_new_sstable_and_update_cache(std::exchange(_sst, nullptr), std::move(on_add));
+    }
+
+    // Stops writing the sstable, and deletes it - if it was started, and
+    // wasn't added.
+    future<> abort() noexcept {
+        if (_handle && !_handle->is_terminated()) {
+            _handle->abort(std::make_exception_ptr(std::runtime_error("copy to the object storage page cache aborted")));
+        }
+        if (_written) {
+            // The write fails, because it was aborted.
+            co_await std::exchange(_written, std::nullopt)->handle_exception([] (std::exception_ptr) {});
+        }
+        if (auto sst = std::exchange(_sst, nullptr)) {
+            try {
+                co_await sst->unlink();
+            } catch (...) {
+                // The next startup deletes the unsealed sstable.
+                pclogger.warn("Failed to delete sstable {}: {}", sst->get_filename(), std::current_exception());
+            }
+        }
+    }
+};
+
+} // anonymous namespace
+
+// Writes the pages of a component to two sstables, which are added to the
+// tables when the component ends: one of pagecache_hits, with the rows of
+// the pages, and one of pagecache, with the pages. The pages are written as
+// they come, so the writer holds only the buffers of the sstables' writers,
+// whatever the component's size.
+//
+// The hits sstable is added first, so that a page is never without its row
+// (see do_put_page()). The hand doesn't see the pages before then, so it
+// doesn't evict them while they are being cached. But they are counted in
+// the cache's bytes as they are written: if the hand passes their
+// position in the meantime, its pass doesn't count them, and the bytes are
+// too low until its next pass. If the pages aren't cached after all,
+// close() subtracts them - which makes the bytes too low until the next pass
+// if a pass which didn't count them completed in the meantime. Counting the
+// pages only once their rows are visible would need to remember each page,
+// whatever the component's size; these errors are temporary, and at most
+// the bytes of the copies in progress.
+class object_storage_page_cache_table::copied_pages_writer_impl : public sstables::object_storage_page_cache::copied_pages_writer {
+    object_storage_page_cache_table& _cache;
+    // drain() waits until the writer is closed.
+    gate::holder _operation;
+    sstables::sstable_id _sst;
+    sstables::component_type _component;
+    sstring _component_name;
+    // Held in a unique_ptr, so that if the writer is destroyed before it is
+    // closed, its sstables are deleted in the background.
+    struct sstables_writers {
+        direct_sstable_writer hits;
+        direct_sstable_writer pages;
+    };
+    std::unique_ptr<sstables_writers> _writers;
+    // Until the hits sstable is added, its rows with a size aren't visible to
+    // the hand (see _hits_writes_in_flight).
+    hits_write_hold _hits_hold;
+    // The bytes of the pages written, which are counted in the cache's
+    // bytes, but not cached unless finish() succeeds.
+    uint64_t _bytes = 0;
+    bool _finished = false;
+public:
+    copied_pages_writer_impl(object_storage_page_cache_table& cache, gate::holder operation,
+            sstables::sstable_id sst, sstables::component_type component)
+        : _cache(cache)
+        , _operation(std::move(operation))
+        , _sst(sst)
+        , _component(component)
+        , _component_name(fmt::to_string(component))
+    {
+        auto& db = cache._db;
+        auto permit = [&] (const replica::table& table) {
+            return db.object_storage_page_cache_semaphore().make_tracking_only_permit(table.schema(),
+                    "object_storage_page_cache_copy", db::no_timeout, {});
+        };
+        auto& hits = db.find_column_family(SYSTEM_CACHE, PAGECACHE_HITS);
+        auto& pages = db.find_column_family(SYSTEM_CACHE, PAGECACHE);
+        _writers = std::make_unique<sstables_writers>(direct_sstable_writer(hits, permit(hits)), direct_sstable_writer(pages, permit(pages)));
+    }
+
+    ~copied_pages_writer_impl() {
+        if (_writers) {
+            // Not closed: the sstables are deleted in the background, and
+            // drain() waits for it.
+            (void)abort(std::move(_writers)).finally([operation = std::move(_operation)] {});
+            uncount();
+        }
+    }
+
+    virtual future<bool> put(uint64_t offset, temporary_buffer<char> data, std::optional<db_clock::time_point> last_hit) override {
+        utils::get_local_injector().inject("object_storage_page_cache_put_page", [] {
+            throw std::runtime_error("object_storage_page_cache_put_page: injected error");
+        });
+        if (!_cache.adds_pages()) {
+            // See apply_disk_space() and check_clean_shutdown().
+            _cache.get_stats().unwritten_pages++;
+            co_return false;
+        }
+        if (!last_hit && _cache.far_over_limit()) {
+            // See do_put_page().
+            _cache.get_stats().overflow_unwritten_pages++;
+            co_return false;
+        }
+        auto shard = this_shard();
+        if (!_writers->pages.started()) {
+            _hits_hold = hits_write_hold(_cache);
+            co_await _writers->hits.start(cache_partition_key(*hits_schema(), shard, _sst.uuid()));
+            co_await _writers->pages.start(page_partition_key(*schema(), shard, _sst.uuid(), _component_name));
+        }
+        auto size = data.size();
+        co_await _writers->hits.push(hits_mutation(shard, _sst.uuid(), _component_name, int64_t(offset), int32_t(size), last_hit));
+        co_await _writers->pages.push(page_mutation(shard, _sst.uuid(), _component_name, int64_t(offset),
+                bytes(reinterpret_cast<const int8_t*>(data.get()), size)));
+        _cache.note_copy(_sst, _component, offset, size, last_hit);
+        _cache.count_cached_page(_sst, _component_name, offset, size, last_hit);
+        _bytes += size;
+        co_return true;
+    }
+
+    virtual future<> finish() override {
+        if (!_writers->pages.started()) {
+            // No page was written.
+            co_return;
+        }
+        co_await _writers->hits.finish();
+        co_await _writers->pages.finish();
+        // Lets tests fail the copy after its sstables were written.
+        utils::get_local_injector().inject("object_storage_page_cache_copy_finish", [] {
+            throw std::runtime_error("object_storage_page_cache_copy_finish: injected error");
+        });
+        co_await _writers->hits.add();
+        _hits_hold.release();
+        // From here on, the pages are counted rightly even if adding their
+        // sstable fails: their rows are counted until the hand evicts them
+        // (see do_put_page()).
+        _finished = true;
+        co_await _writers->pages.add();
+    }
+
+    virtual future<> close() noexcept override {
+        co_await abort(std::move(_writers));
+        uncount();
+    }
+
+private:
+    static future<> abort(std::unique_ptr<sstables_writers> writers) noexcept {
+        co_await writers->hits.abort();
+        co_await writers->pages.abort();
+    }
+
+    void uncount() noexcept {
+        if (!_finished) {
+            _cache._bytes -= std::min(_cache._bytes, _bytes);
+        }
+        _hits_hold.release();
+    }
+};
+
+std::unique_ptr<sstables::object_storage_page_cache::copied_pages_writer> object_storage_page_cache_table::make_copied_pages_writer(
+        sstables::sstable_id sst, sstables::component_type component) {
+    auto operation = _operations.try_hold();
+    if (!operation) {
+        // The cache was drained (see drain()).
+        return nullptr;
+    }
+    return std::make_unique<copied_pages_writer_impl>(*this, std::move(*operation), sst, component);
 }
 
 // Reads the rows of an sstable's component in the given table of the cache,
