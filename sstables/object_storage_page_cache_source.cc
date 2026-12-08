@@ -303,8 +303,8 @@ private:
     // so the page replaces it. The request returns all the pages of the rest
     // of the range, also those which are cached - say, when point reads
     // cached some of a scan's pages - and caching such a page again would
-    // write it again, and count its bytes twice, until the cache's bytes are
-    // recounted. So the source reads which pages are cached ahead
+    // write it again, and count its bytes twice, until the next eviction
+    // pass recounts the cache. So the source reads which pages are cached ahead
     // of the request, a batch of their rows in pagecache_hits at a time,
     // which costs much less than writing the pages. It reads only the rows
     // of the request's range: a point read requests just a page or two, and

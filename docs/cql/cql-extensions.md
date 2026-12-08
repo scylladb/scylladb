@@ -212,10 +212,14 @@ CREATE KEYSPACE ks
 | `pages` | Byte ranges ("pages") read from the object store are cached on the node's disk. |
 
 All the `disk_cache` keyspaces of a node share one cache, in the node's data
-directory. The cache has no size limit: a page stays in it until its SSTable
-is deleted - for example, when compaction replaces it - so the cache may grow
-as large as the parts of the SSTables which were read. Make sure the data
-directory has room for the cache, in addition to the node's other data.
+directory. It may take the fraction of the node's disk which the
+`object_storage_page_cache_disk_fraction` [cluster config](cluster-config.rst)
+option sets - by default 0.8 - or the size which
+`object_storage_page_cache_size_in_mb` sets, and either can be changed without
+a restart, e.g.,
+`ALTER CLUSTER WITH object_storage_page_cache_disk_fraction = 0.5`. When the
+cache is full, the pages which were least recently read are evicted,
+approximately.
 
 ```{note}
 The `disk_cache` option is accepted only for object-storage keyspaces which use

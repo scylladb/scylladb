@@ -2653,10 +2653,12 @@ void table::set_caches_pages(bool caches) {
         return;
     }
     // The pages of the table's sstables will no longer be read, so they are
-    // evicted now, rather than stay until the sstables are deleted. A read
-    // which was already running may still cache a few pages of the table's
-    // sstables after they are evicted: they are evicted by the next startup
-    // (see sstables_manager::evict_orphans_from_page_cache()), if not sooner.
+    // evicted now, rather than wait until the cache is full - when the pages
+    // which were hit least recently are evicted, one by one, which writes
+    // more than evicting all the pages of each sstable at once. A read which
+    // was already running may still cache a few pages of the table's sstables
+    // after they are evicted: they are evicted by the next startup (see
+    // sstables_manager::evict_orphans_from_page_cache()), if not sooner.
     if (auto holder = _async_gate.try_hold()) {
         (void)with_scheduling_group(_sstables_manager.maintenance_sg(), [this] {
             return _sstables_manager.evict_table_from_page_cache(_storage_handle);

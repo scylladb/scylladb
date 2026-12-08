@@ -27,6 +27,7 @@
 #include <seastar/util/memory-data-sink.hh>
 #include <seastar/util/memory-data-source.hh>
 
+#include "clocks-impl.hh"
 #include "compaction/compaction_descriptor.hh"
 #include "compaction/compaction_group_view.hh"
 #include "compaction/compaction_manager.hh"
@@ -204,8 +205,36 @@ static void check_pages(const std::vector<page>& pages, std::vector<expected_pag
 // For the tests of the cache's contents, which don't check its hits.
 static const auto no_hits = sstables::populate_disk_cache::no;
 
+// A size limit for the tests of the cache's contents, which don't evict.
+static uint64_t unlimited() {
+    return 0;
+}
+
+// A size limit for the node, in MiB, which tests fill quickly: each shard's
+// share of it is at least 512 KiB - 128 pages of 4 KiB - however many shards
+// the test runs with, so that a test which caches a fraction of a shard's
+// limit, or a little more than it, has enough pages for that.
+static uint64_t small_size_in_mb() {
+    return (this_smp_shard_count() + 1) / 2;
+}
+
+// Each shard's limit with small_size_in_mb().
+static uint64_t small_shard_limit() {
+    return small_size_in_mb() * 1024 * 1024 / this_smp_shard_count();
+}
+
+// The size to which the cache evicts: by default, 85% of its limit (see
+// object_storage_page_cache_table::eviction_target()).
+static uint64_t compaction_eviction_target(uint64_t limit, double target = 0.85) {
+    return uint64_t(limit * target);
+}
+
+// A new sstable id - the same ids, in the same order, in every run, so that
+// each test's outcome is the same in every run. The tests call this only on
+// one shard, in a fixed order.
 static sstables::sstable_id new_sstable_id() {
-    return sstables::sstable_id(utils::UUID_gen::get_time_UUID());
+    static thread_local int64_t count = 0;
+    return sstables::sstable_id(utils::UUID(0x5a2e7c40c94b11f1, int64_t(0x8000000000000000ull) + ++count));
 }
 
 // Lets a compaction strategy choose among all of a table's sstables, as if no
@@ -282,7 +311,7 @@ SEASTAR_TEST_CASE(test_pagecache_hits_compacts_only_min_threshold_sstables) {
 // offset order.
 SEASTAR_TEST_CASE(test_page_cache_get_pages_in_range) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         // The pages are put out of order, so get_pages() has to sort them.
         cache.put_page(sst, Data, 8192, make_page('c')).get();
@@ -304,11 +333,11 @@ SEASTAR_TEST_CASE(test_page_cache_get_pages_in_range) {
 
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
 // If writing a page fails after its row in pagecache_hits was written,
-// put_page() fails - and still counts the row, which recount_cache() counts
-// too, until its sstable is evicted.
+// put_page() fails - and still counts the row, which an eviction pass
+// subtracts when it finds the row without its page.
 SEASTAR_TEST_CASE(test_page_cache_put_page_write_error_counts_hits_row) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         const auto write_error = "object_storage_page_cache_put_page_write_error";
         auto& injector = utils::get_local_injector();
@@ -331,7 +360,7 @@ SEASTAR_TEST_CASE(test_page_cache_put_page_write_error_counts_hits_row) {
 // memory which only it can free.
 SEASTAR_TEST_CASE(test_page_cache_put_page_waits_for_memory) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         // The database gives only const access to the memory of user writes,
         // which the test fills artificially.
@@ -382,7 +411,7 @@ SEASTAR_TEST_CASE(test_page_cache_put_page_waits_for_memory) {
 // reader which reads backwards, in pages of different sizes.
 SEASTAR_TEST_CASE(test_page_cache_read_pages_backwards) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         // Pages of different sizes, with a gap between the second and the
         // third - and a page of another component, which ends at the end of
@@ -435,7 +464,7 @@ SEASTAR_TEST_CASE(test_page_cache_get_pages_when_short_of_memory) {
     cfg.db_config->reader_concurrency_semaphore_kill_limit_multiplier.set(std::numeric_limits<uint32_t>::max() - 1,
             utils::config_file::config_source::CommandLine);
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         cache.put_page(sst, Data, 0, make_page('a')).get();
         // Flush the page to an sstable, which the lookup reads.
@@ -477,7 +506,7 @@ SEASTAR_TEST_CASE(test_page_cache_get_pages_when_short_of_memory) {
 // reading the range after the last page returned.
 SEASTAR_TEST_CASE(test_page_cache_get_pages_max_pages) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         for (int i = 0; i < 5; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a' + i)).get();
@@ -530,7 +559,7 @@ static replica::table& pagecache_table(cql_test_env& env) {
 // reader - and the cursor makes no permit of its own.
 SEASTAR_TEST_CASE(test_page_cache_cursor_reads_with_read_permit) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         for (int i = 0; i < 4; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a' + i)).get();
@@ -567,7 +596,7 @@ SEASTAR_TEST_CASE(test_page_cache_cursor_reads_with_read_permit) {
 // failure of the cache.
 SEASTAR_TEST_CASE(test_page_cache_read_fails_at_kill_limit) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         for (int i = 0; i < 4; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a' + i)).get();
@@ -601,7 +630,7 @@ SEASTAR_TEST_CASE(test_page_cache_read_fails_at_kill_limit) {
 // of its sstable's component - and it continues after such an offset.
 SEASTAR_TEST_CASE(test_page_cache_cursor_reads_pages) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         cache.put_page(sst, Data, 0, make_page('a')).get();
         cache.put_page(sst, Data, 4096, make_page('b')).get();
@@ -647,7 +676,7 @@ SEASTAR_TEST_CASE(test_page_cache_cursor_reads_pages) {
 // up anew rather than read the pages before it.
 SEASTAR_TEST_CASE(test_page_cache_cursor_looks_up_once) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         constexpr int pages = 100;
         for (int i = 0; i < pages; i++) {
@@ -701,7 +730,7 @@ SEASTAR_TEST_CASE(test_page_cache_cursor_looks_up_once) {
 // after the tombstone.
 SEASTAR_TEST_CASE(test_page_cache_cursor_skips_deleted_pages) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto s = db::object_storage_page_cache_table::schema();
         auto sst = new_sstable_id();
         auto pk = partition_key::from_exploded(*s, {data_value(int16_t(this_shard_id())).serialize_nonnull(),
@@ -764,7 +793,7 @@ SEASTAR_TEST_CASE(test_page_cache_cursor_skips_deleted_pages) {
 // table was flushed or compacted.
 SEASTAR_TEST_CASE(test_page_cache_cursor_across_flush_and_compaction) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         for (int i = 0; i < 4; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a' + i)).get();
@@ -795,7 +824,7 @@ SEASTAR_TEST_CASE(test_page_cache_cursor_across_flush_and_compaction) {
 // and so are the cached pages of different sstables.
 SEASTAR_TEST_CASE(test_page_cache_components_and_sstables_are_separate) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst1 = new_sstable_id();
         auto sst2 = new_sstable_id();
         cache.put_page(sst1, Data, 0, make_page('a')).get();
@@ -812,7 +841,7 @@ SEASTAR_TEST_CASE(test_page_cache_components_and_sstables_are_separate) {
 // Putting a page at the offset of a cached page replaces it.
 SEASTAR_TEST_CASE(test_page_cache_put_replaces_page) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         cache.put_page(sst, Data, 0, make_page('a')).get();
         cache.put_page(sst, Data, 0, make_page('b', 100)).get();
@@ -826,7 +855,7 @@ SEASTAR_TEST_CASE(test_page_cache_put_replaces_page) {
 // and longer ones.
 SEASTAR_TEST_CASE(test_page_cache_page_sizes) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         const std::vector<expected_page> pages = {
             {0, 'a', 1}, {1, 'b', 31}, {32, 'c', 32}, {64, 'd', 100000},
@@ -843,7 +872,7 @@ SEASTAR_TEST_CASE(test_page_cache_page_sizes) {
 // sstable, and only of that sstable.
 SEASTAR_TEST_CASE(test_page_cache_evict_sstable) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst1 = new_sstable_id();
         auto sst2 = new_sstable_id();
         cache.put_page(sst1, Data, 0, make_page('a')).get();
@@ -863,12 +892,12 @@ SEASTAR_TEST_CASE(test_page_cache_evict_sstable) {
 
 // Two evictions of an sstable may run at once - say, when ALTER KEYSPACE
 // removes the 'disk_cache' option of the sstable's keyspace, adds it, and
-// removes it again, while the first eviction is still running. The second
-// waits for the first, so its pages are subtracted once from the count of the
-// cache's bytes. Otherwise, both subtracted them.
+// removes it again, while the first eviction is still running. The
+// sstable's pages are subtracted once from the count of the cache's bytes:
+// the first eviction forgets the sstable's count, so the second finds none.
 SEASTAR_TEST_CASE(test_page_cache_concurrent_evictions_of_an_sstable) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst1 = new_sstable_id();
         auto sst2 = new_sstable_id();
         cache.put_page(sst1, Data, 0, make_page('a')).get();
@@ -895,14 +924,14 @@ SEASTAR_TEST_CASE(test_page_cache_per_shard) {
         auto sst = new_sstable_id();
         smp::invoke_on_all([&env, sst] {
             return seastar::async([&env, sst] {
-                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local());
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited());
                 cache.put_page(sst, Data, 0, make_page('a' + this_shard_id())).get();
             });
         }).get();
 
         smp::invoke_on_all([&env, sst] {
             return seastar::async([&env, sst] {
-                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local());
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited());
                 // Check that this shard sees only the page it put.
                 check_pages(cache.get_pages(sst, Data, 0, 4096, 100, no_hits).get(), {{0, char('a' + this_shard_id())}});
                 // Check that the page was written on this shard: its memtable
@@ -968,7 +997,7 @@ static void cache_page_without_row(cql_test_env& env, sstables::sstable_id sst, 
 // the sstable's hits too.
 SEASTAR_TEST_CASE(test_page_cache_hits) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         const std::pair<int8_t, int64_t> page0{data_code, 0}, page1{data_code, 4096};
         cache.put_page(sst, Data, 0, make_page('a')).get();
@@ -1009,7 +1038,7 @@ SEASTAR_TEST_CASE(test_page_cache_hits) {
 // hit only when it is asked to, like get_pages().
 SEASTAR_TEST_CASE(test_page_cache_read_pages_backwards_hits) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         cache.put_page(sst, Data, 0, make_page('a', 100)).get();
         cache.put_page(sst, Data, 100, make_page('b', 50)).get();
@@ -1039,7 +1068,7 @@ SEASTAR_TEST_CASE(test_page_cache_read_pages_backwards_hits) {
 // readers can still read the pages which it holds.
 SEASTAR_TEST_CASE(test_page_cache_drained) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         cache.put_page(sst, Data, 0, make_page('a')).get();
         auto hits_before = hits(env, sst);
@@ -1065,7 +1094,7 @@ SEASTAR_TEST_CASE(test_page_cache_drained) {
 // populate the cache records no hits.
 SEASTAR_TEST_CASE(test_page_cache_cursor_hits) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         for (int i = 0; i < 3; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a' + i)).get();
@@ -1091,7 +1120,7 @@ SEASTAR_TEST_CASE(test_page_cache_cursor_hits) {
 // the given ones.
 SEASTAR_TEST_CASE(test_page_cache_evict_other_sstables) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst1 = new_sstable_id();
         auto sst2 = new_sstable_id();
         auto sst3 = new_sstable_id();
@@ -1122,17 +1151,17 @@ SEASTAR_TEST_CASE(test_page_cache_evict_other_sstables_per_shard) {
         auto sst = new_sstable_id();
         smp::invoke_on_all([&env, sst] {
             return seastar::async([&env, sst] {
-                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local());
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited());
                 cache.put_page(sst, Data, 0, make_page('a' + this_shard_id())).get();
             });
         }).get();
 
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         cache.evict_other_sstables({}).get();
 
         smp::invoke_on_all([&env, sst] {
             return seastar::async([&env, sst] {
-                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local());
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited());
                 auto pages = cache.get_pages(sst, Data, 0, 4096, 100, no_hits).get();
                 if (this_shard_id() == 0) {
                     check_pages(std::move(pages), {});
@@ -1160,7 +1189,7 @@ SEASTAR_TEST_CASE(test_page_cache_evict_other_sstables_removed_shard) {
 
         smp::submit_to(this_smp_shard_count() - 1, [&env, sst] {
             return seastar::async([&env, sst] {
-                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local());
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited());
                 cache.evict_other_sstables({sst}).get();
             });
         }).get();
@@ -1218,7 +1247,7 @@ SEASTAR_TEST_CASE(test_page_cache_copy_sstable_from_shard) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         auto sst = new_sstable_id();
         auto other_sst = new_sstable_id();
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         cache.put_page(sst, Data, 0, make_page('a')).get();
         cache.put_page(sst, Data, 4096, make_page('b', 100)).get();
         cache.put_page(sst, Rows, 0, make_page('c')).get();
@@ -1230,7 +1259,7 @@ SEASTAR_TEST_CASE(test_page_cache_copy_sstable_from_shard) {
 
         smp::submit_to(1, [&env, sst, other_sst, &hits_before] {
             return seastar::async([&env, sst, other_sst, &hits_before] {
-                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local());
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited());
                 cache.copy_sstable_from_shard(sst, 0).get();
                 // Check that shard 1 now has all of the sstable's pages, and
                 // only of that sstable.
@@ -1247,11 +1276,16 @@ SEASTAR_TEST_CASE(test_page_cache_copy_sstable_from_shard) {
     });
 }
 
+// The number of cached pages of the sstable's Data, on the calling shard.
+static size_t cached_page_count(db::object_storage_page_cache_table& cache, sstables::sstable_id sst) {
+    return cache.get_pages(sst, Data, 0, std::numeric_limits<int64_t>::max(), 1000000, no_hits).get().size();
+}
+
 // The cache counts the bytes of its pages, as they are cached and evicted,
 // and recounting them gives the same number.
 SEASTAR_TEST_CASE(test_page_cache_bytes) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst1 = new_sstable_id();
         auto sst2 = new_sstable_id();
         cache.put_page(sst1, Data, 0, make_page('a')).get();
@@ -1267,6 +1301,123 @@ SEASTAR_TEST_CASE(test_page_cache_bytes) {
         cache.recount_cache().get();
         BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
     });
+}
+
+// Makes a cache which is over its limit start a compaction of its sstables,
+// which evicts pages, and waits until it ends.
+static void compact_and_evict(db::object_storage_page_cache_table& cache) {
+    BOOST_REQUIRE(cache.maybe_compact_pages());
+    BOOST_REQUIRE(eventually_true([&] { return !cache.compacting_pages(); }));
+}
+
+// Returns two sstables, in the order in which a compaction reads the cached
+// pages of their Data: the order of their tokens.
+static std::pair<sstables::sstable_id, sstables::sstable_id> new_sstables_in_compaction_order(cql_test_env& env) {
+    auto token = [s = pagecache_table(env).schema()] (sstables::sstable_id sst) {
+        return dht::get_token(*s, partition_key::from_exploded(*s, {data_value(int16_t(this_shard_id())).serialize_nonnull(),
+                data_value(sst.uuid()).serialize_nonnull(), data_value(data_code).serialize_nonnull()}));
+    };
+    auto first = new_sstable_id();
+    auto second = new_sstable_id();
+    if (token(second) < token(first)) {
+        std::swap(first, second);
+    }
+    return {first, second};
+}
+
+// When the cache is larger than its limit, it evicts pages until it is a
+// little smaller - first the pages which were never hit, while the pages
+// which were hit stay.
+SEASTAR_TEST_CASE(test_page_cache_evicts_pages_never_hit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // The cache evicts only after it counted its bytes.
+        cache.recount_cache().get();
+        const uint64_t limit = small_shard_limit();
+        auto hit_sst = new_sstable_id();
+        auto unhit_sst = new_sstable_id();
+        const size_t hit_pages = limit / 4096 / 2;
+        const size_t unhit_pages = limit / 4096;
+        for (size_t i = 0; i < hit_pages; i++) {
+            cache.put_page(hit_sst, Data, i * 4096, make_page('a')).get();
+        }
+        cache.get_pages(hit_sst, Data, 0, hit_pages * 4096, hit_pages, sstables::populate_disk_cache::yes).get();
+        for (size_t i = 0; i < unhit_pages; i++) {
+            cache.put_page(unhit_sst, Data, i * 4096, make_page('b')).get();
+        }
+        BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
+
+        compact_and_evict(cache);
+        // Check that the cache is now within its limit, a little smaller.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(limit));
+        BOOST_REQUIRE_GT(cache.get_stats().capacity_evictions, 0);
+        // Check that the pages which were hit all stay, while some of the
+        // pages which were never hit were evicted.
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_sst), hit_pages);
+        BOOST_REQUIRE_LT(cached_page_count(cache, unhit_sst), unhit_pages);
+        // Check that the cache counted its bytes correctly.
+        auto bytes = cache.cached_bytes();
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), bytes);
+    });
+}
+
+// The pages which were last hit longest ago are evicted first, even when
+// the eviction pass reads them last, because they are last in the order of
+// keys.
+SEASTAR_TEST_CASE(test_page_cache_evicts_least_recently_hit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        const uint64_t limit = small_shard_limit();
+        auto sst = new_sstable_id();
+        const size_t pages = limit / 4096 * 3 / 2;
+        const size_t half = pages / 2;
+        // Pages of the second half were last hit an hour ago, and pages of
+        // the first half a second ago. Their ages are in different buckets
+        // of the histogram (a bucket spans a factor of 2^(1/4), about 1.19)
+        // however long the test takes.
+        auto start = db_clock::now();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, half, 'a', start - std::chrono::seconds(1)), half);
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, half * 4096, pages - half, 'a', start - std::chrono::hours(1)), pages - half);
+        // The cache evicts only after it counted its bytes.
+        cache.recount_cache().get();
+
+        // Check that evicting enough evicts only pages of the second half,
+        // which were hit longer ago: there are more than enough of them.
+        compact_and_evict(cache);
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(limit));
+        auto first = cache.get_pages(sst, Data, 0, half * 4096, pages, no_hits).get();
+        BOOST_REQUIRE_EQUAL(first.size(), half);
+        auto second = cache.get_pages(sst, Data, half * 4096, pages * 4096, pages, no_hits).get();
+        BOOST_REQUIRE_LT(second.size(), pages - half);
+    });
+}
+
+// The buckets of the histogram of the ages of pages cover all ages, each
+// age is in the bucket which starts at it or before it, and the buckets of
+// large ages are at most about 19% wide (4 buckets for each doubling).
+BOOST_AUTO_TEST_CASE(test_page_cache_age_buckets) {
+    using cache = db::object_storage_page_cache_table;
+    BOOST_REQUIRE_EQUAL(cache::age_bucket_start(0), 0);
+    BOOST_REQUIRE_EQUAL(cache::age_bucket(-5), 0);
+    BOOST_REQUIRE_EQUAL(cache::age_bucket(0), 0);
+    for (size_t i = 1; i < cache::age_buckets; i++) {
+        auto start = cache::age_bucket_start(i);
+        BOOST_REQUIRE_GT(start, cache::age_bucket_start(i - 1));
+        BOOST_REQUIRE_EQUAL(cache::age_bucket(start), i);
+        BOOST_REQUIRE_EQUAL(cache::age_bucket(start - 1), i - 1);
+        if (start > 100) {
+            BOOST_REQUIRE_LE(double(start) / cache::age_bucket_start(i - 1), 1.2);
+        }
+    }
+    // Check that the buckets reach ages of thousands of years, and that the
+    // older ages are all in the last bucket.
+    BOOST_REQUIRE_GE(cache::age_bucket_start(cache::age_buckets - 1), int64_t(1) << 47);
+    BOOST_REQUIRE_EQUAL(cache::age_bucket(std::numeric_limits<int64_t>::max()), cache::age_buckets - 1);
 }
 
 // If the clock went back since the cache's tables were written - say, while
@@ -1296,7 +1447,7 @@ SEASTAR_TEST_CASE(test_page_cache_timestamps_after_tables) {
             env.local_db().find_column_family(cache_table::SYSTEM_CACHE, name).flush().get();
         }
 
-        cache_table cache(env.local_db(), env.local_qp());
+        cache_table cache(env.local_db(), env.local_qp(), unlimited());
         cache.skip_timestamps_past_tables();
         BOOST_REQUIRE_GT(cache_table::next_timestamp(), later);
         // Check that evicting the sstable deletes the page and its row.
@@ -1310,10 +1461,11 @@ SEASTAR_TEST_CASE(test_page_cache_timestamps_after_tables) {
 // pagecache's memtable was sealed since - so a crash, which loses the
 // memtables, leaves few pages without their rows in pagecache_hits - and
 // nothing if nothing changed. It doesn't flush pagecache, whose memtable is
-// large.
+// large: flush_evictions(), which an eviction pass calls when it starts,
+// flushes it only after pages were evicted.
 SEASTAR_TEST_CASE(test_page_cache_flushes_tables_when_needed) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
         using cache_table = db::object_storage_page_cache_table;
         auto& pages_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE);
         auto& hits_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE_HITS);
@@ -1328,16 +1480,23 @@ SEASTAR_TEST_CASE(test_page_cache_flushes_tables_when_needed) {
             BOOST_REQUIRE_EQUAL(pages_table.sstables_count(), pages_sstables + pages_flushed);
             BOOST_REQUIRE_EQUAL(hits_table.sstables_count(), hits_sstables + hits_flushed);
         };
+        const size_t limit_pages = small_shard_limit() / 4096;
         auto sst = new_sstable_id();
+        // An sstable whose pages are evicted below.
+        auto evicted = new_sstable_id();
 
         auto flush_if_needed = [&] { return cache.flush_if_needed(true); };
+        auto flush_evictions = [&] { return cache.flush_evictions(); };
         auto flush_pages = [&] { return pages_table.flush(); };
 
         // Check that caching pages flushes nothing while pagecache's memtable
         // holds them, and that once it is flushed - as when it fills -
         // flush_if_needed() flushes only pagecache_hits, once.
-        for (size_t i = 0; i < 10; i++) {
+        for (size_t i = 0; i < limit_pages / 2; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a')).get();
+        }
+        for (size_t i = 0; i < 10; i++) {
+            cache.put_page(evicted, Data, i * 4096, make_page('b')).get();
         }
         check_flushes(false, false, flush_if_needed);
         check_flushes(true, false, flush_pages);
@@ -1359,6 +1518,31 @@ SEASTAR_TEST_CASE(test_page_cache_flushes_tables_when_needed) {
         check_flushes(false, false, flush_if_needed);
         check_flushes(true, false, flush_pages);
         check_flushes(false, true, flush_if_needed);
+        check_flushes(false, false, flush_evictions);
+        // Check that evictions don't need a flush of pagecache_hits, and that
+        // flush_evictions() flushes pagecache after them, once - and then
+        // flush_if_needed() flushes pagecache_hits, after the pages cached
+        // before.
+        for (size_t i = limit_pages / 2; i < limit_pages / 2 + 10; i++) {
+            cache.put_page(sst, Data, i * 4096, make_page('a')).get();
+        }
+        cache.evict_sstable(evicted).get();
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, evicted), 0);
+        check_flushes(false, false, flush_if_needed);
+        check_flushes(true, false, flush_evictions);
+        check_flushes(false, false, flush_evictions);
+        check_flushes(false, true, flush_if_needed);
+        // Check that flush_evictions() flushes pagecache after the deletions
+        // of the pages of sstables which no longer exist too, which the node
+        // evicts when it starts - here a page without a row, as a crash may
+        // leave.
+        auto orphan = new_sstable_id();
+        env.local_qp().execute_internal(
+                "INSERT INTO system_cache.pagecache (shard, sstable, component, offset, page) VALUES (?, ?, ?, ?, ?)",
+                {int16_t(this_shard_id()), orphan.uuid(), data_code, int64_t(0), data_value(bytes(1, int8_t('c')))},
+                cql3::query_processor::cache_internal::no).get();
+        cache.evict_other_sstables({sst}).get();
+        check_flushes(true, false, flush_evictions);
     });
 }
 
@@ -1372,22 +1556,25 @@ static void wait_for_injection(const sstring& name) {
     }
 }
 
-// A test's background operation, which an injection pauses. When it is
-// destroyed, it disables the injection - which the next test case would
+// A test's background operation, which injections pause. When it is
+// destroyed, it disables the injections - which the next test case would
 // otherwise find enabled - and waits for the operation, unless the test
 // already did, so that also when the test fails before it waits for the
 // operation, the operation ends before the test destroys the cache which it
 // uses.
 template <typename T>
 class paused_operation {
-    sstring _injection;
+    std::vector<sstring> _injections;
     future<T> _f;
     bool _waited = false;
 public:
-    paused_operation(sstring injection, future<T> f) : _injection(std::move(injection)), _f(std::move(f)) {}
+    paused_operation(std::vector<sstring> injections, future<T> f) : _injections(std::move(injections)), _f(std::move(f)) {}
+    paused_operation(sstring injection, future<T> f) : paused_operation(std::vector<sstring>{std::move(injection)}, std::move(f)) {}
     paused_operation(paused_operation&&) = delete;
     ~paused_operation() {
-        utils::get_local_injector().disable(_injection);
+        for (const auto& injection : _injections) {
+            utils::get_local_injector().disable(injection);
+        }
         if (!_waited) {
             _f.wait();
             _f.ignore_ready_future();
@@ -1402,12 +1589,71 @@ public:
     }
 };
 
+// An eviction pass doesn't delete the rows in pagecache_hits of an sstable
+// which copy_sstable_from_shard() is copying - which copies each page's row
+// in pagecache_hits, and then the page - although the rows have no pages
+// yet: the page would be left without its row in pagecache_hits, through
+// which the count of the cache's bytes finds it.
+SEASTAR_TEST_CASE(test_page_cache_eviction_keeps_rows_of_sstable_being_copied) {
+    if (this_smp_shard_count() < 2) {
+        std::cerr << "Cannot run test " << get_name() << " with less than 2 shards" << std::endl;
+        return make_ready_future<>();
+    }
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // Shard 1 caches pages of an sstable, never hit.
+        const size_t limit_pages = small_shard_limit() / 4096;
+        const size_t copied_pages = 10;
+        auto sst = new_sstable_id();
+        auto other = new_sstable_id();
+        smp::submit_to(1, [&env, sst] {
+            return seastar::async([&env, sst] {
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited());
+                for (size_t i = 0; i < copied_pages; i++) {
+                    cache.put_page(sst, Data, i * 4096, make_page('a')).get();
+                }
+            });
+        }).get();
+
+        // This shard's cache is full of pages of another sstable, never hit.
+        // Copy the sstable's pages from shard 1, pausing after the first
+        // page's row in pagecache_hits was copied - beyond this shard's limit
+        // - but not the page, while an eviction pass runs.
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // The cache evicts only after it counted its bytes.
+        cache.recount_cache().get();
+        for (size_t i = 0; i < limit_pages; i++) {
+            cache.put_page(other, Data, i * 4096, make_page('b')).get();
+        }
+        const auto copy_page = "object_storage_page_cache_copy_page";
+        auto& injector = utils::get_local_injector();
+        injector.enable(copy_page, false);
+        auto copy = paused_operation(copy_page, cache.copy_sstable_from_shard(sst, 1));
+        wait_for_injection(copy_page);
+        BOOST_REQUIRE_GT(cache.cached_bytes(), limit_pages * 4096);
+        compact_and_evict(cache);
+        BOOST_REQUIRE_LT(cached_page_count(cache, other), limit_pages);
+        injector.disable(copy_page);
+        copy.get();
+
+        // Check that all the copied pages, and their rows in pagecache_hits,
+        // with the pages' sizes, are cached.
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst), copied_pages);
+        BOOST_REQUIRE_EQUAL(hits(env, sst).size(), copied_pages);
+        auto sizes = row_sizes(env, sst);
+        for (size_t i = 0; i < copied_pages; i++) {
+            BOOST_REQUIRE(sizes.at(int64_t(i * 4096)) == 4096);
+        }
+    });
+}
+
 // Evictions wait for a count of the cache's bytes in progress: a page which
 // the count found, and which was evicted before the count ended, would stay
 // counted.
 SEASTAR_TEST_CASE(test_page_cache_evictions_wait_for_recount) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
         const auto counted = "object_storage_page_cache_counted";
         auto& injector = utils::get_local_injector();
         // Pauses a count of the cache's bytes after it read the cache, and
@@ -1438,6 +1684,7 @@ SEASTAR_TEST_CASE(test_page_cache_evictions_wait_for_recount) {
         BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
     });
 }
+
 #endif
 
 // The cache compacts all of its pagecache sstables when they take more than
@@ -1448,6 +1695,9 @@ SEASTAR_TEST_CASE(test_page_cache_space_amplification_limit) {
         // The database's cache, which follows the cluster config options
         // while the cluster config manager is plugged in.
         auto* cache = &database_cache(env);
+        // The test checks the bytes of the pages, not the disk space of the
+        // cache's tables, which their sstables' fixed sizes add to.
+        cache->set_measures_disk(false);
         env.db().invoke_on_all([&env] (replica::database& db) {
             db.plug_cluster_config(env.cluster_config_manager().local());
         }).get();
@@ -1458,7 +1708,9 @@ SEASTAR_TEST_CASE(test_page_cache_space_amplification_limit) {
             env.execute_cql(fmt::format("ALTER CLUSTER WITH {} = {}", name, value)).get();
             env.cluster_config_manager().local().refresh().get();
         };
-        // A limit which the test's garbage doesn't reach.
+        // A small cache, so that it compacts for little garbage (1% of its
+        // limit), and a limit which the test's garbage doesn't reach.
+        set_option("object_storage_page_cache_size_in_mb", small_size_in_mb());
         set_option("object_storage_page_cache_space_amplification_limit", 1000);
         BOOST_REQUIRE(eventually_true([&] { return cache->bytes_counted(); }));
         auto& table = env.local_db().find_column_family(db::object_storage_page_cache_table::SYSTEM_CACHE,
@@ -1479,19 +1731,18 @@ SEASTAR_TEST_CASE(test_page_cache_space_amplification_limit) {
             }).empty();
         };
 
-        // 384 pages in one sstable of the cache, which are then evicted - so
-        // their tombstone is in another sstable, with 256 pages which stay -
-        // more than the 1 MiB of garbage below which the cache doesn't
-        // compact, and enough that the fixed sizes of the sstables'
-        // components are small next to the pages.
+        // 96 pages in one sstable of the cache, which are then evicted - so
+        // their tombstone is in another sstable, with 64 pages which stay -
+        // enough that the fixed sizes of the sstables' components are small
+        // next to the pages. The cache's limit holds them all.
         auto evicted = new_sstable_id();
         auto kept = new_sstable_id();
-        for (size_t i = 0; i < 384; i++) {
+        for (size_t i = 0; i < 96; i++) {
             cache->put_page(evicted, Data, i * 4096, make_page('a')).get();
         }
         table.flush().get();
         cache->evict_sstable(evicted).get();
-        for (size_t i = 0; i < 256; i++) {
+        for (size_t i = 0; i < 64; i++) {
             cache->put_page(kept, Data, i * 4096, make_page('b')).get();
         }
         table.flush().get();
@@ -1513,16 +1764,32 @@ SEASTAR_TEST_CASE(test_page_cache_space_amplification_limit) {
             return cache->maybe_compact_pages() || disk() < 1.2 * cache->cached_bytes();
         }));
         BOOST_REQUIRE(eventually_true([&] { return disk() < 1.2 * cache->cached_bytes(); }));
-        BOOST_REQUIRE_EQUAL(cache->get_pages(kept, Data, 0, 256 * 4096, 300, no_hits).get().size(), 256);
+        BOOST_REQUIRE_EQUAL(cache->get_pages(kept, Data, 0, 64 * 4096, 100, no_hits).get().size(), 64);
     });
 }
 
-// When all the cached pages are evicted - for example, when the last keyspace
-// whose pages the cache held is dropped - the cache must still compact its
-// sstables, to free the disk space of the evicted pages.
+// When all the cached pages are evicted - for example, when ALTER KEYSPACE
+// removes the 'disk_cache' option from the last keyspace which had it - the
+// cache must still compact its sstables, to free the disk space of the
+// evicted pages.
 SEASTAR_TEST_CASE(test_page_cache_compacts_when_all_pages_evicted) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
+        // The database's cache, which follows the cluster config options
+        // while the cluster config manager is plugged in.
         auto* cache = &database_cache(env);
+        // The test checks the bytes of the pages, not the disk space of the
+        // cache's tables, which their sstables' fixed sizes add to.
+        cache->set_measures_disk(false);
+        env.db().invoke_on_all([&env] (replica::database& db) {
+            db.plug_cluster_config(env.cluster_config_manager().local());
+        }).get();
+        auto unplug = defer([&env] () noexcept {
+            env.db().invoke_on_all(&replica::database::unplug_cluster_config).get();
+        });
+        // A small cache, so that it compacts for little garbage (1% of its
+        // limit).
+        env.execute_cql(fmt::format("ALTER CLUSTER WITH object_storage_page_cache_size_in_mb = {}", small_size_in_mb())).get();
+        env.cluster_config_manager().local().refresh().get();
         BOOST_REQUIRE(eventually_true([&] { return cache->bytes_counted(); }));
         auto& table = env.local_db().find_column_family(db::object_storage_page_cache_table::SYSTEM_CACHE,
                 db::object_storage_page_cache_table::PAGECACHE);
@@ -1534,26 +1801,25 @@ SEASTAR_TEST_CASE(test_page_cache_compacts_when_all_pages_evicted) {
             return bytes;
         };
 
-        // 384 pages in one sstable of the cache, which are then evicted - so
-        // their tombstone is in another sstable - more than the 1 MiB of
-        // garbage below which the cache doesn't compact.
+        // 96 pages in one sstable of the cache, which are then evicted - so
+        // their tombstone is in another sstable.
         auto evicted = new_sstable_id();
-        for (size_t i = 0; i < 384; i++) {
+        for (size_t i = 0; i < 96; i++) {
             cache->put_page(evicted, Data, i * 4096, make_page('a')).get();
         }
         table.flush().get();
         cache->evict_sstable(evicted).get();
         table.flush().get();
         BOOST_REQUIRE_EQUAL(cache->cached_bytes(), 0);
-        BOOST_REQUIRE_GT(disk(), 384 * 4096);
+        BOOST_REQUIRE_GT(disk(), 96 * 4096);
 
         // Check that the cache then compacts its sstables - unless its
         // background fiber already did - and that they then take little
         // space.
         BOOST_REQUIRE(eventually_true([&] {
-            return cache->maybe_compact_pages() || disk() < 384 * 4096 / 4;
+            return cache->maybe_compact_pages() || disk() < 96 * 4096 / 4;
         }));
-        BOOST_REQUIRE(eventually_true([&] { return disk() < 384 * 4096 / 4; }));
+        BOOST_REQUIRE(eventually_true([&] { return disk() < 96 * 4096 / 4; }));
     });
 }
 
@@ -1566,7 +1832,7 @@ SEASTAR_TEST_CASE(test_page_cache_not_in_snapshot_of_all_keyspaces) {
         sc.start(std::ref(env.db()), std::ref(env.get_storage_proxy()), std::ref(env.qp()), std::ref(env.get_messaging_service()),
                 std::ref(env.get_task_manager()), std::ref(env.get_sstorage_manager()), db::snapshot_ctl::config{}).get();
         auto stop_sc = deferred_stop(sc);
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         cache.put_page(new_sstable_id(), Data, 0, make_page('a')).get();
 
         sc.local().take_snapshot("test").get();
@@ -1596,16 +1862,1463 @@ SEASTAR_TEST_CASE(test_page_cache_not_backed_up_incrementally) {
     }, std::move(cfg));
 }
 
-// A crash may leave pages without their rows in pagecache_hits, which the
-// count of the cache's bytes goes by. reconcile() - which the cache runs when
-// it starts after a crash - adds their rows, without a hit, so that they are
-// counted. A page which was hit after
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// A change of the cache's limit applies to an eviction pass in progress -
+// here, when the limit is removed: the pass reads the limit again before each
+// page which it may evict, rather than evicting to the eviction target of the
+// limit when it started.
+SEASTAR_TEST_CASE(test_page_cache_eviction_follows_limit_change) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
+        auto sst = new_sstable_id();
+        // 2 MiB, twice the limit set below.
+        const size_t pages = 2 * 1024 * 1024 / 4096;
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', std::nullopt), pages);
+        cache.recount_cache().get();
+        const auto held = cache.cached_bytes();
+        // A limit of 1 MiB for each shard.
+        cache.set_local_size_in_mb(this_smp_shard_count()).get();
+        BOOST_REQUIRE_LT(cache.limit(), held);
+
+        // Pause the eviction pass before it reads the first page, and remove
+        // the limit.
+        const auto pause = "object_storage_page_cache_eviction_pass";
+        utils::get_local_injector().enable(pause, false, {{"left_bytes", std::to_string(held)}});
+        auto eviction = paused_operation(pause, cache.compact_pages());
+        wait_for_injection(pause);
+        cache.set_local_size_in_mb(unlimited()).get();
+        BOOST_REQUIRE_EQUAL(cache.limit(), 0);
+        utils::get_local_injector().disable(pause);
+        eviction.get();
+
+        // Check that the pass evicted no page.
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst), pages);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, 0);
+    });
+}
+#endif
+
+// Once the cache is over its limit, it compacts all of its sstables, without
+// writing the pages which it evicts - until it holds 85% of its limit. It
+// evicts pages which were never hit before pages which were hit, deletes the
+// rows of the evicted pages in pagecache_hits, and frees their disk space at
+// once.
+SEASTAR_TEST_CASE(test_page_cache_evicts_by_compaction) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // The cache evicts only after it counted its bytes.
+        cache.recount_cache().get();
+        const uint64_t limit = small_shard_limit();
+        const size_t pages = limit / 4096;
+        auto never_hit = new_sstable_id();
+        auto hit = new_sstable_id();
+        copy_pages(cache, never_hit, 0, pages * 3 / 4, 'a', std::nullopt);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+        copy_pages(cache, hit, 0, pages / 2, 'b', db_clock::now());
+        const auto total = pages * 3 / 4 + pages / 2;
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), total * 4096);
+
+        compact_and_evict(cache);
+
+        // Check that the cache holds 85% of its limit, up to one page.
+        const auto bytes = cache.cached_bytes();
+        BOOST_REQUIRE_LE(bytes, compaction_eviction_target(limit));
+        BOOST_REQUIRE_GT(bytes, compaction_eviction_target(limit) - 4096);
+        // Check that only pages which were never hit were evicted, with their
+        // rows.
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit), pages / 2);
+        const auto left = cached_page_count(cache, never_hit);
+        BOOST_REQUIRE_EQUAL((pages / 2 + left) * 4096, bytes);
+        BOOST_REQUIRE_EQUAL(row_sizes(env, never_hit).size(), left);
+        BOOST_REQUIRE_EQUAL(row_sizes(env, hit).size(), pages / 2);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, total - bytes / 4096);
+        // Check that the disk space of the evicted pages was freed.
+        uint64_t disk = 0;
+        for (const auto& sst : *pagecache_table(env).get_sstables()) {
+            disk += sst->bytes_on_disk();
+        }
+        BOOST_REQUIRE_LT(disk, bytes * 1.2);
+        // Check that the cache doesn't compact again.
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// A count may have a page which was never hit as cached later than it was -
+// here, a page whose row in pagecache_hits was written after the page, as an
+// earlier pass writes the missing row of a page - but never earlier. So when
+// a pass reads such a page, its histogram may have none left of the page's
+// age, and has the page among younger ones. If the pass then left it there,
+// it would take the page to be still unread, and, near the end of the pass,
+// as the oldest page which it has yet to evict: so it would keep a page which
+// it needs to evict, and evict a page which was hit instead.
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_page_cached_before_its_row) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        using cache_table = db::object_storage_page_cache_table;
+        const size_t pages = small_shard_limit() / 4096;
+        const size_t target = compaction_eviction_target(small_shard_limit()) / 4096;
+        // All the pages are of one sstable's Data, so the pass reads them by
+        // their offsets: first a page cached an hour ago, whose row was
+        // written ten minutes ago, then pages which were never hit - as many
+        // as the pass needs to evict, with the first one - and then pages
+        // which were hit, as many as it keeps.
+        auto sst = new_sstable_id();
+        auto ago = [] (auto age) {
+            return api::new_timestamp() - std::chrono::duration_cast<std::chrono::microseconds>(age).count();
+        };
+        env.local_qp().execute_internal(fmt::format("INSERT INTO {}.{} (shard, sstable, component, offset, page) VALUES (?, ?, ?, ?, ?) USING TIMESTAMP ?",
+                        cache_table::SYSTEM_CACHE, cache_table::PAGECACHE),
+                {int16_t(this_shard_id()), sst.uuid(), data_code, int64_t(0), data_value(bytes(4096, int8_t('a'))), ago(std::chrono::hours(1))},
+                cql3::query_processor::cache_internal::no).get();
+        env.local_qp().execute_internal(fmt::format("INSERT INTO {}.{} (shard, sstable, component, offset, size) VALUES (?, ?, ?, ?, ?) USING TIMESTAMP ?",
+                        cache_table::SYSTEM_CACHE, cache_table::PAGECACHE_HITS),
+                {int16_t(this_shard_id()), sst.uuid(), data_code, int64_t(0), int32_t(4096), ago(std::chrono::minutes(10))},
+                cql3::query_processor::cache_internal::no).get();
+        const size_t never_hit = pages + 1 - target;
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 4096, never_hit - 1, 'a', std::nullopt), never_hit - 1);
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, never_hit * 4096, target, 'b', db_clock::now()), target);
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), (pages + 1) * 4096);
+
+        compact_and_evict(cache);
+
+        // Check that the pass evicted only the pages which were never hit, so
+        // the pages left are those which were hit.
+        BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, never_hit);
+        std::vector<expected_page> hit_pages;
+        for (size_t i = 0; i < target; i++) {
+            hit_pages.push_back({(never_hit + i) * 4096, 'b'});
+        }
+        check_pages(cache.get_pages(sst, Data, 0, (never_hit + target) * 4096, never_hit + target, no_hits).get(), hit_pages);
+    });
+}
+
+// Starts copying pages of the sstable's Data component to the cache, as
+// copy_pages() does, but returns the writer before finish(): the pages are
+// counted, but their sstables aren't in the cache's tables yet.
+static std::unique_ptr<sstables::object_storage_page_cache::copied_pages_writer> start_copy(db::object_storage_page_cache_table& cache,
+        sstables::sstable_id sst, size_t count, char fill, std::optional<db_clock::time_point> last_hit) {
+    auto writer = cache.make_copied_pages_writer(sst, Data);
+    BOOST_REQUIRE(writer);
+    for (size_t i = 0; i < count; i++) {
+        BOOST_REQUIRE(writer->put(i * 4096, make_page(fill), last_hit).get());
+    }
+    return writer;
+}
+
+// An eviction pass doesn't read the pages of a copy in progress, whose
+// sstables aren't in the cache's tables yet, so it adds them to the count
+// with which it ends - and if they take the cache over its limit, it evicts
+// other pages to make room for them.
+SEASTAR_TEST_CASE(test_page_cache_compaction_counts_pages_being_copied) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        cache.recount_cache().get();
+        const uint64_t limit = small_shard_limit();
+        const size_t pages = limit / 4096;
+        // The cached pages were never hit, so the pass evicts them first, and
+        // the copied pages, which were hit, take the cache over its limit.
+        auto cached = new_sstable_id();
+        auto copied = new_sstable_id();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, cached, 0, pages * 3 / 4, 'a', std::nullopt), pages * 3 / 4);
+        auto writer = start_copy(cache, copied, pages / 2, 'b', db_clock::now());
+        auto close_writer = deferred_close(*writer);
+
+        compact_and_evict(cache);
+
+        // Check that the pass evicted cached pages, to the eviction target,
+        // up to one page, and kept all the copied pages - and that the
+        // cache counts the pages left, as a count finds them.
+        writer->finish().get();
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, copied), pages / 2);
+        auto count = cached_page_count(cache, cached) + cached_page_count(cache, copied);
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), count * 4096);
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), count * 4096);
+        BOOST_REQUIRE_LE(count * 4096, compaction_eviction_target(limit));
+        BOOST_REQUIRE_GT(count * 4096, compaction_eviction_target(limit) - 4096);
+    });
+}
+
+// The cache evicts to object_storage_page_cache_eviction_target of its
+// limit, and follows that option when it changes.
+SEASTAR_TEST_CASE(test_page_cache_eviction_target_option) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // The database's cache, which follows the cluster config options
+        // while the cluster config manager is plugged in.
+        auto* cache = &database_cache(env);
+        // The test checks the bytes of the pages, not the disk space of the
+        // cache's tables, which their sstables' fixed sizes add to.
+        cache->set_measures_disk(false);
+        env.db().invoke_on_all([&env] (replica::database& db) {
+            db.plug_cluster_config(env.cluster_config_manager().local());
+        }).get();
+        auto unplug = defer([&env] () noexcept {
+            env.db().invoke_on_all(&replica::database::unplug_cluster_config).get();
+        });
+        auto set_option = [&] (std::string_view name, auto value) {
+            env.execute_cql(fmt::format("ALTER CLUSTER WITH {} = {}", name, value)).get();
+            env.cluster_config_manager().local().refresh().get();
+        };
+        set_option("object_storage_page_cache_size_in_mb", small_size_in_mb());
+        set_option("object_storage_page_cache_eviction_target", 0.7);
+        BOOST_REQUIRE(eventually_true([&] { return cache->bytes_counted(); }));
+        const uint64_t limit = small_shard_limit();
+        const auto target = compaction_eviction_target(limit, 0.7);
+        // The cache's limit, in pages which a copy caches - which doesn't put
+        // the cache over its limit, so no pass starts while the copy's pages
+        // aren't in the cache's tables yet - and then one more page.
+        copy_pages(*cache, new_sstable_id(), 0, limit / 4096, 'a', std::nullopt);
+        cache->put_page(new_sstable_id(), Data, 0, make_page('b')).get();
+
+        // Check that a pass - this one's, or the background fiber's - evicts
+        // the cache to 70% of its limit, up to one page.
+        BOOST_REQUIRE(eventually_true([&] {
+            return cache->maybe_compact_pages() || cache->compacting_pages() || cache->cached_bytes() <= target;
+        }));
+        BOOST_REQUIRE(eventually_true([&] { return !cache->compacting_pages(); }));
+        BOOST_REQUIRE_LE(cache->cached_bytes(), target);
+        BOOST_REQUIRE_GT(cache->cached_bytes(), target - 4096);
+    });
+}
+
+// A page which is cached again is counted again - as when pages are cached
+// again by caching on flush under overwrites - until the next compaction,
+// which counts it once. The compaction starts with the count which has it
+// twice, so it may evict a page more for each such page, but no more.
+SEASTAR_TEST_CASE(test_page_cache_compaction_counts_pages_cached_twice_once) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // The cache evicts only after it counted its bytes.
+        cache.recount_cache().get();
+        const uint64_t limit = small_shard_limit();
+        const size_t pages = limit / 4096;
+        auto sst = new_sstable_id();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages - 2, 'a', std::nullopt), pages - 2);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+        // Caching 3 of these pages again counts them twice.
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, 3, 'a', std::nullopt), 3);
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), (pages + 1) * 4096);
+
+        compact_and_evict(cache);
+
+        // Check that the cache holds 85% of its limit, up to one page for
+        // each page which was counted twice, and one more, and that it counts
+        // each page once.
+        const auto bytes = cache.cached_bytes();
+        BOOST_REQUIRE_LE(bytes, compaction_eviction_target(limit));
+        BOOST_REQUIRE_GT(bytes, compaction_eviction_target(limit) - 4 * 4096);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst) * 4096, bytes);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, pages - 2 - bytes / 4096);
+        // Check that the cache doesn't compact again.
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// An eviction pass evicts first, among the pages which were never hit, those
+// which were cached longest ago, and among those which were hit, those which
+// were last hit longest ago.
+static void check_compaction_evicts_oldest(cql_test_env& env, bool hit) {
+    db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+    // If a check fails during a compaction, it ends before the cache is destroyed.
+    auto stop_cache = deferred_stop(cache);
+    // Two sstables, each with old pages and then new ones, so that evicting
+    // pages in the order of their keys would evict new pages of one before
+    // old pages of the other. All together, they are over the limit, but not
+    // by 10%, at which pages which were never hit aren't cached.
+    const size_t quarter = small_shard_limit() / 4096 * 27 / 100;
+    std::array<sstables::sstable_id, 2> ssts{new_sstable_id(), new_sstable_id()};
+    auto copy = [&] (size_t first, char fill) {
+        auto last_hit = hit ? std::optional(db_clock::now()) : std::nullopt;
+        for (auto sst : ssts) {
+            BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, first * 4096, quarter, fill, last_hit), quarter);
+        }
+    };
+    copy(0, 'a');
+    forward_jump_clocks(std::chrono::hours(1));
+    copy(quarter, 'b');
+    // Counts the pages, and how long ago they were cached and hit.
+    cache.recount_cache().get();
+
+    compact_and_evict(cache);
+
+    // Check that enough pages were evicted, and only old ones.
+    BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(small_shard_limit()));
+    for (auto sst : ssts) {
+        BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, quarter * 4096, 2 * quarter * 4096, 2 * quarter, no_hits).get().size(), quarter);
+    }
+}
+
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_never_hit_pages_cached_first) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        check_compaction_evicts_oldest(env, false);
+    });
+}
+
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_least_recently_hit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        check_compaction_evicts_oldest(env, true);
+    });
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// While an eviction pass runs, pages may be cached, and sstables may be
+// evicted: the cached pages stay - even a page which the compaction evicts,
+// and which was cached again - and the count of the cache's bytes is right
+// when the compaction ends - also if a page which the compaction keeps was
+// cached again, and so was counted again.
+SEASTAR_TEST_CASE(test_page_cache_changed_while_compaction_evicts) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        cache.recount_cache().get();
+        const size_t pages = small_shard_limit() / 4096;
+        // The compaction needs to evict 30% of the limit, which are all in
+        // never_hit - whose first pages it reaches first.
+        auto never_hit = new_sstable_id();
+        auto hit = new_sstable_id();
+        auto deleted_first = new_sstable_id();
+        auto deleted = new_sstable_id();
+        copy_pages(cache, never_hit, 0, pages * 4 / 10, 'a', std::nullopt);
+        copy_pages(cache, deleted_first, 0, pages / 20, 'b', db_clock::now());
+        copy_pages(cache, deleted, 0, pages / 20, 'b', db_clock::now());
+        copy_pages(cache, hit, 0, pages * 55 / 100, 'c', db_clock::now());
+        // A row without a page, and a page without a row, as a crash may
+        // leave.
+        auto crashed = new_sstable_id();
+        env.qp().local().execute_internal(fmt::format("INSERT INTO {}.{} (shard, sstable, component, offset, size) VALUES (?, ?, {}, ?, ?)",
+                        db::object_storage_page_cache_table::SYSTEM_CACHE, db::object_storage_page_cache_table::PAGECACHE_HITS, data_code),
+                {int16_t(this_shard_id()), crashed.uuid(), int64_t(0), int32_t(4096)}, cql3::query_processor::cache_internal::no).get();
+        cache_page_without_row(env, crashed, 4096);
+
+        // Evict an sstable while the cache prepares the compaction, and then
+        // pause the compaction before it reads.
+        const auto wait = "major_compaction_wait";
+        utils::get_local_injector().enable(wait, false);
+        auto release = defer([&] () noexcept { utils::get_local_injector().receive_message(wait); utils::get_local_injector().disable(wait); });
+        BOOST_REQUIRE(cache.maybe_compact_pages());
+        cache.evict_sstable(deleted_first).get();
+        auto& table = pagecache_table(env);
+        BOOST_REQUIRE(eventually_true([&] {
+            return std::ranges::any_of(table.get_compaction_manager().get_compactions([&] (const compaction::compaction_group_view* v) {
+                return v->schema()->id() == table.schema()->id();
+            }), [] (const auto& info) { return info.type == compaction::compaction_type::Major; });
+        }));
+        auto added = new_sstable_id();
+        cache.put_page(added, Data, 0, make_page('d')).get();
+        cache.put_page(never_hit, Data, 0, make_page('a')).get();
+        cache.put_page(hit, Data, 0, make_page('c')).get();
+        cache.evict_sstable(deleted).get();
+        BOOST_REQUIRE_EQUAL(cache.get_stats().sstable_evictions, 2 * (pages / 20));
+        release.cancel();
+        utils::get_local_injector().receive_message(wait);
+        BOOST_REQUIRE(eventually_true([&] { return !cache.compacting_pages(); }));
+        utils::get_local_injector().disable(wait);
+
+        // Check that the pages cached during the compaction stay, with their
+        // rows.
+        check_pages(cache.get_pages(added, Data, 0, 4096, 1, no_hits).get(), {{0, 'd'}});
+        check_pages(cache.get_pages(never_hit, Data, 0, 4096, 1, no_hits).get(), {{0, 'a'}});
+        BOOST_REQUIRE(row_sizes(env, never_hit).contains(0));
+        // Check that the pages of the evicted sstables don't come back.
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, deleted_first), 0);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, deleted), 0);
+        // Check that the row without a page was deleted.
+        BOOST_REQUIRE(!row_sizes(env, crashed).contains(0));
+        // Check that the count is right - it includes the page without a row,
+        // if it wasn't evicted.
+        size_t count = 0;
+        for (auto sst : {never_hit, hit, deleted, crashed, added}) {
+            count += cached_page_count(cache, sst);
+        }
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), count * 4096);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit), pages * 55 / 100);
+    });
+}
+
+// If the cache's limit is lowered to much less than it holds, one compaction
+// evicts enough pages, although it needs to evict most of the pages which it
+// reads, from its start to its end.
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_most_pages) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 5 * small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        const size_t per_sst = cache.limit() / 4096 / 20;
+        std::vector<sstables::sstable_id> ssts;
+        for (int i = 0; i < 19; i++) {
+            ssts.push_back(new_sstable_id());
+        }
+        // In each sstable, pages which were last hit 1 to 10 minutes ago.
+        for (int minute = 0; minute < 10; minute++) {
+            for (auto sst : ssts) {
+                copy_pages(cache, sst, minute * (per_sst / 10) * 4096, per_sst / 10, 'a', db_clock::now());
+            }
+            forward_jump_clocks(std::chrono::minutes(1));
+        }
+        cache.recount_cache().get();
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+
+        // Lower the limit to 40%, less than half of what the cache holds.
+        const uint64_t held = cache.cached_bytes();
+        cache.set_local_size_in_mb(2 * small_size_in_mb()).get();
+        const auto lowered = cache.limit();
+        BOOST_REQUIRE_LT(lowered, held / 2);
+        compact_and_evict(cache);
+
+        // Check that the cache holds 85% of its limit, up to one page.
+        const auto bytes = cache.cached_bytes();
+        BOOST_REQUIRE_LE(bytes, compaction_eviction_target(lowered));
+        BOOST_REQUIRE_GT(bytes, compaction_eviction_target(lowered) - 4096);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// If the pages to evict are all among the last pages which a compaction reads -
+// here, one sstable, whose pages were never hit - it evicts them, and doesn't
+// stop because it needs to evict most of the pages which are left.
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_pages_read_last) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        cache.recount_cache().get();
+        const size_t pages = small_shard_limit() / 4096;
+        auto [hit, never_hit] = new_sstables_in_compaction_order(env);
+        copy_pages(cache, hit, 0, pages * 65 / 100, 'a', db_clock::now());
+        copy_pages(cache, never_hit, 0, pages * 4 / 10, 'a', std::nullopt);
+
+        compact_and_evict(cache);
+
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(small_shard_limit()));
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit), pages * 65 / 100);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// Checks that each cached page of the given sstables' Data has a row in
+// pagecache_hits with its size, that no other row has a size, and that the
+// cache counts these pages, and no others - also when it counts them again.
+// Returns how many pages there are.
+static size_t check_count(cql_test_env& env, db::object_storage_page_cache_table& cache, const std::vector<sstables::sstable_id>& ssts) {
+    size_t count = 0;
+    for (auto sst : ssts) {
+        auto pages = cache.get_pages(sst, Data, 0, std::numeric_limits<int64_t>::max(), std::numeric_limits<int32_t>::max(), no_hits).get();
+        std::map<int64_t, std::optional<int32_t>> expected;
+        for (const auto& page : pages) {
+            expected.emplace(page.offset, page.data.size());
+        }
+        BOOST_REQUIRE(row_sizes(env, sst) == expected);
+        count += pages.size();
+    }
+    BOOST_REQUIRE_EQUAL(cache.cached_bytes(), count * 4096);
+    cache.recount_cache().get();
+    BOOST_REQUIRE_EQUAL(cache.cached_bytes(), count * 4096);
+    return count;
+}
+
+// A page's row in pagecache_hits is written before the page. The cache counts
+// the pages' ages by the times of their rows, so the compaction which evicts
+// pages uses these too. Otherwise it would look for pages which are as old as
+// the rows, not find them, and evict pages which were hit instead, or too few.
+// Here the rows are much older than the pages, so this would happen to all of
+// them.
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_pages_by_row_time) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        const size_t pages = small_shard_limit() / 4096;
+        auto never_hit = new_sstable_id();
+        auto hit = new_sstable_id();
+        const auto hour_ago = api::new_timestamp() - std::chrono::microseconds(std::chrono::hours(1)).count();
+        for (size_t i = 0; i < pages * 4 / 10; i++) {
+            env.qp().local().execute_internal(fmt::format("INSERT INTO {}.{} (shard, sstable, component, offset, size) VALUES (?, ?, {}, ?, ?) "
+                            "USING TIMESTAMP {}", db::object_storage_page_cache_table::SYSTEM_CACHE,
+                            db::object_storage_page_cache_table::PAGECACHE_HITS, data_code, hour_ago),
+                    {int16_t(this_shard_id()), never_hit.uuid(), int64_t(i * 4096), int32_t(4096)}, cql3::query_processor::cache_internal::no).get();
+            cache_page_without_row(env, never_hit, i * 4096);
+        }
+        copy_pages(cache, hit, 0, pages * 65 / 100, 'a', db_clock::now());
+        cache.recount_cache().get();
+
+        compact_and_evict(cache);
+
+        // Check that the cache holds 85% of its limit, up to one page, and
+        // that only pages which were never hit were evicted.
+        auto count = check_count(env, cache, {never_hit, hit});
+        BOOST_REQUIRE_LE(count * 4096, compaction_eviction_target(small_shard_limit()));
+        BOOST_REQUIRE_GT(count * 4096, compaction_eviction_target(small_shard_limit()) - 4096);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit), pages * 65 / 100);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// The pages which a compaction evicts are those which were hit longest ago as
+// of when it starts, also if most pages were hit only after the previous
+// compaction - as when the cache is filled by a scan, compacted, read for a
+// while, and then made smaller.
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_by_hits_since_previous) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 4 * small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // 19 sstables, which are all together about 95% of the limit. Their
+        // pages were never hit when they are counted.
+        const size_t per_sst = cache.limit() / 4096 / 20;
+        std::vector<sstables::sstable_id> ssts;
+        for (int i = 0; i < 19; i++) {
+            ssts.push_back(new_sstable_id());
+            copy_pages(cache, ssts.back(), 0, per_sst, 'a', std::nullopt);
+        }
+        cache.recount_cache().get();
+
+        // Hit the first 70% of the pages of each sstable, and an hour later,
+        // the others.
+        const size_t old_per_sst = per_sst * 7 / 10;
+        auto hit = [&] (size_t first, size_t last) {
+            forward_jump_clocks(std::chrono::hours(1));
+            for (auto sst : ssts) {
+                for (size_t i = first; i < last; i++) {
+                    BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, i * 4096, (i + 1) * 4096, 1, sstables::populate_disk_cache::yes).get().size(), 1);
+                }
+            }
+        };
+        hit(0, old_per_sst);
+        hit(old_per_sst, per_sst);
+
+        // Halve the limit. So the cache needs to evict more than half of its
+        // pages - but fewer than were hit first.
+        cache.set_local_size_in_mb(2 * small_size_in_mb()).get();
+        compact_and_evict(cache);
+
+        // Check that one compaction evicted enough pages, and only those which
+        // were hit first.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(cache.limit()));
+        for (auto sst : ssts) {
+            BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, old_per_sst * 4096, per_sst * 4096, per_sst, no_hits).get().size(), per_sst - old_per_sst);
+        }
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// A page which was hit all the time since the previous compaction had its hit
+// recorded many times. The compaction's estimate of the pages' ages counts it
+// as one page, not as many - which would leave almost no pages which were
+// never hit, so the compaction would evict pages which were hit, while it
+// kept older pages which were never hit.
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_never_hit_pages_despite_repeated_hits) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 8 * small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // 19 sstables, which are all together about 95% of the limit. Their
+        // pages were never hit when they are counted.
+        const size_t per_sst = cache.limit() / 4096 / 20;
+        std::vector<sstables::sstable_id> ssts;
+        for (int i = 0; i < 19; i++) {
+            ssts.push_back(new_sstable_id());
+            copy_pages(cache, ssts.back(), 0, per_sst, 'a', std::nullopt);
+        }
+        cache.recount_cache().get();
+
+        // Of each 10 pages of each sstable, 4 are never hit, 3 are hit once,
+        // and an hour later, the other 3 are hit, and again in each of the
+        // next two hours. So the hits recorded are more than all the pages.
+        auto hit = [&] (size_t first, size_t last) {
+            forward_jump_clocks(std::chrono::hours(1));
+            for (auto sst : ssts) {
+                for (size_t i = 0; i < per_sst; i++) {
+                    if (i % 10 >= first && i % 10 < last) {
+                        BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, i * 4096, (i + 1) * 4096, 1, sstables::populate_disk_cache::yes).get().size(), 1);
+                    }
+                }
+            }
+        };
+        hit(4, 7);
+        for (int i = 0; i < 3; i++) {
+            hit(7, 10);
+        }
+
+        // Lower the limit by an eighth. So the cache needs to evict about a
+        // fifth of its pages - only about half of those which were never hit,
+        // so that the estimate of the number of pages hit, which is within a
+        // few percent, is more than accurate enough.
+        cache.set_local_size_in_mb(7 * small_size_in_mb()).get();
+        compact_and_evict(cache);
+
+        // Check that the compaction evicted enough pages, and only pages which
+        // were never hit.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(cache.limit()));
+        size_t hit_kept = 0;
+        size_t hit_pages = 0;
+        for (auto sst : ssts) {
+            for (const auto& page : cache.get_pages(sst, Data, 0, per_sst * 4096, per_sst, no_hits).get()) {
+                hit_kept += page.offset / 4096 % 10 >= 4;
+            }
+            for (size_t i = 0; i < per_sst; i++) {
+                hit_pages += i % 10 >= 4;
+            }
+        }
+        BOOST_REQUIRE_EQUAL(hit_kept, hit_pages);
+    });
+}
+
+// When the pages which were never hit aren't enough to evict, a compaction
+// doesn't evict all of them: a page which was just cached is kept, rather than
+// pages which were last hit hours ago, so that it has time to be hit.
+SEASTAR_TEST_CASE(test_page_cache_compaction_keeps_new_pages_rather_than_old_hit_pages) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 8 * small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // 18 sstables, which are all together about 90% of the limit.
+        const size_t per_sst = cache.limit() / 4096 / 20;
+        std::vector<sstables::sstable_id> ssts;
+        for (int i = 0; i < 18; i++) {
+            ssts.push_back(new_sstable_id());
+            copy_pages(cache, ssts.back(), 0, per_sst, 'a', std::nullopt);
+        }
+        cache.recount_cache().get();
+
+        // All the pages of the first 9 sstables are hit, and an hour later,
+        // those of the other 9. An hour later, another sstable is cached.
+        auto hit = [&] (size_t first, size_t last) {
+            forward_jump_clocks(std::chrono::hours(1));
+            for (size_t s = first; s < last; s++) {
+                for (size_t i = 0; i < per_sst; i++) {
+                    BOOST_REQUIRE_EQUAL(cache.get_pages(ssts[s], Data, i * 4096, (i + 1) * 4096, 1, sstables::populate_disk_cache::yes).get().size(), 1);
+                }
+            }
+        };
+        hit(0, 9);
+        hit(9, 18);
+        forward_jump_clocks(std::chrono::hours(1));
+        auto new_sst = new_sstable_id();
+        copy_pages(cache, new_sst, 0, per_sst, 'a', std::nullopt);
+
+        // Lower the limit by an eighth. So the cache needs to evict about four
+        // sstables: more than the new one, and fewer than the 9 hit first.
+        cache.set_local_size_in_mb(7 * small_size_in_mb()).get();
+        compact_and_evict(cache);
+
+        // Check that the compaction evicted enough pages, and only pages which
+        // were hit first.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(cache.limit()));
+        BOOST_REQUIRE_EQUAL(cache.get_pages(new_sst, Data, 0, per_sst * 4096, per_sst, no_hits).get().size(), per_sst);
+        for (size_t s = 9; s < 18; s++) {
+            BOOST_REQUIRE_EQUAL(cache.get_pages(ssts[s], Data, 0, per_sst * 4096, per_sst, no_hits).get().size(), per_sst);
+        }
+    });
+}
+
+// If the cache's limit is lowered when a compaction which evicts pages already
+// read most of them, the compaction stops, rather than evict from the rest
+// also pages which were hit recently. The sstables which it replaced stay
+// replaced, so their evicted pages already freed their disk space. Another
+// compaction then starts, and evicts the pages which were hit longest ago.
+SEASTAR_TEST_CASE(test_page_cache_compaction_stops_when_limit_lowered) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // A compaction releases sstables of 1 MB as it goes, so the cache needs
+        // to have several.
+        auto& table = pagecache_table(env);
+        table.set_schema(schema_builder(table.schema()).set_compaction_strategy_options({{"sstable_size_in_mb", "1"}}).build());
+        table.set_compaction_strategy(compaction::compaction_strategy_type::incremental);
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 8 * this_smp_shard_count());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        const uint64_t limit = cache.limit();
+        const size_t pages = limit / 4096;
+
+        // 40 sstables, which are all together 5% over the limit. In each, the
+        // first 70% of the pages were last hit an hour before the others.
+        std::vector<sstables::sstable_id> ssts;
+        for (int i = 0; i < 40; i++) {
+            ssts.push_back(new_sstable_id());
+        }
+        const size_t per_sst = pages * 105 / 100 / ssts.size();
+        const size_t old_per_sst = per_sst * 7 / 10;
+        for (auto sst : ssts) {
+            BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, old_per_sst, 'a', db_clock::now()), old_per_sst);
+        }
+        forward_jump_clocks(std::chrono::hours(1));
+        for (auto sst : ssts) {
+            BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, old_per_sst * 4096, per_sst - old_per_sst, 'b', db_clock::now()), per_sst - old_per_sst);
+        }
+        cache.recount_cache().get();
+        // Split the pages to sstables of 1 MB.
+        table.compact_all_sstables(tasks::make_empty_task_info()).get();
+        auto disk_space = [&] {
+            uint64_t disk = 0;
+            for (const auto& sst : *table.get_sstables()) {
+                disk += sst->bytes_on_disk();
+            }
+            return disk;
+        };
+        auto run_count = [&] {
+            std::unordered_set<sstables::run_id> runs;
+            for (const auto& sst : *table.get_sstables()) {
+                runs.insert(sst->run_identifier());
+            }
+            return runs.size();
+        };
+        BOOST_REQUIRE_GT(table.get_sstables()->size(), 4);
+        BOOST_REQUIRE_EQUAL(run_count(), 1);
+        const auto disk_before = disk_space();
+
+        // Pause the compaction when 30% of the pages are left to read, and
+        // then halve the limit, so the cache needs to evict more pages than
+        // are left.
+        const auto pause = "object_storage_page_cache_eviction_pass";
+        utils::get_local_injector().enable(pause, false, {{"left_bytes", std::to_string(limit * 3 / 10)}});
+        auto release = defer([&] () noexcept { utils::get_local_injector().receive_message(pause); utils::get_local_injector().disable(pause); });
+        BOOST_REQUIRE(cache.maybe_compact_pages());
+        BOOST_REQUIRE(eventually_true([&] { return utils::get_local_injector().waiters(pause) > 0; }));
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(limit));
+        cache.set_local_size_in_mb(4 * this_smp_shard_count()).get();
+        const auto lowered = cache.limit();
+        release.cancel();
+        utils::get_local_injector().receive_message(pause);
+        utils::get_local_injector().disable(pause);
+        BOOST_REQUIRE(eventually_true([&] { return !cache.compacting_pages(); }));
+
+        // Check that the compaction stopped before it evicted enough pages,
+        // and left its output and the rest of its input, which take less disk
+        // space than before it.
+        BOOST_REQUIRE_GT(cache.cached_bytes(), lowered);
+        BOOST_REQUIRE_EQUAL(run_count(), 2);
+        BOOST_REQUIRE_LT(disk_space(), disk_before * 9 / 10);
+        auto check_new_pages = [&] {
+            for (auto sst : ssts) {
+                auto found = cache.get_pages(sst, Data, old_per_sst * 4096, per_sst * 4096, per_sst, no_hits).get();
+                BOOST_REQUIRE_EQUAL(found.size(), per_sst - old_per_sst);
+                BOOST_REQUIRE(std::ranges::all_of(found, [] (const page& p) { return p.data[0] == 'b'; }));
+            }
+        };
+        check_new_pages();
+
+        compact_and_evict(cache);
+
+        // Check that the second compaction evicted enough pages, and only old
+        // ones, and that the cache's count is right.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(lowered));
+        BOOST_REQUIRE_EQUAL(run_count(), 1);
+        check_new_pages();
+        size_t count = 0;
+        for (auto sst : ssts) {
+            count += cached_page_count(cache, sst);
+        }
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), count * 4096);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// If pages are hit after an eviction pass counted their ages, the pass keeps
+// them, and may leave the cache over its limit. If two passes in a row did,
+// the next one evicts pages regardless of their hits - which keeps the cache
+// within its limit even if all of its pages are hit all the time.
+SEASTAR_TEST_CASE(test_page_cache_evicts_pages_hit_all_the_time) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // Pages which were never hit, 5% over the limit.
+        auto sst = new_sstable_id();
+        const size_t pages = small_shard_limit() / 4096 * 105 / 100;
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', std::nullopt), pages);
+        cache.recount_cache().get();
+        BOOST_REQUIRE_GT(cache.cached_bytes(), cache.limit());
+
+        // Runs an eviction pass, and hits all the pages after the pass counted
+        // their ages, before it reads them.
+        auto pass_hitting_all_pages = [&] {
+            forward_jump_clocks(std::chrono::minutes(1));
+            const auto pause = "object_storage_page_cache_eviction_pass";
+            utils::get_local_injector().enable(pause, false, {{"left_bytes", std::to_string(cache.cached_bytes())}});
+            auto eviction = paused_operation(pause, cache.compact_pages());
+            wait_for_injection(pause);
+            for (size_t i = 0; i < pages; i++) {
+                cache.get_pages(sst, Data, i * 4096, (i + 1) * 4096, 1, sstables::populate_disk_cache::yes).get();
+            }
+            utils::get_local_injector().disable(pause);
+            eviction.get();
+        };
+        // Check that the first two passes evict no page: the pages which they
+        // would evict were hit after they counted them.
+        pass_hitting_all_pages();
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst), pages);
+        pass_hitting_all_pages();
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst), pages);
+
+        // Check that the third pass evicts pages regardless of their hits,
+        // down to the eviction target, up to one page.
+        pass_hitting_all_pages();
+        const auto bytes = cache.cached_bytes();
+        BOOST_REQUIRE_LE(bytes, compaction_eviction_target(cache.limit()));
+        BOOST_REQUIRE_GT(bytes, compaction_eviction_target(cache.limit()) - 4096);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst) * 4096, bytes);
+    });
+}
+
+// The passes which left the pages which they found over the limit count as
+// insufficient also if, during them, pages of another sstable were cached, and
+// then evicted with their sstable - as when a compaction copies pages to the
+// cache, and a later compaction deletes its output. Checks that the third pass
+// still evicts pages regardless of their hits.
+SEASTAR_TEST_CASE(test_page_cache_evicts_pages_hit_all_the_time_while_sstables_come_and_go) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // Pages which were never hit, 5% over the limit.
+        auto sst = new_sstable_id();
+        const size_t pages = small_shard_limit() / 4096 * 105 / 100;
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', std::nullopt), pages);
+        cache.recount_cache().get();
+        BOOST_REQUIRE_GT(cache.cached_bytes(), cache.limit());
+
+        // Runs an eviction pass, and hits all the pages after the pass counted
+        // their ages, before it reads them. Meanwhile, caches the pages of
+        // another sstable - more than the pages are over the limit - and
+        // evicts them with their sstable.
+        auto pass_hitting_all_pages = [&] {
+            forward_jump_clocks(std::chrono::minutes(1));
+            const auto pause = "object_storage_page_cache_eviction_pass";
+            utils::get_local_injector().enable(pause, false, {{"left_bytes", std::to_string(cache.cached_bytes())}});
+            auto eviction = paused_operation(pause, cache.compact_pages());
+            wait_for_injection(pause);
+            for (size_t i = 0; i < pages; i++) {
+                cache.get_pages(sst, Data, i * 4096, (i + 1) * 4096, 1, sstables::populate_disk_cache::yes).get();
+            }
+            auto other = new_sstable_id();
+            const size_t other_pages = small_shard_limit() / 4096 / 10;
+            BOOST_REQUIRE_EQUAL(copy_pages(cache, other, 0, other_pages, 'b', db_clock::now()), other_pages);
+            cache.evict_sstable(other).get();
+            utils::get_local_injector().disable(pause);
+            eviction.get();
+        };
+        // Check that the first two passes evict no page: the pages which they
+        // would evict were hit after they counted them.
+        pass_hitting_all_pages();
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst), pages);
+        pass_hitting_all_pages();
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst), pages);
+
+        // Check that the third pass evicts pages regardless of their hits,
+        // down to the eviction target, up to one page.
+        pass_hitting_all_pages();
+        const auto bytes = cache.cached_bytes();
+        BOOST_REQUIRE_LE(bytes, compaction_eviction_target(cache.limit()));
+        BOOST_REQUIRE_GT(bytes, compaction_eviction_target(cache.limit()) - 4096);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst) * 4096, bytes);
+    });
+}
+
+// A pass which leaves the cache over its limit - here because its pages were
+// hit after it counted their ages - may be followed by one which doesn't do
+// better: say, if what takes the disk space is rows of pagecache_hits, which
+// no pass compacts. So the next pass doesn't start right away, but waits -
+// unless the limit is lowered meanwhile.
+SEASTAR_TEST_CASE(test_page_cache_waits_after_pass_left_it_over_limit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // Wait 200 ms after such a pass, rather than 10 seconds.
+        auto& injector = utils::get_local_injector();
+        const auto timing = "object_storage_page_cache_compaction_timing";
+        injector.enable(timing, false, {{"check_ms", "200"}});
+        auto disable_timing = defer([&] () noexcept { injector.disable(timing); });
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 4 * small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        cache.recount_cache().get();
+        // Pages which were never hit, 5% over the limit, in each of the
+        // given sstables.
+        const size_t pages = cache.limit() / 4096 * 105 / 100;
+        // Runs an eviction pass, and hits the pages of the given sstables
+        // after the pass counted their ages, before it reads them - so it
+        // evicts none of them.
+        auto pass_hitting_pages = [&] (std::vector<std::pair<sstables::sstable_id, size_t>> ssts) {
+            forward_jump_clocks(std::chrono::minutes(1));
+            const auto pause = "object_storage_page_cache_eviction_pass";
+            injector.enable(pause, false, {{"left_bytes", std::to_string(cache.cached_bytes())}});
+            auto eviction = paused_operation(pause, cache.compact_pages());
+            wait_for_injection(pause);
+            for (auto [sst, count] : ssts) {
+                for (size_t i = 0; i < count; i++) {
+                    cache.get_pages(sst, Data, i * 4096, (i + 1) * 4096, 1, sstables::populate_disk_cache::yes).get();
+                }
+            }
+            injector.disable(pause);
+            eviction.get();
+        };
+        auto sst = new_sstable_id();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages, 'a', std::nullopt), pages);
+        pass_hitting_pages({{sst, pages}});
+        BOOST_REQUIRE_GT(cache.cached_bytes(), cache.limit());
+
+        // Check that the next pass doesn't start right away, but later. All
+        // the pages were hit in the same minute, so it can't choose between
+        // them, and leaves the cache over its limit too.
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+        BOOST_REQUIRE(eventually_true([&] { return cache.maybe_compact_pages(); }));
+        BOOST_REQUIRE(eventually_true([&] { return !cache.compacting_pages(); }));
+        BOOST_REQUIRE_GT(cache.cached_bytes(), cache.limit());
+        // Check that the pass after it doesn't start right away either - but
+        // does when the limit is lowered, and then, after two passes which
+        // left the cache over its limit, evicts pages regardless of their
+        // hits, within the lower limit.
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+        cache.set_local_size_in_mb(small_size_in_mb()).get();
+        compact_and_evict(cache);
+        BOOST_REQUIRE_LE(cache.cached_bytes(), cache.limit());
+    });
+}
+
+// Passes may also end over the limit only because of the pages cached during
+// them, while the pages which were hit are more than the cache's target - say,
+// the pages which compactions copy with their hits. Those passes didn't evict too
+// little: the next passes evict the pages cached during them as usual. So the
+// pass after two such passes still evicts the pages which were hit longest
+// ago, rather than pages regardless of their hits - in key order, which may be
+// the pages which were hit last.
+SEASTAR_TEST_CASE(test_page_cache_evicts_by_hits_when_hit_pages_keep_coming) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // After passes which left the cache over its limit, the next one
+        // waits 10 ms, rather than 10 seconds.
+        const auto timing = "object_storage_page_cache_compaction_timing";
+        utils::get_local_injector().enable(timing, false, {{"check_ms", "10"}});
+        auto disable_timing = defer([&] () noexcept { utils::get_local_injector().disable(timing); });
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 4 * small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        const size_t pages = cache.limit() / 4096;
+        // The sstable of the pages which were hit last is the first which a
+        // pass reads, so a pass which evicted pages regardless of their hits
+        // would evict its pages first.
+        auto token = [s = pagecache_table(env).schema()] (sstables::sstable_id sst) {
+            return dht::get_token(*s, partition_key::from_exploded(*s, {data_value(int16_t(this_shard_id())).serialize_nonnull(),
+                    data_value(sst.uuid()).serialize_nonnull(), data_value(data_code).serialize_nonnull()}));
+        };
+        auto hit_last = new_sstable_id();
+        for (int i = 0; i < 8; i++) {
+            auto sst = new_sstable_id();
+            if (token(sst) < token(hit_last)) {
+                hit_last = sst;
+            }
+        }
+        auto later_sstable = [&] {
+            auto sst = new_sstable_id();
+            while (token(sst) < token(hit_last)) {
+                sst = new_sstable_id();
+            }
+            return sst;
+        };
+        // 85% of the limit in pages which were hit two hours ago, in sstables
+        // of 5%, and 20% in pages which were hit an hour ago. The passes below
+        // evict less than all of the former.
+        for (int i = 0; i < 17; i++) {
+            BOOST_REQUIRE_EQUAL(copy_pages(cache, later_sstable(), 0, pages * 5 / 100, 'a', db_clock::now()), pages * 5 / 100);
+        }
+        forward_jump_clocks(std::chrono::hours(1));
+        const size_t hit_last_pages = pages * 20 / 100;
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, hit_last, 0, hit_last_pages, 'b', db_clock::now()), hit_last_pages);
+        cache.recount_cache().get();
+        forward_jump_clocks(std::chrono::hours(1));
+
+        // Copies pages which were just hit - as a compaction copies them - in
+        // sstables of 5% of the limit, until the cache is 10% over its limit.
+        auto fill = [&] {
+            while (cache.cached_bytes() <= cache.limit() * 11 / 10) {
+                BOOST_REQUIRE_EQUAL(copy_pages(cache, later_sstable(), 0, pages * 5 / 100, 'c', db_clock::now()), pages * 5 / 100);
+            }
+        };
+        // Runs an eviction pass, and fills the cache before each of the
+        // sstables which the pass reads when it has less than 10% of the limit
+        // left to read - so it ends over the limit.
+        auto pass_with_pages_coming = [&] {
+            forward_jump_clocks(std::chrono::minutes(1));
+            const auto pause = "object_storage_page_cache_eviction_pass";
+            utils::get_local_injector().enable(pause, false, {{"left_bytes", std::to_string(cache.limit() / 10)}});
+            auto eviction = paused_operation(pause, cache.compact_pages());
+            for (;;) {
+                BOOST_REQUIRE(eventually_true([&] { return eviction.available() || utils::get_local_injector().waiters(pause) > 0; }));
+                if (eviction.available()) {
+                    break;
+                }
+                fill();
+                utils::get_local_injector().receive_message(pause);
+                BOOST_REQUIRE(eventually_true([&] { return utils::get_local_injector().waiters(pause) == 0; }));
+            }
+            utils::get_local_injector().disable(pause);
+            eviction.get();
+        };
+        // Check that two passes leave the cache over its limit, and keep all
+        // the pages which were hit last.
+        pass_with_pages_coming();
+        BOOST_REQUIRE_GT(cache.cached_bytes(), cache.limit());
+        pass_with_pages_coming();
+        BOOST_REQUIRE_GT(cache.cached_bytes(), cache.limit());
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_last), hit_last_pages);
+
+        // Check that the next pass, without more pages coming, brings the
+        // cache within its limit by evicting the pages which were hit longest
+        // ago, and still keeps all the pages which were hit last.
+        BOOST_REQUIRE(eventually_true([&] { return cache.maybe_compact_pages(); }));
+        BOOST_REQUIRE(eventually_true([&] { return !cache.compacting_pages(); }));
+        BOOST_REQUIRE_LE(cache.cached_bytes(), cache.limit());
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_last), hit_last_pages);
+    });
+}
+
+// An eviction pass which evicts most of the pages - here, because the limit was
+// lowered - deletes most of the rows of pagecache_hits, which incremental
+// compaction wouldn't merge with their tombstones for a long time, and which
+// count against the cache's limit meanwhile. Checks that such a pass compacts
+// pagecache_hits, so that the rows of the evicted pages, and their tombstones,
+// are gone.
+SEASTAR_TEST_CASE(test_page_cache_compacts_hits_after_evicting_most_pages) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        using cache_table = db::object_storage_page_cache_table;
+        auto& hits_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE_HITS);
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 16 * small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        cache.recount_cache().get();
+        // The bytes of the rows in pagecache_hits' sstables, uncompressed -
+        // compressed, the rows of consecutive pages take little next to the
+        // sstables' other components.
+        auto hits_data_size = [&] {
+            uint64_t size = 0;
+            for (const auto& sst : *hits_table.get_sstables()) {
+                size += sst->data_size();
+            }
+            return size;
+        };
+        // Pages which take 90% of the limit, whose rows are flushed to
+        // pagecache_hits' sstables: those of the sstable which a pass reads
+        // first were never hit, so the pass evicts them, and those of the
+        // other one were hit, so it keeps them.
+        auto [evicted, kept] = new_sstables_in_compaction_order(env);
+        const size_t kept_pages = small_shard_limit() / 4096 / 2;
+        const size_t evicted_pages = cache.limit() / 4096 * 9 / 10 - kept_pages;
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, evicted, 0, evicted_pages, 'a', std::nullopt), evicted_pages);
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, kept, 0, kept_pages, 'b', db_clock::now()), kept_pages);
+        hits_table.flush().get();
+        const auto hits_size = hits_data_size();
+
+        // The compaction of pagecache_hits drops only the tombstones from
+        // before the current second - most of them, after a pass which takes
+        // a while, in a large cache. So this pass pauses after it evicted the
+        // pages of the first sstable, while the clocks jump.
+        auto& injector = utils::get_local_injector();
+        const auto pause = "object_storage_page_cache_eviction_pass";
+        injector.enable(pause, false, {{"left_bytes", std::to_string(kept_pages * 4096)}});
+        cache.set_local_size_in_mb(small_size_in_mb()).get();
+        auto eviction = paused_operation(pause, cache.compact_pages());
+        wait_for_injection(pause);
+        forward_jump_clocks(std::chrono::minutes(1));
+        injector.disable(pause);
+        eviction.get();
+
+        // Check that the pass evicted most of the pages, and that the rows of
+        // the evicted pages are gone from pagecache_hits' sstables.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), cache.limit());
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, kept), kept_pages);
+        BOOST_REQUIRE_EQUAL((cached_page_count(cache, evicted) + kept_pages) * 4096, cache.cached_bytes());
+        BOOST_REQUIRE_LT(hits_data_size(), hits_size / 4);
+    });
+}
+#endif
+
+// A row in pagecache_hits may stay without its page - say, if a compaction
+// evicted the page when memtables took too much memory. If the component has no
+// other pages, no compaction reads it, so counting the cache's bytes
+// doesn't count its rows, and deletes them - or else they would stay counted,
+// and the cache would evict other pages instead.
+SEASTAR_TEST_CASE(test_page_cache_count_deletes_rows_of_components_without_pages) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        const size_t pages = small_shard_limit() / 4096;
+        auto add_row = [&] (sstables::sstable_id sst, sstables::component_type component, int64_t offset) {
+            env.qp().local().execute_internal(fmt::format("INSERT INTO {}.{} (shard, sstable, component, offset, size, last_hit) VALUES (?, ?, ?, ?, ?, ?)",
+                            db::object_storage_page_cache_table::SYSTEM_CACHE, db::object_storage_page_cache_table::PAGECACHE_HITS),
+                    {int16_t(this_shard_id()), sst.uuid(), db::object_storage_page_cache_table::encode_component(component), offset, int32_t(4096), db_clock::now()},
+                    cql3::query_processor::cache_internal::yes).get();
+        };
+        // An sstable with only rows, and one which has pages of its Index, but
+        // only rows of its Data. Together, the rows and the pages are over
+        // the cache's limit, but the pages are not.
+        auto cached = new_sstable_id();
+        auto lost = new_sstable_id();
+        auto lost_data = new_sstable_id();
+        copy_pages(cache, cached, 0, pages * 9 / 10, 'a', db_clock::now());
+        cache.put_page(lost_data, Index, 0, make_page('i')).get();
+        for (size_t i = 0; i < pages / 4; i++) {
+            add_row(lost, Data, i * 4096);
+            add_row(lost_data, Data, i * 4096);
+        }
+
+        cache.recount_cache().get();
+
+        // Check that only the pages are counted, and the other rows were
+        // deleted.
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), (pages * 9 / 10 + 1) * 4096);
+        BOOST_REQUIRE_EQUAL(row_sizes(env, cached).size(), pages * 9 / 10);
+        BOOST_REQUIRE_EQUAL(row_sizes(env, lost).size(), 0);
+        BOOST_REQUIRE_EQUAL(row_sizes(env, lost_data).size(), 0);
+        BOOST_REQUIRE_EQUAL(cache.get_page_hits(lost_data, Index, 0, std::numeric_limits<int64_t>::max(), 10).get().size(), 1);
+        // Check that the cache doesn't need to evict pages.
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// A page's row in pagecache_hits is written before the page, so a count of the
+// cache's bytes between these writes counts the row, and doesn't delete it,
+// although its component has no pages yet.
+SEASTAR_TEST_CASE(test_page_cache_count_keeps_row_of_page_being_put) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        auto sst = new_sstable_id();
+        const auto between_writes = "object_storage_page_cache_put_page_between_writes";
+        utils::get_local_injector().enable(between_writes, false);
+        auto put = paused_operation(between_writes, cache.put_page(sst, Data, 0, make_page('a')));
+        wait_for_injection(between_writes);
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
+        utils::get_local_injector().disable(between_writes);
+        put.get();
+
+        BOOST_REQUIRE_EQUAL(row_sizes(env, sst).size(), 1);
+        check_pages(cache.get_pages(sst, Data, 0, 4096, 1, no_hits).get(), {{0, 'a'}});
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
+    });
+}
+
+// If the writes of pages fail after the writes of their rows, the cache may be
+// over its limit while it holds no page. A compaction which evicts pages then
+// has nothing to evict, and the cache isn't over its limit after it. The rows
+// of an sstable without pages, which no compaction reads, stay until the next
+// count of the cache's bytes, as when the node restarts.
+SEASTAR_TEST_CASE(test_page_cache_compaction_without_pages) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        cache.recount_cache().get();
+        auto sst = new_sstable_id();
+        {
+            const auto write_error = "object_storage_page_cache_put_page_write_error";
+            utils::get_local_injector().enable(write_error);
+            auto disable = defer([&] () noexcept { utils::get_local_injector().disable(write_error); });
+            for (size_t i = 0; i * 4096 <= small_shard_limit(); i++) {
+                BOOST_REQUIRE_THROW(cache.put_page(sst, Data, i * 4096, make_page('a')).get(), std::runtime_error);
+            }
+        }
+        BOOST_REQUIRE_GT(cache.cached_bytes(), small_shard_limit());
+
+        compact_and_evict(cache);
+
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 0);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+        // Check that the next count deletes the rows.
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(row_sizes(env, sst).size(), 0);
+    });
+}
+
+// If a user stops a compaction which evicts pages, the pages which it dropped
+// from sstables which it didn't replace are still cached, but it already
+// deleted their rows in pagecache_hits, so counting the rows doesn't find
+// them. So another compaction starts, although the cache doesn't seem to be
+// over its limit, and counts these pages as it reads them - also if the node
+// shuts down cleanly first, and the compaction starts after it restarts.
+SEASTAR_TEST_CASE(test_page_cache_count_after_compaction_was_stopped) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // A clean shutdown before, so that the cache records one when it is
+        // drained, as it does after checking the record (see
+        // check_clean_shutdown()). The database's own cache reads and deletes
+        // this record once, in its background fiber, so wait for it first.
+        database_cache(env);
+        env.local_qp().execute_internal("INSERT INTO system.scylla_local (key, value) VALUES (?, 'true')",
+                {fmt::format("object_storage_page_cache_clean_shutdown_{}", this_shard_id())}, cql3::query_processor::cache_internal::no).get();
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        BOOST_REQUIRE(cache.check_clean_shutdown().get());
+        // 10 sstables, which are together a little over the limit. In each,
+        // most of the pages are older than the others, so the compaction
+        // evicts pages from the start.
+        const size_t per_sst = small_shard_limit() / (10 * 4096) + 1;
+        const size_t old_per_sst = per_sst * 7 / 10;
+        std::vector<sstables::sstable_id> ssts;
+        for (int i = 0; i < 10; i++) {
+            ssts.push_back(new_sstable_id());
+            copy_pages(cache, ssts.back(), 0, old_per_sst, 'a', std::nullopt);
+        }
+        forward_jump_clocks(std::chrono::hours(1));
+        for (auto sst : ssts) {
+            copy_pages(cache, sst, old_per_sst * 4096, per_sst - old_per_sst, 'a', std::nullopt);
+        }
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 10 * per_sst * 4096);
+
+        // Pause the compaction after it evicted pages, and stop it.
+        const auto pause = "object_storage_page_cache_eviction_pass";
+        utils::get_local_injector().enable(pause, false, {{"left_bytes", std::to_string(cache.cached_bytes() / 2)}});
+        auto compaction = paused_operation(pause, cache.compact_pages());
+        wait_for_injection(pause);
+        BOOST_REQUIRE_LT(cache.cached_bytes(), 10 * per_sst * 4096);
+        auto stopped = env.local_db().get_compaction_manager().stop_ongoing_compactions("test",
+                compaction::compaction_type_set::of<compaction::compaction_type::Major>());
+        utils::get_local_injector().disable(pause);
+        stopped.get();
+        BOOST_REQUIRE_THROW(compaction.get(), std::runtime_error);
+        // Check that all the pages are still cached, but aren't all counted.
+        size_t count = 0;
+        for (auto sst : ssts) {
+            count += cached_page_count(cache, sst);
+        }
+        BOOST_REQUIRE_EQUAL(count, 10 * per_sst);
+        cache.recount_cache().get();
+        BOOST_REQUIRE_LT(cache.cached_bytes(), count * 4096);
+
+        // Shut down cleanly, and start again.
+        cache.drain().get();
+        db::object_storage_page_cache_table restarted(env.local_db(), env.local_qp(), small_size_in_mb());
+        auto stop_restarted = deferred_stop(restarted);
+        BOOST_REQUIRE(restarted.check_clean_shutdown().get());
+        restarted.recount_cache().get();
+        BOOST_REQUIRE_LT(restarted.cached_bytes(), count * 4096);
+
+        compact_and_evict(restarted);
+
+        // Check that the second compaction evicted enough pages, but not too
+        // many, and that all the others are counted.
+        count = check_count(env, restarted, ssts);
+        BOOST_REQUIRE_LE(count * 4096, compaction_eviction_target(small_shard_limit()));
+        BOOST_REQUIRE_GT(count * 4096, small_shard_limit() / 10 * 7);
+        BOOST_REQUIRE(!restarted.maybe_compact_pages());
+    });
+}
+
+// If an sstable is evicted while the cache compacts its sstables, after the
+// compaction already wrote its pages, the output still holds these pages.
+// Checks that the cache doesn't take their space for the overhead of the other
+// pages, so it compacts again, which frees this space.
+SEASTAR_TEST_CASE(test_page_cache_compacts_pages_evicted_during_compaction) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        cache.recount_cache().get();
+        const size_t pages = small_shard_limit() / 4096 * 4 / 10;
+        auto [evicted, other] = new_sstables_in_compaction_order(env);
+        copy_pages(cache, evicted, 0, pages, 'a', db_clock::now());
+        copy_pages(cache, other, 0, pages, 'a', db_clock::now());
+
+        // Pause the compaction when it wrote the first sstable's pages, but
+        // not the second's, and evict the first.
+        const auto pause = "object_storage_page_cache_eviction_pass";
+        utils::get_local_injector().enable(pause, false, {{"left_bytes", std::to_string(pages * 4096)}});
+        {
+            auto compaction = paused_operation(pause, cache.compact_pages());
+            wait_for_injection(pause);
+            cache.evict_sstable(evicted).get();
+            utils::get_local_injector().disable(pause);
+            compaction.get();
+        }
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), pages * 4096);
+
+        compact_and_evict(cache);
+
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), pages * 4096);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, other), pages);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// Fills the cache over its limit, while memtables take too much memory, so that
+// the rows in pagecache_hits of some of its pages are missing, and can't be
+// written. Checks that the cache then evicts enough pages. If count_rows, the
+// cache counts its bytes from the rows before that, which misses these pages.
+static future<> test_compaction_when_rows_cannot_be_written(bool count_rows) {
+    return do_with_cql_env_thread([count_rows] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        const size_t pages = small_shard_limit() / 4096;
+        // Few enough pages have no rows that when the cache doesn't count them,
+        // it doesn't compact its sstables because of the disk space they take.
+        const size_t pages_without_rows = pages * 15 / 100;
+        auto [hit, without_rows] = new_sstables_in_compaction_order(env);
+        for (size_t i = 0; i < pages_without_rows; i++) {
+            cache_page_without_row(env, without_rows, i * 4096);
+        }
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 0);
+
+        // The database gives only const access to the memory of user writes,
+        // which the test fills artificially.
+        auto& memory = const_cast<replica::dirty_memory_manager_logalloc::region_group&>(env.local_db().dirty_memory_region_group());
+        const ssize_t full = memory.unspooled_throttle_threshold() + 1;
+        memory.update_unspooled(full);
+        auto release = defer([&] () noexcept { memory.update_unspooled(-full); });
+        BOOST_REQUIRE(memory.would_block());
+        // Check that a compaction counts the pages, but doesn't write their
+        // rows.
+        cache.compact_pages().get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), pages_without_rows * 4096);
+        BOOST_REQUIRE_EQUAL(row_sizes(env, without_rows).size(), 0);
+
+        copy_pages(cache, hit, 0, pages * 88 / 100, 'a', db_clock::now());
+        BOOST_REQUIRE_GT(cache.cached_bytes(), small_shard_limit());
+        if (count_rows) {
+            cache.recount_cache().get();
+            BOOST_REQUIRE_LT(cache.cached_bytes(), small_shard_limit());
+        }
+        // Check that the cache starts a compaction, and that at most three are
+        // enough: the first may not know the ages of most pages, and then it
+        // stops, and the second may find the pages without rows only at its
+        // end. But the third knows all the pages.
+        int compactions = 0;
+        while (cache.maybe_compact_pages()) {
+            BOOST_REQUIRE_LE(++compactions, 3);
+            BOOST_REQUIRE(eventually_true([&] { return !cache.compacting_pages(); }));
+        }
+        BOOST_REQUIRE_GT(compactions, 0);
+
+        // Check that the cache evicted enough pages, and counts the others.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), small_shard_limit());
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), (cached_page_count(cache, without_rows) + cached_page_count(cache, hit)) * 4096);
+
+        // Check that once there is memory, a compaction writes the rows.
+        release.cancel();
+        memory.update_unspooled(-full);
+        cache.compact_pages().get();
+        check_count(env, cache, {hit, without_rows});
+    });
+}
+
+// If cached pages have no rows in pagecache_hits, and memtables take too much
+// memory, a compaction counts these pages, but doesn't write their rows. So
+// counting the rows before the next compaction would miss these pages. Checks
+// that if the cache is over its limit, it still evicts enough pages, instead
+// of one compaction following another without evicting any - also when they
+// read the pages without rows last.
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_when_rows_cannot_be_written) {
+    return test_compaction_when_rows_cannot_be_written(false);
+}
+
+// Like the previous test, but the cache counts its rows before the next
+// compaction - as it does after evicting an sstable failed. Then the cache
+// doesn't seem to be over its limit, but another compaction starts anyway, and
+// counts the pages without rows.
+SEASTAR_TEST_CASE(test_page_cache_compacts_after_count_missed_pages) {
+    return test_compaction_when_rows_cannot_be_written(true);
+}
+
+// If a component has cached pages, but also rows in pagecache_hits without
+// pages - say, because the writes of the pages failed - a compaction which
+// evicts pages subtracts these rows from the cache's bytes when it finds them,
+// instead of evicting more pages.
+SEASTAR_TEST_CASE(test_page_cache_compaction_uncounts_rows_without_pages) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 4 * small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // The cache evicts only after it counted its bytes.
+        cache.recount_cache().get();
+        const auto limit = cache.limit();
+        const size_t pages = limit / 4096;
+        // The cached pages take 90% of the limit. The compaction needs to evict
+        // the older ones, but first it reads the newer ones, and then, after
+        // them, rows without pages, of another 17% of the limit.
+        auto [newer, older] = new_sstables_in_compaction_order(env);
+        const size_t newer_pages = pages * 5 / 100;
+        copy_pages(cache, older, 0, pages * 85 / 100, 'a', std::nullopt);
+        copy_pages(cache, newer, 0, newer_pages, 'a', db_clock::now());
+        {
+            const auto write_error = "object_storage_page_cache_put_page_write_error";
+            utils::get_local_injector().enable(write_error);
+            auto disable = defer([&] () noexcept { utils::get_local_injector().disable(write_error); });
+            for (size_t i = 0; i < pages * 17 / 100; i++) {
+                BOOST_REQUIRE_THROW(cache.put_page(newer, Data, (newer_pages + i) * 4096, make_page('b')).get(), std::runtime_error);
+            }
+        }
+        BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
+
+        compact_and_evict(cache);
+
+        // Check that the cache holds 85% of its limit, up to one page, rather
+        // than less, and that the rows without pages were deleted.
+        auto count = check_count(env, cache, {newer, older});
+        BOOST_REQUIRE_LE(count * 4096, compaction_eviction_target(limit));
+        BOOST_REQUIRE_GT(count * 4096, compaction_eviction_target(limit) - 4096);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, newer), newer_pages);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// A page's row in pagecache_hits is written before the page, so a compaction
+// which starts between these writes may read the row, but not the page. It
+// doesn't delete the row, so the page has its row when it is written - also if
+// the page was already cached, and the compaction evicted its old copy.
+SEASTAR_TEST_CASE(test_page_cache_compaction_keeps_row_of_page_being_put) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // The first sstable's pages were never hit, and are enough to evict,
+        // so the compaction evicts only them, from the first one.
+        const size_t pages = small_shard_limit() / 4096;
+        const std::vector<sstables::sstable_id> ssts{new_sstable_id(), new_sstable_id()};
+        copy_pages(cache, ssts[0], 0, pages * 4 / 10, 'a', std::nullopt);
+        copy_pages(cache, ssts[1], 0, pages * 65 / 100, 'a', db_clock::now());
+        cache.recount_cache().get();
+
+        const auto between_writes = "object_storage_page_cache_put_page_between_writes";
+        utils::get_local_injector().enable(between_writes, false);
+        {
+            auto put_new = paused_operation(between_writes, cache.put_page(ssts[0], Data, pages * 4096, make_page('b')));
+            auto put_again = paused_operation(between_writes, cache.put_page(ssts[0], Data, 0, make_page('b')));
+            BOOST_REQUIRE(eventually_true([&] { return utils::get_local_injector().waiters(between_writes) == 2; }));
+            compact_and_evict(cache);
+            BOOST_REQUIRE(cache.get_pages(ssts[0], Data, 0, 4096, 1, no_hits).get().empty());
+            BOOST_REQUIRE_EQUAL(cached_page_count(cache, ssts[1]), pages * 65 / 100);
+            utils::get_local_injector().disable(between_writes);
+            put_new.get();
+            put_again.get();
+        }
+
+        check_pages(cache.get_pages(ssts[0], Data, 0, 4096, 1, no_hits).get(), {{0, 'b'}});
+        check_pages(cache.get_pages(ssts[0], Data, pages * 4096, (pages + 1) * 4096, 1, no_hits).get(), {{pages * 4096, 'b'}});
+        check_count(env, cache, ssts);
+    });
+}
+#endif
+
+// A crash may leave pages without their rows in pagecache_hits, which
+// eviction and the count of the cache's bytes go by. reconcile() - which the
+// cache runs when it starts after a crash - adds their rows, without a hit,
+// so that they are counted, and evicted first. A page which was hit after
 // the crash has a row without a size, which the hit wrote: it gets the size,
 // and keeps its hit. reconcile() leaves the rows of the other pages as they
 // were.
 SEASTAR_TEST_CASE(test_page_cache_reconcile) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         cache.put_page(sst, Data, 0, make_page('a')).get();
         cache.get_pages(sst, Data, 0, 4096, 1, sstables::populate_disk_cache::yes).get();
@@ -1657,7 +3370,7 @@ SEASTAR_TEST_CASE(test_page_cache_reconcile) {
 // a crash can't, to check that reconcile() doesn't read it.
 SEASTAR_TEST_CASE(test_page_cache_reconcile_reads_pages_written_since_flush) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         // Without a recorded flush, reconcile() reads all the sstables. Only
         // after it does the cache record its flushes.
         cache.reconcile().get();
@@ -1693,7 +3406,7 @@ SEASTAR_TEST_CASE(test_page_cache_copy_counts_pages_without_their_rows) {
         return make_ready_future<>();
     }
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         cache.put_page(sst, Data, 0, make_page('a')).get();
         // Two pages without their rows in pagecache_hits, of which the second
@@ -1715,7 +3428,7 @@ SEASTAR_TEST_CASE(test_page_cache_copy_counts_pages_without_their_rows) {
 
         smp::submit_to(1, [&env, sst, &hits_before] {
             return seastar::async([&env, sst, &hits_before] {
-                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local());
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited());
                 cache.copy_sstable_from_shard(sst, 0).get();
                 auto size_of = [&] (int64_t offset) {
                     auto rs = env.qp().local().execute_internal(fmt::format("SELECT size FROM {}.{} WHERE shard = ? AND sstable = ? AND component = ? AND offset = ?",
@@ -1743,6 +3456,176 @@ SEASTAR_TEST_CASE(test_page_cache_copy_counts_pages_without_their_rows) {
         }).get();
     });
 }
+
+// A cache without a limit never evicts pages.
+SEASTAR_TEST_CASE(test_page_cache_unlimited) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
+        auto sst = new_sstable_id();
+        for (size_t i = 0; i < 300; i++) {
+            cache.put_page(sst, Data, i * 4096, make_page('a')).get();
+        }
+        cache.recount_cache().get();
+        cache.compact_pages().get();
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst), 300);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, 0);
+    });
+}
+
+// The cache's limit is object_storage_page_cache_disk_fraction of the local
+// disk's capacity, or object_storage_page_cache_size_in_mb, whichever is
+// lower - each shard's share of it - and a limit which is 0 doesn't apply.
+SEASTAR_TEST_CASE(test_page_cache_disk_fraction) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
+        const uint64_t gib = 1024 * 1024 * 1024;
+        const auto shards = this_smp_shard_count();
+        // Check that the fraction doesn't apply before the disk space monitor
+        // tells the disk's capacity.
+        cache.set_local_disk_fraction(0.5).get();
+        BOOST_REQUIRE_EQUAL(cache.disk_limit(), 0);
+        // Check that it applies to the capacity.
+        cache.apply_disk_space(std::filesystem::space_info{.capacity = 100 * gib, .free = 50 * gib, .available = 50 * gib});
+        BOOST_REQUIRE_EQUAL(cache.disk_limit(), 50 * gib / shards);
+        // A cache which doesn't measure its disk space limits the bytes of
+        // its pages to the same.
+        BOOST_REQUIRE_EQUAL(cache.limit(), cache.disk_limit());
+        // Check that a lower size applies instead, and a higher one doesn't.
+        cache.set_local_size_in_mb(10 * 1024).get();
+        BOOST_REQUIRE_EQUAL(cache.disk_limit(), 10 * gib / shards);
+        cache.set_local_size_in_mb(100 * 1024).get();
+        BOOST_REQUIRE_EQUAL(cache.disk_limit(), 50 * gib / shards);
+        // Check that without the fraction, the size applies, and without
+        // both, nothing does.
+        cache.set_local_disk_fraction(0).get();
+        BOOST_REQUIRE_EQUAL(cache.disk_limit(), 100 * gib / shards);
+        cache.set_local_size_in_mb(unlimited()).get();
+        BOOST_REQUIRE_EQUAL(cache.disk_limit(), 0);
+        BOOST_REQUIRE_EQUAL(cache.limit(), 0);
+    });
+}
+
+// The limit applies to the disk space of the cache's tables, which also holds
+// the pages which were evicted, until a compaction frees their space. So the
+// cache evicts pages when its tables take more than its limit, although its
+// pages alone take less - and evicts them in a compaction which frees that
+// space too, so that its tables then take less than the limit.
+SEASTAR_TEST_CASE(test_page_cache_limits_disk_space_of_evicted_pages) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // 4 MiB for each shard: 1024 pages.
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 4 * this_smp_shard_count());
+        cache.set_measures_disk(true);
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // The cache evicts only after it counted its bytes.
+        cache.recount_cache().get();
+        // 100 pages, which are evicted with their sstable - so their space is
+        // freed only by a compaction - and then 950 pages, which stay. Copies
+        // write the pages directly to sstables.
+        auto evicted = new_sstable_id();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, evicted, 0, 100, 'a', std::nullopt), 100);
+        cache.evict_sstable(evicted).get();
+        cache.flush_evictions().get();
+        auto kept = new_sstable_id();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, kept, 0, 950, 'b', std::nullopt), 950);
+        // Check that the pages are within the limit, but not the disk space,
+        // with the evicted pages - although the evicted pages are less than
+        // the space amplification limit allows.
+        BOOST_REQUIRE_LT(cache.cached_bytes(), cache.limit());
+        BOOST_REQUIRE_GT(cache.disk_usage(), cache.disk_limit());
+
+        compact_and_evict(cache);
+
+        // Check that the compaction evicted pages, and that the cache's tables
+        // then take less than the limit.
+        BOOST_REQUIRE_GT(cache.get_stats().capacity_evictions, 0);
+        BOOST_REQUIRE_LT(cache.disk_usage(), cache.disk_limit());
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, kept) * 4096, cache.cached_bytes());
+    });
+}
+
+// Pages which flushes and compactions copy to the cache with their last hits
+// are in no count of the cache's pages until an eviction pass reads them.
+// Checks that the next pass still evicts those which were last hit longest
+// ago, rather than those which it happens to read first.
+SEASTAR_TEST_CASE(test_page_cache_evicts_copied_pages_by_their_hits) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        cache.recount_cache().get();
+        const size_t pages = small_shard_limit() / 4096 * 6 / 10;
+        auto [hit_later, hit_earlier] = new_sstables_in_compaction_order(env);
+        forward_jump_clocks(std::chrono::hours(1));
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, hit_earlier, 0, pages, 'a', db_clock::now()), pages);
+        forward_jump_clocks(std::chrono::hours(1));
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, hit_later, 0, pages, 'b', db_clock::now()), pages);
+
+        compact_and_evict(cache);
+
+        // Check that the pass evicted enough pages, and only pages which were
+        // hit earlier, although it read the others first.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(small_shard_limit()));
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_later), pages);
+    });
+}
+
+// A compaction which writes few pages takes much more disk space per byte of
+// pages than a larger one, for the fixed sizes of its sstables' components.
+// Checks that it doesn't lower the limit of the pages which the cache holds
+// until its next compaction.
+SEASTAR_TEST_CASE(test_page_cache_small_compaction_keeps_limit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // 4 MiB for each shard: 1024 pages.
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), 4 * this_smp_shard_count());
+        cache.set_measures_disk(true);
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, new_sstable_id(), 0, 1, 'a', std::nullopt), 1);
+        cache.compact_pages().get();
+
+        // Check that the cache holds pages which take less than its limit,
+        // and doesn't evict them.
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, new_sstable_id(), 0, 700, 'b', std::nullopt), 700);
+        BOOST_REQUIRE_LT(cache.cached_bytes(), cache.limit());
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+// An eviction pass starts with the count which the previous pass made of the
+// pages which it kept, and of the pages cached since, rather than counting
+// them again: a count scans all of the shard's pagecache_hits, which may take
+// minutes in a large cache.
+SEASTAR_TEST_CASE(test_page_cache_compaction_doesnt_recount) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb());
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // The cache evicts only after it counted its bytes.
+        cache.recount_cache().get();
+        const uint64_t limit = small_shard_limit();
+        auto sst = new_sstable_id();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, limit / 4096 + 1, 'a', std::nullopt), limit / 4096 + 1);
+        compact_and_evict(cache);
+        // Pause any count, and put the cache over its limit again.
+        const auto counted = "object_storage_page_cache_counted";
+        auto& injector = utils::get_local_injector();
+        injector.enable(counted, false);
+        auto cleanup = defer([&] () noexcept { injector.disable(counted); });
+        auto more = new_sstable_id();
+        const size_t added = (limit - cache.cached_bytes()) / 4096 + 1;
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, more, 0, added, 'b', std::nullopt), added);
+
+        // Check that the next compaction evicts down to the eviction target
+        // without counting the pages, which would wait.
+        compact_and_evict(cache);
+        BOOST_REQUIRE_LE(cache.cached_bytes(), compaction_eviction_target(limit));
+        BOOST_REQUIRE_EQUAL((cached_page_count(cache, sst) + cached_page_count(cache, more)) * 4096, cache.cached_bytes());
+    });
+}
+#endif
 
 static void check_page(sstables::page_geometry::page_bounds page, uint64_t start, uint64_t end) {
     BOOST_REQUIRE_EQUAL(page.start, start);
@@ -3194,7 +5077,7 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_file_forwards_size) {
 // hit.
 SEASTAR_TEST_CASE(test_page_cache_get_page_hits) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         auto copied_hit = db_clock::time_point(std::chrono::milliseconds(123456789));
         cache.put_page(sst, Data, 0, make_page('a')).get();
@@ -3241,7 +5124,7 @@ SEASTAR_TEST_CASE(test_page_cache_get_page_hits) {
 // forever, if get_page_hits() waited for it too.
 SEASTAR_TEST_CASE(test_page_cache_get_page_hits_doesnt_wait_for_result_memory) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto sst = new_sstable_id();
         cache.put_page(sst, Data, 0, make_page('a')).get();
         // Hold all of the result memory, as reads would. The last reservation
@@ -3291,7 +5174,7 @@ static std::set<std::string> table_files(replica::table& table) {
 SEASTAR_TEST_CASE(test_page_cache_copied_pages_writer) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         using cache_table = db::object_storage_page_cache_table;
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp());
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited());
         auto& pages_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE);
         auto& hits_table = env.local_db().find_column_family(cache_table::SYSTEM_CACHE, cache_table::PAGECACHE_HITS);
         // The sstables are counted, so compactions mustn't merge them.

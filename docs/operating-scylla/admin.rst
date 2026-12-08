@@ -617,21 +617,69 @@ a snapshot or backup of all keyspaces leaves out ``system_cache``, and its
 tables are never backed up incrementally, even with ``incremental_backups``
 enabled.
 
-The cache has no size limit: a page stays in it until its SSTable is deleted -
-for example, when compaction replaces it - or ``ALTER KEYSPACE`` removes the
-``disk_cache`` option of its keyspace, so the cache may grow as large as the
-parts of the SSTables which were read. The cache takes more disk space than
-the pages which it holds: see
-:ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`.
+Configuration
+-------------
 
-The ``object_storage_page_cache_space_amplification_limit``
-:ref:`cluster config <cluster-config>` option (default 1.2) is the most disk
-space which the cache's SSTables take, as a multiple of the space which its
-pages need, before the cache compacts them: see
-:ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`. It takes effect
-without a restart, and can be set for the whole cluster, a datacenter, a rack
-or a node, for example ``ALTER NODE <host id> WITH
-object_storage_page_cache_space_amplification_limit = 1.5``.
+The cache is configured with :ref:`cluster config <cluster-config>` options,
+which apply to every node, and take effect without a restart. For example:
+
+.. code-block:: cql
+
+   ALTER CLUSTER WITH object_storage_page_cache_disk_fraction = 0.5;
+
+* ``object_storage_page_cache_disk_fraction`` (default 0.8): the fraction of
+  the node's local disk which the cache may take. The limit applies to the disk
+  space of the cache's tables - its pages, their rows, and the pages which were
+  evicted but whose space wasn't freed yet (see
+  :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`). Each shard's
+  cache is limited to its share, and when it grows beyond it, the shard evicts
+  the pages which were least recently read, approximately. The cache may take a
+  little more for short periods: the pages which weren't flushed to the disk
+  yet, and the output of the compaction which evicts pages. The rest of the
+  disk holds the node's other data, such as the commitlog, and tables which
+  aren't on object storage - so if the disk holds much of it, lower the
+  fraction. ``0`` means no limit by the disk's size. Like the options below, it
+  can also be set for a datacenter, a rack or a node, for example
+  ``ALTER NODE <host id> WITH object_storage_page_cache_disk_fraction = 0.5``.
+* ``object_storage_page_cache_size_in_mb`` (default 0): the most disk space, in
+  MiB, which each node's cache may take, in the same way. If both options are
+  set, the lower limit applies; ``0`` means no such limit.
+* ``object_storage_page_cache_space_amplification_limit`` (default 1.2): the
+  most disk space which the cache's SSTables take, as a multiple of the space
+  which its pages need, before the cache compacts them: see
+  :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`.
+* ``object_storage_page_cache_eviction_target`` (default 0.85): when the cache
+  is full, it evicts pages until it takes this fraction of its limit, in a
+  compaction which rewrites the pages which it keeps. So a full cache takes
+  between this fraction of its limit and all of it, and the cache writes to the
+  local disk about ``1 / (1 - target)`` times the bytes which it fetches from
+  the object store on misses - the pages, and their rewrites by the compactions
+  which evict pages: about 7 with the default, 5 with 0.8 and 10 with 0.9.
+  A higher target holds more pages, so reads miss less, but the cache writes
+  more to the local disk. Which target suits a workload:
+
+  * If all that the workload reads fits in the cache, nothing is evicted, and
+    the target doesn't matter.
+  * If the pages which are read again fit in the cache with room to spare, and
+    the rest of the cache holds pages which are read only once - as with
+    scans - lower the target: the pages which a higher target keeps aren't read
+    again, but they are rewritten.
+  * If the workload mostly reads, and what it reads is a little more than the
+    cache holds, so that most reads hit, raise the target, up to 0.9: each
+    percent of the cache's size saves misses, and since misses are few, so are
+    the writes which they cause.
+  * If what the workload reads is much more than the cache holds, so that many
+    reads miss, lower the target: the writes grow with the misses, and a few
+    percent more of the cache saves few of them.
+  * If the workload writes a lot, most of the cached pages leave the cache when
+    the compactions of their tables delete their SSTables, without being
+    evicted, so the target matters less. Raising
+    ``object_storage_page_cache_space_amplification_limit`` saves more writes
+    then.
+
+  In general, raise the target when requests to the object store cost more than
+  writes to the local disk, and lower it when the local disk's write bandwidth
+  or endurance is the bottleneck.
 
 Whether memtable flushes cache the pages of the SSTables which they write is
 set per table, with the ``object_storage_page_cache_populate_on_flush``
@@ -647,22 +695,21 @@ set for a table, a keyspace or the whole cluster:
 When it is true for a table, the cache caches the pages of the SSTables which
 the table's memtable flushes write, as they are written, so that data which is
 read soon after it is written is read from the cache rather than from the
-object store. The flushed pages are cached as if they were read when they
-were flushed. Since the cache has no size limit, and compaction copies the
-cached data of the SSTables which it compacts, the cache then keeps all of the
-table's data. This also costs local disk
-writes: the cache copies all the data which memtable flushes write, and then
-the output of their compactions, and its own compactions write each byte
-several times. In a benchmark of a bulk load, the local disk wrote about 2.6
-times as much as it would for a keyspace on the local disk, and the load took
-more than twice as long. So enable it only for tables which mostly read data
-written recently - such as a message queue, whose messages are read soon after
-they are written, perhaps several times, or time series which read the last
-hours - or which
-can't tolerate reading recently loaded data from the object store; not for
-write-heavy tables, bulk loads, or tables which write much more than they read
-back. When it is false, compaction still copies to the cache the pages which
-reads cached.
+object store. The flushed pages are cached as if they were read when they were
+flushed, so they are evicted along with the pages which reads use, in the order
+in which they were last read or written - so the flushed pages of a table which
+isn't read soon after it is written push out the pages which reads of other
+tables use. This also costs local disk writes: the cache copies all the data
+which memtable flushes write, and then the output of their compactions, and its
+own compactions write each byte several times. In a benchmark of a bulk load,
+the local disk wrote about 2.6 times as much as it would for a keyspace on the
+local disk, and the load took more than twice as long. So enable it only for
+tables which mostly read data written recently - such as a message queue, whose
+messages are read soon after they are written, perhaps several times, or time
+series which read the last hours - or which can't tolerate reading recently
+loaded data from the object store; not for write-heavy tables, bulk loads, or
+tables which write much more than they read back. When it is false, compaction
+still copies to the cache the pages which reads cached.
 
 When a read misses the cache, it reads the rest of the range it needs from the
 object store with a single request - for a scan, often a whole SSTable -
@@ -701,46 +748,58 @@ Disk usage
 
 The cache is stored in two tables of the ``system_cache`` keyspace:
 ``pagecache``, which holds the pages, and ``pagecache_hits``, a small table
-which records when each page was last read. The disk space of an evicted page
-is only freed when its table is compacted, so the cache takes more disk space
-than the pages which it holds. The cache shares the node's data directory, so
-leave room for it there.
+which records when each page was last read. The disk space of a page which is no
+longer cached is only freed when its table is compacted. The cache's limit (see
+``object_storage_page_cache_disk_fraction``) applies to the disk space of both
+tables, including such pages, so they leave less room for the pages which are
+cached.
 
-As compaction replaces the SSTables of the user's tables, the cache evicts the
-pages of the deleted SSTables, and caches pages of the new ones, so its tables
-are rewritten all the time, while their live data may stay about the same size.
-The ``pagecache`` table uses incremental compaction (ICS), and the cache also
-compacts all of its SSTables, on each shard, when they take more than
-``object_storage_page_cache_space_amplification_limit`` (by default 1.2) times
-the disk space which its pages need, or when the cache changed little for 10
-minutes and its pages are spread over several SSTables. This keeps the cache's
-disk usage near that limit times the size of the pages which it holds - but
-much more while many pages are cached and evicted quickly, as during a bulk
-load with caching on flush, because the cache's compaction waits until the
-other compactions of the table are done. The ``pagecache_hits`` table is small,
-so its space amplification costs little disk space, and it is read only a few
-rows at a time, and by a full scan when the node starts; reducing its space
-amplification would cost more compaction than it would save reading. So it uses
-ICS without a space amplification goal, which compacts the least.
+The ``pagecache`` table uses incremental compaction (ICS). The cache also
+compacts all of its SSTables itself, on each shard:
 
-The limit trades disk space for writes to the local disk. When the cache's
-pages are replaced as fast as it caches new ones, each compaction of all of its
-SSTables rewrites all of its pages, and it compacts them each time the pages
-which it cached since the last one take the limit minus 1 times the size of its
-pages - so these compactions write about
-1 / (limit - 1) bytes for each byte of pages which the cache caches: 5 for the
-default of 1.2, 2 for 1.5, and 1 for 2. Between these compactions, the pages are spread
-over more SSTables, so a higher limit also makes lookups read more of them.
-Raise the limit when the local disk's write bandwidth is the bottleneck - for
-example, with caching on flush of a write-heavy workload - and the disk has
-room for it. The limit applies to the pages of all the tables cached on the
-node together, which are stored in the same SSTables: a node which caches a
-write-heavy table and a read-heavy one can't use a different limit for each.
+* When the cache is full: when its tables take more disk space than its limit,
+  or its pages - some of which may not be flushed to the disk yet - would.
+  This compaction frees the space of the pages which were no longer cached, and
+  evicts pages: it doesn't write them to its output, until the cache's tables
+  take ``object_storage_page_cache_eviction_target`` (by default 0.85) of the
+  limit - by how much disk space a byte of pages took after the last such
+  compaction. It frees the disk space of the evicted pages as it goes. It
+  rewrites the pages which it keeps, so when the cache is full, these
+  compactions write about ``target / (1 - target)`` bytes for each byte of pages
+  which the cache caches - 5.7 with the default.
+* When the SSTables take more than
+  ``object_storage_page_cache_space_amplification_limit`` (by default 1.2) times
+  the disk space which the cache's pages need. This happens when SSTables whose
+  pages were cached are deleted, usually because they were compacted.
+* When the cache changed little for 10 minutes and its pages are spread over
+  several SSTables.
+
+This keeps the cache's disk usage near that limit times the space which its
+pages need - but more while many pages are cached and deleted quickly, as
+during a bulk load with caching on flush, because the second compaction waits
+until the other compactions of the table are done; the cache's limit applies
+anyway. The ``pagecache_hits`` table is small, so its space amplification costs
+little disk space; reducing it would cost more compaction than it would save
+when the cache reads the table to choose which pages to evict. So it uses ICS
+without a space amplification goal, which compacts the least.
+
+The limit trades disk space for writes to the local disk. Each compaction
+because of the limit rewrites all the cached pages, and frees the pages deleted
+since the last one, which take the limit minus 1 times the size of the cached
+pages - so these compactions write about 1 / (limit - 1) bytes for each byte of
+pages which was deleted with its SSTable: 5 for the default of 1.2, 2 for 1.5,
+and 1 for 2. Between these compactions, the pages are spread over more
+SSTables, so a higher limit also makes lookups read more of them. Raise the
+limit when the local disk's write bandwidth is the bottleneck - for example,
+with caching on flush of a write-heavy workload - and the disk has room for it.
+The limit applies to the pages of all the tables cached on the node together,
+which are stored in the same SSTables: a node which caches a write-heavy table
+and a read-heavy one can't use a different limit for each.
 
 For the ``pagecache`` table, leveled compaction (LCS) would keep the disk usage
-lower, near 1.1 times the size of its pages, but it would rewrite each cached
-page about three times as often as ICS does - and the cache writes a page
-whenever a read misses it. So ICS is the better choice for most workloads,
+lower, near 1.1 times the space which the pages need, but it would rewrite each
+cached page about three times as often as ICS does - and the cache writes a
+page whenever a read misses it. So ICS is the better choice for most workloads,
 which miss the cache often: it saves CPU, disk bandwidth, and wear of the disk.
 LCS would be the better choice for a cache which is read with a very high hit
 ratio, so it writes little, on a node whose disk space is tight.
@@ -758,12 +817,6 @@ pages cached since ``pagecache_hits`` was last flushed, and counts again those
 it finds without their rows. The node logs when it does so, and how many such
 pages it found.
 
-So leave room in the data directory for about
-``object_storage_page_cache_space_amplification_limit`` (by default 1.2) times
-the parts of the SSTables which are read, and more for short periods, as during
-a bulk load with caching on flush. The cache doesn't adapt to the free disk
-space yet: it doesn't evict pages, or compact its tables sooner, when the disk
-is nearly full.
 
 Metrics
 -------
@@ -785,14 +838,18 @@ The object storage page cache reports these metrics, per shard:
        because they followed a page which wasn't cached, in the same request.
        Same ``reads`` label.
    * - ``scylla_object_storage_page_cache_bytes``
-     - Bytes in the cache.
+     - Bytes of the pages in the cache.
+   * - ``scylla_object_storage_page_cache_disk_bytes``
+     - The disk space of the cache's tables, which the cache's limit applies to.
+   * - ``scylla_object_storage_page_cache_capacity_bytes``
+     - The cache's limit of the disk space of its tables, or 0 if unlimited.
    * - ``scylla_object_storage_page_cache_object_reads``,
        ``scylla_object_storage_page_cache_object_read_bytes``
      - The requests which reads through the cache sent to the object store, and
        the bytes they requested. Their ratio is the average size of a request.
    * - ``scylla_object_storage_page_cache_evictions``
-     - Pages evicted, by ``reason``: because their SSTable was deleted
-       (``sstable_deleted``).
+     - Pages evicted, by ``reason``: because the cache was full (``capacity``),
+       or because their SSTable was deleted (``sstable_deleted``).
    * - ``scylla_object_storage_page_cache_errors``
      - Failures of the cache, which didn't fail any read or compaction, by
        ``operation``: ``read``, ``write``, ``record_hits``, ``evict`` and

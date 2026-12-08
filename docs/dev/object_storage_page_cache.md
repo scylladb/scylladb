@@ -22,17 +22,18 @@ CREATE KEYSPACE ks
 ```
 
 `ALTER KEYSPACE` can add or remove the option later: storage options which
-don't mention it keep it, and `'disk_cache': 'none'` removes it. The cache has
-no size limit: a page stays in it until its sstable is deleted, or until `ALTER
-KEYSPACE` removes the option (see "Eviction" below). Only the user's reads add
-pages to the cache:
-a `SELECT ... BYPASS CACHE` - say, of a full scan, which would otherwise fill
-the cache with pages which won't be read again - reads the pages which are
+don't mention it keep it, and `'disk_cache': 'none'` removes it. The cache of
+each node may take the fraction of the local disk which the cluster config
+option `object_storage_page_cache_disk_fraction` sets (default 0.8), or
+`object_storage_page_cache_size_in_mb` if it is set and lower, divided equally
+among its shards (see "The limit"). Only the user's reads add pages to the
+cache: a `SELECT ... BYPASS CACHE` - say, of a full scan, which would otherwise
+fill the cache with pages which won't be read again - reads the pages which are
 cached but doesn't add any. Memtable flushes cache the sstables they write only
 for the tables for which the cluster config option
 `object_storage_page_cache_populate_on_flush` is true (see "Caching on flush"
-below). The [administration guide](../operating-scylla/admin.rst) describes
-all of these, and how much disk space the cache takes.
+below). The [administration guide](../operating-scylla/admin.rst) describes all
+of these, and how much disk space the cache takes.
 
 ## The tables
 
@@ -56,30 +57,38 @@ is cleared, and a backup would upload them.
   lookups of the other components from reading. Dropping the pages of an
   sstable takes a partition tombstone for each component.
 * `system_cache.pagecache_hits`: a small row for each cached page, with the
-  key `((shard, sstable), component, offset)` - all the rows of an sstable
-  in one partition, since they are copied and deleted together - recording
-  the page's size and when it was last hit. It is a separate table because
-  it is rewritten on every hit, while the pages are written once; and
-  counting the cache's bytes reads only this table.
+  key `((shard, sstable), component, offset)` - so the rows of a component are
+  in the same order as its pages - recording the page's size and when it was
+  last hit. It is a separate table because it is rewritten on every hit, while
+  the pages are written once; and because counting the cache's pages, and how
+  long ago they were hit, then reads this small table, and only one page of each
+  cached component.
 
-Each shard's cache has a background fiber (`run_in_background()`). When the
+Each shard's cache has a background fiber (`evict_in_background()`). When the
 node starts, it waits until the cache's tables are loaded, and counts the
-cache's bytes (`recount_cache()`). Then it wakes up every 10 seconds, or when
-the cache must be counted again, and does the periodic work described below:
-it recounts the cache when needed, flushes `pagecache_hits`, and starts the
-compactions of `pagecache`, one at a time.
+cache's bytes (`recount_cache()`). Then it wakes up every 10 seconds, or as
+soon as the cache grows over its limit or must be counted again, and does the
+periodic work described below: it recounts the cache when needed, flushes
+`pagecache_hits`, and starts the compactions of `pagecache`, one at a time.
 
 The count of the cache's bytes finds pages only through their rows in
-`pagecache_hits`, so a page left without one would stay uncounted until its
-sstable is deleted:
+`pagecache_hits`. An eviction pass (see "Eviction") reads both tables, so it
+corrects the differences between them: it counts a page without a row, and
+gives it one if it keeps the page; and it stops counting a row without a page,
+and deletes it. A page which is cached again is counted again; if that happens
+during a pass, the pass drops the older copy which it reads, and stops counting
+it. Between these passes, the cache avoids such differences:
 
-* A page's row in `pagecache_hits` is written before the page itself - a
-  failure between the two writes leaves a row without a page, which is
-  harmless - and the eviction of a page doesn't come between these two
-  writes: pages are evicted only when their sstable is deleted, after the
-  reads which cache its pages ended. The pages which a compaction or a
-  flush copies are added in an sstable after the sstable of their rows (see
-  "Copies without memtables").
+* A page's row in `pagecache_hits` is written before the page itself. The pages
+  which a compaction or a flush copies are added in an sstable after the
+  sstable of their rows (see "Copies without memtables"). So a failure between
+  the two writes leaves a row without a page, which makes the cache evict
+  earlier, rather than a page which isn't counted. A pass which starts
+  between these writes leaves the row (`writes_in_progress`).
+* If a component has rows but no pages, no pass reads it. So
+  `recount_cache()`, which runs when the node starts, looks for such
+  components, doesn't count their rows, and deletes them; a pass's count
+  doesn't have them either.
 * A crash loses what the memtables hold, and when memtables take too much
   memory, the largest is flushed - almost always `pagecache`'s - so the rows
   of `pagecache_hits` could stay in memory for long, while their pages were
@@ -96,30 +105,31 @@ sstable is deleted:
   page is written after its row, with a later timestamp, so a crash leaves
   without their rows only pages written after this timestamp - which flushes
   of `pagecache` in about the last minute before it wrote. `pagecache`
-  itself is flushed only when its memtable fills: flushing it often would
-  make its sstables small, and the compactions which merge them would
-  rewrite the pages more times. The price is that a crash, since
-  `system_cache` has no commitlog, loses all the pages in `pagecache`'s
-  memtable - up to about 750 MB per shard in a benchmark - and reads then
-  fetch them from the object store again. A clean shutdown flushes the
-  memtable, and loses none.
-* After a crash, the cache adds the rows of such pages: `drain()` flushes
-  both tables, and then records a clean shutdown of each shard in
+  itself is flushed only when its memtable fills, and when an eviction pass
+  starts: flushing it often would make its sstables small, and the
+  compactions which merge them would rewrite the pages more times.
+  The price is that a crash, since `system_cache` has no commitlog,
+  loses all the pages in `pagecache`'s memtable - up to about 750 MB per
+  shard in a benchmark - and reads then fetch them from the object store
+  again. A clean shutdown flushes the memtable, and loses none.
+* After a crash, the cache adds the rows of such pages: `drain()`
+  flushes both tables, and then records a clean shutdown of each shard in
   `system.scylla_local` - unless the shard was still looking for the pages
-  which an earlier crash left without rows (see below), so that its next
-  startup looks again. When the cache starts, before it adds any page, its
+  which an earlier crash left without rows (see below): then it does
+  neither, so that its next startup looks again. (The node's shutdown flushes
+  all tables anyway, before, in `database::drain()`.) When the cache starts, before it adds any page, its
   background fiber deletes the record (`check_clean_shutdown()`) - so a
   crash after that isn't taken for a clean shutdown - and if it found none,
   it reads in the background, by the sstables' metadata of their newest
   writes, only the sstables of `pagecache` with writes since `pagecache_hits`
   was last flushed - normally a few small ones - and looks up the rows of the
   pages written since then (`reconcile()`). A page without a row gets one,
-  without a hit, so that it is counted. Until then, the flushes record no
-  timestamps. When a tablet moves to another shard before its old shard did
-  this, the copy of its pages (see "Migrating tablets") adds their missing
-  rows in the same way. The record and its deletion are flushed at once: the
-  system keyspace's commitlog may not have been replayed when the cache
-  starts, and a crash of the machine may lose its last writes. The
+  without a hit, so that it is counted, and evicted first. Until then, the
+  flushes record no timestamps. When a tablet moves to another shard before its old shard
+  did this, the copy of its pages (see "Migrating tablets") adds their
+  missing rows in the same way. The record and its deletion are flushed at
+  once: the system keyspace's commitlog may not have been replayed when the
+  cache starts, and a crash of the machine may lose its last writes. The
   timestamps aren't flushed - a crash which loses the last write of one
   leaves an older one, which only makes `reconcile()` read more - so
   `reconcile()` reads them only after the commitlog of the system tables is
@@ -144,46 +154,55 @@ shard owns after a restart are orphans on the shard which cached them.
 The writes of a shard's cache - of the same rows, written, deleted and written
 again - must be ordered by their timestamps: the tombstone which evicts a
 page must be newer than the page, and older than the page when it is cached
-again. So the cache takes its timestamps from `next_timestamp()`, which
-increases on each shard even if the clock returns the same microsecond twice,
-or goes back; and when the node starts, `skip_timestamps_past_tables()` moves
-it past the newest timestamp in the tables' sstables.
+again. And an eviction pass, or a count of the cache, tells what was written
+since it started by comparing timestamps with its own. So the cache takes its
+timestamps from `next_timestamp()`, which increases on each shard even if the
+clock returns the same microsecond twice, or goes back; and when the node
+starts, `skip_timestamps_past_tables()` moves it past the newest timestamp in
+the tables' sstables.
 
 Both tables use incremental compaction, without a space amplification goal.
 Its estimate of the space amplification - the sizes of the smaller tiers,
 relative to the largest - doesn't fit `pagecache`, whose pages are never
-overwritten: a page is deleted by a tombstone, which is tiny, and may stay in
-a small tier while the pages it deletes are compacted into the largest one.
-(The pages which compactions and flushes copy are written to sstables of
-their own, so their tombstones, applied to the memtable, meet them only in
-compaction.) So each shard's cache compacts all of its `pagecache` sstables
-itself, in a major compaction (`maybe_compact_pages()`), when no other
-compaction of the table runs, and either:
+overwritten: when an sstable is deleted, the pages of each of its components
+are deleted by one tombstone, which is tiny, and may stay in a small tier while
+the pages it deletes are compacted into the largest one. (The pages which
+compactions and flushes copy are written to sstables of their own, so their
+tombstones, applied to the memtable, meet them only in compaction.) So each
+shard's cache compacts all of its `pagecache` sstables itself, in a major
+compaction (`maybe_compact_pages()`, `compact_pages()`), when:
 
+* the cache is over its limit. This compaction is also what evicts pages: see
+  "Eviction"; or
 * the sstables take more than `object_storage_page_cache_space_amplification_limit`
   (by default 1.2) times the disk space which the counted
   pages need - their bytes, times the disk space per byte which the output of
-  the last such compaction took, over the bytes counted when it started (the
-  overhead of the rows, which depends on the pages' sizes) - and at least 1
-  MiB more; or
+  the last such compaction took, over the bytes which it kept (the
+  overhead of the rows, which depends on the pages' sizes) - and at least 1%
+  of the cache's limit more. This is the space of the pages of deleted
+  sstables: pages which were evicted because the cache was full leave none; or
 * less than 1% of the cache's bytes were added in 10 minutes, and at least
   10% of the sstables' disk space is outside their largest run - so the
   lookups of a cache which was filled and is now read read one sstable.
 
-Unlike a user's major compaction, these compactions don't postpone the
-regular compactions of the shard's other tables which merge fewer sstables
-(`compaction::postpone_smaller_compactions`): they may run often - back to
-back while the cache fills - and the user's tables shouldn't wait for them.
-
-The [administration guide](../operating-scylla/admin.rst) explains these
-choices, and the disk space which the cache takes.
+The last two wait until no other compaction of the table runs. Unlike a
+user's major compaction, none of them waits for
+the shard's only slot for maintenance operations
+(`compaction::take_maintenance_slot`), which a user's major compaction may hold
+for hours. Nor do they postpone the regular compactions of
+the shard's other tables which merge fewer sstables
+(`compaction::postpone_smaller_compactions`): they may run often, and the user's
+tables shouldn't wait for them. The
+[administration guide](../operating-scylla/admin.rst) explains these choices,
+and the disk space which the cache takes.
 
 `pagecache_hits` is compacted as little as possible: it is small, and it is
 read mostly by scans of all of a shard's rows, so compacting it more would
 cost at least as much as it saves. Below `min_threshold`, incremental
 compaction would still compact each pair of its flushed sstables, so
 `keyspace::make_column_family_config()` makes it enforce `min_threshold` for
-this table.
+this table. But an eviction pass which evicted more pages than it kept
+compacts all of it (see below).
 
 The cache is reached through `sstables::object_storage_page_cache` (an
 interface, so the sstables code doesn't depend on the code which reads and
@@ -318,7 +337,9 @@ flushes copy don't use this memory (see "Copies without memtables").
   (`table_storage_handle::caches_pages()`), which `ALTER KEYSPACE` changes
   while they are open - also for the index files which they opened when they
   did. Evicting all the pages of an sstable writes a partition tombstone for
-  each of its cached components and one for its hits.
+  each of its cached components and one for its hits. How many pages and bytes
+  each sstable has in the cache is counted in memory, so evicting it doesn't
+  read its rows.
 * When the node starts, after loading the sstables, each shard evicts the
   pages of sstables which no longer exist on it, or no longer cache pages -
   for example, after a crash between deleting an sstable and evicting its
@@ -328,19 +349,247 @@ flushes copy don't use this memory (see "Copies without memtables").
   doesn't wait for the cache to be recounted without these pages - a count
   scans all of the shard's `pagecache_hits`, which may take minutes in a
   large cache - but the background fiber recounts it.
+* When a shard's cache grows beyond its limit, it evicts the pages which were
+  least recently hit, approximately, until it takes
+  `object_storage_page_cache_eviction_target` (85% by default) of its limit
+  (see below).
 
-The cache has no size limit: no page is evicted for other reasons, so the
-cache holds the pages which were read of every sstable until the sstable is
-deleted, or its keyspace no longer caches pages.
+### The limit
 
-Each shard counts the bytes in its cache in memory, adding a page's size
-when it is cached, and subtracting the sizes of an sstable's pages, from
-their rows in `pagecache_hits`, when it evicts the sstable. A page which is
-cached twice - for example, by two reads at once - is counted twice. The
-bytes are counted by a scan of `pagecache_hits`, in the background
-(`recount_cache()`), only when the node starts, and after it evicted the
-orphans - and the evictions, which subtract the pages they evict from the
-count, wait for the scan, which may have counted these pages.
+The limit (`disk_limit()`) applies to the disk space of the shard's sstables of
+both of the cache's tables - its pages, their rows, and the pages which were
+evicted, with their sstables, but whose space no compaction freed yet - rather
+than to the bytes of the pages, which may take much less than that. It is the
+shard's share of `object_storage_page_cache_disk_fraction` of the local disk's
+capacity, which the disk space monitor tells the cache
+(`plug_disk_space_monitor()`), or of `object_storage_page_cache_size_in_mb`,
+whichever is lower.
+
+But the cache measures only its sstables, while the pages which it cached last
+may still be in memtables, so it also limits the bytes of its pages, which it
+counts as they are cached, to what they take on disk without evicted pages
+(`limit()`): the limit, over the disk space per byte of pages
+(`disk_per_page_byte()`) - that of the rows in `pagecache`, as of the last
+compaction of all of its sstables, and of `pagecache_hits`. So the cache is
+over its limit (`over_limit()`) when its tables take more disk space than the
+limit, or its pages are more than this. An eviction pass frees the space of
+the evicted pages, and evicts pages down to its target of this limit of the
+pages - so that the cache's tables then take its target of the disk limit.
+
+A cache which a test constructs with its own settings doesn't measure its disk
+space (`_measures_disk`): its limit applies to the bytes of its pages, so that
+the tests of eviction can count pages. `set_measures_disk()` makes it measure.
+
+The cache may take a little more for short periods: its pages in memtables,
+and the output of the pass which evicts pages, until the pass deletes the
+inputs which it replaced. The rest of the disk holds the node's other data, so
+the default fraction leaves 20% of the disk for it, and for these periods.
+
+### Eviction by compaction
+
+When the cache is over its limit, it starts an eviction pass: a major compaction
+of all of the shard's `pagecache` sstables, which doesn't write the pages that
+it evicts to its output (`compact_pages()`, `evicting_reader`). It is one
+sequential pass over the cache, which both chooses the pages and frees their
+disk space. The alternative, writing a tombstone for each evicted page, needs a
+compaction later anyway to free the space.
+
+No tombstones are needed for the pages which a pass drops. If an sstable which
+the compaction didn't read has an older copy of such a page, the page is just
+still cached, which is harmless, because a page never changes.
+
+The compaction frees disk space as it goes: each time it read whole input
+sstables of about 1 GB, it completes its output sstable, and deletes the inputs
+(see `compaction_descriptor::filter`). So it doesn't need free space for another
+copy of the cache. But sstables which have keys from the whole token range,
+such as those which memtable flushes wrote, are deleted only when it ends.
+
+A pass rewrites the pages which it keeps. The cache shrinks to its eviction
+target (`eviction_target()`: `object_storage_page_cache_eviction_target` of its
+limit, 85% by default), and grows back to the limit before the next pass. So it
+holds halfway between the two on average - 92.5% of its limit by default - and
+each byte evicted costs writing `target / (1 - target)` bytes which are kept:
+5.7 with 85%, 4 with 80%, 9 with 90%. A full cache evicts as many bytes as it
+caches, so it writes to the local disk about `1 / (1 - target)` times the bytes
+which it fetches on misses. A higher target holds more pages, so fewer reads
+miss, but it writes more; a lower one writes less, but evicts pages which are
+still read: they miss, are cached again, and must be evicted again.
+
+In scaled-down benchmarks of point reads of more data than the cache holds, a
+target of 75% missed more than 83% to 90%, and wrote more to the local disk. In
+runs at two scales, 90% missed less than 83% and 85%, but in the steps without
+writes to the user's table it wrote 1.2 to 1.6 times as much to the local disk
+as 85%. Which is better depends on what a miss costs against a write to the
+local disk, so the target is an option, whose default is in the middle.
+
+#### Which pages are evicted
+
+First the pages which were never hit since they were cached, starting with
+those cached longest ago - if they are enough. Otherwise, the pages which were
+last hit longest ago, along with the pages which were never hit and were cached
+more than a quarter as long ago (`never_hit_age_factor`). Evicting all the pages
+which were never hit would leave a page which was just cached only until the
+next pass to be hit: the time in which the cache caches what a pass frees - 15%
+of its limit with the default target - which doesn't grow with the cache. A page
+which is read again a little later than that would miss every time, and the
+more pages miss, the sooner the next pass comes, so even more of them miss. In
+repeated runs of a scaled-down benchmark of point reads of more data than the
+cache holds, this made the cache settle at about 14% or about 23% misses, in
+different runs - and with the pages which were never hit evicted along with
+older pages which were hit, at 14% to 18% in three runs. Once a pass evicts
+pages which were hit, it goes on doing so: the pages which were never hit which
+it kept may become enough for what it still needs to evict, but it kept them so
+that they have time to be hit.
+
+A pass reads the pages in the order of their keys, not of their ages, so it
+needs cutoffs: it evicts the pages which were last hit - or, if they were never
+hit, cached - before them. It chooses the cutoffs from a histogram of the
+pages' ages, so that the older pages add up to what it needs to evict.
+
+* The pass starts with the histogram which the previous pass made of the pages
+  which it kept, and the pages cached since - or, after the node started, with
+  the histogram of `recount_cache()`. The cache notes when it cached these
+  pages, if they were never hit, or else their last hits, with which flushes
+  and compactions copy pages, in up to 1024 entries each; when there would be
+  more, it merges pairs of entries, each at the later time, so that no page is
+  taken to be older than it is, which could make the pass evict too little
+  (`_never_hit_added`, `_hit_added`). Counting the pages again,
+  by scanning the shard's `pagecache_hits` (about a million rows a second),
+  would take minutes before every pass in a cache of hundreds of gigabytes per
+  shard. But most pages may have
+  been hit since the previous pass - for example, if a scan filled the cache,
+  and it was then read for hours before its limit was lowered - and the
+  histogram has their earlier ages. The cache doesn't know these, but it notes
+  how many pages' hits it recorded in each minute, so the pass removes that
+  many bytes from all of the histogram's ages, in proportion, and adds them at
+  the times of the hits (`count_pages_left()`). A page which is hit all the
+  time has its hit recorded many times, so the cache also estimates how many
+  distinct pages it recorded hits of, with a HyperLogLog sketch of 4 KiB,
+  and scales the counts of the minutes down to that number - unless the
+  estimate is less than 10% below them, which its error alone may explain.
+  Counting each recorded hit would leave almost no pages which were never
+  hit in the histogram, so a pass would evict pages which were hit, while it
+  kept older pages which were never hit.
+* The compaction reads each page's last hit from `pagecache_hits`, along with
+  the pages: the rows of each component are in the same order as its pages. When
+  a page was cached is the timestamp of its write or of its row's, the earlier of
+  the two. The row's is usually slightly earlier, but it is later if a pass wrote
+  the row because it was missing. A page without a row, as a crash may leave, was
+  never hit. The pass deletes the rows of the pages which
+  it evicts.
+* While the pass runs, more pages are cached and hit, and the limit may change.
+  So each time it reads 1/256 of the cache, it chooses the cutoff again,
+  by how much it still needs to evict, and the ages of the pages which it
+  didn't read yet (`choose_cutoffs()`). If it finds fewer old pages than its
+  histogram has - because the hits removed from the histogram weren't of the
+  pages which were hit - it raises the cutoff. It stops evicting when the
+  cache is down to its target. A page which was never hit may be in the
+  histogram as cached later than it was, but never earlier, so when the pass
+  reads a page which its histogram doesn't have at the page's age, it removes
+  it from the nearest younger age which it has - rather than leaving it
+  there, where it would seem to be an old page which the pass still has to
+  evict (`add_never_hit_to_histogram()`). But it may also have a page which
+  was never hit as cached earlier than it was: the hits since the count are
+  taken from all the ages in proportion, so if most of the pages were hit, the
+  bytes of those which weren't are spread over all the ages. So if the younger
+  ages don't have the page either, it is removed from the nearest older one.
+
+#### Stopping a pass and starting again
+
+If the limit is lowered when a pass already read most of the cache, the pass can
+only evict pages from the rest - which would evict pages hit recently, after it
+kept pages which weren't. So if a pass read more than half of the cache, can
+keep less than half of the fraction of the remaining pages which it planned to
+keep when it started, and the cache is over its limit - not just over its
+eviction target - it stops, and another pass starts, which chooses from all
+the pages (`advance_pass()`). Within the limit, the pass goes on with the
+cutoffs which it has. It doesn't stop if the pages which it planned to
+evict just happen to be among the remaining ones, as when a scan cached a large
+sstable. A pass which is almost done, with less than 1/8 of the cache left,
+doesn't stop either. A compaction which started for another reason, when the
+cache wasn't over its limit, evicts nothing, so it also stops if the cache is
+over its limit now.
+
+Stopping is cheap, and safe at any point, as when a user stops any major
+compaction: the inputs which were already replaced stay replaced by complete
+output sstables, so their space stays free. Only the incomplete output sstable
+is lost, and the inputs which weren't replaced stay whole. So pages which were
+dropped from them are still cached, although their rows in `pagecache_hits`
+were already deleted. The next pass counts them as it reads them. Their rows
+may not have been deleted yet, and the pages which the pass evicted are still
+in the histogram of ages, so the count is wrong in both ways: the cache counts
+its pages again (`recount_cache()`) before the next pass - which is rare enough
+that this scan of `pagecache_hits` costs little. So after a pass which evicted
+pages didn't complete - because it stopped, failed, or was stopped by a user -
+another one always starts, although the cache may not seem to be over its
+limit. This one doesn't stop itself, so the sstables which are deleted only
+when a pass ends are eventually deleted. If the node shuts down first, it
+records that a pass is needed, in its record of a clean shutdown (see "The
+tables"), and the pass starts when the node starts again. (After a crash, the
+cache may exceed its limit by these pages, until its next pass.)
+
+When memtables take too much memory, a pass doesn't wait for it, so it doesn't
+write the rows of such pages. Its own count includes them, so the next pass
+doesn't count them again when it finds them without rows - unless the pass
+didn't complete. But counting the rows would miss them, so if they are counted
+- because evicting an sstable failed - another pass starts, as after an
+incomplete one.
+
+A pass may leave the cache over its limit - because pages were cached, or hit,
+faster than it evicted them (see below), or because what takes the disk space
+isn't pages, but rows of `pagecache_hits`, which most passes don't compact.
+Then the next pass might do no better, so it doesn't start right away, back to
+back with this one: it waits `compaction_check_period()` (10 seconds), and
+twice as long after each such pass in a row, up to 64 times as long - unless
+the limit is lowered meanwhile, as when the local disk fills up
+(`waits_before_pass()`).
+
+A pass which evicted more pages than it kept - say, because the limit was
+lowered a lot, or the local disk filled up - deleted most of the rows of
+`pagecache_hits`, which incremental compaction wouldn't merge with their
+tombstones until `min_threshold` sstables of a tier pile up. Meanwhile they
+take disk space which counts against the limit, so the cache would hold fewer
+pages than its limit allows. So such a pass then compacts all of
+`pagecache_hits` (`compact_hits()`), which is small next to the pages, which
+the pass has just compacted.
+
+#### When pages are hit too fast
+
+If pages are hit after their ages were counted, a pass may evict too little. If
+two passes in a row left the pages which they found over the cache's limit -
+without the pages cached during them, which the next passes evict as usual -
+the next pass evicts pages regardless of their hits. This keeps the cache
+within its limit even if all of its pages are hit all the time.
+
+#### Recording hits
+
+A read records its hits as writes to the memtable of `pagecache_hits`, which is
+flushed later, in the background. Like the writes of the pages which a read
+caches, they wait when memtables take too much memory, until the read's timeout
+(see "Which reads populate the cache"). A hit which isn't recorded only makes
+the choice of pages to evict less accurate.
+
+#### Counting the cache's bytes
+
+Each shard counts the bytes in its cache in memory, for each sstable, adding a
+page's size when it is cached and subtracting it when it is evicted. Caching a
+page which was already cached - for example, when a long read which missed the
+cache fetches the rest of its range, including pages which were cached - counts
+it again. So each pass counts the pages which it keeps, and the ones cached
+since it started, and when it ends, this replaces the count, and the next pass
+starts with it. A pass also corrects the count as it reads the pages: it counts
+the pages without rows, and stops counting the rows without pages - those whose
+size was written since the previous pass started (`_rows_counted_since`), which
+the count has.
+
+`recount_cache()` counts the pages from their rows when the node starts, after
+the orphans were evicted, and after evicting an sstable failed. Evictions of
+sstables, which subtract their pages from the count, wait for it.
+
+The cache doesn't evict pages until it knows its settings: when a node starts,
+the cache has the options' defaults until the cluster config manager delivers
+their values, soon after - and a cache configured to be larger than the
+default would otherwise evict most of its pages whenever its node starts.
 
 ## Compaction-resistant caching
 
@@ -450,9 +699,10 @@ ahead of the merged data which is written, by many pages - but by keys:
   page's worth of them.
 
 A copied page gets the latest last hit of the input pages which made it hot,
-so it looks as recently used as they were. If it got no last hit, it would
-look older than every page which was hit, and if it got the current time,
-data which was compacted again and again would always look recently used.
+so it is evicted when they would have been. If it got no last hit, it would be
+evicted first - in a full cache, by the next pass - and if it got the current
+time, data which was compacted again and again would look recently used, and
+never be evicted.
 
 Most compactions compact data of which nothing is cached, so before a
 compaction reads its inputs, it looks up whether any of them has a Data page
@@ -491,9 +741,9 @@ The copying is approximate, so the cache doesn't keep exactly what it held:
   size-tiered compaction, about as many as the compaction's inputs, and in
   leveled compaction from one level to the next, about 11), all with its last
   hit, though a read probably needed only one of them. Repeated compactions
-  compound this, and nothing but the deletion of their sstables evicts the
-  copies of pages which aren't read again; a row which is read again keeps
-  about that many pages cached, rather than one.
+  compound this, until the copies of pages which aren't read again are
+  evicted, as their last hits age; a row which is read again keeps about that
+  many pages cached, rather than one.
 * A copied page copies the whole row-index blocks with hot data in it, which
   a reversed read reads, though a forward read of a row reads only from the
   start of its block - so in a wide partition, a hot row may cost the cache
@@ -503,7 +753,9 @@ The copying is approximate, so the cache doesn't keep exactly what it held:
 * Until the inputs are deleted, the cache holds both their pages and the
   copies. Incremental compaction deletes its inputs as it goes, but a
   compaction which deletes them only at its end can grow the cache by up to
-  all of its hot data.
+  all of its hot data - and if this exceeds the cache's limit, the cache may
+  evict copies, whose last hits are those of the input pages, rather than
+  the input pages, which will be deleted anyway.
 * The sink holds the output's pages in memory until it is decided whether
   to copy them - from the start of the row-index block being written, so
   at most about a block, except for a row larger than a block, which the
@@ -523,7 +775,7 @@ The copying is approximate, so the cache doesn't keep exactly what it held:
   doesn't see the pages which are cached or hit behind that: such a page
   isn't copied, so a read of it misses the cache once after the compaction,
   and the copy of a page doesn't get such a hit, so it looks older than it
-  is. With incremental compaction this lasts only
+  is, and may be evicted sooner. With incremental compaction this lasts only
   briefly: each output sstable, once written, replaces the input sstables
   which the compaction exhausted, and reads then cache, and hit, its pages
   directly. A compaction which replaces its inputs only when it ends, such as
@@ -544,10 +796,33 @@ makes an output, which the flush's write monitor gives the sstable writer,
 whose data is all hot.
 
 The flushed pages are cached as if they were hit when the flush started
-(`make_page_cache_flush_output()`), as recently as the pages which reads hit
-then. A table caches flushes only because its reads are mostly of data
+(`make_page_cache_flush_output()`), so they are evicted in the order in which
+they were written, along with the pages which reads hit, unless they are read
+again. A table caches flushes only because its reads are mostly of data
 written recently, so data written a minute ago is as likely to be read as data
 read a minute ago.
+
+An earlier version cached the flushed pages nearer to the start of the order:
+as if they were last hit just after the quarter of the cache's pages which were
+never hit, or last hit longest ago - or as never hit, if those were more than a
+quarter of the cache - so that they were evicted soon unless they were read, and
+a table which writes much wouldn't push out the pages which reads use. But in a
+workload which writes all the time and reads only data written in the last
+minutes, most pages are never read, so the flushed pages were cached as never
+hit; and an eviction evicts the pages which were never hit, oldest first,
+before any page which was hit. So each page which was read once, and wouldn't
+be read again, was kept, while the flushed pages waiting for their reads were
+evicted. In a scaled-down replica of such a workload, 5% to 45% of the reads of
+data written 10 to 60 seconds earlier missed, and almost none with the flushed
+pages cached as just hit.
+
+The cost: the flushed pages of a table which writes much and doesn't read
+them push out the pages which the reads of other tables use, as reads of
+data which is never read again would. This is why caching on flush is
+disabled by default, and enabled per table. If the cache ever cached flushed
+pages without being asked to - say, for tables which it found to read
+recently written data - placing them nearer to the start of the order, so
+that they are evicted soon unless read, would suit that better.
 
 It is enabled per table, by the `object_storage_page_cache_populate_on_flush`
 cluster config option (default false), which a table may take from its own
@@ -560,28 +835,27 @@ in - while the node starts and stops - flushes aren't cached. The cache logs,
 on shard 0, when the option becomes true for a table, and when it becomes false
 again.
 
-The cost of caching on flush is local disk writes, which is why it is
-disabled by default. The cache copies all the
-data which flushes write, and since all the pages of the flushed sstables are
-cached, compaction-resistant caching then copies the output of each compaction
-of them as well. The cache's table is itself an LSM table, which writes each
-byte it caches several times: when its memtable is flushed, and in its own
-compactions, which rewrite it as evictions replace the cache's contents (see
-its compaction strategy). So a keyspace on object storage writes to the local
-disk several times as much as it would if it were on the local disk - in a
-benchmark of a bulk load, about 2.6 times as much, and the load, until its
+The cost of caching on flush is local disk writes, which is why it is disabled
+by default. The cache copies all the data which flushes write, and since all
+the pages of the flushed sstables are cached, compaction-resistant caching then
+copies the output of each compaction of them as well. The cache's table is
+itself an LSM table, which writes each byte it caches several times: when its
+memtable is flushed, and in its own compactions, which rewrite it each time
+they evict pages (see "Eviction"). So a keyspace on object storage writes to
+the local disk several times as much as it would if it were on the local disk -
+in a benchmark of a bulk load, about 2.6 times as much, and the load, until its
 compactions finished, took more than twice as long. When the local disk can't
 keep up, the cache slows the flushes down, as it would a keyspace on the local
 disk: a flush writes the pages which it copies directly to sstables of the
-cache's tables, at the pace of the local disk (see "Copies without
-memtables"). Moreover, much of what is copied is wasted: in a benchmark of a
-bulk load, most of the pages copied to the cache were evicted again, before
-any read, when their sstable was compacted away. And the cache has no size
-limit, while compaction copies the flushed pages to the sstables which it
-writes, all of whose data is then cached - so the cache keeps all of the
-table's data. Without caching
-on flush, compaction still copies the pages which reads cached, so the cost
-of the cache grows with what reads cache, rather than with all that is written.
+cache's tables, at the pace of the local disk (see "Copies without memtables").
+Moreover, much of what is copied is wasted when the data written is more than
+the cache holds: in a benchmark of a bulk load of 1.3 times as much data as the
+cache held, of the pages copied to the cache, most were evicted again when
+their sstable was compacted away, a quarter were evicted for room before any
+read, and only a quarter were left in the cache (with the earlier placement of
+the flushed pages, described above). Without caching on flush, compaction still
+copies the pages which reads cached, so the cost of the cache grows with what
+reads cache, rather than with all that is written.
 
 So caching on flush suits workloads which mostly read data written recently -
 such as a message queue, whose messages are read soon after they are written,
@@ -615,10 +889,12 @@ component ends, the copy adds the two sstables to their tables, the one of
 only then, so a crash before leaves nothing of them, and a failure deletes
 them: either way, none of the component's pages are cached.
 
-The cache counts the pages' bytes as they are written, and subtracts them if
-they aren't cached after all. A count of the cache's bytes which starts in the
-meantime doesn't read these pages, so it counts the pages which copies in
-progress have written as if they were cached after it started.
+An eviction pass doesn't see the pages before their sstables are added, but the
+cache counts their bytes as they are written, and subtracts them if they aren't
+cached after all. A count of the cache's bytes, or an eviction pass, which
+starts in the meantime doesn't read these pages either, so it adds the pages
+which copies in progress have written to its count, as if they were cached
+when it started.
 
 Each copy adds two small sstables to the cache's tables for each component,
 which the compactions of these tables merge.
@@ -662,14 +938,14 @@ the object store (`storage::reread_data()`), and checks the chunk again: it
 fails, as before, only if the chunk fails its checksum again. Only a reader
 which populates the cache also replaces the cached pages which hold the
 chunk, and only while the cache adds pages, which it doesn't while it starts
-(see "The tables"). Otherwise - for example, after a read with
-`BYPASS CACHE`, or compaction's read - the corrupt pages stay cached, and
-later reads read the chunk again from the object store too, until a reader
-replaces the pages or their sstable is deleted. The `errors` metric counts
-these, as the operation `checksum`. This uses the checksums which the
-sstables already have, and adds none: the checksum of each compressed chunk,
-which every read checks, and the CRC component of an uncompressed sstable,
-which only the reads which check the sstable's integrity check - compaction, scrub and streaming. User reads of an
+(see "The tables"). Otherwise - for example, after a read
+with `BYPASS CACHE`, or compaction's read - the corrupt pages stay cached,
+and later reads read the chunk again from the object store too, until a
+reader replaces the pages or they are evicted. The `errors` metric counts these, as the operation
+`checksum`. This uses the checksums which the sstables already have, and adds
+none: the checksum of each compressed chunk, which every read checks, and the
+CRC component of an uncompressed sstable, which only the reads which check the
+sstable's integrity check - compaction, scrub and streaming. User reads of an
 uncompressed sstable, and reads of the index components, which have no
 checksums, don't notice a corrupt page. Nor is a chunk read again if the
 corrupt byte is in one of the lengths which frame a chunk of an encrypted
@@ -692,8 +968,8 @@ from the object store.
 
 The [administration guide](../operating-scylla/admin.rst) lists the cache's
 metrics, named `scylla_object_storage_page_cache_*`. They are per shard, and
-each shard's cache is separate, so summing a metric over the shards gives the
-node's. The counters are exported
+each shard's cache is separate, with its own share of the node's size, so
+summing a metric over the shards gives the node's. The counters are exported
 only once they aren't zero (`set_skip_when_empty()`): every node has a cache,
 and a node without a keyspace with `disk_cache` exports only its gauges. This
 section explains what they tell, together.
@@ -716,12 +992,18 @@ section explains what they tell, together.
 * The per-table `scylla_column_family_page_cache_*` metrics, when per-table
   metrics are enabled, show which tables' reads hit or miss.
 
-### How large is the cache?
+### Is the cache the right size?
 
-* `bytes` is the bytes in the cache. The cache has no size limit, so it holds
-  every page which was cached until its sstable is deleted, which
-  `evictions{reason="sstable_deleted"}` counts. Its tables take more disk space
-  than this (see the administration guide).
+* If `evictions{reason="capacity"}` doesn't grow, the cache isn't full, and a
+  larger cache wouldn't hit more: all the pages which were read are still
+  cached. (`disk_bytes` below `capacity_bytes` doesn't tell: a full cache
+  evicts down to its eviction target, below its limit.)
+* Likewise, if `evictions{reason="capacity"}` grows slowly, the cache rarely
+  evicts pages to make room, so its size doesn't limit it much.
+* Otherwise, a larger cache would keep more pages, but whether it would hit
+  more depends on whether the evicted pages are read again - which the
+  counters of hits and misses don't tell: a miss of a page which was never
+  read before would miss in a cache of any size.
 
 ### What the cache costs
 

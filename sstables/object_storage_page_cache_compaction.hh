@@ -83,9 +83,9 @@
 // blocks with hot data in it, whole.
 //
 // A copied page gets the latest last hit of the input pages which made it
-// hot, so it looks as recently used as they were - if it got no last hit,
-// it would look older than every page which was hit, and if it got the
-// current time, cold data would look recently used after every compaction.
+// hot, so it is evicted as they would have been - if it got no last hit, it
+// would be evicted first, and if it got the current time, cold data would
+// look recently used after every compaction, and never be evicted.
 //
 // Reads go on during a compaction, and keep caching pages of its inputs,
 // and recording hits of them. An input fetches its rows of pagecache_hits in

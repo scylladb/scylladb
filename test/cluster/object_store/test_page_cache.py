@@ -10,6 +10,7 @@
 # node's disk.
 
 import asyncio
+import os
 import random
 import time
 import uuid
@@ -72,6 +73,16 @@ def page_cache_config(object_storage):
     if test_sstable_format:
         config['sstable_format'] = test_sstable_format
     return config
+
+
+async def set_page_cache_option(manager, servers, name, value):
+    '''Sets the cluster config option `name` of the page cache to `value`,
+    and waits until the cache of every one of the given nodes follows it.'''
+    logs = [await manager.server_open_log(server.server_id) for server in servers]
+    marks = [await log.mark() for log in logs]
+    await manager.get_cql().run_async(f'ALTER CLUSTER WITH {name} = {value}')
+    for log, mark in zip(logs, marks):
+        await log.wait_for(f"The object storage page cache's {name} is {value}", from_mark=mark, timeout=60)
 
 
 def storage_options(object_storage, **extra):
@@ -389,9 +400,9 @@ async def test_cache_survives_restart(manager: ScyllaClusterManager, object_stor
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_crash_leaves_no_uncounted_pages(manager: ScyllaClusterManager, object_storage):
     '''The cache's tables skip the commitlog, and are flushed separately, so a
-    crash may leave pages without their rows in pagecache_hits - which the
-    count of the cache's bytes goes by - and such pages would stay,
-    uncounted, until their sstable is deleted. So when no clean shutdown
+    crash may leave pages without their rows in pagecache_hits - which
+    eviction and the count of the cache's bytes go by - and such pages would
+    stay, uncounted, until their sstable is deleted. So when no clean shutdown
     was recorded, the cache looks for them when it starts, among the pages
     written since it last flushed pagecache_hits, and adds their rows. A
     clean shutdown is recorded after flushing the tables, so a restart after
@@ -2451,6 +2462,114 @@ def cached_bytes(cql):
     return sum(row.size or 0 for row in cql.execute('SELECT size FROM system_cache.pagecache_hits'))
 
 
+async def cache_within(manager: ScyllaClusterManager, server, cql, mib):
+    '''True if both the bytes of the page cache's pages, and the disk space of
+    its tables, are within the given size in MiB - the pages in a memtable
+    take no disk space yet - or None, for wait_for().'''
+    limit = mib * 1024 * 1024
+    if cached_bytes(cql) > limit or await page_cache_metric(manager, server, 'disk_bytes') > limit:
+        return None
+    return True
+
+
+async def test_cache_size_limit(manager: ScyllaClusterManager, object_storage):
+    '''The disk space of the page cache's tables is limited to the configured
+    size: when it grows beyond it, the cache evicts pages - first the pages
+    which weren't hit recently - so the pages which are read repeatedly stay
+    in the cache, while it fills with pages which are read only once.'''
+    # One shard, whose share of the cache is all of it, so that the cache's
+    # size, which the test checks, is the size which the shard keeps to.
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
+    cql = manager.get_cql()
+    await set_page_cache_option(manager, [server], 'object_storage_page_cache_size_in_mb', 1)
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        # A table of a few MiB, larger than the cache.
+        data = await create_table(manager, server, ks, rows=4000)
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        # Check that the cache evicts pages, until it is within its limit. The
+        # eviction runs in the background, so wait for it.
+        within_limit = lambda: cache_within(manager, server, cql, 1)
+        await wait_for(within_limit, time.time() + 60)
+        assert await page_cache_metric(manager, server, 'evictions', {'reason': 'capacity'}) > 0
+        assert await page_cache_metric(manager, server, 'capacity_bytes') == 1024 * 1024
+
+        # Read many partitions, each only once, which fills the cache again
+        # with pages which aren't hit - but read one partition again and
+        # again, so its pages are hit. Drop the row cache before each read of
+        # that partition, so it reads its pages from the page cache.
+        select = cql.prepare(f'SELECT v FROM {ks}.test WHERE p = ?')
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        for i, p in enumerate(range(100, 1100)):
+            assert cql.execute(select, [p]).one().v == data[p]
+            if i % 5 == 0:
+                await manager.api.drop_sstable_caches(server.ip_addr)
+                assert cql.execute(select, [17]).one().v == data[17]
+        await wait_for(within_limit, time.time() + 60)
+        # Check that the partition which was read repeatedly is still cached.
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        requests_before = await read_requests(manager, server, object_storage)
+        assert cql.execute(select, [17]).one().v == data[17]
+        assert await read_requests(manager, server, object_storage) == requests_before
+
+
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_cache_size_lowered(manager: ScyllaClusterManager, object_storage):
+    '''When the size of the page cache is lowered while the node runs, the
+    cache evicts pages until its tables' disk space is within its new size -
+    promptly, even if no read adds pages to it.'''
+    # The cache's background fiber wakes up by itself every 10 minutes, rather
+    # than every 10 seconds, so that only the change of the size can wake it
+    # up in time for the check below. The injection is enabled at startup,
+    # when the fiber begins its first wait.
+    config = page_cache_config(object_storage) | {'error_injections_at_startup': [
+        {'name': 'object_storage_page_cache_compaction_timing', 'check_ms': '600000'}]}
+    # One shard, so that no tablet migration between shards caches pages.
+    server = await manager.server_add(config=config, cmdline=['--smp', '1'])
+    cql = manager.get_cql()
+    await set_page_cache_option(manager, [server], 'object_storage_page_cache_size_in_mb', 16)
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        # A table of a few MiB, which the cache holds whole, so that no
+        # eviction pass runs before the size is lowered: a pass which left the
+        # cache over its limit would make the next one wait 10 minutes too.
+        data = await create_table(manager, server, ks, rows=4000)
+        await manager.api.drop_sstable_caches(server.ip_addr)
+        assert scan(cql, ks) == data
+        async def cached_over_1_mib():
+            return True if cached_bytes(cql) > 1024 * 1024 else None
+        await wait_for(cached_over_1_mib, time.time() + 60)
+
+        await set_page_cache_option(manager, [server], 'object_storage_page_cache_size_in_mb', 1)
+        # Check that the cache shrinks to its new size, long before the
+        # background fiber would wake up by itself.
+        await wait_for(lambda: cache_within(manager, server, cql, 1), time.time() + 60)
+
+
+async def test_cache_disk_fraction(manager: ScyllaClusterManager, object_storage):
+    '''The page cache's limit is object_storage_page_cache_disk_fraction of the
+    capacity of the node's local disk, which the disk space monitor tells the
+    cache, divided equally among the shards. The test reads the limit from its
+    metric: test_cache_size_limit checks that the cache keeps to it.'''
+    server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '2'])
+    # The disk space monitor watches the node's data directory, which is in
+    # its working directory.
+    stat = os.statvfs(await manager.server_get_workdir(server.server_id))
+    capacity = stat.f_blocks * stat.f_frsize
+
+    async def check_limit(fraction):
+        # Each shard's share, as the cache computes it, summed over the shards.
+        expected = 2 * (int(fraction * capacity) // 2)
+        async def limit_is_expected():
+            return True if await page_cache_metric(manager, server, 'capacity_bytes') == expected else None
+        await wait_for(limit_is_expected, time.time() + 60)
+
+    # Check that the default fraction, 0.8, applies - on every shard - and
+    # that a new fraction replaces it.
+    await check_limit(0.8)
+    await set_page_cache_option(manager, [server], 'object_storage_page_cache_disk_fraction', 0.5)
+    await check_limit(0.5)
+
+
 async def test_flush_caches_pages(manager: ScyllaClusterManager, object_storage):
     '''A memtable flush caches the pages of the sstable which it writes, as it
     writes them, so data which is read soon after it is written is read from
@@ -2549,9 +2668,10 @@ async def test_cache_compacts_evicted_pages(manager: ScyllaClusterManager, objec
     server = await manager.server_add(config=page_cache_config(object_storage), cmdline=['--smp', '1'])
     cql = manager.get_cql()
     log = await manager.server_open_log(server.server_id)
-    # The test leaves more than the 1 MB of evicted pages below which the
-    # cache doesn't compact. Make the cache check whether to compact every
+    # A cache of 100 MB, so that it compacts for 1 MB of evicted pages (1% of
+    # its size), which the test leaves - and checks whether to compact every
     # 100 ms, rather than every 10 seconds.
+    await set_page_cache_option(manager, [server], 'object_storage_page_cache_size_in_mb', 100)
     await manager.api.enable_injection(server.ip_addr, 'object_storage_page_cache_compaction_timing', one_shot=False,
                                        parameters={'check_ms': 100})
     mark = await log.mark()
@@ -2710,6 +2830,7 @@ async def test_metrics(manager: ScyllaClusterManager, object_storage):
         async def evictions_counted():
             return True if await page_cache_metric(manager, server, 'evictions', {'reason': 'sstable_deleted'}) > 0 else None
         await wait_for(evictions_counted, time.time() + 60)
+        assert await page_cache_metric(manager, server, 'evictions', {'reason': 'capacity'}) == 0
 
 
 async def test_table_metrics(manager: ScyllaClusterManager, object_storage):
