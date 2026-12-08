@@ -407,6 +407,68 @@ SEASTAR_TEST_CASE(test_assign_missing_rows_to_peers) {
     }
 }
 
+// Checks that summarize_dc_hash_sets() returns the union and what each set
+// lacks, and that expand_dc_hash_sets() gives the sets back.
+SEASTAR_TEST_CASE(test_dc_hash_summary) {
+    std::vector<repair_hash_set> sets = {make_hash_set({1, 2, 3}), make_hash_set({2, 3, 4}), make_hash_set({})};
+    auto summary = co_await summarize_dc_hash_sets(sets);
+    BOOST_REQUIRE_EQUAL(summary.size(), 4);
+    BOOST_REQUIRE(summary[0] == make_hash_set({1, 2, 3, 4}));
+    BOOST_REQUIRE(summary[1] == make_hash_set({4}));
+    BOOST_REQUIRE(summary[2] == make_hash_set({1}));
+    BOOST_REQUIRE(summary[3] == make_hash_set({1, 2, 3, 4}));
+    BOOST_REQUIRE(co_await expand_dc_hash_sets(summary) == sets);
+}
+
+// Checks plan_relay_rows(): a row no member has comes from the master for
+// every member, a row some member has is filled from the first member that
+// has it, and members that have a row get nothing for it.
+SEASTAR_TEST_CASE(test_plan_relay_rows) {
+    auto master = make_hash_set({1, 2, 3, 4, 5, 6, 7, 8, 9, 10});
+    {
+        // Independent misses, the example of the design doc.
+        auto w1 = make_hash_set({1, 2, 4, 5, 6, 8, 9, 10});
+        auto w2 = make_hash_set({1, 2, 4, 6, 7, 8, 9, 10});
+        auto w3 = make_hash_set({1, 2, 4, 6, 7, 8, 10});
+        auto plan = co_await plan_relay_rows(master, {&w1, &w2, &w3});
+        BOOST_REQUIRE(plan.all_from_master == make_hash_set({3}));
+        BOOST_REQUIRE(plan.from_master == (std::vector{make_hash_set({3}), make_hash_set({3}), make_hash_set({3})}));
+        BOOST_REQUIRE(plan.fills == (std::vector{make_hash_set({7}), make_hash_set({5}), make_hash_set({5, 9})}));
+        BOOST_REQUIRE(plan.sources == (std::vector{make_hash_set({5, 9}), make_hash_set({7}), make_hash_set({})}));
+    }
+    {
+        // The DC missed the same rows: everything comes from the master.
+        auto w = make_hash_set({1, 2, 6, 7, 8, 9, 10});
+        auto plan = co_await plan_relay_rows(master, {&w, &w});
+        BOOST_REQUIRE(plan.all_from_master == make_hash_set({3, 4, 5}));
+        BOOST_REQUIRE(plan.from_master == (std::vector{make_hash_set({3, 4, 5}), make_hash_set({3, 4, 5})}));
+        BOOST_REQUIRE(plan.fills == (std::vector{make_hash_set({}), make_hash_set({})}));
+        BOOST_REQUIRE(plan.sources == (std::vector{make_hash_set({}), make_hash_set({})}));
+    }
+    {
+        // Nothing is missing.
+        auto plan = co_await plan_relay_rows(master, {&master, &master});
+        BOOST_REQUIRE(plan.all_from_master.empty());
+        BOOST_REQUIRE(std::ranges::all_of(plan.fills, [] (const repair_hash_set& f) { return f.empty(); }));
+        BOOST_REQUIRE(std::ranges::all_of(plan.sources, [] (const repair_hash_set& f) { return f.empty(); }));
+    }
+}
+
+// Checks choose_relay(): members within 20% plus 1ms of the closest RTT are
+// candidates and the seed picks among them.
+SEASTAR_TEST_CASE(test_choose_relay) {
+    using us = std::chrono::microseconds;
+    std::vector<us> rtts = {us(70000), us(71000), us(120000)};
+    std::set<size_t> picked;
+    for (uint64_t seed = 0; seed < 8; seed++) {
+        picked.insert(choose_relay(rtts, seed));
+    }
+    // The far member is never picked, the two close ones both are.
+    BOOST_REQUIRE(picked == (std::set<size_t>{0, 1}));
+    BOOST_REQUIRE_EQUAL(choose_relay({us(120000)}, 3), 0);
+    co_return;
+}
+
 SEASTAR_TEST_CASE(test_tablet_token_range_count) {
     {
         // Simple case: one large range covers a smaller one
