@@ -7,7 +7,10 @@
 """S3 and GCS server for testing, backed by the Labaz container.
 
    Provides helpers to setup and manage the S3 and GCS endpoints the tests run
-   against: one Labaz serves both, over the same buckets.
+   against: one Labaz serves both, over the same buckets. It serves S3 on a
+   second port too, where it fails requests at random for the client to retry
+   (PROXY_S3_SERVER_*), and it takes faults the tests arm over its control path
+   (https://github.com/xemul/labaz/blob/master/docs/faults.md).
 
    Not to be confused with test/pylib/s3_server_mock.py, which is a tiny
    hand-written HTTP server used to inject S3 errors; this one is a full S3
@@ -15,10 +18,13 @@
 """
 import argparse
 import asyncio
+import json
 import logging
 import os
 import random
 import string
+import time
+import urllib.request
 
 import boto3
 
@@ -52,6 +58,8 @@ class S3MockServer:
     ENV_SECRET_KEY = 'AWS_SECRET_ACCESS_KEY'
     ENV_GS_ADDRESS = 'GS_SERVER_ADDRESS_FOR_TEST'
     ENV_GS_CREDENTIALS = 'GS_CREDENTIALS_FILE'
+    ENV_FUZZ_ADDRESS = 'PROXY_S3_SERVER_HOST'
+    ENV_FUZZ_PORT = 'PROXY_S3_SERVER_PORT'
     DEFAULT_REGION = 'local'
 
     # An S3 and GCS server over plain files (https://github.com/xemul/labaz).
@@ -63,6 +71,15 @@ class S3MockServer:
     # host ports are picked by the container runtime, see DockerizedServer.
     IMAGE_PORT = 7070
     GS_IMAGE_PORT = 4443
+    # S3 again, over the same data, with requests failing at random: each request
+    # the server has not seen fails with probability FUZZ_PROBABILITY, then fails
+    # again up to FUZZ_MAX_PER_REQUEST times in all as the client retries it, and
+    # then goes through.
+    FUZZ_IMAGE_PORT = 7071
+    FUZZ_PROBABILITY = 0.5
+    FUZZ_MAX_PER_REQUEST = 3
+    FUZZ_ACTIONS = 'error,error-after,delay,truncate'
+    FUZZ_MAX_DELAY_MS = 100
     STARTED_MESSAGE = 'labaz: ready'
 
     def __init__(self, log_dir, logger):
@@ -76,6 +93,10 @@ class S3MockServer:
         self.address = None
         self.port = None
         self.gs_port = None
+        self.fuzz_port = None
+        # LABAZ_FUZZ_SEED repeats the faults of an earlier run, whose seed the
+        # container log has.
+        self.fuzz_seed = int(os.environ.get('LABAZ_FUZZ_SEED', time.time()))
         # Published for S3 only: GCS tests create buckets of their own, as
         # gcs_fixture does when GS_BUCKET_FOR_TEST is not set.
         self.bucket_name = 'testbucket'
@@ -118,6 +139,8 @@ class S3MockServer:
         os.environ[self.ENV_GS_ADDRESS] = self.gs_uri
         # GCS requests are not authenticated.
         os.environ[self.ENV_GS_CREDENTIALS] = 'none'
+        os.environ[self.ENV_FUZZ_ADDRESS] = f'{self.address}'
+        os.environ[self.ENV_FUZZ_PORT] = f'{self.fuzz_port}'
 
     def _get_environs(self):
         return [self.ENV_ADDRESS,
@@ -126,7 +149,9 @@ class S3MockServer:
                 self.ENV_ACCESS_KEY,
                 self.ENV_SECRET_KEY,
                 self.ENV_GS_ADDRESS,
-                self.ENV_GS_CREDENTIALS]
+                self.ENV_GS_CREDENTIALS,
+                self.ENV_FUZZ_ADDRESS,
+                self.ENV_FUZZ_PORT]
 
     def get_envs_settings(self):
         return {key: os.environ[key] for key in self._get_environs()}
@@ -145,8 +170,19 @@ class S3MockServer:
             msgs.append(f'export {key}={value}')
         print('\n'.join(msgs))
 
+    def _image_args(self):
+        """The ports labaz serves, which replace the entrypoint's, and its faults."""
+        return ['--facade', f's3:http={self.IMAGE_PORT},fuzz=off',
+                '--facade', f'gcs:http={self.GS_IMAGE_PORT},fuzz=off',
+                '--facade', f's3:http={self.FUZZ_IMAGE_PORT}',
+                '--fault-fuzz-probability', str(self.FUZZ_PROBABILITY),
+                '--fault-fuzz-max-per-request', str(self.FUZZ_MAX_PER_REQUEST),
+                '--fault-fuzz-actions', self.FUZZ_ACTIONS,
+                '--fault-fuzz-max-delay-ms', str(self.FUZZ_MAX_DELAY_MS),
+                '--fault-fuzz-seed', str(self.fuzz_seed)]
+
     async def start(self):
-        self.logger.info('Starting %s', self.IMAGE)
+        self.logger.info('Starting %s, fuzzing with seed %s', self.IMAGE, self.fuzz_seed)
         server = DockerizedServer(self.IMAGE,
                                   self.log_dir,
                                   logfilenamebase='s3mock',
@@ -160,15 +196,20 @@ class S3MockServer:
                                   # LABAZ_SMP sets the number of shards: objects are spread
                                   # over them, so that the tests running at once do not all
                                   # queue on one.
+                                  # The ports are given as arguments, so that the entrypoint
+                                  # serves none of its own (empty LABAZ_*_PORT).
                                   docker_args=['-e', 'LABAZ_S3_KEY', '-e', 'LABAZ_S3_REGION',
-                                               '-e', 'LABAZ_LOG_LEVEL', '-e', 'LABAZ_SMP'],
+                                               '-e', 'LABAZ_LOG_LEVEL', '-e', 'LABAZ_SMP',
+                                               '-e', 'LABAZ_S3_PORT', '-e', 'LABAZ_GCS_PORT'],
+                                  image_args=self._image_args(),
                                   env={'LABAZ_SMP': '4',
                                        **os.environ, 'LABAZ_S3_KEY': f'{self.access_key}:{self.secret_key}',
-                                       'LABAZ_S3_REGION': self.DEFAULT_REGION},
+                                       'LABAZ_S3_REGION': self.DEFAULT_REGION,
+                                       'LABAZ_S3_PORT': '', 'LABAZ_GCS_PORT': ''},
                                   success_string=self.STARTED_MESSAGE,
                                   failure_string='address already in use',
                                   port=self.IMAGE_PORT,
-                                  extra_ports=[self.GS_IMAGE_PORT])
+                                  extra_ports=[self.GS_IMAGE_PORT, self.FUZZ_IMAGE_PORT])
         await server.start()
         # Assigned only once the container is up, so that stop() has nothing to do
         # if we never got that far.
@@ -176,6 +217,7 @@ class S3MockServer:
         self.address = server.host
         self.port = server.port
         self.gs_port = server.ports[self.GS_IMAGE_PORT]
+        self.fuzz_port = server.ports[self.FUZZ_IMAGE_PORT]
         self._set_environ()
         try:
             self.logger.info('Creating bucket %s on %s', self.bucket_name, self.uri)
@@ -192,6 +234,13 @@ class S3MockServer:
         # so the test's process environment is not polluted by a test case
         # which launches the S3MockServer by itself.
         self._unset_environ()
+        try:
+            # A count of what the fuzzer injected: with the faults logger at its
+            # default level, nothing else in the log says it did anything.
+            with urllib.request.urlopen(f'{self.uri}/__labaz/faults', timeout=5) as r:
+                self.logger.info('Faults injected: %s', json.load(r)['injected'])
+        except Exception as e:
+            self.logger.warning('Could not read the faults injected: %s', e)
         try:
             await self.server.stop()
         finally:
