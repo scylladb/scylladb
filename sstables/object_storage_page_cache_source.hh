@@ -44,6 +44,13 @@ using object_storage_range_reader = noncopyable_function<future<data_source>(uin
 // through skips of up to 1 MiB costs little time, and few pages.
 constexpr uint64_t max_read_through_skip = 1024 * 1024;
 
+// After a miss, the source reads the rest of its range from the object store,
+// with the pages which are already cached, and doesn't cache those again. It
+// learns which pages are cached from their rows in pagecache_hits, which it
+// reads this many at a time: one read of the table per 1 MiB of 4 KiB pages
+// which are cached, and just one if none is.
+constexpr size_t cached_ahead_batch = 256;
+
 // Returns a data_source of the bytes [offset, offset + length) of an sstable
 // component, which reads them through the object storage page cache:
 //
@@ -60,9 +67,11 @@ constexpr uint64_t max_read_through_skip = 1024 * 1024;
 //   are cached. A request to the object store costs the same regardless of
 //   its size, so one large request is cheaper than splitting the rest of the
 //   range into several requests around the cached pages. The source splits
-//   the data that arrives into pages, and caches each of them - unless
-//   "populate" is populate_disk_cache::no, for a read which may use the pages
-//   which are already cached, but must not add pages to the cache (see
+//   the data that arrives into pages, and caches each of them which isn't
+//   cached already - which it learns from the rows of the following pages in
+//   pagecache_hits, cached_ahead_batch of them at a time - unless "populate"
+//   is populate_disk_cache::no, for a read which may use the pages which are
+//   already cached, but must not add pages to the cache (see
 //   populate_disk_cache).
 //
 // * The range is extended to whole pages (see page_geometry::pages_covering()),

@@ -250,6 +250,18 @@ constexpr std::array registry_options = {
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
+    // Read by the object storage page cache of each shard of every node (see
+    // object_storage_page_cache_table::plug_cluster_config()).
+    option{
+        .name = option_name::object_storage_page_cache_size_in_mb,
+        .description = "The size, in MiB, of each node's object storage page cache, of keyspaces with the 'disk_cache': 'pages' "
+                "storage option. Each shard's cache is limited to its share of this size; when it grows beyond it, the pages which "
+                "were used least recently are evicted. 0 means no limit",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(10240),
+        // At most 2^40 MiB (an exbibyte), so that the size in bytes fits in 64 bits.
+        .valid_range = integer_range{.min = 0, .max = int64_t(1) << 40},
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {
