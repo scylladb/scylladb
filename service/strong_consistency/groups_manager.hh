@@ -204,6 +204,9 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     gms::gossiper& _gossiper;
     db::raft_commitlog_replay_buffer& _raft_replay_buffer;
     raft_resize_tracker& _resize_tracker;
+    // sl:default, the scheduling group of EC (eventually consistent) requests without a service level.
+    // The raft servers are started in it, see schedule_raft_group_start().
+    seastar::scheduling_group _raft_servers_scheduling_group;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
     // with, so that two entries can never register colliding series.
@@ -365,7 +368,7 @@ public:
     groups_manager(netw::messaging_service& ms, raft_group_registry& raft_gr,
         cql3::query_processor& qp, replica::database& _db, service::migration_manager& mm, db::system_keyspace& sys_ks,
         gms::feature_service& features, gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer,
-        sharded<raft_resize_tracker>& resize_tracker);
+        sharded<raft_resize_tracker>& resize_tracker, seastar::scheduling_group raft_servers_scheduling_group);
 
     // Called whenever a new token_metadata is published on this shard.
     // Starts raft::server instances for all strongly consistent tablets now

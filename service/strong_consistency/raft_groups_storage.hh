@@ -25,6 +25,7 @@
 namespace cql3 {
 
 class query_processor;
+class untyped_result_set;
 
 namespace statements {
 
@@ -151,6 +152,12 @@ public:
         std::vector<truncation_record> truncations;
         truncate_record truncate;
     };
+
+    // Runs `select_cql` for the given shard and raft group in the `main` scheduling group. The raft servers
+    // run in sl:default, where a read uses the user reader semaphore, which rejects reads under overload.
+    // In `main` the read uses the system semaphore, which does not. A failed read stops the server or the node.
+    static future<::shared_ptr<cql3::untyped_result_set>> read_row_in_main_scheduling_group(cql3::query_processor& qp,
+            const sstring& select_cql, raft::group_id gid, shard_id shard);
 
     // The statics below read and write a group's row without a raft_groups_storage,
     // which commitlog replay needs: it runs before any group exists.
