@@ -225,6 +225,10 @@ replica::database* database::real_database_ptr() const {
     return _ops->real_database_ptr(*this);
 }
 
+future<> database::with_tables_metadata_read_lock(std::function_ref<future<>()> f) const {
+    return _ops->with_tables_metadata_read_lock(*this, f);
+}
+
 impl::~impl() = default;
 
 keyspace_metadata::keyspace_metadata(std::string_view name,
