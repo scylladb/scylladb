@@ -311,6 +311,11 @@ The file holds these parts, in this order:
   the number of erases.
 - a **CRC32** of all the bytes before it.
 
+Recovery leaves out each record that an erased range covers. It does not read a full segment when
+the erased ranges cover the table and the tokens of its chunk header at the `segment_seq` of the
+segment, because then they cover every record of the segment. The segment still counts as a chunk
+on disk, so the erased ranges that cover it stay until the segment is written again.
+
 ### Segments
 
 A segment is a fixed-size region of a file (default 128KB), and it is the unit of space that
