@@ -28,9 +28,7 @@ Procedure
 
 2. Decommission the old node using the :doc:`Remove a Node from a ScyllaDB Cluster </operating-scylla/procedures/cluster-management/remove-node>` procedure
 
-3. Run the :doc:`nodetool cleanup </operating-scylla/nodetool-commands/cleanup/>` command on all the remaining nodes in the cluster
-
-4. Verify that the node removed using :doc:`nodetool status </operating-scylla/nodetool-commands/status>` command
+3. Verify that the node removed using :doc:`nodetool status </operating-scylla/nodetool-commands/status>` command
 
 
 Replace a running node - by taking its place in the cluster 
