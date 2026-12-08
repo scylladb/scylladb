@@ -189,6 +189,7 @@ future<> raft_commitlog_replay_buffer::resolve_group(cql3::query_processor& qp, 
     // entry's apply returns, so if it is here, the drop it is the receipt for happened,
     // and if it is not, no entry after the truncate was applied.
     group.truncate = persisted.truncate;
+    group.received_snapshot_idx = persisted.received_snapshot_idx;
     group.ledger = std::move(persisted.ledger);
     for (const auto& truncation : group.truncations) {
         group.cursors[truncation.segment].push_back(raft_buffer_detail::truncation_cursor{
@@ -263,6 +264,12 @@ future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db
     if (entry->idx <= group.truncate.truncate_index) {
         // Dropped by the recorded truncate. Applying it would bring the data back.
         ++group.dropped_by_truncate;
+        co_return;
+    }
+    if (entry->idx <= group.received_snapshot_idx) {
+        // Covered by the snapshot the tablet's data came with. Applying it would put an
+        // old write of this replica over that data.
+        ++group.dropped_by_snapshot;
         co_return;
     }
     if (entry->idx <= group.cut_to) {
@@ -512,10 +519,10 @@ future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3
                 group_data.entries.push_back(std::move(entry));
             }
         }
-        logger.debug("group {}: floor=({}, {}), applied={}, dropped_truncated={}, dropped_by_truncate={}, dropped_by_cut={}, "
-                "superseded={}, in_log={}",
+        logger.debug("group {}: floor=({}, {}), applied={}, dropped_truncated={}, dropped_by_truncate={}, dropped_by_snapshot={}, "
+                "dropped_by_cut={}, superseded={}, in_log={}",
                 group_id, group.commit_idx, group.commit_term, group.applied, group.dropped_truncated, group.dropped_by_truncate,
-                group.dropped_by_cut, group.superseded, group_data.entries.size());
+                group.dropped_by_snapshot, group.dropped_by_cut, group.superseded, group_data.entries.size());
     }
     _groups.clear();
     logger.info("Raft groups commit log replayed data processing complete");

@@ -221,6 +221,8 @@ schema_ptr make_tablet_raft_groups_schema(sstring name) {
         .with_column("promoted_seal", tuple_type_impl::get_instance({long_type, long_type}))
         // sstables in the tablet's directory which are not its data
         .with_column("sstables_to_delete", set_type_impl::get_instance(uuid_type, true))
+        // the tablet's data up to this index came with a snapshot from another replica
+        .with_column("received_snapshot_idx", long_type)
         .with_hash_version()
         .set_caching_options(caching_options::get_disabled_caching_options())
         .set_comment("Persisted RAFT votes and snapshot info for strongly consistent tablets")

@@ -1432,6 +1432,177 @@ SEASTAR_TEST_CASE(test_groups_remove_seals_up_to_a_seal) {
     });
 }
 
+// Installing a snapshot moves the row's snapshot index to it and forgets the stored entries
+// it covers: their copies are recorded as truncations, so that a replay skips them, and what
+// they said about terms and configurations is not written by a later release.
+SEASTAR_TEST_CASE(test_groups_update_snapshot_on_disk) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+
+        raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                cl, dummy_table, {});
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        raft::config_member other{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        const raft::configuration snapshot_config({srv});
+        co_await storage.bootstrap(snapshot_config, false);
+        // The snapshot at 3 covers a configuration and two terms which the group must forget.
+        std::vector<raft::log_entry_ptr> entries{
+            make_command_entry(raft::term_t(1), raft::index_t(1)),
+            make_lw_shared<raft::log_entry>(raft::log_entry{.term = raft::term_t(1), .idx = raft::index_t(2),
+                    .data = raft::configuration({srv, other})}),
+            make_lw_shared<raft::log_entry>(raft::log_entry{.term = raft::term_t(2), .idx = raft::index_t(3),
+                    .data = raft::log_entry::dummy{}}),
+            make_command_entry(raft::term_t(3), raft::index_t(4)),
+            make_command_entry(raft::term_t(3), raft::index_t(5)),
+        };
+        co_await storage.store_log_entries(entries);
+        auto load = [&] {
+            return raft_groups_storage::load_descriptor(qp, gid, test_shard);
+        };
+        auto holds = [&] (raft::index_t idx) {
+            seastar::testing::scoped_no_abort_on_internal_error no_abort;
+            try {
+                storage.pin_target_table_for_apply(idx);
+                return true;
+            } catch (...) {
+                return false;
+            }
+        };
+
+        // Across the only record: the entries above the snapshot stay.
+        int row_writes = 0;
+        co_await storage.update_snapshot_on_disk(raft::snapshot_descriptor{.idx = raft::index_t(3), .term = raft::term_t(2),
+                .config = snapshot_config}, [&] (mutation&, api::timestamp_type) { ++row_writes; });
+        BOOST_CHECK_EQUAL(row_writes, 1);
+        auto persisted = co_await load();
+        BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(3));
+        BOOST_CHECK_EQUAL(persisted.term, raft::term_t(2));
+        BOOST_CHECK_EQUAL(persisted.received_snapshot_idx, raft::index_t(3));
+        BOOST_REQUIRE_EQUAL(persisted.truncations.size(), 1);
+        BOOST_CHECK_EQUAL(persisted.truncations[0].from, raft::index_t(1));
+        BOOST_CHECK_EQUAL(persisted.truncations[0].to, raft::index_t(3));
+        BOOST_CHECK(!holds(raft::index_t(3)));
+        BOOST_CHECK(holds(raft::index_t(4)));
+
+        // The release of what is left writes its own term, and the configuration of the
+        // snapshot: the one in the log was below it.
+        co_await release_everything(storage, entries);
+        persisted = co_await load();
+        BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(5));
+        BOOST_CHECK_EQUAL(persisted.term, raft::term_t(3));
+        BOOST_CHECK(persisted.config == snapshot_config);
+        // A release leaves it alone.
+        BOOST_CHECK_EQUAL(persisted.received_snapshot_idx, raft::index_t(3));
+
+        // Above the whole log. A release which becomes possible while the row is written
+        // has to wait: its write would be the newer one and move the index back to 7.
+        const std::vector<raft::log_entry_ptr> more{
+            make_command_entry(raft::term_t(3), raft::index_t(6)),
+            make_command_entry(raft::term_t(3), raft::index_t(7)),
+        };
+        co_await storage.store_log_entries(more);
+        co_await storage.store_commit_idx(raft::index_t(7));
+        co_await storage.update_snapshot_on_disk(raft::snapshot_descriptor{.idx = raft::index_t(10), .term = raft::term_t(3),
+                .config = snapshot_config}, [&] (mutation&, api::timestamp_type) {
+            storage.note_applied(raft::index_t(7));
+            storage.mark_segment_closed(db::replay_position(
+                    std::numeric_limits<db::segment_id_type>::max(), std::numeric_limits<db::position_type>::max()));
+        });
+        BOOST_CHECK(!holds(raft::index_t(7)));
+        persisted = co_await load();
+        BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(10));
+        BOOST_REQUIRE_EQUAL(persisted.truncations.size(), 2);
+        BOOST_CHECK_EQUAL(persisted.truncations[1].from, raft::index_t(6));
+        BOOST_CHECK_EQUAL(persisted.truncations[1].to, raft::index_t(7));
+    });
+}
+
+// A snapshot which lands in a segment whose tail raft has cut and written again, and one
+// which covers a whole record and a part of the next: replay, which tries the truncations
+// of a segment in the order they were written, drops exactly the copies at or below it.
+SEASTAR_TEST_CASE(test_groups_update_snapshot_on_disk_replay_drop) {
+    return do_with_cql_env_strongly_consistent([] (cql_test_env& env) -> future<> {
+        cql3::query_processor& qp = env.local_qp();
+        auto& cl = *env.local_db().commitlog();
+        auto dummy_table = table_id(utils::UUID_gen::get_time_UUID());
+        raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
+        const raft::configuration config({srv});
+        auto make_entries = [] (raft::term_t term, int first, int last) {
+            std::vector<raft::log_entry_ptr> entries;
+            for (int i = first; i <= last; ++i) {
+                entries.push_back(make_command_entry(term, raft::index_t(i)));
+            }
+            return entries;
+        };
+        auto cursors_of = [] (const std::vector<truncation_record>& truncations, db::segment_id_type segment) {
+            db::raft_buffer_detail::segment_cursors cursors;
+            for (const auto& truncation : truncations) {
+                if (truncation.segment == segment) {
+                    cursors.push_back(db::raft_buffer_detail::truncation_cursor{
+                            .from = truncation.from, .to = truncation.to, .next = truncation.from});
+                }
+            }
+            return cursors;
+        };
+
+        {
+            raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+            raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                    cl, dummy_table, {});
+            co_await storage.bootstrap(config, false);
+            // 1..6, then raft cuts from 4 and writes 4..5 again, into the same segment.
+            const auto old_leader = make_entries(raft::term_t(1), 1, 6);
+            co_await storage.store_log_entries(old_leader);
+            co_await storage.truncate_log(raft::index_t(4));
+            const auto new_leader = make_entries(raft::term_t(2), 4, 5);
+            co_await storage.store_log_entries(new_leader);
+
+            co_await storage.update_snapshot_on_disk(raft::snapshot_descriptor{.idx = raft::index_t(4), .term = raft::term_t(2),
+                    .config = config}, [] (mutation&, api::timestamp_type) {});
+            const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+            BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(4));
+            BOOST_REQUIRE_EQUAL(persisted.truncations.size(), 2);
+            BOOST_REQUIRE_EQUAL(persisted.truncations[0].segment, persisted.truncations[1].segment);
+            // The copies in write order: the old 1..6 all go, of the new 4..5 only 5 stays.
+            auto cursors = cursors_of(persisted.truncations, persisted.truncations[0].segment);
+            BOOST_CHECK(db::raft_buffer_detail::drop_truncated_copies(cursors, old_leader).empty());
+            const auto survivors = db::raft_buffer_detail::drop_truncated_copies(cursors, new_leader);
+            BOOST_REQUIRE_EQUAL(survivors.size(), 1);
+            BOOST_CHECK_EQUAL(survivors.front()->idx, raft::index_t(5));
+            BOOST_CHECK_EQUAL(survivors.front()->term, raft::term_t(2));
+        }
+
+        {
+            raft::group_id gid{utils::UUID_gen::get_time_UUID()};
+            raft_groups_storage storage(qp, env.local_db(), gid, raft::server_id::create_random_id(), test_shard,
+                    cl, dummy_table, {});
+            co_await storage.bootstrap(config, false);
+            // Two records: 1..3 in one segment, 4..6 in the next.
+            const auto first = make_entries(raft::term_t(1), 1, 3);
+            co_await storage.store_log_entries(first);
+            co_await cl.force_new_active_segment();
+            const auto second = make_entries(raft::term_t(1), 4, 6);
+            co_await storage.store_log_entries(second);
+
+            co_await storage.update_snapshot_on_disk(raft::snapshot_descriptor{.idx = raft::index_t(5), .term = raft::term_t(1),
+                    .config = config}, [] (mutation&, api::timestamp_type) {});
+            const auto persisted = co_await raft_groups_storage::load_descriptor(qp, gid, test_shard);
+            BOOST_CHECK_EQUAL(persisted.idx, raft::index_t(5));
+            BOOST_REQUIRE_EQUAL(persisted.truncations.size(), 2);
+            BOOST_REQUIRE_LT(persisted.truncations[0].segment, persisted.truncations[1].segment);
+            auto first_cursors = cursors_of(persisted.truncations, persisted.truncations[0].segment);
+            BOOST_CHECK(db::raft_buffer_detail::drop_truncated_copies(first_cursors, first).empty());
+            auto second_cursors = cursors_of(persisted.truncations, persisted.truncations[1].segment);
+            const auto survivors = db::raft_buffer_detail::drop_truncated_copies(second_cursors, second);
+            BOOST_REQUIRE_EQUAL(survivors.size(), 1);
+            BOOST_CHECK_EQUAL(survivors.front()->idx, raft::index_t(6));
+        }
+    });
+}
+
 // Replacing the seals leaves only the given ones, in the row and in memory: the pending
 // seals and the promoted one. A seal above the applied index is not reported as applied.
 SEASTAR_TEST_CASE(test_groups_replace_seals) {

@@ -2949,6 +2949,56 @@ SEASTAR_TEST_CASE(test_replay_cuts_the_tablet_at_the_promoted_seal_of_the_row) {
     });
 }
 
+// Test that replay applies no write at or below the snapshot which the tablet's data came
+// with: a copy of such a write may sit in a segment which the group no longer holds and
+// which no truncation covers.
+SEASTAR_TEST_CASE(test_replay_drops_the_writes_below_a_received_snapshot) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.get_storage_service().local().set_tablet_balancing_enabled(false).get();
+        env.execute_cql("CREATE TABLE ks.tbl (pk int PRIMARY KEY, c int)").get();
+        const auto table = env.local_db().find_schema("ks", "tbl")->id();
+
+        const auto tm = env.local_token_metadata_ptr();
+        const auto& tmap = tm->tablets().get_tablet_map(table);
+        const auto original = tmap.clone_gently().get();
+        const auto replica = tmap.get_tablet_info(locator::tablet_id(0)).replicas.front();
+        const auto gid = make_group_id();
+        set_sc_tablet_metadata(env, table, gid, locator::tablet_replica_set{replica}).get();
+
+        env.db().invoke_on(replica.shard, [&env, table, gid] (replica::database& db) {
+            return seastar::async([&env, &db, table, gid] {
+                service::strong_consistency::raft_groups_storage::store_descriptor(
+                        env.local_qp(), gid, this_shard_id(), raft::index_t(3), raft::term_t(1),
+                        raft::configuration{}, {}).get();
+                env.local_qp().execute_internal(
+                        format("UPDATE system.{} SET received_snapshot_idx = 2 WHERE shard = ? AND group_id = ?",
+                                db::system_keyspace::RAFT_GROUPS),
+                        {int16_t(this_shard_id()), gid.id}, cql3::query_processor::cache_internal::no).get();
+                const auto s = db.find_schema(table);
+                const std::vector<raft::log_entry_ptr> entries = {
+                    make_write_entry(s, raft::index_t(1), 1, 1),
+                    make_write_entry(s, raft::index_t(2), 2, 1),
+                    make_write_entry(s, raft::index_t(3), 3, 1),
+                };
+
+                db::raft_commitlog_replay_buffer buffer;
+                replay_batch(env, buffer, gid, 1, raft::index_t(3), entries);
+                buffer.finish_replay(db, env.local_qp()).get();
+                buffer.stop().get();
+            });
+        }).get();
+
+        locator::shared_token_metadata::mutate_on_all_shards(env.shared_token_metadata(),
+                [table, &original] (locator::token_metadata& tm) -> future<> {
+            locator::tablet_metadata tmeta = co_await tm.tablets().copy();
+            tmeta.set_tablet_map(table, co_await original.clone_gently());
+            tm.set_tablets(std::move(tmeta));
+        }).get();
+
+        assert_that(env.execute_cql("SELECT pk FROM ks.tbl").get()).is_rows().with_rows({{int32_type->decompose(3)}});
+    }, sc_replay_config());
+}
+
 // Checks, on the shard of the tablet, that the group's row holds just the seal at
 // index 3 with timestamp 2.
 static void check_seal_in_the_row(cql_test_env& env, raft::group_id gid) {

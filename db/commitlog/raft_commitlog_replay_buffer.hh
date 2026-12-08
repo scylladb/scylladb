@@ -118,6 +118,9 @@ private:
         // The last truncate the group applied, as the row recorded it; replay drops the
         // entries at or below its index and applies the truncate_commands above it.
         service::strong_consistency::truncate_record truncate;
+        // The tablet's data up to this index came with a snapshot from another replica;
+        // replay drops the writes at or below it.
+        raft::index_t received_snapshot_idx{0};
         // The group's seals and the timestamp of its row's writes: the row's, changed by
         // the entries replay reads, so that replay writes the row the way apply did and
         // cuts the tablet's memtables where apply cut them. A seal's own entry can be
@@ -128,6 +131,7 @@ private:
         uint64_t applied = 0;
         uint64_t dropped_truncated = 0;
         uint64_t dropped_by_truncate = 0;
+        uint64_t dropped_by_snapshot = 0;
         uint64_t dropped_by_cut = 0;
         uint64_t superseded = 0;
     };

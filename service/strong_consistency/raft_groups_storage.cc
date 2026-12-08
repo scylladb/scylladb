@@ -19,6 +19,8 @@
 #include "mutation_query.hh"
 #include "utils/UUID.hh"
 #include "utils/UUID_gen.hh"
+#include "utils/error_injection.hh"
+#include "utils/exponential_backoff_retry.hh"
 #include "utils/log.hh"
 
 #include "serializer.hh"
@@ -30,6 +32,9 @@
 #include "service/storage_proxy.hh"
 
 #include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/maybe_yield.hh>
+#include <seastar/core/on_internal_error.hh>
+#include <seastar/util/defer.hh>
 
 #include <ranges>
 
@@ -540,6 +545,90 @@ future<> raft_groups_storage::store_snapshot_descriptor(const raft::snapshot_des
     return make_ready_future<>();
 }
 
+future<> raft_groups_storage::update_snapshot_on_disk(raft::snapshot_descriptor snap,
+        noncopyable_function<void (mutation&, api::timestamp_type)> add_to_row) {
+    _updating_snapshot = true;
+    auto updated = defer([this] () noexcept { _updating_snapshot = false; });
+
+    auto truncations = _raft_commitlog.truncations();
+    std::ranges::copy(_raft_commitlog.truncations_up_to(snap.idx), std::back_inserter(truncations));
+
+    auto schema = db::system_keyspace::raft_groups();
+    mutation m(schema, partition_key::from_exploded(*schema, {
+        short_type->decompose(int16_t(_shard)),
+        timeuuid_type->decompose(_group_id.id),
+    }));
+    const auto ckey = clustering_key::make_empty();
+    // The truncate record has timestamps of its own.
+    const api::timestamp_type ts = std::max(next_row_timestamp(), _truncate.written_at + 1);
+    _ledger.seed_row_timestamp(ts);
+    m.set_clustered_cell(ckey, "snapshot_idx", data_value(int64_t(snap.idx.value())), ts);
+    m.set_clustered_cell(ckey, "snapshot_term", data_value(int64_t(snap.term.value())), ts);
+    m.set_clustered_cell(ckey, "snapshot_config", data_value(serialize_config(snap.config)), ts);
+    // The group's copies of the writes at or below the snapshot may sit in segments it
+    // no longer holds, which no truncation covers. Replay must not apply them over the
+    // received data.
+    m.set_clustered_cell(ckey, "received_snapshot_idx", data_value(int64_t(snap.idx.value())), ts);
+    if (truncations != _persisted_truncations) {
+        m.set_clustered_cell(ckey, "truncations", serialize_truncations(truncations), ts);
+    }
+    m.partition().clustered_row(*schema, ckey).apply(row_marker(ts));
+    add_to_row(m, ts);
+    // Copied here: nothing may fail once the row is written.
+    auto persisted_truncations = truncations;
+    auto& cf = _db.find_column_family(_raft_groups_table_id);
+    // Fails here, with nothing written, if the table is being stopped.
+    const auto holder = cf.async_gate().hold();
+    cf.apply(m);
+    // The row is in the memtable, and any flush of the table may put it on disk. Failing here
+    // would leave the tablet with the old data under a row which may say the new. So flush
+    // again until it is done.
+    exponential_backoff_retry backoff(std::chrono::seconds(1), std::chrono::seconds(10));
+    while (true) {
+        std::exception_ptr ex;
+        try {
+            utils::get_local_injector().inject("sc_snapshot_transfer_fail_row_flush", [] {
+                throw std::runtime_error("sc_snapshot_transfer_fail_row_flush");
+            });
+            co_await cf.flush();
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        // The groups are stopped before the tables. A table which is being stopped may report
+        // a flush which wrote nothing.
+        if (cf.async_gate().is_closed()) {
+            on_fatal_internal_error(rgslog, "system.raft_groups was stopped while a group was writing the row of a received snapshot");
+        }
+        if (!ex) {
+            break;
+        }
+        rgslog.warn("group_id={}: failed to flush the row for the snapshot at {}, retrying: {}", _group_id, snap.idx, ex);
+        try {
+            co_await backoff.retry();
+        } catch (...) {
+            // No memory for the timer either.
+        }
+        co_await coroutine::maybe_yield();
+    }
+
+    _persisted_truncations = std::move(persisted_truncations);
+    _snapshot_config = std::move(snap.config);
+    _commit_index = std::max(_commit_index, snap.idx);
+    _apply_index = std::max(_apply_index, snap.idx);
+    const auto segment_to_flush = _raft_commitlog.forget_up_to(snap.idx, std::move(truncations));
+    rgslog.debug("installed snapshot for group_id={}: idx={}, term={}", _group_id, snap.idx, snap.term);
+    if (segment_to_flush && _request_flush) {
+        // As in maybe_release().
+        try {
+            _request_flush(_raft_groups_table_id, db::replay_position(*segment_to_flush + 1, 0));
+        } catch (...) {
+            rgslog.warn("group_id={}: flush request for segment {} failed, it stays on disk: {}",
+                    _group_id, *segment_to_flush, std::current_exception());
+        }
+    }
+    // Nothing may fail here: the caller would take the row as not written.
+}
+
 future<> raft_groups_storage::store_log_entries(const std::vector<raft::log_entry_ptr>& entries) {
     return _raft_commitlog.store_log_entries(entries, _commit_index);
 }
@@ -613,6 +702,9 @@ void raft_groups_storage::mark_segment_closed(db::replay_position pos) {
 }
 
 void raft_groups_storage::maybe_release() {
+    if (_updating_snapshot) {
+        return;
+    }
     while (auto* record = _raft_commitlog.front_releasable(_commit_index, _apply_index)) {
         // Read before the write and the pop, both of which invalidate `record`.
         // The commitlog asks a closed segment's dirty tables to flush once, in a round
@@ -732,7 +824,7 @@ future<raft_groups_storage::persisted_descriptor> raft_groups_storage::load_desc
         cql3::query_processor& qp, raft::group_id gid, shard_id shard) {
     static const auto load_cql = format(
             "SELECT snapshot_idx, snapshot_term, snapshot_config, truncations, seals, promoted_seal, "
-            "truncated_at, last_truncate_request_id, truncate_index, sstables_to_delete FROM system.{} "
+            "truncated_at, last_truncate_request_id, truncate_index, sstables_to_delete, received_snapshot_idx FROM system.{} "
             "WHERE shard = ? AND group_id = ? LIMIT 1",
             db::system_keyspace::RAFT_GROUPS);
     auto result = co_await qp.execute_internal(load_cql, {int16_t(shard), gid.id},
@@ -758,6 +850,7 @@ future<raft_groups_storage::persisted_descriptor> raft_groups_storage::load_desc
     ret.truncate = read_truncate_record(row, row_timestamp);
     ret.ledger.seed_seals(row);
     ret.sstables_to_delete = read_sstables_to_delete(row);
+    ret.received_snapshot_idx = raft::index_t(row.get_or<int64_t>("received_snapshot_idx", 0));
     co_return ret;
 }
 

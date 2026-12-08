@@ -60,6 +60,18 @@ void segment_record::trim_from(const raft::index_t idx) {
     }
 }
 
+void segment_record::trim_up_to(const raft::index_t idx) noexcept {
+    first_index = idx + raft::index_t{1};
+    // The run which holds first_index stays.
+    auto first_run = terms.begin();
+    while (first_run != terms.end() && std::next(first_run) != terms.end() && std::next(first_run)->idx <= first_index) {
+        ++first_run;
+    }
+    terms.erase(terms.begin(), first_run);
+    configs.erase(configs.begin(), std::ranges::find_if(configs, [idx] (const auto& conf) { return conf.first > idx; }));
+    noncmd_indexes.erase(noncmd_indexes.begin(), std::ranges::upper_bound(noncmd_indexes, idx));
+}
+
 size_t max_single_entry_batch_size(size_t command_size) {
     // Measured, not summed from field widths, so it follows the format. Size
     // prefixes are fixed width, so one measurement of an empty command is enough.
@@ -266,6 +278,36 @@ void raft_commitlog::truncate_log(const raft::index_t idx) {
                 .segment = record.segment(), .from = idx, .to = record.max_index});
         record.trim_from(idx);
     }
+}
+
+std::vector<truncation_record> raft_commitlog::truncations_up_to(const raft::index_t idx) const {
+    std::vector<truncation_record> ret;
+    for (const auto& record : _commitlog_segment_queue) {
+        if (record.first_index > idx) {
+            break;
+        }
+        ret.push_back(truncation_record{
+                .segment = record.segment(), .from = record.first_index, .to = std::min(record.max_index, idx)});
+    }
+    return ret;
+}
+
+std::optional<db::segment_id_type> raft_commitlog::forget_up_to(const raft::index_t idx,
+        std::vector<truncation_record> truncations) noexcept {
+    logger.debug("forget_up_to: group_id={}, idx={}", _group_id, idx);
+    _truncations = std::move(truncations);
+    std::optional<db::segment_id_type> segment_to_flush;
+    while (!_commitlog_segment_queue.empty() && _commitlog_segment_queue.front().max_index <= idx) {
+        const auto& record = _commitlog_segment_queue.front();
+        if (record.pin_table.rp() <= closed_up_to()) {
+            segment_to_flush = record.segment();
+        }
+        _commitlog_segment_queue.pop_front();
+    }
+    if (!_commitlog_segment_queue.empty() && _commitlog_segment_queue.front().first_index <= idx) {
+        _commitlog_segment_queue.front().trim_up_to(idx);
+    }
+    return segment_to_flush;
 }
 
 const db::rp_handle& raft_commitlog::pin_table(raft::index_t idx) {
