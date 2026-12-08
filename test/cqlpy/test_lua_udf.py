@@ -15,14 +15,13 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
-from cassandra.cluster import NoHostAvailable
 from cassandra.protocol import FunctionFailure, InvalidRequest, SyntaxException, Unauthorized
 from cassandra.util import Date, Duration
 
-from .util import new_test_table, new_type, new_function, unique_name
+from .util import assert_server_error, new_test_table, new_type, new_function, unique_name
 
 # Some errors (e.g., marshaling errors) are returned by the server as a
-# SERVER_ERROR, which the driver converts to NoHostAvailable.
+# SERVER_ERROR, which older drivers wrap in NoHostAvailable.
 
 # Create a Lua function with the given signature (argument list, null
 # handling and return type) and body, call it with the given arguments
@@ -279,9 +278,9 @@ def test_lua_inet_return(cql, test_keyspace, scylla_only):
         cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 3)")
         sig = "(val int) CALLED ON NULL INPUT RETURNS inet"
         assert call_lua(cql, test_keyspace, table, sig, 'return "1.2.3.4"') == ["1.2.3.4"]
-        with pytest.raises(NoHostAvailable, match="marshaling error: Failed to parse inet_addr from 'abc'"):
+        with assert_server_error(match="marshaling error: Failed to parse inet_addr from 'abc'"):
             call_lua(cql, test_keyspace, table, sig, 'return "abc"')
-        with pytest.raises(NoHostAvailable, match="marshaling error: Failed to parse inet_addr from ''"):
+        with assert_server_error(match="marshaling error: Failed to parse inet_addr from ''"):
             call_lua(cql, test_keyspace, table, sig, 'return ""')
 
 def test_lua_boolean_return(cql, test_keyspace, scylla_only):
@@ -331,7 +330,7 @@ def test_lua_time_return(cql, test_keyspace, scylla_only):
             assert cql.execute(query).one()[0] == 9223372036854775807
             with new_function(cql, test_keyspace, f"""{sig} LANGUAGE lua AS 'return "08:12:54.123"'""") as f2:
                 assert cql.execute(f"SELECT blobasbigint(timeasblob({test_keyspace}.{f2}(val))) FROM {table}").one()[0] == 29574123000000
-            with pytest.raises(NoHostAvailable, match=re.escape("marshaling error: Timestamp format must be hh:mm:ss[.fffffffff]")):
+            with assert_server_error(match=re.escape("marshaling error: Timestamp format must be hh:mm:ss[.fffffffff]")):
                 call_lua(cql, test_keyspace, table, sig, 'return "abc"')
             cql.execute(f"INSERT INTO {table} (key, val) VALUES ('foo', 9223372036854775808)")
             with pytest.raises(InvalidRequest, match="time value must fit in signed 64 bits"):
@@ -354,10 +353,10 @@ def test_lua_timestamp_return(cql, test_keyspace, scylla_only):
             assert call('return "2011-02-03 04:05:06+0000"') == 0x12de9b1e550
             assert call("return {year = 2011, month = 2, day = 3, hour = 4, min = 5, sec = 6 }") == 0x12de9b1e550
             # Different boost versions support different year ranges, but no version supports year 10001.
-            with pytest.raises(NoHostAvailable, match="Year is out of valid range:"):
+            with assert_server_error(match="Year is out of valid range:"):
                 call("return {year = 10001, month = 2, day = 3, hour = 4, min = 5, sec = 6 }")
             # FIXME: the exception message is redundant.
-            with pytest.raises(NoHostAvailable, match="marshaling error: unable to parse date 'abc': marshaling error: Unable to parse timestamp from 'abc'"):
+            with assert_server_error(match="marshaling error: unable to parse date 'abc': marshaling error: Unable to parse timestamp from 'abc'"):
                 call('return "abc"')
             cql.execute(f"INSERT INTO {table} (key, val) VALUES ('bar', 9223372036854775808)")
             with pytest.raises(InvalidRequest, match="timestamp value must fit in signed 64 bits"):
@@ -377,7 +376,7 @@ def test_lua_timeuuid_return(cql, test_keyspace, scylla_only):
         sig = "(val int) CALLED ON NULL INPUT RETURNS timeuuid"
         assert call_lua(cql, test_keyspace, table, sig, 'return "d18648bc-cf83-11e9-9820-107b4493b787"') == [
             UUID("d18648bc-cf83-11e9-9820-107b4493b787")]
-        with pytest.raises(NoHostAvailable, match=re.escape("marshaling error: Unsupported UUID version (2)")):
+        with assert_server_error(match=re.escape("marshaling error: Unsupported UUID version (2)")):
             call_lua(cql, test_keyspace, table, sig, 'return "d18648bc-cf83-21e9-9820-107b4493b787"')
 
 def test_lua_tuple_return(cql, test_keyspace, scylla_only):

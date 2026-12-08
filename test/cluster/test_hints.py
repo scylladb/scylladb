@@ -15,6 +15,7 @@ import re
 from cassandra import WriteFailure
 from cassandra.cluster import NoHostAvailable  # type: ignore
 from cassandra.query import SimpleStatement, ConsistencyLevel
+from cassandra.protocol import OverloadedErrorMessage
 
 from test.pylib.internal_types import IPAddress, ServerInfo
 from test.pylib.log_browsing import ScyllaLogFile
@@ -355,8 +356,10 @@ async def test_limited_concurrency_of_writes(manager: ScyllaClusterManager):
             for i in range(100):
                 await cql.run_async(SimpleStatement(f"INSERT INTO {table} (pk, v) VALUES ({i}, {i})", consistency_level=ConsistencyLevel.ONE))
             pytest.fail("The coordinator node has not been overloaded, which indiciates that the concurrency of writing hints is NOT limited")
-        except NoHostAvailable as e:
-            for _, err in e.errors.items():
+        except (NoHostAvailable, OverloadedErrorMessage) as e:
+            errors = e.errors.values() if isinstance(e, NoHostAvailable) else (e,)
+            assert errors
+            for err in errors:
                 assert err.summary == "Coordinator node overloaded" and re.match(r"Too many in flight hints: \d+", err.message)
 
 
@@ -387,8 +390,10 @@ async def test_counter_update_overloaded_by_in_flight_hints(manager: ScyllaClust
             try:
                 await cql.run_async(update)
                 acknowledged += 1
-            except NoHostAvailable as e:
-                for err in e.errors.values():
+            except (NoHostAvailable, OverloadedErrorMessage) as e:
+                errors = e.errors.values() if isinstance(e, NoHostAvailable) else (e,)
+                assert errors
+                for err in errors:
                     assert err.summary == "Coordinator node overloaded" and re.match(r"Too many in flight hints: \d+", err.message)
                 break
         else:
