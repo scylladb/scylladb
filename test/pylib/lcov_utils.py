@@ -17,7 +17,8 @@ from typing import (
     Optional,
     Mapping,
 )
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 import unidiff.patch
 from unidiff import PatchSet, PatchedFile
@@ -677,19 +678,7 @@ class LcovFile:
             return False
 
     def load(self, coverage_file: Path):
-        with open(coverage_file, "r") as f:
-            text = f.read()
-        # Split only at whole end_of_record lines: a path may contain the word.
-        # The piece after the last one is blank, or an unterminated record, which is dropped.
-        if not text.endswith("\n"):
-            text += "\n"
-        for record_text in ("\n" + text).split("\nend_of_record\n")[:-1]:
-            try:
-                record = LcovRecord.parse(record_text.lstrip("\n"))
-            except AssertionError as e:
-                raise RuntimeError(f"assertion in loading a record from {coverage_file}:\n{record_text[:500]}") from e
-            if record.source_file != LcovFile.EMPTY_LCOV_PSEUDO_FILE:
-                self._add_record(record)
+        self.load_union([coverage_file])
         if self.filter_by_tags:
             self.filter_by_source_tags(
                 self.LCOV_EXCL_LINE,
@@ -699,6 +688,34 @@ class LcovFile:
                 self.LCOV_EXCL_BR_START,
                 self.LCOV_EXCL_BR_STOP,
             )
+        return self
+
+    def load_union(self, coverage_files: Iterable[Path]) -> Self:
+        """Union `coverage_files` into this file, like loading each one and calling `union`.
+
+        Per-binary traces repeat most records byte for byte (every binary links the same
+        sources), so each distinct record is parsed once and its hits scaled by its count.
+        """
+        coverage_files = list(coverage_files)
+        record_counts = Counter()
+        for coverage_file in coverage_files:
+            with open(coverage_file, "r") as f:
+                text = f.read()
+                # Split only at whole end_of_record lines, as `load` does: a path may contain the word.
+                # The piece after the last one is blank, or an unterminated record `load` always dropped.
+                if not text.endswith("\n"):
+                    text += "\n"
+                record_counts.update(r.lstrip("\n") for r in ("\n" + text).split("\nend_of_record\n")[:-1])
+        for text, count in record_counts.items():
+            try:
+                record = LcovRecord.parse(text)
+            except AssertionError as e:
+                raise RuntimeError(f"assertion in loading a record from {', '.join(map(str, coverage_files))}:\n{text[:500]}") from e
+            if record.source_file == LcovFile.EMPTY_LCOV_PSEUDO_FILE:
+                continue
+            if count > 1:
+                record.transform_hitrates(lambda hits: None if hits is None else hits * count)
+            self._add_record(record)
         return self
 
     # This copy of the function is to avoid deep copy

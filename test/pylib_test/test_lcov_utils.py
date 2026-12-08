@@ -84,3 +84,17 @@ def test_parse_matches_add_line() -> None:
     for line in (RECORD + "end_of_record").splitlines():
         expected.add_line(line)
     assert vars(LcovRecord.parse(RECORD)) == vars(expected)
+
+
+def test_load_union_matches_union(tmp_path: pathlib.Path) -> None:
+    """load_union parses a repeated record once and scales its hits, which must equal
+    the union of the loaded files: hits add up, an unknown branch (-) stays unknown.
+    Only a whole end_of_record line ends a record, also without a final newline."""
+    paths = [tmp_path / f"{i}.info" for i in range(3)]
+    for path in paths:
+        path.write_text(f"TN:\n{RECORD}end_of_record\nSF:test/end_of_record.cc\nDA:1,1\nend_of_record\n{trace(67)}".rstrip("\n"))
+    expected = LcovFile(paths[0]).union(LcovFile(paths[1])).union(LcovFile(paths[2]))
+    assert LcovFile().load_union(paths) == expected
+    [record] = [r for r in expected.records.values() if r.source_file.name == "uuid.cc"]
+    assert record.function_hits == {(3, "f"): 6}
+    assert record.branch_hits == {(5, 0, 0): 6, (5, 0, 1): None}
