@@ -24,7 +24,7 @@ import re
 from collections import defaultdict
 from datetime import datetime
 
-from .util import local_process_id
+from .util import local_process_id, local_process_command
 
 
 # For a "cql" object connected to one node, find the REST API URL
@@ -56,7 +56,7 @@ def has_rest_api(cql):
 # Find the "nodetool" command to run. Only call this if the REST API doesn't
 # work, or when a test wants to run nodetool itself. The command is:
 # 1. The NODETOOL environment variable, if set.
-# 2. The running local Scylla's own executable, as "scylla nodetool", when
+# 2. The running local Scylla's own command, as "scylla nodetool", when
 #    the server is found on this machine.
 # 3. "nodetool" in the user's path.
 # The lookup is done once and cached.
@@ -82,15 +82,18 @@ nodetool_cmd.args = []
 nodetool_cmd.failed = False
 nodetool_cmd.conf = False
 
-# Find the executable of the Scylla process serving the "cql" connection,
-# if it runs on this machine and provides the "nodetool" tool. Returns
-# None otherwise (e.g. the server is remote, or is Cassandra).
+# Find the command that started the Scylla process serving the "cql"
+# connection, if it runs on this machine and provides the "nodetool" tool.
+# Returns None otherwise (e.g. the server is remote, or is Cassandra).
 def local_scylla_path(cql):
     try:
         pid = local_process_id(cql)
         if not pid:
             return None
-        path = os.readlink(f'/proc/{pid}/exe')
+        # The command that started the server, not its executable: in the
+        # relocatable package, only the command (bin/scylla) sets up the
+        # libraries that the executable needs.
+        path = local_process_command(pid)
         tools = subprocess.check_output([path, '--list-tools'], text=True)
     except Exception:
         return None

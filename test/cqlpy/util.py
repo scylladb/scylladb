@@ -398,6 +398,23 @@ def local_process_id(cql):
             pass
     return None
 
+# Return the path of the command that started the local process "pid", to
+# run it again (e.g., to run Scylla's tools). This is the process's argv[0],
+# not the executable it runs (/proc/<pid>/exe): In the relocatable package,
+# bin/scylla is a script that sets LD_LIBRARY_PATH (and more) and then runs
+# libexec/scylla with its own path as argv[0]. Run directly, libexec/scylla
+# can't find the libraries that only the package has. An argv[0] without a
+# slash was looked up in PATH, so it isn't a path we can use; in that case,
+# or if argv[0] isn't a file, return the executable. Raises OSError if the
+# process can't be inspected.
+def local_process_command(pid):
+    with open(f'/proc/{pid}/cmdline', 'rb') as f:
+        argv0 = os.fsdecode(f.read().split(b'\0')[0])
+    path = os.path.join(os.readlink(f'/proc/{pid}/cwd'), argv0)
+    if '/' not in argv0 or not os.path.isfile(path):
+        path = os.readlink(f'/proc/{pid}/exe')
+    return path
+
 # user_type("a", 1, "b", 2) creates a named tuple with component names "a", "b"
 # and values 1, 2. The return of this function can be used to bind to a UDT.
 # The number of arguments is assumed to be even.
