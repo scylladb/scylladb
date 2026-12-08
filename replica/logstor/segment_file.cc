@@ -38,6 +38,8 @@
 
 namespace replica::logstor {
 
+static_assert(ondisk::record_alignment == indexed_offset_unit);
+
 segment_geometry::segment_geometry(uint64_t segment_size, uint64_t file_size, uint64_t disk_size)
     : _segment_size(checked_segment_size(segment_size, file_size, disk_size))
     , _segments_per_file(file_size / segment_size)
@@ -51,11 +53,8 @@ uint64_t segment_geometry::checked_segment_size(uint64_t segment_size, uint64_t 
     if (segment_size % ondisk::block_alignment != 0) {
         throw exceptions::configuration_exception(fmt::format("Segment size {} must be a multiple of the block alignment {}", segment_size, ondisk::block_alignment));
     }
-    // The append offset is equal to the segment size after the last append, so the type of the
-    // offset must hold the segment size itself.
-    constexpr uint64_t max_segment_size = std::numeric_limits<decltype(segment_position::offset)>::max();
-    if (segment_size > max_segment_size) {
-        throw exceptions::configuration_exception(fmt::format("Segment size {} must be less than or equal to {}", segment_size, max_segment_size));
+    if (segment_size > max_indexed_segment_size) {
+        throw exceptions::configuration_exception(fmt::format("Segment size {} must be less than or equal to {}", segment_size, max_indexed_segment_size));
     }
     if (file_size == 0) {
         throw exceptions::configuration_exception("File size must not be zero");
@@ -65,6 +64,9 @@ uint64_t segment_geometry::checked_segment_size(uint64_t segment_size, uint64_t 
     }
     if (file_size > disk_size) {
         throw exceptions::configuration_exception(fmt::format("Disk size {} must be greater than or equal to file size {}", disk_size, file_size));
+    }
+    if ((disk_size / file_size) * (file_size / segment_size) > max_indexed_segment_count) {
+        throw exceptions::configuration_exception(fmt::format("Disk size {} holds more than {} segments of {} bytes", disk_size, max_indexed_segment_count, segment_size));
     }
     return segment_size;
 }

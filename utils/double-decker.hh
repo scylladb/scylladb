@@ -90,6 +90,9 @@ public:
         }
 
         bool operator==(const iterator_base& o) const noexcept = default;
+
+        // Returns the key of the bucket of the element. The iterator must not be end().
+        const Key& key() const noexcept { return _bucket.key(); }
     };
 
     using const_iterator = iterator_base<true>;

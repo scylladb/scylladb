@@ -62,6 +62,24 @@ BOOST_AUTO_TEST_CASE(test_cookie_find) {
     BOOST_REQUIRE(*i == 132);
 }
 
+BOOST_AUTO_TEST_CASE(test_iterator_key) {
+    test_tree t(int_compare{});
+    for (int i = 0; i < 100; i += 2) {
+        t.emplace(i, i * 10);
+    }
+    for (auto it = t.begin(); it != t.end(); ++it) {
+        BOOST_REQUIRE_EQUAL(it.key() * 10, *it);
+    }
+
+    // Inserts and erases next to the element shift it in its leaf, which leaves the index of the iterator stale.
+    auto it = t.find(50);
+    t.emplace(49, 490);
+    BOOST_REQUIRE_EQUAL(it.key(), 50);
+    t.erase(48);
+    t.erase(46);
+    BOOST_REQUIRE_EQUAL(it.key(), 50);
+}
+
 BOOST_AUTO_TEST_CASE(test_double_erase) {
     test_tree t(int_compare{});
     t.emplace(1, 1);
