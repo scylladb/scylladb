@@ -579,6 +579,44 @@ class LcovRecord(metaclass = MakeLcovRouter):
         fields = [parts[1].strip()] if type_str == "SF" else [field.strip() for field in parts[1].split(",")]
         return type_str, fields
 
+    @classmethod
+    def parse(cls, text: str) -> Self:
+        """Parse one record given without its end_of_record line.
+
+        Same result as `add_line` per line, but the per-line tags skip the generic router:
+        parsing is most of the cost of merging traces.
+        """
+        record = cls()
+        line_hits = record.line_hits
+        branch_hits = record.branch_hits
+        function_hits = record.function_hits
+        functions_to_lines = record.functions_to_lines
+        for line in text.splitlines():
+            tag, _, value = line.partition(":")
+            if tag == "DA":
+                number, hits = value.split(",")
+                line_hits.setdefault(int(number), int(hits))
+            elif tag == "BRDA":
+                number, block, branch, count = value.split(",")
+                count = count.strip()
+                branch_hits.setdefault((int(number), int(block), int(branch)),
+                                       None if count == "-" else int(count))
+            elif tag == "FNDA":
+                hits, name = value.split(",")
+                name = name.strip()
+                function_hits[(functions_to_lines[name], name)] = int(hits)
+            elif tag == "FN":
+                number, name = value.split(",")
+                name = name.strip()
+                number = int(number)
+                assert name not in functions_to_lines
+                functions_to_lines[name] = number
+                function_hits.setdefault((number, name), 0)
+            elif line.strip():
+                record.add_line(line)
+        record.add_line("end_of_record")
+        return record
+
     def add_line(self, line: str) -> bool:
         type_str, fields = self.get_type_and_fields(line)
         return self.add(type_str, fields)
@@ -640,25 +678,18 @@ class LcovFile:
 
     def load(self, coverage_file: Path):
         with open(coverage_file, "r") as f:
-            current_record = None
-            while l := f.readline():
-                if not l.strip():
-                    continue
-                if current_record is None:
-                    current_record = LcovRecord()
-                try:
-                    if current_record.add_line(l):
-                        if (
-                            current_record.source_file
-                            != LcovFile.EMPTY_LCOV_PSEUDO_FILE
-                        ):
-                            self._add_record(current_record)
-                        current_record = None
-                except AssertionError as e:
-                    raise RuntimeError(
-                        f"assertion in loading {coverage_file}, {current_record.source_file}",
-                        e,
-                    )
+            text = f.read()
+        # Split only at whole end_of_record lines: a path may contain the word.
+        # The piece after the last one is blank, or an unterminated record, which is dropped.
+        if not text.endswith("\n"):
+            text += "\n"
+        for record_text in ("\n" + text).split("\nend_of_record\n")[:-1]:
+            try:
+                record = LcovRecord.parse(record_text.lstrip("\n"))
+            except AssertionError as e:
+                raise RuntimeError(f"assertion in loading a record from {coverage_file}:\n{record_text[:500]}") from e
+            if record.source_file != LcovFile.EMPTY_LCOV_PSEUDO_FILE:
+                self._add_record(record)
         if self.filter_by_tags:
             self.filter_by_source_tags(
                 self.LCOV_EXCL_LINE,

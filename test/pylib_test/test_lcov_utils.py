@@ -8,7 +8,7 @@
 import pathlib
 import xml.etree.ElementTree as ET
 
-from test.pylib.lcov_utils import LcovFile
+from test.pylib.lcov_utils import LcovFile, LcovRecord
 
 
 def trace(fn_line: int) -> str:
@@ -65,3 +65,22 @@ def test_cobertura_report(tmp_path: pathlib.Path) -> None:
         {"number": "3", "hits": "0", "branch": "false"},
         {"number": "5", "hits": "2", "branch": "true", "condition-coverage": "50% (1/2)"},
     ]
+
+
+RECORD = (
+    "SF:utils/uuid.cc\n"
+    "FN:3,f\n"
+    "FNDA:2,f\n"
+    "DA:3,2\n"
+    "DA:5,0\n"
+    "BRDA:5,0,0,2\n"
+    "BRDA:5,0,1,-\n"
+)
+
+
+def test_parse_matches_add_line() -> None:
+    """LcovRecord.parse is a fast path of add_line and must parse the same record."""
+    expected = LcovRecord()
+    for line in (RECORD + "end_of_record").splitlines():
+        expected.add_line(line)
+    assert vars(LcovRecord.parse(RECORD)) == vars(expected)
