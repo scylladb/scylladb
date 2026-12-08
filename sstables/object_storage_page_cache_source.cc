@@ -276,11 +276,22 @@ private:
         if (_populate && whole) {
             if (co_await already_cached(start, data.size())) {
                 _cache.note_cached_page_read(_sst, _component, start, data.size());
+            } else if (!_permit && _cache.put_page_would_wait()) {
+                // A read without a permit - of an index component, through
+                // the file which all the reads of the sstable share - has no
+                // timeout, so rather than wait for memory, possibly beyond
+                // the timeouts of the reads which wait for it, it doesn't
+                // cache the page.
             } else {
                 // A failure to cache the page doesn't fail the read, which has
                 // the page anyway - but this source stops caching pages.
                 try {
-                    co_await _cache.put_page(_sst, _component, start, data.share());
+                    co_await _cache.put_page(_sst, _component, start, data.share(),
+                            _permit ? _permit->timeout() : db::no_timeout);
+                } catch (const timed_out_error&) {
+                    // The write waited for memory until the read's timeout:
+                    // the read is late already, so it doesn't wait for more.
+                    _populate = populate_disk_cache::no;
                 } catch (...) {
                     _cache.get_stats().write_errors++;
                     _populate = populate_disk_cache::no;
@@ -520,7 +531,11 @@ private:
     // source stops caching chunks.
     future<> put_chunk(uint64_t offset, temporary_buffer<char> data) {
         try {
-            co_await _cache.put_page(_sst, component_type::Data, offset, std::move(data));
+            co_await _cache.put_page(_sst, component_type::Data, offset, std::move(data), _permit.timeout());
+        } catch (const timed_out_error&) {
+            // The write waited for memory until the read's timeout: the read
+            // is late already, so it doesn't wait for more.
+            _populate = populate_disk_cache::no;
         } catch (...) {
             _cache.get_stats().write_errors++;
             _populate = populate_disk_cache::no;

@@ -28,6 +28,7 @@
 #include "sstables/types.hh"
 #include "sstables/types_fwd.hh"
 #include "db_clock.hh"
+#include "db/timeout_clock.hh"
 #include "seastarx.hh"
 
 class reader_permit;
@@ -72,9 +73,15 @@ public:
 
     // Caches a page of the sstable's component, which starts at the given
     // offset. A page already cached at the same offset is replaced. Caching
-    // a page doesn't count as a hit of it (see read_pages()).
+    // a page doesn't count as a hit of it (see read_pages()). Writing the page
+    // may wait for memory, until the timeout - the timeout of the read which
+    // caches the page - and then fails with timed_out_error.
     virtual future<> put_page(sstable_id sst, component_type component,
-            uint64_t offset, temporary_buffer<char> data) = 0;
+            uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) = 0;
+
+    // Whether put_page() would now wait for memory - for a read which has no
+    // timeout, and which therefore doesn't cache the page rather than wait.
+    virtual bool put_page_would_wait() const noexcept = 0;
 
     // Tells the cache that a read which may populate it read a page from the
     // object store which was already cached, and so didn't cache it again
