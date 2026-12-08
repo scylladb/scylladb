@@ -97,6 +97,16 @@ constexpr std::array registry_options = {
         .custom_parser = parse_auto_scrub_period_seconds,
         .custom_expected_description = "0 or an integer from 3600 to 4294967295",
     },
+    // The tablet repair scheduler resolves it for each replica host of a candidate repair.
+    option{
+        .name = option_name::tablet_repair_max_shards_percent,
+        .description = "The maximum number of tablet repairs a node takes part in at the same time, as the repair master or "
+                "a follower, as a percentage of the node's shard count. At least one tablet repair per node is allowed. "
+                "100 means no per-node limit: each shard can take part in one tablet repair",
+        .scopes = node_oriented_scopes,
+        .default_value = int64_t(100),
+        .valid_range = integer_range{.min = 1, .max = 100},
+    },
     // Migrated from the db::config option of the same name. The tablet load balancer reads
     // it on the group0 leader and applies it to the whole cluster, so only the CLUSTER scope
     // makes sense. The range matches the unsigned entry; 0 would scale every table's tablet
