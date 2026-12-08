@@ -78,6 +78,10 @@ To enable the debug log level for the sstable class and enable trace debug level
 
 ``--logger-log-level sstable=debug:cql_server=trace``
 
+You can also specify the ``--logger-log-level`` option multiple times, once for each class. The following is equivalent to the example above:
+
+``--logger-log-level sstable=debug --logger-log-level cql_server=trace``
+
 .. code-block:: shell
 
     sudo cat /etc/sysconfig/scylla-server|grep ^SCYLLA_ARGS=
@@ -100,6 +104,27 @@ To enable the debug log level for the sstable class and enable trace debug level
 To enable the debug log level for all classes
 
 ``--default-log-level debug``
+
+**Setting the Log Level in scylla.yaml**
+
+Instead of command line options, you can set the log level in the ``scylla.yaml`` configuration file
+(``/etc/scylla/scylla.yaml``) with the following parameters:
+
+* ``default_log_level`` - The default log level for all classes. Valid values are ``trace``, ``debug``, ``info``, ``warn``, ``error``.
+* ``logger_log_level`` - A map of class (logger) names to log levels.
+
+For example, to set the default log level to ``error``, enable the debug log level for the sstable class, and enable
+the trace log level for the cql_server class:
+
+.. code-block:: yaml
+
+   default_log_level: error
+   logger_log_level:
+     sstable: debug
+     cql_server: trace
+
+The change takes effect when you restart ScyllaDB. If you set the same parameter both in ``scylla.yaml`` and
+with a command line option, the command line option takes precedence.
 
 
 Related Topics
