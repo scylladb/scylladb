@@ -2196,7 +2196,6 @@ config_from_string(std::string_view value) {
 // with operator>>, which object_storage_endpoint_param doesn't implement.
 // Instead, take the whole value as a single string and decode it with
 // config_from_string() above, e.g.:
-//   --object-storage-endpoints '[{"name": "http://127.0.0.1:9000", "aws_region": "us-east-1"}]'
 // The value is read as std::string, not sstring: program_options reads an
 // sstring with operator>>, which stops at the first space.
 template<>
