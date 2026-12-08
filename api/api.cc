@@ -241,10 +241,10 @@ future<> unset_server_gossip(http_context& ctx) {
     });
 }
 
-future<> set_server_column_family(http_context& ctx, sharded<replica::database>& db) {
+future<> set_server_column_family(http_context& ctx, sharded<replica::database>& db, sharded<db::cluster_config_manager>& ccm) {
     co_await register_api(ctx, "column_family",
-                "The column family API", [&db] (http_context& ctx, routes& r) {
-                    set_column_family(ctx, r, db);
+                "The column family API", [&db, &ccm] (http_context& ctx, routes& r) {
+                    set_column_family(ctx, r, db, ccm);
                 });
     co_await register_api(ctx, "cache_service",
             "The cache service API", [&db] (http_context& ctx, routes& r) {

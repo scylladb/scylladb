@@ -27,6 +27,8 @@
 #include <algorithm>
 #include <sstream>
 #include "db/data_listeners.hh"
+#include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/config.hh"
 #include "db/extensions.hh"
 #include "utils/hash.hh"
@@ -613,7 +615,7 @@ drop_quarantined_sstables(http_context& ctx, sharded<replica::database>& db, std
 
 } // anonymous namespace
 
-void set_column_family(http_context& ctx, routes& r, sharded<replica::database>& db) {
+void set_column_family(http_context& ctx, routes& r, sharded<replica::database>& db, sharded<db::cluster_config_manager>& ccm) {
     cf::get_column_family_name.set(r, [&db] (const_req req){
         std::vector<sstring> res;
         const replica::database::tables_metadata& meta = db.local().get_tables_metadata();
@@ -1390,9 +1392,28 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
         });
     });
 
-    hs::get_chosen_sstable_version.set(r, [&db] (std::unique_ptr<http::request> req) {
-        return smp::submit_to(0, [&db] {
-            auto format = db.local().get_user_sstables_manager().get_preferred_sstable_version();
+    hs::get_chosen_sstable_version.set(r, [&db, &ccm] (std::unique_ptr<http::request> req) {
+        auto keyspace = req->get_query_param("keyspace");
+        auto table = req->get_query_param("table");
+        if (keyspace.empty() != table.empty()) {
+            throw bad_param_exception("The keyspace and table parameters must be given together");
+        }
+        return smp::submit_to(0, [&db, &ccm, keyspace = std::move(keyspace), table = std::move(table)] {
+            if (table.empty()) {
+                // What a table writes when neither it nor its keyspace sets the format: the
+                // cluster's sstable_format if the CLUSTER scope sets one, else this node's
+                // sstable_format config. A value this node does not know (set by a newer
+                // node) is ignored here as it is by the tables.
+                auto& sstm = db.local().get_user_sstables_manager();
+                const auto* opt = db::cluster_config_registry::find(db::cluster_config_registry::option_name::sstable_format);
+                auto value = ccm.local().resolve_config(opt->name, {});
+                auto format = value && !db::cluster_config_registry::validate_value(*opt, *value)
+                        ? sstm.get_preferred_sstable_version(sstables::version_from_string(*value))
+                        : sstm.get_preferred_sstable_version();
+                return make_ready_future<json::json_return_type>(seastar::to_sstring(format));
+            }
+            auto id = validate_table(db.local().as_data_dictionary(), keyspace, table);
+            auto format = db.local().find_column_family(id).get_preferred_sstable_version();
             return make_ready_future<json::json_return_type>(seastar::to_sstring(format));
         });
     });
