@@ -121,6 +121,18 @@ To trace 0.01% of all queries to one coordinator node, you can set a probabilist
    
 To set the probabilistic tracing for the entire cluster, use the same command on *all* nodes.
 
+Disabling
+^^^^^^^^^
+Probabilistic tracing is usually needed only for a short time. To turn it off on a node, set the probability back to ``0``:
+
+.. code-block:: console
+
+   nodetool settraceprobability 0
+
+If you enabled probabilistic tracing on all nodes, run the same command on *all* nodes.
+To check the current probability on a node, use :doc:`nodetool gettraceprobability </operating-scylla/nodetool-commands/gettraceprobability/>`.
+See :doc:`nodetool settraceprobability </operating-scylla/nodetool-commands/settraceprobability/>` for details.
+
 Viewing	
 ^^^^^^^
 
