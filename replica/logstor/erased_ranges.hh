@@ -96,6 +96,11 @@ public:
     // written at `seq`, which means that the record is erased.
     bool covers(table_id table, dht::token token, segment_sequence seq) const noexcept;
 
+    // Returns whether the erased ranges cover every record of `table` with a token from `first` to
+    // `last` that is in a chunk written at `seq`.
+    // The caller must pass `first` at most `last`.
+    bool covers_all(table_id table, dht::token first, dht::token last, segment_sequence seq) const noexcept;
+
     // Returns the sequence floor, which is the highest sequence of any erased range that this set
     // held, in memory or in its file, or 0 when the shard never had an erased range.
     // drop_obsolete() does not lower it, so the recovered sequence counter stays above every erase
@@ -123,7 +128,7 @@ private:
     // The step function of one table, which gives, for each raw token, the highest sequence of the
     // erases that cover the token.
     // A step applies from its token up to the token of the next step, and a step at sequence 0
-    // covers nothing, because sequences start at 1.
+    // means that no erase covers its tokens.
     // The first step starts at the lowest raw token, and two adjacent steps never have the same
     // sequence.
     // Each step at a sequence above 0 is one erased range, and the file holds it as one.

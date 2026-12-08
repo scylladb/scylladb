@@ -255,14 +255,23 @@ std::vector<erased_range> erased_ranges::all() const {
 }
 
 bool erased_ranges::covers(table_id table, dht::token token, segment_sequence seq) const noexcept {
+    return covers_all(table, token, token, seq);
+}
+
+bool erased_ranges::covers_all(table_id table, dht::token first, dht::token last, segment_sequence seq) const noexcept {
     const auto it = _tables.find(table);
     if (it == _tables.end() || it->second.steps.empty()) {
         return false;
     }
     const auto& steps = it->second.steps;
-    // The first step starts at the lowest raw token, so there is always one at or before the token.
-    const auto after = std::ranges::upper_bound(steps, token.raw(), std::less<>{}, &step::from);
-    return seq <= std::prev(after)->seq;
+    // The first step starts at the lowest raw token, so there is always one at or before `first`.
+    auto s = std::prev(std::ranges::upper_bound(steps, first.raw(), std::less<>{}, &step::from));
+    for (; s != steps.end() && s->from <= last.raw(); ++s) {
+        if (s->seq == segment_sequence{0} || seq > s->seq) {
+            return false;
+        }
+    }
+    return true;
 }
 
 future<bool> erased_ranges::drop_obsolete(std::optional<segment_sequence> min_seq_present) {
