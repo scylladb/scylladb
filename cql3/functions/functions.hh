@@ -16,6 +16,8 @@
 #include "cql3/functions/function_name.hh"
 #include "schema/schema.hh"
 #include <unordered_map>
+#include <unordered_set>
+#include "data_dictionary/schema_change_generation.hh"
 #include "data_dictionary/user_types_metadata.hh"
 #include "utils/result.hh"
 #include "exceptions/exceptions.hh"
@@ -39,6 +41,12 @@ class functions {
 protected:
     using declared_t = cql3::functions::declared_t;
     declared_t _declared;
+    // In a change_batch: the names whose functions were added, replaced or
+    // removed, to be stamped on commit().
+    std::unordered_set<function_name> _changed_names;
+    // In the static instance: the generation at which the functions with a
+    // given name last changed. Names not listed haven't changed since startup.
+    std::unordered_map<function_name, data_dictionary::schema_change_generation> _change_generations;
 
     struct skip_init {};
     functions(skip_init) {};
@@ -89,6 +97,9 @@ public:
     void remove_function(const function_name& name, const std::vector<data_type>& arg_types);
     std::optional<function_name> used_by_user_aggregate(shared_ptr<user_function>) const;
     std::optional<function_name> used_by_user_function(const ut_name& user_type) const;
+    // When the user functions or aggregates named `name` (any overload) last
+    // changed; for data_dictionary snapshots.
+    data_dictionary::schema_change_generation get_change_generation(const function_name& name) const;
 private:
     void with_udf_iter(const function_name& name, const std::vector<data_type>& arg_types, std::function<void(declared_t::iterator)> f);
 
