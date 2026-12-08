@@ -66,6 +66,7 @@ struct raw_cql_test_config {
     std::string remote_host = ""; // target host for CQL + REST (empty => in-process server mode)
     bool connection_per_request = false; // create and tear down a connection for every request
     bool use_prepared = true;
+    unsigned key_size = 8; // partition key bytes; at least 8, the sequence number
     bool create_non_superuser = false;
     unsigned tables = 1;
     std::string json_result_file;
@@ -77,8 +78,8 @@ template <>
 struct fmt::formatter<perf::raw_cql_test_config> {
     constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
     auto format(const perf::raw_cql_test_config& c, format_context& ctx) const {
-        return fmt::format_to(ctx.out(), "{{workload={}, partitions={}, concurrency={}, connections={}, tables={}, duration={}, ops_per_shard={}{}{}{}{}}}",
-            c.workload, c.partitions, c.concurrency_per_connection, c.connections_per_shard, c.tables, c.duration_in_seconds, c.operations_per_shard,
+        return fmt::format_to(ctx.out(), "{{workload={}, partitions={}, concurrency={}, connections={}, tables={}, key_size={}, duration={}, ops_per_shard={}{}{}{}{}}}",
+            c.workload, c.partitions, c.concurrency_per_connection, c.connections_per_shard, c.tables, c.key_size, c.duration_in_seconds, c.operations_per_shard,
             (c.username.empty() ? "" : ", auth"),
             (c.connection_per_request ? ", connection_per_request" : ""),
             (c.use_prepared ? ", use_prepared" : ""),
@@ -104,7 +105,8 @@ struct frame_builder {
     temporary_buffer<char> body;
     size_t pos = header_size;
 
-    frame_builder(int16_t stream) : stream_id(stream), body(initial_capacity) {}
+    // extra: room for a variable-size field (a query or a key) beyond initial_capacity.
+    frame_builder(int16_t stream, size_t extra = 0) : stream_id(stream), body(initial_capacity + extra) {}
 
     void write_int(int32_t v) {
         write_be<int32_t>(body.get_write() + pos, v);
@@ -146,9 +148,10 @@ struct frame_builder {
     }
 };
 
-static sstring make_key(uint64_t seq) {
-    sstring b(sstring::initialized_later(), sizeof(seq));
-    write_be<uint64_t>(b.begin(), seq);
+// Zero-padded on the left to key_size bytes.
+static sstring make_key(uint64_t seq, unsigned key_size = sizeof(uint64_t)) {
+    sstring b(std::max<size_t>(key_size, sizeof(seq)), '\0');
+    write_be<uint64_t>(b.end() - sizeof(seq), seq);
     return b;
 }
 
@@ -172,6 +175,7 @@ class raw_cql_connection {
     sstring _username;
     sstring _password;
     bool _use_prepared = false;
+    unsigned _key_size = sizeof(uint64_t);
     std::vector<sstring> _read_stmt_ids;
     std::vector<sstring> _write_stmt_ids;
 
@@ -188,8 +192,8 @@ class raw_cql_connection {
     int16_t _next_new_stream = 0;
 
 public:
-    raw_cql_connection(connected_socket cs, sstring username = {}, sstring password = {}, bool use_prepared = false)
-        : _cs(std::move(cs)), _in(_cs.input()), _out(_cs.output()), _username(std::move(username)), _password(std::move(password)), _use_prepared(use_prepared) {
+    raw_cql_connection(connected_socket cs, sstring username = {}, sstring password = {}, bool use_prepared = false, unsigned key_size = sizeof(uint64_t))
+        : _cs(std::move(cs)), _in(_cs.input()), _out(_cs.output()), _username(std::move(username)), _password(std::move(password)), _use_prepared(use_prepared), _key_size(key_size) {
         start_reader();
     }
 
@@ -388,7 +392,7 @@ public:
 
     future<> query_simple(std::string_view q) {
         auto stream = allocate_stream();
-        frame_builder fb{stream};
+        frame_builder fb{stream, q.size()};
         // QUERY frame (v4): <long string><short consistency><byte flags>
         fb.write_long_string(q);
         fb.write_short(0x0001); // ONE
@@ -431,7 +435,7 @@ public:
 
     future<> execute_prepared(const sstring& id, std::string_view key) {
         auto stream = allocate_stream();
-        frame_builder fb{stream};
+        frame_builder fb{stream, key.size()};
         fb.write_string(id); // [short bytes]
         fb.write_short(0x0001); // ONE
         // Flags: VALUES (0x01) | SKIP_METADATA (0x02) = 0x03
@@ -459,7 +463,7 @@ public:
     }
 
     future<> write_one(unsigned table_idx, uint64_t seq) {
-        auto key = make_key(seq);
+        auto key = make_key(seq, _key_size);
         if (_use_prepared) {
             co_await execute_prepared(_write_stmt_ids[table_idx], key);
         } else {
@@ -469,7 +473,7 @@ public:
     }
 
     future<> read_one(unsigned table_idx, uint64_t seq) {
-        auto key = make_key(seq);
+        auto key = make_key(seq, _key_size);
         if (_use_prepared) {
             co_await execute_prepared(_read_stmt_ids[table_idx], key);
         } else {
@@ -503,7 +507,7 @@ static constexpr std::string_view non_superuser_password = "perf_test_password";
 static std::unique_ptr<raw_cql_connection> make_connection(connected_socket cs, const raw_cql_test_config& cfg) {
     sstring username = cfg.create_non_superuser ? sstring(non_superuser_name) : sstring(cfg.username);
     sstring password = cfg.create_non_superuser ? sstring(non_superuser_password) : sstring(cfg.password);
-    return std::make_unique<raw_cql_connection>(std::move(cs), username, password, cfg.use_prepared);
+    return std::make_unique<raw_cql_connection>(std::move(cs), username, password, cfg.use_prepared, cfg.key_size);
 }
 
 // Perform one logical operation (write or read) using an existing connection.
@@ -777,6 +781,7 @@ static void workload_main(const raw_cql_test_config& cfg, sharded<abort_source>*
         params["workload"] = cfg.workload;
         params["partitions"] = cfg.partitions;
         params["tables"] = cfg.tables;
+        params["key_size"] = cfg.key_size;
         params["duration"] = cfg.duration_in_seconds;
         params["operations_per_shard"] = cfg.operations_per_shard;
         params["concurrency_per_connection"] = cfg.concurrency_per_connection;
@@ -819,6 +824,7 @@ std::function<int(int, char**)> perf_cql_raw(std::function<int(int, char**)> scy
             ("remote-host", bpo::value<std::string>()->default_value(""), "remote host to connect to, leave empty to run in-process server")
             ("connection-per-request", bpo::value<bool>()->default_value(false), "create a fresh connection for every request")
             ("use-prepared", bpo::value<bool>()->default_value(true), "use prepared statements")
+            ("key-size", bpo::value<unsigned>()->default_value(8), "partition key size in bytes (8..65533)")
             ("json-result", bpo::value<std::string>()->default_value(""), "file to write json results to");
         bpo::variables_map vm;
         bpo::store(bpo::command_line_parser(ac,av).options(opts_desc).allow_unregistered().run(), vm);
@@ -837,6 +843,7 @@ std::function<int(int, char**)> perf_cql_raw(std::function<int(int, char**)> scy
         c.remote_host = vm["remote-host"].as<std::string>();
         c.connection_per_request = vm["connection-per-request"].as<bool>();
         c.use_prepared = vm["use-prepared"].as<bool>();
+        c.key_size = vm["key-size"].as<unsigned>();
         c.json_result_file = vm["json-result"].as<std::string>();
 
         if (!c.username.empty() && c.password.empty()) {
@@ -845,6 +852,11 @@ std::function<int(int, char**)> perf_cql_raw(std::function<int(int, char**)> scy
         }
         if (c.create_non_superuser && (c.username.empty() || c.password.empty())) {
             std::cerr << "--create-non-superuser requires both --username and --password" << std::endl;
+            return 1;
+        }
+        // The stored key is the value behind a 16-bit length, and must itself fit 16 bits.
+        if (c.key_size < sizeof(uint64_t) || c.key_size > std::numeric_limits<uint16_t>::max() - sizeof(uint16_t)) {
+            std::cerr << "--key-size must be between 8 and 65533" << std::endl;
             return 1;
         }
         if (c.workload != "read" && c.workload != "write" && c.workload != "connect") {
