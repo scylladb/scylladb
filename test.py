@@ -310,10 +310,11 @@ def parse_cmd_line() -> argparse.Namespace:
     if args.coverage_report:
         args.coverage = True
     if not args.coverage_modes and args.coverage:
-        args.coverage_modes = list(args.modes)
+        args.coverage_modes = list(dict.fromkeys(args.modes)) # Each mode is processed once, concurrently.
         if not args.coverage_modes:
             args.coverage = False
     elif args.coverage_modes:
+        args.coverage_modes = list(dict.fromkeys(args.coverage_modes))
         missing_coverage_modes = set(args.coverage_modes).difference(set(args.modes))
         if len(missing_coverage_modes) > 0:
             raise RuntimeError(f"The following modes weren't built or ran (using the '--mode' option): {missing_coverage_modes}")
@@ -559,8 +560,8 @@ async def process_coverage(options):
     coverage_logger.addHandler(handler)
     logger = LogPrefixAdapter(logging.getLogger("coverage"), {'prefix' : 'coverage'})
     modes_for_coverage = options.coverage_modes
-    # use about 75% of the machine's processing power.
-    concurrency = max(int(multiprocessing.cpu_count() * 0.75), 1)
+    # The tests are done by now, so the whole machine is free.
+    concurrency = os.process_cpu_count() or 1
     logger.info(f"Processing coverage information for modes: {modes_for_coverage}, using {concurrency} cpus")
     semaphore = asyncio.Semaphore(concurrency)
     paths_for_id_search = [path_to(mode, p) for mode, p in itertools.product(modes_for_coverage, ["scylla", "seastar"])]
@@ -615,7 +616,10 @@ async def process_coverage(options):
                                                  logger = logger)
         return mode_trace
 
-    mode_traces = [trace for mode in modes_for_coverage if (trace := await process_mode(mode))]
+    # A TaskGroup cancels the other modes' processing when one of them fails.
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(process_mode(mode)) for mode in sorted(modes_for_coverage)]
+    mode_traces = [t.result() for t in tasks if t.result()]
     if not mode_traces:
         logger.warning("No coverage trace files were produced, skipping the reports.")
         return
