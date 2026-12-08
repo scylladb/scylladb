@@ -276,6 +276,35 @@ An example that excludes the whole ``replication`` option::
     DESCRIBE KEYSPACE excalibur
         CREATE KEYSPACE excalibur WITH replication = {'class': 'NetworkTopologyStrategy', 'DC1': '3', 'DC2': '2'} AND durable_writes = true;
 
+.. _everywhere-strategy:
+
+EverywhereStrategy
+~~~~~~~~~~~~~~~~~~
+
+A ScyllaDB-specific replication strategy that stores a replica of all data on every node in the cluster
+that owns tokens. :doc:`Zero-token nodes </architecture/zero-token-nodes>` do not receive replicas.
+To use it, set ``'class'`` to ``'EverywhereStrategy'`` (or ``'org.apache.cassandra.locator.EverywhereStrategy'``).
+*EverywhereStrategy* has no other sub-options.
+
+The replication factor of the keyspace is always equal to the number of nodes that own tokens.
+It changes automatically when nodes are added to or removed from the cluster.
+
+*EverywhereStrategy* does not support tablets, so you must disable tablets for the keyspace.
+For example:
+
+.. code-block:: cql
+
+   CREATE KEYSPACE my_metadata
+       WITH replication = {'class': 'EverywhereStrategy'}
+       AND tablets = {'enabled': false};
+
+If tablets are enforced with the ``tablets_mode_for_new_keyspaces: enforced`` configuration option,
+you cannot create a keyspace with *EverywhereStrategy*.
+
+.. note:: Use EverywhereStrategy only for small tables that are rarely written to, for example, tables that
+   store metadata. Every node stores a copy of all the data, and every write is sent to all nodes, which
+   is costly in a large cluster.
+
 .. _tablets:
 
 The ``tablets`` property
