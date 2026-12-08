@@ -275,6 +275,9 @@ public:
     // 3. The choice should respect the config, as long as it doesn't contradict (1) and (2).
     //    The user might wish to use an older format, and we should respect that if possible.
     sstables::sstable::version_types get_preferred_sstable_version() const;
+    // Like the above, but for `preferred_format` instead of the format set in the
+    // database config. Used for a table whose format is set through cluster config.
+    sstables::sstable::version_types get_preferred_sstable_version(sstable_version_types preferred_format) const;
     // Like get_sstable_version_for_write(), but additionally assume that
     // all features implied by `existing_version` are enabled. 
     //
@@ -283,6 +286,9 @@ public:
     // But we must still pick some format compatible with the existing data.
     // So use existing sstables to infer the set of enabled features.
     sstables::sstable::version_types get_safe_sstable_version_for_rewrites(sstable_version_types existing_version) const;
+    // Like the above, but for `preferred_format` instead of the format set in the
+    // database config.
+    sstables::sstable::version_types get_safe_sstable_version_for_rewrites(sstable_version_types existing_version, sstable_version_types preferred_format) const;
 
     locator::host_id get_local_host_id() const;
 

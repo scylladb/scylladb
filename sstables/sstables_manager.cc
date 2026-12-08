@@ -412,13 +412,12 @@ sstables::sstable::version_types sstables_manager::get_highest_supported_format(
      }
 }
 
-sstables::sstable::version_types sstables_manager::get_preferred_sstable_version() const {
-    auto preferred_format = sstables::version_from_string(_config.format());
-    auto mu_supported = bool(_features.mu_sstable);
+// Picks the version to write, given the format the user asked for and which of
+// the newer formats may be written.
+static sstable_version_types choose_sstable_version(sstable_version_types preferred_format, bool mu_supported, bool mt_supported, bool ms_supported) {
     if (mu_supported && preferred_format == sstable_version_types::mu) {
         return sstable_version_types::mu;
     }
-    auto mt_supported = bool(_features.mt_sstable);
     if (mt_supported && preferred_format == sstable_version_types::mt) {
         return sstable_version_types::mt;
     }
@@ -435,41 +434,29 @@ sstables::sstable::version_types sstables_manager::get_preferred_sstable_version
     if (mt_supported && preferred_format == sstable_version_types::mu) {
         return sstable_version_types::mt;
     }
-    auto ms_supported = bool(_features.ms_sstable);
     if (ms_supported && preferred_format == sstable_version_types::ms) {
         return sstable_version_types::ms;
     }
     return sstable_version_types::me;
 }
 
+sstables::sstable::version_types sstables_manager::get_preferred_sstable_version() const {
+    return get_preferred_sstable_version(sstables::version_from_string(_config.format()));
+}
+
+sstables::sstable::version_types sstables_manager::get_preferred_sstable_version(sstable_version_types preferred_format) const {
+    return choose_sstable_version(preferred_format, bool(_features.mu_sstable), bool(_features.mt_sstable), bool(_features.ms_sstable));
+}
+
 sstables::sstable::version_types sstables_manager::get_safe_sstable_version_for_rewrites(sstable_version_types existing_version) const {
-    auto preferred_format = sstables::version_from_string(_config.format());
-    auto mu_supported = bool(_features.mu_sstable) || existing_version >= sstable_version_types::mu;
-    if (mu_supported && preferred_format == sstable_version_types::mu) {
-        return sstable_version_types::mu;
-    }
-    auto mt_supported = bool(_features.mt_sstable) || existing_version >= sstable_version_types::mt;
-    if (mt_supported && preferred_format == sstable_version_types::mt) {
-        return sstable_version_types::mt;
-    }
-    // `mt` supersedes `ms` (it's just `ms`, but with a problem fixed), so
-    // if `ms` is chosen, but `mt` is available, we assume that the user
-    // wants `mt` and we silently pick that instead.
-    if (mt_supported && preferred_format == sstable_version_types::ms) {
-        return sstable_version_types::mt;
-    }
-    // `mu` doesn't supersede `mt`, so `mt` is never silently changed to `mu`.
-    // But if `mu` is chosen and not available yet (e.g. during a rolling upgrade),
-    // fall back to `mt` rather than to `me`. Never fall back to `ms`, because `ms`
-    // has the defect that `mt` fixes.
-    if (mt_supported && preferred_format == sstable_version_types::mu) {
-        return sstable_version_types::mt;
-    }
-    auto ms_supported = bool(_features.ms_sstable) || existing_version >= sstable_version_types::ms;
-    if (ms_supported && preferred_format == sstable_version_types::ms) {
-        return sstable_version_types::ms;
-    }
-    return sstable_version_types::me;
+    return get_safe_sstable_version_for_rewrites(existing_version, sstables::version_from_string(_config.format()));
+}
+
+sstables::sstable::version_types sstables_manager::get_safe_sstable_version_for_rewrites(sstable_version_types existing_version, sstable_version_types preferred_format) const {
+    return choose_sstable_version(preferred_format,
+            bool(_features.mu_sstable) || existing_version >= sstable_version_types::mu,
+            bool(_features.mt_sstable) || existing_version >= sstable_version_types::mt,
+            bool(_features.ms_sstable) || existing_version >= sstable_version_types::ms);
 }
 
 locator::host_id sstables_manager::get_local_host_id() const {
