@@ -3487,6 +3487,54 @@
           ]
       },
       {
+          "path":"/storage_service/tablets/backup/remove",
+          "operations":[
+              {
+                  "method":"POST",
+                  "summary":"Removes an existing backup from an endpoint location. Note: endpoint must be configured in node the request execute on.",
+                  "type":"void",
+                  "nickname":"remove_global_backup",
+                  "produces":[
+                      "application/json"
+                  ],
+                  "parameters":[
+                      {
+                          "name":"snapshot",
+                          "description":"Name of snapshot tag to remove backup for.",
+                          "required":true,
+                          "allowMultiple":false,
+                          "type":"string",
+                          "paramType":"query"
+                      },
+                      {
+                         "name":"keyspace",
+                         "description":"Keyspace(s) to removes backup data for. Multiple keyspaces can be provided using a comma-separated list. If omitted, include all keyspaces.",
+                         "required":false,
+                         "allowMultiple":false,
+                         "type":"string",
+                         "paramType":"query"
+                      },
+                      {
+                         "name":"table",
+                         "description":"Table(s) to removes backup data for. Multiple tables (in a single keyspace) can be provided using a comma-separated list. If omitted, include all tables in the given keyspace(s).",
+                         "required":false,
+                         "allowMultiple":false,
+                         "type":"string",
+                         "paramType":"query"
+                      },
+                      {
+                         "name":"backup_location",
+                         "description":"JSON array of backup location objects. [ { 'endpoint': '<endpoint>', 'bucket': '<bucket>', 'prefix' : '<opt prefix>' } Alternatively, a JSON object that holds this array as 'locations' and, optionally, a 'tables' array that lists the tables to backup, of any keyspaces. 'tables' cannot be combined with the 'keyspace' and 'table' parameters.",
+                         "required":true,
+                         "allowMultiple":false,
+                         "type":"cluster_backup_request",
+                         "paramType":"body"
+                      }
+                  ]
+              }
+          ]
+      },
+      {
          "path":"/storage_service/quiesce_topology",
          "operations":[
             {

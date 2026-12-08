@@ -854,3 +854,73 @@ db::snapshot::list_backups(sstables::storage_manager& sstm, std::string snapshot
     co_return result;
 }
 
+future<>
+db::snapshot::remove_backups(sstables::storage_manager& sstm, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::vector<snapshot_dc_location> locations, abort_source* as) {
+    co_await coroutine::parallel_for_each(locations, [&](this auto, const snapshot_dc_location& loc) -> future<> {
+        auto client = sstm.get_endpoint_client(loc.endpoint);
+        auto manifests = co_await list_manifests(*client, snapshot_name, ks_tables, loc, as);
+
+        std::vector<sstring> to_delete;
+
+        co_await process_manifests(*client, manifests, snapshot_name, ks_tables, [&](this auto, const rjson::value& parsed, const sstables::object_name& manifest, const std::string& name, const std::string& ks, const std::string& cf) -> future<> {
+            try {
+                auto sstables = ensure_array(parsed, "sstables");
+                for (auto& sstable : sstables) {
+                    auto id = sstables::sstable_id(utils::UUID(std::string_view(rjson::get<std::string>(sstable, "id"))));
+                    auto toc_name = rjson::get<std::string>(sstable, "toc_name");
+                    auto table_prefix = fmt::format("{}/{}", db::snapshot::sstables_location(loc.prefix), id);
+                    auto gen_info = sstables::parse_path(std::filesystem::path(toc_name), ks, cf);
+                    if (!gen_info) {
+                        snap_log.warn("Failed to parse {} {}. Skipping", id, toc_name);
+                        continue;
+                    }
+
+                    snap_log.debug("Processing sstable {} {}", id, toc_name);
+                    auto gen = (*gen_info).generation;
+                    auto ref_name = sstables::object_name(loc.bucket, table_prefix, sstables::object_storage_backup_ref_name(name, gen));
+
+                    // TODO: backup should use same naming/layout as object storage backed. I.e. no gen in file names
+                    if (!co_await client->object_exists(ref_name, as)) {
+                        // If there is no reference from our backup to this sstable, we should not process or try
+                        // to delete it. Any deletion of dangling objects should be left to other devices.
+                        snap_log.debug("{} sstable {} {} has no reference from backup {}. Ignoring...", loc, id, toc_name, name);
+                        // already gone? 
+                        continue;
+                    }
+
+                    // Ok, do this manually. Once we're synced with object storage we can use storage.hh:s routines.
+                    co_await client->delete_object(ref_name, as);
+
+                    auto l = client->make_object_lister(loc.bucket, table_prefix, [&](const fs::path& path, const directory_entry& entry) {
+                        return true;
+                    });
+
+                    auto n = to_delete.size();
+
+                    co_await with_closeable(std::move(l), [&] (this auto, abstract_lister& lister) -> future<> {
+                        while (auto entry = co_await lister.get()) {
+                            std::string_view ename = entry->name;
+                            while (!ename.empty() && ename.starts_with("/")) {
+                                ename.remove_prefix(1);
+                            }
+                            if (ename.starts_with("refs/")) {
+                                snap_log.debug("{} sstable {} {} still has references. Leaving in place", loc, id, toc_name);
+                                // drop our entries from deletion.
+                                to_delete.resize(n);
+                                break;
+                            }
+                            to_delete.emplace_back(table_prefix + "/" + ename);
+                        }
+                    });
+                }
+            } catch (std::out_of_range&) {
+            }
+            to_delete.emplace_back(manifest.object());
+        }, as);
+
+        if (!to_delete.empty()) {
+            snap_log.debug("Deleting {} objects from {} - {}.", to_delete.size(), loc, to_delete);
+            co_await client->delete_objects(loc.bucket, to_delete, as);
+        }
+    });
+}

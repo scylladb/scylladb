@@ -452,6 +452,15 @@ snapshot_ctl::list_global_backups(std::vector<snapshot_dc_location> locations, s
 }
 
 future<>
+snapshot_ctl::remove_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag) {
+    co_await with_gate(_ops, [&]() -> future<> {
+        co_await coroutine::switch_to(_config.backup_sched_group);
+        snap_log.info("Remove backups at {} (snapshot = {}, tables = {})", locations, tag.empty() ? "any" : tag, requested.empty() ? std::unordered_multimap<sstring, sstring>{{"*","*"}} : requested);
+        co_await snapshot::remove_backups(_storage_manager.container().local(), std::move(tag), std::move(requested), std::move(locations));
+    });
+}
+
+future<>
 snapshot_ctl::backup_sstables(table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move) {
     // Backups are created and run on shard 0
     if (this_shard_id() != 0) {

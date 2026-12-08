@@ -37,6 +37,7 @@ from test.pylib.rest_client import HTTPError
 from test.cluster.tasks.task_manager_client import TaskManagerClient
 from test.cluster.util import wait_for_token_ring_and_group0_consistency
 from test.cqlpy import nodetool
+from botocore.exceptions import ClientError
 import statistics
 
 logger = logging.getLogger(__name__)
@@ -2983,6 +2984,70 @@ async def test_list_cluster_snapshot_backup_multi_snapshots(manager: ScyllaClust
     Tests several cluster snapshot backups can be listed via API
     """
     await do_test_snapshot_on_all_nodes(manager, partial(run_and_list_cluster_backup_multi, object_storage, 'washandgo'), object_storage)
+
+async def run_and_remove_cluster_backup(object_storage, prefix: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
+    manifest = await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers)
+
+    await manager.api.remove_cluster_backup(servers[0].ip_addr, ks, object_storage.address, object_storage.bucket_name, prefix, [cf], snapshot_name)
+    objects = set(os.path.basename(o.key) for o in
+                  object_storage.get_resource().Bucket(object_storage.bucket_name).
+                  objects.filter(Prefix=f"{prefix}/sstables"))
+
+    # every sstable the manifest names must have been dropped
+    assert [] == [sst for sst in manifest.get('sstables', []) if sst['toc_name'] in objects]
+
+    with pytest.raises(ClientError):
+        object_storage.get_resource().Bucket(object_storage.bucket_name).Object(f"{prefix}/snapshots/{ks}/{cf}/{snapshot_name}/manifest.json").get()
+
+
+@pytest.mark.asyncio
+async def test_remove_cluster_snapshot_backup(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests a cluster snapshot backup can be removed via API
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_and_remove_cluster_backup, object_storage, 'mrbond'), object_storage)
+
+async def run_and_remove_cluster_backups(object_storage, prefix: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
+    snapshot_name2 = snapshot_name + '_apa'
+    manifest1 = await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers)
+    # this will auto-create a second snapshot
+    manifest2 = await run_cluster_backup(object_storage, prefix, manager, snapshot_name2, ks, cf, servers)
+
+    await manager.api.remove_cluster_backup(servers[0].ip_addr, ks, object_storage.address, object_storage.bucket_name, prefix, [cf], snapshot_name)
+    objects = set(os.path.basename(o.key) for o in
+                  object_storage.get_resource().Bucket(object_storage.bucket_name).
+                  objects.filter(Prefix=f"{prefix}/sstables"))
+
+    # all the tables of second backup should still be there. all manifest1 should also be there, since we added no
+    # new data. But testing of that is done in other test
+    assert manifest2.get('sstables', []) == [sst for sst in manifest2.get('sstables', []) if sst['toc_name'] in objects]
+
+    with pytest.raises(ClientError):
+        object_storage.get_resource().Bucket(object_storage.bucket_name).Object(f"{prefix}/snapshots/{ks}/{cf}/{snapshot_name}/manifest.json").get()
+
+    snapshot_name3 = snapshot_name + '_banarne'
+    manifest3 = await run_cluster_backup(object_storage, prefix, manager, snapshot_name3, ks, cf, servers)
+
+    await manager.api.remove_cluster_backup(servers[0].ip_addr, ks, object_storage.address, object_storage.bucket_name, prefix, [cf], snapshot_name2)
+    await manager.api.remove_cluster_backup(servers[0].ip_addr, ks, object_storage.address, object_storage.bucket_name, prefix, [cf], snapshot_name3)
+
+    objects = set(os.path.basename(o.key) for o in
+                  object_storage.get_resource().Bucket(object_storage.bucket_name).
+                  objects.filter(Prefix=f"{prefix}/sstables"))
+    assert [] == [sst for sst in manifest2.get('sstables', []) if sst['toc_name'] in objects]
+    assert [] == [sst for sst in manifest3.get('sstables', []) if sst['toc_name'] in objects]
+
+    with pytest.raises(ClientError):
+        object_storage.get_resource().Bucket(object_storage.bucket_name).Object(f"{prefix}/snapshots/{ks}/{cf}/{snapshot_name2}/manifest.json").get()
+    with pytest.raises(ClientError):
+        object_storage.get_resource().Bucket(object_storage.bucket_name).Object(f"{prefix}/snapshots/{ks}/{cf}/{snapshot_name3}/manifest.json").get()
+
+@pytest.mark.asyncio
+async def test_remove_multiple_cluster_snapshot_backups(manager: ScyllaClusterManager, object_storage):#
+    """
+    Tests several cluster snapshot backup can be removed via API at once
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_and_remove_cluster_backups, object_storage, 'moneypenny'), object_storage)
 
 
 async def test_cluster_backup_holds_its_own_references(manager: ScyllaClusterManager, object_storage):

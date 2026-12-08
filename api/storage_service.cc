@@ -1999,6 +1999,19 @@ void set_snapshot(http_context& ctx, routes& r, sharded<db::snapshot_ctl>& snap_
         };
         co_return json::json_return_type(std::move(writer));
     });
+    ss::remove_global_backup.set(r, [&snap_ctl] (std::unique_ptr<http::request> req) -> future<json::json_return_type> {
+        auto snapshot_name = req->get_query_param("snapshot");
+        // for now, enforce stating snapshot tag. This should already be enforced, but double
+        // check the API handler.
+        if (snapshot_name.empty()) {
+            throw httpd::bad_param_exception("Missing required parameter \"snapshot\"");
+        }
+
+        auto [ks_tables, locations] = co_await parse_cluster_snapshot_tables_and_locations(*req);
+        auto& ctl = snap_ctl.local();
+        co_await ctl.remove_global_backups(std::move(locations), std::move(ks_tables), std::move(snapshot_name));
+        co_return json_void();
+    });
 
     cf::get_true_snapshots_size.set(r, [&snap_ctl] (std::unique_ptr<http::request> req) {
         auto [ks, cf] = parse_fully_qualified_cf_name(req->get_path_param("name"));
@@ -2026,6 +2039,7 @@ void unset_snapshot(http_context& ctx, routes& r) {
     ss::decommission.unset(r);
     ss::start_global_backup.unset(r);
     ss::list_global_backup.unset(r);
+    ss::remove_global_backup.unset(r);
 }
 
 }

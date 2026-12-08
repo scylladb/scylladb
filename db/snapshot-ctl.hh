@@ -155,6 +155,9 @@ public:
     future<std::vector<db::snapshot::backup_location_info>>
     list_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring>, sstring tag);
 
+    future<>
+    remove_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring>, sstring tag);
+
     future<> disable_all_operations();
 
     // Must be called on shard 0
