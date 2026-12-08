@@ -30,9 +30,10 @@ jobs:
     # Run on:
     # 1. PR events (opened/reopened/synchronize/ready_for_review) for non-draft PRs
     # 2. PR unlabeled event when 'conflicts' label is removed
-    # 3. issue_comment event when a non-bot org member comments an @scylladbbot
-    #    command: 'trigger-ci', 'trigger-thin-ci' (thin CI on a draft PR),
-    #    'trigger-failed' (re-run what the last full CI did not pass) or 'help'
+    # 3. issue_comment event when a non-bot org member comments a command:
+    #    '/trigger-ci', '/trigger-thin-ci' (thin CI on a draft PR),
+    #    '/trigger-failed' (re-run what the last full CI did not pass) or '/help'.
+    #    The old '@scylladbbot <cmd>' form is still accepted for now.
     # 4. workflow_dispatch (manual trigger for testing, and conflict_reminder.yaml
     #    after it removes a stale 'conflicts' label, since a label removed with
     #    GITHUB_TOKEN starts no 'unlabeled' run)
@@ -40,7 +41,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request_target' && github.event.action != 'unlabeled' && !github.event.pull_request.draft) ||
       (github.event_name == 'pull_request_target' && github.event.action == 'unlabeled' && github.event.label.name == 'conflicts') ||
-      (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.login != 'scylladbbot')
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.login != 'scylladbbot' && github.event.comment.user.login != 'scylladb-releng-agent[bot]')
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 30
     permissions:
@@ -100,16 +101,17 @@ jobs:
             done
           }
 
-          # Reply on a PR as scylladbbot (needs BOT_TOKEN in the step env).
+          # Reply on a PR as the scylladb-releng-agent app (needs APP_TOKEN in
+          # the step env).
           # Usage: post_bot_reply <repo> <pr-number> <body>
           post_bot_reply() {
             # Without a token gh fails with an auth error that has no HTTP code,
             # which gh_api_retry would retry as transient
-            if [ -z "$BOT_TOKEN" ]; then
-              echo "::warning::No bot token, not posting reply on $1#$2"
+            if [ -z "$APP_TOKEN" ]; then
+              echo "::warning::No app token, not posting reply on $1#$2"
               return 0
             fi
-            GH_TOKEN="$BOT_TOKEN" gh_api_retry "repos/$1/issues/$2/comments" -f body="$3" --silent \
+            GH_TOKEN="$APP_TOKEN" gh_api_retry "repos/$1/issues/$2/comments" -f body="$3" --silent \
               || echo "::warning::Failed to post reply on $1#$2"
           }
           RETRY_EOF
@@ -130,57 +132,117 @@ jobs:
             exit 0
           fi
 
-          # Strip quoted lines and check for trigger keywords.
+          # Strip quoted lines and fenced code blocks (``` or ~~~), so a command
+          # quoted or shown as an example does not run, then check for trigger
+          # keywords. As GitHub renders it, a block closes only on a fence of the
+          # same character, at least as long as the opening one, with nothing
+          # after it, and an unclosed block runs to the end of the comment.
           # `|| true` because grep exits non-zero when every line is quoted
           # (no lines left), which would otherwise fail the step under `bash -e`.
-          CLEAN_BODY=$(echo "$COMMENT_BODY" | grep -v '^[[:space:]]*>' || true)
+          CLEAN_BODY=$(echo "$COMMENT_BODY" | grep -v '^[[:space:]]*>' | awk '
+            { line = $0; sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line) }
+            fence == "" {
+              if (match(line, /^(```+|~~~+)/)) { fence = substr(line, 1, RLENGTH); next }
+              print
+              next
+            }
+            substr(line, 1, 1) == substr(fence, 1, 1) && length(line) >= length(fence) && (line ~ /^`+$/ || line ~ /^~+$/) { fence = "" }
+          ' || true)
 
-          # Supported commands:
-          #   @scylladbbot trigger-thin-ci - thin CI on a draft PR
-          #   @scylladbbot trigger-failed  - re-run only what the last full CI did not pass
-          #   @scylladbbot help            - list the available commands
-          #   @scylladbbot trigger-ci      - full CI (loosely matched, as before)
-          # 'run-for-draft', the old name of 'trigger-thin-ci', is still
-          # accepted but no longer advertised.
+          # Supported commands, at the start of a comment line:
+          #   /trigger-thin-ci - thin CI on a draft PR
+          #   /trigger-failed  - re-run only what the last full CI did not pass
+          #   /help            - list the available commands
+          #   /trigger-ci      - full CI
+          # None of them clashes with GitHub's built-in slash commands
+          # (/code, /details, /table, /template, /saved-replies).
+          # The old '@scylladbbot <cmd>' form is still accepted during the
+          # transition ('trigger-ci' loosely matched, as before), and its reply
+          # points to the new form. 'run-for-draft', the old name of
+          # 'trigger-thin-ci', is accepted only in the old form.
           # 'valid' means "go on and trigger CI"; 'command' tells the later
-          # steps which command was requested.
-          if echo "$CLEAN_BODY" | grep -qiE '@scylladbbot[[:space:]]+(trigger-thin-ci|run-for-draft)\b'; then
-            echo "command=trigger-thin-ci" >> "$GITHUB_OUTPUT"
-            echo "valid=true" >> "$GITHUB_OUTPUT"
+          # steps which command was requested; 'legacy' that the old form was used.
+          SLASH='^[[:space:]]*/'
+          END='([[:space:]]|$)'
+          LEGACY=false
+          if echo "$CLEAN_BODY" | grep -qiE "${SLASH}trigger-thin-ci${END}"; then
+            COMMAND=trigger-thin-ci
+          elif echo "$CLEAN_BODY" | grep -qiE "${SLASH}trigger-failed${END}"; then
+            COMMAND=trigger-failed
+          elif echo "$CLEAN_BODY" | grep -qiE "${SLASH}help${END}"; then
+            COMMAND=help
+          elif echo "$CLEAN_BODY" | grep -qiE "${SLASH}trigger-ci${END}"; then
+            COMMAND=trigger-ci
+          elif echo "$CLEAN_BODY" | grep -qiE '@scylladbbot[[:space:]]+(trigger-thin-ci|run-for-draft)\b'; then
+            COMMAND=trigger-thin-ci; LEGACY=true
           elif echo "$CLEAN_BODY" | grep -qiE '@scylladbbot[[:space:]]+trigger-failed\b'; then
-            echo "command=trigger-failed" >> "$GITHUB_OUTPUT"
-            echo "valid=true" >> "$GITHUB_OUTPUT"
+            COMMAND=trigger-failed; LEGACY=true
           elif echo "$CLEAN_BODY" | grep -qiE '@scylladbbot[[:space:]]+/?help\b'; then
-            echo "command=help" >> "$GITHUB_OUTPUT"
-            echo "valid=false" >> "$GITHUB_OUTPUT"
+            COMMAND=help; LEGACY=true
           elif echo "$CLEAN_BODY" | grep -qi '@scylladbbot' && echo "$CLEAN_BODY" | grep -qi 'trigger-ci'; then
-            echo "command=trigger-ci" >> "$GITHUB_OUTPUT"
-            echo "valid=true" >> "$GITHUB_OUTPUT"
+            COMMAND=trigger-ci; LEGACY=true
           else
             echo "valid=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "command=$COMMAND" >> "$GITHUB_OUTPUT"
+          echo "legacy=$LEGACY" >> "$GITHUB_OUTPUT"
+          if [ "$COMMAND" = "help" ]; then
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Replies to comment commands and the CI skip comment on
+      # commit-message-only pushes are posted as the scylladb-releng-agent app.
+      # Only those post, so don't mint a token for other events or for comments
+      # that hold no command.
+      - name: Create GitHub App token
+        id: app-token
+        if: steps.comment-check.outputs.command != '' || github.event.action == 'synchronize'
+        continue-on-error: true  # no token means no reply, not a failed run
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BACKPORT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BACKPORT_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+
+      - name: Point the old command form to the new one
+        if: github.event_name == 'issue_comment' && steps.comment-check.outputs.legacy == 'true' && steps.comment-check.outputs.command != 'help'
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          ACTOR: ${{ github.event.comment.user.login }}
+          COMMAND: ${{ steps.comment-check.outputs.command }}
+        shell: bash
+        run: |
+          post_bot_reply "$PR_REPO" "$PR_NUMBER" \
+            "@${ACTOR} \`@scylladbbot ${COMMAND}\` still works, but please use \`/${COMMAND}\` from now on."
 
       - name: Reply to help command
         if: github.event_name == 'issue_comment' && steps.comment-check.outputs.command == 'help'
         env:
-          # Reply as scylladbbot rather than github-actions[bot]. Its own
-          # comments are excluded by the job-level 'if', so the command list
-          # in this reply cannot re-trigger the workflow.
-          BOT_TOKEN: ${{ secrets.AUTO_BACKPORT_TOKEN }}
+          # Reply as the scylladb-releng-agent app rather than
+          # github-actions[bot]. Its own comments are excluded by the job-level
+          # 'if', so the command list in this reply cannot re-trigger the workflow.
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.issue.number }}
           ACTOR: ${{ github.event.comment.user.login }}
         shell: bash
         run: |
           BODY=$(cat << 'HELP_EOF'
-          Available `@scylladbbot` commands (scylladb org members only):
+          Available commands (scylladb org members only), at the start of a comment line:
 
           | Command | Description |
           |---------|-------------|
-          | `@scylladbbot trigger-ci` | Trigger a full CI run for this PR. |
-          | `@scylladbbot trigger-thin-ci` | Trigger a thin CI run (dev-mode build + unit tests, no dtest or artifact tests) for a **draft** PR. Runs once per comment; comment again after pushing new changes. |
-          | `@scylladbbot trigger-failed` | Re-run only what the PR's last full CI run did not pass: its failed stages and the ones that never ran after them. Runs full CI instead when the code changed since that run or its failure may be caused by the PR. |
-          | `@scylladbbot help` | Show this message. |
+          | `/trigger-ci` | Trigger a full CI run for this PR. |
+          | `/trigger-thin-ci` | Trigger a thin CI run (dev-mode build + unit tests, no dtest or artifact tests) for a **draft** PR. Runs once per comment; comment again after pushing new changes. |
+          | `/trigger-failed` | Re-run only what the PR's last full CI run did not pass: its failed stages and the ones that never ran after them. Runs full CI instead when the code changed since that run or its failure may be caused by the PR. |
+          | `/help` | Show this message. |
+
+          The old `@scylladbbot <command>` form still works for now, but is deprecated.
           HELP_EOF
           )
           post_bot_reply "$PR_REPO" "$PR_NUMBER" "@${ACTOR} ${BODY}"
@@ -206,10 +268,9 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           COMMENT_COMMAND: ${{ steps.comment-check.outputs.command }}
           COMMENT_ACTOR: ${{ github.event.comment.user.login }}
-          # Replies to @scylladbbot commands and the CI skip comment on
-          # commit-message-only pushes are posted as scylladbbot; only those
-          # events post, so don't expose the token to other events
-          BOT_TOKEN: ${{ (github.event_name == 'issue_comment' || github.event.action == 'synchronize') && secrets.AUTO_BACKPORT_TOKEN || '' }}
+          # Replies to comment commands and the CI skip comment on
+          # commit-message-only pushes; the token is only created for those events
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           # Read the previous head's CI build state on commit-message-only pushes
           JENKINS_USER: ${{ secrets.JENKINS_USERNAME }}
           JENKINS_API_TOKEN: ${{ secrets.JENKINS_TOKEN }}
@@ -248,37 +309,37 @@ jobs:
             PR_URL="$PR_URL_FROM_EVENT"
           fi
 
-          # '@scylladbbot trigger-thin-ci' only makes sense on a draft PR; point
+          # '/trigger-thin-ci' only makes sense on a draft PR; point
           # the commenter at 'trigger-ci' instead of silently doing nothing.
           if [ "$EVENT_NAME" = "issue_comment" ] && [ "$COMMENT_COMMAND" = "trigger-thin-ci" ] && [ "$PR_DRAFT" != "true" ]; then
-            echo "::warning::PR #$PR_NUMBER is not a draft; ignoring '@scylladbbot trigger-thin-ci'"
+            echo "::warning::PR #$PR_NUMBER is not a draft; ignoring '/trigger-thin-ci'"
             post_bot_reply "$PR_REPO" "$PR_NUMBER" \
-              "@${COMMENT_ACTOR} this PR is not a draft, so \`trigger-thin-ci\` does not apply. Use \`@scylladbbot trigger-ci\` to run full CI."
+              "@${COMMENT_ACTOR} this PR is not a draft, so \`trigger-thin-ci\` does not apply. Use \`/trigger-ci\` to run full CI."
             echo "should_continue=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           # 'trigger-failed' re-runs a full CI run, which a draft PR does not get.
           if [ "$EVENT_NAME" = "issue_comment" ] && [ "$COMMENT_COMMAND" = "trigger-failed" ] && [ "$PR_DRAFT" = "true" ]; then
-            echo "::warning::PR #$PR_NUMBER is a draft; ignoring '@scylladbbot trigger-failed'"
+            echo "::warning::PR #$PR_NUMBER is a draft; ignoring '/trigger-failed'"
             post_bot_reply "$PR_REPO" "$PR_NUMBER" \
-              "@${COMMENT_ACTOR} this PR is a draft, so \`trigger-failed\` does not apply: it re-runs a full CI run. Use \`@scylladbbot trigger-thin-ci\` for a thin CI run, or mark the PR ready for review."
+              "@${COMMENT_ACTOR} this PR is a draft, so \`trigger-failed\` does not apply: it re-runs a full CI run. Use \`/trigger-thin-ci\` for a thin CI run, or mark the PR ready for review."
             echo "should_continue=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           # Draft PRs get no CI by default. They get a thin (dev-mode only) CI
-          # run when an org member comments '@scylladbbot trigger-thin-ci'.
+          # run when an org member comments '/trigger-thin-ci'.
           THIN_CI=false
           if [ "$PR_DRAFT" = "true" ]; then
             if [ "$EVENT_NAME" = "issue_comment" ] && [ "$COMMENT_COMMAND" = "trigger-thin-ci" ]; then
-              echo "PR #$PR_NUMBER is a draft and '@scylladbbot trigger-thin-ci' was requested, running thin CI"
+              echo "PR #$PR_NUMBER is a draft and '/trigger-thin-ci' was requested, running thin CI"
               THIN_CI=true
             else
               echo "::warning::PR #$PR_NUMBER is a draft, skipping CI trigger"
               if [ "$EVENT_NAME" = "issue_comment" ]; then
                 post_bot_reply "$PR_REPO" "$PR_NUMBER" \
-                  "@${COMMENT_ACTOR} this PR is a draft, so full CI was not triggered. Use \`@scylladbbot trigger-thin-ci\` for a thin CI run, or mark the PR ready for review."
+                  "@${COMMENT_ACTOR} this PR is a draft, so full CI was not triggered. Use \`/trigger-thin-ci\` for a thin CI run, or mark the PR ready for review."
               fi
               echo "should_continue=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -365,7 +426,7 @@ jobs:
                   done < <(jq -c '.[]' <<< "$JENKINS_STATUSES")
                   if [ "$COPY_FAILED" = "false" ]; then
                     post_bot_reply "$PR_REPO" "$PR_NUMBER" \
-                      "CI was not re-run for ${AFTER_SHA}: only the commit message changed since ${BEFORE_SHA} (same tree), which already passed CI ([build](${CI_BUILD})). Its results were copied to the new head. Use \`@scylladbbot trigger-ci\` to force a new run."
+                      "CI was not re-run for ${AFTER_SHA}: only the commit message changed since ${BEFORE_SHA} (same tree), which already passed CI ([build](${CI_BUILD})). Its results were copied to the new head. Use \`/trigger-ci\` to force a new run."
                     echo "should_continue=false" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
@@ -484,9 +545,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           COMMENT_COMMAND: ${{ steps.comment-check.outputs.command }}
           COMMENT_ACTOR: ${{ github.event.comment.user.login }}
-          # Replies to @scylladbbot commands are posted as scylladbbot; only
-          # comment events reply, so don't expose the token to other events
-          BOT_TOKEN: ${{ github.event_name == 'issue_comment' && secrets.AUTO_BACKPORT_TOKEN || '' }}
+          # Replies to comment commands; only comment events reply, so don't
+          # expose the token to other events
+          APP_TOKEN: ${{ github.event_name == 'issue_comment' && steps.app-token.outputs.token || '' }}
         run: |
           echo "Fetching PR #$PR_NUMBER details..."
           PR_JSON=$(gh_api_retry "repos/$PR_REPO/pulls/$PR_NUMBER")
@@ -649,12 +710,12 @@ jobs:
             fi
           fi
 
-          # Don't refuse an explicit '@scylladbbot trigger-ci'/'trigger-thin-ci' silently.
+          # Don't refuse an explicit '/trigger-ci'/'/trigger-thin-ci' silently.
           # Other events (push, ready_for_review, reopened, workflow_dispatch) are
           # intentionally silent beyond the log warnings above: there is no command to
           # answer, and a PR with real conflicts would get a comment on every push.
           if [ "$HAS_CONFLICTS" = "true" ] && [ "$EVENT_NAME" = "issue_comment" ]; then
-            RETRY_HINT="comment \`@scylladbbot ${COMMENT_COMMAND}\` again"
+            RETRY_HINT="comment \`/${COMMENT_COMMAND}\` again"
             case "$BLOCK_REASON" in
               conflicts)
                 # Thin CI runs only on draft PRs, which get no CI on push, so the
@@ -663,7 +724,7 @@ jobs:
                 # trusted contributor"), so don't promise it unconditionally.
                 if [ "$KEEP_LABEL" = "true" ]; then
                   # A push alone won't unblock it: the label stays until removed
-                  AFTER_PUSH="then remove the 'conflicts' label, which re-runs CI routing; if CI still does not start, comment \`@scylladbbot trigger-ci\`"
+                  AFTER_PUSH="then remove the 'conflicts' label, which re-runs CI routing; if CI still does not start, comment \`/trigger-ci\`"
                 elif [ "$COMMENT_COMMAND" = "trigger-thin-ci" ]; then
                   AFTER_PUSH="then $RETRY_HINT"
                 else
@@ -677,13 +738,13 @@ jobs:
                 # on its own for a trusted author; asking for a comment as well would
                 # start CI twice. After that the PR is no longer a draft, so point at
                 # 'trigger-ci' rather than the original command.
-                REPLY="CI was not triggered because this PR carries the 'conflicts' label, added by ${LABELER} (only a label added for merge conflicts reported by GitHub is removed automatically). Once the conflicts are resolved, remove the label, which re-runs CI routing (and marks a draft PR ready for review); if CI still does not start, comment \`@scylladbbot trigger-ci\`."
+                REPLY="CI was not triggered because this PR carries the 'conflicts' label, added by ${LABELER} (only a label added for merge conflicts reported by GitHub is removed automatically). Once the conflicts are resolved, remove the label, which re-runs CI routing (and marks a draft PR ready for review); if CI still does not start, comment \`/trigger-ci\`."
                 ;;
               labeler-lookup-failed)
                 REPLY="CI was not triggered: GitHub reports no merge conflicts, but looking up who added the 'conflicts' label failed, so it was not removed (see the workflow log). Please ${RETRY_HINT} to retry, or remove the label if the conflicts are resolved."
                 ;;
               unknown-labeler)
-                REPLY="CI was not triggered: GitHub reports no merge conflicts, but no event records who added the 'conflicts' label, so it was not removed automatically (it may have been added for a reason GitHub cannot see, such as committed conflict markers). If that reason no longer applies, remove the label, which re-runs CI routing (and marks a draft PR ready for review); if CI still does not start, comment \`@scylladbbot trigger-ci\`."
+                REPLY="CI was not triggered: GitHub reports no merge conflicts, but no event records who added the 'conflicts' label, so it was not removed automatically (it may have been added for a reason GitHub cannot see, such as committed conflict markers). If that reason no longer applies, remove the label, which re-runs CI routing (and marks a draft PR ready for review); if CI still does not start, comment \`/trigger-ci\`."
                 ;;
               remove-failed)
                 REPLY="CI was not triggered: GitHub reports no merge conflicts, but the stale 'conflicts' label could not be cleared (see the workflow log). Please ${RETRY_HINT} to retry, or remove the label if the conflicts are resolved."
@@ -902,7 +963,7 @@ jobs:
           COMMENT_ACTOR: ${{ github.event.comment.user.login }}
           # Only a 'trigger-failed' comment replies here, so don't expose the
           # token to other events
-          BOT_TOKEN: ${{ github.event_name == 'issue_comment' && secrets.AUTO_BACKPORT_TOKEN || '' }}
+          APP_TOKEN: ${{ github.event_name == 'issue_comment' && steps.app-token.outputs.token || '' }}
         run: |
           TARGET_FOLDER="${{ steps.target-folder.outputs.folder }}"
           RUN_DTEST="${{ steps.required-checks.outputs.dtest_required }}"
@@ -941,7 +1002,7 @@ jobs:
             if ! jq -e 'any(.property[]?.parameterDefinitions[]?; .name == "RERUN_FAILED")' <<< "$JOB_PARAMS" >/dev/null 2>&1; then
               echo "::warning::$JOB_PATH has no RERUN_FAILED parameter (or Jenkins could not be read); not triggering CI"
               post_bot_reply "$PR_REPO" "$PR_NUMBER" \
-                "@${COMMENT_ACTOR} \`trigger-failed\` is not available for this PR's CI job ($TARGET_FOLDER/scylla-ci), or Jenkins could not be reached. Use \`@scylladbbot trigger-ci\` to run full CI."
+                "@${COMMENT_ACTOR} \`trigger-failed\` is not available for this PR's CI job ($TARGET_FOLDER/scylla-ci), or Jenkins could not be reached. Use \`/trigger-ci\` to run full CI."
               exit 0
             fi
             RERUN_ARGS=(--data-urlencode "RERUN_FAILED=true")
