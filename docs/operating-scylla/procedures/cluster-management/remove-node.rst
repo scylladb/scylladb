@@ -78,15 +78,20 @@ command providing the Host ID of the node you are removing. See :doc:`nodetool r
    nodetool removenode 675ed9f4-6564-6dbd-ca08-43fddce952de
 
 The ``nodetool removenode`` command notifies other nodes that the token range it owns needs to be moved and
-the nodes should redistribute the data using streaming. Using the command does not guarantee the consistency of the rebalanced data if
-stream sources do not have the most recent data. In addition, if some nodes are unavailable or another error occurs,
-the ``nodetool removenode`` operation will fail. To ensure successful operation and preserve consistency among replicas, you should:
+the nodes should redistribute the data. By default, the data is redistributed with
+:doc:`Repair Based Node Operations (RBNO) <repair-based-node-operation>`, so you do not need to run repair
+before or after ``nodetool removenode``.
+
+If some nodes are unavailable or another error occurs, the ``nodetool removenode`` operation will fail.
+To ensure successful operation and preserve consistency among replicas, you should:
 
 * Make sure the status of all other nodes in the cluster is Up Normal (UN). If one or more nodes are unavailable, see :doc:`nodetool removenode </operating-scylla/nodetool-commands/removenode>` for instructions.
-* Run a full cluster repair **before** ``nodetool removenode``, so all existing replicas have the most up-to-date data.
-* In the case of node failures during the ``removenode`` operation, re-run repair before running
-  ``nodetool removenode`` (not required when :doc:`Repair Based Node Operations (RBNO) <repair-based-node-operation>` for ``removenode`` 
-  is enabled).
+* If RBNO for ``removenode`` is disabled, the data is redistributed using streaming, which does not guarantee
+  the consistency of the rebalanced data if stream sources do not have the most recent data. In this case:
+
+  * Run a full cluster repair **before** ``nodetool removenode``, so all existing replicas have the most up-to-date data.
+  * In the case of node failures during the ``removenode`` operation, re-run repair before running
+    ``nodetool removenode`` again.
 
 Additional Information
 ----------------------
