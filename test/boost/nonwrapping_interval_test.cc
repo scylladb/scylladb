@@ -9,6 +9,7 @@
 #define BOOST_TEST_MODULE core
 
 #include <boost/test/unit_test.hpp>
+#include <limits>
 #include <boost/icl/interval.hpp>
 #include <boost/icl/interval_map.hpp>
 #include <fmt/ranges.h>
@@ -28,6 +29,28 @@ bool includes_token(const schema& s, const dht::partition_range& r, const dht::t
 
     return !r.before(dht::ring_position(tok, dht::ring_position::token_bound::end), cmp)
         && !r.after(dht::ring_position(tok, dht::ring_position::token_bound::start), cmp);
+}
+
+
+// An interval of a trivially destructible type can be built and queried in a constant
+// expression, e.g. to check a default against its valid range at build time.
+namespace {
+constexpr auto compare_ints = [] (int a, int b) { return a <=> b; };
+constexpr auto half_open = interval<int>::make({0, false}, {10});
+static_assert(!half_open.contains(0, compare_ints));
+static_assert(half_open.contains(1, compare_ints));
+static_assert(half_open.contains(10, compare_ints));
+static_assert(!half_open.contains(11, compare_ints));
+static_assert(half_open.start() && !half_open.start()->is_inclusive() && half_open.start()->value() == 0);
+static_assert(half_open.end() && half_open.end()->is_inclusive() && half_open.end()->value() == 10);
+constexpr auto non_negative = interval<int>::make_starting_with({0});
+static_assert(!non_negative.contains(-1, compare_ints));
+static_assert(non_negative.contains(std::numeric_limits<int>::max(), compare_ints));
+static_assert(!non_negative.end());
+static_assert(interval<int>::make_ending_with({0, false}).contains(-1, compare_ints));
+static_assert(!interval<int>::make_ending_with({0, false}).contains(0, compare_ints));
+static_assert(interval<int>::make_singular(3).contains(3, compare_ints));
+static_assert(interval<int>::make_open_ended_both_sides().contains(3, compare_ints));
 }
 
 BOOST_AUTO_TEST_CASE(test_range_with_positions_within_the_same_token) {
