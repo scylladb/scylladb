@@ -66,6 +66,20 @@ The ScyllaDB ports are detailed in the table below. For ScyllaDB Manager ports, 
 
 
 
+Limit the Request Rate per Partition
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A client that sends too many requests to a single partition, whether by mistake or as part
+of a denial-of-service attack, can overload the replicas that own that partition.
+To protect your cluster, set the ``per_partition_rate_limit`` table option. It limits the rate
+of reads and writes to each partition of a table. When the rate of requests exceeds the limit,
+ScyllaDB rejects some of them. Rejected requests are less costly, which helps reduce the overload.
+
+The limit is not precise: the actual rate of accepted requests may be higher, up to a factor of
+the keyspace's replication factor. Use it as an overload protection feature, not to enforce exact limits.
+
+See `Per-partition rate limit <https://docs.scylladb.com/stable/cql/cql-extensions.html#per-partition-rate-limit>`_.
+
 Audit System Activity
 ~~~~~~~~~~~~~~~~~~~~~
 Using the :doc:`auditing feature</operating-scylla/security/auditing/>` allows the administrator to know “who did / looked at / changed what and when.” It also allows logging some or all the activities a user performs on the ScyllaDB cluster.
