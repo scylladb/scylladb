@@ -1956,7 +1956,9 @@ db::config::config(std::shared_ptr<db::extensions> exts)
             "When the option is on, CREATE STATEMENT expands numeric rfs to rack lists "
             "and ALTER STATEMENT is allowed only when rack lists are used in all DCs."
             "Additionally, if there are existing tablet keyspaces with numeric rf in any DC "
-            "attempting to start a node with this option ON will fail.")
+            "attempting to start a node with this option ON will fail. "
+            "DEPRECATED. Once every node supports the enforce_rack_list cluster config option, the cluster value "
+            "applies and this one is ignored. Use ALTER CLUSTER WITH enforce_rack_list = true instead.")
     , ignore_rack_list_violations_at_startup(this, "ignore_rack_list_violations_at_startup", liveness::MustRestart, value_status::Used, false,
             "When enforce_rack_list is on and a tablet keyspace has a numeric replication factor, log a warning "
             "instead of refusing to start, so that the keyspace can be converted to rack lists. Remove the option afterwards.")

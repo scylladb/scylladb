@@ -14,7 +14,11 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/sstring.hh>
 
+#include "mutation/timestamp.hh"
 #include "seastarx.hh"
+#include "utils/chunked_vector.hh"
+
+class mutation;
 
 namespace cql3 {
 class query_processor;
@@ -49,5 +53,8 @@ future<bool> committed_value(cql3::query_processor& qp);
 // guard. The manager applies a stored value in the background, so this can lag behind
 // committed_value().
 bool applied_value(const replica::database& db, const cluster_config_manager& manager);
+
+// The mutations that store `value`, as ALTER CLUSTER does.
+future<utils::chunked_vector<mutation>> make_store_mutations(cql3::query_processor& qp, bool value, api::timestamp_type ts);
 
 }

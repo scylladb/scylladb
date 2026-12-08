@@ -50,6 +50,7 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/storage.hh"
 #include "db/config.hh"
+#include "db/cluster_config_registry.hh"
 #include "db/enforce_rack_list.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/schema_tables.hh"
@@ -2099,7 +2100,21 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         topology_mutation_builder builder(guard.write_timestamp());
         builder.add_enabled_features(features_to_enable);
         auto reason = ::format("enabling features: {}", features_to_enable);
-        co_await update_topology_state(std::move(guard), {builder.build()}, reason);
+
+        // An existing cluster gets enforce_rack_list = false, the old default, in the same command
+        // that enables the option's feature, so that a later change of the default does not apply to it.
+        auto& qp = _sys_ks.query_processor();
+        const auto enforce_rack_list_feature = db::cluster_config_registry::feature_name(db::cluster_config_registry::option_name::enforce_rack_list);
+        if (features_to_enable.contains(enforce_rack_list_feature) && !co_await db::enforce_rack_list::stored_value(qp)) {
+            utils::chunked_vector<canonical_mutation> updates;
+            updates.emplace_back(builder.build());
+            for (auto& m : co_await db::enforce_rack_list::make_store_mutations(qp, false, guard.write_timestamp())) {
+                updates.emplace_back(m);
+            }
+            co_await update_topology_state_with_mixed_change(std::move(guard), std::move(updates), reason + ", enforce_rack_list = false");
+        } else {
+            co_await update_topology_state(std::move(guard), {builder.build()}, reason);
+        }
 
         rtlogger.info("enabled features: {}", features_to_enable);
     }

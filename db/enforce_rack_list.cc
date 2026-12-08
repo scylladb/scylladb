@@ -21,7 +21,10 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
 #include "replica/database.hh"
+#include "service/client_state.hh"
+#include "service/query_state.hh"
 #include "service/storage_proxy.hh"
+#include "service_permit.hh"
 
 namespace db::enforce_rack_list {
 
@@ -70,6 +73,16 @@ bool applied_value(const replica::database& db, const cluster_config_manager& ma
     }
     const auto value = manager.resolve_config(registry_option().name, {});
     return value ? cluster_config_registry::to_boolean(registry_option(), value) : yaml_value;
+}
+
+future<utils::chunked_vector<mutation>> make_store_mutations(cql3::query_processor& qp, bool value, api::timestamp_type ts) {
+    service::query_state query_state(service::client_state::for_internal_calls(), empty_service_permit());
+    co_return co_await qp.get_mutations_internal(
+            format("UPDATE system_schema.{} SET configs[?] = ? WHERE cluster_name = '{}'",
+                    schema_tables::SCYLLA_CLUSTERS, schema_tables::CLUSTER_CONFIG_SINGLETON_KEY),
+            query_state, ts,
+            {data_value(sstring(registry_option().name)),
+             data_value(cluster_config_registry::canonicalize_value(registry_option(), value ? "true" : "false"))});
 }
 
 }

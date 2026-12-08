@@ -12,18 +12,43 @@ from cassandra.protocol import InvalidRequest  # type: ignore # pylint: disable=
 from test.cluster.util import CLUSTER_CONFIGS_QUERY, get_replication, get_topology_coordinator, wait_for_config_map_value_on_hosts
 from test.pylib.rest_client import HTTPError, inject_error_one_shot
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.util import wait_for
+from test.pylib.util import wait_for, wait_for_feature
 
 
 # test.py enables rf_rack_valid_keyspaces, which also turns a numeric replication factor into a
 # rack list. Disable it, so that only enforce_rack_list decides.
 YAML_FALSE = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
+YAML_TRUE = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": True}
 RACK1 = {"dc": "dc1", "rack": "rack1"}
+THREE_RACKS = [{"dc": "dc1", "rack": f"rack{i}"} for i in (1, 2, 3)]
+FEATURE = "CLUSTER_CONFIG_ENFORCE_RACK_LIST"
 
 
 def create_keyspace(name: str, rf: int) -> str:
     return (f"CREATE KEYSPACE {name} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {rf}}}"
             " AND tablets = {'enabled': true}")
+
+
+def to_rack_list(name: str, racks: list[str]) -> str:
+    return f"ALTER KEYSPACE {name} WITH replication = {{'class': 'NetworkTopologyStrategy', 'dc1': {racks}}}"
+
+
+def old_version(suppressed_features: str) -> dict:
+    """Config that makes a node act like a version without the given features (separated by ';')."""
+    return {"error_injections_at_startup": [{"name": "suppress_features", "value": suppressed_features}]}
+
+
+async def finish_upgrade(manager: ScyllaClusterManager, servers):
+    """Restart every node as the new version and wait until the cluster has the option."""
+    for server in servers:
+        await manager.server_update_config(server.server_id, "error_injections_at_startup", [])
+    await manager.rolling_restart(servers)
+    await manager.driver_connect()
+    cql, hosts = await manager.get_ready_cql(servers)
+    deadline = time.time() + 60
+    for host in hosts:
+        await wait_for_feature(FEATURE, cql, host, deadline)
+    return cql, hosts
 
 
 async def test_alter_cluster_enforce_rack_list(manager: ScyllaClusterManager) -> None:
@@ -169,3 +194,54 @@ async def test_ignore_rack_list_violations_at_startup(manager: ScyllaClusterMana
     assert get_replication(cql, "ks")["dc1"] == ["rack1"]
 
     await manager.server_restart(servers[2].server_id)
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.parametrize("suppressed_features", [FEATURE, f"CLUSTER_CONFIG;{FEATURE}"],
+                         ids=["without_option", "without_cluster_config"])
+async def test_upgraded_cluster_gets_false(manager: ScyllaClusterManager, suppressed_features: str) -> None:
+    """An existing cluster gets enforce_rack_list = false when its last node is upgraded, and
+    keeps its numeric keyspaces. ALTER CLUSTER turns enforcement on after the conversion.
+    The cluster may come from a version without the option, or without cluster config at all."""
+    servers = await manager.servers_add(3, config=YAML_FALSE | old_version(suppressed_features), property_file=THREE_RACKS)
+    cql, hosts = await manager.get_ready_cql(servers)
+
+    await cql.run_async(create_keyspace("ks_before", 2))
+    assert get_replication(cql, "ks_before")["dc1"] == "2"
+    with pytest.raises(InvalidRequest, match="not yet supported by this cluster"):
+        await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+
+    cql, hosts = await finish_upgrade(manager, servers)
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "false")
+    await cql.run_async(create_keyspace("ks_after", 2))
+    assert get_replication(cql, "ks_after")["dc1"] == "2"
+
+    with pytest.raises(InvalidRequest, match="keyspaces ks_after, ks_before use numeric replication factors"):
+        await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+    await cql.run_async(to_rack_list("ks_before", ["rack1", "rack2"]))
+    await cql.run_async(to_rack_list("ks_after", ["rack2", "rack3"]))
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+    await cql.run_async(create_keyspace("ks_enforced", 2))
+    assert len(get_replication(cql, "ks_enforced")["dc1"]) == 2
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+@pytest.mark.parametrize("suppressed_features", [FEATURE, f"CLUSTER_CONFIG;{FEATURE}"],
+                         ids=["without_option", "without_cluster_config"])
+async def test_upgrade_ignores_yaml_enforce_rack_list(manager: ScyllaClusterManager, suppressed_features: str) -> None:
+    """A cluster that enforced rack lists through scylla.yaml gets false like any other existing
+    cluster. Its nodes then start, and new nodes join, while a numeric keyspace exists.
+    No numeric keyspace exists at the upgrade, so only the upgrade can store false: a new
+    cluster would get true."""
+    servers = await manager.servers_add(3, config=YAML_TRUE | old_version(suppressed_features), property_file=THREE_RACKS)
+    cql, hosts = await manager.get_ready_cql(servers)
+    await cql.run_async(create_keyspace("ks_before", 2))
+    assert len(get_replication(cql, "ks_before")["dc1"]) == 2
+
+    cql, hosts = await finish_upgrade(manager, servers)
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "false")
+    await cql.run_async(create_keyspace("ks_numeric", 2))
+    assert get_replication(cql, "ks_numeric")["dc1"] == "2"
+
+    await manager.server_restart(servers[0].server_id)
+    await manager.server_add(config=YAML_TRUE, property_file=RACK1)
