@@ -23,6 +23,12 @@ Procedure
 
 .. include:: /rst_include/scylla-commands-start-index.rst
 
-5. Verify the node is up and has returned to the ScyllaDB cluster using :doc:`nodetool status </operating-scylla/nodetool-commands/status/>`.
+5. If CQL is enabled (``start_native_transport: true``, the default), wait until ScyllaDB starts listening for CQL client connections on the native transport port:
+   ``9042`` by default (``native_transport_port``), or ``9142`` if you use client-to-node encryption
+   on the SSL port (``native_transport_port_ssl``). You can verify that CQL is up with
+   :doc:`nodetool statusbinary </operating-scylla/nodetool-commands/statusbinary/>`, which returns ``running``.
 
-6. Repeat this procedure for all the relevant nodes in the cluster.
+6. Verify the node is up and has returned to the ScyllaDB cluster using :doc:`nodetool status </operating-scylla/nodetool-commands/status/>`.
+   The node status must be ``UN`` (Up and Normal).
+
+7. Repeat this procedure for all the relevant nodes in the cluster, one node at a time.
