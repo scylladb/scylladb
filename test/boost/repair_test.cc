@@ -352,6 +352,61 @@ SEASTAR_TEST_CASE(repair_rows_size_considers_external_memory) {
     });
 }
 
+static repair_hash_set make_hash_set(std::initializer_list<uint64_t> values) {
+    repair_hash_set ret;
+    for (auto v : values) {
+        ret.insert(repair_hash(v));
+    }
+    return ret;
+}
+
+// Checks assign_missing_rows_to_peers(): every hash missing on the master is
+// assigned to exactly one peer that has it, a better ranked holder always
+// wins, and holders with equal rank share the rows.
+SEASTAR_TEST_CASE(test_assign_missing_rows_to_peers) {
+    {
+        // Peer 0 is remote, peers 1 and 2 are local. Rows 4..7 are held by
+        // all peers, row 8 only by the remote one, row 1 also by the master.
+        auto master = make_hash_set({1, 2});
+        std::vector<repair_hash_set> peers = {
+            make_hash_set({1, 4, 5, 6, 7, 8}),
+            make_hash_set({4, 5, 6, 7}),
+            make_hash_set({1, 4, 5, 6, 7}),
+        };
+        auto pull = co_await assign_missing_rows_to_peers(master, peers, {1, 0, 0});
+        BOOST_REQUIRE_EQUAL(pull.size(), 3);
+        BOOST_REQUIRE(pull[0] == make_hash_set({8}));
+        BOOST_REQUIRE_EQUAL(pull[1].size(), 2);
+        BOOST_REQUIRE_EQUAL(pull[2].size(), 2);
+        repair_hash_set all;
+        for (auto& x : {pull[1], pull[2]}) {
+            for (auto& h : x) {
+                BOOST_REQUIRE(all.insert(h).second);
+            }
+        }
+        BOOST_REQUIRE(all == make_hash_set({4, 5, 6, 7}));
+    }
+    {
+        // The remote peer gets nothing when local peers hold all missing rows.
+        auto master = make_hash_set({});
+        std::vector<repair_hash_set> peers = {
+            make_hash_set({1, 2, 3}),
+            make_hash_set({1, 2, 3}),
+        };
+        auto pull = co_await assign_missing_rows_to_peers(master, peers, {2, 0});
+        BOOST_REQUIRE(pull[0].empty());
+        BOOST_REQUIRE(pull[1] == make_hash_set({1, 2, 3}));
+    }
+    {
+        // Nothing is missing on the master.
+        auto master = make_hash_set({1, 2, 3});
+        std::vector<repair_hash_set> peers = {make_hash_set({1}), make_hash_set({})};
+        auto pull = co_await assign_missing_rows_to_peers(master, peers, {0, 0});
+        BOOST_REQUIRE(pull[0].empty());
+        BOOST_REQUIRE(pull[1].empty());
+    }
+}
+
 SEASTAR_TEST_CASE(test_tablet_token_range_count) {
     {
         // Simple case: one large range covers a smaller one
