@@ -577,13 +577,29 @@ pages than its limit allows. So such a pass then compacts all of
 `pagecache_hits` (`compact_hits()`), which is small next to the pages, which
 the pass has just compacted.
 
-#### When pages are hit too fast
+#### When pages are hit, or cached, too fast
 
 If pages are hit after their ages were counted, a pass may evict too little. If
 two passes in a row left the pages which they found over the cache's limit -
 without the pages cached during them, which the next passes evict as usual -
-the next pass evicts pages regardless of their hits. This keeps the cache
-within its limit even if all of its pages are hit all the time.
+and the pages which were hit are more than the cache's target, the next pass
+evicts pages regardless of their hits. This keeps the cache within its limit
+even if all of its pages are hit all the time.
+
+Pages may also be cached faster than a pass evicts them - by a scan without
+`BYPASS CACHE`, which reads all of a large table's pages once. Evicting the
+pages which reads hit wouldn't help then, as more of the scan's pages would
+take their place. So:
+
+* While the cache is more than 10% over its limit, pages which were never hit
+  aren't cached (they are counted in `overflow_unwritten_pages`), so the cache
+  stops growing. Such a page is cached when it is read again, once the cache is
+  within its limit. Pages which compaction or a flush copies with a hit are still
+  cached. A tablet which moves from another shard is copied without its pages
+  which were never hit, too.
+* A pass which starts after such pages weren't cached evicts only pages
+  which were never hit, if they are enough to bring the cache within its limit,
+  although not to its target.
 
 #### Recording hits
 
@@ -1185,9 +1201,9 @@ the estimate, and their next reads are counted as misses of every size, even
 after the limit is raised again. And the sample's threshold is never raised:
 the precision lost when there were many pages isn't regained when they are
 fewer, until the node restarts. A page which the cache doesn't write -
-because the local disk is almost full (see `unwritten_pages`) - is still in
-the estimate, which then counts as hits its
-next reads, which the cache misses.
+because the local disk is almost full (see `unwritten_pages`), or the cache is
+far over its limit (see `overflow_unwritten_pages`) - is still in the
+estimate, which then counts as hits its next reads, which the cache misses.
 
 ### What the cache costs
 
@@ -1204,5 +1220,9 @@ next reads, which the cache misses.
   any read but are logged: they should be zero.
 * `unwritten_pages` counts the pages which weren't cached because the local
   disk was almost full (see "Eviction"), or the cache was starting.
+* `overflow_unwritten_pages` counts the pages which weren't cached because the
+  cache was more than 10% over its limit: pages were cached faster than they
+  were evicted (see "Eviction"), usually because of a scan without
+  `BYPASS CACHE`.
 * `bypasses` counts reads which couldn't use the cache; they are expected to be
   rare.

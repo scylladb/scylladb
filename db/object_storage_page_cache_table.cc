@@ -635,6 +635,17 @@ bool object_storage_page_cache_table::waits_before_pass() const noexcept {
     return lowres_clock::now() < _next_pass_after && disk_limit() >= _limit_left_over;
 }
 
+bool object_storage_page_cache_table::far_over_limit() const noexcept {
+    auto disk = disk_limit();
+    if (!disk) {
+        return false;
+    }
+    auto far_over = [] (uint64_t used, uint64_t limit) {
+        return used > limit + limit / 10;
+    };
+    return far_over(_bytes, limit()) || far_over(disk_usage(), disk);
+}
+
 void object_storage_page_cache_table::plug_disk_space_monitor(utils::disk_space_monitor& dsm) {
     _disk_space_listener = dsm.listen([this] (const utils::disk_space_monitor& dsm) -> future<> {
         // drain() disconnects the listener, and waits for this.
@@ -831,6 +842,19 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
         // the pass can't forget it, so its next hit in the pass wouldn't be
         // recorded. So the page is written with a hit now (see _hit_filter).
         last_hit = db_clock::now();
+    }
+    if (!last_hit && far_over_limit()) {
+        // Pages are cached faster than they are evicted - say, by a scan
+        // which doesn't use BYPASS CACHE - so the cache grew far beyond its
+        // limit. Caching more pages which were never hit would only make it
+        // grow further. Not caching a page is harmless, and a page which
+        // isn't cached now is cached when it is read again - once an
+        // eviction pass catches up. (The count may also be too high, because
+        // a page which is cached again, while it is cached, is counted twice
+        // until the next eviction pass counts it once. But that is rare,
+        // and its only harm is that a few pages aren't cached until then.)
+        _stats.overflow_unwritten_pages++;
+        co_return false;
     }
     // The hits row is written first: the count of the cache's bytes finds
     // pages only through their hits rows, so if the page's write fails, a
@@ -1053,6 +1077,11 @@ public:
         if (!_cache.adds_pages()) {
             // See apply_disk_space() and check_clean_shutdown().
             _cache.get_stats().unwritten_pages++;
+            co_return false;
+        }
+        if (!last_hit && _cache.far_over_limit()) {
+            // See do_put_page().
+            _cache.get_stats().overflow_unwritten_pages++;
             co_return false;
         }
         auto shard = this_shard();
@@ -2003,6 +2032,12 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
             // adds_pages()).
             co_return stop_iteration::yes;
         }
+        if (size && !last_hit && far_over_limit()) {
+            // As put_page() doesn't cache a page which was never hit while
+            // the cache is far over its limit (see do_put_page()), the page
+            // isn't copied - neither its row, nor, below, the page.
+            co_return stop_iteration::no;
+        }
         if (!size) {
             co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, std::nullopt, last_hit));
             hit_without_size.emplace(std::pair(component, offset), last_hit);
@@ -2046,6 +2081,12 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
             }
             if (next_sized < sized.size() && sized[next_sized].component == component && sized[next_sized].offset == offset) {
                 const auto& r = sized[next_sized];
+                if (!r.last_hit && far_over_limit()) {
+                    // As above - here because the copy itself may take the
+                    // cache far over its limit, after the rows were read.
+                    _stats.overflow_unwritten_pages++;
+                    co_return stop_iteration::no;
+                }
                 co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, r.size, r.last_hit));
                 add_page_bytes(sst.uuid(), r.size, r.last_hit);
                 // The estimate of the old shard has the page, so this shard's
@@ -2060,6 +2101,11 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
                 auto size = int32_t(page.size());
                 auto hit = hit_without_size.find({component, offset});
                 auto last_hit = hit != hit_without_size.end() ? hit->second : std::nullopt;
+                if (!last_hit && far_over_limit()) {
+                    // As above.
+                    _stats.overflow_unwritten_pages++;
+                    co_return stop_iteration::no;
+                }
                 co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, size, std::nullopt));
                 add_page_bytes(sst.uuid(), size, last_hit);
                 if (auto c = component_type_of(component)) {
@@ -2519,6 +2565,9 @@ void object_storage_page_cache_table::register_metrics() {
                 sm::description("Failures to record hits of pages of the object storage page cache"), {operation("record_hits")}).set_skip_when_empty(),
         sm::make_counter("page_cache_unwritten_pages", [this] { return _stats.unwritten_pages; },
                 sm::description("Pages which weren't cached in the object storage page cache, because the local disk was almost full, or the cache was starting")).set_skip_when_empty(),
+        sm::make_counter("page_cache_overflow_unwritten_pages", [this] { return _stats.overflow_unwritten_pages; },
+                sm::description("Pages which were never hit, and weren't cached in the object storage page cache, because it was more "
+                        "than 10% over its limit: pages were cached faster than they were evicted, say by a scan without BYPASS CACHE")).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.eviction_errors; },
                 sm::description("Failures to evict pages from the object storage page cache"), {operation("evict")}).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.checksum_errors; },
@@ -3702,6 +3751,7 @@ void object_storage_page_cache_table::choose_cutoffs(eviction_pass& pass) {
     // which grows with the cache, like theirs.
     auto target = eviction_target();
     auto to_free = _bytes - std::min(_bytes, target);
+    auto to_free_to_limit = _bytes - std::min(_bytes, limit());
     // A page which was hit since the pass started is in the histogram with its
     // older hit, and stays there when the pass reads it. So if the histogram
     // has more bytes than are left to read, some of its old pages aren't
@@ -3711,19 +3761,25 @@ void object_storage_page_cache_table::choose_cutoffs(eviction_pass& pass) {
         // The ratio may be very large near the end of the pass, and the pass
         // can't free more than all of the cache.
         to_free = std::min(to_free * ratio, double(_bytes));
+        to_free_to_limit = std::min(to_free_to_limit * ratio, double(_bytes));
     }
     pass.never_hit_cutoff = db_clock::time_point::max();
-    if (_insufficient_passes >= 2) {
+    if (_insufficient_passes >= 2 && hit_bytes(_ages) > target) {
         // The last passes evicted too little, because pages were hit after
         // the histograms were built. So this pass evicts pages regardless
         // of their hits, to keep the cache within its limit even if all of
         // its pages are hit all the time.
         pass.hit_cutoff = db_clock::time_point::max();
-    } else if (!pass.evicts_hit_pages && pass.left.never_hit >= to_free) {
-        // Evicting only pages which were never hit is enough. But once the
-        // pass evicts pages which were hit, the pages which were never hit
-        // which are left may become enough for what it still needs to
-        // evict - the more so, the more of them it kept, as it should.
+    } else if ((!pass.evicts_hit_pages && pass.left.never_hit >= to_free)
+            || (pass.overflowed && pass.left.never_hit >= to_free_to_limit)) {
+        // Evicting only pages which were never hit is enough. Also when
+        // they are only enough to bring the cache to its limit, while they
+        // were cached faster than they were evicted, so that some weren't
+        // cached (see do_put_page()) - say, by a scan: more such pages would
+        // take the place of the pages which were hit. But once the pass
+        // evicts pages which were hit, the pages which were never hit which
+        // are left may become enough for what it still needs to evict - the
+        // more so, the more of them it kept, as it should.
         pass.hit_cutoff = db_clock::time_point::min();
         uint64_t bytes = 0;
         for (size_t i = pass.left.never_hit_buckets.size(); i-- > 0;) {
@@ -3874,8 +3930,10 @@ future<> object_storage_page_cache_table::compact_pages() {
     // of an sstable which is evicted from now on.
     _eviction_pass.emplace(eviction_pass{
         .evicts = over_limit() || after_incomplete,
+        .overflowed = _stats.overflow_unwritten_pages != _overflow_unwritten_at_pass_start,
         .may_stop = !after_incomplete,
     });
+    _overflow_unwritten_at_pass_start = _stats.overflow_unwritten_pages;
     auto& pass = *_eviction_pass;
     // The pass starts with the count, and the histogram of ages, which the
     // previous pass made of the pages which it kept, and the pages cached
@@ -4015,11 +4073,12 @@ future<> object_storage_page_cache_table::compact_pages() {
 // until min_threshold sstables of a tier pile up (see hits_schema()). After a
 // pass which deleted most of the rows, they may take much of the cache's disk
 // space, which counts against its limit (see disk_per_page_byte()) - so the
-// cache would hold fewer pages than its limit allows, or stay over it. So such
-// a pass compacts all of pagecache_hits - which is small next to the pages,
-// which the pass has just compacted. It flushes the table first, so that the
-// compaction merges the deleted rows with their tombstones, and drops both:
-// pagecache_hits is local, so its tombstones may be dropped at once.
+// cache would hold fewer pages than its limit allows, or stay over it, and
+// cache no page which was never hit (see far_over_limit()). So such a pass
+// compacts all of pagecache_hits - which is small next to the pages, which the
+// pass has just compacted. It flushes the table first, so that the compaction
+// merges the deleted rows with their tombstones, and drops both: pagecache_hits
+// is local, so its tombstones may be dropped at once.
 future<> object_storage_page_cache_table::compact_hits() {
     auto& table = _db.find_column_family(SYSTEM_CACHE, PAGECACHE_HITS);
     // Like the pass, it doesn't wait for the maintenance slot.

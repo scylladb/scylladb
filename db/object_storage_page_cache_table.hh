@@ -235,6 +235,8 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // the pass read (see replace_ages()), until the next pass reads it.
     static constexpr size_t max_hit_added = 1024;
     std::map<db_clock::time_point, uint64_t> _hit_added;
+    // _stats.overflow_unwritten_pages when the last eviction pass started.
+    uint64_t _overflow_unwritten_at_pass_start = 0;
     // The last eviction pass evicts the pages which were last hit before
     // this time (see choose_cutoffs()) - none if it is min(), and all of
     // them if it is max().
@@ -457,6 +459,9 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
         // How many more bytes of pages the pass reads before it chooses the
         // cutoffs again.
         uint64_t until_choice = 0;
+        // Whether pages which were never hit were cached faster than they
+        // were evicted before the pass, so that some weren't cached.
+        bool overflowed = false;
         // Whether the pass may stop before it read all the pages (see
         // advance_pass()), and whether it did.
         bool may_stop;
@@ -873,6 +878,9 @@ private:
     // left it over its limit, because the limit wasn't lowered since (see
     // compact_pages()).
     bool waits_before_pass() const noexcept;
+    // Whether the cache is more than 10% over its limit: its tables' disk
+    // space over disk_limit(), or its pages over limit().
+    bool far_over_limit() const noexcept;
     // Whether a write to the cache's tables would now wait for memory. The
     // cache's own writes which make room - the deletions of the recount, and
     // the changes of an eviction pass - don't wait for it, but are skipped,
