@@ -56,16 +56,31 @@ compressed file:
         be64 chunk_offsets[chunk_count];
     };
 
-The **compressor\_name** can be one of three strings supported by
-Apache Cassandra: "LZ4Compressor", "SnappyCompressor" or "DeflateCompressor".
-Cassandra defaults to LZ4Compressor, but a user could choose any one of
-the three.
+The **compressor\_name** is the name of the compression algorithm.
+Apache Cassandra supports three compressors: "LZ4Compressor",
+"SnappyCompressor", and "DeflateCompressor", and defaults to LZ4Compressor.
+
+ScyllaDB supports these three compressors and also the following ones:
+
+* "ZstdCompressor" - Uses the `Zstandard <https://facebook.github.io/zstd/>`_
+  algorithm. Zstandard usually achieves a better compression ratio than
+  LZ4 and Snappy, at the cost of more CPU time. You can tune this tradeoff
+  with the ``compression_level`` option (the default is 3).
+* "LZ4WithDictsCompressor" and "ZstdWithDictsCompressor" - Use the LZ4 or
+  Zstandard algorithm with a compression dictionary shared across chunks.
+  See :doc:`Shared-Dictionary Compression for SSTables
+  </operating-scylla/procedures/config-change/sstable-dictionary-compression>`.
+
+You choose the compressor for a table with the ``compression`` table
+option. See :ref:`Compression options <cql-compression-options>`.
 
 The **options** may contain additional options for the decompressor, But
 usually no options are listed, and only one option exists:
 "crc\_check\_chance", whose value is a floating-point string which
 defaults (if the option doesn't appear) to "1.0", and determines the
 probability that we verify the checksum of a compressed chunk we read.
+For ZstdCompressor, the options also include "compression\_level",
+the Zstandard compression level used to write the file.
 
 **chunk\_length** is the length of the chunks into which the original
 uncompressed data is divided before compression. The decompressor needs
