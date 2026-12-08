@@ -313,3 +313,13 @@ def test_udt_complex_data_types(cql, test_keyspace):
         assert select('named_sinks') == {'namedsink1': expected_sink1, 'namedsink2': expected_sink2, 'namedsink3': expected_sink3}
         cql.execute(f"UPDATE {table} SET mylist = ['nine', 'ten', 'eleven'] WHERE key1 = 'row1'")
         assert select('mylist') == ['nine', 'ten', 'eleven']
+
+# Test that the driver's schema metadata gains a type on CREATE TYPE and
+# loses it on DROP TYPE. The driver updates it from the schema-change
+# result of each statement, so this checks that the result names the type.
+# Translated from the metadata checks of scylla-dtest's user_types_test.py::TestUserTypes::test_type_dropping.
+def test_type_create_drop_driver_metadata(cql, test_keyspace):
+    name = unique_name()
+    with new_type(cql, test_keyspace, '(a int)', name=name):
+        assert name in cql.cluster.metadata.keyspaces[test_keyspace].user_types
+    assert name not in cql.cluster.metadata.keyspaces[test_keyspace].user_types
