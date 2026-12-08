@@ -245,6 +245,8 @@ The cost is one feature name per option, about fifty bytes, in gossip and in `sy
 
 Config values are stored and transported as text, regardless of an option's declared type. The registry type is the single point of validation: before any mutation is generated, the textual value is validated against it (`text`, `integer`, `floating_point`, `boolean`), and an invalid value is rejected before any schema mutation.
 
+An `integer` or `floating_point` option may also declare a `valid_range` of the matching kind (`integer_range`, `floating_point_range`) that must contain the option's default; a value outside it is rejected the same way. An `integer_range` has inclusive bounds. A `floating_point_range` is an `interval<double>` (`utils/interval.hh`), so each bound may be inclusive, exclusive or absent: `make({0}, {1})` is `[0, 1]`, `make({0, false}, {1})` is `(0, 1]` and `make_starting_with({0})` is any non-negative number. A `floating_point` option rejects `NaN` whether or not it declares a range. The infinities are ordinary values to a range: an option without one accepts them, and a ranged option accepts an infinity only when a bound is that infinity or is absent, so `make_starting_with({0})` admits `Infinity` while `make({0}, {DBL_MAX})` is unbounded but finite.
+
 For an option whose value cannot be expressed as a registry type, the option may instead declare a per-option parser and validator.
 
 ### Storage Model

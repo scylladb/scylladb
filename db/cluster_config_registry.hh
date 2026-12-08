@@ -18,6 +18,7 @@
 #include <seastar/core/sstring.hh>
 
 #include "enum_set.hh"
+#include "utils/interval.hh"
 
 namespace seastar {
 template <typename T> class sharded;
@@ -93,6 +94,16 @@ struct integer_range {
     int64_t max;
 };
 
+// The values a floating-point option accepts, as an interval: each bound may be inclusive,
+// exclusive or absent, e.g.
+//   floating_point_range::make({0}, {1})            [0, 1]
+//   floating_point_range::make({0, false}, {1})     (0, 1]
+//   floating_point_range::make_starting_with({0})   [0, +Inf], see below about the infinities
+using floating_point_range = interval<double>;
+
+// The bounds an option declares on its value, if any, of the kind that matches its type.
+using value_range = std::variant<std::monostate, integer_range, floating_point_range>;
+
 struct option {
     std::string_view name;
     std::string_view description;
@@ -109,10 +120,22 @@ struct option {
     config_value (*custom_parser)(std::string_view) = nullptr;
     std::string_view custom_expected_description = "";
     option_kind kind = option_kind::native;
-    // When set, validate_value() rejects an integer value outside this range. Only valid for
-    // an integer option, and the default must fall within it. A db_config option bound to an
+    // When set, validate_value() rejects a value outside this range. An integer option
+    // declares an integer_range and a floating-point option a floating_point_range; no other
+    // type can have one, and the default must fall within it. A db_config option bound to an
     // integral db::config entry narrower than int64_t must declare one that fits the entry's type.
-    std::optional<integer_range> valid_range = std::nullopt;
+    //
+    // A floating-point option rejects NaN whether or not it declares a range, and accepts an
+    // infinity unless its range excludes it (an absent bound doesn't): see
+    // validate_floating_point().
+    value_range valid_range = std::monostate{};
+
+    constexpr const integer_range* valid_integer_range() const {
+        return std::get_if<integer_range>(&valid_range);
+    }
+    constexpr const floating_point_range* valid_floating_point_range() const {
+        return std::get_if<floating_point_range>(&valid_range);
+    }
 
     constexpr value_type type() const {
         return static_cast<value_type>(default_value.index());

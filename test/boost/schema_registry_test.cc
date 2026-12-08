@@ -204,9 +204,10 @@ SEASTAR_THREAD_TEST_CASE(test_cluster_config_registry_converts_values_and_applie
     BOOST_REQUIRE_EQUAL(ccr::to_floating_point(floating_point_option, sstring("not-a-number")), 0.25);
 
     // As above: validation delegates to the same CQL double parser the converter uses,
-    // so it accepts everything a CQL `double` accepts - including non-finite values.
+    // so it accepts everything a CQL `double` accepts, the infinities included, except NaN.
     BOOST_REQUIRE(!ccr::validate_value(floating_point_option, "1.5"));
     BOOST_REQUIRE(!ccr::validate_value(floating_point_option, "inf"));
+    BOOST_REQUIRE(ccr::validate_value(floating_point_option, "nan").has_value());
     BOOST_REQUIRE(ccr::validate_value(floating_point_option, "not-a-number").has_value());
 
     const auto text_option = ccr::option{

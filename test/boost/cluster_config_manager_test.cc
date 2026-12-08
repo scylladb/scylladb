@@ -15,6 +15,7 @@
 #include <vector>
 
 #undef SEASTAR_TESTING_MAIN
+#include <limits>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/closeable.hh>
@@ -238,6 +239,89 @@ SEASTAR_TEST_CASE(test_cluster_config_registry_rejects_integer_value_out_of_rang
             exceptions::invalid_request_exception);
         BOOST_REQUIRE_THROW(
             e.execute_cql("ALTER CLUSTER WITH test_ranged_option = 101").get(),
+            exceptions::invalid_request_exception);
+    });
+}
+
+// A floating-point option may declare a valid_range too. NaN is rejected with or without
+// one: it compares false against both bounds, so a range test written the obvious way would
+// let it through. The infinities are ordinary values: accepted without a range, and with one
+// only where a bound is that infinity or is absent.
+SEASTAR_TEST_CASE(test_cluster_config_registry_rejects_floating_point_value_out_of_range) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        namespace registry = db::cluster_config_registry;
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_ranged_fraction",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = 0.5,
+            .valid_range = registry::floating_point_range::make({0}, {1}),
+        }).get();
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_unranged_double",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = 0.0,
+        }).get();
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_non_negative_double",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = 0.0,
+            .valid_range = registry::floating_point_range::make_starting_with({0}),
+        }).get();
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_positive_fraction",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = 0.5,
+            .valid_range = registry::floating_point_range::make({0, false}, {1}),
+        }).get();
+        auto clear_test_options = seastar::defer([] noexcept {
+            db::cluster_config_registry::clear_test_only_options_on_all_shards().get();
+        });
+
+        const auto* ranged = registry::find("test_ranged_fraction");
+        BOOST_REQUIRE(ranged != nullptr);
+        for (const auto& ok : {"0", "0.5", "1", "1e-3"}) {
+            BOOST_REQUIRE(!registry::validate_value(*ranged, ok));
+        }
+        for (const auto& bad : {"-0.1", "1.5", "2", "NaN", "Infinity", "-Infinity", "abc", ""}) {
+            BOOST_REQUIRE(registry::validate_value(*ranged, bad));
+        }
+        auto error = registry::validate_value(*ranged, "1.5");
+        BOOST_REQUIRE(std::string_view(*error).find("expected a number in the range [0,1]") != std::string_view::npos);
+
+        const auto* unranged = registry::find("test_unranged_double");
+        BOOST_REQUIRE(unranged != nullptr);
+        for (const auto& ok : {"-1e300", "0", "42.5", "1e300", "Infinity", "-Infinity"}) {
+            BOOST_REQUIRE(!registry::validate_value(*unranged, ok));
+        }
+        BOOST_REQUIRE(registry::validate_value(*unranged, "NaN"));
+
+        const auto* non_negative = registry::find("test_non_negative_double");
+        BOOST_REQUIRE(non_negative != nullptr);
+        for (const auto& ok : {"0", "1e300", "Infinity"}) {
+            BOOST_REQUIRE(!registry::validate_value(*non_negative, ok));
+        }
+        for (const auto& bad : {"-1e-9", "-Infinity", "NaN"}) {
+            BOOST_REQUIRE(registry::validate_value(*non_negative, bad));
+        }
+
+        // An exclusive bound is itself outside the range, and the message says so.
+        const auto* positive = registry::find("test_positive_fraction");
+        BOOST_REQUIRE(positive != nullptr);
+        for (const auto& ok : {"1e-300", "0.5", "1"}) {
+            BOOST_REQUIRE(!registry::validate_value(*positive, ok));
+        }
+        for (const auto& bad : {"0", "-0.0", "-1", "1.5", "NaN"}) {
+            BOOST_REQUIRE(registry::validate_value(*positive, bad));
+        }
+        error = registry::validate_value(*positive, "0");
+        BOOST_REQUIRE(std::string_view(*error).find("expected a number in the range (0,1]") != std::string_view::npos);
+
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER CLUSTER WITH test_ranged_fraction = 1").get());
+        BOOST_REQUIRE_THROW(
+            e.execute_cql("ALTER CLUSTER WITH test_ranged_fraction = 1.5").get(),
+            exceptions::invalid_request_exception);
+        BOOST_REQUIRE_THROW(
+            e.execute_cql("ALTER CLUSTER WITH test_unranged_double = NaN").get(),
             exceptions::invalid_request_exception);
     });
 }
