@@ -374,17 +374,17 @@ future<> cluster_config_manager::run_config_callbacks() {
         // A table-oriented option resolves per table (table -> keyspace -> cluster), so
         // there is one target per table; a node-oriented one has the local node as its
         // single target.
-        std::vector<lookup_context> contexts;
+        std::vector<std::pair<callback_target_key, lookup_context>> contexts;
         if (table_oriented) {
-            _db.get_tables_metadata().for_each_table([&] (table_id, lw_shared_ptr<replica::table> t) {
+            _db.get_tables_metadata().for_each_table([&] (table_id id, lw_shared_ptr<replica::table> t) {
                 const auto& s = t->schema();
                 lookup_context ctx;
                 ctx.keyspace_name = s->ks_name();
                 ctx.table_name = s->cf_name();
-                contexts.push_back(std::move(ctx));
+                contexts.emplace_back(id, std::move(ctx));
             });
         } else {
-            contexts.push_back(node_ctx);
+            contexts.emplace_back(callback_target_key(), node_ctx);
         }
 
         // The values delivered (or confirmed unchanged) by this pass. Replaces the
@@ -392,7 +392,7 @@ future<> cluster_config_manager::run_config_callbacks() {
         // (dropped tables) are pruned instead of accumulating.
         callback_values pushed_this_pass;
         pushed_this_pass.reserve(contexts.size());
-        for (const auto& ctx : contexts) {
+        for (const auto& [target, ctx] : contexts) {
             // There is one context per table on this shard and the body below only
             // suspends when a target's value changed, so on a steady-state pass this
             // loop would otherwise run synchronously over thousands of tables, once
@@ -404,7 +404,6 @@ future<> cluster_config_manager::run_config_callbacks() {
                 break;
             }
             auto resolved = resolve_config(config_name, ctx);
-            auto target = callback_target_key(ctx.keyspace_name.value_or(""), ctx.table_name.value_or(""));
             // This is where a change is detected: the callback is invoked only when the
             // resolved value for this target differs from the value last delivered to it.
             // A target with no recorded value (a fresh registration, or a table created
@@ -430,7 +429,7 @@ future<> cluster_config_manager::run_config_callbacks() {
                 });
                 co_await on_change(*opt, ctx, resolved);
             }
-            pushed_this_pass.emplace(std::move(target), std::move(resolved));
+            pushed_this_pass.emplace(target, std::move(resolved));
         }
         // Re-index rather than holding a reference across the awaits above: a concurrent
         // registration may have reallocated the vector.

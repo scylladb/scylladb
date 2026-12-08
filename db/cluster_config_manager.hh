@@ -155,10 +155,12 @@ private:
     using config_map = absl::flat_hash_map<sstring, sstring>;
     using rack_key = std::tuple<sstring, sstring>;
     using table_key = std::tuple<sstring, sstring>;
-    // A callback invocation target: (keyspace, table) for a table-oriented option, a single
-    // empty key for a node-oriented one (whose only target is the local node).
-    using callback_target_key = std::tuple<sstring, sstring>;
-    using callback_values = absl::flat_hash_map<callback_target_key, std::optional<sstring>, utils::tuple_hash>;
+    // A callback invocation target: the table for a table-oriented option, a single null
+    // id for a node-oriented one (whose only target is the local node). The id rather than
+    // the name, so that a table dropped and created again under the same name is a new
+    // target, which is delivered its value even if no pass ran in between.
+    using callback_target_key = table_id;
+    using callback_values = absl::flat_hash_map<callback_target_key, std::optional<sstring>, std::hash<table_id>>;
 
     // One refresh pass's fully loaded view of every config table. Loaded once per pass on
     // the coordinating shard (load_caches) and then copied onto each shard (apply_refresh),

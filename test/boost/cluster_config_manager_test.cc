@@ -1551,4 +1551,39 @@ SEASTAR_TEST_CASE(test_registration_stop_resolves_when_callback_fails) {
     });
 }
 
+// A table dropped and created again under the same name is a new table, which starts
+// without the value delivered to the old one. It must be delivered the value it inherits
+// even when no pass ran between the drop and the create, here because one was in flight.
+SEASTAR_TEST_CASE(test_callback_applies_to_table_recreated_during_a_pass) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("CREATE KEYSPACE ks_re WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").get();
+        e.execute_cql("ALTER KEYSPACE ks_re WITH auto_repair_enabled = true").get();
+        e.execute_cql("CREATE TABLE ks_re.t1 (pk int PRIMARY KEY)").get();
+
+        auto rec = std::make_shared<callback_recorder>();
+        with_config_callback(e, rec, [&] (sharded<db::cluster_config_manager>& mgr) {
+            BOOST_REQUIRE_EQUAL(rec->last_apply("ks_re", "t1").value_or(""), "true");
+            const auto applies = rec->apply_count("ks_re", "t1");
+
+            // Registered after the first pass, so the registration requests a pass of its
+            // own, which this callback then holds.
+            blocking_callback cb;
+            auto registration = mgr.local().register_config_callback("auto_repair_enabled", cb.make("ks_re"));
+            cb.entered.get_future().get();
+
+            e.execute_cql("DROP TABLE ks_re.t1").get();
+            e.execute_cql("CREATE TABLE ks_re.t1 (pk int PRIMARY KEY)").get();
+
+            // Unregistered first: the blocking callback can be entered only once.
+            registration.unregister();
+            cb.release.set_value();
+
+            eventually([&] {
+                mgr.local().refresh().get();
+                BOOST_REQUIRE_EQUAL(rec->apply_count("ks_re", "t1"), applies + 1);
+            });
+        });
+    });
+}
+
 BOOST_AUTO_TEST_SUITE_END()
