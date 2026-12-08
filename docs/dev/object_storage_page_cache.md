@@ -668,6 +668,15 @@ without the cache. (In an unencrypted `mu` sstable, whose pages are its
 chunks, the cache checks a chunk's framing when it reads it, and reads a chunk
 whose framing is corrupt from the object store, as if it weren't cached.)
 
+The checks of an sstable's integrity, which a corrupt page in the cache would
+fail although the sstable is intact, read from the object store instead
+(`bypass_disk_cache`): validation computes the digests of the components, and
+the checksums of uncompressed Data, from the object store, and so does
+file-based streaming, which checks the checksums of the chunks of Data that it
+sends. Opening an sstable of the "mu" format reads the footer of its Partitions
+component through the cache, but if the footer fails to parse, reads it again
+from the object store.
+
 ## Metrics
 
 The [administration guide](../operating-scylla/admin.rst) lists the cache's
