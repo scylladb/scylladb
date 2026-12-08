@@ -3017,7 +3017,7 @@ public:
     future<table_resize_plan> make_resize_plan(const migration_plan& plan) {
         table_resize_plan resize_plan;
 
-        if (!_tm->tablets().balancing_enabled()) {
+        if (!_tm->tablets().balancing_enabled() || !_tm->tablets().resize_enabled()) {
             co_return std::move(resize_plan);
         }
 
@@ -4959,7 +4959,7 @@ public:
             }
         }
 
-        if (_tm->tablets().balancing_enabled() && plan.empty() && !ongoing_rack_list_colocation()) {
+        if (_tm->tablets().balancing_enabled() && _tm->tablets().resize_enabled() && plan.empty() && !ongoing_rack_list_colocation()) {
             auto stage = make_merge_colocation_plan(state, plan, nodes);
             while (co_await stage()) {
                 co_yield stop_iteration::no;
