@@ -29,7 +29,7 @@ Role-Based Access Control (:doc:`RBAC</operating-scylla/security/rbac-usecase/>`
 Encryption on Transit, Client to Node and Node to Node
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Encryption on Transit protects your communication against a 3rd interception on the network connection.
-Configure ScyllaDB to use TLS/SSL for all the connections. Use TLS/SSL to encrypt communication between ScyllaDB nodes and client applications.
+Configure ScyllaDB to use TLS for all the connections. Use TLS to encrypt communication between ScyllaDB nodes and client applications.
 
 You can run ScyllaDB on FIPS-enabled Ubuntu, 
 which uses FIPS 140-2 certified libraries (such as OpenSSL, GnuTLS, and more) and Linux 
