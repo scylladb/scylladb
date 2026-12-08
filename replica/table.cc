@@ -2360,6 +2360,15 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
     if (_commitlog) {
         _commitlog->discard_completed_segments(_schema->id(), old->get_and_discard_rp_set());
     }
+    // This flush is done with its own work. Release the flush permit, and with
+    // it one of the dirty memory manager's background flush units, before
+    // waiting for the earlier flushes of the table: one of them may be waiting
+    // for the compaction of its own compaction group, and flushes of the other
+    // groups waiting for it while holding the units would stop all the flushes
+    // of the shard (SCYLLADB-5349).
+    {
+        auto released_permit = std::move(permit);
+    }
     co_await std::move(previous_flush);
     // keep `op` alive until after previous_flush resolves
 

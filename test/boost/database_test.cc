@@ -69,6 +69,8 @@
 #include <seastar/core/with_scheduling_group.hh>
 #include <seastar/core/with_timeout.hh>
 #include "service/qos/service_level_controller.hh"
+#include "service/storage_service.hh"
+#include "locator/tablets.hh"
 
 using namespace std::chrono_literals;
 using namespace sstables;
@@ -2843,6 +2845,109 @@ SEASTAR_TEST_CASE(test_flush_not_blocked_by_other_table_waiting_for_compaction) 
             BOOST_REQUIRE(a_waiting);
         }).get();
     });
+#endif
+}
+
+// Reproduces SCYLLADB-5349 (https://scylladb.atlassian.net/browse/SCYLLADB-5349)
+// with tablets, where each tablet of a table has its own compaction group:
+// while the flush of one tablet waits for the compaction of its sstables,
+// the later flushes of the other tablets of the same table write their
+// sstables, but finish only after it, because the flushes of a table finish
+// in order. Those flushes held one of the shard's 20 background flush units
+// while waiting, so flushing more than 20 other tablets of the table stopped
+// all the flushes of the shard. Check that a flush of another table still
+// completes.
+SEASTAR_TEST_CASE(test_flush_not_blocked_by_flushes_waiting_for_earlier_flush) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.info("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).");
+    return make_ready_future();
+#else
+    cql_test_config cfg;
+    cfg.initial_tablets = 128;
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        // The tablets must stay where they are.
+        e.get_storage_service().local().set_tablet_balancing_enabled(false).get();
+        // Each compaction of table a takes two sstables.
+        cquery_nofail(e, "create table a (p int, c int, primary key (p, c)) with compaction = {'class': 'IncrementalCompactionStrategy', 'min_threshold': 2, 'max_threshold': 2}");
+        cquery_nofail(e, "create table b (p int primary key)");
+        auto& db = e.local_db();
+        auto& a = db.find_column_family("ks", "a");
+        auto& b = db.find_column_family("ks", "b");
+        BOOST_REQUIRE(a.uses_tablets());
+
+        // Find keys of 26 different tablets of table a on this shard, which
+        // runs the test: one whose flush waits for compaction, and 25 others,
+        // more than the 20 background flush units.
+        const auto& tablet_map = db.get_token_metadata().tablets().get_tablet_map(a.schema()->id());
+        auto token_of = [] (const schema& s, int p) {
+            return dht::decorate_key(s, partition_key::from_singular(s, p)).token();
+        };
+        std::vector<int> keys;
+        std::unordered_set<size_t> tablets;
+        for (int p = 0; p < 10000 && keys.size() < 26; p++) {
+            auto token = token_of(*a.schema(), p);
+            if (a.shard_for_reads(token) == this_shard_id() && tablets.insert(tablet_map.get_tablet_id(token).value()).second) {
+                keys.push_back(p);
+            }
+        }
+        BOOST_REQUIRE_EQUAL(keys.size(), 26);
+        int b_key = 0;
+        while (b.shard_for_reads(token_of(*b.schema(), b_key)) != this_shard_id()) {
+            b_key++;
+        }
+
+        // Give the tablet of keys[0] four sstables.
+        a.disable_auto_compaction().get();
+        for (int i = 0; i < 4; i++) {
+            cquery_nofail(e, fmt::format("insert into a (p, c) values ({}, {})", keys[0], i));
+            a.flush().get();
+        }
+        cquery_nofail(e, fmt::format("insert into a (p, c) values ({}, 4)", keys[0]));
+        cquery_nofail(e, fmt::format("insert into b (p) values ({})", b_key));
+
+        auto& injector = utils::get_local_injector();
+        // A flush of table a waits while the next compaction of its tablet
+        // would take more than one sstable run, i.e., while the tablet has at
+        // least two sstables which aren't being compacted.
+        injector.enable("set_sstable_count_reduction_threshold", false, {{"value", "1"}});
+        // Compactions of table a pause until the injection is disabled.
+        injector.enable("compaction_wait_before_reading", false, {{"table_name", "ks.a"}});
+        auto disable_injections = defer([&injector] () noexcept {
+            injector.disable("compaction_wait_before_reading");
+            injector.disable("set_sstable_count_reduction_threshold");
+        });
+        // Starts a compaction of two of the four sstables of the tablet of
+        // keys[0], which pauses. The other two keep its flush waiting.
+        a.enable_auto_compaction();
+        auto a_flushed_first = a.flush();
+
+        // Flush the 25 other tablets. These flushes start after the waiting
+        // one, so they finish only after it.
+        for (size_t i = 1; i < keys.size(); i++) {
+            cquery_nofail(e, fmt::format("insert into a (p, c) values ({}, 0)", keys[i]));
+        }
+        auto a_flushed_others = a.flush();
+
+        // Without the fix, the flushes of the other tablets of a hold all the
+        // background flush units until the compaction is released below, so
+        // the flush of b can't start. The timeout turns this hang into a
+        // failure.
+        bool b_flushed = true;
+        try {
+            with_timeout(lowres_clock::now() + 60s, b.flush()).get();
+        } catch (const timed_out_error&) {
+            b_flushed = false;
+        }
+        bool a_waiting = !a_flushed_first.available() && !a_flushed_others.available();
+
+        injector.disable("compaction_wait_before_reading");
+        a_flushed_first.get();
+        a_flushed_others.get();
+
+        // Check that b was flushed while the flushes of a were waiting for compaction.
+        BOOST_REQUIRE(b_flushed);
+        BOOST_REQUIRE(a_waiting);
+    }, cfg);
 #endif
 }
 
