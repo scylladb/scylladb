@@ -53,6 +53,8 @@ public:
     virtual std::unique_ptr<impl> make_snapshot(database db) const;
     // For snapshot implementations; see snapshot::validate().
     virtual void validate_snapshot() const;
+    // Defaults to the node's function registry.
+    virtual std::vector<seastar::shared_ptr<db::functions::function>> find_functions(database db, const db::functions::function_name& name) const;
     // For snapshot implementations: the database handle the snapshot returns.
     database snapshot_database(database live_db) const {
         return make_database(this, extract(live_db));

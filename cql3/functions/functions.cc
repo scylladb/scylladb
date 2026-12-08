@@ -597,10 +597,9 @@ functions::try_get(data_dictionary::database db,
 
     std::vector<shared_ptr<function>> candidates;
     auto&& add_declared = [&] (function_name fn) {
-        auto&& fns = _declared.equal_range(fn);
-        for (auto i = fns.first; i != fns.second; ++i) {
-            candidates.push_back(i->second);
-        }
+        // Through db, so a data_dictionary snapshot sees which functions the
+        // resolution depended on.
+        std::ranges::move(db.find_functions(fn), std::back_inserter(candidates));
     };
     if (!name.has_keyspace()) {
         // add 'SYSTEM' (native) candidates

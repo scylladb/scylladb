@@ -29,6 +29,10 @@ class view_ptr;
 namespace db {
 class config;
 class extensions;
+namespace functions {
+class function_name;
+class function;
+}
 }
 
 namespace secondary_index {
@@ -151,6 +155,9 @@ public:
     replica::database* real_database_ptr() const;
     // See class snapshot.
     snapshot take_snapshot() const;
+    // All overloads of the functions and aggregates (native or user-defined)
+    // with this name.
+    std::vector<seastar::shared_ptr<db::functions::function>> find_functions(const db::functions::function_name& name) const;
 };
 
 // The schema as it was when the snapshot was taken, for operations that yield
