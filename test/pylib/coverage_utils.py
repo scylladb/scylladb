@@ -30,7 +30,7 @@ from collections.abc import Iterable as IterableType
 import os
 from collections import namedtuple
 from itertools import repeat
-from functools import wraps, partial
+from functools import wraps
 import logging
 import sys
 import inspect
@@ -41,6 +41,9 @@ import lcov_utils
 
 del sys.path[0]
 import concurrent.futures
+import math
+import shutil
+import tempfile
 from urllib.parse import quote, unquote
 
 # NOTE: A lot of the functions in this file uses the form: func(*, param1, param2....)
@@ -677,6 +680,8 @@ LCOV_TAG_WITH_TEST_SHELL_CMD = (
     "sed 's/^TN:.*/TN:{test_name}/g' {input_lcov} > {output_lcov}"
 )
 
+LCOV_MERGE_MIN_FAN_IN = 16
+
 @traced_func
 async def lcov_combine_traces(
     *,
@@ -706,60 +711,66 @@ async def lcov_combine_traces(
     loop = asyncio.get_running_loop()
 
     lcovs = [Path(lcov) for lcov in lcovs]
+    if not lcovs:
+        raise ValueError("no lcov traces to combine")
 
     if files_per_chunk is None or files_per_chunk > len(lcovs):
         files_per_chunk = len(lcovs)
+    files_per_chunk = max(files_per_chunk, 2)
 
-    def merge_lcovs(lcov_spec: List[Union[lcov_utils.LcovFile, Path]]):
-        lcov_objs: List[lcov_utils.LcovFile] = []
-        if (len(lcov_spec) == 1) and isinstance(lcov_spec[0], lcov_utils.LcovFile):
-            return lcov_spec[0]
-        for lcov in lcov_spec:
-            if isinstance(lcov, Path):
-                lcov_objs.append(lcov_utils.LcovFile(lcov))
-            else:
-                lcov_objs.append(lcov)
-        lcov_result = lcov_utils.LcovFile()
-
-        for lcov in lcov_objs:
-            if test_tag:
-                lcov.tag_with_test(test_tag)
-            lcov_result.union(lcov)
-        return lcov_result
-
-    files_to_merge = lcovs
-    # Consume all of the available concurrency in the semaphore
-    concurrency = 0
-    while not semaphore.locked():
+    # Take a slot, plus whatever else is free up to the worker count this merge can use, so a
+    # small merge doesn't hold slots other modes' conversions are waiting for.
+    await semaphore.acquire()
+    concurrency = 1
+    while concurrency < math.ceil(len(lcovs) / LCOV_MERGE_MIN_FAN_IN) and not semaphore.locked():
         await semaphore.acquire()
         concurrency += 1
     try:
-        with concurrent.futures.ThreadPoolExecutor(concurrency) as executor:
-            while len(files_to_merge) > 1:
-                files_to_merge = [
-                    files_to_merge[i : i + files_per_chunk]
-                    for i in range(0, len(files_to_merge), files_per_chunk)
-                ]
-                merge_funcs = [partial(merge_lcovs, chunk) for chunk in files_to_merge]
-                # We use "normal" gather here since we have the concurrency limited by the executor
+        # Next to the output, so the result is moved rather than copied; without one, the inputs may be read-only.
+        tmp_parent = Path(output_lcov).parent if output_lcov else None
+        # Parsing lcov is pure Python, so threads serialize on the GIL: merge in processes that
+        # exchange file paths rather than parsed objects.
+        with tempfile.TemporaryDirectory(dir = tmp_parent, prefix = ".lcov_merge_") as tmp_dir, \
+             concurrent.futures.ProcessPoolExecutor(concurrency) as executor:
+            files_to_merge = lcovs
+            merge_round = 0
+            while True:
+                # Split so every worker gets a chunk of at least LCOV_MERGE_MIN_FAN_IN files:
+                # load_union skips the records the files share, so wide merges are cheap and every
+                # extra round costs a full parse and write.
+                chunk_size = min(files_per_chunk, max(LCOV_MERGE_MIN_FAN_IN, math.ceil(len(files_to_merge) / concurrency)))
+                chunks = [files_to_merge[i : i + chunk_size]
+                          for i in range(0, len(files_to_merge), chunk_size)]
+                outputs = [Path(tmp_dir) / f"{merge_round}_{i}.info" for i in range(len(chunks))]
+                # Tag only once, on the source files.
+                tag = test_tag if merge_round == 0 else None
                 files_to_merge = await asyncio.gather(
-                    *(loop.run_in_executor(executor, func) for func in merge_funcs)
+                    *(loop.run_in_executor(executor, _merge_lcov_files, chunk, out, tag)
+                      for chunk, out in zip(chunks, outputs))
                 )
-            result: List[lcov_utils.LcovFile] = await loop.run_in_executor(
-                executor, partial(merge_lcovs, files_to_merge)
-            )
+                merge_round += 1
+                if len(files_to_merge) == 1:
+                    break
             if output_lcov:
-                result.write(output_lcov)
+                shutil.move(files_to_merge[0], output_lcov)
                 if clear_on_success:
                     for lcov in lcovs:
-                        if isinstance(lcov, Path):
-                            lcov.unlink()
+                        lcov.unlink()
             else:
-                return result
+                return lcov_utils.LcovFile(files_to_merge[0])
     finally:
         # Release all consumed concurrency back into the semaphore
         for _ in range(concurrency):
             semaphore.release()
+
+
+def _merge_lcov_files(lcovs: List[Path], output: Path, test_tag: Optional[str]) -> Path:
+    """Process-pool worker for lcov_combine_traces: merge `lcovs` into `output`."""
+    result = lcov_utils.LcovFile().load_union(lcovs)
+    if test_tag:
+        result.tag_with_test(test_tag)
+    result.write(output, generate_empty = True, incompatible_empty = True)
+    return output
 
 @traced_func
 async def html_fixup(*, html_dir: Path):

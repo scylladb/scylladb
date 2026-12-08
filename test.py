@@ -91,6 +91,7 @@ import logging
 import multiprocessing
 import os
 import resource
+import shutil
 import time
 
 import humanfriendly
@@ -694,7 +695,6 @@ async def process_coverage(options):
             await coverage_utils.lcov_combine_traces(lcovs = trace_files,
                                                      output_lcov = target_trace_file,
                                                      clear_on_success = (not options.coverage_keep_lcovs),
-                                                     files_per_chunk = 10,
                                                      semaphore = semaphore,
                                                      logger = logger)
         lcov_merge_stats_node = stats.get_node(mode_stats.identifier + LCOV_SUITES_MEREGE_STATS)
@@ -724,7 +724,6 @@ async def process_coverage(options):
         await coverage_utils.lcov_combine_traces(lcovs = suite_traces.values(),
                                                  output_lcov = target_trace_file,
                                                  clear_on_success = False,
-                                                 files_per_chunk = 10,
                                                  semaphore = semaphore,
                                                  logger = logger)
         mode_stats = stats[mode]
@@ -743,12 +742,14 @@ async def process_coverage(options):
     logger.info(f"Consolidating all trace files for this run.")
     start_time = time.time()
     target_trace_file = pathlib.Path(options.tmpdir) / "test_coverage.info"
-    await coverage_utils.lcov_combine_traces(lcovs = modes_trace_files.values(),
-                                             output_lcov = target_trace_file,
-                                             clear_on_success = False,
-                                             files_per_chunk = 10,
-                                             semaphore = semaphore,
-                                             logger = logger)
+    if len(modes_trace_files) == 1: # Already a merge output, so normalized.
+        shutil.copyfile(next(iter(modes_trace_files.values())), target_trace_file)
+    else:
+        await coverage_utils.lcov_combine_traces(lcovs = modes_trace_files.values(),
+                                                 output_lcov = target_trace_file,
+                                                 clear_on_success = False,
+                                                 semaphore = semaphore,
+                                                 logger = logger)
     stats.create_node(tag = time.time(),
                       identifier = LCOV_MERGE_ALL_STATS,
                       parent = ROOT_NODE,
