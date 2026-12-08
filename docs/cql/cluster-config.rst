@@ -165,12 +165,15 @@ values, without comments, and not as properties of the ``CREATE`` statements: th
 at each scope are a separate row, of type ``cluster_config``, ``keyspace_config`` or ``table_config``,
 holding one ``ALTER`` statement per option, one per line. The ``name`` of the row is ``cluster``, the
 keyspace, or the table (whose keyspace is in ``keyspace_name``). These rows follow all keyspaces,
-with the cluster row first:
+with the cluster row first. The exception is a ``cluster_config`` row with only ``enforce_rack_list``,
+which leads the output, because the option decides how ``CREATE KEYSPACE`` builds the replication of
+a keyspace:
 
 .. code-block:: none
 
     keyspace_name | type            | name    | create_statement
    ---------------+-----------------+---------+--------------------------------------------------
+    null          | cluster_config  | cluster | ALTER CLUSTER WITH enforce_rack_list = true;
     ks            | keyspace        | ks      | CREATE KEYSPACE ks WITH replication = ...;
     ks            | table           | t       | CREATE TABLE ks.t (...) WITH ...;
     null          | cluster_config  | cluster | ALTER CLUSTER WITH auto_repair_enabled = true;
@@ -181,7 +184,8 @@ with the cluster row first:
 stored values, without comments, but as properties of the ``CREATE`` statements.
 
 This lets a restore tool restore the configuration separately from the schema, for example only
-after the data is restored, without parsing CQL. The rows hold every stored value, including options
+after the data is restored, without parsing CQL. The leading ``enforce_rack_list`` row is applied in
+place, before the keyspaces. The rows hold every stored value, including options
 the target cluster may not support; replaying such a statement fails instead of losing the value silently. See :doc:`DESCRIBE SCHEMA </cql/describe-schema>`.
 
 .. _cql-cluster-config-initial:
