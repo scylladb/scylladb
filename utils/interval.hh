@@ -51,12 +51,12 @@ class interval_bound_const_ref {
     const T* _value_ptr;
     bool _inclusive;
 public:
-    interval_bound_const_ref(const T& value, bool inclusive = true)
+    constexpr interval_bound_const_ref(const T& value, bool inclusive = true)
               : _value_ptr(&value)
               , _inclusive(inclusive)
     { }
-    const T& value() const & { return *_value_ptr; }
-    bool is_inclusive() const { return _inclusive; }
+    constexpr const T& value() const & { return *_value_ptr; }
+    constexpr bool is_inclusive() const { return _inclusive; }
     bool operator==(const interval_bound_const_ref& other) const {
         return (*_value_ptr == *other._value_ptr) && (_inclusive == other._inclusive);
     }
@@ -70,19 +70,19 @@ class interval_bound {
     T _value;
     bool _inclusive;
 public:
-    interval_bound(T value, bool inclusive = true)
+    constexpr interval_bound(T value, bool inclusive = true)
               : _value(std::move(value))
               , _inclusive(inclusive)
     { }
-    interval_bound(interval_bound_const_ref<T> b)
+    constexpr interval_bound(interval_bound_const_ref<T> b)
               : interval_bound(b.value(), b.is_inclusive())
     { }
     operator interval_bound_const_ref<T>() const {
         return interval_bound_const_ref<T>(_value, _inclusive);
     }
-    const T& value() const & { return _value; }
+    constexpr const T& value() const & { return _value; }
     T&& value() && { return std::move(_value); }
-    bool is_inclusive() const { return _inclusive; }
+    constexpr bool is_inclusive() const { return _inclusive; }
     bool operator==(const interval_bound& other) const {
         return (_value == other._value) && (_inclusive == other._inclusive);
     }
@@ -289,11 +289,11 @@ protected:
     bool _end_exists = false;
     bool _end_inclusive = false;
     bool _singular = false;
-    T _start_value;
-    T _end_value;
+    T _start_value{};
+    T _end_value{};
 public:
     constexpr interval_data() noexcept = default;
-    interval_data(optional<bound> start, optional<bound> end, bool singular = false) {
+    constexpr interval_data(optional<bound> start, optional<bound> end, bool singular = false) {
         _singular = singular;
         if (start) {
             _start_exists = true;
@@ -308,7 +308,7 @@ public:
             }
         }
     }
-    interval_data(T value) {
+    constexpr interval_data(T value) {
         _start_exists = true;
         _start_inclusive = true;
         _singular = true;
@@ -341,8 +341,8 @@ public:
     template <typename Transformer>
     using transformed_type = typename std::remove_cv_t<std::remove_reference_t<std::invoke_result_t<Transformer, T>>>;
 public:
-    wrapping_interval(optional<bound> start, optional<bound> end, bool singular = false) : interval_data<T>(std::move(start), std::move(end), singular) {}
-    wrapping_interval(T value) : interval_data<T>(std::move(value)) {}
+    constexpr wrapping_interval(optional<bound> start, optional<bound> end, bool singular = false) : interval_data<T>(std::move(start), std::move(end), singular) {}
+    constexpr wrapping_interval(T value) : interval_data<T>(std::move(value)) {}
     constexpr wrapping_interval() : wrapping_interval({}, {}) { }
 private:
     // Bound wrappers for compile-time dispatch and safety.
@@ -386,7 +386,7 @@ private:
 public:
     // the point is before the interval (works only for non wrapped intervals)
     // Comparator must define a total ordering on T.
-    bool before(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
+    constexpr bool before(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
         SCYLLA_ASSERT(!is_wrap_around(cmp));
         if (!start()) {
             return false; //open start, no points before
@@ -429,7 +429,7 @@ public:
     }
     // the point is after the interval (works only for non wrapped intervals)
     // Comparator must define a total ordering on T.
-    bool after(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
+    constexpr bool after(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
         SCYLLA_ASSERT(!is_wrap_around(cmp));
         if (!end()) {
             return false; //open end, no points after
@@ -471,19 +471,19 @@ public:
         return greater_than_or_equal(end_bound(), other.start_bound(), cmp)
             && greater_than_or_equal(other.end_bound(), start_bound(), cmp);
     }
-    static wrapping_interval make(bound start, bound end) {
+    constexpr static wrapping_interval make(bound start, bound end) {
         return wrapping_interval({std::move(start)}, {std::move(end)});
     }
     static constexpr wrapping_interval make_open_ended_both_sides() {
         return {{}, {}};
     }
-    static wrapping_interval make_singular(T value) {
+    constexpr static wrapping_interval make_singular(T value) {
         return {std::move(value)};
     }
-    static wrapping_interval make_starting_with(bound b) {
+    constexpr static wrapping_interval make_starting_with(bound b) {
         return {{std::move(b)}, {}};
     }
-    static wrapping_interval make_ending_with(bound b) {
+    constexpr static wrapping_interval make_ending_with(bound b) {
         return {{}, {std::move(b)}};
     }
     bool is_singular() const {
@@ -501,7 +501,7 @@ public:
     }
     /// Returns the start bound of the interval, as a view into the interval object.
     /// Copying the bound still points into the original interval object.
-    optional<bound_const_ref> start() const {
+    constexpr optional<bound_const_ref> start() const {
         optional<bound_const_ref> ret;
         if (_start_exists) {
             ret.emplace(_start_value, _start_inclusive);
@@ -510,7 +510,7 @@ public:
     }
     /// Returns the end bound of the interval, as a view into the interval object.
     /// Copying the bound still points into the original interval object.
-    optional<bound_const_ref> end() const {
+    constexpr optional<bound_const_ref> end() const {
         optional<bound_const_ref> ret;
         if (_singular) {
             if (_start_exists) {
@@ -538,7 +538,7 @@ public:
     // Range is a wrap around if end value is smaller than the start value
     // or they're equal and at least one bound is not inclusive.
     // Comparator must define a total ordering on T.
-    bool is_wrap_around(IntervalComparatorFor<T> auto&& cmp) const {
+    constexpr bool is_wrap_around(IntervalComparatorFor<T> auto&& cmp) const {
         if (_end_exists && _start_exists) {
             auto r = cmp(end()->value(), start()->value());
             return r < 0
@@ -558,7 +558,7 @@ public:
     }
     // the point is inside the interval
     // Comparator must define a total ordering on T.
-    bool contains(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
+    constexpr bool contains(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
         if (is_wrap_around(cmp)) {
             auto unwrapped = unwrap();
             return unwrapped.first.contains(point, cmp)
@@ -766,12 +766,12 @@ public:
 private:
     wrapping_interval<T> _interval;
 public:
-    interval(T value)
+    constexpr interval(T value)
         : _interval(std::move(value))
     { }
     constexpr interval() : interval({}, {}) { }
     // Can only be called if start <= end. IDL ctor.
-    interval(optional<bound> start, optional<bound> end, bool singular = false)
+    constexpr interval(optional<bound> start, optional<bound> end, bool singular = false)
         : _interval(std::move(start), std::move(end), singular)
     { }
     // Can only be called if !r.is_wrap_around().
@@ -791,7 +791,7 @@ public:
 
     // the point is before the interval.
     // Comparator must define a total ordering on T.
-    bool before(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
+    constexpr bool before(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
         return _interval.before(point, std::forward<decltype(cmp)>(cmp));
     }
     // the other interval is before this interval.
@@ -801,7 +801,7 @@ public:
     }
     // the point is after the interval.
     // Comparator must define a total ordering on T.
-    bool after(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
+    constexpr bool after(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
         return _interval.after(point, std::forward<decltype(cmp)>(cmp));
     }
     // check if two intervals overlap.
@@ -815,19 +815,19 @@ public:
         return wrapping_interval<T>::greater_than_or_equal(_interval.end_bound(), other._interval.start_bound(), cmp)
             && wrapping_interval<T>::greater_than_or_equal(other._interval.end_bound(), _interval.start_bound(), cmp);
     }
-    static interval make(bound start, bound end) {
+    constexpr static interval make(bound start, bound end) {
         return interval({std::move(start)}, {std::move(end)});
     }
     static constexpr interval make_open_ended_both_sides() {
         return {{}, {}};
     }
-    static interval make_singular(T value) {
+    constexpr static interval make_singular(T value) {
         return {std::move(value)};
     }
-    static interval make_starting_with(bound b) {
+    constexpr static interval make_starting_with(bound b) {
         return {{std::move(b)}, {}};
     }
-    static interval make_ending_with(bound b) {
+    constexpr static interval make_ending_with(bound b) {
         return {{}, {std::move(b)}};
     }
     bool is_singular() const {
@@ -838,12 +838,12 @@ public:
     }
     /// Returns the start bound of the interval, as a view into the interval object.
     /// Copying the bound still points into the original interval object.
-    const optional<bound_const_ref> start() const {
+    constexpr const optional<bound_const_ref> start() const {
         return _interval.start();
     }
     /// Returns the end bound of the interval, as a view into the interval object.
     /// Copying the bound still points into the original interval object.
-    const optional<bound_const_ref> end() const {
+    constexpr const optional<bound_const_ref> end() const {
         return _interval.end();
     }
     /// Returns the start bound of the interval, as a materialized object
@@ -859,7 +859,7 @@ public:
     }
     // the point is inside the interval
     // Comparator must define a total ordering on T.
-    bool contains(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
+    constexpr bool contains(const T& point, IntervalComparatorFor<T> auto&& cmp) const {
         return !before(point, cmp) && !after(point, cmp);
     }
     // Returns true iff all values contained by other are also contained by this.
