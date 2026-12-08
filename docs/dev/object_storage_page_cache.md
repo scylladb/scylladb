@@ -232,6 +232,19 @@ their misses through the populating files. The reader of sstables of the old
 `ka` and `la` formats, which Scylla no longer writes, never populates the
 cache.
 
+A read which misses caches the pages it reads before it returns them. The
+cache's tables are written in the memory of user writes, in which a write
+waits when it is full - say, because writes are faster than memtables are
+flushed, or the cache's disk is full - so a read which caches pages then
+waits for it too, as a write would - until the read's timeout, after which
+the read returns its pages without caching them. (Reads of the index
+components read through a file which all the reads of the sstable share,
+which has no timeout, so they wait until there is memory.) The hits are
+recorded in the background,
+so a read which finds its pages in the cache doesn't wait. Nor do the pages
+which compactions and flushes copy use this memory (see "Copies without
+memtables").
+
 ## Eviction
 
 * When an sstable is deleted, its pages are evicted
@@ -680,14 +693,6 @@ sstable of the `mu` format: the reader finds that the chunk is malformed
 before it checks its checksum, and fails the read, as it does without the
 cache.
 
-Nor does the cache make a read wait for it. The cache's tables are written in
-the memory of user writes, in which a write waits when it is full - say,
-because writes are faster than memtables are flushed, or the cache's disk is
-full. A read which misses caches the pages it reads before it returns them, so
-the pages are written only if there is memory for them at once: otherwise they
-aren't cached, and the `unwritten_pages` metric counts them. The hits are
-recorded in the background anyway.
-
 ## Metrics
 
 The [administration guide](../operating-scylla/admin.rst) lists the cache's
@@ -850,8 +855,8 @@ the estimate, and their next reads are counted as misses of every size, even
 after the limit is raised again. And the sample's threshold is never raised:
 the precision lost when there were many pages isn't regained when they are
 fewer, until the node restarts. A page which the cache doesn't write -
-because the memory of writes is full, or the local disk almost full (see
-`unwritten_pages`) - is still in the estimate, which then counts as hits its
+because the local disk is almost full (see `unwritten_pages`) - is still in
+the estimate, which then counts as hits its
 next reads, which the cache misses.
 
 ### What the cache costs
@@ -871,12 +876,8 @@ next reads, which the cache misses.
   recordings were in progress - `hit_writes_in_progress`, at most 1000 on a
   shard - which makes the choice of pages to evict less accurate. It should be
   small compared to `hits`.
-* `unwritten_pages` counts the pages which weren't cached because the memory in
-  which the cache's tables are written - that of user writes - was full: a
-  read which misses doesn't wait for memory to cache its pages. It should be
-  small compared to `misses`; if it isn't, writes are faster than memtables
-  are flushed, or the cache's disk is full. It also counts the pages which weren't cached because the local
-  disk was almost full (see "Eviction").
+* `unwritten_pages` counts the pages which weren't cached because the local
+  disk was almost full (see "Eviction"), or the cache was starting.
 * `overflow_unwritten_pages` counts the pages which weren't cached because the
   cache was more than 10% over its limit: pages were cached faster than the
   hand evicted them (see "Eviction"), usually because of a scan without

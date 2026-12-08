@@ -783,11 +783,8 @@ The object storage page cache reports these metrics, per shard:
      - Hits of pages which are being recorded, in the background: at most 1000
        on a shard, beyond which hits aren't recorded (see ``unrecorded_hits``).
    * - ``scylla_object_storage_page_cache_unwritten_pages``
-     - Pages which weren't cached, because the memory in which the cache's
-       tables are written - the memory of user writes - was full: the cache
-       doesn't make reads, flushes or compactions wait for it. Many unwritten pages mean that writes
-       are faster than memtables are flushed, or that the cache's disk is full.
-       Pages aren't cached either while the local disk is almost full.
+     - Pages which weren't cached, because the local disk was almost full, or
+       the cache was starting.
    * - ``scylla_object_storage_page_cache_overflow_unwritten_pages``
      - Pages which weren't cached because the cache was more than 10% over its
        limit: pages were added faster than they were evicted, usually by a

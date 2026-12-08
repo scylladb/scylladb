@@ -64,9 +64,8 @@ struct object_storage_page_cache_stats {
     // Hits which weren't recorded, because too many recordings of hits were
     // in progress.
     uint64_t unrecorded_hits = 0;
-    // Pages which weren't cached, because the memory in which the cache's
-    // tables are written was full, or the local disk was almost full, or the
-    // cache was starting.
+    // Pages which weren't cached, because the local disk was almost full, or
+    // the cache was starting.
     uint64_t unwritten_pages = 0;
     // Pages which were never hit, and weren't cached, because the cache was
     // more than 10% over its limit: they were cached faster than the hand

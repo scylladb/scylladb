@@ -327,35 +327,9 @@ SEASTAR_TEST_CASE(test_page_cache_get_pages_in_range) {
 }
 
 #ifdef SCYLLA_ENABLE_ERROR_INJECTION
-// put_page() doesn't wait for memory to write a page: when the memory in which
-// the cache's tables are written is full, the page isn't cached, so a read
-// which caches the page doesn't wait. When there is no memory for the page,
-// but there was for its row in pagecache_hits, which is written first, the row
-// is counted, because the hand subtracts it when it evicts it.
-SEASTAR_TEST_CASE(test_page_cache_put_page_without_memory) {
-    return do_with_cql_env_thread([] (cql_test_env& env) {
-        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
-        auto sst = new_sstable_id();
-        auto& injector = utils::get_local_injector();
-        injector.enable("object_storage_page_cache_put_page_no_memory");
-        auto disable = defer([&] () noexcept { injector.disable("object_storage_page_cache_put_page_no_memory"); });
-        // Check that the page isn't cached, and put_page() doesn't fail, but
-        // counts it.
-        cache.put_page(sst, Data, 0, make_page('a')).get();
-        check_pages(cache.get_pages(sst, Data, 0, 4096, 100, no_hits).get(), {});
-        BOOST_REQUIRE_EQUAL(cache.get_stats().unwritten_pages, 1);
-        // Check that its row in pagecache_hits is counted.
-        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 4096);
-        // Check that the page is cached when there is memory again.
-        injector.disable("object_storage_page_cache_put_page_no_memory");
-        cache.put_page(sst, Data, 0, make_page('a')).get();
-        check_pages(cache.get_pages(sst, Data, 0, 4096, 100, no_hits).get(), {{0, 'a'}});
-    });
-}
-
 // If writing a page fails after its row in pagecache_hits was written,
-// put_page() fails - and still counts the row, as when there is no memory
-// for the page (see test_page_cache_put_page_without_memory).
+// put_page() fails - and still counts the row, because the hand subtracts its
+// size when it evicts it.
 SEASTAR_TEST_CASE(test_page_cache_put_page_write_error_counts_hits_row) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
@@ -2589,14 +2563,16 @@ SEASTAR_TEST_CASE(test_page_cache_hand_skips_page_being_cached) {
     });
 }
 
-// put_page() doesn't wait for memory when the memory of user writes, in
-// which the cache's tables are written, is really full - not only by the
-// injection of test_page_cache_put_page_without_memory: the page then isn't
-// cached. A memtable flush which caches the pages it writes would otherwise
-// wait for the memory which only it can free. That includes memory which
-// becomes full right after the check for it, which runs in the same task as
-// the write it checks for.
-SEASTAR_TEST_CASE(test_page_cache_put_page_with_full_memory) {
+#endif
+
+// When the memory of user writes, in which the cache's tables are written,
+// is full, put_page() - and the read which caches the page - waits for it, as
+// a write would, until the read's timeout, and caches the page when there is
+// memory again. But a
+// copied_pages_writer, which a memtable flush uses to cache the pages it
+// writes, doesn't wait: the flush would wait for the memory which only it can
+// free.
+SEASTAR_TEST_CASE(test_page_cache_put_page_waits_for_memory) {
     return do_with_cql_env_thread([] (cql_test_env& env) {
         db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), unlimited(), remembered_hits());
         auto sst = new_sstable_id();
@@ -2604,11 +2580,8 @@ SEASTAR_TEST_CASE(test_page_cache_put_page_with_full_memory) {
         // which the test fills artificially.
         auto& memory = const_cast<replica::dirty_memory_manager_logalloc::region_group&>(env.local_db().dirty_memory_region_group());
         const ssize_t full = memory.unspooled_throttle_threshold() + 1;
-        bool filled = false;
-        auto fill = [&] {
-            memory.update_unspooled(full);
-            filled = true;
-        };
+        memory.update_unspooled(full);
+        bool filled = true;
         auto release = [&] {
             if (filled) {
                 memory.update_unspooled(-full);
@@ -2616,42 +2589,37 @@ SEASTAR_TEST_CASE(test_page_cache_put_page_with_full_memory) {
             }
         };
         auto release_at_exit = defer([&] () noexcept { release(); });
-        // Checks that put_page(), which returned f, doesn't wait for memory -
-        // otherwise fails the test, after releasing the memory so that
-        // put_page() completes. Releases the memory either way.
-        auto check_no_wait = [&] (future<> f) {
-            auto deadline = lowres_clock::now() + std::chrono::seconds(60);
-            while (!f.available() && lowres_clock::now() < deadline) {
-                sleep(std::chrono::milliseconds(1)).get();
-            }
-            bool waited = !f.available();
-            release();
-            f.get();
-            BOOST_REQUIRE_MESSAGE(!waited, "put_page() waited for memory");
-        };
-
-        // Check that with the memory full, the page isn't cached.
-        fill();
         BOOST_REQUIRE(memory.would_block());
-        check_no_wait(cache.put_page(sst, Data, 0, make_page('a')));
-        check_pages(cache.get_pages(sst, Data, 0, 4096, 1, no_hits).get(), {});
-        BOOST_REQUIRE_EQUAL(cache.get_stats().unwritten_pages, 1);
 
-        // Check that when the memory becomes full right after put_page() is
-        // called, put_page() doesn't wait for it either: each of its writes
-        // ran at once, in the task which found memory for it - whether the
-        // page was then cached depends on whether its write ran before the
-        // memory became full.
-        auto f = cache.put_page(sst, Data, 4096, make_page('b'));
-        fill();
-        check_no_wait(std::move(f));
+        // Check that a copied_pages_writer caches its pages while the memory
+        // is full.
+        auto writer = cache.make_copied_pages_writer(sst, Index);
+        BOOST_REQUIRE(writer->put(0, make_page('b'), std::nullopt).get());
+        writer->finish().get();
+        writer->close().get();
+        check_pages(cache.get_pages(sst, Index, 0, 4096, 1, no_hits).get(), {{0, 'b'}});
 
-        // Check that once there is memory again, the page is cached.
-        cache.put_page(sst, Data, 4096, make_page('a')).get();
-        check_pages(cache.get_pages(sst, Data, 4096, 8192, 1, no_hits).get(), {{4096, 'a'}});
+        // Check that put_page() with a timeout fails when it passes, and
+        // doesn't cache the page.
+        auto timeout = db::timeout_clock::now() + std::chrono::milliseconds(10);
+        BOOST_REQUIRE_THROW(cache.put_page(sst, Data, 4096, make_page('c'), timeout).get(), timed_out_error);
+        BOOST_REQUIRE(cache.get_pages(sst, Data, 4096, 8192, 1, no_hits).get().empty());
+
+        // Check that put_page() waits while the memory is full.
+        auto put = cache.put_page(sst, Data, 0, make_page('a'));
+        for (int i = 0; i < 100; i++) {
+            thread::yield();
+        }
+        BOOST_REQUIRE(!put.available());
+        // Check that it caches the page once there is memory.
+        release();
+        put.get();
+        check_pages(cache.get_pages(sst, Data, 0, 4096, 1, no_hits).get(), {{0, 'a'}});
+        BOOST_REQUIRE_EQUAL(cache.get_stats().unwritten_pages, 0);
     });
 }
 
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
 // With record_hits_in_background(), get_pages() returns its pages without
 // waiting for the writes of their hits - which wait when memtables take too
 // much memory - and stop() waits for these writes.
@@ -3986,6 +3954,10 @@ public:
     bool fail_gets = false;
     std::optional<int> gets_before_failure;
     bool fail_puts = false;
+    // Make put_page() fail as when its write waits for memory until its
+    // timeout - and the timeout which the last put_page() was given.
+    bool time_out_puts = false;
+    std::optional<db::timeout_clock::time_point> last_put_timeout;
 
     // The cached Data page at the given offset, or an empty string.
     sstring data_page(uint64_t offset) const {
@@ -3999,9 +3971,13 @@ public:
     }
 
     virtual future<> put_page(sstables::sstable_id, sstables::component_type component,
-            uint64_t offset, temporary_buffer<char> data) override {
+            uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) override {
+        last_put_timeout = timeout;
         if (fail_puts) {
             return make_exception_future<>(std::runtime_error("fake_page_cache: put_page failed"));
+        }
+        if (time_out_puts) {
+            return make_exception_future<>(timed_out_error());
         }
         puts++;
         pages[{component, offset}] = sstring(data.get(), data.size());
@@ -4988,6 +4964,39 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_extent_hint) {
     BOOST_REQUIRE_EQUAL(sstring(chunk.rest.get(), chunk.rest.size()), object.bytes(starts[1] + header_len, starts[3] - starts[1] - header_len));
     BOOST_REQUIRE_EQUAL(cache.pages.size(), 1);
     BOOST_REQUIRE_EQUAL(cache.data_page(starts[1]), object.bytes(starts[1], starts[2] - starts[1]));
+    source->close().get();
+}
+
+// The source of chunks caches the chunks which it reads from its inner
+// source with the timeout of its read's permit: their writes wait for memory
+// only until then. A write which times out doesn't fail the read, nor count
+// as an error, and the source stops caching chunks.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_chunk_source_put_timeout) {
+    fake_object object(framed_object_size(test_compressed_lens));
+    auto starts = write_framed_chunks(object, test_compressed_lens);
+    fake_page_cache cache;
+    int reads = 0;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    auto permit = semaphore.make_permit();
+    const auto timeout = db::timeout_clock::now() + std::chrono::hours(1);
+    permit.set_timeout(timeout);
+    auto source = sstables::make_page_cached_chunk_source(cache, test_sstable, test_codec, 0, starts.back(),
+            std::make_unique<fake_chunk_source>(object, reads), sstables::populate_disk_cache::yes, {}, permit);
+    using direction = sstables::framed_chunk_source::direction;
+    // Check that the chunk is cached with the permit's timeout.
+    source->read_chunk(starts[0], starts[1] - starts[0], direction::forward, starts.back()).get();
+    BOOST_REQUIRE(cache.last_put_timeout == timeout);
+    BOOST_REQUIRE_EQUAL(cache.puts, 1);
+    // Check that a write which times out doesn't fail the read, nor count as
+    // an error.
+    cache.time_out_puts = true;
+    source->read_chunk(starts[1], starts[2] - starts[1], direction::forward, starts.back()).get();
+    BOOST_REQUIRE_EQUAL(cache.get_stats().write_errors, 0);
+    // Check that the source then stops caching chunks.
+    cache.last_put_timeout.reset();
+    source->read_chunk(starts[2], starts[3] - starts[2], direction::forward, starts.back()).get();
+    BOOST_REQUIRE(!cache.last_put_timeout);
+    BOOST_REQUIRE_EQUAL(cache.pages.size(), 1);
     source->close().get();
 }
 

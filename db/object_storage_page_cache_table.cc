@@ -470,26 +470,9 @@ size_t object_storage_page_cache_table::hand_position_hash::operator()(const han
 // each evicted page. The mutations are of this shard's partitions (or of
 // shards which no longer exist, which are stored on the last shard - see
 // this_shard_token_range()), so they are applied on this shard.
-future<> object_storage_page_cache_table::apply(mutation m) {
+future<> object_storage_page_cache_table::apply(mutation m, db::timeout_clock::time_point timeout) {
     auto s = m.schema();
-    co_await _db.apply(std::move(s), freeze(m), {}, db::commitlog_force_sync::no, db::no_timeout);
-}
-
-future<bool> object_storage_page_cache_table::apply_if_memory(const mutation& m) {
-    // Not with database::apply(), which applies the mutation in a later task
-    // (see its _apply_stage) - by which time there may be no memory, and it
-    // would wait for it. Here, the check for memory and the apply, which
-    // then applies the mutation at once (see run_when_memory_available()),
-    // run in the same task. The cache's tables have no commitlog, views or
-    // rate limits, which database::apply() would handle. They are written in
-    // the memory of user writes (see maybe_write_in_user_memory()).
-    auto& table = _db.find_column_family(m.schema());
-    if (_db.dirty_memory_region_group().would_block()) {
-        co_return false;
-    }
-    auto op = table.write_in_progress();
-    co_await table.apply(m, {}, db::no_timeout);
-    co_return true;
+    co_await _db.apply(std::move(s), freeze(m), {}, db::commitlog_force_sync::no, timeout);
 }
 
 // The hand passes the partitions in the order of their tokens (the order of
@@ -704,10 +687,10 @@ void object_storage_page_cache_table::apply_disk_space(const std::filesystem::sp
 }
 
 future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t offset, temporary_buffer<char> data) {
+        uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout) {
     // A read which may populate the cache missed the page.
     note_reference(sst, component, offset, data.size());
-    return do_put_page(sst, component, offset, std::move(data)).discard_result();
+    return do_put_page(sst, component, offset, std::move(data), timeout).discard_result();
 }
 
 void object_storage_page_cache_table::note_cached_page_read(sstables::sstable_id sst, sstables::component_type component,
@@ -761,7 +744,7 @@ void object_storage_page_cache_table::note_copy(sstables::sstable_id sst, sstabl
 }
 
 future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t offset, temporary_buffer<char> data) {
+        uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout) {
     utils::get_local_injector().inject("object_storage_page_cache_put_page", [] {
         throw std::runtime_error("object_storage_page_cache_put_page: injected error");
     });
@@ -816,16 +799,15 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
     // deleted. Not writing last_hit means that a page which is cached again
     // keeps its last hit.
     //
-    // The cache's tables are written in the memory of the user's writes, so
-    // when that memory is full - say, because writes are faster than the
-    // flushes of memtables, or the cache's disk is full - a write waits for
-    // memory, and the read which caches the page would wait for it too. And
-    // a memtable flush which caches the pages it writes would wait for the
-    // memory which only it can free - a deadlock. So the page is written
-    // only if there is memory for it now, and otherwise isn't cached - which
-    // is checked again for the page itself, after its hits row: if there is
-    // no memory for it then, the hits row without a page is counted until
-    // the hand evicts it, harmlessly (see above).
+    // The cache's tables are written in the memory of the user's writes
+    // (see maybe_write_in_user_memory()), so when that memory is full - say,
+    // because writes are faster than the flushes of memtables, or the
+    // cache's disk is full - the write waits for memory, and so does the
+    // read which caches the page, as a write would - until the read's
+    // timeout, after which the page isn't cached. The pages which a
+    // compaction or a memtable flush copies are written without memtables
+    // (see copied_pages_writer_impl), so a flush never waits here for the
+    // memory which only it can free.
     {
         hits_write_hold hold(*this);
         auto m = hits_mutation(this_shard(), sst.uuid(), component_name, int64_t(offset),
@@ -834,32 +816,21 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
         // waits for memory.
         co_await utils::get_local_injector().inject("object_storage_page_cache_put_page_applying_hits",
                 utils::wait_for_message(std::chrono::minutes(5)), false);
-        if (!co_await apply_if_memory(std::move(m))) {
-            _stats.unwritten_pages++;
-            co_return false;
-        }
+        co_await apply(std::move(m), timeout);
     }
     co_await utils::get_local_injector().inject("object_storage_page_cache_put_page_between_writes",
             utils::wait_for_message(std::chrono::minutes(5)), false);
-    bool no_memory = false;
-    utils::get_local_injector().inject("object_storage_page_cache_put_page_no_memory", [&] {
-        no_memory = true;
-    });
     // If the page's write fails, the failure is passed on only after the
     // hits row is counted (see below).
-    bool written = false;
     std::exception_ptr error;
     try {
         utils::get_local_injector().inject("object_storage_page_cache_put_page_write_error", [] {
             throw std::runtime_error("object_storage_page_cache_put_page_write_error: injected error");
         });
-        written = !no_memory && co_await apply_if_memory(page_mutation(this_shard(), sst.uuid(), component_name, int64_t(offset),
-                bytes(reinterpret_cast<const int8_t*>(data.get()), data.size())));
+        co_await apply(page_mutation(this_shard(), sst.uuid(), component_name, int64_t(offset),
+                bytes(reinterpret_cast<const int8_t*>(data.get()), data.size())), timeout);
     } catch (...) {
         error = std::current_exception();
-    }
-    if (!written && !error) {
-        _stats.unwritten_pages++;
     }
     // A hits row without its page is counted like a page, because the hand
     // subtracts its size when it evicts it (see above).
@@ -868,7 +839,7 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
     if (error) {
         std::rethrow_exception(std::move(error));
     }
-    co_return written;
+    co_return true;
 }
 
 void object_storage_page_cache_table::count_cached_page(sstables::sstable_id sst, const sstring& component_name, uint64_t offset,
@@ -2385,7 +2356,7 @@ void object_storage_page_cache_table::register_metrics() {
         sm::make_gauge("page_cache_hit_writes_in_progress", [this] { return _hit_writes_in_progress; },
                 sm::description("Hits of pages of the object storage page cache which are being recorded, in the background")),
         sm::make_counter("page_cache_unwritten_pages", [this] { return _stats.unwritten_pages; },
-                sm::description("Pages which weren't cached in the object storage page cache, because the memory in which its tables are written was full, or the local disk was almost full, or the cache was starting")).set_skip_when_empty(),
+                sm::description("Pages which weren't cached in the object storage page cache, because the local disk was almost full, or the cache was starting")).set_skip_when_empty(),
         sm::make_counter("page_cache_overflow_unwritten_pages", [this] { return _stats.overflow_unwritten_pages; },
                 sm::description("Pages which were never hit, and weren't cached in the object storage page cache, because it was more "
                         "than 10% over its limit: pages were cached faster than they were evicted, say by a scan without BYPASS CACHE")).set_skip_when_empty(),

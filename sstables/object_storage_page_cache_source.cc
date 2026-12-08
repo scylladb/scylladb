@@ -280,7 +280,12 @@ private:
                 // A failure to cache the page doesn't fail the read, which has
                 // the page anyway - but this source stops caching pages.
                 try {
-                    co_await _cache.put_page(_sst, _component, start, data.share());
+                    co_await _cache.put_page(_sst, _component, start, data.share(),
+                            _permit ? _permit->timeout() : db::no_timeout);
+                } catch (const timed_out_error&) {
+                    // The write waited for memory until the read's timeout:
+                    // the read is late already, so it doesn't wait for more.
+                    _populate = populate_disk_cache::no;
                 } catch (...) {
                     _cache.get_stats().write_errors++;
                     _populate = populate_disk_cache::no;
@@ -518,7 +523,11 @@ private:
     // source stops caching chunks.
     future<> put_chunk(uint64_t offset, temporary_buffer<char> data) {
         try {
-            co_await _cache.put_page(_sst, component_type::Data, offset, std::move(data));
+            co_await _cache.put_page(_sst, component_type::Data, offset, std::move(data), _permit.timeout());
+        } catch (const timed_out_error&) {
+            // The write waited for memory until the read's timeout: the read
+            // is late already, so it doesn't wait for more.
+            _populate = populate_disk_cache::no;
         } catch (...) {
             _cache.get_stats().write_errors++;
             _populate = populate_disk_cache::no;
