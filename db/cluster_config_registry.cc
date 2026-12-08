@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include <seastar/core/sharded.hh>
 #include <seastar/core/smp.hh>
@@ -288,6 +289,10 @@ constexpr bool has_consistent_range(const option& opt) {
             const auto* def = std::get_if<double>(&opt.default_value);
             return def && in_range(range, *def);
         },
+        [&] (const text_set& set) {
+            const auto* def = std::get_if<std::string_view>(&opt.default_value);
+            return def && std::ranges::contains(set.values, *def);
+        },
     }, opt.valid_range);
 }
 
@@ -453,6 +458,19 @@ std::optional<seastar::sstring> validate_text(std::string_view value) {
     return std::nullopt;
 }
 
+// The checks of every text value, then the option's text_set if it declares one.
+std::optional<seastar::sstring> validate_text(const option& opt, std::string_view value) {
+    if (auto error = validate_text(value)) {
+        return error;
+    }
+    if (const auto* set = opt.valid_text_set()) {
+        if (!std::ranges::contains(set->values, value)) {
+            return fmt::format("expected one of '{}', got '{}'", fmt::join(set->values, "', '"), value);
+        }
+    }
+    return std::nullopt;
+}
+
 // A custom parser replaces validate_text(), so the limits a text value has to keep are
 // checked here as well, on the canonical text: that is what is stored and what DESCRIBE echoes.
 config_value parse_object_storage_endpoints(std::string_view value) {
@@ -570,7 +588,7 @@ std::optional<seastar::sstring> validate_value(const option& opt, std::string_vi
 
     switch (opt.type()) {
     case value_type::text:
-        return validate_text(value);
+        return validate_text(opt, value);
     case value_type::integer:
         return validate_integer(opt, value);
     case value_type::floating_point:
