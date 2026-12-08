@@ -13,8 +13,8 @@
    (https://github.com/xemul/labaz/blob/master/docs/faults.md).
 
    Not to be confused with test/pylib/s3_server_mock.py, which is a tiny
-   hand-written HTTP server used to inject S3 errors; this one is a full S3
-   implementation the tests store real data in.
+   hand-written HTTP server faking the EC2 instance metadata and STS endpoints;
+   this one is a full S3 implementation the tests store real data in.
 """
 import argparse
 import asyncio
