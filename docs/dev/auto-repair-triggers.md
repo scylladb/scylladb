@@ -71,3 +71,18 @@ default fraction of `0.1`, while the time term grows every round. A tablet selec
 interval is therefore never behind the ones selected on size alone for more than ten intervals,
 however small the fraction is set. The unrepaired fraction as the next key keeps size-selected tablets
 that sit at the cap ordered among themselves.
+
+## Telling why a tablet was repaired
+
+The repair plan carries the decision made for each tablet, and the topology coordinator logs
+it when it schedules the repair:
+
+```
+Scheduling tablet repair tablet=<gid> request_type=auto_repair trigger=size unrepaired_fraction=0.231 urgency=2.310
+```
+
+The unrepaired fraction is printed for a size-selected tablet only. A tablet both triggers
+selected is reported as selected by size. The trigger is not persisted, so the `Initiating` and
+`Finished tablet repair` lines of the same repair, which correlate by tablet id, do not repeat
+it. The whole plan, including the tablets that were not scheduled, is logged with the
+`tablet_dump_repair_plan` error injection.

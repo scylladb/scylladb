@@ -559,6 +559,18 @@ struct fmt::formatter<service::auto_repair_trigger> : fmt::formatter<std::string
     }
 };
 
+auto fmt::formatter<service::auto_repair_decision>::format(const service::auto_repair_decision& d, fmt::format_context& ctx) const
+        -> decltype(ctx.out()) {
+    fmt::format_to(ctx.out(), "trigger={}", d.trigger);
+    if (d.trigger == service::auto_repair_trigger::size) {
+        fmt::format_to(ctx.out(), " unrepaired_fraction={:.3f}", d.unrepaired_fraction);
+    }
+    if (d.trigger == service::auto_repair_trigger::size || d.trigger == service::auto_repair_trigger::time) {
+        fmt::format_to(ctx.out(), " urgency={:.3f}", d.urgency);
+    }
+    return ctx.out();
+}
+
 template<>
 struct fmt::formatter<service::repair_plan> : fmt::formatter<std::string_view> {
     template <typename FormatContext>
@@ -1726,7 +1738,7 @@ public:
             if (can_accept_load(tmsi)) {
                 apply_load(tmsi);
                 apply_repair_count(plan.tinfo.replicas);
-                ret.add(plan.gid);
+                ret.add(plan.gid, plan.auto_repair);
             }
         }
 
@@ -5456,7 +5468,7 @@ future<std::unordered_set<locator::global_tablet_id>> migration_plan::get_migrat
         co_await coroutine::maybe_yield();
         tablets.insert(m.tablet);
     }
-    for (auto& gid : _repair_plan._repairs) {
+    for (auto& [gid, _] : _repair_plan._repairs) {
         co_await coroutine::maybe_yield();
         tablets.insert(gid);
     }

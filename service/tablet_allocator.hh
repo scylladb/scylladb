@@ -231,9 +231,10 @@ struct auto_repair_decision {
 };
 
 struct tablet_repair_plan {
-    std::unordered_set<locator::global_tablet_id> _repairs;
+    // The tablets to repair, each with what selected it; trigger none for a user request.
+    std::unordered_map<locator::global_tablet_id, auto_repair_decision> _repairs;
 
-    const std::unordered_set<locator::global_tablet_id>& repairs() const {
+    const std::unordered_map<locator::global_tablet_id, auto_repair_decision>& repairs() const {
         return _repairs;
     }
 
@@ -245,8 +246,8 @@ struct tablet_repair_plan {
         }
     }
 
-    void add(const locator::global_tablet_id& gid) {
-        _repairs.insert(gid);
+    void add(const locator::global_tablet_id& gid, const auto_repair_decision& decision) {
+        _repairs.emplace(gid, decision);
     }
 };
 
@@ -545,6 +546,12 @@ bool rf_count_per_dc_equals(const locator::replication_strategy_config_options& 
 std::unordered_map<sstring, std::vector<sstring>> subtract_replication(const std::unordered_map<sstring, std::vector<sstring>>& left, const std::unordered_map<sstring, std::vector<sstring>>& right);
 
 }
+
+// Prints why an auto repair was selected: the trigger, and what the plan order weighed it by.
+template <>
+struct fmt::formatter<service::auto_repair_decision> : fmt::formatter<string_view> {
+    auto format(const service::auto_repair_decision&, fmt::format_context& ctx) const -> decltype(ctx.out());
+};
 
 template <>
 struct fmt::formatter<service::tablet_migration_info> : fmt::formatter<string_view> {

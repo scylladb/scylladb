@@ -2363,7 +2363,7 @@ future<> handle_resize_finalize(cql_test_env& e, group0_guard& guard, const migr
 }
 
 static future<> apply_repair_transitions(token_metadata& tm, const migration_plan& plan) {
-    for (const auto& repair : plan.repair_plan().repairs()) {
+    for (const auto& [repair, _] : plan.repair_plan().repairs()) {
         co_await tm.tablets().mutate_tablet_map_async(repair.table, [&] (tablet_map& tmap) {
             auto tablet_info = tmap.get_tablet_info(repair.tablet);
             tmap.set_tablet_transition_info(repair.tablet, tablet_transition_info{
@@ -9481,7 +9481,7 @@ public:
         BOOST_REQUIRE(plan.migrations().empty());
         std::unordered_map<host_id, size_t> repairs;
         auto& tmap = stm.get()->tablets().get_tablet_map(_table);
-        for (const auto& gid : plan.repair_plan().repairs()) {
+        for (const auto& [gid, _] : plan.repair_plan().repairs()) {
             for (const auto& r : tmap.get_tablet_info(gid.tablet).replicas) {
                 ++repairs[r.host];
             }
@@ -9634,7 +9634,7 @@ public:
                 &_e.get_system_keyspace().local(), _topo.get_load_stats()).get();
         BOOST_REQUIRE(plan.migrations().empty());
         std::set<size_t> repairs;
-        for (const auto& gid : plan.repair_plan().repairs()) {
+        for (const auto& [gid, _] : plan.repair_plan().repairs()) {
             repairs.insert(gid.tablet.value());
         }
         stm.mutate_token_metadata([&] (token_metadata& tm) {
