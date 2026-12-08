@@ -37,6 +37,7 @@
 #include <seastar/core/future-util.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/core/lowres_clock.hh>
+#include <seastar/core/with_timeout.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/try_future.hh>
@@ -493,13 +494,31 @@ future<> cql_forwarding_service::drain() {
         if (!_auth_started.available()) {
             _auth_started.set_exception(abort_requested_exception());
         }
-        _drained = uninit_messaging_service();
+        // The abort ends most requests, so a running wait_for_requests() usually ends soon,
+        // and at its deadline at the latest.
+        _drained = _wait_gate.close().then([this] {
+            return uninit_messaging_service();
+        });
     }
     return _drained->get_future();
 }
 
 future<> cql_forwarding_service::stop() {
     return drain();
+}
+
+future<> cql_forwarding_service::wait_for_requests(lowres_clock::time_point deadline) {
+    auto holder = _wait_gate.try_hold();
+    if (!holder) {
+        co_return;
+    }
+    // The future does not refer to this service, so it can be left behind on timeout.
+    auto requests_handled = _requests.advance_and_await();
+    try {
+        co_await seastar::with_timeout(deadline, std::move(requests_handled));
+    } catch (const seastar::timed_out_error&) {
+        clogger.warn("Forwarded CQL requests did not finish before the shutdown timeout, they will be aborted");
+    }
 }
 
 // We stop waiting for auth::service only after the coordinator has timed out the request,
@@ -519,6 +538,7 @@ future<> cql_forwarding_service::wait_for_auth(std::optional<lowres_clock::time_
 void cql_forwarding_service::init_messaging_service() {
     ser::forward_cql_rpc_verbs::register_forward_cql_execute(&_ms,
         [this](const rpc::client_info& cinfo, rpc::opt_time_point timeout, unsigned shard, forward_cql_execute_request req) -> future<forward_cql_execute_response> {
+            auto op = _requests.start();
             auto src_host = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
             clogger.trace("Handling forwarded CQL request from {} on shard {}", src_host, shard);
 
@@ -577,6 +597,7 @@ void cql_forwarding_service::init_messaging_service() {
 
     ser::forward_cql_rpc_verbs::register_forward_cql_prepare(&_ms,
         [this](const rpc::client_info& cinfo, rpc::opt_time_point timeout, forward_cql_prepare_request req) -> future<rpc::tuple<bytes, std::optional<forward_cql_prepare_error>>> {
+            auto op = _requests.start();
             auto src_host = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
             clogger.trace("Handling forward prepare request from {}", src_host);
 
