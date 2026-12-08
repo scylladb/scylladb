@@ -34,7 +34,8 @@ class table;
 namespace db {
 
 // The object storage page cache, which is stored in the system_cache.pagecache
-// table.
+// table - and in the system_cache.pagecache_hits table, which records when each
+// cached page was last hit.
 class object_storage_page_cache_table : public sstables::object_storage_page_cache {
     // The cursor which read_pages() returns.
     class page_cursor_impl;
@@ -61,12 +62,14 @@ public:
     // to it skip the commitlog, and it may grow very large.
     static constexpr auto SYSTEM_CACHE = "system_cache";
     static constexpr auto PAGECACHE = "pagecache";
+    static constexpr auto PAGECACHE_HITS = "pagecache_hits";
 
     static schema_ptr schema();
     // The code of an sstable component in the component column of the
     // cache's tables. The codes are stored, so they are fixed, rather than
     // follow the order of sstables::component_type.
     static int8_t encode_component(sstables::component_type component);
+    static schema_ptr hits_schema();
     // The timestamp of a write to the tables. The writes of a shard's cache -
     // of the same rows, which it writes, deletes and writes again - must be
     // ordered by their timestamps, but api::new_timestamp() may return the
@@ -80,15 +83,15 @@ public:
     virtual future<> put_page(sstables::sstable_id sst, sstables::component_type component,
             uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout = db::no_timeout) override;
     virtual std::unique_ptr<page_cursor> read_pages(sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, uint64_t to, reader_permit* read_permit = nullptr) override;
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit = nullptr) override;
     virtual std::unique_ptr<backward_page_cursor> read_pages_backwards(sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, uint64_t to, reader_permit* read_permit = nullptr) override;
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit = nullptr) override;
     // Returns the cached pages of the sstable's component whose start offset
-    // is in [from, to), in offset order, but at most max_pages of them - like
-    // a cursor of read_pages() which returned all of them. For tests, which
-    // check which pages the cache holds.
+    // is in [from, to), in offset order, but at most max_pages of them - and
+    // records their hits, like a cursor of read_pages() which returned all of
+    // them. For tests, which check which pages the cache holds.
     future<std::vector<page>> get_pages(sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, uint64_t to, size_t max_pages);
+            uint64_t from, uint64_t to, size_t max_pages, sstables::populate_disk_cache populate);
     virtual future<> evict_sstable(sstables::sstable_id sst) override;
     virtual future<> evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) override;
     virtual future<> copy_sstable_from_shard(sstables::sstable_id sst, shard_id from) override;
@@ -99,6 +102,11 @@ private:
     // database::object_storage_page_cache_semaphore() (see
     // cached_pages_reader).
     reader_permit lookup_permit(const std::optional<reader_permit>& read_permit, const char* op_name);
+    // Records that the given pages of an sstable's component were hit. The
+    // writes may wait for memory until the timeout - that of the read which
+    // hit the pages - after which the hits aren't recorded.
+    future<> record_hits(sstables::sstable_id sst, int8_t component_code, std::vector<int64_t> offsets,
+            db::timeout_clock::time_point timeout = db::no_timeout);
     future<> apply(mutation m, db::timeout_clock::time_point timeout = db::no_timeout);
 };
 

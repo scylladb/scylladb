@@ -157,7 +157,7 @@ private:
     // which it looks up, and reads the following pages with it.
     future<temporary_buffer<char>> get_cached_page(uint64_t start) {
         if (!_cache_cursor) {
-            _cache_cursor = _cache.read_pages(_sst, _component, start, _pages_end, _permit ? &*_permit : nullptr);
+            _cache_cursor = _cache.read_pages(_sst, _component, start, _pages_end, _populate, _permit ? &*_permit : nullptr);
         }
         auto data = co_await _cache_cursor->get_page(start);
         // A cached page of the wrong size cannot be a page of this component,
@@ -246,7 +246,7 @@ public:
                 co_await close_cursor(_forward);
             }
             if (!_forward) {
-                _forward = _cache.read_pages(_sst, component_type::Data, chunk_start, _to, &_permit);
+                _forward = _cache.read_pages(_sst, component_type::Data, chunk_start, _to, _populate, &_permit);
             }
             _forward_last = chunk_start;
             auto data = co_await _forward->get_page(chunk_start);
@@ -278,7 +278,7 @@ public:
                 co_await close_cursor(_backward);
             }
             if (!_backward) {
-                _backward = _cache.read_pages_backwards(_sst, component_type::Data, _from, _to, &_permit);
+                _backward = _cache.read_pages_backwards(_sst, component_type::Data, _from, _to, _populate, &_permit);
             }
             _backward_last = chunk_end;
             co_return co_await _backward->get_page_ending_at(chunk_end);

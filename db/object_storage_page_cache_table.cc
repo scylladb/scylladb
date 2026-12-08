@@ -15,9 +15,11 @@
 #include <functional>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/smp.hh>
+#include <seastar/coroutine/parallel_for_each.hh>
 #include "db/object_storage_page_cache_table.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
+#include "db_clock.hh"
 #include "dht/fixed_shard.hh"
 #include "mutation/frozen_mutation.hh"
 #include "mutation/mutation.hh"
@@ -117,6 +119,48 @@ int8_t object_storage_page_cache_table::encode_component(sstables::component_typ
     utils::on_internal_error(fmt::format("No page cache code for sstable component {}", int(component)));
 }
 
+// When each cached page was last hit - read from the cache by a read which
+// may populate it - for choosing which pages to evict when the cache is
+// full. Caching a page writes its row here without last_hit: so every
+// cached page has a row here - choosing which pages to evict scans only
+// this table - but a page which was read only once, when it was cached,
+// has no hit, and so looks older than any page which was read again.
+//
+// This is a separate table from the pages, although its key has the same
+// columns, because they are written very differently: a page is written once,
+// and is large, while its row here is small, and is rewritten on every hit.
+// Mixing them would make compaction rewrite the large pages again and again,
+// because of the frequently rewritten hits. Also, choosing which pages to
+// evict needs to scan only this small table.
+schema_ptr object_storage_page_cache_table::hits_schema() {
+    static thread_local auto schema = std::invoke([] {
+        auto id = generate_legacy_id(SYSTEM_CACHE, PAGECACHE_HITS);
+        return schema_builder(this_smp_shard_count(), SYSTEM_CACHE, PAGECACHE_HITS, id)
+            // The columns of the pagecache table's key, but all the rows of an
+            // sstable are in one partition, so that the operations on all of
+            // an sstable's cached pages - such as dropping them - read or
+            // delete one partition. The shard places the partitions as in
+            // the pagecache table.
+            .with_column("shard", short_type, column_kind::partition_key)
+            .with_column("sstable", uuid_type, column_kind::partition_key)
+            .with_column("component", byte_type, column_kind::clustering_key)
+            .with_column("offset", long_type, column_kind::clustering_key)
+            .with_column("last_hit", timestamp_type)
+            .set_comment("When the pages of the object storage page cache were last hit")
+            .with_hash_version()
+            .with_partitioner(dht::fixed_shard_partitioner::classname)
+            .with_sharder(dht::fixed_shard_sharder::instance())
+            // The table is written much more than it is read, so caching it
+            // in memory would be a waste.
+            .set_caching_options(caching_options::get_disabled_caching_options())
+            // The table is local, so it has no other replicas which a
+            // tombstone needs to reach before it may be dropped.
+            .with_tombstone_gc_options(tombstone_gc_options(tombstone_gc_mode::immediate))
+            .build();
+    });
+    return schema;
+}
+
 // The cache of each shard is in the partitions whose "shard" column is
 // that shard, which the fixed_shard_partitioner stores on that shard. So
 // the queries below, which always name the calling shard, never leave it.
@@ -124,6 +168,15 @@ int8_t object_storage_page_cache_table::encode_component(sstables::component_typ
 // requires, so the shard number is passed as an int16_t.
 static int16_t this_shard() {
     return int16_t(this_shard_id());
+}
+
+// The keys of pagecache_hits: ((shard, sstable), component, offset).
+static partition_key cache_partition_key(const schema& s, int16_t shard, utils::UUID sstable) {
+    return partition_key::from_exploded(s, {data_value(shard).serialize_nonnull(), data_value(sstable).serialize_nonnull()});
+}
+
+static clustering_key cache_clustering_key(const schema& s, int8_t component, int64_t offset) {
+    return clustering_key::from_exploded(s, {data_value(component).serialize_nonnull(), data_value(offset).serialize_nonnull()});
 }
 
 // The keys of pagecache: ((shard, sstable, component), offset).
@@ -136,7 +189,9 @@ static clustering_key page_clustering_key(const schema& s, int64_t offset) {
     return clustering_key::from_exploded(s, {data_value(offset).serialize_nonnull()});
 }
 
-// The codes of the components whose pages the cache may hold, sorted.
+// The codes of the components whose pages the cache holds (see
+// object_storage_base::file_page_cache() and maybe_make_page_cached_source()
+// in sstables/storage.cc), in the order in which pagecache_hits sorts them.
 static const std::vector<int8_t>& cached_component_codes() {
     static thread_local const std::vector<int8_t> codes = std::invoke([] {
         std::vector<int8_t> codes;
@@ -168,6 +223,29 @@ static mutation page_mutation(int16_t shard, utils::UUID sstable, int8_t compone
     return m;
 }
 
+// A mutation which writes a page's row in the hits table, like an INSERT
+// of the given columns: a column which isn't given keeps its value.
+static mutation hits_mutation(int16_t shard, utils::UUID sstable, int8_t component, int64_t offset,
+        std::optional<db_clock::time_point> last_hit) {
+    auto s = object_storage_page_cache_table::hits_schema();
+    auto ts = object_storage_page_cache_table::next_timestamp();
+    auto ck = cache_clustering_key(*s, component, offset);
+    mutation m(s, cache_partition_key(*s, shard, sstable));
+    m.partition().clustered_row(*s, ck).apply(row_marker(ts));
+    if (last_hit) {
+        m.set_clustered_cell(ck, "last_hit", data_value(*last_hit), ts);
+    }
+    return m;
+}
+
+// A mutation which deletes all the rows of an sstable in pagecache_hits.
+static mutation hits_sstable_deletion(int16_t shard, utils::UUID sstable) {
+    auto s = object_storage_page_cache_table::hits_schema();
+    mutation m(s, cache_partition_key(*s, shard, sstable));
+    m.partition().apply(tombstone(object_storage_page_cache_table::next_timestamp(), gc_clock::now()));
+    return m;
+}
+
 // A mutation which deletes all the pages of a component of an sstable.
 static mutation component_deletion(int16_t shard, utils::UUID sstable, int8_t component) {
     auto s = object_storage_page_cache_table::schema();
@@ -176,12 +254,14 @@ static mutation component_deletion(int16_t shard, utils::UUID sstable, int8_t co
     return m;
 }
 
-// The cache writes its table by applying mutations to it directly, not
-// with internal CQL statements: a statement costs much more than the write
-// itself - its execution, and the coordinator's write path - and the cache
-// writes a page for each page which a read misses. The mutations are of
-// this shard's partitions (or of shards which no longer exist, which are
-// stored on the last shard), so they are applied on this shard.
+// The cache writes its tables by applying mutations to them directly,
+// not with internal CQL statements: a statement adds the cost of its
+// execution, and of the coordinator's write path - in a benchmark, writing
+// directly cut a write's instructions by a third - and the cache writes
+// often: a page for each page which a read misses, and a hit for each page
+// which is hit. The mutations are of this shard's partitions (or of shards
+// which no longer exist, which are stored on the last shard), so they are
+// applied on this shard.
 future<> object_storage_page_cache_table::apply(mutation m, db::timeout_clock::time_point timeout) {
     auto s = m.schema();
     co_await _db.apply(std::move(s), freeze(m), {}, db::commitlog_force_sync::no, timeout);
@@ -189,14 +269,18 @@ future<> object_storage_page_cache_table::apply(mutation m, db::timeout_clock::t
 
 future<> object_storage_page_cache_table::put_page(sstables::sstable_id sst, sstables::component_type component,
         uint64_t offset, temporary_buffer<char> data, db::timeout_clock::time_point timeout) {
-    // The cache's table is written in the memory of the user's writes (see
+    auto component_code = encode_component(component);
+    // The cache's tables are written in the memory of the user's writes (see
     // maybe_write_in_user_memory()), so when that memory is full - say,
     // because writes are faster than the flushes of memtables, or the
     // cache's disk is full - the write waits for memory, and so does the
     // read which caches the page, as a write would - until the read's
     // timeout, after which the page isn't cached.
-    co_await apply(page_mutation(this_shard(), sst.uuid(), encode_component(component), int64_t(offset),
+    co_await apply(page_mutation(this_shard(), sst.uuid(), component_code, int64_t(offset),
             bytes(reinterpret_cast<const int8_t*>(data.get()), data.size())), timeout);
+    // Writing only the key doesn't write last_hit, so a page which is
+    // cached again keeps its last hit.
+    co_await apply(hits_mutation(this_shard(), sst.uuid(), component_code, int64_t(offset), std::nullopt), timeout);
 }
 
 // Reads the pages of a range of an sstable's component from the cache's
@@ -356,6 +440,7 @@ class object_storage_page_cache_table::page_cursor_impl : public sstables::objec
     int8_t _component_code;
     uint64_t _from;
     uint64_t _to;
+    sstables::populate_disk_cache _populate;
     // The permit of the read which the cursor serves, if any, for its
     // readers (see cached_pages_reader).
     std::optional<reader_permit> _permit;
@@ -370,12 +455,13 @@ class object_storage_page_cache_table::page_cursor_impl : public sstables::objec
     std::optional<page> _next;
 public:
     page_cursor_impl(object_storage_page_cache_table& cache, sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, uint64_t to, reader_permit* read_permit)
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit)
         : _cache(cache)
         , _sst(sst)
         , _component_code(encode_component(component))
         , _from(from)
         , _to(to)
+        , _populate(populate)
         , _permit(read_permit ? std::optional<reader_permit>(*read_permit) : std::nullopt)
         , _reader_pos(from)
     {}
@@ -412,6 +498,9 @@ public:
         }
         auto data = std::move(_next->data);
         _next.reset();
+        if (_populate) {
+            co_await _cache.record_hits(_sst, _component_code, {int64_t(offset)}, _permit ? _permit->timeout() : db::no_timeout);
+        }
         co_return data;
     }
 
@@ -429,8 +518,8 @@ private:
 
 std::unique_ptr<sstables::object_storage_page_cache::page_cursor>
 object_storage_page_cache_table::read_pages(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t from, uint64_t to, reader_permit* read_permit) {
-    return std::make_unique<page_cursor_impl>(*this, sst, component, from, to, read_permit);
+        uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit) {
+    return std::make_unique<page_cursor_impl>(*this, sst, component, from, to, populate, read_permit);
 }
 
 // A cursor of read_pages_backwards(), which reads the pages with a reversed
@@ -445,6 +534,7 @@ class object_storage_page_cache_table::backward_page_cursor_impl : public sstabl
     int8_t _component_code;
     uint64_t _from;
     uint64_t _to;
+    sstables::populate_disk_cache _populate;
     // The permit of the read which the cursor serves, if any (see
     // page_cursor_impl).
     std::optional<reader_permit> _permit;
@@ -460,12 +550,13 @@ class object_storage_page_cache_table::backward_page_cursor_impl : public sstabl
     std::optional<page> _next;
 public:
     backward_page_cursor_impl(object_storage_page_cache_table& cache, sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, uint64_t to, reader_permit* read_permit)
+            uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit)
         : _cache(cache)
         , _sst(sst)
         , _component_code(encode_component(component))
         , _from(from)
         , _to(to)
+        , _populate(populate)
         , _permit(read_permit ? std::optional<reader_permit>(*read_permit) : std::nullopt)
         , _reader_pos(to)
     {}
@@ -503,6 +594,9 @@ public:
         }
         auto p = std::move(*_next);
         _next.reset();
+        if (_populate) {
+            co_await _cache.record_hits(_sst, _component_code, {int64_t(p.offset)}, _permit ? _permit->timeout() : db::no_timeout);
+        }
         co_return p;
     }
 
@@ -520,13 +614,13 @@ private:
 
 std::unique_ptr<sstables::object_storage_page_cache::backward_page_cursor>
 object_storage_page_cache_table::read_pages_backwards(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t from, uint64_t to, reader_permit* read_permit) {
-    return std::make_unique<backward_page_cursor_impl>(*this, sst, component, from, to, read_permit);
+        uint64_t from, uint64_t to, sstables::populate_disk_cache populate, reader_permit* read_permit) {
+    return std::make_unique<backward_page_cursor_impl>(*this, sst, component, from, to, populate, read_permit);
 }
 
 future<std::vector<sstables::object_storage_page_cache::page>>
 object_storage_page_cache_table::get_pages(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t from, uint64_t to, size_t max_pages) {
+        uint64_t from, uint64_t to, size_t max_pages, sstables::populate_disk_cache populate) {
     auto component_code = encode_component(component);
     cached_pages_reader reader(*this, sst, component_code, from, to, lookup_permit(std::nullopt, "object_storage_page_cache_get_pages"));
     std::vector<page> pages;
@@ -546,44 +640,70 @@ object_storage_page_cache_table::get_pages(sstables::sstable_id sst, sstables::c
     if (ex) {
         std::rethrow_exception(ex);
     }
+    if (populate && !pages.empty()) {
+        std::vector<int64_t> offsets;
+        for (const auto& p : pages) {
+            offsets.push_back(int64_t(p.offset));
+        }
+        co_await record_hits(sst, component_code, std::move(offsets));
+    }
     co_return pages;
+}
+
+future<> object_storage_page_cache_table::record_hits(sstables::sstable_id sst, int8_t component_code,
+        std::vector<int64_t> offsets, db::timeout_clock::time_point timeout) {
+    auto now = db_clock::now();
+    co_await coroutine::parallel_for_each(offsets, [&] (int64_t offset) -> future<> {
+        co_await apply(hits_mutation(this_shard(), sst.uuid(), component_code, offset, now), timeout);
+    });
 }
 
 future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst) {
     for (const auto& component : cached_component_codes()) {
         co_await apply(component_deletion(this_shard(), sst.uuid(), component));
     }
+    co_await apply(hits_sstable_deletion(this_shard(), sst.uuid()));
 }
 
 future<> object_storage_page_cache_table::evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) {
     // The fixed_shard_partitioner puts the shard in the high bits of the
     // token, so the partitions of this shard are a contiguous range of
-    // tokens, which the query below reads without leaving this shard. The
+    // tokens, which the queries below read without leaving this shard. The
     // last shard also holds the partitions of shards which no longer exist,
     // after the node restarted with fewer shards: their tokens are after
     // its own, and their pages are of no use to any shard.
-    static const auto select = fmt::format("SELECT DISTINCT shard, sstable, component FROM {}.{} "
-            "WHERE token(shard, sstable, component) >= ? AND token(shard, sstable, component) <= ?", SYSTEM_CACHE, PAGECACHE);
     auto first = dht::fixed_shard_partitioner::token_for_shard(this_shard_id(), 0);
     auto last = this_shard_id() == smp::count - 1
             ? dht::fixed_shard_partitioner::token_for_shard(dht::fixed_shard_partitioner::max_shard, dht::fixed_shard_partitioner::hash_mask)
             : dht::fixed_shard_partitioner::token_for_shard(this_shard_id(), dht::fixed_shard_partitioner::hash_mask);
     // The partition of another shard number, which no longer exists, is on
-    // this shard too, so this deletion doesn't leave it either.
-    co_await _qp.query_internal(select, db::consistency_level::ONE, {first.raw(), last.raw()},
+    // this shard too, so the deletions below don't leave it either.
+    auto orphan = [&] (const cql3::untyped_result_set_row& row) {
+        return row.get_as<int16_t>("shard") != this_shard() || !live.contains(sstables::sstable_id(row.get_as<utils::UUID>("sstable")));
+    };
+    static const auto select_pages = fmt::format("SELECT DISTINCT shard, sstable, component FROM {}.{} "
+            "WHERE token(shard, sstable, component) >= ? AND token(shard, sstable, component) <= ?", SYSTEM_CACHE, PAGECACHE);
+    co_await _qp.query_internal(select_pages, db::consistency_level::ONE, {first.raw(), last.raw()},
             cql3::query_processor::default_internal_page_size, [&] (const cql3::untyped_result_set_row& row) -> future<stop_iteration> {
-        auto shard = row.get_as<int16_t>("shard");
-        auto sst = row.get_as<utils::UUID>("sstable");
-        if (shard != this_shard() || !live.contains(sstables::sstable_id(sst))) {
-            co_await apply(component_deletion(shard, sst, row.get_as<int8_t>("component")));
+        if (orphan(row)) {
+            co_await apply(component_deletion(row.get_as<int16_t>("shard"), row.get_as<utils::UUID>("sstable"), row.get_as<int8_t>("component")));
+        }
+        co_return stop_iteration::no;
+    });
+    static const auto select_hits = fmt::format("SELECT DISTINCT shard, sstable FROM {}.{} "
+            "WHERE token(shard, sstable) >= ? AND token(shard, sstable) <= ?", SYSTEM_CACHE, PAGECACHE_HITS);
+    co_await _qp.query_internal(select_hits, db::consistency_level::ONE, {first.raw(), last.raw()},
+            cql3::query_processor::default_internal_page_size, [&] (const cql3::untyped_result_set_row& row) -> future<stop_iteration> {
+        if (orphan(row)) {
+            co_await apply(hits_sstable_deletion(row.get_as<int16_t>("shard"), row.get_as<utils::UUID>("sstable")));
         }
         co_return stop_iteration::no;
     });
 }
 
 future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::sstable_id sst, shard_id from) {
-    // Unlike the other queries, this one reads the partitions of another
-    // shard, so it is executed on that shard.
+    // Unlike the other queries, these read the partitions of another shard,
+    // so they are executed on that shard.
     static const auto select = fmt::format("SELECT component, offset, page FROM {}.{} WHERE shard = ? AND sstable = ? AND component = ?",
             SYSTEM_CACHE, PAGECACHE);
     // A page may be as large as a compressed chunk, but the query's paging
@@ -598,6 +718,18 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
             co_return stop_iteration::no;
         });
     }
+    // Copy also when the pages were last hit, so that the new shard evicts
+    // them in the same order as the old one would.
+    static const auto select_hits = fmt::format("SELECT component, offset, last_hit FROM {}.{} WHERE shard = ? AND sstable = ?",
+            SYSTEM_CACHE, PAGECACHE_HITS);
+    co_await _qp.query_internal(select_hits, db::consistency_level::ONE, {int16_t(from), sst.uuid()},
+            cql3::query_processor::default_internal_page_size,
+            [&] (const cql3::untyped_result_set_row& row) -> future<stop_iteration> {
+        auto component = row.get_as<int8_t>("component");
+        auto offset = row.get_as<int64_t>("offset");
+        co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, row.get_opt<db_clock::time_point>("last_hit")));
+        co_return stop_iteration::no;
+    });
 }
 
 } // namespace db
