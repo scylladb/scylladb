@@ -1518,7 +1518,7 @@ async def test_repair_pulls_missing_rows_from_local_dc(manager: ScyllaClusterMan
         assert {r.pk for r in res if r.mutation_fragment_kind == 'clustering row'} == expected_pks
 
 
-@pytest.mark.parametrize("case", ["default", "one_holder", "feature_off"])
+@pytest.mark.parametrize("case", ["default", "one_holder", "small_chunks", "hash_fetch_fails", "push_fails", "feature_off"])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_relay_across_dcs(manager: ScyllaClusterManager, case):
     """Repair with the remote DCs synced through a relay converges.
@@ -1529,6 +1529,10 @@ async def test_repair_relay_across_dcs(manager: ScyllaClusterManager, case):
     - default: the master logs relay pushes;
     - one_holder: only one dc2 member has the rows, so the master pulls all of
       them from it and the relay copies them to the other member;
+    - small_chunks: every relay push carries one row;
+    - hash_fetch_fails: relays fail the hash fetch, the master fetches directly;
+    - push_fails: relays fail the row push once, the repair fails, and the next
+      repair avoids the failed relays;
     - feature_off: one node does not know the option, so it cannot be set and
       the relay is not used.
     Afterwards every node has every row, it received each row it missed once,
@@ -1579,20 +1583,44 @@ async def test_repair_relay_across_dcs(manager: ScyllaClusterManager, case):
             await write_without([n1, n5], 2 * nr_rows)
             expected = set(range(3 * nr_rows))
 
+        if case == "small_chunks":
+            await manager.api.enable_injection(n1.ip_addr, "repair_relay_chunk_bytes", False, parameters={"value": "1"})
+        elif case == "hash_fetch_fails":
+            for n in nodes:
+                await manager.api.enable_injection(n.ip_addr, "repair_relay_get_full_row_hashes_fail", False)
+        elif case == "push_fails":
+            for n in nodes:
+                await manager.api.enable_injection(n.ip_addr, "repair_relay_put_row_diff_fail", True)
+
         async def received_rows():
             return sum([(await manager.metrics.query(n.ip_addr)).get("scylla_repair_rx_row_nr") or 0 for n in nodes])
 
         log = await manager.server_open_log(n1.server_id)
         mark = await log.mark()
         rx_before = await received_rows()
+        failed_relays = set()
+        if case == "push_fails":
+            with pytest.raises(Exception):
+                await manager.api.repair(n1.ip_addr, ks, "tbl")
+            failed_relays = {m.group(1) for _, m in await log.grep(r"relay_put_row_diff: got error from relay=([0-9a-f-]+)", from_mark=mark)}
+            assert failed_relays
+            for n in nodes:
+                await manager.api.disable_injection(n.ip_addr, "repair_relay_put_row_diff_fail")
+            mark = await log.mark()
         await manager.api.repair(n1.ip_addr, ks, "tbl")
-        if case == "feature_off":
+        if case == "hash_fetch_fails":
+            assert await log.grep(r"relay_get_full_row_hashes: got error from relay=.*fetching directly", from_mark=mark)
+        elif case == "feature_off":
             assert not await log.grep(r"relay_put_row_diff: relay=", from_mark=mark)
         else:
-            assert await log.grep(r"relay_put_row_diff: relay=", from_mark=mark)
+            used_relays = {m.group(1) for _, m in await log.grep(r"relay_put_row_diff: relay=([0-9a-f-]+)", from_mark=mark)}
+            # After failures every remote member may be avoided, then the DCs are synced directly.
+            assert used_relays or case == "push_fails"
+            assert not (used_relays & failed_relays)
 
         # Six node misses of nr_rows rows each, fewer if a write reached a rejecting node late.
-        assert await received_rows() - rx_before <= 6 * nr_rows
+        if case != "push_fails":
+            assert await received_rows() - rx_before <= 6 * nr_rows
 
         for host in hosts:
             res = await cql.run_async(f"SELECT pk, mutation_fragment_kind FROM MUTATION_FRAGMENTS({ks}.tbl)", host=host)

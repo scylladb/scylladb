@@ -455,17 +455,20 @@ SEASTAR_TEST_CASE(test_plan_relay_rows) {
 }
 
 // Checks choose_relay(): members within 20% plus 1ms of the closest RTT are
-// candidates and the seed picks among them.
+// candidates, the seed picks among them, avoided members are skipped.
 SEASTAR_TEST_CASE(test_choose_relay) {
     using us = std::chrono::microseconds;
     std::vector<us> rtts = {us(70000), us(71000), us(120000)};
+    std::vector<bool> none(3, false);
     std::set<size_t> picked;
     for (uint64_t seed = 0; seed < 8; seed++) {
-        picked.insert(choose_relay(rtts, seed));
+        picked.insert(*choose_relay(rtts, none, seed));
     }
     // The far member is never picked, the two close ones both are.
     BOOST_REQUIRE(picked == (std::set<size_t>{0, 1}));
-    BOOST_REQUIRE_EQUAL(choose_relay({us(120000)}, 3), 0);
+    BOOST_REQUIRE_EQUAL(*choose_relay(rtts, {true, false, false}, 0), 1);
+    BOOST_REQUIRE_EQUAL(*choose_relay(rtts, {true, true, false}, 5), 2);
+    BOOST_REQUIRE(!choose_relay(rtts, {true, true, true}, 0));
     co_return;
 }
 

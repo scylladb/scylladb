@@ -19,6 +19,7 @@
 #include "tasks/task_manager.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include <seastar/core/sharded.hh>
+#include <seastar/core/lowres_clock.hh>
 #include <seastar/util/bool_class.hh>
 #include <seastar/core/rwlock.hh>
 #include "utils/user_provided_param.hh"
@@ -162,6 +163,11 @@ private:
 
     size_t _max_repair_memory;
     seastar::semaphore _memory_sem;
+    // Rows a relay holds while it syncs its DC for a master. Separate from
+    // _memory_sem, which masters hold while they wait on relays.
+    seastar::semaphore _relay_memory_sem;
+    // Relays whose request failed, not chosen again before the time point.
+    std::unordered_map<locator::host_id, lowres_clock::time_point> _relay_avoid_until;
     seastar::named_semaphore _load_parallelism_semaphore = {16, named_semaphore_exception_factory{"Load repair history parallelism"}};
 
     std::unordered_set<locator::host_id> _rtt_warm_peers;
@@ -307,6 +313,26 @@ public:
     gms::gossiper& get_gossiper() noexcept { return _gossiper.local(); }
     size_t max_repair_memory() const { return _max_repair_memory; }
     seastar::semaphore& memory_sem() { return _memory_sem; }
+    size_t max_relay_memory() const { return _max_repair_memory / 4; }
+    seastar::semaphore& relay_memory_sem() { return _relay_memory_sem; }
+    static constexpr auto relay_avoid_duration = std::chrono::minutes(10);
+    // Avoids h as a relay on every shard.
+    future<> avoid_relay(locator::host_id h) {
+        return container().invoke_on_all([h, until = lowres_clock::now() + relay_avoid_duration] (repair_service& rs) {
+            rs._relay_avoid_until[h] = until;
+        });
+    }
+    bool relay_avoided(locator::host_id h) {
+        auto it = _relay_avoid_until.find(h);
+        if (it == _relay_avoid_until.end()) {
+            return false;
+        }
+        if (it->second <= lowres_clock::now()) {
+            _relay_avoid_until.erase(it);
+            return false;
+        }
+        return true;
+    }
     locator::host_id my_host_id() const noexcept;
 
     repair::task_manager_module& get_repair_module() noexcept {
@@ -412,11 +438,11 @@ future<std::vector<repair_hash_set>> summarize_dc_hash_sets(const std::vector<re
 // The inverse of summarize_dc_hash_sets().
 future<std::vector<repair_hash_set>> expand_dc_hash_sets(const std::vector<repair_hash_set>& summary);
 
-// Pick the relay of a remote DC among its members. The members whose RTT is
-// within 20% plus 1ms of the closest one are equally good; seed spreads the
-// role over them, so the ranges of a table do not all relay through one node.
-// Returns an index into rtts, which must not be empty.
-size_t choose_relay(const std::vector<std::chrono::microseconds>& rtts, uint64_t seed);
+// Pick the relay of a remote DC among its members. The members not avoided
+// whose RTT is within 20% plus 1ms of the closest one are equally good;
+// seed spreads the role over them, so the ranges of a table do not all relay
+// through one node. Returns an index into rtts, or nullopt if all are avoided.
+std::optional<size_t> choose_relay(const std::vector<std::chrono::microseconds>& rtts, const std::vector<bool>& avoided, uint64_t seed);
 
 // How the master brings the members of a remote DC (relay first) up to
 // master_set through the relay. A row no member has comes from the master;
