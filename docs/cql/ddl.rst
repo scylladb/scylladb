@@ -303,13 +303,11 @@ for details.
 
 **The** ``initial`` **sub-option (deprecated)**
 
-A good rule of thumb to calculate initial tablets is to divide the expected total storage used
-by tables in this keyspace by (``replication_factor`` * 5GB). For example, if you expect a 30TB
-table and have a replication factor of 3, divide 30TB by (3*5GB) for a result of 2000. Since the
-value must be a power of two, round up to 2048.
-The calculation applies to every table in the keyspace.
+Setting ``initial`` acts like setting the ``min_tablet_count``
+:ref:`per-table tablet option <cql-per-table-tablet-options>` for every table in the keyspace.
+If a table sets its own ``tablets`` options, ScyllaDB uses the higher of the two tablet counts.
 
-An example that creates a keyspace with 2048 tablets per table::
+An example that creates a keyspace with at least 2048 tablets per table::
 
     CREATE KEYSPACE excalibur
     WITH replication = {
@@ -1316,9 +1314,9 @@ If the keyspace ``initial`` tablets is set to zero and no ``tablets`` options ar
 ScyllaDB automatically calculates the number of tablets so that each shard would own at least one tablet replica,
 scaled up by the ``tablets_initial_scale_factor`` configuration option.
 
-Unlike the ``initial`` tablet count configured for the keyspace, ScyllaDB will not merge tablets when their
-average size drops below half the ``target_tablet_size_in_bytes`` if that would cause the table's tablet count
-to go below the minimum tablet count, or the per-shard tablet-count as per the above options.
+ScyllaDB will not merge tablets when their average size drops below half the ``target_tablet_size_in_bytes``
+if that would cause the table's tablet count to go below the minimum tablet count (including the keyspace
+``initial`` tablets), or the per-shard tablet-count as per the above options.
 This is useful for tables that go through rapid growth and shrink cycles.
 If the table is shrunk for the long term and there are no special performance needs for the tablet, it is recommended
 to drop the tablet options or to adjust them respectively, to fit the new requirements.
