@@ -10,6 +10,50 @@ Using the perf utility with ScyllaDB
 This article contains useful tips & tricks for using the `perf` utility with ScyllaDB.
 The `perf` utility is particularly useful when debugging a pegged shard.
 
+Install the debug symbols
+-------------------------
+
+By default, ScyllaDB is installed without debug symbols. Without them, ``perf`` cannot resolve function names in
+the ScyllaDB binary, and its reports show only system calls and unresolved addresses.
+Install the ScyllaDB debug symbols package before you use ``perf``.
+
+To check if the package is installed:
+
+.. tabs::
+
+   .. group-tab:: RPM based distributions
+
+      .. code-block:: none
+
+         rpm -q scylla-debuginfo
+
+   .. group-tab:: DEB based distributions
+
+      .. code-block:: none
+
+         dpkg -s scylla-server-dbg
+
+To install the package:
+
+.. tabs::
+
+   .. group-tab:: RPM based distributions
+
+      .. code-block:: none
+
+         sudo yum install scylla-debuginfo
+
+   .. group-tab:: DEB based distributions
+
+      .. code-block:: none
+
+         sudo apt-get install scylla-server-dbg
+
+The same packages are used to decode stack traces. See :doc:`Decoding Stack Traces </kb/decode-stack-trace>`.
+
+Find the CPU of a shard
+-----------------------
+
 
 Due to its thread-per-core nature, looking at aggregates is rarely useful as it tends to hide bad behavior that is localized to specific CPUs. Looking at an individual CPU will make those anomalies easier to see. Once you notice that a ScyllaDB shard requires investigation (for example, when the ScyllaDB Monitor shard view shows that a particular shard is more loaded than others), you can use the ``seastar-cpu-map.sh`` script described :doc:`here </kb/map-cpu/>` to determine which Linux CPU hosts that ScyllaDB shard. For example:
 .. code-block:: bash
