@@ -623,6 +623,10 @@ bool object_storage_page_cache_table::over_limit() const noexcept {
     return (_size_known || _disk_limit) && limit() && _bytes > limit();
 }
 
+bool object_storage_page_cache_table::far_over_limit() const noexcept {
+    return over_limit() && _bytes - limit() > limit() / 10;
+}
+
 void object_storage_page_cache_table::plug_disk_space_monitor(utils::disk_space_monitor& dsm) {
     _disk_space_listener = dsm.listen([this] (const utils::disk_space_monitor& dsm) -> future<> {
         // drain() disconnects the listener, and waits for this.
@@ -801,6 +805,19 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
         // recorded. So the page is written with a hit now (see _hit_filter).
         last_hit = db_clock::now();
     }
+    if (!last_hit && far_over_limit()) {
+        // Pages are cached faster than the hand evicts them - say, by a scan
+        // which doesn't use BYPASS CACHE - so the cache grew far beyond its
+        // limit. Caching more pages which were never hit would only make it
+        // grow further. Not caching a page is harmless, and a page which
+        // isn't cached now is cached when it is read again - once the hand
+        // catches up. (The count may also be too high, because a page which
+        // is cached again, while it is cached, is counted twice until the
+        // hand's next pass recounts the cache. But that is rare, and its
+        // only harm is that a few pages aren't cached until then.)
+        _stats.overflow_unwritten_pages++;
+        co_return false;
+    }
     // The hits row is written first: eviction and the count of the cache's
     // bytes find pages only through their hits rows, so if the page's write
     // fails, a hits row without a page is evicted and counted harmlessly,
@@ -861,6 +878,9 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
     // recounted.
     _bytes += data.size();
     _bytes_added += data.size();
+    if (!last_hit) {
+        _never_hit_bytes_added += data.size();
+    }
     if (over_limit()) {
         _eviction_needed.signal();
     }
@@ -1798,6 +1818,12 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
             // adds_pages()).
             co_return stop_iteration::yes;
         }
+        if (size && !last_hit && far_over_limit()) {
+            // As put_page() doesn't cache a page which was never hit while
+            // the cache is far over its limit (see do_put_page()), the page
+            // isn't copied - neither its row, nor, below, the page.
+            co_return stop_iteration::no;
+        }
         if (!size) {
             co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, std::nullopt, last_hit));
             hit_without_size.emplace(std::pair(std::move(component), offset), last_hit);
@@ -1844,12 +1870,21 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
             }
             if (next_sized < sized.size() && components[sized[next_sized].component] == component && sized[next_sized].offset == offset) {
                 const auto& r = sized[next_sized];
+                if (!r.last_hit && far_over_limit()) {
+                    // As above - here because the copy itself may take the
+                    // cache far over its limit, after the rows were read.
+                    _stats.overflow_unwritten_pages++;
+                    co_return stop_iteration::no;
+                }
                 {
                     hits_write_hold hold(*this);
                     co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, r.size, r.last_hit));
                 }
                 _bytes += r.size;
                 _bytes_added += r.size;
+                if (!r.last_hit) {
+                    _never_hit_bytes_added += r.size;
+                }
                 count_written_page(this_shard(), sst.uuid(), component, offset, r.size, r.last_hit);
                 // The estimate of the old shard has the page, so this shard's
                 // does too - or else its first read here would count as a miss
@@ -1863,12 +1898,20 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
                 auto size = int32_t(page.size());
                 auto hit = hit_without_size.find({component, offset});
                 auto last_hit = hit != hit_without_size.end() ? hit->second : std::nullopt;
+                if (!last_hit && far_over_limit()) {
+                    // As above.
+                    _stats.overflow_unwritten_pages++;
+                    co_return stop_iteration::no;
+                }
                 {
                     hits_write_hold hold(*this);
                     co_await apply(hits_mutation(this_shard(), sst.uuid(), component, offset, size, std::nullopt));
                 }
                 _bytes += size;
                 _bytes_added += size;
+                if (!last_hit) {
+                    _never_hit_bytes_added += size;
+                }
                 count_written_page(this_shard(), sst.uuid(), component, offset, size, last_hit);
                 if (auto c = component_type_of(component)) {
                     note_copy(sst, *c, offset, size, last_hit);
@@ -1908,6 +1951,14 @@ size_t object_storage_page_cache_table::age_bucket(int64_t age_ms) {
     // A page hit after the histogram was started has a negative age.
     auto it = std::upper_bound(age_bucket_starts.begin(), age_bucket_starts.end(), std::max<int64_t>(age_ms, 0));
     return it - age_bucket_starts.begin() - 1;
+}
+
+uint64_t object_storage_page_cache_table::hit_bytes(const age_histogram& h) noexcept {
+    uint64_t bytes = 0;
+    for (auto b : h.buckets) {
+        bytes += b;
+    }
+    return bytes;
 }
 
 void object_storage_page_cache_table::add_to_histogram(age_histogram& h, std::optional<db_clock::time_point> last_hit, int64_t size) {
@@ -1956,6 +2007,7 @@ future<> object_storage_page_cache_table::recount_cache() {
     _bytes_counted = true;
     add_to_histogram(ages, std::nullopt, _bytes_added - added_before);
     _ages = std::move(ages);
+    _never_hit_bytes_added_at_ages = _never_hit_bytes_added;
     // A count scans all of the shard's pagecache_hits, which may take long in
     // a large cache, and nothing is evicted until the first count ends - so
     // say when it ended, and how long it took.
@@ -2103,6 +2155,9 @@ void object_storage_page_cache_table::register_metrics() {
                 sm::description("Hits of pages of the object storage page cache which are being recorded, in the background")),
         sm::make_counter("page_cache_unwritten_pages", [this] { return _stats.unwritten_pages; },
                 sm::description("Pages which weren't cached in the object storage page cache, because the memory in which its tables are written was full, or the local disk was almost full, or the cache was starting")).set_skip_when_empty(),
+        sm::make_counter("page_cache_overflow_unwritten_pages", [this] { return _stats.overflow_unwritten_pages; },
+                sm::description("Pages which were never hit, and weren't cached in the object storage page cache, because it was more "
+                        "than 10% over its limit: pages were cached faster than they were evicted, say by a scan without BYPASS CACHE")).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.eviction_errors; },
                 sm::description("Failures to evict pages from the object storage page cache"), {operation("evict")}).set_skip_when_empty(),
         sm::make_counter("page_cache_errors", [this] { return _stats.checksum_errors; },
@@ -2528,6 +2583,9 @@ future<> object_storage_page_cache_table::reconcile() {
         count_written_page(this_shard(), sst, component, offset, size, last_hit);
         _bytes += size;
         _bytes_added += size;
+        if (!last_hit) {
+            _never_hit_bytes_added += size;
+        }
         found_pages++;
         found_bytes += size;
     };
@@ -2675,7 +2733,12 @@ future<> object_storage_page_cache_table::evict_if_needed() {
 // which only decides between pages hit at about the same time. Choosing a
 // quarter of the cache, rather than only the bytes which need to be
 // evicted now, lets one pass, with one cutoff, serve several evictions:
-// the hand keeps its position, and its cutoff, between them.
+// the hand keeps its position, and its cutoff, between them. It also keeps
+// evicting pages which were hit long ago, under a steady stream of misses,
+// whose new pages alone would always be enough. But while pages which were
+// never hit are cached faster than the hand evicts them, so that some
+// aren't cached (see do_put_page()), a pass evicts only them, if they are
+// enough: evicting the pages which were hit wouldn't help.
 //
 // The hand builds the histogram for its next pass, and recounts the bytes
 // in the cache, from the pages which it passes on this pass and keeps - so
@@ -2811,9 +2874,17 @@ future<> object_storage_page_cache_table::sweep() {
     // A pass usually evicts enough, because its cutoff was chosen for it.
     // But if pages are hit, or cached, during a pass - after the histogram
     // from which its cutoff was chosen - it may evict less. So if two passes
-    // didn't evict enough, the third pass evicts pages regardless of their
-    // hits, to keep the cache within its limit even if all of its pages are
-    // hit all the time.
+    // didn't evict enough, and the pages which were hit, as the last pass
+    // counted them, are more than the cache keeps, the third pass evicts
+    // pages regardless of their hits - to keep the cache within its limit
+    // even if all of its pages are hit all the time. But if they aren't, it
+    // is pages which were never hit that kept the cache over its limit:
+    // they were cached faster than the hand evicted them, as by a scan
+    // without BYPASS CACHE. Evicting the pages which were hit wouldn't help -
+    // more such pages would take their place - so the third pass chooses
+    // its cutoff like the others, and evicts the pages which were never hit
+    // first. (Meanwhile, do_put_page() doesn't cache such pages while the
+    // cache is far over its limit.)
     for (int passes = 0; _bytes > eviction_target() && !_stopping && passes < 3;) {
         if (!_hand) {
             // The deletions of the pages which the hand evicted are flushed
@@ -2838,9 +2909,30 @@ future<> object_storage_page_cache_table::sweep() {
             _pass_bytes = 0;
             _pass_ages = age_histogram{.counted_at = db_clock::now(), .buckets = std::vector<uint64_t>(age_buckets)};
             _window.clear();
-            _cutoff = passes == 3
-                    ? db_clock::time_point::max()
-                    : eviction_cutoff(std::max(_bytes - std::min(_bytes, eviction_target()), _bytes / 4));
+            auto target = eviction_target();
+            auto excess = _bytes - std::min(_bytes, target);
+            // The pages cached without a hit since the histogram was built,
+            // which it doesn't have.
+            auto added_never_hit = _never_hit_bytes_added - _never_hit_bytes_added_at_ages;
+            bool overflowed = _stats.overflow_unwritten_pages != _overflow_unwritten_at_pass_start;
+            _overflow_unwritten_at_pass_start = _stats.overflow_unwritten_pages;
+            if (passes == 3 && hit_bytes(_ages) > target) {
+                _cutoff = db_clock::time_point::max();
+            } else if (overflowed && _ages.never_hit + added_never_hit >= excess) {
+                // Pages which were never hit were cached faster than the hand
+                // evicted them, so that some weren't cached (see
+                // do_put_page()) - say, by a scan. Evicting the pages which
+                // were hit too, to free a quarter of the cache, wouldn't
+                // help: more pages which were never hit would take their
+                // place. So while these pages are enough, the pass evicts
+                // only them.
+                _cutoff = db_clock::time_point::min();
+            } else {
+                // Any cutoff evicts the pages which were cached since the
+                // histogram was built, unless they were hit since.
+                auto to_free = std::max(excess, _bytes / 4);
+                _cutoff = eviction_cutoff(to_free - std::min(to_free, added_never_hit));
+            }
             set_keeps_hits_since();
         }
         bool stopped = false;
@@ -2905,6 +2997,7 @@ future<> object_storage_page_cache_table::sweep() {
             // The histogram of the pages which the hand kept on this pass
             // chooses the cutoff of the next one.
             _ages = std::move(_pass_ages);
+            _never_hit_bytes_added_at_ages = _never_hit_bytes_added;
             _pass_ages = age_histogram{};
             _window.clear();
             // Start a new pass.

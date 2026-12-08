@@ -1267,6 +1267,328 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_pages_never_hit) {
     });
 }
 
+// n new sstable ids, in the order in which the hand passes their pages on
+// this shard: the order of the tokens of their partitions of pagecache_hits.
+static std::vector<sstables::sstable_id> sstable_ids_in_hand_order(size_t n) {
+    auto s = db::object_storage_page_cache_table::hits_schema();
+    std::vector<std::pair<dht::decorated_key, sstables::sstable_id>> ids;
+    for (size_t i = 0; i < n; i++) {
+        auto id = new_sstable_id();
+        auto key = partition_key::from_exploded(*s, {short_type->decompose(int16_t(this_shard_id())), uuid_type->decompose(id.uuid())});
+        ids.emplace_back(dht::decorate_key(*s, key), id);
+    }
+    std::ranges::sort(ids, [&] (const auto& a, const auto& b) {
+        return a.first.tri_compare(*s, b.first) < 0;
+    });
+    return ids | std::views::values | std::ranges::to<std::vector>();
+}
+
+// When pages are cached faster than the hand evicts them - say, by a scan -
+// so the cache is more than 10% over its limit, pages which were never hit
+// aren't cached, so that the cache doesn't grow further. A page which
+// compaction copies with a hit is still cached.
+SEASTAR_TEST_CASE(test_page_cache_stops_caching_never_hit_pages_far_over_limit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
+        const uint64_t limit = small_shard_limit();
+        auto sst = new_sstable_id();
+        // Half again as many pages as the limit holds, all hit.
+        const size_t pages = limit / 4096 * 3 / 2;
+        for (size_t i = 0; i < pages; i++) {
+            BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
+        }
+        auto put_never_hit = [&] (uint64_t offset, char c) {
+            cache.put_page(sst, Data, offset, make_page(c)).get();
+            return cache.get_pages(sst, Data, offset, offset + 4096, 1, no_hits).get().size() == 1;
+        };
+        BOOST_REQUIRE_GT(cache.cached_bytes(), limit + limit / 10);
+
+        // Check that a page which was never hit isn't cached, but counted -
+        // also when compaction copies it - while a page which compaction
+        // copies with a hit is cached.
+        uint64_t offset = pages * 4096;
+        BOOST_REQUIRE(!put_never_hit(offset, 'c'));
+        BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 1);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().unwritten_pages, 0);
+        BOOST_REQUIRE(!cache.put_copied_page(sst, Data, offset, make_page('d'), std::nullopt).get());
+        BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 2);
+        BOOST_REQUIRE(cache.put_copied_page(sst, Data, offset, make_page('e'), db_clock::now()).get());
+        check_pages(cache.get_pages(sst, Data, offset, offset + 4096, 1, no_hits).get(), {{offset, 'e'}});
+
+        // Check that once the hand evicted enough pages, pages which were
+        // never hit are cached again.
+        cache.evict_if_needed().get();
+        BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 10 * 9);
+        offset += 4096;
+        BOOST_REQUIRE(put_never_hit(offset, 'f'));
+        BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 2);
+    });
+}
+
+// While pages which were never hit are cached faster than the hand evicts
+// them, so that some aren't cached - say, by a scan - a pass evicts only the
+// pages which were never hit, if they are enough, rather than a quarter of the
+// cache, which would also include the pages hit longest ago. The pages cached
+// since the hand's histogram was built count as never hit.
+SEASTAR_TEST_CASE(test_page_cache_evicts_only_never_hit_pages_while_they_overflow) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
+        const uint64_t limit = small_shard_limit();
+        // The hand passes the pages of hit_sst first.
+        auto ids = sstable_ids_in_hand_order(2);
+        auto hit_sst = ids[0];
+        auto never_hit_sst = ids[1];
+        // Pages which were hit, in the histogram from which the hand's first
+        // pass chooses its cutoff - and then pages which were never hit,
+        // until the cache is more than 10% over its limit, and one of them
+        // isn't cached. These are more than the cache must evict, but fewer
+        // than a quarter of it.
+        const size_t hit_pages = limit / 4096 * 86 / 100;
+        for (size_t i = 0; i < hit_pages; i++) {
+            BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
+        }
+        cache.recount_cache().get();
+        uint64_t offset = 0;
+        while (cache.cached_bytes() <= limit + limit / 10) {
+            // Fails, rather than loops forever, if the pages aren't cached.
+            BOOST_REQUIRE_LT(offset, limit);
+            cache.put_page(never_hit_sst, Data, offset, make_page('b')).get();
+            offset += 4096;
+        }
+        cache.put_page(never_hit_sst, Data, offset, make_page('b')).get();
+        BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 1);
+
+        cache.evict_if_needed().get();
+        // Check that the cache is within its limit, and that the hand evicted
+        // only pages which were never hit, although it reached the pages
+        // which were hit first.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 10 * 9);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, cache.get_stats().capacity_evictions);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_sst), hit_pages);
+    });
+}
+
+// When no page was left uncached because the cache was far over its limit, a
+// pass still evicts a quarter of the cache, including the pages hit longest
+// ago, even if the pages which were never hit are enough to bring the cache
+// within its limit - or else, under a steady stream of misses, whose new
+// pages are always enough, a page which was hit once would never be evicted.
+SEASTAR_TEST_CASE(test_page_cache_evicts_a_quarter_without_overflow) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
+        const uint64_t limit = small_shard_limit();
+        const size_t limit_pages = limit / 4096;
+        // The hand passes the pages of hit_sst first.
+        auto ids = sstable_ids_in_hand_order(2);
+        auto hit_sst = ids[0];
+        auto never_hit_sst = ids[1];
+        // Pages which were hit, in the histogram from which the hand's first
+        // pass chooses its cutoff - and then pages which were never hit, a
+        // fifth of the limit: more than the cache must evict, but less than
+        // a quarter of it, and not 10% over its limit.
+        const size_t hit_pages = limit_pages * 85 / 100;
+        for (size_t i = 0; i < hit_pages; i++) {
+            BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
+        }
+        cache.recount_cache().get();
+        for (size_t i = 0; i < limit_pages / 5; i++) {
+            cache.put_page(never_hit_sst, Data, i * 4096, make_page('b')).get();
+        }
+        BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 0);
+
+        cache.evict_if_needed().get();
+        // Check that the cache is within its limit, and that the hand evicted
+        // pages which were hit, which it reached first.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 10 * 9);
+        BOOST_REQUIRE_LT(cached_page_count(cache, hit_sst), hit_pages);
+    });
+}
+
+// A pass's cutoff counts the pages which were cached since the hand's
+// histogram was built, which it doesn't have, as never hit: when they are a
+// quarter of the cache, the pass evicts only pages which were never hit.
+SEASTAR_TEST_CASE(test_page_cache_pass_counts_pages_cached_since_its_histogram) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
+        const uint64_t limit = small_shard_limit();
+        const size_t limit_pages = limit / 4096;
+        // The hand passes the pages of hit_sst first.
+        auto ids = sstable_ids_in_hand_order(2);
+        auto hit_sst = ids[0];
+        auto never_hit_sst = ids[1];
+        // Pages which were hit, in the histogram from which the hand's first
+        // pass chooses its cutoff - and then pages which were never hit,
+        // more than a quarter of the cache, but not 10% over its limit.
+        const size_t hit_pages = limit_pages * 6 / 10;
+        for (size_t i = 0; i < hit_pages; i++) {
+            BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
+        }
+        cache.recount_cache().get();
+        for (size_t i = 0; i < limit_pages * 45 / 100; i++) {
+            cache.put_page(never_hit_sst, Data, i * 4096, make_page('b')).get();
+        }
+        BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 0);
+
+        cache.evict_if_needed().get();
+        // Check that the cache is within its limit, and that the hand evicted
+        // only pages which were never hit, although it reached the pages
+        // which were hit first.
+        BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 10 * 9);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, cache.get_stats().capacity_evictions);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_sst), hit_pages);
+    });
+}
+
+// Fills the cache with pages which were hit, in the histogram from which the
+// hand's next pass chooses its cutoff, and calls add_never_hit_pages(sst,
+// pages) to add pages of sst which were never hit - more than a quarter of the
+// cache, but not 10% over its limit. Then checks that the pass evicts only
+// pages which were never hit, although it reaches the pages which were hit
+// first: the pages added since the histogram count as never hit (see
+// test_page_cache_pass_counts_pages_cached_since_its_histogram).
+static void check_pass_counts_added_never_hit_pages(cql_test_env& env, std::function<void (db::object_storage_page_cache_table&, sstables::sstable_id, size_t)> add_never_hit_pages) {
+    db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
+    const uint64_t limit = small_shard_limit();
+    const size_t limit_pages = limit / 4096;
+    // The hand passes the pages of hit_sst first.
+    auto ids = sstable_ids_in_hand_order(2);
+    auto hit_sst = ids[0];
+    auto never_hit_sst = ids[1];
+    const size_t hit_pages = limit_pages * 6 / 10;
+    for (size_t i = 0; i < hit_pages; i++) {
+        BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
+    }
+    cache.recount_cache().get();
+    add_never_hit_pages(cache, never_hit_sst, limit_pages * 45 / 100);
+    BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
+    BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 0);
+
+    cache.evict_if_needed().get();
+    // Check that the cache is within its limit, and that the hand evicted
+    // only pages which were never hit.
+    BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 10 * 9);
+    BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, cache.get_stats().capacity_evictions);
+    BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_sst), hit_pages);
+}
+
+// The pages which copy_sstable_from_shard() copies without a hit - with their
+// rows in pagecache_hits, or without them, which it adds - count as never hit
+// in the cutoff of the hand's next pass.
+SEASTAR_TEST_CASE(test_page_cache_pass_counts_pages_copied_from_another_shard) {
+    if (this_smp_shard_count() < 2) {
+        std::cerr << "Cannot run test " << get_name() << " with less than 2 shards" << std::endl;
+        return make_ready_future<>();
+    }
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        check_pass_counts_added_never_hit_pages(env, [&env] (db::object_storage_page_cache_table& cache, sstables::sstable_id sst, size_t pages) {
+            // Shard 1 caches the pages, half of them without their rows.
+            smp::submit_to(1, [&env, sst, pages] {
+                return seastar::async([&env, sst, pages] {
+                    db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited(), remembered_hits());
+                    for (size_t i = 0; i < pages / 2; i++) {
+                        cache.put_page(sst, Data, i * 4096, make_page('b')).get();
+                    }
+                    for (size_t i = pages / 2; i < pages; i++) {
+                        cache_page_without_row(env, sst, i * 4096);
+                    }
+                });
+            }).get();
+            cache.copy_sstable_from_shard(sst, 1).get();
+        });
+    });
+}
+
+// The pages which reconcile() finds without their rows in pagecache_hits -
+// which a crash may leave - count as never hit in the cutoff of the hand's
+// next pass.
+SEASTAR_TEST_CASE(test_page_cache_pass_counts_pages_found_by_reconcile) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        check_pass_counts_added_never_hit_pages(env, [&env] (db::object_storage_page_cache_table& cache, sstables::sstable_id sst, size_t pages) {
+            for (size_t i = 0; i < pages; i++) {
+                cache_page_without_row(env, sst, i * 4096);
+            }
+            flush_pages(env);
+            cache.reconcile().get();
+        });
+    });
+}
+
+// While the cache is more than 10% over its limit, copy_sstable_from_shard()
+// doesn't copy the pages which were never hit, as put_page() doesn't cache
+// them - with their rows in pagecache_hits, or without them.
+SEASTAR_TEST_CASE(test_page_cache_copy_skips_never_hit_pages_far_over_limit) {
+    if (this_smp_shard_count() < 2) {
+        std::cerr << "Cannot run test " << get_name() << " with less than 2 shards" << std::endl;
+        return make_ready_future<>();
+    }
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
+        const uint64_t limit = small_shard_limit();
+        // Half again as many pages as the limit holds, all hit.
+        auto full_sst = new_sstable_id();
+        for (size_t i = 0; i < limit / 4096 * 3 / 2; i++) {
+            BOOST_REQUIRE(cache.put_copied_page(full_sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
+        }
+        BOOST_REQUIRE_GT(cache.cached_bytes(), limit + limit / 10);
+        // Shard 1 caches 3 pages of another sstable: one hit, one never hit,
+        // and one never hit without its row.
+        auto sst = new_sstable_id();
+        smp::submit_to(1, [&env, sst] {
+            return seastar::async([&env, sst] {
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited(), remembered_hits());
+                BOOST_REQUIRE(cache.put_copied_page(sst, Data, 0, make_page('b'), db_clock::now()).get());
+                cache.put_page(sst, Data, 4096, make_page('c')).get();
+                cache_page_without_row(env, sst, 8192);
+            });
+        }).get();
+
+        cache.copy_sstable_from_shard(sst, 1).get();
+        // Check that only the page which was hit was copied, with its row,
+        // and that the other two are counted as not cached.
+        check_pages(cache.get_pages(sst, Data, 0, 3 * 4096, 3, no_hits).get(), {{0, 'b'}});
+        BOOST_REQUIRE_EQUAL(hits(env, sst).size(), 1);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, 2);
+    });
+}
+
+// The copy itself may take the cache far over its limit: then it stops
+// copying the pages which were never hit, although the cache was within its
+// limit when the copy started.
+SEASTAR_TEST_CASE(test_page_cache_copy_stops_never_hit_pages_when_far_over_limit) {
+    if (this_smp_shard_count() < 2) {
+        std::cerr << "Cannot run test " << get_name() << " with less than 2 shards" << std::endl;
+        return make_ready_future<>();
+    }
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
+        const uint64_t limit = small_shard_limit();
+        // Shard 1 caches twice as many pages as this shard's limit holds,
+        // never hit, with their rows.
+        auto sst = new_sstable_id();
+        const size_t pages = limit / 4096 * 2;
+        smp::submit_to(1, [&env, sst, pages] {
+            return seastar::async([&env, sst, pages] {
+                db::object_storage_page_cache_table cache(env.db().local(), env.qp().local(), unlimited(), remembered_hits());
+                for (size_t i = 0; i < pages; i++) {
+                    cache.put_page(sst, Data, i * 4096, make_page('c')).get();
+                }
+            });
+        }).get();
+
+        cache.recount_cache().get();
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 0);
+        cache.copy_sstable_from_shard(sst, 1).get();
+        // Check that the copy stopped once the cache was more than 10% over
+        // its limit, and counted the other pages as not cached.
+        auto copied = cached_page_count(cache, sst);
+        BOOST_REQUIRE_EQUAL(copied, (limit + limit / 10) / 4096 + 1);
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), copied * 4096);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().overflow_unwritten_pages, pages - copied);
+    });
+}
+
 // Caching a page which was already cached counts its bytes again, but when
 // the hand which evicts pages completes a pass, it recounts the bytes in the
 // cache.
@@ -1312,6 +1634,14 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_bytes_changed_during_it) {
             }
             cache.get_pages(sst, Data, 0, pages * 4096, pages, sstables::populate_disk_cache::yes).get();
         };
+        // Pages which were never hit aren't cached while the cache seems far
+        // over its limit, as it does below - so the pages cached during the
+        // pass are cached with a hit, as compaction copies them.
+        auto put_hit = [&] (sstables::sstable_id sst, size_t pages) {
+            for (size_t i = 0; i < pages; i++) {
+                BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
+            }
+        };
         auto hit1 = new_sstable_id();
         auto hit2 = new_sstable_id();
         put_and_hit(hit1, limit_pages / 4);
@@ -1346,7 +1676,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_bytes_changed_during_it) {
         }
         const size_t new_pages = limit_pages / 32;
         for (int n = 0; n < 3; n++) {
-            put_and_hit(new_sstable_id(), new_pages);
+            put_hit(new_sstable_id(), new_pages);
         }
         cache.evict_sstable(hit1).get();
         BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
@@ -1754,22 +2084,25 @@ static void wait_for_injection(const sstring& name) {
     }
 }
 
-// A test's background operation, which an injection pauses. When it is
-// destroyed, it disables the injection - which the next test case would
+// A test's background operation, which injections pause. When it is
+// destroyed, it disables the injections - which the next test case would
 // otherwise find enabled - and waits for the operation, unless the test
 // already did, so that also when the test fails before it waits for the
 // operation, the operation ends before the test destroys the cache which it
 // uses.
 template <typename T>
 class paused_operation {
-    sstring _injection;
+    std::vector<sstring> _injections;
     future<T> _f;
     bool _waited = false;
 public:
-    paused_operation(sstring injection, future<T> f) : _injection(std::move(injection)), _f(std::move(f)) {}
+    paused_operation(std::vector<sstring> injections, future<T> f) : _injections(std::move(injections)), _f(std::move(f)) {}
+    paused_operation(sstring injection, future<T> f) : paused_operation(std::vector<sstring>{std::move(injection)}, std::move(f)) {}
     paused_operation(paused_operation&&) = delete;
     ~paused_operation() {
-        utils::get_local_injector().disable(_injection);
+        for (const auto& injection : _injections) {
+            utils::get_local_injector().disable(injection);
+        }
         if (!_waited) {
             _f.wait();
             _f.ignore_ready_future();
@@ -1783,22 +2116,6 @@ public:
         return _f.get();
     }
 };
-
-// n new sstable ids, in the order in which the hand passes their pages on
-// this shard: the order of the tokens of their partitions of pagecache_hits.
-static std::vector<sstables::sstable_id> sstable_ids_in_hand_order(size_t n) {
-    auto s = db::object_storage_page_cache_table::hits_schema();
-    std::vector<std::pair<dht::decorated_key, sstables::sstable_id>> ids;
-    for (size_t i = 0; i < n; i++) {
-        auto id = new_sstable_id();
-        auto key = partition_key::from_exploded(*s, {short_type->decompose(int16_t(this_shard_id())), uuid_type->decompose(id.uuid())});
-        ids.emplace_back(dht::decorate_key(*s, key), id);
-    }
-    std::ranges::sort(ids, [&] (const auto& a, const auto& b) {
-        return a.first.tri_compare(*s, b.first) < 0;
-    });
-    return ids | std::views::values | std::ranges::to<std::vector>();
-}
 
 // The hand recounts the bytes in the cache correctly also when pages are
 // cached after its position but among the rows which it already fetched -
@@ -1814,6 +2131,14 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_pages_cached_in_its_batch) {
                 cache.put_page(sst, Data, i * 4096, make_page('a')).get();
             }
             cache.get_pages(sst, Data, 0, pages * 4096, pages, sstables::populate_disk_cache::yes).get();
+        };
+        // Pages which were never hit aren't cached while the cache seems far
+        // over its limit, as it does below - so the pages cached during the
+        // pass are cached with a hit, as compaction copies them.
+        auto put_hit = [&] (sstables::sstable_id sst, size_t pages) {
+            for (size_t i = 0; i < pages; i++) {
+                BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
+            }
         };
         // Cache pages of several sstables, hit them, and cache them twice
         // more, so the cache seems larger than its limit although it holds
@@ -1845,7 +2170,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_pages_cached_in_its_batch) {
             sleep(std::chrono::milliseconds(1)).get();
         }
         for (int i = 0; i < 8; i++) {
-            put_and_hit(new_sstable_id(), limit_pages / 32);
+            put_hit(new_sstable_id(), limit_pages / 32);
         }
         // Let the hand complete its pass: it evicts nothing - all the pages
         // were hit - and fetches an empty batch at the end.
@@ -1875,6 +2200,14 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_pages_cached_during_fetch) {
             }
             cache.get_pages(sst, Data, 0, pages * 4096, pages, sstables::populate_disk_cache::yes).get();
         };
+        // Pages which were never hit aren't cached while the cache seems far
+        // over its limit, as it does below - so the pages cached during the
+        // pass are cached with a hit, as compaction copies them.
+        auto put_hit = [&] (sstables::sstable_id sst, size_t pages) {
+            for (size_t i = 0; i < pages; i++) {
+                BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
+            }
+        };
         // Cache pages of several sstables, hit them, and cache them twice
         // more, so the cache seems larger than its limit although it holds
         // only half of it.
@@ -1902,7 +2235,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_pages_cached_during_fetch) {
         auto eviction = paused_operation(fetching, cache.evict_if_needed());
         wait_for_injection(fetching);
         for (int i = 0; i < 8; i++) {
-            put_and_hit(new_sstable_id(), limit_pages / 32);
+            put_hit(new_sstable_id(), limit_pages / 32);
         }
         // Let the hand complete its pass: it evicts nothing - all the pages
         // were hit.
@@ -1929,8 +2262,10 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_pages_cached_in_its_batch_and_pa
         // Cache pages of an sstable, at even page numbers, beyond the limit.
         // A third of them, at the start, are never hit, so the hand evicts
         // only them; the others are hit.
+        // The cache is over its limit, but not 10% over, even with the two
+        // pages cached below, so pages which were never hit are still cached.
         auto sst = new_sstable_id();
-        const size_t pages = limit_pages + 10;
+        const size_t pages = limit_pages + limit_pages / 20;
         const size_t never_hit = pages / 3;
         for (size_t i = 0; i < pages; i++) {
             cache.put_page(sst, Data, 2 * i * 4096, make_page('a')).get();
@@ -1948,6 +2283,8 @@ SEASTAR_TEST_CASE(test_page_cache_pass_recounts_pages_cached_in_its_batch_and_pa
         wait_for_injection(batch_fetched);
         cache.put_page(sst, Data, 1 * 4096, make_page('b')).get();
         cache.put_page(sst, Data, 3 * 4096, make_page('b')).get();
+        BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, 1 * 4096, 2 * 4096, 1, no_hits).get().size(), 1);
+        BOOST_REQUIRE_EQUAL(cache.get_pages(sst, Data, 3 * 4096, 4 * 4096, 1, no_hits).get().size(), 1);
         injector.disable(batch_fetched);
         eviction.get();
         BOOST_REQUIRE(cache.get_pages(sst, Data, 0, 4096, 1, no_hits).get().empty());
@@ -2145,6 +2482,83 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_pages_hit_all_the_time) {
     });
 }
 
+// If pages which were never hit keep the cache over its limit - cached behind
+// the hand, faster than it evicts them, as by a scan without BYPASS CACHE -
+// two passes of the hand don't evict enough. The third pass then still evicts
+// the pages which were never hit, and keeps the pages which were hit: it
+// evicts pages regardless of their hits only when the pages which were hit
+// are more than the cache keeps (see test_page_cache_evicts_pages_hit_all_the_time).
+SEASTAR_TEST_CASE(test_page_cache_third_pass_keeps_hit_pages_when_never_hit_pages_keep_coming) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
+        const uint64_t limit = small_shard_limit();
+        const size_t limit_pages = limit / 4096;
+        // On every pass, the hand passes the pages of hit_sst first - so a
+        // pass which evicts pages regardless of their hits evicts them first -
+        // then those of added2, added1 and never_hit_sst.
+        auto ids = sstable_ids_in_hand_order(4);
+        auto hit_sst = ids[0];
+        auto added2 = ids[1];
+        auto added1 = ids[2];
+        auto never_hit_sst = ids[3];
+        // The cache is over its limit, but not 10% over, so pages which were
+        // never hit are still cached.
+        const size_t never_hit_pages = limit_pages * 3 / 4;
+        const size_t hit_pages = limit_pages * 3 / 10;
+        for (size_t i = 0; i < never_hit_pages; i++) {
+            cache.put_page(never_hit_sst, Data, i * 4096, make_page('a')).get();
+        }
+        for (size_t i = 0; i < hit_pages; i++) {
+            BOOST_REQUIRE(cache.put_copied_page(hit_sst, Data, i * 4096, make_page('b'), db_clock::now()).get());
+        }
+        BOOST_REQUIRE_GT(cache.cached_bytes(), limit);
+        BOOST_REQUIRE_LE(cache.cached_bytes(), limit + limit / 10);
+
+        // On the first two passes, for every page which the hand evicts,
+        // cache a page which was never hit behind it, so that these passes
+        // don't evict enough.
+        const auto pass_start = "object_storage_page_cache_pass_start";
+        const auto between_deletions = "object_storage_page_cache_evict_page_between_deletions";
+        auto& injector = utils::get_local_injector();
+        injector.enable(pass_start, false);
+        injector.enable(between_deletions, false);
+        auto eviction = paused_operation(std::vector<sstring>{pass_start, between_deletions}, cache.evict_if_needed());
+        // The passes which started, and the evictions, which were let go on.
+        size_t pass = 0;
+        size_t evictions = 0;
+        uint64_t offset = 0;
+        auto deadline = lowres_clock::now() + std::chrono::seconds(60);
+        while (!eviction.available()) {
+            BOOST_REQUIRE(lowres_clock::now() < deadline);
+            if (injector.enter_count(pass_start) > pass && injector.waiters(pass_start)) {
+                ++pass;
+                injector.receive_message(pass_start);
+            } else if (injector.enter_count(between_deletions) > evictions && injector.waiters(between_deletions)) {
+                ++evictions;
+                if (pass <= 2) {
+                    cache.put_page(pass == 1 ? added1 : added2, Data, offset, make_page('c')).get();
+                    offset += 4096;
+                }
+                injector.receive_message(between_deletions);
+            } else {
+                // Sleep rather than yield: a loop of yields slows the flushes
+                // of pagecache, at the start of each pass, hundreds of times.
+                sleep(std::chrono::milliseconds(1)).get();
+            }
+        }
+        eviction.get();
+
+        // Check that the hand needed a third pass, which brought the cache
+        // within its limit.
+        BOOST_REQUIRE_EQUAL(pass, 3u);
+        BOOST_REQUIRE_LE(cache.cached_bytes(), limit / 10 * 9);
+        // Check that it evicted only pages which were never hit, and kept all
+        // the pages which were hit.
+        BOOST_REQUIRE_EQUAL(cache.get_stats().never_hit_evictions, cache.get_stats().capacity_evictions);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, hit_sst), hit_pages);
+    });
+}
+
 // The hand doesn't evict a page which put_page() is writing - between the
 // writes of its row in pagecache_hits and of the page - so the page isn't
 // left without its row in pagecache_hits, through which eviction finds it.
@@ -2154,9 +2568,11 @@ SEASTAR_TEST_CASE(test_page_cache_hand_skips_page_being_cached) {
         const uint64_t limit = small_shard_limit();
         const size_t limit_pages = limit / 4096;
         // Fill the cache beyond its limit with pages of one sstable, never
-        // hit, after its first page - which the hand reaches first.
+        // hit, after its first page - which the hand reaches first. The
+        // cache is over its limit, but not 10% over, even with the first
+        // page, so pages which were never hit are still cached.
         auto sst = new_sstable_id();
-        for (size_t i = 1; i <= limit_pages + 10; i++) {
+        for (size_t i = 1; i <= limit_pages + limit_pages / 20; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a')).get();
         }
 
@@ -2431,14 +2847,15 @@ SEASTAR_TEST_CASE(test_page_cache_evict_sstable_while_hand_evicts_its_page) {
         const uint64_t limit = small_shard_limit();
         const size_t limit_pages = limit / 4096;
         // Fill the cache beyond its limit with pages of one sstable, never
-        // hit, and add a hit page of another sstable.
+        // hit, and add a hit page of another sstable - with its hit, because
+        // the cache may be far enough over its limit that it doesn't cache
+        // pages which were never hit.
         auto sst = new_sstable_id();
         for (size_t i = 0; i <= limit_pages + 10; i++) {
             cache.put_page(sst, Data, i * 4096, make_page('a')).get();
         }
         auto other_sst = new_sstable_id();
-        cache.put_page(other_sst, Data, 0, make_page('b')).get();
-        cache.get_pages(other_sst, Data, 0, 4096, 1, sstables::populate_disk_cache::yes).get();
+        BOOST_REQUIRE(cache.put_copied_page(other_sst, Data, 0, make_page('b'), db_clock::now()).get());
 
         // Pause the hand between the deletions of the first page it evicts,
         // and evict the sstable meanwhile.
@@ -2650,7 +3067,7 @@ SEASTAR_TEST_CASE(test_page_cache_pass_without_hit_filter) {
         const size_t pages = limit / 4096 * 3 / 2;
         auto sst = new_sstable_id();
         for (size_t i = 0; i < pages; i++) {
-            cache.put_page(sst, Data, i * 4096, make_page('a')).get();
+            BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());
         }
         const auto allocation = "object_storage_page_cache_hit_filter_allocation";
         auto& injector = utils::get_local_injector();
@@ -3128,7 +3545,7 @@ SEASTAR_TEST_CASE(test_page_cache_eviction_keeps_rows_without_size) {
         db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
         const uint64_t limit = small_shard_limit();
         auto sst = new_sstable_id();
-        // Pages which were hit.
+        // Pages which were hit, which are cached also far over the limit.
         const size_t pages = limit / 4096 * 3 / 2;
         for (size_t i = 0; i < pages; i++) {
             BOOST_REQUIRE(cache.put_copied_page(sst, Data, i * 4096, make_page('a'), db_clock::now()).get());

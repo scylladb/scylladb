@@ -241,6 +241,14 @@ with `BYPASS CACHE` neither reads nor populates. Reading pages which are already
 in the object storage page cache is never worse than reading them from the
 object store.
 
+A full scan, or any read of much more data than the cache holds, should use
+`BYPASS CACHE`. Without it, the scan caches its pages, which are usually not
+read again, and while it caches them faster than the cache evicts pages, it
+can also push out pages which other reads use. To limit this, when the cache
+finds itself more than 10% over its size, it stops caching new pages until it
+is back within its size - so a scan of more data than the cache holds doesn't
+leave all of that data cached anyway.
+
 When compaction rewrites SSTables, the data which was cached in them stays
 cached: compaction copies to the cache the pages of the SSTables it writes
 which hold data that was cached in the SSTables it compacts, and the pages of

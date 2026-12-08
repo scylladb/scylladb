@@ -196,6 +196,13 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // the former when the hand completes the pass.
     age_histogram _ages;
     age_histogram _pass_ages;
+    // The bytes of the pages ever cached without a hit - also those copied
+    // from another shard, and those which reconcile() found - and their
+    // number when _ages was built: the pages cached since then aren't in it.
+    uint64_t _never_hit_bytes_added = 0;
+    uint64_t _never_hit_bytes_added_at_ages = 0;
+    // _stats.overflow_unwritten_pages when the hand's current pass started.
+    uint64_t _overflow_unwritten_at_pass_start = 0;
     // A page written during the hand's pass, which _pass_bytes counts,
     // because the hand won't see it.
     struct written_page {
@@ -629,6 +636,8 @@ private:
     // Whether this shard's cache is larger than its limit, and should evict
     // pages - not before its size is known (see _size_known).
     bool over_limit() const noexcept;
+    // Whether the cache is more than 10% over its limit.
+    bool far_over_limit() const noexcept;
     void register_metrics();
     future<> evict_in_background();
     // The size to which the hand evicts the cache. The limit may change while
@@ -640,6 +649,8 @@ private:
     future<> sweep();
     // Adds a page to a histogram, or removes it.
     static void add_to_histogram(age_histogram& h, std::optional<db_clock::time_point> last_hit, int64_t size);
+    // The bytes of the pages in the histogram which were hit.
+    static uint64_t hit_bytes(const age_histogram& h) noexcept;
     future<> evict_page(int16_t shard, utils::UUID sstable, const sstring& component, int64_t offset, int32_t size);
     // Writes the hits, at the given time, of the given pages of an sstable's
     // component. Never fails: a failure is only logged and counted.
