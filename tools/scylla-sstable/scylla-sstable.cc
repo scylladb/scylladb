@@ -2385,10 +2385,11 @@ void write_operation(schema_ptr schema, reader_permit permit, const std::vector<
         auto reader = make_generating_reader(schema, permit, std::move(parser));
         consume_reader(std::move(reader), 1).get();
     } else {
+        cache_tracker tracker;
         lw_shared_ptr<replica::memtable> mt = make_lw_shared<replica::memtable>(schema);
-        auto flush_memtable = [&consume_reader, &schema, &permit] (replica::memtable& mt) -> future<> {
+        auto flush_memtable = [&consume_reader, &schema, &permit, &tracker] (replica::memtable& mt) -> future<> {
             co_await consume_reader(mt.make_flush_reader(schema, permit), mt.partition_count());
-            co_await mt.clear_gently();
+            co_await mt.clear_gently(tracker);
         };
         do_with_cql_env_noreentrant_in_thread([&] (cql_test_env& env) mutable -> future<> {
             auto& db = env.local_db();

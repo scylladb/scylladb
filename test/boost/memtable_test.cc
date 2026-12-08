@@ -21,6 +21,7 @@
 
 #include <fmt/ranges.h>
 #include <seastar/core/thread.hh>
+#include <seastar/core/preempt.hh>
 #include "replica/memtable.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
@@ -638,6 +639,74 @@ SEASTAR_THREAD_TEST_CASE(test_tombstone_compaction_during_flush) {
     { auto rd = std::move(rd1); }
 
     mt->cleaner().drain().get();
+}
+
+// Makes need_preempt() return true while alive, as it always does in debug mode.
+class force_preemption {
+    seastar::internal::preemption_monitor _monitor;
+    const seastar::internal::preemption_monitor* _saved;
+public:
+    force_preemption() : _saved(seastar::internal::get_need_preempt_var()) {
+        _monitor.head.store(1);
+        _monitor.tail.store(0);
+        seastar::internal::set_need_preempt_var(&_monitor);
+    }
+    ~force_preemption() {
+        seastar::internal::set_need_preempt_var(_saved);
+    }
+};
+
+// When a table without a row cache flushes a memtable while a reader holds a
+// snapshot of one of its partitions, the flush clears the memtable and the
+// snapshot becomes the only owner of the partition. Releasing the snapshot
+// leaves the partition's rows for the memtable's cleaner to free, and if the
+// reader holds the last reference to the memtable, destroying the reader
+// destroys the memtable. That used to free all these rows without preemption,
+// stalling the reactor for tens of milliseconds with large partitions.
+// Reproduces SCYLLADB-7032 and the stalls in
+// https://github.com/scylladb/scylladb/issues/28131.
+SEASTAR_TEST_CASE(test_destroying_flushed_memtable_of_table_without_cache_frees_gently) {
+    auto db_config = make_shared<db::config>();
+    db_config->enable_cache.set(false);
+    return do_with_cql_env_thread([](cql_test_env& env) {
+        env.execute_cql("CREATE TABLE ks.t (pk int, ck int, v int, PRIMARY KEY(pk, ck));").get();
+        replica::table& t = env.local_db().find_column_family("ks", "t");
+        auto s = t.schema();
+        auto pk = dht::decorate_key(*s, partition_key::from_single_value(*s, serialized(1)));
+        mutation m(s, pk);
+        for (int ck = 0; ck < 1000; ++ck) {
+            m.set_clustered_cell(clustering_key::from_single_value(*s, serialized(ck)), to_bytes("v"), data_value(ck), api::new_timestamp());
+        }
+        t.apply(m);
+        auto memtables = active_memtables(t);
+        auto mt = *std::ranges::find_if(memtables, [] (replica::memtable* mt) { return mt->partition_count() > 0; });
+        auto partition_bytes = mt->occupancy().used_space();
+
+        tests::reader_concurrency_semaphore_wrapper semaphore;
+        auto pr = dht::partition_range::make_singular(pk);
+        auto rd = mt->make_mutation_reader(s, semaphore.make_permit(), pr, s->full_slice(),
+                nullptr, streamed_mutation::forwarding::no, mutation_reader::forwarding::no);
+        rd.fill_buffer().get();
+        t.flush().get();
+
+        int64_t used_before_close = logalloc::shard_tracker().region_occupancy().used_space();
+        int64_t used_after_close;
+        future<> f = make_ready_future<>();
+        {
+            force_preemption fp;
+            f = rd.close();
+            used_after_close = logalloc::shard_tracker().region_occupancy().used_space();
+        }
+        f.get();
+        // Check that closing the reader, which destroyed the memtable, didn't
+        // free the partition's rows all at once.
+        BOOST_REQUIRE_LT(used_before_close - used_after_close, int64_t(partition_bytes / 2));
+        // Check that the rows were left to the cache tracker, which frees them.
+        auto& cleaner = env.local_db().row_cache_tracker().memtable_cleaner();
+        BOOST_REQUIRE(!cleaner.empty());
+        cleaner.drain().get();
+        BOOST_REQUIRE(cleaner.empty());
+    }, db_config);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_tombstone_merging_with_multiple_versions) {
@@ -1886,6 +1955,7 @@ SEASTAR_THREAD_TEST_CASE(test_apply_keeps_replay_position_on_allocation_failure)
 SEASTAR_THREAD_TEST_CASE(test_clear_gently_keeps_blocking_tombstone_gc) {
     simple_schema ss;
     auto s = ss.schema();
+    cache_tracker tracker;
     replica::dirty_memory_manager mgr;
     replica::memtable_table_shared_data shared_data;
     replica::table_stats stats;
@@ -1903,7 +1973,7 @@ SEASTAR_THREAD_TEST_CASE(test_clear_gently_keeps_blocking_tombstone_gc) {
     BOOST_REQUIRE(get_max_purgeable());
     BOOST_REQUIRE_EQUAL(get_max_purgeable().timestamp(), mt.get_min_live_timestamp());
 
-    mt.clear_gently().get();
+    mt.clear_gently(tracker).get();
 
     BOOST_REQUIRE(!mt.contains_partition(pk));
     BOOST_REQUIRE(get_max_purgeable());
