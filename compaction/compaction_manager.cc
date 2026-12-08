@@ -729,25 +729,54 @@ protected:
     }
 };
 
+class compaction_manager::registered_task {
+    shared_ptr<compaction_task_executor> _executor;
+public:
+    explicit registered_task(shared_ptr<compaction_task_executor> executor) noexcept
+        : _executor(std::move(executor))
+    {}
+    registered_task(registered_task&&) noexcept = default;
+    ~registered_task() {
+        if (_executor) {
+            unregister_task(*_executor);
+        }
+    }
+    const shared_ptr<compaction_task_executor>& executor() const noexcept {
+        return _executor;
+    }
+};
+
+void compaction_manager::unregister_task(compaction_task_executor& executor) noexcept {
+    executor.release();
+    executor.unlink();
+    executor.switch_state(compaction_task_executor::state::none);
+}
+
+template<typename TaskExecutor, typename... Args>
+requires std::is_base_of_v<compaction_task_executor, TaskExecutor> &&
+requires (compaction_manager& cm, throw_if_stopping do_throw_if_stopping, Args&&... args) {
+    {TaskExecutor(cm, do_throw_if_stopping, std::forward<Args>(args)...)} -> std::same_as<TaskExecutor>;
+}
+compaction_manager::registered_task compaction_manager::register_task(throw_if_stopping do_throw_if_stopping, Args&&... args) {
+    auto task_executor = seastar::make_shared<TaskExecutor>(*this, do_throw_if_stopping, std::forward<Args>(args)...);
+    _tasks.push_back(*task_executor);
+    return registered_task(std::move(task_executor));
+}
+
+future<compaction_manager::compaction_stats_opt> compaction_manager::perform_compaction(registered_task task, task_params params, tasks::task_info parent_info) {
+    auto& executor = task.executor();
+    auto tm_task = co_await start_compaction_task(executor, std::move(params), parent_info);
+    co_await tm_task->done();
+    co_return executor->get_stats();
+}
+
 template<typename TaskExecutor, typename... Args>
 requires std::is_base_of_v<compaction_task_executor, TaskExecutor> &&
 requires (compaction_manager& cm, throw_if_stopping do_throw_if_stopping, Args&&... args) {
     {TaskExecutor(cm, do_throw_if_stopping, std::forward<Args>(args)...)} -> std::same_as<TaskExecutor>;
 }
 future<compaction_manager::compaction_stats_opt> compaction_manager::perform_compaction(task_params params, throw_if_stopping do_throw_if_stopping, tasks::task_info parent_info, Args&&... args) {
-    auto task_executor = seastar::make_shared<TaskExecutor>(*this, do_throw_if_stopping, std::forward<Args>(args)...);
-    _tasks.push_back(*task_executor);
-    auto unregister_task = defer([task_executor] noexcept {
-        // Through the base, as release() is private to it.
-        compaction_task_executor& executor = *task_executor;
-        executor.release();
-        executor.unlink();
-        executor.switch_state(compaction_task_executor::state::none);
-    });
-
-    auto task = co_await start_compaction_task(task_executor, std::move(params), parent_info);
-    co_await task->done();
-    co_return task_executor->get_stats();
+    co_return co_await perform_compaction(register_task<TaskExecutor>(do_throw_if_stopping, std::forward<Args>(args)...), std::move(params), parent_info);
 }
 
 std::optional<gate::holder> compaction_manager::start_compaction(compaction_group_view& t) {

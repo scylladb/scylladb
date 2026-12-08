@@ -236,6 +236,19 @@ private:
     }
     future<compaction_manager::compaction_stats_opt> perform_compaction(task_params params, throw_if_stopping do_throw_if_stopping, tasks::task_info parent_info, Args&&... args);
 
+    // A task linked into _tasks, which unlinks it when destroyed.
+    class registered_task;
+    // Creates a task and links it into _tasks, where stoppers see it, without starting it.
+    template<typename TaskExecutor, typename... Args>
+    requires std::is_base_of_v<compaction_task_executor, TaskExecutor> &&
+    requires (compaction_manager& cm, throw_if_stopping do_throw_if_stopping, Args&&... args) {
+        {TaskExecutor(cm, do_throw_if_stopping, std::forward<Args>(args)...)} -> std::same_as<TaskExecutor>;
+    }
+    registered_task register_task(throw_if_stopping do_throw_if_stopping, Args&&... args);
+    // Starts a registered task and waits for it.
+    future<compaction_manager::compaction_stats_opt> perform_compaction(registered_task task, task_params params, tasks::task_info parent_info);
+    static void unregister_task(compaction_task_executor& executor) noexcept;
+
     void stop_tasks(const std::vector<shared_ptr<compaction::compaction_task_executor>>& tasks, sstring reason) noexcept;
     future<> await_tasks(std::vector<shared_ptr<compaction::compaction_task_executor>>, bool task_stopped) const noexcept;
 
@@ -758,6 +771,7 @@ public:
     }
     friend future<compaction_manager::compaction_stats_opt> compaction_manager::perform_compaction(compaction_manager::task_params params, throw_if_stopping do_throw_if_stopping, tasks::task_info parent_info, Args&&... args);
     friend future<compaction_manager::compaction_stats_opt> compaction_manager::perform_task(shared_ptr<compaction_task_executor> task, throw_if_stopping do_throw_if_stopping);
+    friend void compaction_manager::unregister_task(compaction_task_executor& executor) noexcept;
     friend future<tasks::task_manager::task_ptr> compaction_manager::start_compaction_task(shared_ptr<compaction_task_executor> executor, compaction_manager::task_params params, tasks::task_info parent_info);
     friend fmt::formatter<compaction_task_executor>;
     friend void compaction_manager::stop_tasks(const std::vector<shared_ptr<compaction_task_executor>>& tasks, sstring reason) noexcept;
