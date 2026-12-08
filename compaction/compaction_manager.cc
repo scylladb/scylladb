@@ -2284,6 +2284,17 @@ protected:
         switch_state(state::pending);
         auto maintenance_permit = co_await acquire_semaphore(_cm._maintenance_ops_sem);
 
+        // Stands for a long wait for the permit, which can outlast an operation that disabled
+        // compaction in the meantime, e.g. a truncate.
+        co_await utils::get_local_injector().inject("split_compaction_wait_for_permit", [this] (auto& handler) -> future<> {
+            if (compaction_type() != compaction_type::Split || is_system_keyspace(_compacting_table->schema()->ks_name())) {
+                co_return;
+            }
+            cmlog.info("split_compaction_wait_for_permit: waiting");
+            co_await handler.wait_for_message(std::chrono::steady_clock::now() + std::chrono::minutes{5});
+            cmlog.info("split_compaction_wait_for_permit: released");
+        });
+
         while (!_sstables.empty() && can_proceed()) {
             auto sst = consume_sstable();
             auto res = co_await rewrite_sstable(std::move(sst));
