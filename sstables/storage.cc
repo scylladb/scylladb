@@ -920,6 +920,7 @@ public:
     future<> wipe(sstable& sst, const atomic_deletion* deletion = nullptr) noexcept override;
     future<file> open_component(const sstable& sst, component_type type, open_flags flags, file_open_options options, bool check_integrity) override;
     future<std::optional<file>> open_non_populating_component(const sstable& sst, component_type type) override;
+    future<std::optional<file>> open_uncached_component(const sstable& sst, component_type type) override;
     future<data_sink> make_data_or_index_sink(sstable& sst, component_type type) override;
     future<data_source> make_data_or_index_source(sstable& sst, component_type type, file f, uint64_t offset, uint64_t len, file_input_stream_options opt,
             populate_disk_cache populate, reader_permit permit) const override;
@@ -1301,6 +1302,13 @@ future<std::optional<file>> object_storage_base::open_non_populating_component(c
     auto f = make_page_cached_file(*cache, get_sstable_identifier(sst), type, make_readable_file(make_object_name(sst, type)),
             populate_disk_cache::no, sst.manager().get_page_cache_table_stats(sst.get_schema()->id()));
     co_return co_await maybe_wrap_file(sst, type, open_flags::ro, std::move(f));
+}
+
+future<std::optional<file>> object_storage_base::open_uncached_component(const sstable& sst, component_type type) {
+    if (!file_page_cache(sst, type)) {
+        co_return std::nullopt;
+    }
+    co_return co_await maybe_wrap_file(sst, type, open_flags::ro, make_readable_file(make_object_name(sst, type)));
 }
 
 static future<data_sink> maybe_wrap_sink(const sstable& sst, component_type type, data_sink sink) {

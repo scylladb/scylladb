@@ -38,6 +38,12 @@ using integrity_check = bool_class<class integrity_check_tag>;
 // cache, which it neither reads nor populates.
 using populate_disk_cache = bool_class<struct populate_disk_cache_tag>;
 
+// Whether a read of an sstable on object storage reads the bytes in the object
+// store even if the object storage page cache has them - as the checks of the
+// sstable's integrity do, so that a corrupt page in the cache, on the local
+// disk, isn't taken for a corrupt sstable.
+using bypass_disk_cache = bool_class<struct bypass_disk_cache_tag>;
+
 using update_sstable_id = bool_class<struct update_sstable_id_tag>;
 
 } // namespace sstables
