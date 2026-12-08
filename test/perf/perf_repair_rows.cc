@@ -219,7 +219,7 @@ int main(int argc, char** argv) {
         auto cfg_ptr = make_shared<db::config>();
         cfg_ptr->enable_commitlog(false);
         cfg_ptr->enable_cache(false);
-        cfg_ptr->sstable_format("ms");
+        cfg_ptr->sstable_format("mt");
         cql_test_config cfg(cfg_ptr);
         return do_with_cql_env_thread(
                 [&app](cql_test_env& env) {

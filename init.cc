@@ -66,13 +66,7 @@ std::set<gms::inet_address> get_seeds_from_db_config(const db::config& cfg,
 
 std::set<sstring> get_disabled_features_from_db_config(const db::config& cfg, std::set<sstring> disabled) {
     switch (sstables::version_from_string(cfg.sstable_format())) {
-    case sstables::sstable_version_types::md:
-        startlog.warn("sstable_format must be 'me', 'mt' or 'mu', '{}' is specified", cfg.sstable_format());
-        break;
     case sstables::sstable_version_types::me:
-        break;
-    case sstables::sstable_version_types::ms:
-        startlog.warn("sstable_format must be 'me', 'mt' or 'mu', '{}' is specified", cfg.sstable_format());
         break;
     case sstables::sstable_version_types::mt:
         break;

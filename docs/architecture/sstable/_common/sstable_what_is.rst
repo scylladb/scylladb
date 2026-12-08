@@ -30,11 +30,12 @@ SSTable Version Support
      - 2021.1
 
 * The supported formats are ``me``, ``mt`` and ``mu``.
-* The ``md`` format is used only when upgrading from an existing cluster using
-  ``md``. The ``sstable_format`` parameter is ignored if it is set to ``md``.
-* The ``ms`` format has been superseded by ``mt``, and is used only when upgrading
-  from an existing cluster using ``ms``. If the ``sstable_format`` parameter is
-  set to ``ms``, ``mt`` files will be written.
+* The ``md`` format and the ``ms`` format, which has been superseded by ``mt``,
+  are no longer written. Existing SSTables in these formats remain readable.
+* The ``sstable_format`` parameter accepts only ``me``, ``mt`` and ``mu``. A node
+  whose ``scylla.yaml`` still sets it to ``ms`` or ``md`` reports an error for
+  the parameter when it starts, and uses the default, ``mt``. Earlier versions
+  wrote ``mt`` files for ``ms`` and ``me`` files for ``md``.
 * The ``mt`` format is not superseded by ``mu``. If the ``sstable_format``
   parameter is set to ``mt``, ``mt`` files will be written.
 * If the ``sstable_format`` parameter is set to ``mu``, but the cluster does not

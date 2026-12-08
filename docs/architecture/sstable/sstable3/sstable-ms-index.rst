@@ -18,26 +18,34 @@ Compared to the previous format, the trie-based index provides:
 Configuring ms Format
 ----------------------
 
+.. note::
+
+   The ``ms`` format has been superseded by ``mt``, which has the same trie-based index,
+   and the ``sstable_format`` parameter no longer accepts ``ms``. Set it to ``mt``
+   instead. A node whose ``scylla.yaml`` still sets ``sstable_format: ms`` reports an
+   error for the parameter when it starts and uses the default, ``mt``, which is also
+   what earlier versions wrote for ``ms`` once the cluster supported ``mt``.
+
 New Clusters (2026.2 and Later)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Starting with ScyllaDB 2026.2, ``ms`` is the default value for ``sstable_format`` in the
-default ``scylla.yaml``. Clusters created with ScyllaDB 2026.2 use the ``ms`` format unless
+Starting with ScyllaDB 2026.2, ``mt`` is the default value for ``sstable_format`` in the
+default ``scylla.yaml``. Clusters created with ScyllaDB 2026.2 use the ``mt`` format unless
 the configuration is changed.
 
 Upgraded Clusters
 ~~~~~~~~~~~~~~~~~~
 
 Clusters upgraded from an earlier version continue to use the format specified in their
-``scylla.yaml``. To switch to the ``ms`` format, add the following to ``scylla.yaml``:
+``scylla.yaml``. To switch to the trie-based index, add the following to ``scylla.yaml``:
 
 .. code-block:: yaml
 
-   sstable_format: ms
+   sstable_format: mt
 
-After the node configuration is updated, newly created SSTables will use the ``ms`` format.
+After the node configuration is updated, newly created SSTables will use the ``mt`` format.
 
-Existing SSTables are not automatically converted. They will be rewritten in ``ms`` format
+Existing SSTables are not automatically converted. They will be rewritten in ``mt`` format
 during the next compaction. Conversion can be triggered using ``nodetool upgradesstables -a``
 after updating the node configuration.
 

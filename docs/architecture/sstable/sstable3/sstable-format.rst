@@ -20,13 +20,14 @@ parameter in ``scylla.yaml``:
 ``ms``
   Introduces a trie-based SSTable index.
   For details, see :doc:`SSTable ms Index (Trie-Based) <sstable-ms-index>`.
+  Superseded by ``mt``, which is selected instead; ``ms`` can no longer be selected.
 
 ``me``
   The baseline 3.x format, default from ScyllaDB 2022.2 through 2026.1.
 
 ``md``
-  An earlier 3.x variant. Only used when upgrading from an existing ``md`` cluster.
-  The ``sstable_format`` parameter is ignored if set to ``md``.
+  An earlier 3.x variant, found only in clusters upgraded from a version that wrote it.
+  It can no longer be selected.
 
 Existing SSTables are not rewritten automatically when upgrading to 2026.2.
 They are upgraded to the ``ms`` format on the next compaction.

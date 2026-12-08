@@ -122,19 +122,15 @@ async def wait_for_sstable_format_features(manager: ScyllaClusterManager, server
 #   chosen   ms_unsuppressed   mt_unsuppressed   mu_unsuppressed   ->   expected output
 SSTABLE_FORMAT_MATRIX: list[tuple[Optional[str], bool, bool, bool, str]] = [
     ("me",   False, False, False, "me"),
-    ("ms",   False, False, False, "me"),
     ("mt",   False, False, False, "me"),
     ("mu",   False, False, False, "me"),
     ("me",   True,  False, False, "me"),
-    ("ms",   True,  False, False, "ms"),
     ("mt",   True,  False, False, "me"),
     ("mu",   True,  False, False, "me"),
     ("me",   True,  True,  False, "me"),
-    ("ms",   True,  True,  False, "mt"),
     ("mt",   True,  True,  False, "mt"),
     ("mu",   True,  True,  False, "mt"),
     ("me",   True,  True,  True,  "me"),
-    ("ms",   True,  True,  True,  "mt"),
     ("mt",   True,  True,  True,  "mt"),
     ("mu",   True,  True,  True,  "mu"),
 ]
@@ -198,6 +194,22 @@ async def test_bti_index_output_format(manager: ScyllaClusterManager) -> None:
 
     manager.driver_close()
 
+async def test_retired_sstable_format_in_yaml_falls_back_to_default(manager: ScyllaClusterManager) -> None:
+    """`sstable_format` no longer accepts `ms` and `md`. A node whose scylla.yaml still
+    sets one of them must still start: it reports the value and uses the default format,
+    `mt`.
+    """
+    server = await manager.server_add(config={'sstable_format': 'ms'})
+    log = await manager.server_open_log(server.server_id)
+    assert await log.grep("Invalid value for sstable_format: got ms")
+    chosen = await manager.api.client.get_json("/system/chosen_sstable_version", host=server.ip_addr)
+    assert chosen == "mt"
+
+    # A live update is refused as well.
+    cql = manager.get_cql()
+    with pytest.raises(Exception, match="Invalid value for sstable_format"):
+        await cql.run_async("UPDATE system.config SET value = 'ms' WHERE name = 'sstable_format'")
+
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_bti_index_read_path(manager: ScyllaClusterManager) -> None:
     """Checks that the read path uses the right index components for each sstable
@@ -253,7 +265,6 @@ async def test_bti_index_read_path(manager: ScyllaClusterManager) -> None:
     # (chosen sstable_format, (ms_unsuppressed, mt_unsuppressed))
     cases: list[tuple[str, tuple[bool, bool]]] = [
         ("me", (True, False)),
-        ("ms", (True, False)),
         ("mt", (True, True)),
     ]
 
