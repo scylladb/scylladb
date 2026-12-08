@@ -79,6 +79,7 @@ make_sstable_for_all_shards(replica::table& table, sstables::sstable_state state
     // but the users are usually in a thread, and rewrite_toc_without_component requires
     // a thread. We could fix that, but deferring that for now.
     auto s = table.schema();
+    cache_tracker tracker;
     auto mt = make_lw_shared<replica::memtable>(s);
     for (shard_id shard = 0; shard < num_shards; ++shard) {
         auto key = tests::generate_partition_key(s, shard);
@@ -88,7 +89,7 @@ make_sstable_for_all_shards(replica::table& table, sstables::sstable_state state
     }
     auto sst = table.get_sstables_manager().make_sstable(s, table.get_storage_options(), generation, state);
     write_memtable_to_sstable(*mt, sst).get();
-    mt->clear_gently().get();
+    mt->clear_gently(tracker).get();
     // We can't write an SSTable with bad sharding, so pretend
     // it came from Cassandra
     testlog.debug("make_sstable_for_all_shards: {}: rewriting TOC", sst->get_filename());

@@ -237,7 +237,13 @@ public:
     ~memtable();
     // Clears this memtable gradually without consuming the whole CPU.
     // Never resolves with a failed future.
-    future<> clear_gently() noexcept;
+    //
+    // Readers may hold some partitions for minutes. Rather than wait for them,
+    // clear_gently() frees the other partitions and moves the held ones to the
+    // cache_tracker, which frees them gradually once released. Otherwise the
+    // memtable's destructor would free them all at once, stalling the reactor
+    // if a partition is large.
+    future<> clear_gently(cache_tracker&) noexcept;
     schema_ptr schema() const noexcept { return _schema; }
     void set_schema(schema_ptr) noexcept;
     future<> apply(memtable&, reader_permit);

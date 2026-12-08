@@ -168,7 +168,7 @@ void memtable::clear() noexcept {
     });
 }
 
-future<> memtable::clear_gently() noexcept {
+future<> memtable::clear_gently(cache_tracker& tracker) noexcept {
     // The partitions are moved out below and released while yielding, yet readers
     // may still hold snapshots of their data. Lookups in this memtable are unreliable
     // from now on, so it must keep being accounted for in tombstone gc decisions
@@ -206,6 +206,15 @@ future<> memtable::clear_gently() noexcept {
         return f.then([t = std::move(t)] {});
     }).handle_exception([this] (auto e) {
         this->clear();
+    }).then([this, &tracker] {
+        // Hand the memtable's region and cleaner over to the tracker, unless the
+        // memtable was already merged into a cache: merging a cleaner into itself
+        // corrupts it.
+        if (!_merged_into_cache) {
+            on_detach_from_region_group();
+            tracker.region().merge(*this);
+            tracker.memtable_cleaner().merge(_cleaner);
+        }
     });
 }
 

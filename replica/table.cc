@@ -2114,7 +2114,7 @@ table::update_cache(compaction_group& cg, lw_shared_ptr<memtable> m, std::vector
         }
     }
     co_await _cache.invalidate(make_adder());
-    co_await m->clear_gently();
+    co_await m->clear_gently(_cache.get_cache_tracker());
 }
 
 logstor::logstor_group& table::get_logstor_group(logstor::log_segment_id seg_id, dht::token first_token, dht::token last_token) {
@@ -5133,7 +5133,7 @@ future<> compaction_group::clear_memtables() {
     }
     auto old_memtables = _memtables->clear_and_add();
     for (auto& smt : old_memtables) {
-        co_await smt->clear_gently();
+        co_await smt->clear_gently(_t.get_row_cache().get_cache_tracker());
     }
 }
 
@@ -6666,7 +6666,7 @@ future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
     // and invalidate() left the cache with nothing pre-truncate to pair them with. A read
     // bypassing the cache can still see a shadowed value, as on the regular truncate path.
     for (auto& mt : old_memtables) {
-        co_await mt->clear_gently();
+        co_await mt->clear_gently(_cache.get_cache_tracker());
     }
 
     tlogger.debug("Truncated tablet {} of table {}.{} locally, range {}",
