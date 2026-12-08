@@ -2773,6 +2773,79 @@ SEASTAR_TEST_CASE(test_flushes_waiting_for_compaction_continue_when_it_is_disabl
 #endif
 }
 
+// Reproduces SCYLLADB-5349 (https://scylladb.atlassian.net/browse/SCYLLADB-5349):
+// when a table has too many sstables waiting for compaction, its memtable
+// flush waits for compaction to catch up. While waiting, it held the sstable
+// write permit, which is shared by all the tables of the shard, so no other
+// table on the shard could flush until that compaction finished. Check that
+// another table can flush while the flush of the first one waits.
+SEASTAR_TEST_CASE(test_flush_not_blocked_by_other_table_waiting_for_compaction) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    testlog.info("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).");
+    return make_ready_future();
+#else
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        // Each compaction of table a takes two sstables.
+        cquery_nofail(e, "create table a (p int, c int, primary key (p, c)) with compaction = {'class': 'IncrementalCompactionStrategy', 'min_threshold': 2, 'max_threshold': 2}");
+        cquery_nofail(e, "create table b (p int, c int, primary key (p, c))");
+        e.db().invoke_on_all([] (replica::database& db) {
+            return db.find_column_family("ks", "a").disable_auto_compaction();
+        }).get();
+        // All rows are in partition 0, so both tables have them on the same shard.
+        for (int i = 0; i < 4; i++) {
+            cquery_nofail(e, fmt::format("insert into a (p, c) values (0, {})", i));
+            replica::database::flush_table_on_all_shards(e.db(), "ks", "a").get();
+        }
+        cquery_nofail(e, "insert into a (p, c) values (0, 4)");
+        cquery_nofail(e, "insert into b (p, c) values (0, 0)");
+
+        auto& a_local = e.local_db().find_column_family("ks", "a");
+        auto key = dht::decorate_key(*a_local.schema(), partition_key::from_singular(*a_local.schema(), 0));
+        auto shard = a_local.shard_for_reads(key.token());
+        e.db().invoke_on(shard, [] (replica::database& db) -> future<> {
+            auto& a = db.find_column_family("ks", "a");
+            auto& b = db.find_column_family("ks", "b");
+            BOOST_REQUIRE(a.needs_flush());
+            BOOST_REQUIRE(b.needs_flush());
+
+            auto& injector = utils::get_local_injector();
+            // A flush of table a waits while the next compaction of a would take
+            // more than one sstable run, i.e., while a has at least two sstables
+            // which aren't being compacted.
+            injector.enable("set_sstable_count_reduction_threshold", false, {{"value", "1"}});
+            // Compactions of table a pause until the injection is disabled.
+            injector.enable("compaction_wait_before_reading", false, {{"table_name", "ks.a"}});
+            auto disable_injections = defer([&injector] () noexcept {
+                injector.disable("compaction_wait_before_reading");
+                injector.disable("set_sstable_count_reduction_threshold");
+            });
+            // Starts a compaction of two of the four sstables of a, which pauses.
+            // The other two sstables keep the flush of a waiting.
+            a.enable_auto_compaction();
+            auto a_flushed = a.flush();
+
+            // Without the fix, the flush of b waits until the flush of a is
+            // done, which waits until the compaction is released below. The
+            // timeout turns this hang into a failure.
+            bool b_flushed = true;
+            try {
+                co_await with_timeout(lowres_clock::now() + 60s, b.flush());
+            } catch (const timed_out_error&) {
+                b_flushed = false;
+            }
+            bool a_waiting = !a_flushed.available();
+
+            injector.disable("compaction_wait_before_reading");
+            co_await std::move(a_flushed);
+
+            // Check that b was flushed while the flush of a was waiting for compaction.
+            BOOST_REQUIRE(b_flushed);
+            BOOST_REQUIRE(a_waiting);
+        }).get();
+    });
+#endif
+}
+
 struct scoped_execption_log_level {
     scoped_execption_log_level() {
         smp::invoke_on_all([] {

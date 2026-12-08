@@ -2322,7 +2322,22 @@ table::seal_active_memtable(compaction_group& cg, flush_permit&& flush_permit) n
     }));
 
     co_await with_retry([&] () -> future<> {
-        // Reacquiring the write permit might be needed if retrying flush
+        if (!cg.async_gate().is_closed()) {
+            // Computing the next compaction of the group may take a while,
+            // so do it in the memtable scheduling group, like the flush itself.
+            co_await coroutine::switch_to(_config.memtable_scheduling_group);
+            // The sstable write permit is shared by all the tables of the
+            // dirty memory manager, so it must not be held while waiting for
+            // the compaction of one group: that would stop all the flushes of
+            // the shard (SCYLLADB-5349). It is reacquired below.
+            co_await _compaction_manager.maybe_wait_for_sstable_count_reduction(cg.view_for_unrepaired_data(), [&permit] {
+                if (permit.has_sstable_write_permit()) {
+                    permit.release_sstable_write_permit();
+                }
+            });
+        }
+        // Reacquiring the write permit might be needed if retrying flush,
+        // or after waiting above
         if (!permit.has_sstable_write_permit()) {
             tlogger.debug("seal_active_memtable: reacquiring write permit");
             utils::get_local_injector().inject("table_seal_active_memtable_reacquire_write_permit", []() {
@@ -2380,10 +2395,6 @@ table::try_flush_memtable_to_sstable(compaction_group& cg, lw_shared_ptr<memtabl
     metadata.min_timestamp = old->get_min_timestamp();
     metadata.max_timestamp = old->get_max_timestamp();
     auto estimated_partitions = _compaction_strategy.adjust_partition_estimate(metadata, old->partition_count(), _schema);
-
-    if (!cg.async_gate().is_closed()) {
-        co_await _compaction_manager.maybe_wait_for_sstable_count_reduction(cg.view_for_unrepaired_data(), [] {});
-    }
 
     auto consumer = _compaction_strategy.make_interposer_consumer(metadata, [this, old, permit, &newtabs, estimated_partitions, &cg] (mutation_reader reader) mutable -> future<> {
       std::exception_ptr ex;
