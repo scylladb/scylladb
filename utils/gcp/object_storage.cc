@@ -643,7 +643,12 @@ utils::gcp::storage::client::impl::send_with_retry(const std::string& path, cons
         } catch (...) {
             // just disregard the failure, we will retry below in the wrapped handler
         }
-        auto wrapped_handler = [this, handler = std::move(handler), &req, scope](const reply& rep, input_stream<char>& in) -> future<> {
+        // An error reply that won't be retried, such as the 404 for object_exists()
+        // of a missing object, is read whole and the handler returns normally; its
+        // error is thrown after simple_send(), into the catch below that converts
+        // it. The http client drops the connection when the handler fails.
+        std::exception_ptr final_error;
+        auto wrapped_handler = [this, handler = std::move(handler), &req, scope, &final_error](const reply& rep, input_stream<char>& in) -> future<> {
             auto _in = std::move(in);
             auto status_class = reply::classify_status(rep._status);
             /*
@@ -660,7 +665,13 @@ utils::gcp::storage::client::impl::send_with_retry(const std::string& path, cons
                 auto content = co_await util::read_entire_stream_contiguous(_in);
                 auto error_msg = get_gcp_error_message(std::string_view(content));
                 gcp_storage.debug("Got unexpected response status: {}, content: {}", rep._status, content);
-                co_await coroutine::return_exception_ptr(std::make_exception_ptr(httpd::unexpected_status_error(rep._status)));
+                auto ex = std::make_exception_ptr(httpd::unexpected_status_error(rep._status));
+                if (!object_storage_retry_strategy::from_exception_ptr(ex)) {
+                    final_error = std::move(ex);
+                    co_return;
+                }
+                // The retry strategy decides on the exception, so a retryable error must fail the handler.
+                co_await coroutine::return_exception_ptr(std::move(ex));
                 }
 
             std::exception_ptr eptr;
@@ -681,7 +692,10 @@ utils::gcp::storage::client::impl::send_with_retry(const std::string& path, cons
         co_await utils::get_local_injector().inject("gcp_storage_stall_requests", std::chrono::milliseconds(150));
 
         object_storage_retry_strategy retry_strategy(10,10ms,10000ms, as);
-        co_return co_await rest::simple_send(_client, req, wrapped_handler, &retry_strategy, as);
+        co_await rest::simple_send(_client, req, wrapped_handler, &retry_strategy, as);
+        if (final_error) {
+            std::rethrow_exception(std::move(final_error));
+        }
     } catch (...) {
         try {
             std::rethrow_exception(std::current_exception());

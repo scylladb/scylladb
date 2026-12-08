@@ -1041,6 +1041,26 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_metrics, local_gcs_wrapper, *check_gc
     BOOST_REQUIRE_GE(bytes_after.read - bytes_before.read, object_size);
 }
 
+// object_exists() of a missing object gets a 404 reply, which the client must
+// not answer by dropping its connection: cluster backup asks object_exists()
+// before uploading each sstable component, and a new connection for each of them
+// filled the connection-tracking table of CI hosts. Reproduces SCYLLADB-7043.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_object_exists_keeps_connection, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    auto& env = *this;
+    auto& c = env.client();
+    c.register_metrics({.type = "gs", .endpoint = "test", .class_name = "all"});
+
+    // Check that a missing object is reported as missing.
+    BOOST_REQUIRE(!co_await c.object_exists(env.bucket, make_name()));
+
+    // Check that more missing objects are looked up on the same connection.
+    auto new_connections = gs_metric("total_new_connections");
+    for (int i = 0; i < 10; ++i) {
+        BOOST_REQUIRE(!co_await c.object_exists(env.bucket, make_name()));
+    }
+    BOOST_REQUIRE_EQUAL(gs_metric("total_new_connections"), new_connections);
+}
+
 // A config update replaces the GCS client, and its counters start at zero, so
 // the wrapper carries what the replaced client moved. The replaced client is
 // closed in the background, and until that close completes the reported total
