@@ -1518,7 +1518,7 @@ async def test_repair_pulls_missing_rows_from_local_dc(manager: ScyllaClusterMan
         assert {r.pk for r in res if r.mutation_fragment_kind == 'clustering row'} == expected_pks
 
 
-@pytest.mark.parametrize("case", ["default", "one_holder", "feature_off"])
+@pytest.mark.parametrize("case", ["default", "one_holder", "small_chunks", "hash_fetch_fails", "push_fails", "feature_off"])
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_repair_relay_across_dcs(manager: ScyllaClusterManager, case):
     """Repair with the remote DCs synced through a relay converges.
@@ -1529,6 +1529,11 @@ async def test_repair_relay_across_dcs(manager: ScyllaClusterManager, case):
     - default: the master logs relay pushes;
     - one_holder: only one dc2 member has the rows, so the master pulls all of
       them from it and the relay copies them to the other member;
+    - small_chunks: every relay push carries one row, or the two versions of a
+      row that node1 and node2 hold different columns of;
+    - hash_fetch_fails: relays fail the hash fetch, the master fetches directly;
+    - push_fails: relays fail the row push once, the repair fails, and the next
+      repair avoids the failed relays;
     - feature_off: one node does not know the option, so it cannot be set and
       the relay is not used.
     Afterwards every node has every row, it received each row it missed once,
@@ -1557,14 +1562,16 @@ async def test_repair_relay_across_dcs(manager: ScyllaClusterManager, case):
 
     nr_rows = 30
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 2, 'dc2': 2, 'dc3': 2}") as ks:
-        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY, v int)")
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY, v int, w int)")
         stmt = cql.prepare(f"INSERT INTO {ks}.tbl (pk, v) VALUES (?, ?)")
         stmt.consistency_level = ConsistencyLevel.QUORUM
+        stmt_w = cql.prepare(f"UPDATE {ks}.tbl SET w = ? WHERE pk = ?")
+        stmt_w.consistency_level = ConsistencyLevel.ONE
 
         async def failed_writes(n):
             return int((await manager.metrics.query(n.ip_addr)).get("scylla_database_total_writes_failed") or 0)
 
-        async def write_without(rejecting, first):
+        async def write_without(rejecting, first, stmt=stmt):
             failed_before = {n.server_id: await failed_writes(n) for n in rejecting}
             for n in rejecting:
                 await manager.api.enable_injection(n.ip_addr, "database_apply", False, parameters={"ks_name": ks, "cf_name": "tbl", "what": "throw"})
@@ -1590,23 +1597,58 @@ async def test_repair_relay_across_dcs(manager: ScyllaClusterManager, case):
             expected = set(range(3 * nr_rows))
             missed = 6 * nr_rows
 
+        two_versions = range(0)
+        if case == "small_chunks":
+            # v on node1 only and w on node2 only: node1 pulls node2's version and
+            # pushes both to the remote DCs, where every node misses two versions.
+            two_versions = range(3 * nr_rows, 4 * nr_rows)
+            stmt.consistency_level = ConsistencyLevel.ONE
+            await write_without([n2, n3, n4, n5, n6], two_versions.start)
+            await write_without([n1, n3, n4, n5, n6], two_versions.start, stmt_w)
+            expected |= set(two_versions)
+            missed += 10 * nr_rows
+            await manager.api.enable_injection(n1.ip_addr, "repair_relay_chunk_bytes", False, parameters={"value": "1"})
+        elif case == "hash_fetch_fails":
+            for n in nodes:
+                await manager.api.enable_injection(n.ip_addr, "repair_relay_get_full_row_hashes_fail", False)
+        elif case == "push_fails":
+            for n in nodes:
+                await manager.api.enable_injection(n.ip_addr, "repair_relay_put_row_diff_fail", True)
+
         async def received_rows():
             return sum([(await manager.metrics.query(n.ip_addr)).get("scylla_repair_rx_row_nr") or 0 for n in nodes])
 
         log = await manager.server_open_log(n1.server_id)
         mark = await log.mark()
         rx_before = await received_rows()
+        failed_relays = set()
+        if case == "push_fails":
+            with pytest.raises(Exception):
+                await manager.api.repair(n1.ip_addr, ks, "tbl")
+            failed_relays = {m.group(1) for _, m in await log.grep(r"relay_put_row_diff: got error from relay=([0-9a-f-]+)", from_mark=mark)}
+            assert failed_relays
+            for n in nodes:
+                await manager.api.disable_injection(n.ip_addr, "repair_relay_put_row_diff_fail")
+            mark = await log.mark()
         await manager.api.repair(n1.ip_addr, ks, "tbl")
-        if case == "feature_off":
+        if case == "hash_fetch_fails":
+            assert await log.grep(r"relay_get_full_row_hashes: got error from relay=.*fetching directly", from_mark=mark)
+        elif case == "feature_off":
             assert not await log.grep(r"relay_put_row_diff: relay=", from_mark=mark)
         else:
-            assert await log.grep(r"relay_put_row_diff: relay=", from_mark=mark)
+            used_relays = {m.group(1) for _, m in await log.grep(r"relay_put_row_diff: relay=([0-9a-f-]+)", from_mark=mark)}
+            # After failures every remote member may be avoided, then the DCs are synced directly.
+            assert used_relays or case == "push_fails"
+            assert not (used_relays & failed_relays)
 
-        assert await received_rows() - rx_before == missed
+        if case != "push_fails":
+            assert await received_rows() - rx_before == missed
 
         for host in hosts:
             res = await cql.run_async(f"SELECT pk, mutation_fragment_kind FROM MUTATION_FRAGMENTS({ks}.tbl)", host=host)
             assert {r.pk for r in res if r.mutation_fragment_kind == 'clustering row'} == expected
+            res = await cql.run_async(f"SELECT pk, v, w FROM {ks}.tbl WHERE pk IN ({','.join(map(str, two_versions))})", host=host) if two_versions else []
+            assert sorted((r.pk, r.v, r.w) for r in res) == [(pk, pk, pk) for pk in two_versions]
 
         if case != "feature_off":
             await set_cluster_config(manager, cql, nodes, hosts, "repair_relay_rows_across_dcs", "false")
