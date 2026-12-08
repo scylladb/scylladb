@@ -185,7 +185,11 @@ public:
             dialect d);
 
     static std::unique_ptr<statements::raw::parsed_statement> parse_statement(utils::chunked_string_view query, dialect d);
-    static std::vector<std::unique_ptr<statements::raw::parsed_statement>> parse_statements(utils::chunked_string_view queries, dialect d);
+    using allow_empty = bool_class<class allow_empty_tag>;
+    // Statements are separated by semicolons; an empty statement adds nothing.
+    // Throws when `queries` has no statement at all, unless `allow_empty::yes`.
+    static std::vector<std::unique_ptr<statements::raw::parsed_statement>> parse_statements(utils::chunked_string_view queries, dialect d,
+            allow_empty empty = allow_empty::no);
 
     query_processor(service::storage_proxy& proxy, data_dictionary::database db, service::migration_notifier& mn, vector_search::vector_store_client& vsc,
             memory_config mcfg, cql_config& cql_cfg, utils::loading_cache_config auth_prep_cache_cfg, lang::manager& langm);

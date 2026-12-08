@@ -61,6 +61,7 @@
 #include "streaming/stream_session.hh"
 #include "db/cluster_config_db_config_bridge.hh"
 #include "db/cluster_config_manager.hh"
+#include "db/initial_cluster_config.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
@@ -2768,6 +2769,12 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 return ss.local().join_cluster(proxy, service::start_hint_manager::yes, generation_number);
             }).get();
             stop_signal.ready(false);
+
+            // The node may have learned cluster config while joining. Wait for it to be
+            // applied, so that what starts from here on, the protocol servers in particular,
+            // starts with it.
+            cluster_config_manager.local().refresh().get();
+            db::initial_cluster_config::warn_if_differs_from_cluster(*cfg, sys_ks.local()).get();
 
             if (should_self_heal_service_levels_version) {
                 checkpoint(stop_signal, "self-healing service levels version");

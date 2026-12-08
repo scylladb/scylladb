@@ -25,6 +25,7 @@
 #include "service/client_state.hh"
 #include "service/query_state.hh"
 #include "service/storage_proxy.hh"
+#include "utils/on_internal_error.hh"
 
 namespace cql3 {
 
@@ -61,24 +62,13 @@ future<> ensure_superuser(const service::client_state& state) {
 // Returns the resolved registry option so callers can canonicalize the value before persisting it.
 const db::cluster_config_registry::option& validate_cluster_option(query_processor& qp, alter_cluster_config_statement::scope scope, std::string_view config_name, const std::optional<sstring>& value) {
     const auto* option = db::cluster_config_registry::find(config_name);
-    if (!option) {
-        throw exceptions::invalid_request_exception(format("Unknown cluster config option '{}'", config_name));
-    }
     // Known to this node but not yet to every node: cluster config is not enabled, or the
     // option's feature is not yet enabled cluster-wide.
-    if (!db::cluster_config_registry::is_supported(*option, qp.proxy().features())) {
+    if (option && !db::cluster_config_registry::is_supported(*option, qp.proxy().features())) {
         throw exceptions::invalid_request_exception(format(
                 "Cluster config option '{}' is not yet supported by this cluster. Upgrade all nodes to use it.", config_name));
     }
-    if (!db::cluster_config_registry::supports_scope(*option, registry_scope(scope))) {
-        throw exceptions::invalid_request_exception(format("Cluster config '{}' does not support this scope", config_name));
-    }
-    if (value) {
-        if (auto error = db::cluster_config_registry::validate_value(*option, *value)) {
-            throw exceptions::invalid_request_exception(fmt::format("Invalid value for cluster config '{}': {}", config_name, *error));
-        }
-    }
-    return *option;
+    return alter_cluster_config_statement::validate_option(scope, config_name, value);
 }
 
 void validate_scope_target_exists(query_processor& qp,
@@ -154,8 +144,37 @@ void alter_cluster_config_statement::validate(query_processor& qp, const service
 
 future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, cql3::cql_warnings_vec>>
 alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, service::query_state& state, const query_options&, service::group0_batch& mc) const {
-    const auto& option = validate_cluster_option(qp, _scope, _config_name, _value);
+    validate_cluster_option(qp, _scope, _config_name, _value);
     validate_scope_target_exists(qp, _scope, _dc_name, _rack_name, _node_uuid);
+
+    mc.add_mutations(co_await make_mutations(qp, state, mc.write_timestamp()));
+
+    co_return std::make_tuple(::shared_ptr<event_t>(nullptr), cql3::cql_warnings_vec{});
+}
+
+const db::cluster_config_registry::option&
+alter_cluster_config_statement::validate_option(scope s, std::string_view config_name, const std::optional<sstring>& value) {
+    const auto* option = db::cluster_config_registry::find(config_name);
+    if (!option) {
+        throw exceptions::invalid_request_exception(format("Unknown cluster config option '{}'", config_name));
+    }
+    if (!db::cluster_config_registry::supports_scope(*option, registry_scope(s))) {
+        throw exceptions::invalid_request_exception(format("Cluster config '{}' does not support this scope", config_name));
+    }
+    if (value) {
+        if (auto error = db::cluster_config_registry::validate_value(*option, *value)) {
+            throw exceptions::invalid_request_exception(fmt::format("Invalid value for cluster config '{}': {}", config_name, *error));
+        }
+    }
+    return *option;
+}
+
+future<utils::chunked_vector<mutation>>
+alter_cluster_config_statement::make_mutations(query_processor& qp, service::query_state& state, api::timestamp_type timestamp) const {
+    const auto* option = db::cluster_config_registry::find(_config_name);
+    if (!option) {
+        utils::on_internal_error(format("Cluster config option '{}' is not registered", _config_name));
+    }
 
     sstring query;
     std::vector<data_value_or_unset> values;
@@ -164,7 +183,7 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
     // The config option name is the map key and is always the first bind marker.
     values.emplace_back(_config_name);
     if (_value) {
-        values.emplace_back(db::cluster_config_registry::canonicalize_value(option, *_value));
+        values.emplace_back(db::cluster_config_registry::canonicalize_value(*option, *_value));
     }
 
     switch (_scope) {
@@ -204,9 +223,7 @@ alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, se
         break;
     }
 
-    mc.add_mutations(co_await qp.get_mutations_internal(query, state, mc.write_timestamp(), std::move(values)));
-
-    co_return std::make_tuple(::shared_ptr<event_t>(nullptr), cql3::cql_warnings_vec{});
+    co_return co_await qp.get_mutations_internal(query, state, timestamp, std::move(values));
 }
 
 std::unique_ptr<prepared_statement> alter_cluster_config_statement::prepare(data_dictionary::database, cql_stats&, const cql_config&) {

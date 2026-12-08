@@ -184,6 +184,62 @@ This lets a restore tool restore the configuration separately from the schema, f
 after the data is restored, without parsing CQL. The rows hold every stored value, including options
 the target cluster may not support; replaying such a statement fails instead of losing the value silently. See :doc:`DESCRIBE SCHEMA </cql/describe-schema>`.
 
+.. _cql-cluster-config-initial:
+
+Configuring a new cluster before it starts
+------------------------------------------
+
+A new cluster can be created with its configuration already in place, so that no node serves
+clients with a default that was meant to be replaced. Write the statements to a file:
+
+.. code-block:: cql
+
+   -- initial.cql
+   ALTER CLUSTER WITH tablets_per_shard_goal = 200;
+   ALTER CLUSTER WITH auto_repair_enabled = true;
+
+and name the file on every node, in ``scylla.yaml`` or on the command line:
+
+.. code-block:: yaml
+
+   initial_cluster_config_file: /etc/scylla/initial.cql
+
+.. code-block:: console
+
+   scylla --initial-cluster-config-file /etc/scylla/initial.cql
+
+The file accepts ``ALTER CLUSTER``, ``ALTER DATACENTER`` and ``ALTER RACK`` statements that set a
+value. ``ALTER NODE``, ``= NULL``, any other statement, and setting the same option twice at the
+same scope are rejected.
+
+A datacenter or rack does not have to exist yet, so its name is not checked: a value set for a
+misspelled name is stored and never used. As everywhere in CQL, an unquoted name is converted to
+lowercase; write ``ALTER DATACENTER "DC1" WITH ...`` for a datacenter named ``DC1``.
+
+The initial configuration is used once, by the node that creates the cluster:
+
+* The node that creates the cluster stores the settings as part of creating it. They are in
+  effect when the node starts serving clients, and every node that joins later receives them
+  with the rest of the cluster's configuration.
+* A node that joins an existing cluster, and a node that restarts, ignore their own initial
+  configuration. The same file can therefore be given to every node; it does not matter which
+  node creates the cluster.
+* The node that creates the cluster does not start with an invalid initial configuration. A node
+  that joins an existing cluster starts and logs a warning about it.
+
+After the cluster is created, change its configuration with CQL. Editing the file has no effect.
+A node that has an initial configuration which differs from the one the cluster was created with
+logs a warning at startup that shows both. The two are compared as text, in the form ScyllaDB
+stores values in; if a later version stores an option's value in another form, the warning also
+appears for a file that was not edited. A cluster that was created by a ScyllaDB version without
+this feature has no record of an initial configuration, so a node of it that sets the parameter
+logs a warning on every start that the cluster has no such record; remove the parameter to silence
+it. The configuration the cluster was created with can be read from any node:
+
+.. code-block:: cql
+
+   SELECT value FROM system.scylla_local WHERE key = 'initial_cluster_config';
+
 .. _cql-cluster-config-options:
 
 Available options

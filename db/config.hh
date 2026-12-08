@@ -611,6 +611,9 @@ public:
     named_value<std::string> auth_superuser_name;
     named_value<std::string> auth_superuser_salted_password;
 
+    // std::string, so that a path with a space is accepted on the command line.
+    named_value<std::string> initial_cluster_config_file;
+
     named_value<std::vector<std::unordered_map<sstring, sstring>>> auth_certificate_role_queries;
 
     // guardrails options

@@ -89,6 +89,7 @@
 #include "sstables/sstables.hh"
 #include "sstables/sstables_manager.hh"
 #include "db/config.hh"
+#include "db/initial_cluster_config.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/schema_tables.hh"
 #include "db/view/view_builder.hh"
@@ -1421,7 +1422,7 @@ future<std::optional<utils::UUID>> storage_service::ongoing_prepare_migration(co
     co_return std::nullopt;
 }
 
-future<> storage_service::raft_initialize_discovery_leader(const join_node_request_params& params) {
+future<> storage_service::raft_initialize_discovery_leader(const join_node_request_params& params, const db::initial_cluster_config& initial_config) {
     if (params.replaced_id.has_value()) {
         throw std::runtime_error(::format("Cannot perform a replace operation because this is the first node in the cluster"));
     }
@@ -1460,6 +1461,20 @@ future<> storage_service::raft_initialize_discovery_leader(const join_node_reque
         }
     }
 
+    // The cluster config the cluster starts with goes into the same write as the rest of
+    // its initial state, so there is no cluster without it: a crash before the write
+    // leaves no cluster, and nodes that join get it with the group 0 snapshot.
+    if (!initial_config.empty()) {
+        rtlogger.info("creating the cluster with the initial cluster config: {}", fmt::join(initial_config.describe(), "; "));
+        for (auto& m : co_await initial_config.make_mutations(_qp, write_timestamp)) {
+            insert_join_request_mutations.emplace_back(m);
+        }
+    }
+    // Recorded even when empty, so that a node started later with another initial config
+    // can tell that it differs from what the cluster was created with.
+    insert_join_request_mutations.emplace_back(
+            co_await _sys_ks.local().make_initial_cluster_config_mutation(write_timestamp, initial_config.fingerprint()));
+
     topology_change change{std::move(insert_join_request_mutations)};
     
     auto history_append = db::system_keyspace::make_group0_history_state_id_mutation(new_group0_state_id,
@@ -1468,6 +1483,13 @@ future<> storage_service::raft_initialize_discovery_leader(const join_node_reque
 
     co_await write_mutations_to_database(*this, _qp.proxy(), mutation_creator_addr, std::move(change.mutations));
     co_await _qp.proxy().mutate_locally({history_append}, nullptr);
+
+    if (!initial_config.empty()) {
+        // The rows were written directly, not through a schema merge, so nothing told the
+        // cluster config manager about them. Wait for them to be applied, so that the rest
+        // of the join runs with them.
+        co_await _cluster_config.local().refresh();
+    }
 }
 
 future<> storage_service::initialize_done_topology_upgrade_state() {
@@ -7464,6 +7486,11 @@ void storage_service::init_messaging_service() {
             auto auth_version_mut = co_await ss._sys_ks.local().get_auth_version_mutation();
             if (auth_version_mut) {
                 mutations.emplace_back(*auth_version_mut);
+            }
+
+            auto initial_cluster_config_mut = co_await ss._sys_ks.local().get_initial_cluster_config_mutation();
+            if (initial_cluster_config_mut) {
+                mutations.emplace_back(*initial_cluster_config_mut);
             }
 
             auto view_builder_version_mut = co_await ss._sys_ks.local().get_view_builder_version_mutation();

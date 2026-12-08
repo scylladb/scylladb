@@ -76,6 +76,7 @@ class stream_manager;
 
 namespace db {
 class cluster_config_manager;
+class initial_cluster_config;
 class system_distributed_keyspace;
 class system_keyspace;
 class batchlog_manager;
@@ -908,7 +909,7 @@ public:
     // The prepare_migration request which is queued or executing, for `ks` or, without it,
     // for any keyspace, if there is one.
     future<std::optional<utils::UUID>> ongoing_prepare_migration(const group0_guard& guard, std::optional<sstring> ks) const;
-    future<> raft_initialize_discovery_leader(const join_node_request_params& params);
+    future<> raft_initialize_discovery_leader(const join_node_request_params& params, const db::initial_cluster_config& initial_config);
     future<> initialize_done_topology_upgrade_state();
     // Does the local part of global_token_metadata_barrier(), without a raft group0 barrier.
     // In particular, waits for non-latest local erms to go die.
