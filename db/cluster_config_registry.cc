@@ -250,6 +250,12 @@ constexpr std::array registry_options = {
         .default_value = int64_t(64),
         .valid_range = integer_range{.min = 32, .max = 1024 * 1024},
     },
+    option{
+        .name = option_name::repair_relay_rows_across_dcs,
+        .description = "Sync the repair followers of each remote datacenter through one of them, so row hashes and rows cross datacenters once per datacenter instead of once per follower",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = false,
+    },
 };
 
 constexpr bool all_registry_options_are_single_domain() {

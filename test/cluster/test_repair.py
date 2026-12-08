@@ -20,8 +20,8 @@ from cassandra.query import SimpleStatement
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import HTTPError
-from test.pylib.tablets import get_tablet_replica
-from test.pylib.util import wait_for_cql_and_get_hosts
+from test.pylib.tablets import get_tablet_replica, get_tablet_replicas
+from test.pylib.util import wait_for, wait_for_cql_and_get_hosts
 from test.cluster.util import new_test_keyspace, reconnect_driver, FeatureConfig, set_cluster_config
 
 
@@ -1516,3 +1516,129 @@ async def test_repair_pulls_missing_rows_from_local_dc(manager: ScyllaClusterMan
 
         res = await cql.run_async(f"SELECT pk, mutation_fragment_kind FROM MUTATION_FRAGMENTS({ks}.tbl)", host=host1)
         assert {r.pk for r in res if r.mutation_fragment_kind == 'clustering row'} == expected_pks
+
+
+@pytest.mark.parametrize("case", ["default", "tablets", "one_holder", "feature_off"])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_repair_relay_across_dcs(manager: ScyllaClusterManager, case):
+    """Repair with the remote DCs synced through a relay converges.
+
+    Three DCs of two nodes, RF 2 per DC, repair from node1 in dc1. Writes are
+    rejected on chosen nodes so that node1 misses rows, a remote DC holds rows
+    on one member only, and a whole remote DC misses rows. Cases:
+    - default: the master logs relay pushes;
+    - tablets: one tablet, whose replica on each node is on a different shard, so a
+      relay or a member called on the shard of another node fails;
+    - one_holder: only one dc2 member has the rows, so the master pulls all of
+      them from it and the relay copies them to the other member;
+    - feature_off: one node does not know the option, so it cannot be set and
+      the relay is not used.
+    Afterwards every node has every row, it received each row it missed once,
+    and a repair without the relay finds nothing to move.
+    """
+    cfg = {'tablets_mode_for_new_keyspaces': 'enabled' if case == "tablets" else 'disabled'}
+    cmdline = ["--smp", "6" if case == "tablets" else "2", "--hinted-handoff-enabled", "0", "--logger-log-level", "repair=debug",
+               "--logger-log-level", "cluster_config_manager=debug"]
+    nodes = []
+    for dc in ("dc1", "dc2", "dc3"):
+        for rack in ("r1", "r2"):
+            node_cfg = dict(cfg)
+            # The first node, so the cluster never enables the feature; a node without
+            # an enabled feature cannot join.
+            if case == "feature_off" and (dc, rack) == ("dc1", "r1"):
+                node_cfg["error_injections_at_startup"] = [{"name": "suppress_features", "value": "CLUSTER_CONFIG_REPAIR_RELAY_ROWS_ACROSS_DCS"}]
+            nodes.append(await manager.server_add(config=node_cfg, cmdline=cmdline, property_file={"dc": dc, "rack": rack}))
+    n1, n2, n3, n4, n5, n6 = nodes
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, nodes, time.time() + 60)
+    if case == "feature_off":
+        with pytest.raises(Exception, match="not yet supported"):
+            await cql.run_async("ALTER CLUSTER WITH repair_relay_rows_across_dcs = true")
+    else:
+        await set_cluster_config(manager, cql, nodes, hosts, "repair_relay_rows_across_dcs", "true")
+
+    nr_rows = 30
+    ks_opts = "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 2, 'dc2': 2, 'dc3': 2}"
+    if case == "tablets":
+        ks_opts += " AND tablets = {'initial': 1}"
+    async with new_test_keyspace(manager, ks_opts) as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck))")
+        if case == "tablets":
+            await manager.api.disable_tablet_balancing(n1.ip_addr)
+            shards = dict(await get_tablet_replicas(manager, n1, ks, "tbl", 0))
+            for i, n in enumerate(nodes):
+                host_id = await manager.get_host_id(n.server_id)
+                if shards[host_id] != i:
+                    await manager.api.move_tablet(n1.ip_addr, ks, "tbl", host_id, shards[host_id], host_id, i, 0)
+
+        async def repair():
+            if case == "tablets":
+                # Not incremental, so that the last repair reads all rows again.
+                await manager.api.tablet_repair(n1.ip_addr, ks, "tbl", "all", incremental_mode="disabled")
+            else:
+                await manager.api.repair(n1.ip_addr, ks, "tbl")
+
+        # Row ck is in partition ck % 10, so a partition has rows missed by different nodes.
+        stmt = cql.prepare(f"INSERT INTO {ks}.tbl (v, pk, ck) VALUES (?, ?, ?)")
+        stmt.consistency_level = ConsistencyLevel.QUORUM
+
+        async def failed_writes(n):
+            return int((await manager.metrics.query(n.ip_addr)).get("scylla_database_total_writes_failed") or 0)
+
+        async def write_without(rejecting, first):
+            failed_before = {n.server_id: await failed_writes(n) for n in rejecting}
+            for n in rejecting:
+                await manager.api.enable_injection(n.ip_addr, "database_apply", False, parameters={"ks_name": ks, "cf_name": "tbl", "what": "throw"})
+            await asyncio.gather(*[cql.run_async(stmt, [ck, ck % 10, ck]) for ck in range(first, first + nr_rows)])
+            # A write returns once enough replicas applied it, which can be before it reached
+            # a rejecting node. Wait until every rejecting node failed every write.
+            for n in rejecting:
+                async def node_failed_the_writes():
+                    return await failed_writes(n) - failed_before[n.server_id] >= nr_rows or None
+                await wait_for(node_failed_the_writes, time.time() + 60)
+                await manager.api.disable_injection(n.ip_addr, "database_apply")
+
+        if case == "one_holder":
+            stmt.consistency_level = ConsistencyLevel.ONE
+            await write_without([n1, n2, n3, n5, n6], 0)
+            expected = set(range(nr_rows))
+            missed = 5 * nr_rows
+        else:
+            # node1 and one dc2 member miss rows; dc2 misses rows as a whole; node1 and one dc3 member miss rows.
+            await write_without([n1, n3], 0)
+            await write_without([n3, n4], nr_rows)
+            await write_without([n1, n5], 2 * nr_rows)
+            expected = set(range(3 * nr_rows))
+            missed = 6 * nr_rows
+
+        async def received_rows():
+            return sum([(await manager.metrics.query(n.ip_addr)).get("scylla_repair_rx_row_nr") or 0 for n in nodes])
+
+        # The master is n1, except for a tablet, where the topology coordinator picks it.
+        logs = [await manager.server_open_log(n.server_id) for n in nodes]
+        marks = [await log.mark() for log in logs]
+
+        async def grep_logs(pattern):
+            return [m for log, mark in zip(logs, marks) for _, m in await log.grep(pattern, from_mark=mark)]
+
+        rx_before = await received_rows()
+        await repair()
+        if case == "feature_off":
+            assert not await grep_logs(r"relay_put_row_diff: relay=")
+        else:
+            # A repair can recover from a failed relay, by a retry or a direct sync.
+            assert not await grep_logs(r"got error from relay=")
+            assert await grep_logs(r"relay_put_row_diff: relay=")
+
+        assert await received_rows() - rx_before == missed
+
+        for host in hosts:
+            res = await cql.run_async(f"SELECT ck, mutation_fragment_kind FROM MUTATION_FRAGMENTS({ks}.tbl)", host=host)
+            assert {r.ck for r in res if r.mutation_fragment_kind == 'clustering row'} == expected
+
+        if case != "feature_off":
+            await set_cluster_config(manager, cql, nodes, hosts, "repair_relay_rows_across_dcs", "false")
+        before = sum([(await manager.metrics.query(n.ip_addr)).get("scylla_repair_rx_row_nr") or 0 for n in nodes])
+        await repair()
+        after = sum([(await manager.metrics.query(n.ip_addr)).get("scylla_repair_rx_row_nr") or 0 for n in nodes])
+        assert after == before

@@ -216,6 +216,8 @@ public:
     const config& get_config() const noexcept { return _config; }
     // Nodes this shard has sent a repair RPC to, so their connection is open.
     std::unordered_set<locator::host_id>& rtt_warm_peers() noexcept { return _rtt_warm_peers; }
+    // The repair_relay_rows_across_dcs cluster config option; false until every node supports it.
+    bool relay_rows_across_dcs() const;
 
     // shutdown() stops all ongoing repairs started on this node (and
     // prevents any further repairs from being started). It returns a future
@@ -386,9 +388,11 @@ class repair_writer;
 future<> repair_cf_range_row_level(shard_repair_state& rstate,
         sstring cf_name, table_id table_id, dht::token_range range,
         const std::vector<locator::host_id>& all_peer_nodes, gc_clock::time_point flush_time);
+// count_rx_rows is false for rows a relay converts only to forward them,
+// which are counted when their members apply them.
 future<std::list<repair_row>> to_repair_rows_list(repair_rows_on_wire rows,
         schema_ptr s, uint64_t seed, repair_master is_master,
-        reader_permit permit, repair_hasher hasher);
+        reader_permit permit, repair_hasher hasher, bool count_rx_rows = true);
 // False for fragments repair makes no row from: partition end, and partition start without a tombstone.
 bool makes_repair_row(const mutation_fragment& mf);
 // The row repair builds from a fragment it read from disk; dk is the current partition, never null.
@@ -401,6 +405,30 @@ void flush_rows(schema_ptr s, std::list<repair_row>& rows, lw_shared_ptr<repair_
 // fewest rows assigned so far. Returns the hashes to pull from each peer.
 future<std::vector<repair_hash_set>>
 assign_missing_rows_to_peers(const repair_hash_set& master_hashes, const std::vector<repair_hash_set>& peer_hashes, const std::vector<unsigned>& peer_ranks);
+
+// The hash sets of a DC in the form a relay returns them: the union of the
+// sets, then for each set the hashes it lacks from the union.
+future<std::vector<repair_hash_set>> summarize_dc_hash_sets(const std::vector<repair_hash_set>& sets);
+// The inverse of summarize_dc_hash_sets().
+future<std::vector<repair_hash_set>> expand_dc_hash_sets(const std::vector<repair_hash_set>& summary);
+
+// Pick the relay of a remote DC among its members. The members whose RTT is
+// within 20% plus 1ms of the closest one are equally good; seed spreads the
+// role over them, so the ranges of a table do not all relay through one node.
+// Returns an index into rtts, which must not be empty.
+size_t choose_relay(const std::vector<std::chrono::microseconds>& rtts, uint64_t seed);
+
+// How the master brings the members of a remote DC (relay first) up to
+// master_set through the relay. A row no member has comes from the master;
+// a row some member has is copied inside the DC from the first member that
+// has it. All vectors are indexed by member.
+struct relay_rows_plan {
+    std::vector<repair_hash_set> from_master;
+    repair_hash_set all_from_master;
+    std::vector<repair_hash_set> fills;
+    std::vector<repair_hash_set> sources;
+};
+future<relay_rows_plan> plan_relay_rows(const repair_hash_set& master_set, const std::vector<const repair_hash_set*>& member_sets);
 
 // A struct to hold the first and last token of a tablet.
 struct tablet_token_range {
