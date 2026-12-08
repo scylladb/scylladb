@@ -248,6 +248,9 @@ private:
     // Starts a registered task and waits for it.
     future<compaction_manager::compaction_stats_opt> perform_compaction(registered_task task, task_params params, tasks::task_info parent_info);
     static void unregister_task(compaction_task_executor& executor) noexcept;
+    // Whether a capture of the sstables of the view has to back off, see
+    // "Capturing sstables for a maintenance operation" in compaction_state.hh.
+    bool capture_fenced(compaction::compaction_group_view& t, std::string_view what, throw_if_stopping do_throw_if_stopping);
 
     void stop_tasks(const std::vector<shared_ptr<compaction::compaction_task_executor>>& tasks, sstring reason) noexcept;
     future<> await_tasks(std::vector<shared_ptr<compaction::compaction_task_executor>>, bool task_stopped) const noexcept;
@@ -493,7 +496,13 @@ public:
 
     // Disable compaction temporarily for a table t.
     // Caller should call the compaction_reenabler::reenable
-    future<compaction_reenabler> stop_and_disable_compaction(sstring reason, compaction::compaction_group_view& t);
+    future<compaction_reenabler> stop_and_disable_compaction(sstring reason, compaction::compaction_group_view& t,
+            fence_compaction fence = fence_compaction::no);
+
+    // Like stop_and_disable_compaction(), and also keeps maintenance operations (upgrade, scrub,
+    // cleanup, split, component rewrite) from capturing the sstables of t, until the returned
+    // reenabler is destroyed. For callers that remove the sstables of t, e.g. truncate.
+    future<compaction_reenabler> stop_and_fence_compaction(sstring reason, compaction::compaction_group_view& t);
 
     future<compaction_reenabler> await_and_disable_compaction(compaction::compaction_group_view& t);
 

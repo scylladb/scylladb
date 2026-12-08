@@ -779,6 +779,19 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_com
     co_return co_await perform_compaction(register_task<TaskExecutor>(do_throw_if_stopping, std::forward<Args>(args)...), std::move(params), parent_info);
 }
 
+bool compaction_manager::capture_fenced(compaction_group_view& t, std::string_view what, throw_if_stopping do_throw_if_stopping) {
+    auto& cs = get_compaction_state(&t);
+    if (!cs.compaction_fenced()) {
+        return false;
+    }
+    // Debug: the split monitor retries right away, as long as the fence is up.
+    cmlog.debug("{} of {} skipped: its sstables are being removed", what, t);
+    if (do_throw_if_stopping) {
+        throw compaction_stopped_exception(t.schema()->ks_name(), t.schema()->cf_name(), cs.compaction_fence_reason);
+    }
+    return true;
+}
+
 std::optional<gate::holder> compaction_manager::start_compaction(compaction_group_view& t) {
     if (is_disabled()) {
         return std::nullopt;
@@ -869,9 +882,10 @@ future<> compaction_manager::update_static_shares(float static_shares) {
     return _compaction_controller.update_static_shares(static_shares);
 }
 
-compaction_reenabler::compaction_reenabler(compaction_manager& cm, compaction_group_view& t)
+compaction_reenabler::compaction_reenabler(compaction_manager& cm, compaction_group_view& t, fence_compaction fence)
     : _cm(cm)
     , _table(&t)
+    , _fence(fence)
 {
     // really_do_stop() closes the gates as soon as the node is asked to stop, while other
     // services still run: e.g. the group0 state machine can be applying a schema change which
@@ -886,8 +900,11 @@ compaction_reenabler::compaction_reenabler(compaction_manager& cm, compaction_gr
     _holder = cs.gate.hold();
     _compaction_state = &cs;
     _compaction_state->compaction_disabled_counter++;
-    cmlog.debug("Temporarily disabled compaction for {}. compaction_disabled_counter={}",
-            t, _compaction_state->compaction_disabled_counter);
+    if (_fence) {
+        _compaction_state->compaction_fence_counter++;
+    }
+    cmlog.debug("Temporarily disabled compaction for {}. compaction_disabled_counter={} compaction_fence_counter={}",
+            t, _compaction_state->compaction_disabled_counter, _compaction_state->compaction_fence_counter);
 }
 
 compaction_reenabler::compaction_reenabler(compaction_reenabler&& o) noexcept
@@ -895,9 +912,13 @@ compaction_reenabler::compaction_reenabler(compaction_reenabler&& o) noexcept
     , _table(std::exchange(o._table, nullptr))
     , _compaction_state(std::exchange(o._compaction_state, nullptr))
     , _holder(std::move(o._holder))
+    , _fence(o._fence)
 {}
 
 compaction_reenabler::~compaction_reenabler() {
+    if (_compaction_state && _fence) {
+        _compaction_state->compaction_fence_counter--;
+    }
     // submit compaction request if we're the last holder of the gate which is still opened.
     if (_compaction_state && --_compaction_state->compaction_disabled_counter == 0 && !_compaction_state->gate.is_closed()) {
         cmlog.debug("Reenabling compaction for {}", *_table);
@@ -986,8 +1007,8 @@ compaction_manager::stop_and_disable_compaction_no_wait(compaction_group_view& t
 }
 
 future<compaction_reenabler>
-compaction_manager::stop_and_disable_compaction(sstring reason, compaction_group_view& t) {
-    compaction_reenabler cre(*this, t);
+compaction_manager::stop_and_disable_compaction(sstring reason, compaction_group_view& t, fence_compaction fence) {
+    compaction_reenabler cre(*this, t, fence);
     if (_state != state::stopped) {
         // A capture registers its task before it releases sstable_set_lock, see "Capturing
         // sstables for a maintenance operation" in compaction_state.hh. Wait for an ongoing
@@ -999,10 +1020,18 @@ compaction_manager::stop_and_disable_compaction(sstring reason, compaction_group
                 | std::ranges::to<std::vector<shared_ptr<compaction_task_executor>>>();
         stop_tasks(tasks, reason);
         auto& cs = get_compaction_state(&t);
+        if (fence) {
+            cs.compaction_fence_reason = reason;
+        }
         auto units = co_await get_units(cs.sstable_set_lock, 1);
     }
     co_await stop_ongoing_compactions(std::move(reason), &t);
     co_return cre;
+}
+
+future<compaction_reenabler>
+compaction_manager::stop_and_fence_compaction(sstring reason, compaction_group_view& t) {
+    return stop_and_disable_compaction(std::move(reason), t, fence_compaction::yes);
 }
 
 future<>
@@ -2743,6 +2772,9 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_tas
     // compaction.
     std::optional<registered_task> task;
     co_await run_with_compaction_disabled(t, [&] () -> future<> {
+        if (capture_fenced(t, reason, do_throw_if_stopping)) {
+            co_return;
+        }
         // Getting sstables and registering them as compacting must be atomic, to avoid a race condition where
         // regular compaction runs in between and picks the same files.
         auto sstables = co_await get_func();
@@ -2798,6 +2830,9 @@ compaction_manager::rewrite_sstables_component(compaction_group_view& t,
     //      for a different compaction while the rewrite is in flight.
     std::optional<registered_task> task;
     co_await run_with_compaction_disabled(t, [&] () -> future<> {
+        if (capture_fenced(t, "component_rewrite", throw_if_stopping::no)) {
+            co_return;
+        }
         std::vector<sstables::shared_sstable> sstables;
         auto candidates = co_await get_all_sstables(t);
         for (auto& sst : candidates) {
@@ -2924,6 +2959,9 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_sst
     // regular compaction runs in between and picks the same files.
     std::optional<registered_task> task;
     co_await run_with_compaction_disabled(t, [&] () -> future<> {
+        if (capture_fenced(t, "scrub validate", throw_if_stopping::no)) {
+            co_return;
+        }
         // All sstables must be included.
         auto all_sstables = co_await get_all_sstables(t);
         if (all_sstables.empty()) {
