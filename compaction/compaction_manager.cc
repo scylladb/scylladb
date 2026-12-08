@@ -3109,7 +3109,7 @@ future<> compaction_manager::perform_sstable_upgrade(owned_ranges_ptr sorted_own
     auto get_sstables = [this, &t, exclude_current_version] () -> future<std::vector<sstables::shared_sstable>> {
         std::vector<sstables::shared_sstable> tables;
 
-        auto last_version = t.get_sstables_manager().get_preferred_sstable_version();
+        auto last_version = t.get_preferred_sstable_version();
 
         for (auto& sst : co_await get_candidates(t)) {
             // if we are a "normal" upgrade, we only care about

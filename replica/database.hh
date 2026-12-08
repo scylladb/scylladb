@@ -577,6 +577,9 @@ private:
     secondary_index::secondary_index_manager _index_manager;
     bool _compaction_disabled_by_user = false;
     std::optional<std::chrono::seconds> _scrub_period;
+    // The sstable format set for this table through cluster config.
+    // When disengaged, the table follows the sstable_format database config.
+    std::optional<sstables::sstable_version_types> _sstable_format;
     bool _tombstone_gc_enabled = true;
     utils::phased_barrier _flush_barrier;
     std::vector<view_ptr> _views;
@@ -1383,6 +1386,18 @@ public:
     }
 
     void set_scrub_period(std::optional<std::chrono::seconds> period);
+
+    // Sets the sstable format this table prefers, or returns it to the
+    // sstable_format database config when `format` is disengaged.
+    void set_sstable_format(std::optional<sstables::sstable_version_types> format);
+
+    // The version to write new sstables of this table with: the format set by
+    // set_sstable_format(), or else the one set in the database config,
+    // restricted to what the cluster features allow.
+    // See sstables_manager::get_preferred_sstable_version().
+    sstables::sstable_version_types get_preferred_sstable_version() const;
+    // See sstables_manager::get_safe_sstable_version_for_rewrites().
+    sstables::sstable_version_types get_safe_sstable_version_for_rewrites(sstables::sstable_version_types existing_version) const;
 
     utils::phased_barrier::operation write_in_progress() {
         return _pending_writes_phaser.start();

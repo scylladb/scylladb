@@ -579,8 +579,21 @@ static bool belongs_to_other_shard(const std::vector<shard_id>& shards) {
 }
 
 sstables::shared_sstable table::make_sstable(sstables::sstable_state state) {
-    auto& sstm = get_sstables_manager();
-    return make_sstable(state, sstm.get_preferred_sstable_version());
+    return make_sstable(state, get_preferred_sstable_version());
+}
+
+sstables::sstable_version_types table::get_preferred_sstable_version() const {
+    if (_sstable_format) {
+        return _sstables_manager.get_preferred_sstable_version(*_sstable_format);
+    }
+    return _sstables_manager.get_preferred_sstable_version();
+}
+
+sstables::sstable_version_types table::get_safe_sstable_version_for_rewrites(sstables::sstable_version_types existing_version) const {
+    if (_sstable_format) {
+        return _sstables_manager.get_safe_sstable_version_for_rewrites(existing_version, *_sstable_format);
+    }
+    return _sstables_manager.get_safe_sstable_version_for_rewrites(existing_version);
 }
 
 sstables::shared_sstable table::make_sstable(sstables::sstable_state state, sstables::sstable_version_types version) {
@@ -3695,6 +3708,9 @@ public:
     sstables::sstables_manager& get_sstables_manager() noexcept override {
         return _t.get_sstables_manager();
     }
+    sstables::sstable_version_types get_preferred_sstable_version() const override {
+        return _t.get_preferred_sstable_version();
+    }
     sstables::shared_sstable make_sstable(sstables::sstable_state state) const override {
         return _t.make_sstable(state);
     }
@@ -5952,6 +5968,18 @@ table::disable_auto_compaction() {
         co_await parallel_foreach_compaction_group([this] (compaction_group& cg) {
             return get_logstor_compaction_manager().stop_ongoing_compactions(cg.as_logstor_group());
         });
+    }
+}
+
+void table::set_sstable_format(std::optional<sstables::sstable_version_types> format) {
+    if (format == _sstable_format) {
+        return;
+    }
+    _sstable_format = format;
+    if (format) {
+        tlogger.info0("SSTable format for {}.{} set to {}", _schema->ks_name(), _schema->cf_name(), *format);
+    } else {
+        tlogger.info0("SSTable format for {}.{} follows the sstable_format config option", _schema->ks_name(), _schema->cf_name());
     }
 }
 

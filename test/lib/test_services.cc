@@ -106,6 +106,9 @@ public:
     sstables::sstables_manager& get_sstables_manager() noexcept override {
         return _sstables_manager;
     }
+    sstables::sstable_version_types get_preferred_sstable_version() const override {
+        return table().get_preferred_sstable_version();
+    }
     sstables::shared_sstable make_sstable(sstables::sstable_state) const override {
         return table().make_sstable();
     }
