@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include <seastar/core/sharded.hh>
 #include <seastar/core/smp.hh>
@@ -204,6 +205,10 @@ constexpr bool has_consistent_range(const option& opt) {
             const auto* def = std::get_if<double>(&opt.default_value);
             return def && in_range(range, *def);
         },
+        [&] (const text_set& set) {
+            const auto* def = std::get_if<std::string_view>(&opt.default_value);
+            return def && std::ranges::contains(set.values, *def);
+        },
     }, opt.valid_range);
 }
 
@@ -349,7 +354,7 @@ constexpr size_t max_text_value_length = 4096;
 // of the value into CQL; a `*/` would end the block comment. Neither can be escaped inside
 // a CQL string literal, so they are rejected at the door instead - the alternative is a
 // dump that silently stops being replayable.
-std::optional<seastar::sstring> validate_text(std::string_view value) {
+std::optional<seastar::sstring> validate_text(const option& opt, std::string_view value) {
     if (value.size() > max_text_value_length) {
         return fmt::format("must not exceed {} bytes", max_text_value_length);
     }
@@ -358,6 +363,11 @@ std::optional<seastar::sstring> validate_text(std::string_view value) {
     }
     if (value.find("*/") != std::string_view::npos) {
         return seastar::sstring("must not contain '*/'");
+    }
+    if (const auto* set = opt.valid_text_set()) {
+        if (!std::ranges::contains(set->values, value)) {
+            return fmt::format("expected one of '{}', got '{}'", fmt::join(set->values, "', '"), value);
+        }
     }
     return std::nullopt;
 }
@@ -461,7 +471,7 @@ std::optional<seastar::sstring> validate_value(const option& opt, std::string_vi
 
     switch (opt.type()) {
     case value_type::text:
-        return validate_text(value);
+        return validate_text(opt, value);
     case value_type::integer:
         return validate_integer(opt, value);
     case value_type::floating_point:

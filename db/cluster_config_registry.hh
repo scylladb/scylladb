@@ -100,8 +100,17 @@ struct integer_range {
 //   floating_point_range::make_starting_with({0})   [0, +Inf], see below about the infinities
 using floating_point_range = interval<double>;
 
-// The bounds an option declares on its value, if any, of the kind that matches its type.
-using value_range = std::variant<std::monostate, integer_range, floating_point_range>;
+// The values a text option accepts, e.g. the names an option that selects one of several
+// implementations can be set to. `values` refers to an array that outlives the registry, in
+// practice a constexpr one next to the option:
+//   constexpr std::string_view compression_modes[] = {"none", "fast", "small"};
+//   .valid_range = text_set{compression_modes},
+struct text_set {
+    std::span<const std::string_view> values;
+};
+
+// The constraint an option declares on its value, if any, of the kind that matches its type.
+using value_range = std::variant<std::monostate, integer_range, floating_point_range, text_set>;
 
 struct option {
     std::string_view name;
@@ -120,8 +129,9 @@ struct option {
     std::string_view custom_expected_description = "";
     option_kind kind = option_kind::native;
     // When set, validate_value() rejects a value outside this range. An integer option
-    // declares an integer_range and a floating-point option a floating_point_range; no other
-    // type can have one, and the default must fall within it. A db_config option bound to an
+    // declares an integer_range, a floating-point option a floating_point_range and a text
+    // option a text_set; a boolean option cannot have one. The default must be a value the
+    // range accepts. A db_config option bound to an
     // integral db::config entry narrower than int64_t must declare one that fits the entry's type.
     //
     // A floating-point option rejects NaN whether or not it declares a range, and accepts an
@@ -134,6 +144,9 @@ struct option {
     }
     constexpr const floating_point_range* valid_floating_point_range() const {
         return std::get_if<floating_point_range>(&valid_range);
+    }
+    constexpr const text_set* valid_text_set() const {
+        return std::get_if<text_set>(&valid_range);
     }
 
     constexpr value_type type() const {

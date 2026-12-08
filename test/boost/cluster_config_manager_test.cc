@@ -324,6 +324,48 @@ SEASTAR_TEST_CASE(test_cluster_config_registry_rejects_floating_point_value_out_
     });
 }
 
+namespace {
+
+constexpr std::string_view test_modes[] = {"none", "fast", "small"};
+
+}
+
+// A text option may list the values it accepts. The match is exact, the generic checks of a
+// text value still apply, and the error names the accepted values.
+SEASTAR_TEST_CASE(test_cluster_config_registry_text_set) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        namespace registry = db::cluster_config_registry;
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_mode",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = std::string_view("fast"),
+            .valid_range = registry::text_set{test_modes},
+        }).get();
+        auto clear_test_options = seastar::defer([] noexcept {
+            db::cluster_config_registry::clear_test_only_options_on_all_shards().get();
+        });
+
+        const auto* mode = registry::find("test_mode");
+        BOOST_REQUIRE(mode != nullptr);
+        for (const auto& ok : {"none", "fast", "small"}) {
+            BOOST_REQUIRE(!registry::validate_value(*mode, ok));
+        }
+        // No case folding and no prefixes.
+        for (const auto& bad : {"", "FAST", "fas", "fast ", "slow", "fast*/"}) {
+            BOOST_REQUIRE(registry::validate_value(*mode, bad));
+        }
+        auto error = registry::validate_value(*mode, "slow");
+        BOOST_REQUIRE_EQUAL(std::string_view(*error), "expected one of 'none', 'fast', 'small', got 'slow'");
+
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER CLUSTER WITH test_mode = 'small'").get());
+        BOOST_REQUIRE_EXCEPTION(
+            e.execute_cql("ALTER CLUSTER WITH test_mode = 'slow'").get(),
+            exceptions::invalid_request_exception, [] (const exceptions::invalid_request_exception& ex) {
+            return std::string_view(ex.what()).find("expected one of 'none', 'fast', 'small', got 'slow'") != std::string_view::npos;
+        });
+    });
+}
+
 // The size-based auto repair trigger compares auto_repair_threshold_size_fraction against an
 // unrepaired-to-total ratio that cannot exceed 1, so a larger threshold could never fire;
 // rejecting it at the door beats storing a value that silently does nothing.
