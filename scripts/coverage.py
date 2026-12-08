@@ -185,7 +185,8 @@ def generate_coverage_report(path="testlog/coverage/coverage", build_path="build
 
     maybe_print(f"Merging raw profiling data {profraw_files}")
 
-    subprocess.check_call(['llvm-profdata', 'merge', '-sparse', f'-o={profdata_path}'] + profraw_files)
+    # A broken raw profile (e.g. of a process killed while dumping it) only loses its own coverage.
+    subprocess.check_call(['llvm-profdata', 'merge', '-sparse', '--failure-mode=all', f'-o={profdata_path}'] + profraw_files)
 
     maybe_print(f"Profiling data merged to {profdata_path}")
 

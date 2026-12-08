@@ -6,6 +6,7 @@
 """Tests for merging lcov traces produced by different binaries."""
 
 import asyncio
+import os
 import pathlib
 import xml.etree.ElementTree as ET
 
@@ -90,6 +91,44 @@ async def test_combine_traces_in_worker_processes(tmp_path: pathlib.Path, monkey
         record = next(iter(merged.records.values()))
         assert record.line_hits == {67: 5, 71: 5}
     assert not list(tmp_path.glob(".lcov_merge_*"))
+
+
+# Stands in for llvm-profdata: a "profile" holds its binary ids, one per line, and
+# merging concatenates them. A profile reading BAD can't be indexed.
+FAKE_LLVM_PROFDATA = """#!/bin/bash
+if [ "$1" = show ]; then echo "Binary IDs:"; sort -u "$3"; exit; fi
+shift; inputs=()
+while [ $# -gt 0 ]; do
+    case "$1" in -o) out=$2; shift 2;; --sparse) shift;; *) inputs+=("$1"); shift;; esac
+done
+grep -qx BAD "${inputs[@]}" && exit 1
+cat "${inputs[@]}" > "$out"
+"""
+
+
+async def test_merge_profiles_keeps_broken_raw_profiles(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Profiles of one binary are merged into one; a raw profile that can't be indexed or has
+    no binary ids is reported and kept, without stopping the others."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "llvm-profdata").write_text(FAKE_LLVM_PROFDATA)
+    (bin_dir / "llvm-profdata").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    contents = {"a1": "aaa\n", "a2": "aaa\n", "b": "bbb\n", "empty": "", "bad": "BAD\n"}
+    profiles = [raw / f"{name}.profraw" for name in contents]
+    for path, content in zip(profiles, contents.values()):
+        path.write_text(content)
+
+    result = await coverage_utils.merge_profiles(profiles = [*profiles, profiles[0]], path_for_merged = raw,
+                                                 clear_on_success = True, semaphore = asyncio.Semaphore(2))
+
+    assert sorted(p.name for p in result.generated_profiles) == ["aaa.profdata", "bbb.profdata"]
+    assert (raw / "aaa.profdata").read_text() == "aaa\naaa\n"  # a1 once, though given twice
+    assert sorted(p.name for p in result.error_undeleted_files) == ["bad.profraw", "empty.profraw"]
+    assert len(result.errors) == 2
+    assert sorted(p.name for p in raw.iterdir()) == ["aaa.profdata", "bad.profraw", "bbb.profdata", "empty.profraw"]
 
 
 RECORD = (

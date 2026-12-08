@@ -656,8 +656,11 @@ async def process_coverage(options):
 
         logger.info(f"{name}: Converting indexed profiles into lcov trace files.")
         start_time = time.time()
-        if len(merge_result.errors) > 0:
-            raise RuntimeError(merge_result.errors)
+        for error in merge_result.errors:
+            # Like a profile lost to a killed process, a broken one only loses its own coverage.
+            logger.warning(f"Part of the coverage of suite '{name}' in mode '{mode}' is lost: {error}")
+        if not merge_result.generated_profiles:
+            continue
         await coverage_utils.profdata_to_lcov(profiles = merge_result.generated_profiles,
                                               excludes = sources_to_exclude,
                                               known_file_ids = files_to_ids_map,

@@ -528,56 +528,71 @@ async def merge_profiles(
         and a list of errors that happened during merge.
         It is the user responsibility to the result for errors and act accordingly.
     """
-    profiles = [Path(p) for p in profiles]
+    # A profile given twice would be counted twice.
+    profiles = list(dict.fromkeys(Path(p) for p in profiles))
     path_for_merged = Path(path_for_merged)
+
+    async def run_profdata(params: List) -> Optional[RuntimeError]:
+        logger.debug(f"running command: llvm-profdata {' '.join([str(p) for p in params])}")
+        proc = await create_subprocess_exec("llvm-profdata", *params, stderr = PIPE, stdout = DEVNULL)
+        _, stderr = await proc.communicate()
+        return RuntimeError(f"llvm-profdata {params[0]} failed: {stderr.decode()}") if proc.returncode != 0 else None
+
+    sparse_param = ["--sparse"] if sparse else []
+    # Index every raw profile first: reading binary ids from a raw profile parses all of it
+    # (~0.7s for a scylla-sized one), while from an indexed one it is instant.
+    indexed = [path_for_merged / f".{i}_{profile.stem}.profdata" for i, profile in enumerate(profiles)]
+
+    # A broken raw profile (e.g. of a process killed while dumping it) fails one of the steps;
+    # it is reported and the others are merged anyway.
+    async def index_and_read_ids(profile: Path, out: Path) -> Union[List[str], RuntimeError]:
+        if error := await run_profdata(["merge", *sparse_param, profile, "-o", out]):
+            return error
+        try:
+            return await get_profiled_binary_ids(path = out, logger = logger)
+        except RuntimeError as e:
+            return e
+
     profile_ids = await gather_limited_concurrency(
-        *(get_profiled_binary_ids(path = profile, logger = logger) for profile in profiles),
+        *(index_and_read_ids(profile, out) for profile, out in zip(profiles, indexed)),
         semaphore = semaphore,
         logger = logger,
     )
-    [ids.sort() for ids in profile_ids]
     profile_merge_map = {}
-    for ids, profile in zip(profile_ids, profiles):
-        profile_merge_map.setdefault(tuple(ids), set()).add(profile)
-
-    async def do_merge_profile(
-        ids: Iterable[str], profiles: Iterable[PathLike]
-    ):
-        destination_profile = path_for_merged / ("_".join(ids) + ".profdata")
-        params = (
-            ["merge"]
-            + (["--sparse"] if sparse else [])
-            + list(profiles)
-            + ["-o", destination_profile]
-        )
-        logger.debug(
-            f"running command: llvm-profdata {' '.join([str(p) for p in params])}"
-        )
-        proc = await create_subprocess_exec(
-            "llvm-profdata", *params, stderr = PIPE, stdout = DEVNULL
-        )
-        _, stderr = await proc.communicate()
-        error_undeleted_files = []
-        if proc.returncode != 0:
+    undeleted = []
+    errors = []
+    for ids, profile, raw_profile in zip(profile_ids, indexed, profiles):
+        if isinstance(ids, RuntimeError):
+            # Keep the raw profile for a look at what went wrong.
+            errors.append(ids)
+            profile.unlink(missing_ok = True)
             if clear_on_success:
-                error_undeleted_files.extend(profiles)
-            return MergeProfilesResult(
-                [],
-                error_undeleted_files,
-                [RuntimeError(f"Could not merge {profiles}: {stderr.decode()}")],
-            )
+                undeleted.append(raw_profile)
+            continue
+        profile_merge_map.setdefault(tuple(sorted(ids)), []).append(profile)
         if clear_on_success:
-            [profile.unlink() for profile in profiles]
+            raw_profile.unlink()
+
+    async def do_merge_profile(ids: Iterable[str], group: List[Path]) -> MergeProfilesResult:
+        destination_profile = path_for_merged / ("_".join(ids) + ".profdata")
+        if len(group) == 1:
+            group[0].rename(destination_profile)
+            return MergeProfilesResult([destination_profile], [], [])
+        error = await run_profdata(["merge", *sparse_param, *group, "-o", destination_profile])
+        if error:
+            # The raw profiles are gone already, so keep the indexed ones.
+            return MergeProfilesResult([], group, [error])
+        [p.unlink() for p in group]
         return MergeProfilesResult([destination_profile], [], [])
 
-    merging_tasks = [
-        do_merge_profile(ids, profiles) for ids, profiles in profile_merge_map.items()
-    ]
-    merging_results = await gather_limited_concurrency(*merging_tasks, semaphore = semaphore)
+    merging_results = await gather_limited_concurrency(
+        *(do_merge_profile(ids, group) for ids, group in profile_merge_map.items()),
+        semaphore = semaphore,
+    )
     return MergeProfilesResult(
         sum([mpr.generated_profiles for mpr in merging_results], []),
-        sum([mpr.error_undeleted_files for mpr in merging_results], []),
-        sum([mpr.errors for mpr in merging_results], []),
+        undeleted + sum([mpr.error_undeleted_files for mpr in merging_results], []),
+        errors + sum([mpr.errors for mpr in merging_results], []),
     )
 
 
@@ -803,13 +818,15 @@ async def merge_profiles_cmd(args):
     result_path = Path(args.result_path)
     if not result_path.exists():
         result_path.mkdir(parents = True, exist_ok = True)
-    await merge_profiles(
+    result = await merge_profiles(
         profiles = profiles,
         path_for_merged = result_path,
         clear_on_success = args.clear_on_success,
         semaphore = args.concurrency,
         logger = COVERAGE_TOOLS_LOGGER,
     )
+    if result.errors:
+        raise RuntimeError(f"Failed to merge profiles: {result.errors}")
 
 
 @traced_func
