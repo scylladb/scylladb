@@ -33,6 +33,7 @@
 #include "test/lib/topology_builder.hh"
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
+#include "db/enforce_rack_list.hh"
 #include "cql3/util.hh"
 #include "db/schema_tables.hh"
 #include "schema/schema_builder.hh"
@@ -3730,7 +3731,8 @@ alter_result alter_replication(cql_test_env& e,
     new_ks_props.add_property("replication", alter_options);
     new_ks_props.validate(e.local_db().features());
     BOOST_REQUIRE(new_ks_props.get_replication_strategy_class().has_value());
-    auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, e.local_db().features(), e.local_db().get_config());
+    auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, e.local_db().features(), e.local_db().get_config(),
+            db::enforce_rack_list::committed_value(e.local_qp()).get());
     auto new_options = ks_md->strategy_options();
 
     testlog.info("Altering {} from {} using {} to {}", ks_name, rs.get_config_options(), alter_options, new_options);

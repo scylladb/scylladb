@@ -1,0 +1,116 @@
+# Copyright 2026-present ScyllaDB
+#
+# SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+
+# The enforce_rack_list cluster config option requires every tablet keyspace to use rack lists.
+
+import time
+
+import pytest
+from cassandra.protocol import InvalidRequest  # type: ignore # pylint: disable=no-name-in-module
+
+from test.cluster.util import CLUSTER_CONFIGS_QUERY, get_replication, get_topology_coordinator, wait_for_config_map_value_on_hosts
+from test.pylib.rest_client import HTTPError, inject_error_one_shot
+from test.pylib.scylla_cluster_manager import ScyllaClusterManager
+from test.pylib.util import wait_for
+
+
+# test.py enables rf_rack_valid_keyspaces, which also turns a numeric replication factor into a
+# rack list. Disable it, so that only enforce_rack_list decides.
+YAML_FALSE = {"rf_rack_valid_keyspaces": False, "enforce_rack_list": False}
+RACK1 = {"dc": "dc1", "rack": "rack1"}
+
+
+def create_keyspace(name: str, rf: int) -> str:
+    return (f"CREATE KEYSPACE {name} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {rf}}}"
+            " AND tablets = {'enabled': true}")
+
+
+async def test_alter_cluster_enforce_rack_list(manager: ScyllaClusterManager) -> None:
+    """ALTER CLUSTER turns enforce_rack_list on only when every tablet keyspace uses rack lists,
+    and never removes the value."""
+    server = await manager.server_add(config=YAML_FALSE, property_file=RACK1)
+    cql, hosts = await manager.get_ready_cql([server])
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
+    await cql.run_async(create_keyspace("ks", 1))
+    assert get_replication(cql, "ks")["dc1"] == "1"
+
+    with pytest.raises(InvalidRequest, match="Cannot set 'enforce_rack_list' to true: keyspaces ks use numeric replication factors"):
+        await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+
+    await cql.run_async("ALTER KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1']}")
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "true")
+
+    with pytest.raises(InvalidRequest, match="Cluster config 'enforce_rack_list' cannot be removed. Set it to true or false."):
+        await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = null")
+
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "false")
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_alter_cluster_waits_for_rf_change(manager: ScyllaClusterManager) -> None:
+    """The topology coordinator builds the replication of a pending RF change with the value it
+    reads when it gets to the change, so ALTER CLUSTER cannot change the value until then."""
+    servers = await manager.servers_add(2, property_file=[RACK1, {"dc": "dc1", "rack": "rack2"}])
+    cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1']}"
+                        " AND tablets = {'enabled': true}")
+
+    host_ids = [await manager.get_host_id(server.server_id) for server in servers]
+    coordinator = servers[host_ids.index(str(await get_topology_coordinator(manager)))]
+    injection = await inject_error_one_shot(manager.api, coordinator.ip_addr, "pause-before-handling-keyspace-rf-change")
+    rf_change = cql.run_async("ALTER KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1', 'rack2']}")
+    await manager.api.wait_for_injection_enter(coordinator.ip_addr, "pause-before-handling-keyspace-rf-change")
+    with pytest.raises(InvalidRequest, match="Cannot change 'enforce_rack_list' while an RF change for keyspace ks is ongoing"):
+        await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
+
+    await injection.message()
+    await rf_change
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_ddl_follows_the_value_committed_before_it(manager: ScyllaClusterManager) -> None:
+    """Each node applies a new value in the background. CREATE KEYSPACE right after ALTER CLUSTER
+    must follow the new value, even while the node has not applied it yet."""
+    server = await manager.server_add(config=YAML_FALSE, property_file=RACK1)
+    cql, _ = await manager.get_ready_cql([server])
+
+    # The node applies every cluster option in one pass, so once system.config shows the
+    # tablets_per_shard_goal set after it, enforce_rack_list = false is applied too.
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
+    await cql.run_async("ALTER CLUSTER WITH tablets_per_shard_goal = 200")
+
+    async def goal_applied():
+        rows = await cql.run_async("SELECT value FROM system.config WHERE name = 'tablets_per_shard_goal'")
+        return rows[0].value == "200" or None
+    await wait_for(goal_applied, time.time() + 60)
+
+    injection = await inject_error_one_shot(manager.api, server.ip_addr, "pause-cluster-config-refresh")
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+    await manager.api.wait_for_injection_enter(server.ip_addr, "pause-cluster-config-refresh")
+    await cql.run_async(create_keyspace("ks", 1))
+    assert get_replication(cql, "ks")["dc1"] == ["rack1"]
+    await injection.message()
+
+
+async def test_vnodes_to_tablets_migration_needs_enforce_rack_list_false(manager: ScyllaClusterManager) -> None:
+    """A keyspace keeps its numeric replication factor when it moves from vnodes to tablets, so
+    the move is refused while the cluster enforces rack lists, and enforcement cannot be turned
+    on while a keyspace moves."""
+    server = await manager.server_add(config=YAML_FALSE | {"num_tokens": 16}, property_file=RACK1)
+    cql, _ = await manager.get_ready_cql([server])
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+    await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                        " AND tablets = {'enabled': false}")
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY)")
+
+    with pytest.raises(HTTPError, match="Cannot migrate keyspace ks to tablets: the enforce_rack_list option is enabled"):
+        await manager.api.create_vnode_tablet_migration(server.ip_addr, "ks")
+
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
+    await manager.api.create_vnode_tablet_migration(server.ip_addr, "ks")
+    with pytest.raises(InvalidRequest, match="Cannot set 'enforce_rack_list' to true: keyspaces ks use numeric replication factors or are moving from vnodes to tablets"):
+        await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")

@@ -8,6 +8,7 @@
 
 #include "cql3/statements/alter_cluster_config_statement.hh"
 
+#include <fmt/ranges.h>
 #include <seastar/core/coroutine.hh>
 
 #include "cql3/statements/prepared_statement.hh"
@@ -15,6 +16,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/untyped_result_set.hh"
 #include "db/cluster_config_registry.hh"
+#include "db/enforce_rack_list.hh"
 #include "db/schema_tables.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
@@ -102,6 +104,42 @@ void validate_scope_target_exists(query_processor& qp,
     __builtin_unreachable();
 }
 
+// Runs under the statement's group0 guard, so no CREATE or ALTER KEYSPACE commits between
+// this check and the write.
+future<> validate_enforce_rack_list(query_processor& qp, const service::group0_guard& guard, const db::cluster_config_registry::option& option,
+        const std::optional<sstring>& value) {
+    if (!value) {
+        // Without a stored value, each node would follow its own scylla.yaml again, and a node
+        // whose scylla.yaml enables the option refuses to start while a numeric keyspace exists.
+        throw exceptions::invalid_request_exception(format(
+                "Cluster config '{}' cannot be removed. Set it to true or false.", option.name));
+    }
+    // The topology coordinator builds the replication of a queued or running RF change with the
+    // value it reads when it gets to the change, so the value must not change before that.
+    std::vector<sstring> tablet_keyspaces;
+    for (const auto& ks : qp.db().get_keyspaces()) {
+        if (ks.uses_tablets()) {
+            tablet_keyspaces.push_back(ks.metadata()->name());
+        }
+    }
+    for (const auto& name : tablet_keyspaces) {
+        if (co_await qp.ongoing_rf_change(guard, name)) {
+            throw exceptions::invalid_request_exception(format(
+                    "Cannot change '{}' while an RF change for keyspace {} is ongoing, please retry.", option.name, name));
+        }
+    }
+    if (!db::cluster_config_registry::to_boolean(option, value)) {
+        co_return;
+    }
+    const auto keyspaces = db::enforce_rack_list::keyspaces_without_rack_lists(qp.db().real_database());
+    if (!keyspaces.empty()) {
+        throw exceptions::invalid_request_exception(fmt::format(
+                "Cannot set '{}' to true: keyspaces {} use numeric replication factors or are moving from vnodes to tablets. "
+                "Convert their replication factors to rack lists with ALTER KEYSPACE first.",
+                option.name, fmt::join(keyspaces, ", ")));
+    }
+}
+
 }
 
 alter_cluster_config_statement::alter_cluster_config_statement(scope statement_scope, std::optional<sstring> dc_name, std::optional<sstring> rack_name, std::optional<utils::UUID> node_uuid, sstring config_name, std::optional<sstring> value)
@@ -144,8 +182,11 @@ void alter_cluster_config_statement::validate(query_processor& qp, const service
 
 future<std::tuple<::shared_ptr<schema_altering_statement::event_t>, cql3::cql_warnings_vec>>
 alter_cluster_config_statement::prepare_schema_mutations(query_processor& qp, service::query_state& state, const query_options&, service::group0_batch& mc) const {
-    validate_cluster_option(qp, _scope, _config_name, _value);
+    const auto& option = validate_cluster_option(qp, _scope, _config_name, _value);
     validate_scope_target_exists(qp, _scope, _dc_name, _rack_name, _node_uuid);
+    if (option.name == db::cluster_config_registry::option_name::enforce_rack_list) {
+        co_await validate_enforce_rack_list(qp, mc.guard(), option, _value);
+    }
 
     mc.add_mutations(co_await make_mutations(qp, state, mc.write_timestamp()));
 

@@ -489,7 +489,8 @@ std::vector<std::pair<sstring, std::optional<sstring>>> ks_prop_defs::get_keyspa
     return cluster_config_props::config_updates(keyspace_scope, *this, feat);
 }
 
-lw_shared_ptr<data_dictionary::keyspace_metadata> ks_prop_defs::as_ks_metadata(sstring ks_name, const locator::token_metadata& tm, const gms::feature_service& feat, const db::config& cfg) {
+lw_shared_ptr<data_dictionary::keyspace_metadata> ks_prop_defs::as_ks_metadata(sstring ks_name, const locator::token_metadata& tm, const gms::feature_service& feat, const db::config& cfg,
+        bool committed_enforce_rack_list) {
     auto sc = get_replication_strategy_class().value();
     // if tablets options have not been specified, but tablets are globally enabled, set the value to 0. The strategy will
     // validate it and throw an error if it does not support tablets.
@@ -498,7 +499,7 @@ lw_shared_ptr<data_dictionary::keyspace_metadata> ks_prop_defs::as_ks_metadata(s
     auto initial_tablets = get_initial_tablets(default_initial_tablets, cfg.enforce_tablets());
     bool uses_tablets = initial_tablets.has_value();
     bool rack_list_enabled = utils::get_local_injector().enter("create_with_numeric") ? false : feat.rack_list_rf;
-    bool enforce_rack_list = cfg.enforce_rack_list() || data_dictionary::is_strongly_consistent(get_consistency_option());
+    bool enforce_rack_list = committed_enforce_rack_list || data_dictionary::is_strongly_consistent(get_consistency_option());
     auto preferred_rack = get_preferred_rack().value_or(map_type{});
     auto options = prepare_options(sc, tm, cfg.rf_rack_valid_keyspaces(), enforce_rack_list, get_replication_options(), {}, rack_list_enabled, uses_tablets, preferred_rack, false);
     auto config_options = apply_config_updates({}, *this, feat);
@@ -506,7 +507,8 @@ lw_shared_ptr<data_dictionary::keyspace_metadata> ks_prop_defs::as_ks_metadata(s
             std::move(options), initial_tablets, get_consistency_option(), get_boolean(KW_DURABLE_WRITES, true), get_storage_options(), {}, std::nullopt, std::move(config_options), std::move(preferred_rack));
 }
 
-lw_shared_ptr<data_dictionary::keyspace_metadata> ks_prop_defs::as_ks_metadata_update(lw_shared_ptr<data_dictionary::keyspace_metadata> old, const locator::token_metadata& tm, const gms::feature_service& feat, const db::config& cfg) {
+lw_shared_ptr<data_dictionary::keyspace_metadata> ks_prop_defs::as_ks_metadata_update(lw_shared_ptr<data_dictionary::keyspace_metadata> old, const locator::token_metadata& tm, const gms::feature_service& feat, const db::config& cfg,
+        bool committed_enforce_rack_list) {
     // Switching a keyspace to or from strong consistency would have to move the data it
     // already holds between two write paths, so the consistency option cannot be altered.
     // Restating the value the keyspace already has is allowed, so that a keyspace can be
@@ -528,7 +530,7 @@ lw_shared_ptr<data_dictionary::keyspace_metadata> ks_prop_defs::as_ks_metadata_u
     bool rack_list_enabled = utils::get_local_injector().enter("create_with_numeric") ? false : feat.rack_list_rf;
     auto preferred_rack = get_preferred_rack().value_or(old->preferred_rack());
     if (sc) {
-        bool enforce_rack_list = cfg.enforce_rack_list() || data_dictionary::is_strongly_consistent(old->consistency_option());
+        bool enforce_rack_list = committed_enforce_rack_list || data_dictionary::is_strongly_consistent(old->consistency_option());
         options = prepare_options(*sc, tm, cfg.rf_rack_valid_keyspaces(), enforce_rack_list, get_replication_options(), old_options, rack_list_enabled, uses_tablets, preferred_rack, true);
     } else {
         sc = old->strategy_name();

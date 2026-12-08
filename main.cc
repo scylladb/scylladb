@@ -62,6 +62,7 @@
 #include "db/cluster_config_db_config_bridge.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/initial_cluster_config.hh"
+#include "db/enforce_rack_list.hh"
 #include "db/cluster_config_registry.hh"
 #include "db/system_keyspace.hh"
 #include "gms/gossiper.hh"
@@ -2787,7 +2788,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             db.local().check_rf_rack_validity(token_metadata.local().get());
 
             startlog.info("Verifying that all of the tablet keyspaces use rack list replication factors");
-            db.local().check_rack_list_everywhere(cfg->enforce_rack_list());
+            db.local().check_rack_list_everywhere(db::enforce_rack_list::committed_value(qp.local()).get());
 
             // The table-based audit backend needs Raft (via join_cluster)
             // to create its keyspace and table.

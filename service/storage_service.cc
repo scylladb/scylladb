@@ -37,6 +37,7 @@
 #include <seastar/coroutine/as_future.hh>
 #include "gms/endpoint_state.hh"
 #include "locator/snitch_base.hh"
+#include "db/enforce_rack_list.hh"
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/consistency_level.hh"
@@ -4263,7 +4264,8 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
             break;
         }
 
-        if (!validate_rf_for_tablets_migration(db, get_token_metadata_ptr(), *nts, ks_name)) {
+        const bool enforce_rack_list = co_await db::enforce_rack_list::committed_value(_qp);
+        if (!validate_rf_for_tablets_migration(db, get_token_metadata_ptr(), *nts, ks_name, enforce_rack_list)) {
             slogger.warn("Keyspace '{}' will not be RF-rack-valid after the migration to tablets: the replication"
                     " factor doesn't match the rack count in at least one datacenter. A rack failure may reduce"
                     " availability.", ks_name);
