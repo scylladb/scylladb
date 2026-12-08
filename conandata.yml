@@ -15,6 +15,11 @@
 #            when building with --no-conan.
 #   options: Conan options of the package. "shared" is mandatory, any other
 #            option of the package is optional.
+#   seastar_dependency: Optional, false when absent. True for a package that
+#            Seastar consumes and Scylla does not. Scylla picks it up through
+#            seastar.pc, so it is kept out of Scylla's own compile and link
+#            flags, and Seastar is pointed at it through <name>_ROOT: its
+#            Conan name must be the name Seastar finds the package by.
 requirements:
   - name: clock-bound
     version: "3.0.0-rc.0"

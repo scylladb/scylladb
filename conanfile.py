@@ -29,6 +29,8 @@ def check_conandata(conan_data: dict) -> None:
         options = requirement.get("options")
         if not isinstance(options, dict) or not isinstance(options.get("shared"), bool):
             errors.append(f'{requirement}: "options" must have "shared: true" or "shared: false"')
+        if not isinstance(requirement.get("seastar_dependency", False), bool):
+            errors.append(f'{requirement}: "seastar_dependency" must be true or false')
     if errors:
         raise ValueError("\n".join(["conandata.yml is not well formed:", *errors]))
 

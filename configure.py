@@ -27,6 +27,8 @@ from pathlib import Path
 from shutil import which
 from typing import NamedTuple, Union
 
+import yaml
+
 
 configure_args = str.join(' ', [shlex.quote(x) for x in sys.argv[1:] if not x.startswith('--out=') and not x.startswith('--out-final-name=')])
 
@@ -2123,8 +2125,11 @@ def conan_build_type(mode):
 
 
 def conan_pkg_config_dependencies(install_result):
-    """Return the pkg-config names of Conan's resolved direct dependencies."""
-    packages = []
+    """Return Conan's resolved direct dependencies, as a dict of pkg-config name to whether Seastar consumes the package.
+
+    The latter is the "seastar_dependency" of the package in conandata.yml.
+    """
+    packages = {}
     graph = install_result['graph']
     root_id = next(iter(graph['root']))
     root = graph['nodes'][root_id]
@@ -2136,26 +2141,34 @@ def conan_pkg_config_dependencies(install_result):
         node = graph['nodes'][node_id]
         properties = node['cpp_info']['root']['properties'] or {}
         package = properties.get('pkg_config_name') or node['name']
-        if package != 'none' and package not in packages:
-            packages.append(package)
+        if package != 'none':
+            packages[package] = node['name'] in conan_seastar_libraries
 
     return packages
 
 
-def conan_system_libraries():
-    """Return the pkg-config names of the system libraries that replace Conan's packages.
+def conan_libraries():
+    """Return the packages that conandata.yml lists, as two dicts of Conan name to pkg-config name.
 
-    conandata.yml, which conanfile.py takes its requirements from, names the
-    system library of each package, so --no-conan follows the list of packages
-    without running Conan.
+    The first holds the packages that Scylla links, the second the ones that
+    Seastar consumes and Scylla does not ("seastar_dependency: true"). Scylla
+    picks the latter up through seastar.pc, so they are kept out of its own
+    compile and link flags; configure_seastar() points Seastar at them.
     """
-    # Lazy import: only --no-conan reads conandata.yml here, so without it
-    # there is no reason to import yaml.
-    import yaml
-
     with open(Path(curdir) / CONAN_DATA_FILE) as conan_data_file:
-        conan_data = yaml.safe_load(conan_data_file)
-    return [requirement['library'] for requirement in conan_data['requirements']]
+        requirements = yaml.safe_load(conan_data_file)['requirements']
+    scylla_libraries = {}
+    seastar_libraries = {}
+    for requirement in requirements:
+        libraries = seastar_libraries if requirement.get('seastar_dependency', False) else scylla_libraries
+        libraries[requirement['name']] = requirement['library']
+    return scylla_libraries, seastar_libraries
+
+
+def conan_seastar_roots(install_result):
+    """Return the directory that Conan installed each of Seastar's packages into, as a dict keyed by Conan name."""
+    nodes = install_result['graph']['nodes'].values()
+    return {node['name']: node['package_folder'] for node in nodes if node['name'] in conan_seastar_libraries}
 
 
 @dataclass(frozen=True)
@@ -2291,30 +2304,37 @@ def install_conan_dependencies() -> ConanDependencies:
                 cwd=curdir,
                 env=conan_environment,
                 text=True)
-            return conan_pkg_config_dependencies(json.loads(install_result))
+            return json.loads(install_result)
 
         if args.use_cmake:
             cmake_generators_dir = generators_dir / 'cmake'
             cmake_generators_dir.mkdir(parents=True, exist_ok=True)
             for mode in conan_modes:
                 cmake_configuration = 'Coverage' if mode == 'coverage' else modes[mode]['cmake_build_type']
-                run_conan_install(mode, cmake_generators_dir, 'cmake', cmake_configuration)
+                install_result = run_conan_install(mode, cmake_generators_dir, 'cmake', cmake_configuration)
+                modes[mode]['conan_seastar_roots'] = conan_seastar_roots(install_result)
             return ConanCMakeDependencies(cmake_generators_dir)
 
         pkg_config_dependencies_by_type = {}
+        seastar_roots_by_type = {}
         for mode in conan_modes:
             build_type = conan_build_type(mode)
             if build_type not in pkg_config_dependencies_by_type:
                 pkg_config_dir = generators_dir / 'pkgconfig' / build_type.lower()
                 pkg_config_dir.mkdir(parents=True, exist_ok=True)
-                packages = run_conan_install(mode, pkg_config_dir, 'pkg-config')
+                install_result = run_conan_install(mode, pkg_config_dir, 'pkg-config')
+                packages = conan_pkg_config_dependencies(install_result)
                 pkg_config_dependencies_by_type[build_type] = pkg_config_dir, packages
+                seastar_roots_by_type[build_type] = conan_seastar_roots(install_result)
+            modes[mode]['conan_seastar_roots'] = seastar_roots_by_type[build_type]
 
         return ConanPkgConfigDependencies({
             mode: pkg_config_dependencies_by_type[conan_build_type(mode)]
             for mode in conan_modes
         })
 
+
+conan_scylla_libraries, conan_seastar_libraries = conan_libraries()
 
 if args.skip_conan:
     conan_dependencies = None
@@ -2600,6 +2620,21 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         '-DSeastar_OPENSSL=OFF',
         '-DSeastar_LTTNG=OFF', # https://scylladb.atlassian.net/browse/SCYLLADB-3797, https://bugs.lttng.org/issues/1438
     ]
+
+    # Point Seastar's Find<package>.cmake at each package that Conan installed
+    # for Seastar. A <package>_ROOT is searched by find_library()/find_path()
+    # ahead of the pkg-config HINTS, so the host's library is not consulted.
+    # Without Conan (--no-conan), Seastar finds the host's library.
+    #
+    # The build directory is reused, and CMake keeps what it found in its
+    # cache, so forget it: otherwise a library found under another root
+    # (switching between Conan and --no-conan, or a new Conan package) stays
+    # in use.
+    package_roots = mode_config.get('conan_seastar_roots', {})
+    for package in conan_seastar_libraries:
+        seastar_cmake_args += [f'-U{package}_ROOT', f'-U{package}_LIBRARY', f'-U{package}_INCLUDE_DIR']
+        if package in package_roots:
+            seastar_cmake_args += [f'-D{package}_ROOT={package_roots[package]}']
 
     if compiler_cache:
         seastar_cmake_args += [f'-DCMAKE_CXX_COMPILER_LAUNCHER={compiler_cache}',
@@ -2953,8 +2988,9 @@ pkgs = ['libsystemd',
 pkgs.append('lua53' if have_pkg('lua53') else 'lua')
 if args.skip_conan:
     # The system's versions of the libraries that conanfile.py requires,
-    # whatever their version.
-    pkgs += conan_system_libraries()
+    # whatever their version. conandata.yml names the system library of each
+    # package, so this follows the list of packages without running Conan.
+    pkgs += conan_scylla_libraries.values()
 
 
 libs = ' '.join([maybe_static(args.staticyamlcpp, '-lyaml-cpp'), '-latomic', '-lz', '-lsnappy', '-lcrypto',
@@ -2980,11 +3016,16 @@ if isinstance(conan_dependencies, ConanPkgConfigDependencies):
     for mode, (pkg_config_dir, packages) in conan_dependencies.by_mode.items():
         modes[mode]['conan_cflags'] = ''
         modes[mode]['conan_libs'] = ''
-        for pkg in packages:
-            modes[mode]['conan_cflags'] += ' ' + pkg_config(pkg, '--cflags', pkg_config_path=pkg_config_dir)
-            modes[mode]['conan_libs'] += ' ' + pkg_config(pkg, '--libs', pkg_config_path=pkg_config_dir)
+        for pkg, seastar_dependency in packages.items():
+            # Seastar's packages are compiled and linked through seastar.pc,
+            # so only the rpath below is added for them.
+            if not seastar_dependency:
+                modes[mode]['conan_cflags'] += ' ' + pkg_config(pkg, '--cflags', pkg_config_path=pkg_config_dir)
+                modes[mode]['conan_libs'] += ' ' + pkg_config(pkg, '--libs', pkg_config_path=pkg_config_dir)
             # Prefer Conan-provided shared libraries over system ones at
             # runtime, matching the rpath CMake derives from Conan's targets.
+            # Seastar's packages need it too: seastar.pc names a shared
+            # library by its path and so leaves no rpath to find it by.
             for libdir in shlex.split(pkg_config(pkg, '--libs-only-L', pkg_config_path=pkg_config_dir)):
                 modes[mode]['conan_libs'] += f' -Wl,-rpath,{libdir.removeprefix("-L")}'
 
