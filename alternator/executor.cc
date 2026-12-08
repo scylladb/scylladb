@@ -2563,7 +2563,14 @@ future<executor::request_return_type> executor::commit_table_creation(
         auto group0_guard = co_await _mm.start_group0_operation(std::nullopt, &_stop_as);
         auto ts = group0_guard.write_timestamp();
         utils::chunked_vector<mutation> schema_mutations;
-        auto ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
+        // A keyspace that the user created before the table keeps its own replication.
+        // Build the default one only for a keyspace that CreateTable creates.
+        lw_shared_ptr<keyspace_metadata> ksm;
+        if (auto ks = _proxy.data_dictionary().try_find_keyspace(keyspace_name)) {
+            ksm = ks->metadata();
+        } else {
+            ksm = create_keyspace_metadata(keyspace_name, _proxy, _gossiper, ts, tags_map, _proxy.features(), tablets_mode);
+        }
         locator::replication_strategy_params params(ksm->strategy_options(), ksm->initial_tablets(), ksm->consistency_option());
         const auto& topo = _proxy.local_db().get_token_metadata().get_topology();
         auto rs = locator::abstract_replication_strategy::create_replication_strategy(ksm->strategy_name(), params, topo);
