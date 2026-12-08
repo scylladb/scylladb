@@ -1081,13 +1081,21 @@ void compaction_task_executor::do_release() noexcept {
 }
 
 void compaction_task_executor::release() noexcept {
-    do_release();
+    if (!_released.available()) {
+        do_release();
+        _released.set_value();
+    }
 }
 
 future<compaction_manager::compaction_stats_opt> compaction_task_executor::run_compaction() noexcept {
     try {
-        _compaction_done = stopping() ? make_exception_future<compaction_manager::compaction_stats_opt>(make_compaction_stopped_exception())
+        auto f = stopping() ? make_exception_future<compaction_manager::compaction_stats_opt>(make_compaction_stopped_exception())
             : do_run();
+        // Release the sstables as soon as the run ends. A caller that stopped the task
+        // waits for this before it picks the sstables, see await_tasks().
+        _compaction_done = f.finally([this] {
+            release();
+        });
         return compaction_done();
     } catch (...) {
         return current_exception_as_future<compaction_manager::compaction_stats_opt>();
@@ -1516,14 +1524,23 @@ void compaction_manager::stop_tasks(const std::vector<shared_ptr<compaction_task
 future<> compaction_manager::await_tasks(std::vector<shared_ptr<compaction_task_executor>> tasks, bool task_stopped) const noexcept {
     co_await coroutine::parallel_for_each(tasks, [task_stopped] (auto& task) -> future<> {
         auto unlink_task = deferred_action([task, task_stopped] noexcept { if (task_stopped) { task->unlink(); } });
+        std::exception_ptr ex;
         try {
             co_await task->compaction_done();
         } catch (compaction_stopped_exception&) {
             // swallow stop exception if a given procedure decides to propagate it to the caller,
             // as it happens with reshard and reshape.
         } catch (...) {
+            ex = std::current_exception();
+        }
+        if (task_stopped) {
+            // compaction_done() is ready before run_compaction() starts, while the task
+            // still holds its sstables. The caller must not pick them before the release.
+            co_await task->released();
+        }
+        if (ex) {
             // just log any other errors as the callers have nothing to do with them.
-            cmlog.debug("Awaiting {}: task returned error: {:t}", *task, std::current_exception());
+            cmlog.debug("Awaiting {}: task returned error: {:t}", *task, ex);
             co_return;
         }
         cmlog.debug("Awaiting {}: done", *task);
@@ -2752,15 +2769,22 @@ compaction_manager::rewrite_sstables_component(compaction_group_view& t,
 
 class validate_sstables_compaction_task_executor : public sstables_task_executor {
     compaction_manager::quarantine_invalid_sstables _quarantine_sstables;
+    compacting_sstable_registration _compacting;
 public:
     validate_sstables_compaction_task_executor(compaction_manager& mgr, throw_if_stopping do_throw_if_stopping,
             compaction_group_view* t, std::vector<sstables::shared_sstable> sstables,
-            compaction_manager::quarantine_invalid_sstables quarantine_sstables)
+            compaction_manager::quarantine_invalid_sstables quarantine_sstables, compacting_sstable_registration compacting)
         : sstables_task_executor(mgr, do_throw_if_stopping, t, compaction_type::Scrub, "Scrub compaction in validate mode", std::move(sstables))
         , _quarantine_sstables(quarantine_sstables)
+        , _compacting(std::move(compacting))
     {}
 
 protected:
+    virtual void do_release() noexcept override {
+        _compacting.release_all();
+        sstables_task_executor::do_release();
+    }
+
     virtual future<compaction_manager::compaction_stats_opt> do_run() override {
         compaction_stats stats{};
 
@@ -2855,7 +2879,8 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_sst
         co_return compaction_stats_opt{};
     }
 
-    co_return co_await perform_compaction<validate_sstables_compaction_task_executor>({.type = "sstables compaction"}, throw_if_stopping::no, info, &t, std::move(all_sstables), quarantine_sstables);
+    co_return co_await perform_compaction<validate_sstables_compaction_task_executor>({.type = "sstables compaction"}, throw_if_stopping::no, info, &t, std::move(all_sstables), quarantine_sstables,
+        std::move(compacting));
 }
 
 class cleanup_sstables_compaction_task_executor : public compaction_task_executor {
