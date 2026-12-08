@@ -23,11 +23,13 @@
 #include <seastar/core/shard_id.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/defer.hh>
+#include <seastar/util/memory-data-source.hh>
 
 #include "replica/logstor/erased_ranges.hh"
 #include "replica/logstor/index.hh"
 #include "replica/logstor/logstor.hh"
 #include "replica/logstor/segment_file.hh"
+#include "replica/logstor/segment_io.hh"
 #include "replica/logstor/segment_manager.hh"
 #include "schema/schema_builder.hh"
 #include "test/lib/exception_utils.hh"
@@ -928,6 +930,124 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_keeps_the_erased_range_of_a_dropp
     ls.start().get();
     BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
     require_no_value(ls, cg.logstor_index(), m);
+}
+
+// Recovery skips a full segment when the erased ranges cover all its records, because the scan
+// would leave out each of them. The chunk header of a mixed segment gives no table and no tokens, so
+// recovery reads a mixed segment and leaves out its erased records one at a time.
+SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_skips_the_full_segments_that_an_erased_range_covers) {
+    auto schema = make_kv_schema("cf");
+    tmpdir dir;
+
+    {
+        test_store store(dir);
+        auto& ls = store.ls();
+        test_recovery_catalog no_tables;
+        ls.do_recovery(no_tables).get();
+        ls.start().get();
+        auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+        test_logstor_group cg(schema, ls);
+        auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+        write_to_full_segment(ls, cg, make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1)));
+        write_to_full_segment(ls, cg, make_kv_mutation(schema, "pk1", "v0", api::timestamp_type(1)));
+        BOOST_REQUIRE_EQUAL(cg.logstor_segments().segment_count(), 2u);
+        ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
+    }
+
+    test_store store(dir);
+    auto& ls = store.ls();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+    test_logstor_group cg(schema, ls);
+    test_recovery_catalog catalog;
+    catalog.add(cg);
+    const auto summary = ls.do_recovery(catalog).get();
+    ls.start().get();
+
+    // Recovery reads the originals of the two records in the mixed segments, and skips the two full
+    // segments, which hold the copies.
+    BOOST_REQUIRE_EQUAL(summary.erased_records, 2u);
+    BOOST_REQUIRE_EQUAL(summary.used_segments, 0u);
+    BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+}
+
+namespace {
+
+// Writes zeros over the first block of each segment in the data files of `dir` that holds a chunk,
+// except the full segments of `table`, so that recovery finds no other chunk.
+// Returns the number of full segments of `table`.
+size_t zero_all_segments_but_the_full_segments_of(const std::filesystem::path& dir, ::table_id table) {
+    const logstor_params params;
+    const uint64_t segments_per_file = params.file_size / params.segment_size;
+    auto zeros = seastar::temporary_buffer<char>::aligned(ondisk::block_alignment, ondisk::block_alignment);
+    std::fill_n(zeros.get_write(), zeros.size(), 0);
+    size_t kept = 0;
+    for (uint64_t file_id = 0;; ++file_id) {
+        const auto path = file_name::data(this_shard_id(), file_id).in(dir).native();
+        if (!seastar::file_exists(path).get()) {
+            return kept;
+        }
+        auto f = seastar::open_file_dma(path, seastar::open_flags::rw).get();
+        auto close_f = seastar::defer([&f] noexcept { f.close().get(); });
+        const auto file_size = f.size().get();
+        for (uint64_t i = 0; i < segments_per_file && (i + 1) * params.segment_size <= file_size; ++i) {
+            const auto offset = i * params.segment_size;
+            auto block = f.dma_read_exactly<char>(offset, ondisk::block_alignment).get();
+            auto in = seastar::util::as_input_stream(std::move(block));
+            auto header = read_chunk_header(in, log_segment_id(file_id * segments_per_file + i)).get();
+            in.close().get();
+            if (!header) {
+                continue;
+            }
+            if (header->kind() == segment_kind::full && std::get<segment_info::full>(header->segment.v).table == table) {
+                ++kept;
+            } else {
+                f.dma_write(offset, zeros.get(), zeros.size()).get();
+            }
+        }
+        f.flush().get();
+    }
+}
+
+} // anonymous namespace
+
+// Recovery keeps an erased range while a full segment that it skips holds a chunk at or below the
+// sequence of the erased range. Otherwise the next recovery would read the segment and bring its
+// records back.
+// The test zeroes every other chunk on disk, because the originals of the records in the mixed
+// segments would keep the erased range by themselves.
+SEASTAR_THREAD_TEST_CASE(test_logstor_recovery_keeps_the_erased_range_of_a_skipped_segment) {
+    auto schema = make_kv_schema("cf");
+    const auto m = make_kv_mutation(schema, "pk0", "v0", api::timestamp_type(1));
+    tmpdir dir;
+
+    {
+        test_store store(dir);
+        auto& ls = store.ls();
+        test_recovery_catalog no_tables;
+        ls.do_recovery(no_tables).get();
+        ls.start().get();
+        auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+        test_logstor_group cg(schema, ls);
+        auto compaction_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+        write_to_full_segment(ls, cg, m);
+        ls.erase(schema->id(), cg.logstor_index(), dht::token_range()).get();
+    }
+    BOOST_REQUIRE_EQUAL(zero_all_segments_but_the_full_segments_of(dir.path(), schema->id()), 1u);
+
+    for (int restart = 0; restart < 2; ++restart) {
+        test_store store(dir);
+        auto& ls = store.ls();
+        auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+        test_logstor_group cg(schema, ls);
+        test_recovery_catalog catalog;
+        catalog.add(cg);
+        const auto summary = ls.do_recovery(catalog).get();
+        ls.start().get();
+        BOOST_REQUIRE_EQUAL(summary.used_segments, 0u);
+        BOOST_REQUIRE_EQUAL(cg.logstor_index().get_usage().key_count, 0u);
+        require_no_value(ls, cg.logstor_index(), m);
+        BOOST_REQUIRE_EQUAL(erased_ranges::load(dir.path(), this_shard_id()).get().size(), 1u);
+    }
 }
 
 // A fixed pseudo-random mix of writes and overwrites, with timestamps that do not follow the write

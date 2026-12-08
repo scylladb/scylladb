@@ -5268,6 +5268,18 @@ struct erased_ranges_example {
         BOOST_REQUIRE(erased.covers(table_b, raw_token(std::numeric_limits<int64_t>::max()), segment_sequence(3)));
         BOOST_REQUIRE(!erased.covers(table_b, raw_token(0), segment_sequence(4)));
         BOOST_REQUIRE(!erased.covers(table_c, raw_token(0), segment_sequence(1)));
+        // a1 and a2 together cover the tokens from 11 to 30 at sequence 5, and only a2 covers the
+        // tokens from 15 to 30 at sequence 9.
+        BOOST_REQUIRE(erased.covers_all(table_a, raw_token(11), raw_token(30), segment_sequence(5)));
+        BOOST_REQUIRE(!erased.covers_all(table_a, raw_token(11), raw_token(30), segment_sequence(6)));
+        BOOST_REQUIRE(erased.covers_all(table_a, raw_token(15), raw_token(30), segment_sequence(9)));
+        BOOST_REQUIRE(!erased.covers_all(table_a, raw_token(15), raw_token(30), segment_sequence(10)));
+        // A span that reaches a token that no erased range covers is not covered.
+        BOOST_REQUIRE(!erased.covers_all(table_a, raw_token(10), raw_token(30), segment_sequence(1)));
+        BOOST_REQUIRE(!erased.covers_all(table_a, raw_token(11), raw_token(31), segment_sequence(1)));
+        BOOST_REQUIRE(erased.covers_all(table_b, raw_token(std::numeric_limits<int64_t>::min()), raw_token(std::numeric_limits<int64_t>::max()),
+                segment_sequence(3)));
+        BOOST_REQUIRE(!erased.covers_all(table_c, raw_token(0), raw_token(0), segment_sequence(1)));
     }
 };
 
@@ -5286,6 +5298,7 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_erased_range_bounds) {
 
 // An erased range covers a record of its table in its range at its sequence or below, and where
 // erased ranges overlap, the highest sequence counts.
+// The erased ranges cover a span of tokens when they cover each token of the span.
 SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_coverage) {
     const erased_ranges_example example;
     example.require_coverage(example.set);
@@ -5308,15 +5321,31 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_erased_ranges_coverage) {
         added.push_back(erased_range{.table = example.table_c, .first_token = first, .last_token = last, .seq = segment_sequence(sequence(rng))});
         many.insert_and_save(added.back(), dir.path(), this_shard_id()).get();
     }
+    // `highest` holds the highest sequence that covers each token from -60 to 60.
+    std::vector<segment_sequence> highest;
     for (int64_t raw = -60; raw <= 60; ++raw) {
-        segment_sequence highest{0};
+        highest.push_back(segment_sequence{0});
         for (const auto& r : added) {
             if (r.first_token <= raw && raw <= r.last_token) {
-                highest = std::max(highest, r.seq);
+                highest.back() = std::max(highest.back(), r.seq);
             }
         }
         for (uint64_t seq = 1; seq <= 21; ++seq) {
-            BOOST_REQUIRE_EQUAL(many.covers(example.table_c, raw_token(raw), segment_sequence(seq)), segment_sequence(seq) <= highest);
+            BOOST_REQUIRE_EQUAL(many.covers(example.table_c, raw_token(raw), segment_sequence(seq)), segment_sequence(seq) <= highest.back());
+        }
+    }
+
+    // For each span of these tokens, covers_all() gives the same result as covers() on each token of
+    // the span.
+    const auto raw_of = [] (size_t i) { return int64_t(i) - 60; };
+    for (size_t first = 0; first < highest.size(); ++first) {
+        auto lowest = highest[first];
+        for (size_t last = first; last < highest.size(); ++last) {
+            lowest = std::min(lowest, highest[last]);
+            for (uint64_t seq = 1; seq <= 21; ++seq) {
+                BOOST_REQUIRE_EQUAL(many.covers_all(example.table_c, raw_token(raw_of(first)), raw_token(raw_of(last)), segment_sequence(seq)),
+                        segment_sequence(seq) <= lowest);
+            }
         }
     }
 }
