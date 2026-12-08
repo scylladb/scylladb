@@ -8,8 +8,10 @@
 
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 #include <seastar/core/shared_ptr.hh>
@@ -55,6 +57,7 @@ class impl;
 class user_types_metadata;
 class keyspace_metadata;
 class keyspace;
+class snapshot;
 
 class no_such_keyspace : public std::runtime_error {
 public:
@@ -66,6 +69,15 @@ public:
     no_such_column_family(const table_id& uuid);
     no_such_column_family(std::string_view ks_name, std::string_view cf_name);
     no_such_column_family(std::string_view ks_name, const table_id& uuid);
+};
+
+// Thrown by a snapshot when something it is asked about changed after the
+// snapshot was taken. The operation using the snapshot can start over with a
+// new one.
+class schema_changed_since_snapshot : public std::runtime_error {
+public:
+    // what: the object that changed, e.g. "table ks.t".
+    explicit schema_changed_since_snapshot(std::string_view what);
 };
 
 class table {
@@ -137,6 +149,39 @@ public:
     const gms::feature_service& features() const;
     replica::database& real_database() const; // For transition; remove
     replica::database* real_database_ptr() const;
+    // See class snapshot.
+    snapshot take_snapshot() const;
+};
+
+// The schema as it was when the snapshot was taken, for operations that yield
+// while reading it (e.g. preparing a large batch). Nothing is copied: the
+// snapshot reads the live schema and throws schema_changed_since_snapshot when
+// the keyspace or table it reads changed after the snapshot was taken (or, for
+// a lookup that finds nothing, when the set it searched changed). Changes to
+// other keyspaces and tables don't affect it.
+//
+// As with the live database, handles obtained from the snapshot must not be
+// held across a yield; look them up again. Data that belongs to the node rather
+// than to the schema (config, features, truncation times, real_database()) is
+// not checked.
+//
+// Backends that don't support change tracking return the live database.
+class snapshot {
+    std::unique_ptr<impl> _impl;
+    database _database;
+public:
+    snapshot(std::unique_ptr<impl> impl, database live_database);
+    snapshot(snapshot&&) noexcept;
+    snapshot& operator=(snapshot&&) noexcept;
+    ~snapshot();
+    // Valid as long as the snapshot is.
+    database get() const noexcept {
+        return _database;
+    }
+    // Throws schema_changed_since_snapshot if anything read through the
+    // snapshot so far changed after it was taken. Call it right before
+    // publishing a result derived from the snapshot.
+    void validate() const;
 };
 
 }

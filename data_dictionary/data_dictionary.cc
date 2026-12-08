@@ -76,7 +76,7 @@ keyspace::metadata() const {
 
 const user_types_metadata&
 keyspace::user_types() const {
-    return metadata()->user_types();
+    return _ops->get_keyspace_user_types(*this);
 }
 
 bool
@@ -86,7 +86,7 @@ keyspace::is_internal() const {
 
 bool
 keyspace::uses_tablets() const {
-    return metadata()->uses_tablets();
+    return _ops->get_keyspace_uses_tablets(*this);
 }
 
 const locator::abstract_replication_strategy&
@@ -236,7 +236,52 @@ replica::database* database::real_database_ptr() const {
     return _ops->real_database_ptr(*this);
 }
 
+snapshot
+database::take_snapshot() const {
+    return snapshot(_ops->make_snapshot(*this), *this);
+}
+
 impl::~impl() = default;
+
+const user_types_metadata&
+impl::get_keyspace_user_types(keyspace ks) const {
+    // The keyspace holds the metadata, so the reference outlives the pointer.
+    return get_keyspace_metadata(ks)->user_types();
+}
+
+bool
+impl::get_keyspace_uses_tablets(keyspace ks) const {
+    return get_keyspace_metadata(ks)->uses_tablets();
+}
+
+std::unique_ptr<impl>
+impl::make_snapshot(database) const {
+    return nullptr;
+}
+
+void
+impl::validate_snapshot() const {
+}
+
+snapshot::snapshot(std::unique_ptr<impl> impl, database live_database)
+        : _impl(std::move(impl))
+        , _database(_impl ? _impl->snapshot_database(live_database) : live_database) {
+}
+
+snapshot::snapshot(snapshot&&) noexcept = default;
+snapshot& snapshot::operator=(snapshot&&) noexcept = default;
+snapshot::~snapshot() = default;
+
+void
+snapshot::validate() const {
+    if (_impl) {
+        _impl->validate_snapshot();
+    }
+}
+
+schema_changed_since_snapshot::schema_changed_since_snapshot(std::string_view what)
+        : std::runtime_error(fmt::format("Schema of {} changed while it was being read; retry", what)) {
+}
 
 keyspace_metadata::keyspace_metadata(std::string_view name,
              std::string_view strategy_name,

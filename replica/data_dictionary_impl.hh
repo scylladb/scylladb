@@ -145,6 +145,7 @@ public:
     virtual schema_ptr get_cdc_base_table(data_dictionary::database db, const schema& s) const override {
         return cdc::get_base_table(unwrap(db), s);
     }
+    virtual std::unique_ptr<data_dictionary::impl> make_snapshot(data_dictionary::database db) const override;
 };
 
 } // namespace replica
