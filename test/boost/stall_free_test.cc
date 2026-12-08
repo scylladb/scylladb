@@ -53,6 +53,14 @@ SEASTAR_THREAD_TEST_CASE(test_merge4) {
     BOOST_CHECK(l1 == expected);
 }
 
+SEASTAR_TEST_CASE(test_merge_async) {
+    std::list<int> l1{1, 4, 9};
+    std::list<int> l2{0, 2, 4, 10, 11};
+    std::list<int> expected{0, 1, 2, 4, 4, 9, 10, 11};
+    co_await utils::merge_to_gently_async(l1, l2, std::less<int>());
+    BOOST_CHECK(l1 == expected);
+}
+
 SEASTAR_THREAD_TEST_CASE(test_clear_gently_string) {
     sstring s0 = "hello";
     utils::clear_gently(s0).get();

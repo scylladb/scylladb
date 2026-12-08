@@ -14,6 +14,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/do_with.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "utils/collection-concepts.hh"
 
 using namespace seastar;
@@ -21,17 +22,18 @@ using namespace seastar;
 namespace utils {
 
 
-// Similar to std::merge but it does not stall. Must run inside a seastar
-// thread. It merges items from list2 into list1. Items from list2 can only be copied.
+// Similar to std::merge but it does not stall. It merges items from list2
+// into list1. Items from list2 can only be copied. list1 must not be modified
+// by others until the returned future resolves.
 template<class T, class Compare>
 requires LessComparable<T, T, Compare>
-void merge_to_gently(std::list<T>& list1, const std::list<T>& list2, Compare comp) {
+future<> merge_to_gently_async(std::list<T>& list1, const std::list<T>& list2, Compare comp) {
     auto first1 = list1.begin();
     auto first2 = list2.begin();
     auto last1 = list1.end();
     auto last2 = list2.end();
     while (first2 != last2) {
-        seastar::thread::maybe_yield();
+        co_await seastar::coroutine::maybe_yield();
         if (first1 == last1) {
             // Copy remaining items of list2 into list1
             list1.insert(last1, *first2);
@@ -45,6 +47,13 @@ void merge_to_gently(std::list<T>& list1, const std::list<T>& list2, Compare com
             ++first1;
         }
     }
+}
+
+// Like merge_to_gently_async(), but must run inside a seastar thread.
+template<class T, class Compare>
+requires LessComparable<T, T, Compare>
+void merge_to_gently(std::list<T>& list1, const std::list<T>& list2, Compare comp) {
+    merge_to_gently_async(list1, list2, std::move(comp)).get();
 }
 
 // The clear_gently functions are meant for

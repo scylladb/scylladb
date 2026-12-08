@@ -1456,3 +1456,63 @@ async def test_shutdown_during_repair_write(manager: ScyllaClusterManager, stora
             rows = await cql.run_async(SimpleStatement(f"SELECT pk, v FROM {ks}.test",
                                                        consistency_level=ConsistencyLevel.ONE), host=host)
             assert sorted((r.pk, r.v) for r in rows) == [(0, 0), (1, 1)]
+
+
+@pytest.mark.parametrize("master_has_rows", [True, False])
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_repair_pulls_missing_rows_from_local_dc(manager: ScyllaClusterManager, master_has_rows):
+    """Rows the repair master misses that a local DC follower and a remote DC
+    follower both have are pulled once, from the local follower only.
+
+    Write rows while node1 rejects writes, so node2 (dc1) and node3 (dc2) have
+    them, optionally write one more row to node1 only, repair from node1, then
+    check the followers' sent row counters and that node1 has the rows.
+    """
+    cfg = {'tablets_mode_for_new_keyspaces': 'disabled'}
+    cmdline = ["--smp", "1", "--hinted-handoff-enabled", "0", "--logger-log-level", "repair=debug"]
+    node1 = await manager.server_add(config=cfg, cmdline=cmdline, property_file={"dc": "dc1", "rack": "r1"})
+    node2 = await manager.server_add(config=cfg, cmdline=cmdline, property_file={"dc": "dc1", "rack": "r2"})
+    node3 = await manager.server_add(config=cfg, cmdline=cmdline, property_file={"dc": "dc2", "rack": "r1"})
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, [node1, node2, node3], time.time() + 30)
+    host1 = next(h for h in hosts if h.address == str(node1.rpc_address))
+
+    nr_rows = 100
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 2, 'dc2': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY, v int)")
+        stmt = cql.prepare(f"INSERT INTO {ks}.tbl (pk, v) VALUES (?, ?)")
+        reject_writes = lambda n: manager.api.enable_injection(n.ip_addr, "database_apply", False, parameters={"ks_name": ks, "cf_name": "tbl", "what": "throw"})
+        accept_writes = lambda n: manager.api.disable_injection(n.ip_addr, "database_apply")
+
+        expected_pks = set(range(nr_rows))
+        if master_has_rows:
+            # A row only node1 has. If it reaches node2 or node3 late, only step C changes.
+            for n in (node2, node3):
+                await reject_writes(n)
+            stmt.consistency_level = ConsistencyLevel.ONE
+            await cql.run_async(stmt, [nr_rows, nr_rows], host=host1)
+            for n in (node2, node3):
+                await accept_writes(n)
+            expected_pks.add(nr_rows)
+
+        # Rows on node2 and node3 only. CL=TWO makes both have every row, and
+        # node1 rejects writes until after repair, which does not use this path.
+        await reject_writes(node1)
+        stmt.consistency_level = ConsistencyLevel.TWO
+        await asyncio.gather(*[cql.run_async(stmt, [pk, pk]) for pk in range(nr_rows)])
+
+        async def rows(node, name):
+            return (await manager.metrics.query(node.ip_addr)).get(name) or 0
+        before = [await rows(n, "scylla_repair_tx_row_nr") for n in (node2, node3)] + [await rows(node1, "scylla_repair_rx_row_nr")]
+        await manager.api.repair(node1.ip_addr, ks, "tbl")
+        after = [await rows(n, "scylla_repair_tx_row_nr") for n in (node2, node3)] + [await rows(node1, "scylla_repair_rx_row_nr")]
+        await accept_writes(node1)
+        sent_by_node2, sent_by_node3, received_by_node1 = [a - b for a, b in zip(after, before)]
+        logger.info(f"{sent_by_node2=} {sent_by_node3=} {received_by_node1=}")
+
+        assert sent_by_node2 == nr_rows
+        assert sent_by_node3 == 0
+        assert received_by_node1 == nr_rows
+
+        res = await cql.run_async(f"SELECT pk, mutation_fragment_kind FROM MUTATION_FRAGMENTS({ks}.tbl)", host=host1)
+        assert {r.pk for r in res if r.mutation_fragment_kind == 'clustering row'} == expected_pks

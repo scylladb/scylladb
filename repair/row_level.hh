@@ -164,6 +164,7 @@ private:
     seastar::semaphore _memory_sem;
     seastar::named_semaphore _load_parallelism_semaphore = {16, named_semaphore_exception_factory{"Load repair history parallelism"}};
 
+    std::unordered_set<locator::host_id> _rtt_warm_peers;
     utils::disk_space_monitor::subscription _out_of_space_subscription;
 
     future<> _load_history_done = make_ready_future<>();
@@ -213,6 +214,8 @@ public:
     future<> stop();
 
     const config& get_config() const noexcept { return _config; }
+    // Nodes this shard has sent a repair RPC to, so their connection is open.
+    std::unordered_set<locator::host_id>& rtt_warm_peers() noexcept { return _rtt_warm_peers; }
 
     // shutdown() stops all ongoing repairs started on this node (and
     // prevents any further repairs from being started). It returns a future
@@ -392,6 +395,12 @@ bool makes_repair_row(const mutation_fragment& mf);
 repair_row make_repair_row_from_disk(
         const lw_shared_ptr<const decorated_key_with_hash>& dk, repair_hasher& hasher, const schema& s, const mutation_fragment& mf);
 void flush_rows(schema_ptr s, std::list<repair_row>& rows, lw_shared_ptr<repair_writer>& writer, std::optional<small_table_optimization_params> small_table_optimization = std::nullopt, repair_meta* rm = nullptr);
+
+// Assign each hash in peer_hashes that is not in master_hashes to one peer
+// that has it: the lowest peer_ranks value wins, ties go to the peer with the
+// fewest rows assigned so far. Returns the hashes to pull from each peer.
+future<std::vector<repair_hash_set>>
+assign_missing_rows_to_peers(const repair_hash_set& master_hashes, const std::vector<repair_hash_set>& peer_hashes, const std::vector<unsigned>& peer_ranks);
 
 // A struct to hold the first and last token of a tablet.
 struct tablet_token_range {
