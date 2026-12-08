@@ -2363,7 +2363,7 @@ future<> handle_resize_finalize(cql_test_env& e, group0_guard& guard, const migr
 }
 
 static future<> apply_repair_transitions(token_metadata& tm, const migration_plan& plan) {
-    for (const auto& repair : plan.repair_plan().repairs()) {
+    for (const auto& [repair, _] : plan.repair_plan().repairs()) {
         co_await tm.tablets().mutate_tablet_map_async(repair.table, [&] (tablet_map& tmap) {
             auto tablet_info = tmap.get_tablet_info(repair.tablet);
             tmap.set_tablet_transition_info(repair.tablet, tablet_transition_info{

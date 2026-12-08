@@ -2301,7 +2301,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             .set_migration_task_info(last_token, std::move(migration_task_info), _feature_service);
     }
 
-    void generate_repair_update(tablet_builder_map& builders, const group0_guard& guard, const locator::global_tablet_id& gid, db_clock::time_point sched_time) {
+    void generate_repair_update(tablet_builder_map& builders, const group0_guard& guard, const locator::global_tablet_id& gid,
+            const auto_repair_decision& decision, db_clock::time_point sched_time) {
         auto& tmap = get_token_metadata_ptr()->tablets().get_tablet_map(gid.table);
         auto last_token = tmap.get_last_token(gid.tablet);
         if (tmap.get_tablet_transition_info(gid.tablet)) {
@@ -2318,6 +2319,13 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             : locator::tablet_task_info::make_auto_repair_request();
         repair_task_info.sched_nr++;
         repair_task_info.sched_time = db_clock::now();
+        // The only record of why an auto repair was selected: the trigger is not persisted, so
+        // the lines that follow the repair cannot tell a size-triggered one from a time-triggered one.
+        if (decision && !repair_task_info.is_user_repair_request()) {
+            rtlogger.info("Scheduling tablet repair tablet={} request_type={} {}", gid, repair_task_info.request_type, decision);
+        } else {
+            rtlogger.info("Scheduling tablet repair tablet={} request_type={}", gid, repair_task_info.request_type);
+        }
         auto& builder = get_tablet_builder(builders, guard, gid.table)
             .set_new_replicas(last_token, tmap.get_tablet_info(gid.tablet).replicas)
             .set_stage(last_token, locator::tablet_transition_stage::repair)
@@ -2499,9 +2507,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         }
 
         auto sched_time = db_clock::now();
-        for (const auto& gid : plan.repair_plan().repairs()) {
+        for (const auto& [gid, decision] : plan.repair_plan().repairs()) {
             co_await coroutine::maybe_yield();
-            generate_repair_update(migration_builders, guard, gid, sched_time);
+            generate_repair_update(migration_builders, guard, gid, decision, sched_time);
         }
 
         co_await flush_tablet_builders(out, migration_builders);
