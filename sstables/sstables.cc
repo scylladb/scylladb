@@ -1489,7 +1489,11 @@ future<uint32_t> sstable::read_scylla_file_digest() const {
 }
 
 future<uint32_t> sstable::compute_component_file_digest(component_type type, std::optional<abort_source&> as) const {
-    auto f = co_await new_sstable_component_file(_read_error_handler, type, open_flags::ro);
+    // The digest is of the component in the object store, not of a copy of
+    // its pages in the object storage page cache (see bypass_disk_cache).
+    auto uncached = co_await _storage->open_uncached_component(*this, type);
+    auto f = uncached ? make_checked_file(_read_error_handler, std::move(*uncached))
+            : co_await new_sstable_component_file(_read_error_handler, type, open_flags::ro);
     auto size = co_await f.size();
     if (type == component_type::Scylla && _components->scylla_metadata->digest) {
         // For Scylla metadata, the digest is stored at the end of the file, so we need to exclude it from the checksum calculation.
@@ -1768,8 +1772,32 @@ future<> sstable::read_partitions_db_footer() {
         // Opening an sstable isn't a user's read, so it doesn't populate the
         // object storage page cache (see populate_disk_cache).
         co_await open_non_populating_files();
-        _partitions_db_footer = co_await trie::read_bti_partitions_db_footer(*_schema, _version,
-                _non_populating_partitions_file ? _non_populating_partitions_file : _partitions_file, _partitions_file_size);
+        std::exception_ptr ex;
+        try {
+            _partitions_db_footer = co_await trie::read_bti_partitions_db_footer(*_schema, _version,
+                    _non_populating_partitions_file ? _non_populating_partitions_file : _partitions_file, _partitions_file_size);
+            co_return;
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        // A corrupt page in the object storage page cache mustn't keep the
+        // sstable from opening, so the footer is read again from the object
+        // store (see bypass_disk_cache).
+        auto uncached = co_await _storage->open_uncached_component(*this, component_type::Partitions);
+        if (!uncached) {
+            std::rethrow_exception(std::move(ex));
+        }
+        auto f = make_checked_file(_read_error_handler, std::move(*uncached));
+        std::exception_ptr ex2;
+        try {
+            _partitions_db_footer = co_await trie::read_bti_partitions_db_footer(*_schema, _version, f, _partitions_file_size);
+        } catch (...) {
+            ex2 = std::current_exception();
+        }
+        co_await f.close();
+        if (ex2) {
+            std::rethrow_exception(std::move(ex2));
+        }
     }
 }
 
@@ -3827,15 +3855,17 @@ future<input_stream<char>> sstable::data_stream_raw(
     }
     uint64_t pos = 0;
     size_t len = ondisk_data_size();
-    co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options),
-            populate_disk_cache::no, permit));
+    // Its only reader, validate_checksums_and_digests(), checks the sstable's
+    // integrity (see bypass_disk_cache).
+    co_return input_stream<char>(co_await _storage->make_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
 }
 
 future<input_stream<char>> sstable::data_stream_compressed_chunks(
         reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
         file_input_stream_options options,
         integrity_check integrity,
-        integrity_error_handler error_handler) {
+        integrity_error_handler error_handler,
+        bypass_disk_cache bypass) {
     file f = make_tracked_file(_data_file, permit);
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), format("{}:", get_filename()));
@@ -3845,7 +3875,10 @@ future<input_stream<char>> sstable::data_stream_compressed_chunks(
     if (integrity == integrity_check::yes) {
         digest = get_digest();
     }
-    auto stream_creator = [this, f, permit](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
+    auto stream_creator = [this, f, permit, bypass](uint64_t pos, uint64_t len, file_input_stream_options options) mutable -> future<input_stream<char>> {
+        if (bypass) {
+            co_return input_stream<char>(co_await _storage->make_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
+        }
         co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options),
                 populate_disk_cache::no, permit));
     };
@@ -4357,7 +4390,7 @@ future<validate_checksums_result> validate_checksums_and_digests(shared_sstable 
                 integrity_check::yes, [&ret](sstring msg) {
                     sstlog.error("{}", msg);
                     ret.status = validate_checksums_status::invalid;
-                });
+                }, bypass_disk_cache::yes);
         try {
             valid = co_await do_validate_uncompressed(checked_stream, checksum->checksums.size(), checksum->chunk_size);
         } catch (malformed_sstable_exception& e) {
@@ -5304,7 +5337,10 @@ future<std::vector<std::unique_ptr<sstable_stream_source>>> create_stream_source
             , _checksum(std::move(checksum))
         {}
         future<input_stream<char>> input(const file_input_stream_options& options) const override {
-            return _sst->data_stream_compressed_chunks(_permit, nullptr, nullptr, options, integrity_check::yes);
+            // Checks the checksums of the chunks which it sends, so it reads
+            // the object store, not the page cache (see bypass_disk_cache).
+            return _sst->data_stream_compressed_chunks(_permit, nullptr, nullptr, options, integrity_check::yes,
+                    throwing_integrity_error_handler, bypass_disk_cache::yes);
         }
     };
 
