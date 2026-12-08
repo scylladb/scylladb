@@ -4,6 +4,14 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
+import asyncio
+import logging
+import time
+import random
+
+import pytest
+from cassandra.query import SimpleStatement
+
 from test import DEBUG_MODES
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -12,12 +20,6 @@ from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_
 from test.pylib.util import wait_for
 from test.cluster.util import new_test_keyspace, create_new_test_keyspace, feature_configs, FeatureConfigurations, \
     FeatureConfig, count_rows, reconnect_driver
-
-import pytest
-import asyncio
-import logging
-import time
-import random
 
 logger = logging.getLogger(__name__)
 
@@ -414,10 +416,12 @@ async def test_tablet_split_merge_with_many_tables(build_mode: str, manager: Scy
     # The driver waits for schema agreement after each CREATE TABLE, one statement at a time, and the
     # nodes rarely agree while other tables are still being created. With all the statements sent at
     # once, these waits can pile up past the request timeout on a slow machine, so send them in batches.
+    # IF NOT EXISTS makes transient group 0 conflicts safe for the driver to retry.
     batch_size = 20
     for first in range(1, num_tables, batch_size):
-        await asyncio.gather(*[cql.run_async(f"CREATE TABLE {ks}.test{i} (pk int PRIMARY KEY, c blob);")
-                               for i in range(first, min(first + batch_size, num_tables))])
+        await asyncio.gather(*[cql.run_async(SimpleStatement(
+            f"CREATE TABLE IF NOT EXISTS {ks}.test{i} (pk int PRIMARY KEY, c blob);", is_idempotent=True))
+            for i in range(first, min(first + batch_size, num_tables))])
 
     async def check_logs(when):
         for server in servers:
