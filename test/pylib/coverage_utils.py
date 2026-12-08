@@ -60,7 +60,10 @@ def coverage_dir(mode_log_dir: PathLike) -> Path:
     Every writer (test/pylib/runner.py, test/pylib/cpp/base.py) and reader
     (test.py, scripts/coverage.py callers) must build the path through this
     helper so they can never disagree on the layout:
-    <tmpdir>/<mode>/coverage/<suite>/*.profraw
+    <tmpdir>/<mode>/coverage/*.profraw
+
+    All suites share it, so the processes of one binary (e.g. every Scylla server
+    of a mode) merge their counters into one profile.
     """
     return Path(mode_log_dir) / "coverage"
 ConcurrencyParam = Optional[Union[int, Semaphore]]
