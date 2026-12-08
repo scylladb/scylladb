@@ -1,0 +1,2954 @@
+/*
+ * Copyright (C) 2026-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+#include "replica/logstor/segment_manager.hh"
+#include "replica/logstor/segment_file.hh"
+#include "replica/logstor/ondisk.hh"
+#include "replica/logstor/segment_io.hh"
+#include "exceptions/exceptions.hh"
+#include "replica/compaction_group.hh"
+#include "backlog_controller.hh"
+#include "replica/logstor/index.hh"
+#include "replica/logstor/logstor.hh"
+#include "replica/logstor/types.hh"
+#include "replica/logstor/compaction.hh"
+#include "replica/logstor/compaction_driver.hh"
+#include "replica/logstor/compaction_policy.hh"
+#include <absl/container/flat_hash_map.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <concepts>
+#include <type_traits>
+#include <seastar/core/file.hh>
+#include <seastar/core/seastar.hh>
+#include <seastar/core/fstream.hh>
+#include <seastar/core/simple-stream.hh>
+#include <seastar/core/sleep.hh>
+#include <seastar/core/with_scheduling_group.hh>
+#include <seastar/core/metrics.hh>
+#include <seastar/core/loop.hh>
+#include <seastar/core/scheduling.hh>
+#include <seastar/core/when_all.hh>
+#include <seastar/core/on_internal_error.hh>
+#include <seastar/core/shard_id.hh>
+#include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/parallel_for_each.hh>
+#include <seastar/coroutine/maybe_yield.hh>
+#include <seastar/coroutine/exception.hh>
+#include <seastar/core/abort_source.hh>
+#include <seastar/core/circular_buffer.hh>
+#include <seastar/core/temporary_buffer.hh>
+#include <seastar/core/future.hh>
+#include <seastar/core/gate.hh>
+#include <seastar/core/lowres_clock.hh>
+#include <seastar/core/semaphore.hh>
+#include <seastar/util/memory-data-source.hh>
+#include <seastar/util/lazy.hh>
+#include <seastar/util/closeable.hh>
+#include <seastar/util/defer.hh>
+#include <seastar/core/condition-variable.hh>
+#include <seastar/coroutine/as_future.hh>
+#include <seastar/coroutine/try_future.hh>
+#include "replica/logstor/write_buffer.hh"
+#include "utils/error_injection.hh"
+#include "utils/exceptions.hh"
+#include "utils/serialized_action.hh"
+#include "replica/logstor/recovery_catalog.hh"
+
+namespace replica::logstor {
+
+using seg_ptr = lw_shared_ptr<segment>;
+
+// Maps the shares demand of the rate controller, in [0, 1], to CPU shares: min_shares at 0, at or
+// above the threshold anchor, and logstor_compaction_max_shares at 1, at the space floor. The
+// function is linear, because the demand already has the shape of the shares ramp, see
+// compaction_rate_controller.
+class compaction_shares_controller : public backlog_controller {
+public:
+    // The shares at or above the threshold anchor. It is the floor that the sstable compaction
+    // controller uses.
+    static constexpr float min_shares = 50.0f;
+
+    compaction_shares_controller(scheduling_group sg, float static_shares, float max_shares,
+            std::chrono::milliseconds interval, std::function<float()> current_backlog)
+        : backlog_controller(std::move(sg), interval, make_control_points(max_shares),
+                std::move(current_backlog), static_shares) {
+    }
+
+    void set_max_shares(float max_shares) {
+        _control_points = make_control_points(max_shares);
+    }
+
+private:
+    static std::vector<control_point> make_control_points(float max_shares) {
+        // The negated comparison also replaces a NaN.
+        if (!(max_shares >= min_shares)) {
+            logstor_logger.warn("logstor_compaction_max_shares {} is below the minimum of {}. The minimum is used",
+                    max_shares, min_shares);
+            max_shares = min_shares;
+        }
+        return {
+                {0.0f, min_shares},
+                {1.0f, max_shares},
+        };
+    }
+};
+
+class compaction_manager_impl : public compaction_manager, private compaction_driver::host {
+public:
+
+    struct compaction_config {
+        bool compaction_enabled;
+        // The space floor as a fraction of the disk.
+        utils::updateable_value<double> compaction_space_floor;
+        // A segment is a candidate for automatic compaction while its utilization is at most
+        // this, see compaction_rate_controller.
+        utils::updateable_value<double> compaction_utilization_threshold;
+        // The threshold at the ceiling of the threshold curve and above, see
+        // utilization_threshold_curve.
+        utils::updateable_value<double> compaction_min_utilization_threshold;
+        seastar::scheduling_group compaction_sg;
+        utils::updateable_value<float> compaction_static_shares;
+        utils::updateable_value<float> compaction_max_shares;
+        seastar::scheduling_group separator_sg;
+        seastar::scheduling_group split_compaction_sg;
+    };
+
+private:
+    segment_manager_impl& _sm;
+    compaction_config _cfg;
+
+    bool _admission_closed{false};
+
+    bool can_submit_compaction() const noexcept override {
+        return !_admission_closed && _cfg.compaction_enabled;
+    }
+
+    struct stats {
+        uint64_t segments_in{0};
+        uint64_t segments_out{0};
+        uint64_t records_skipped{0};
+        uint64_t records_rewritten{0};
+        uint64_t bytes_read{0};
+        uint64_t failures{0};
+        uint64_t separator_buffers_flushed{0};
+        uint64_t separator_segments_freed{0};
+        uint64_t separator_flush_failures{0};
+    } _stats;
+
+    compaction_shares_controller _shares_controller;
+    utils::observer<float> _compaction_static_shares_observer;
+    utils::observer<float> _compaction_max_shares_observer;
+
+    struct group_compaction_state {
+        shared_future<> completion{make_ready_future<>()};
+        abort_source as;
+        int compaction_disabled_counter{0};
+
+        bool running() const noexcept {
+            return !completion.available();
+        }
+    };
+
+    using group_compaction_state_map = absl::flat_hash_map<logstor_group*, std::unique_ptr<group_compaction_state>>;
+    group_compaction_state_map _groups;
+
+    compaction_driver _driver;
+
+public:
+    compaction_manager_impl(segment_manager_impl& sm, compaction_config cfg)
+        : _sm(sm)
+        , _cfg(std::move(cfg))
+        , _shares_controller(
+                _cfg.compaction_sg,
+                _cfg.compaction_static_shares.get(),
+                _cfg.compaction_max_shares.get(),
+                compaction_rate_control_period,
+                [this] {
+                    return float(_driver.shares_demand());
+                }
+            )
+        , _compaction_static_shares_observer(_cfg.compaction_static_shares.observe([this] (float new_shares) {
+            return _shares_controller.update_static_shares(new_shares);
+        }))
+        , _compaction_max_shares_observer(_cfg.compaction_max_shares.observe([this] (float new_max_shares) {
+            logstor_logger.info("Updating logstor compaction max shares to {}", new_max_shares);
+            _shares_controller.set_max_shares(new_max_shares);
+        }))
+        , _driver(*this, compaction_driver::config{
+                .space_floor = _cfg.compaction_space_floor,
+                .utilization_threshold = _cfg.compaction_utilization_threshold,
+                .min_utilization_threshold = _cfg.compaction_min_utilization_threshold,
+                .sg = _cfg.compaction_sg,
+            })
+    {}
+
+    future<> start();
+    future<> stop();
+
+    const stats& get_stats() const noexcept { return _stats; }
+    const compaction_driver& driver() const noexcept { return _driver; }
+    void notify_segment_wait() noexcept { _driver.notify_segment_wait(); }
+
+    future<> flush_separator_buffer(separator_buffer&, logstor_group&) override;
+    future<owned_write_buffer> allocate_separator_buffer() override;
+    future<> flush_all_separator_buffers(std::optional<segment_sequence>);
+
+    void add(logstor_group&) override;
+
+    void submit(logstor_group&) override;
+    void on_automatic_compaction_enabled() noexcept override;
+    future<> stop_ongoing_compactions(logstor_group&) override;
+    future<> remove(logstor_group&) override;
+    future<compaction_reenabler> disable_compaction(logstor_group&) override;
+    compaction_reenabler disable_compaction_no_wait(logstor_group&) override;
+    // `limits` bound the batch that the job selects: the limits of the automatic policy, or any
+    // batch with a net gain for a compaction that was asked for explicitly.
+    future<> submit_normal_compaction(logstor_group&, compaction_batch_limits limits) override;
+    future<> submit_split_compaction(logstor_group&, mutation_writer::classify_by_token_group, split_target_group) override;
+
+private:
+    // compaction_driver::host
+    future<compaction_driver::ranking> find_top_compaction_candidates(const compaction_batch_limits&, size_t max_candidates,
+            compaction_driver::host::group_filter filter) override;
+    bool can_start(const logstor_group*) const noexcept override;
+    compaction_driver::shard_sample sample() const noexcept override;
+
+    future<> submit_group_compaction(logstor_group&, std::function<future<>(group_compaction_state&)>, scheduling_group);
+    future<> do_compaction(logstor_group&, compaction_batch_limits, abort_source&);
+    future<> do_split_compaction(logstor_group&, mutation_writer::classify_by_token_group, split_target_group, abort_source&);
+
+    group_compaction_state& get_group_state(logstor_group&);
+    group_compaction_state* find_group_state(logstor_group&) noexcept;
+
+    // Disables compaction of the group until the returned reenabler is destroyed.
+    compaction_reenabler hold_compaction_disabled(logstor_group&, group_compaction_state&);
+
+};
+
+future<> compaction_manager_impl::stop() {
+    if (_admission_closed) {
+        co_return;
+    }
+    _admission_closed = true;
+    _driver.request_stop();
+
+    for (auto& [cg, state] : _groups) {
+        state->as.request_abort();
+    }
+    co_await coroutine::parallel_for_each(_groups, [] (auto& entry) -> future<> {
+        return entry.second->completion.get_future().handle_exception([] (std::exception_ptr) {});
+    });
+
+    co_await _driver.stop();
+
+    co_await _shares_controller.shutdown();
+
+    _groups.clear();
+}
+
+enum class write_source {
+    normal_write,
+    compaction,
+    separator,
+    streaming,
+};
+
+static constexpr size_t write_source_count = 4;
+
+static sstring write_source_to_string(write_source src) {
+    switch (src) {
+        case write_source::normal_write: return "normal_write";
+        case write_source::compaction: return "compaction";
+        case write_source::separator: return "separator";
+        case write_source::streaming: return "streaming";
+    }
+    return "unknown";
+}
+
+// Holds the segments that are ready for writes. The reserve replenisher is the only producer. The
+// last segments in the pool are the compaction reserve, and only compaction takes them, because
+// compaction must always get a segment to free segments. When the replenisher cannot allocate a
+// segment, a compaction that waits fails like the other consumers, and runs again later.
+class segment_pool {
+
+    seastar::circular_buffer<seg_ptr> _segments;
+    size_t _capacity;
+    size_t _reserved_for_compaction;
+    seastar::condition_variable _segment_available;
+    uint64_t _failed_replenish_count{0};
+    std::exception_ptr _replenish_error;
+
+public:
+
+    struct stats {
+        uint64_t segments_put{0};
+        std::array<uint64_t, write_source_count> segments_get{0};
+        uint64_t normal_segments_wait{0};
+    } _stats;
+
+    segment_pool(size_t pool_size, size_t reserved_for_compaction)
+        : _capacity(pool_size)
+        , _reserved_for_compaction(reserved_for_compaction)
+    {
+        _segments.reserve(_capacity);
+    }
+
+    future<> start() {
+        co_return;
+    }
+
+    // The caller must stop the consumers and the replenisher first. A consumer that still waits is
+    // a bug, and broken() fails it.
+    future<> stop() {
+        _segment_available.broken();
+        _segments.clear();
+        co_return;
+    }
+
+    bool full() const noexcept {
+        return _segments.size() >= _capacity;
+    }
+
+    void put(seg_ptr seg) {
+        if (full()) [[unlikely]] {
+            on_internal_error(logstor_logger, "Attempted to put a segment into a full segment pool");
+        }
+        _segments.push_back(std::move(seg));
+        _segment_available.broadcast();
+        _stats.segments_put++;
+    }
+
+    // Fails each consumer that waits for a segment now with `ex`, so that a write does not wait for
+    // a segment that may never come. A consumer that starts to wait after this call waits for the
+    // next attempt.
+    void fail_waiters(std::exception_ptr ex) noexcept {
+        _replenish_error = std::move(ex);
+        ++_failed_replenish_count;
+        _segment_available.broadcast();
+    }
+
+    // Takes a segment for `src`, or waits for one. If `as` is given and aborted, the wait fails
+    // with abort_requested_exception.
+    future<seg_ptr> get_segment(write_source src, abort_source* as = nullptr) {
+        const size_t reserved = src == write_source::compaction ? 0 : _reserved_for_compaction;
+        if (_segments.size() <= reserved && src == write_source::normal_write) {
+            _stats.normal_segments_wait++;
+        }
+        seastar::optimized_optional<abort_source::subscription> abort_subscription;
+        if (as && _segments.size() <= reserved) {
+            abort_subscription = as->subscribe([this] () noexcept { _segment_available.broadcast(); });
+        }
+        // A put wakes each waiter, and the first one takes the segment. The others wait again.
+        while (_segments.size() <= reserved) {
+            const auto failed_replenish_count = _failed_replenish_count;
+            co_await coroutine::try_future(_segment_available.wait([this, reserved, failed_replenish_count, as] {
+                return _segments.size() > reserved || _failed_replenish_count != failed_replenish_count
+                        || (as && as->abort_requested());
+            }));
+            if (as && as->abort_requested()) {
+                co_await coroutine::return_exception(abort_requested_exception());
+            }
+            if (_failed_replenish_count != failed_replenish_count && _segments.size() <= reserved) {
+                co_await coroutine::return_exception_ptr(_replenish_error);
+            }
+        }
+        _stats.segments_get[static_cast<size_t>(src)]++;
+        auto seg = std::move(_segments.front());
+        _segments.pop_front();
+        co_return seg;
+    }
+
+    size_t available_segment_count(write_source src) const noexcept {
+        switch (src) {
+            case write_source::compaction:
+                return _segments.size();
+            case write_source::normal_write:
+            case write_source::separator:
+            case write_source::streaming:
+                return _segments.size() > _reserved_for_compaction ? _segments.size() - _reserved_for_compaction : 0;
+        }
+    }
+
+    size_t size() const noexcept {
+        return _segments.size();
+    }
+
+    const stats& get_stats() const noexcept {
+        return _stats;
+    }
+};
+
+struct separator_task {
+    std::vector<separator_record> records;
+    // Where the chunk holding the records was written, which is what the records' own locations are
+    // relative to.
+    segment_position chunk_position{};
+    segment_keep_guard keep_guard;
+    segment_sequence seq_num{};
+    utils::phased_barrier::operation write_op;
+};
+
+// The largest read buffer of a segment scan. It is the largest segment size today
+// (segment_descriptor_hist_options), so a scan reads a segment in one buffer.
+static constexpr size_t max_scan_buffer_size = 128 * 1024;
+
+// One lasting cause can keep many segments, so the warning of a kept segment has a rate limit.
+static thread_local logger::rate_limit kept_segment_rate_limit{std::chrono::seconds(10)};
+
+class segment_manager_impl {
+
+    class recovery;
+
+    struct stats {
+        std::array<uint64_t, write_source_count> bytes_written{0};
+        std::array<uint64_t, write_source_count> data_bytes_written{0};
+        uint64_t write_failures{0};
+        uint64_t bytes_read{0};
+        uint64_t data_bytes_read{0};
+        uint64_t bytes_freed{0};
+        uint64_t segments_allocated{0};
+        uint64_t segment_allocation_failures{0};
+        uint64_t segments_freed{0};
+        uint64_t compaction_bytes_written{0};
+        uint64_t compaction_data_bytes_written{0};
+        uint64_t separator_bytes_written{0};
+        uint64_t separator_data_bytes_written{0};
+        uint64_t live_record_bytes{0};
+        uint64_t live_record_count{0};
+        uint64_t separator_task_failures{0};
+        uint64_t kept_segments{0};
+    };
+
+    segment_geometry _geometry;
+    file_manager _file_mgr;
+    compaction_manager_impl _compaction_mgr;
+
+    segment_manager_config _cfg;
+
+    uint64_t _next_new_segment_id{0};
+
+    stats _stats;
+    // The statistics of the segments that the groups of this shard own, with their distribution by
+    // utilization. Each segment_set of the shard adds its changes to them, see segment_set.
+    shard_segment_totals _segment_stats;
+    seastar::metrics::metric_groups _metrics;
+
+    static constexpr size_t segment_pool_size = 128;
+
+    // One descriptor per segment on disk, so its size is at least actual_max_segments(). Recovery
+    // grows it to the segments that it finds, and keeps the descriptors of the files that it
+    // retires, which are not used again.
+    std::vector<segment_descriptor> _segment_descs;
+    // Holds only segments below the configured count, and the constructor reserves room for all of
+    // them.
+    seastar::circular_buffer<log_segment_id> _free_segments;
+
+    seg_ptr _active_segment;
+    segment_pool _segment_pool;
+    std::optional<shared_future<>> _switch_segment_fut;
+    segment_sequence _next_segment_seq{1};
+
+    seastar::gate _async_gate;
+    // The reserve replenisher keeps `_segment_pool` full.
+    future<> _reserve_replenisher{make_ready_future<>()};
+
+    // The used segments that recovery could not give whole to a compaction group, and the catalog
+    // to separate their records through. start() separates them, because a separator flush needs
+    // the segment pool, which start() fills.
+    struct recovered_segments {
+        recovery_catalog* catalog = nullptr;
+        std::vector<log_segment_id> to_separate;
+    };
+    recovered_segments _recovered;
+
+    // The stage of the segment manager. do_recovery() must run once on a new segment manager, and
+    // start() must run once after the recovery succeeded. A recovery that fails leaves the stage at
+    // created.
+    enum class lifecycle { created, recovered, started };
+    lifecycle _lifecycle{lifecycle::created};
+
+    // Fails with an internal error when the segment manager is not at the expected stage.
+    void check_lifecycle(lifecycle expected, std::string_view call) const;
+
+    bool _replenisher_stopping{false};
+    // Wakes the replenisher. Signal it when a segment goes out of the pool, when a segment becomes
+    // free, and when the replenisher must stop.
+    seastar::condition_variable _replenisher_wakeup;
+
+    write_buffer_pool _compaction_buffer_pool;
+    write_buffer_pool _separator_buffer_pool;
+    abort_source _separator_buffer_abort;
+
+    static constexpr size_t separator_queue_depth = 16;
+
+    seastar::queue<separator_task> _separator_task_queue;
+    seastar::semaphore _separator_enqueue_sem{1};
+    future<> _separator_fiber{make_ready_future<>()};
+
+    utils::phased_barrier _writes_phaser{"logstor_sm_writes"};
+
+public:
+    static constexpr size_t block_alignment = ondisk::block_alignment;
+
+    explicit segment_manager_impl(segment_manager_config);
+
+    segment_manager_impl(const segment_manager_impl&) = delete;
+    segment_manager_impl& operator=(const segment_manager_impl&) = delete;
+
+    future<recovery_summary> do_recovery(recovery_catalog&);
+
+    future<> start();
+    future<> stop();
+
+    future<> write(mixed_write_buffer&);
+    future<> write_full_segment(full_write_buffer&, logstor_group&, write_source, abort_source* = nullptr);
+
+    future<log_record> read(record_location) noexcept;
+
+    void on_add_record(record_location) noexcept;
+    void on_free_record(record_location) noexcept;
+    void on_move_record(record_location from, record_location to) noexcept;
+
+    // Calls `fn` for each chunk of the segment, in order.
+    template <typename Func>
+        requires std::same_as<std::invoke_result_t<Func&, const scanned_chunk&>, future<>>
+    future<> for_each_chunk(log_segment_id segment_id, Func fn) {
+        const auto buffer_size = std::min<size_t>(_cfg.segment_size, max_scan_buffer_size);
+        co_await with_segment_input_stream(segment_id, buffer_size, [&] (seastar::input_stream<char>& in) -> future<> {
+            segment_scanner scanner(in, segment_id, _cfg.segment_size);
+            while (auto* chunk = co_await scanner.next_chunk()) {
+                co_await fn(*chunk);
+            }
+        });
+    }
+
+    // Calls `fn` for each chunk of the segments, in the order of the segment ids.
+    template <std::ranges::input_range Segments, typename Func>
+        requires std::same_as<std::ranges::range_value_t<Segments>, log_segment_id>
+            && std::same_as<std::invoke_result_t<Func&, const scanned_chunk&>, future<>>
+    future<> for_each_chunk(Segments&& segments, Func fn) {
+        std::vector<log_segment_id> sorted_segments(std::ranges::begin(segments), std::ranges::end(segments));
+        std::ranges::sort(sorted_segments);
+
+        for (auto segment_id : sorted_segments) {
+            co_await for_each_chunk(segment_id, std::ref(fn));
+        }
+    }
+
+    // Calls `fn` for each record of the segment, or of the segments in the order of their ids. `fn`
+    // is called for each record, also the ones it skips: for those, an `fn` that is not a coroutine
+    // and returns a ready future does not allocate.
+    template <typename Segments, typename Func>
+        requires std::same_as<std::invoke_result_t<Func&, const chunk_record&>, future<>>
+    future<> for_each_record(Segments&& segments, Func fn) {
+        co_await for_each_chunk(std::forward<Segments>(segments), [&fn] (const scanned_chunk& chunk) -> future<> {
+            for (const auto& record : chunk.records()) {
+                co_await fn(record);
+            }
+        });
+    }
+
+    struct recovery_stats {
+        // The records of a tablet that is not on this shard, which are dropped.
+        uint64_t dropped_records{0};
+        // The full segments that fit no single compaction group of this shard. Their records are
+        // separated one by one.
+        uint64_t separated_segments{0};
+    };
+
+    // Indexes the records of a segment received from another node, and places the segment.
+    future<> adopt_streamed_segment(recovery_catalog&, log_segment_id);
+
+    using needs_separation = bool_class<class needs_separation_tag>;
+
+    // Gives a full segment that holds a record of an index back to its compaction group. `info` is
+    // the segment info of the first chunk of the segment, which the scan of the segment returns.
+    // Returns needs_separation::yes when the records of the segment must be separated instead: the
+    // segment is mixed, or it is full and fits no single group.
+    needs_separation place_recovered_segment(recovery_catalog&, log_segment_id, const segment_info& info, recovery_stats&);
+
+    // Separates the records of the segments that recovery listed in `_recovered`.
+    future<> separate_recovered_segments();
+
+    // Writes the live records of the segment through the separator of the group of each record.
+    future<> separate_segment_records(recovery_catalog&, log_segment_id, recovery_stats&);
+
+    using index_resolver = segment_manager::index_resolver;
+
+    // Returns a resolver that gives the index of the table that a record belongs to, or nullptr
+    // if the record does not belong to a table or compaction group of this shard.
+    static index_resolver make_index_resolver(recovery_catalog&, recovery_stats& stats);
+
+    struct rebuild_index_result {
+        // The segment info of the first chunk of each scanned segment, by segment id. A segment
+        // with no valid chunk has no segment info.
+        utils::chunked_vector<std::optional<segment_info>> segment_infos;
+        segment_sequence max_segment_seq{0};
+    };
+
+    // Scans every segment below segment_count into the indexes the resolver names, the way
+    // recovery does.
+    future<rebuild_index_result> rebuild_index(uint64_t segment_count, const index_resolver&);
+
+    // Scans one segment into the resolver's indexes. `cmp` decides between two records of the same
+    // key.
+    future<> index_segment_records(log_segment_id, const primary_index::entry_cmp_fn& cmp, const index_resolver&);
+
+    future<> rebuild_index_from_disk(index_resolver resolve) {
+        co_await rebuild_index(_file_mgr.allocated_file_count() * _geometry.segments_per_file(), resolve);
+    }
+
+    compaction_manager& get_compaction_manager() noexcept {
+        return _compaction_mgr;
+    }
+
+    const compaction_manager& get_compaction_manager() const noexcept {
+        return _compaction_mgr;
+    }
+
+    uint64_t get_segment_size() const noexcept {
+        return _cfg.segment_size;
+    }
+
+    sstring get_segment_file_path(log_segment_id segment_id) const {
+        return sstring(_file_mgr.file_path(_geometry.position_of(segment_id).file_id).native());
+    }
+
+    future<> discard_segments(logstor_group&);
+
+    size_t get_memory_usage() const noexcept {
+        return _segment_descs.capacity() * sizeof(segment_descriptor)
+                + _compaction_buffer_pool.memory_usage()
+                + _separator_buffer_pool.memory_usage();
+    }
+
+    uint64_t get_disk_usage() const noexcept {
+        return _file_mgr.allocated_file_count() * _cfg.file_size;
+    }
+
+    uint64_t get_segment_bytes_in_use() const noexcept {
+        return segments_in_use() * _cfg.segment_size;
+    }
+
+    uint64_t get_space_on_disk() const noexcept {
+        return _cfg.sparse_files ? get_segment_bytes_in_use() : get_disk_usage();
+    }
+
+    shard_segment_totals& shard_segment_stats() noexcept {
+        return _segment_stats;
+    }
+
+    const shard_segment_totals& shard_segment_stats() const noexcept {
+        return _segment_stats;
+    }
+
+    future<owned_write_buffer> allocate_separator_buffer() {
+        return _separator_buffer_pool.allocate(_separator_buffer_abort);
+    }
+
+    void update_group_count(size_t group_count) {
+        _separator_buffer_pool.set_capacity(group_count + separator_flush_reserve);
+    }
+
+    future<> await_pending_writes() {
+        return _writes_phaser.advance_and_await();
+    }
+
+    future<utils::chunked_vector<segment_snapshot>> make_snapshot(logstor_group&);
+
+    future<seastar::input_stream<char>> create_segment_input_stream(log_segment_id segment_id, const seastar::file_input_stream_options& opts);
+    future<std::unique_ptr<segment_stream_sink>> create_segment_output_stream(recovery_catalog&);
+
+    uint64_t allocatable_new_segment_count() const noexcept {
+        return _next_new_segment_id < _geometry.segment_count() ? _geometry.segment_count() - _next_new_segment_id : 0;
+    }
+
+    uint64_t available_segment_count() const noexcept {
+        return static_cast<uint64_t>(_free_segments.size()) + static_cast<uint64_t>(_segment_pool.size()) + allocatable_new_segment_count();
+    }
+
+    // The segments on disk: the configured segments, and the segments in the files from an earlier,
+    // larger configuration that recovery kept.
+    uint64_t actual_max_segments() const noexcept {
+        return std::max(_geometry.segment_count(), _file_mgr.allocated_file_count() * _geometry.segments_per_file());
+    }
+
+    // The segments holding records: the ones the compaction groups own, the one being written and
+    // the ones a read still refers to. The rest of the segments are free for the next write.
+    uint64_t segments_in_use() const noexcept {
+        return actual_max_segments() - available_segment_count();
+    }
+
+    uint64_t available_segment_count(write_source src) const noexcept {
+        return static_cast<uint64_t>(_free_segments.size()) + static_cast<uint64_t>(_segment_pool.available_segment_count(src)) + allocatable_new_segment_count();
+    }
+
+private:
+
+    future<> replenish_reserve();
+    // Returns an empty pointer if the replenisher must stop while it waits for a free segment.
+    future<seg_ptr> allocate_segment();
+    // Returns true if the segment can be opened without a wait for the format of its file.
+    bool is_segment_ready(log_segment_id);
+
+    future<> request_segment_switch();
+    future<> switch_active_segment();
+    segment_sequence allocate_segment_seq() noexcept {
+        return _next_segment_seq++;
+    }
+    future<> run_separator_fiber();
+
+    future<> write_to_separator(std::vector<separator_record>&, segment_position chunk_position, segment_ref, segment_sequence);
+
+    // The segment info of the first chunk of the segment, or nothing if its headers are not valid.
+    future<std::optional<segment_info>> read_segment_info(log_segment_id);
+
+    // Opens the segment with a read buffer of `buffer_size`, calls `fn` with the stream, and closes
+    // the stream on every way out.
+    template <typename Func>
+        requires std::invocable<Func&, seastar::input_stream<char>&>
+    futurize_t<std::invoke_result_t<Func&, seastar::input_stream<char>&>>
+    with_segment_input_stream(log_segment_id segment_id, size_t buffer_size, Func fn);
+
+    segment_ref make_segment_ref(log_segment_id seg_id) {
+        auto& desc = get_segment_descriptor(seg_id);
+        ++desc.ref_count;
+
+        return segment_ref(seg_id,
+            [this, seg_id] {
+                auto& desc = get_segment_descriptor(seg_id);
+                if (--desc.ref_count == 0 && !desc.kept) {
+                    free_segment(seg_id);
+                }
+            },
+            [this, seg_id] {
+                auto& desc = get_segment_descriptor(seg_id);
+                // Compaction and split free the segments of a group without a check of the mark.
+                if (desc.owner) {
+                    on_fatal_internal_error(logstor_logger, fmt::format("Keeping {}, which a compaction group owns", seg_id));
+                }
+                if (desc.kept) {
+                    return;
+                }
+                desc.kept = true;
+                ++_stats.kept_segments;
+                logstor_logger.log(log_level::warn, kept_segment_rate_limit,
+                        "Cannot free {} until the node restarts, because records in it can still be needed", seg_id);
+            }
+        );
+    }
+
+    future<seg_ptr> get_segment(write_source src, abort_source* as = nullptr) {
+        if (src != write_source::compaction && _segment_pool.available_segment_count(src) == 0) {
+            _compaction_mgr.notify_segment_wait();
+        }
+        seg_ptr seg = co_await _segment_pool.get_segment(src, as);
+        _replenisher_wakeup.signal();
+        auto& desc = get_segment_descriptor(seg->id());
+        desc.seq = allocate_segment_seq();
+        seg->start(make_segment_ref(seg->id()), desc.seq);
+        co_return seg;
+    }
+
+    void free_segment(log_segment_id) noexcept;
+
+    segment_descriptor& get_segment_descriptor(log_segment_id segment_id) noexcept {
+        return _segment_descs[segment_id.value];
+    }
+
+    segment_descriptor& get_segment_descriptor(record_location loc) noexcept {
+        return _segment_descs[loc.segment.value];
+    }
+
+    log_segment_id desc_to_segment_id(const segment_descriptor& desc) const noexcept {
+        uint64_t index = &desc - &_segment_descs[0];
+        return log_segment_id(index);
+    }
+
+    friend class compaction_manager_impl;
+    friend struct compaction_buffer;
+    friend class compaction_input_releaser;
+    friend class segment_stream_sink_impl;
+};
+
+future<> compaction_manager_impl::start() {
+    _driver.start({
+        .segment_count = _sm._geometry.segment_count(),
+    });
+    co_return;
+}
+
+compaction_driver::shard_sample compaction_manager_impl::sample() const noexcept {
+    return compaction_driver::shard_sample{
+        .available_segments = _sm.available_segment_count(write_source::normal_write),
+        .utilization = _sm._segment_stats.stats().utilization,
+        .set_changes = _sm._segment_stats.set_changes(),
+    };
+}
+
+compaction_manager_impl::group_compaction_state& compaction_manager_impl::get_group_state(logstor_group& cg) {
+    auto it = _groups.find(&cg);
+    if (it == _groups.end()) {
+        on_internal_error(logstor_logger, format("compaction_state for logstor group {} [{}] does not exist", cg.table_id(), fmt::ptr(&cg)));
+    }
+    return *it->second;
+}
+
+compaction_manager_impl::group_compaction_state* compaction_manager_impl::find_group_state(logstor_group& cg) noexcept {
+    auto it = _groups.find(&cg);
+    return it != _groups.end() ? it->second.get() : nullptr;
+}
+
+void compaction_manager_impl::add(logstor_group& cg) {
+    auto [it, inserted] = _groups.try_emplace(&cg, std::make_unique<group_compaction_state>());
+    if (!inserted) {
+        on_internal_error(logstor_logger, format("compaction_state for logstor group {} [{}] already exists", cg.table_id(), fmt::ptr(&cg)));
+    }
+    // A group that is not registered here can neither be flushed by flush_all_separator_buffers()
+    // nor accounted for in the separator buffer pool, so registering it is what makes it a group
+    // the separator may write to.
+    cg.enable_separator_writes();
+    _sm.update_group_count(_groups.size());
+}
+
+future<owned_write_buffer> compaction_manager_impl::allocate_separator_buffer() {
+    return _sm.allocate_separator_buffer();
+}
+
+static file_manager_config make_file_manager_config(const segment_manager_config& config, const segment_geometry& geometry) {
+    return file_manager_config{
+        .base_dir = config.base_dir,
+        .shard = this_shard_id(),
+        .file_size = config.file_size,
+        .file_count = geometry.file_count(),
+        // The format of a file is background work of the store, not of a write.
+        .format_sg = config.compaction_sg,
+        .format_on_startup = config.format_on_startup,
+        .sparse_files = config.sparse_files,
+        .format_retry_interval = config.format_retry_interval,
+    };
+}
+
+// The writes and the separator do not take the last compaction_segment_reserve segments of the
+// segment pool, so on a disk of fewer than min_disk_segment_count segments, the first write could not
+// be copied to its group.
+static segment_geometry checked_geometry(const segment_manager_config& config) {
+    segment_geometry geometry(config.segment_size, config.file_size, config.disk_size);
+    if (geometry.segment_count() < min_disk_segment_count) {
+        throw exceptions::configuration_exception(fmt::format("Disk size {} holds {} segments of size {}, but it must hold at least {}, {} more than logstor reserves for compaction",
+                config.disk_size, geometry.segment_count(), config.segment_size, min_disk_segment_count,
+                min_disk_segment_count - compaction_segment_reserve));
+    }
+    return geometry;
+}
+
+segment_manager_impl::segment_manager_impl(segment_manager_config config)
+    : _geometry(checked_geometry(config))
+    , _file_mgr(make_file_manager_config(config, _geometry))
+    , _compaction_mgr(*this, compaction_manager_impl::compaction_config{
+            .compaction_enabled = config.compaction_enabled,
+            .compaction_space_floor = config.compaction_space_floor,
+            .compaction_utilization_threshold = config.compaction_utilization_threshold,
+            .compaction_min_utilization_threshold = config.compaction_min_utilization_threshold,
+            .compaction_sg = config.compaction_sg,
+            .compaction_static_shares = config.compaction_static_shares,
+            .compaction_max_shares = config.compaction_max_shares,
+            .separator_sg = config.separator_sg,
+            .split_compaction_sg = config.split_compaction_sg
+        })
+    , _cfg(config)
+    , _segment_descs(static_cast<size_t>(_geometry.segment_count()))
+    , _segment_pool(segment_pool_size, compaction_segment_reserve)
+    // Compaction concurrency is limited by buffer availability. Normal compaction
+    // uses one buffer; split compaction allocates two buffers. The buffers are built up front and
+    // all of them are kept, so that a compaction never waits for memory to build one.
+    , _compaction_buffer_pool(write_buffer_pool::config{
+            .capacity = max_compaction_parallelism,
+            .buffer_size = config.segment_size,
+            .preallocate = max_compaction_parallelism,
+            .max_cached = max_compaction_parallelism,
+      })
+    // One buffer per compaction group, plus a reserve for the flushes in flight - see
+    // separator_flush_reserve. The capacity follows the group count, and the buffers are built at
+    // the point of use, so a group that is not being separated into holds no memory at all.
+    , _separator_buffer_pool(write_buffer_pool::config{
+            .capacity = separator_flush_reserve,
+            .buffer_size = config.segment_size,
+            .preallocate = 0,
+            .max_cached = separator_flush_reserve,
+      })
+    , _separator_task_queue(separator_queue_depth)
+    {
+
+    // The free space of a segment is bucketed by segment_descriptor_hist, which indexes a
+    // fixed-size bucket array without checking its bounds. A segment larger than the histogram's
+    // maximum would compute an out of range bucket for a fully free segment.
+    if (config.segment_size > segment_descriptor_hist_options.max_size) {
+        throw exceptions::configuration_exception(fmt::format("Segment size {} must be less than or equal to {}",
+                config.segment_size, segment_descriptor_hist_options.max_size));
+    }
+
+    _free_segments.reserve(static_cast<size_t>(_geometry.segment_count()));
+
+    namespace sm = seastar::metrics;
+
+    _metrics.add_group("logstor_sm", {
+        sm::make_gauge("segments_in_use", [this] { return segments_in_use(); },
+                       sm::description("Counts number of segments currently in use.")),
+        sm::make_gauge("free_segments", [this] { return available_segment_count(); },
+                       sm::description("Counts number of free segments currently available.")),
+        sm::make_gauge("live_record_bytes", [this] { return _stats.live_record_bytes; },
+                       sm::description("Counts the durable live record bytes currently referenced by the primary index.")),
+        sm::make_gauge("live_record_count", [this] { return _stats.live_record_count; },
+                   sm::description("Counts the durable live records currently referenced by the primary index.")),
+        sm::make_gauge("segment_pool_size", [this] { return _segment_pool.size(); },
+                       sm::description("Counts number of segments in the segment pool.")),
+        sm::make_counter("segment_pool_segments_put", _segment_pool.get_stats().segments_put,
+                       sm::description("Counts number of segments returned to the segment pool.")),
+        sm::make_counter("segment_pool_normal_segments_get", _segment_pool.get_stats().segments_get[static_cast<size_t>(write_source::normal_write)],
+                       sm::description("Counts number of segments taken from the segment pool for normal writes.")),
+        sm::make_counter("segment_pool_compaction_segments_get", _segment_pool.get_stats().segments_get[static_cast<size_t>(write_source::compaction)],
+                       sm::description("Counts number of segments taken from the segment pool for compaction.")),
+        sm::make_counter("segment_pool_separator_segments_get", _segment_pool.get_stats().segments_get[static_cast<size_t>(write_source::separator)],
+                       sm::description("Counts number of segments taken from the segment pool for separator writes.")),
+        sm::make_counter("segment_pool_normal_segments_wait", _segment_pool.get_stats().normal_segments_wait,
+                       sm::description("Counts number of times normal writes had to wait for a segment to become available in the segment pool.")),
+        sm::make_counter("bytes_written", _stats.bytes_written[static_cast<size_t>(write_source::normal_write)],
+                       sm::description("Counts number of bytes written to the disk.")),
+        sm::make_counter("data_bytes_written", _stats.data_bytes_written[static_cast<size_t>(write_source::normal_write)],
+                       sm::description("Counts number of data bytes written to the disk.")),
+        sm::make_counter("write_failures", _stats.write_failures,
+                       sm::description("Counts number of write failures when appending to a logstor segment.")),
+        sm::make_counter("bytes_read", _stats.bytes_read,
+                       sm::description("Counts number of bytes read from the disk.")),
+        sm::make_counter("data_bytes_read", _stats.data_bytes_read,
+                       sm::description("Counts the record bytes that the reads of records return, without the alignment of the disk reads.")),
+        sm::make_counter("bytes_freed", _stats.bytes_freed,
+                       sm::description("Counts number of data bytes freed.")),
+        sm::make_counter("segments_allocated", _stats.segments_allocated,
+                       sm::description("Counts number of segments allocated.")),
+        sm::make_counter("segment_allocation_failures", _stats.segment_allocation_failures,
+                       sm::description("Counts the failed attempts to allocate a segment for the segment pool.")),
+        sm::make_counter("segments_freed", _stats.segments_freed,
+                       sm::description("Counts number of segments freed.")),
+        sm::make_gauge("disk_usage", [this] { return get_disk_usage(); },
+                       sm::description("Total disk usage.")),
+        sm::make_gauge("owned_segments_live_record_bytes", [this] { return _segment_stats.stats().live_record_bytes; },
+                       sm::description("Record bytes of the live records in the segments that the compaction groups of this shard own. Dead records use the remaining space of these segments. Compaction frees that space.")),
+        sm::make_histogram("segment_utilization", [this] { return to_metrics_histogram(_segment_stats.stats(), _cfg.segment_size); },
+                       sm::description("Distribution by utilization of the segments that the compaction groups of this shard own. The utilization of a segment is the record bytes of its live records divided by the segment size.")),
+        sm::make_gauge("dead_segments", [this] { return _segment_stats.stats().dead_segments; },
+                       sm::description("Number of segments that the compaction groups of this shard own and that hold no live records. Compaction frees them without a minimum batch.")),
+        sm::make_counter("compaction_bytes_written", _stats.bytes_written[static_cast<size_t>(write_source::compaction)],
+                       sm::description("Counts number of bytes written to the disk by compaction.")),
+        sm::make_counter("compaction_data_bytes_written", _stats.data_bytes_written[static_cast<size_t>(write_source::compaction)],
+                       sm::description("Counts number of data bytes written to the disk by compaction.")),
+        sm::make_counter("compaction_segments_in", _compaction_mgr.get_stats().segments_in,
+                       sm::description("Counts number of input segments compacted.")),
+        sm::make_counter("compaction_segments_out", _compaction_mgr.get_stats().segments_out,
+                       sm::description("Counts number of output segments written by compaction.")),
+        sm::make_gauge("compaction_utilization_threshold", [this] { return _compaction_mgr.driver().rate_controller().utilization_threshold(); },
+                       sm::description("Highest fraction of live data at which a segment is a candidate for compaction now. It is logstor_compaction_utilization_threshold at the anchor, increases to 1 below the anchor, and decreases to logstor_compaction_min_utilization_threshold above it.")),
+        sm::make_gauge("compaction_automatic_jobs_in_flight", [this] { return _compaction_mgr.driver().jobs_in_flight(); },
+                       sm::description("Number of automatic compaction jobs that run now.")),
+        sm::make_counter("compaction_records_skipped", _compaction_mgr.get_stats().records_skipped,
+                       sm::description("Counts number of records skipped during compaction.")),
+        sm::make_counter("compaction_records_rewritten", _compaction_mgr.get_stats().records_rewritten,
+                       sm::description("Counts number of records rewritten during compaction.")),
+        sm::make_gauge("compaction_buffers_in_use", [this] { return _compaction_buffer_pool.used_buffer_count(); },
+                       sm::description("Counts number of write buffers currently held by compaction. The pool size is the cap on concurrent compactions.")),
+        sm::make_counter("compaction_buffer_allocation_waits", _compaction_buffer_pool.get_stats().allocation_waits,
+                       sm::description("Counts number of times a compaction had to wait for a write buffer to become available.")),
+        sm::make_counter("compaction_buffers_dropped", _compaction_buffer_pool.get_stats().buffers_dropped,
+                       sm::description("Counts number of write buffers permanently removed from the pool after they could not be reclaimed.")),
+        sm::make_counter("compaction_bytes_read", _compaction_mgr.get_stats().bytes_read,
+                        sm::description("Counts number of bytes read by compaction.")),
+        sm::make_counter("compaction_failures", _compaction_mgr.get_stats().failures,
+                       sm::description("Counts number of logstor compaction failures.")),
+        sm::make_counter("compaction_batches_refused", _compaction_mgr.driver().stats().batches_refused,
+                       sm::description("Counts the compaction batches that the marginal admission gate refused, because they reclaim much less per byte copied than the best batch of the shard.")),
+        sm::make_counter("separator_bytes_written", _stats.bytes_written[static_cast<size_t>(write_source::separator)],
+                       sm::description("Counts number of bytes written to the separator.")),
+        sm::make_counter("separator_data_bytes_written", _stats.data_bytes_written[static_cast<size_t>(write_source::separator)],
+                       sm::description("Counts number of data bytes written to the separator.")),
+        sm::make_counter("separator_buffer_flushed", _compaction_mgr.get_stats().separator_buffers_flushed,
+                       sm::description("Counts number of times the separator buffer has been flushed.")),
+        sm::make_counter("separator_segments_freed", _compaction_mgr.get_stats().separator_segments_freed,
+                       sm::description("Counts number of segments freed by the separator.")),
+        sm::make_counter("separator_flush_failures", _compaction_mgr.get_stats().separator_flush_failures,
+                       sm::description("Counts number of logstor separator flush failures.")),
+        sm::make_counter("separator_task_failures", _stats.separator_task_failures,
+                       sm::description("Counts number of logstor separator task failures.")),
+        sm::make_gauge("separator_buffers_in_use", [this] { return _separator_buffer_pool.used_buffer_count(); },
+                       sm::description("Counts number of write buffers currently held by the separator, one per compaction group that has records to separate plus one per flush in flight.")),
+        sm::make_gauge("separator_buffers_allocated", [this] { return _separator_buffer_pool.allocated_buffer_count(); },
+                       sm::description("Counts number of write buffers the separator buffer pool holds the memory of, including the ones it keeps for reuse.")),
+        sm::make_gauge("separator_buffer_pool_capacity", [this] { return _separator_buffer_pool.capacity(); },
+                       sm::description("Number of write buffers the separator can hold at once, which follows the number of compaction groups.")),
+        sm::make_counter("separator_buffer_allocation_waits", _separator_buffer_pool.get_stats().allocation_waits,
+                       sm::description("Counts number of times the separator had to wait for a write buffer to become available.")),
+        sm::make_counter("separator_buffers_dropped", _separator_buffer_pool.get_stats().buffers_dropped,
+                       sm::description("Counts number of separator write buffers permanently removed from the pool after they could not be reclaimed.")),
+        sm::make_gauge("kept_segments", _stats.kept_segments,
+                       sm::description("Number of segments that are not freed until the node restarts, because the index can still point into them.")),
+        sm::make_gauge("separator_task_queue_size", [this]() { return _separator_task_queue.size(); },
+                       sm::description("Current number of pending tasks in the separator task queue.")),
+    });
+}
+
+void segment_manager_impl::check_lifecycle(lifecycle expected, std::string_view call) const {
+    if (_lifecycle != expected) [[unlikely]] {
+        auto name = [] (lifecycle l) {
+            switch (l) {
+            case lifecycle::created: return "created";
+            case lifecycle::recovered: return "recovered";
+            case lifecycle::started: return "started";
+            }
+            return "unknown";
+        };
+        on_internal_error(logstor_logger, fmt::format("logstor {} called at stage {}, expected stage {}",
+                call, name(_lifecycle), name(expected)));
+    }
+}
+
+future<> segment_manager_impl::start() {
+    check_lifecycle(lifecycle::recovered, "start()");
+    // A start that fails is not repeated, so the stage changes before the work starts.
+    _lifecycle = lifecycle::started;
+
+    // The replenisher fills the segment pool in the background.
+    _reserve_replenisher = with_scheduling_group(_cfg.compaction_sg, [this] {
+        return replenish_reserve();
+    });
+
+    co_await _compaction_mgr.start();
+
+    _separator_fiber = with_scheduling_group(_cfg.separator_sg, [this] {
+        return run_separator_fiber();
+    });
+
+    // The start does not take the active segment, and the first write takes it. On a shard that
+    // recovery left with only the compaction reserve free, a segment comes only after compaction
+    // frees one, so a start that waits for a segment can wait for ever.
+    //
+    // The separation below can still wait for ever in the same way, because a separator buffer that
+    // it fills on a shard at the compaction reserve waits for a segment when it flushes. The
+    // separation must move off the start path, to a background fiber that separates the recovered
+    // segments after start() returns.
+    co_await separate_recovered_segments();
+
+    logstor_logger.info("Segment manager started with base directory {}", _cfg.base_dir.string());
+}
+
+future<> segment_manager_impl::stop() {
+    if (_async_gate.is_closed()) {
+        co_return;
+    }
+    logstor_logger.info("Stopping segment manager");
+
+    // stop admitting new writes and external operations
+    co_await _async_gate.close();
+
+    // let accepted writes finish and be written to separator buffer
+    co_await _writes_phaser.advance_and_await();
+
+    // abort separator task queue and fiber. it should be drained at this point since all tasks hold the write phaser.
+    logstor_logger.debug("Stopping separator fiber and flushing separator buffers");
+    _separator_task_queue.abort(std::make_exception_ptr(seastar::abort_requested_exception()));
+    // Only the flushes below can hand a buffer back now, and they need none, so a separator write
+    // that is waiting for one would hold up the fiber until a flush it cannot trigger completes.
+    _separator_buffer_abort.request_abort();
+    co_await std::move(_separator_fiber).handle_exception([] (std::exception_ptr) {});
+
+    co_await _compaction_mgr.flush_all_separator_buffers(std::nullopt);
+
+    if (_active_segment) {
+        co_await _active_segment->stop();
+    }
+
+    if (_switch_segment_fut) {
+        auto f = co_await coroutine::as_future(_switch_segment_fut->get_future());
+        f.ignore_ready_future();
+    }
+
+    logstor_logger.debug("Stopping compaction manager and buffer pools");
+    co_await _compaction_mgr.stop();
+    co_await _compaction_buffer_pool.stop();
+    co_await _separator_buffer_pool.stop();
+
+    // All the consumers of the segment pool stopped. Stop the producer next, and then the pool.
+    logstor_logger.debug("Stopping reserve replenisher and segment pool");
+    _replenisher_stopping = true;
+    _replenisher_wakeup.signal();
+    co_await std::move(_reserve_replenisher);
+    co_await _segment_pool.stop();
+
+    co_await _file_mgr.stop();
+
+    logstor_logger.info("Segment manager stopped");
+}
+
+future<> segment_manager_impl::run_separator_fiber() {
+    while (true) {
+        separator_task task;
+        try {
+            task = co_await _separator_task_queue.pop_eventually();
+        } catch (seastar::abort_requested_exception&) {
+            co_return;
+        }
+
+        try {
+            co_await write_to_separator(task.records, task.chunk_position, task.keep_guard.ref(), task.seq_num);
+            task.keep_guard.cancel();
+        } catch (...) {
+            ++_stats.separator_task_failures;
+            logstor_logger.debug("Separator task failed: {:t}", std::current_exception());
+        }
+    }
+}
+
+future<> segment_manager_impl::write(mixed_write_buffer& wb) {
+    write_source source = write_source::normal_write;
+    auto holder = _async_gate.hold();
+    auto write_op = _writes_phaser.start();
+    const auto chunk_size = wb.finish();
+
+    if (chunk_size > _cfg.segment_size) {
+        co_await coroutine::return_exception(std::runtime_error(fmt::format("Chunk size {} exceeds segment size {}", chunk_size, _cfg.segment_size)));
+    }
+
+    while (true) {
+        if (!_active_segment) {
+            co_await request_segment_switch();
+            continue;
+        }
+
+        seg_ptr seg = _active_segment;
+        auto seg_holder = seg->hold();
+
+        auto appender = co_await seg->begin_append(chunk_size);
+        if (!appender) {
+            if (_active_segment == seg) {
+                co_await request_segment_switch();
+            }
+            continue;
+        }
+
+        auto seq_num = seg->seq_num();
+
+        const auto chunk = wb.seal(seq_num);
+
+        logstor_logger.trace("Write active segment {} seq {}", seg->id(), seq_num);
+
+        auto append_result = co_await coroutine::as_future(std::move(*appender).append(chunk));
+        if (append_result.failed()) {
+            auto ex = append_result.get_exception();
+            ++_stats.write_failures;
+            co_await wb.abort_writes(ex);
+            co_await coroutine::return_exception_ptr(std::move(ex));
+        }
+        auto pos = append_result.get();
+
+        // The index points into the chunk after complete_writes(), so nothing may free the segment
+        // until the separator fiber writes the records of the chunk.
+        segment_keep_guard keep_guard(seg->ref());
+
+        _stats.bytes_written[static_cast<size_t>(source)] += chunk.size();
+        _stats.data_bytes_written[static_cast<size_t>(source)] += wb.record_bytes();
+
+        // complete all buffered writes with their individual locations and wait
+        // for them to be updated in the index.
+        co_await wb.complete_writes(pos);
+
+        auto records = wb.take_separator_records();
+        if (records.empty()) {
+            keep_guard.cancel();
+            break;
+        }
+        co_await with_semaphore(_separator_enqueue_sem, 1, [&] {
+            return _separator_task_queue.push_eventually(separator_task{
+                .records = std::move(records),
+                .chunk_position = pos,
+                .keep_guard = std::move(keep_guard),
+                .seq_num = seq_num,
+                .write_op = std::move(write_op),
+            });
+        });
+        break;
+    }
+}
+
+future<> segment_manager_impl::write_full_segment(full_write_buffer& wb, logstor_group& cg, write_source source, abort_source* as) {
+    const auto chunk_size = wb.finish();
+
+    if (chunk_size > _cfg.segment_size) {
+        co_await coroutine::return_exception(std::runtime_error(fmt::format("Chunk size {} exceeds segment size {}", chunk_size, _cfg.segment_size)));
+    }
+
+    auto seg = co_await get_segment(source, as);
+    logstor_logger.trace("Write full segment {} seq {} from {}", seg->id(), seg->seq_num(), write_source_to_string(source));
+
+    const auto chunk = wb.seal(seg->seq_num(), cg.table_id());
+
+    auto append_result = co_await coroutine::as_future(seg->append(chunk));
+    if (append_result.failed()) {
+        auto ex = append_result.get_exception();
+        ++_stats.write_failures;
+        co_await wb.abort_writes(ex);
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
+    auto pos = append_result.get();
+
+    _stats.bytes_written[static_cast<size_t>(source)] += chunk.size();
+    _stats.data_bytes_written[static_cast<size_t>(source)] += wb.record_bytes();
+
+    // The index already points into this segment, so if the group cannot take the segment, the
+    // guard keeps the segment.
+    segment_keep_guard keep_guard(seg->ref());
+
+    co_await wb.complete_writes(pos);
+    co_await seg->stop();
+
+    // add the segment after all index updates are completed.
+    auto& desc = get_segment_descriptor(seg->id());
+    cg.add_logstor_segment(desc);
+    keep_guard.cancel();
+}
+
+void segment_manager_impl::on_add_record(record_location location) noexcept {
+    auto& desc = get_segment_descriptor(location);
+    // A segment is handed to a compaction group only once it has been written and sealed, which is
+    // what lets the group count its live bytes once, when it takes it. Writing into a segment a
+    // group already owns would leave those bytes out of that count, and take it below zero when
+    // they are freed, so this is a correctness bug rather than a lost statistic.
+    if (desc.owner) {
+        on_fatal_internal_error(logstor_logger, format("adding a record to segment {}, which a compaction group already owns", location.segment));
+    }
+    desc.on_write(location);
+    _stats.live_record_bytes += location.size;
+    _stats.live_record_count++;
+}
+
+void segment_manager_impl::on_free_record(record_location location) noexcept {
+    auto& desc = get_segment_descriptor(location);
+    desc.on_free(location);
+    _stats.live_record_bytes -= location.size;
+    _stats.live_record_count--;
+    if (desc.owner) {
+        desc.owner->update_segment(desc, location.size);
+    }
+    _stats.bytes_freed += location.size;
+}
+
+void segment_manager_impl::on_move_record(record_location from, record_location to) noexcept {
+    auto& from_desc = get_segment_descriptor(from);
+    auto& to_desc = get_segment_descriptor(to);
+    if (to_desc.owner) {
+        on_fatal_internal_error(logstor_logger, format("moving a record to segment {}, which a compaction group already owns", to.segment));
+    }
+    from_desc.on_free(from);
+    if (from_desc.owner) {
+        from_desc.owner->update_segment(from_desc, from.size);
+    }
+    to_desc.on_write(to);
+    _stats.live_record_bytes += to.size;
+    _stats.live_record_bytes -= from.size;
+}
+
+future<log_record> segment_manager_impl::read(record_location location) noexcept {
+  try {
+    auto holder = _async_gate.hold();
+
+    if (location.offset + location.size > _cfg.segment_size) [[unlikely]] {
+        return make_exception_future<log_record>(std::runtime_error(fmt::format(
+            "Read beyond end of segment {}: offset {} + size {} > segment size {}",
+            location.segment, location.offset, location.size, _cfg.segment_size)));
+    }
+
+    auto [file_id, offset] = _geometry.position_of(location);
+    auto file = _file_mgr.get_open_file(file_id);
+
+    // A direct read must start and end at the disk alignment of the file, so the read takes the
+    // aligned range that holds the record frame.
+    const uint64_t alignment = file.disk_read_dma_alignment();
+    const uint64_t aligned_offset = align_down(offset, alignment);
+    const size_t front = offset - aligned_offset;
+    const size_t aligned_size = align_up(front + location.size, alignment);
+    auto buf = temporary_buffer<char>::aligned(file.memory_dma_alignment(), aligned_size);
+    auto read = file.dma_read(aligned_offset, buf.get_write(), aligned_size);
+
+    auto parse_record = [this, location] (const temporary_buffer<char>& buf) {
+        if (buf.size() < location.size) [[unlikely]] {
+            return make_exception_future<log_record>(std::runtime_error(fmt::format(
+                "Short read of segment {}: got {} bytes of the {} asked for at offset {}",
+                location.segment, buf.size(), location.size, location.offset)));
+        }
+        _stats.data_bytes_read += location.size;
+        auto frame = simple_memory_input_stream(buf.begin(), location.size);
+        return make_ready_future<log_record>(ondisk::read_record_frame(frame));
+    };
+
+    return read.then([this, location, offset, front, parse_record, file = std::move(file), buf = std::move(buf),
+            holder = std::move(holder)] (size_t size) mutable {
+        _stats.bytes_read += size;
+        if (size < front + location.size || utils::get_local_injector().enter("logstor_read_short")) [[unlikely]] {
+            // A short read can occur before the end of the file, and dma_read_bulk() reads again
+            // until it has all the bytes or gets to the end of the file.
+            auto reread = file.dma_read_bulk<char>(offset, location.size);
+            return reread.then([this, front, parse_record, file, holder = std::move(holder)] (temporary_buffer<char> buf) {
+                // dma_read_bulk() returns the bytes after `front` that it read, so its last disk read
+                // covered `front` and the bytes of `buf`.
+                // The disk reads that dma_read_bulk() retried before its last read are not counted.
+                _stats.bytes_read += buf.empty() ? 0 : front + buf.size();
+                return parse_record(buf);
+            });
+        }
+        buf.trim_front(front);
+        return parse_record(buf);
+    });
+  } catch (...) {
+    return current_exception_as_future<log_record>();
+  }
+}
+
+future<> segment_manager_impl::request_segment_switch() {
+    if (!_switch_segment_fut) {
+        auto f = switch_active_segment();
+        if (f.available()) {
+            f.get();
+            co_return;
+        }
+        _switch_segment_fut.emplace(f.discard_result().finally([this] {
+            _switch_segment_fut.reset();
+        }));
+    }
+    co_await _switch_segment_fut->get_future();
+}
+
+future<> segment_manager_impl::switch_active_segment() {
+    auto new_seg = co_await get_segment(write_source::normal_write);
+
+    auto old_seg = std::exchange(_active_segment, std::move(new_seg));
+
+    if (old_seg) {
+        // close old segment in background
+        (void)old_seg->stop().finally([old_seg] {}).handle_exception([] (std::exception_ptr) {});
+    }
+
+    // trigger separator flush for separator buffers that hold old segments
+    auto u = std::max<size_t>(1, _geometry.segment_count() / 100);
+    if (_next_segment_seq.value % u == 0 && _next_segment_seq.value > 5*u) {
+        (void)_compaction_mgr.flush_all_separator_buffers(segment_sequence(_next_segment_seq.value - 5*u)).handle_exception([] (std::exception_ptr) {});
+    }
+
+    logstor_logger.trace("Switched active segment to {} seq {}", _active_segment->id(), _active_segment->seq_num());
+}
+
+// Allocates segments into the pool until the replenisher must stop. At a stop, the allocation in
+// progress completes, and no new one starts.
+future<> segment_manager_impl::replenish_reserve() {
+    while (true) {
+        co_await _replenisher_wakeup.wait([this] { return _replenisher_stopping || !_segment_pool.full(); });
+        if (_replenisher_stopping) {
+            break;
+        }
+
+        auto seg_f = co_await coroutine::as_future(allocate_segment());
+        if (seg_f.failed()) {
+            auto ex = seg_f.get_exception();
+            ++_stats.segment_allocation_failures;
+            static thread_local logger::rate_limit replenish_failure_rate_limit(std::chrono::seconds(10));
+            logstor_logger.log(log_level::warn, replenish_failure_rate_limit, "Cannot allocate a segment for the segment pool: {:t}. Trying again", ex);
+            _segment_pool.fail_waiters(std::move(ex));
+            // The timeout is the usual result, so the wait does not throw it.
+            auto wait_f = co_await coroutine::as_future(_replenisher_wakeup.wait(std::chrono::seconds(1), [this] {
+                return _replenisher_stopping;
+            }));
+            wait_f.ignore_ready_future();
+            continue;
+        }
+
+        auto seg = seg_f.get();
+        if (!seg) {
+            break;
+        }
+        _segment_pool.put(std::move(seg));
+    }
+
+    logstor_logger.debug("Reserve replenisher stopped");
+}
+
+bool segment_manager_impl::is_segment_ready(log_segment_id seg_id) {
+    return _file_mgr.check_file_ready_for_new_segment(_geometry.position_of(seg_id).file_id);
+}
+
+future<seg_ptr> segment_manager_impl::allocate_segment() {
+    auto make_segment = [this] (log_segment_id seg_id) -> future<seg_ptr> {
+        utils::get_local_injector().inject("logstor_allocate_segment_fail", [] {
+            throw std::runtime_error("segment allocation failed by injection");
+        });
+
+        auto position = _geometry.position_of(seg_id);
+        auto file = co_await _file_mgr.get_file_for_new_segment(position.file_id);
+        auto seg = make_lw_shared<segment>(seg_id, std::move(file), position.offset, _cfg.segment_size);
+        get_segment_descriptor(seg_id).reset(_cfg.segment_size);
+        _stats.segments_allocated++;
+        co_return std::move(seg);
+    };
+
+    while (true) {
+        // first, allocate all new segments sequentially
+        // Go to the next new segment only after this one is allocated. If the allocation fails,
+        // the next attempt tries the same segment again. A skipped segment can be the first segment
+        // of a file, and then the allocation of the file after it fails. The file of the new segment
+        // can be unavailable for a while, because its format failed or is not done. Then use a free
+        // segment if there is one, so that the store continues with the files it has, and wait for
+        // the format only if there is no free segment.
+        const log_segment_id new_seg_id(_next_new_segment_id);
+        const bool allocate_new = _next_new_segment_id < _geometry.segment_count() && (_free_segments.empty() || is_segment_ready(new_seg_id));
+        if (allocate_new) {
+            auto seg_f = co_await coroutine::as_future(make_segment(new_seg_id));
+            if (!seg_f.failed()) {
+                ++_next_new_segment_id;
+                co_return seg_f.get();
+            }
+            auto ex = seg_f.get_exception();
+            if (_free_segments.empty()) {
+                co_return coroutine::exception(std::move(ex));
+            }
+            static thread_local logger::rate_limit new_segment_failure_rate_limit(std::chrono::seconds(10));
+            logstor_logger.log(log_level::warn, new_segment_failure_rate_limit, "Cannot allocate new segment {}: {}. Using a free segment", new_seg_id, ex);
+        }
+
+        // reuse freed segments
+        if (!_free_segments.empty()) {
+            auto seg_id = _free_segments.front();
+            _free_segments.pop_front();
+            auto seg_f = co_await coroutine::as_future(make_segment(seg_id));
+            if (seg_f.failed()) {
+                _free_segments.push_back(seg_id);
+                co_return coroutine::exception(seg_f.get_exception());
+            }
+            co_return seg_f.get();
+        }
+
+        // No free segment. Compaction can free segments later, so wait and try again.
+        // The timeout is the usual result, so the wait does not throw it.
+        auto f = co_await coroutine::as_future(_replenisher_wakeup.wait(std::chrono::seconds(5), [this] {
+            return _replenisher_stopping || !_free_segments.empty();
+        }));
+        if (f.failed()) {
+            auto ep = f.get_exception();
+            if (!try_catch<seastar::condition_variable_timed_out>(ep)) {
+                co_await coroutine::return_exception_ptr(std::move(ep));
+            }
+        }
+        if (_replenisher_stopping) {
+            co_return nullptr;
+        }
+    }
+}
+
+void segment_manager_impl::free_segment(log_segment_id segment_id) noexcept {
+    // Before freeing a segment, ensure there are no ongoing operations that use
+    // locations in this segment. See for example `await_read_guards`.
+    logstor_logger.trace("Free segment {}", segment_id);
+
+    // This runs on the release path of segment_ref (including from its destructor), so it must
+    // not throw: any of the checks below firing is a correctness bug (freeing a segment that is
+    // still live or still referenced would let it be reallocated and clobber live data), so we
+    // abort unconditionally rather than risk continuing, or a throw escaping a destructor.
+    auto& desc = get_segment_descriptor(segment_id);
+    if (desc.record_bytes(_cfg.segment_size) != 0) {
+        on_fatal_internal_error(logstor_logger, format("Freeing segment {} that has data", segment_id));
+    }
+    if (desc.ref_count != 0) {
+        on_fatal_internal_error(logstor_logger, format("Freeing segment {} with non-zero reference count", segment_id));
+    }
+    if (desc.kept) {
+        on_fatal_internal_error(logstor_logger, fmt::format("Freeing kept {}", segment_id));
+    }
+    if (segment_id.value < _geometry.segment_count()) {
+        // _free_segments is pre-reserved to fit every configured segment (see the constructor), so
+        // this should never grow the vector.
+        _free_segments.push_back(segment_id);
+        _replenisher_wakeup.signal();
+    }
+
+    _stats.segments_freed++;
+}
+
+future<> segment_manager_impl::discard_segments(logstor_group& cg) {
+    auto compaction_disable_guard = co_await _compaction_mgr.disable_compaction(cg);
+
+    auto holder = _async_gate.hold();
+
+    auto& ss = cg.logstor_segments();
+
+    // Collect and validate the segments to discard before removing any of them, so that this
+    // cannot fail with a segment already out of the group but not yet freed, which would leak it
+    // and leave its data on disk for recovery to find.
+    // Compaction is the only thing that removes segments from a group and it is disabled here, so
+    // the positions of the first `segment_count` segments stay valid. Segments appended while this runs
+    // are past `segment_count` and are left in the group.
+    const auto segment_count = ss.segment_count();
+    utils::chunked_vector<log_segment_id> segments;
+    segments.reserve(segment_count);
+    for (size_t i = 0; i < segment_count; ++i) {
+        auto& desc = ss.segment_at(i);
+        auto seg_id = desc_to_segment_id(desc);
+
+        // Belonging to the group is the only reference the segment may have left.
+        if (desc.ref_count != 1) {
+            on_internal_error(logstor_logger, format("Discarding segment {} with non-zero reference count", seg_id));
+        }
+
+        // the index should be cleared before discarding segments, so no data should be reachable
+        if (desc.record_bytes(_cfg.segment_size) != 0) {
+            on_internal_error(logstor_logger, format("Discarding segment {} that has data", seg_id));
+        }
+
+        segments.push_back(seg_id);
+        co_await coroutine::maybe_yield();
+    }
+
+    // Removing the segments cannot fail, so every segment taken out of the group below is also
+    // freed further down.
+    for (auto seg_id : segments) {
+        ss.remove_segment(get_segment_descriptor(seg_id));
+        co_await coroutine::maybe_yield();
+    }
+
+    logstor_logger.debug("Discarding {} segments", segments.size());
+
+    // Invalidate the first header block so recovery treats the slot as empty.
+    co_await max_concurrent_for_each(segments, 32, [this] (log_segment_id seg_id) -> future<> {
+        logstor_logger.trace("Discard segment {}", seg_id);
+        auto [file_id, file_offset] = _geometry.position_of(seg_id);
+        // The segments being discarded were written, so their file is allocated.
+        co_await _file_mgr.zero_region(file_id, file_offset, block_alignment);
+        free_segment(seg_id);
+    });
+}
+
+future<std::optional<segment_info>> segment_manager_impl::read_segment_info(log_segment_id segment_id) {
+    return with_segment_input_stream(segment_id, block_alignment, [segment_id] (seastar::input_stream<char>& in) {
+        return read_chunk_info(in, segment_id);
+    });
+}
+
+template <typename Func>
+    requires std::invocable<Func&, seastar::input_stream<char>&>
+futurize_t<std::invoke_result_t<Func&, seastar::input_stream<char>&>>
+segment_manager_impl::with_segment_input_stream(log_segment_id segment_id, size_t buffer_size, Func fn) {
+    auto in = co_await create_segment_input_stream(segment_id, seastar::file_input_stream_options {
+        .buffer_size = buffer_size,
+        .read_ahead = 0,
+    });
+    co_return co_await futurize_invoke(fn, in).finally([&in] {
+        return in.close();
+    });
+}
+
+future<> compaction_manager_impl::submit_group_compaction(logstor_group& cg, std::function<future<>(group_compaction_state&)> op, scheduling_group sg) {
+    while (can_submit_compaction()) {
+        auto* state = find_group_state(cg);
+        if (!state) {
+            co_await coroutine::return_exception(std::runtime_error("logstor group submitted for compaction but it is not registered"));
+        }
+
+        auto completion = state->completion;
+        if (!completion.available()) {
+            auto f = co_await coroutine::as_future(completion.get_future());
+            f.ignore_ready_future();
+            continue;
+        }
+
+        if (state->compaction_disabled_counter > 0) {
+            co_await coroutine::return_exception(std::runtime_error("logstor group submitted for compaction but compaction is disabled"));
+        }
+
+        state->as = {};
+        state->completion = shared_future(with_scheduling_group(sg, [state, op = std::move(op)] {
+            return op(*state);
+        }).handle_exception([this] (std::exception_ptr ep) {
+            ++_stats.failures;
+            logstor_logger.warn("logstor compaction failed: {}", ep);
+            return make_exception_future<>(std::move(ep));
+        }));
+        auto f = co_await coroutine::as_future(state->completion.get_future());
+        _driver.notify_group_idle();
+        co_return co_await std::move(f);
+    }
+
+    co_await coroutine::return_exception(std::runtime_error("logstor compaction submission is closed"));
+}
+
+future<> compaction_manager_impl::submit_normal_compaction(logstor_group& cg, compaction_batch_limits limits) {
+    co_await submit_group_compaction(cg, [this, &cg, limits] (group_compaction_state& state) {
+        return do_compaction(cg, limits, state.as);
+    }, _cfg.compaction_sg);
+}
+
+future<> compaction_manager_impl::submit_split_compaction(logstor_group& src, mutation_writer::classify_by_token_group classifier, split_target_group target_group) {
+    co_await submit_group_compaction(src, [this, &src, classifier = std::move(classifier), target_group = std::move(target_group)] (group_compaction_state& state) mutable {
+        return do_split_compaction(src, std::move(classifier), std::move(target_group), state.as);
+    }, _cfg.split_compaction_sg);
+}
+
+void compaction_manager_impl::submit(logstor_group& cg) {
+    (void)submit_normal_compaction(cg, _driver.explicit_batch_limits()).handle_exception([table_id = cg.table_id()] (std::exception_ptr ep) {
+        logstor_logger.debug("logstor compaction for table {} failed: {}. Ignored", table_id, ep);
+    });
+}
+
+void compaction_manager_impl::on_automatic_compaction_enabled() noexcept {
+    _driver.notify_group_idle();
+}
+
+future<> compaction_manager_impl::stop_ongoing_compactions(logstor_group& cg) {
+    auto reenabler = co_await disable_compaction(cg);
+}
+
+future<> compaction_manager_impl::remove(logstor_group& cg) {
+    auto it = _groups.find(&cg);
+    if (it == _groups.end()) {
+        co_return;
+    }
+
+    auto state = std::move(it->second);
+    _groups.erase(it);
+
+    auto close_result = co_await coroutine::as_future(cg.close_separator());
+    if (close_result.failed()) {
+        logstor_logger.warn("Failed to close the separator of a logstor compaction group: {}",
+                close_result.get_exception());
+    }
+
+    _sm.update_group_count(_groups.size());
+
+    state->as.request_abort();
+    auto f = co_await coroutine::as_future(state->completion.get_future());
+    f.ignore_ready_future();
+}
+
+future<compaction_reenabler> compaction_manager_impl::disable_compaction(logstor_group& cg) {
+    auto* state = find_group_state(cg);
+    if (!state) {
+        // The group was already removed, so no compaction can run on it anymore and there
+        // is nothing to disable. This happens when a group is discarded after it was stopped.
+        co_return compaction_reenabler();
+    }
+
+    auto reenabler = hold_compaction_disabled(cg, *state);
+
+    // Wait for any ongoing compaction to finish before disabling
+    auto f = co_await coroutine::as_future(state->completion.get_future());
+    f.ignore_ready_future();
+
+    co_return reenabler;
+}
+
+compaction_reenabler compaction_manager_impl::disable_compaction_no_wait(logstor_group& cg) {
+    return hold_compaction_disabled(cg, get_group_state(cg));
+}
+
+compaction_reenabler compaction_manager_impl::hold_compaction_disabled(logstor_group& cg, group_compaction_state& state) {
+    ++state.compaction_disabled_counter;
+    return compaction_reenabler([this, &cg] noexcept {
+        // The group can be removed while compaction of it is disabled.
+        auto it = _groups.find(&cg);
+        if (it != _groups.end() && --it->second->compaction_disabled_counter == 0) {
+            _driver.notify_group_idle();
+        }
+    });
+}
+
+future<compaction_driver::ranking>
+compaction_manager_impl::find_top_compaction_candidates(const compaction_batch_limits& limits, size_t max_candidates,
+        compaction_driver::host::group_filter filter) {
+    top_compaction_candidates<compaction_driver::candidate> best_candidates(max_candidates);
+
+    std::vector<logstor_group*> group_snapshot;
+    group_snapshot.reserve(_groups.size());
+    for (const auto& [cg, state] : _groups) {
+        group_snapshot.push_back(cg);
+    }
+
+    for (auto* cg : group_snapshot) {
+        co_await coroutine::maybe_yield();
+
+        auto it = _groups.find(cg);
+        if (it == _groups.end()) {
+            continue;
+        }
+
+        auto& state = *it->second;
+        if (state.running() || state.compaction_disabled_counter > 0 || !filter(*cg)) {
+            continue;
+        }
+
+        auto batch = select_compaction_batch(it->first->logstor_segments(), _sm.get_segment_size(), limits);
+        if (batch) {
+            best_candidates.push(compaction_driver::candidate{.group = it->first, .score = batch->score});
+        }
+    }
+
+    co_return compaction_driver::ranking{
+        .candidates = std::move(best_candidates).take_sorted(),
+    };
+}
+
+bool compaction_manager_impl::can_start(const logstor_group* cg) const noexcept {
+    auto it = _groups.find(cg);
+    return it != _groups.end() && !it->second->running() && it->second->compaction_disabled_counter == 0;
+}
+
+// A single buffer used by compaction for rewriting records into new segments in a single compaction group.
+// `rewrite_record` append a record to the buffer and given it's current location, and
+// when the buffer is flushed it updates the index with the new location.
+// the buffer is flushed when the next record doesn't fit and on close().
+struct compaction_buffer_stats {
+    size_t flush_count{0};
+    size_t records_rewritten{0};
+    size_t records_skipped{0};
+};
+
+struct compaction_buffer {
+    segment_manager_impl& sm;
+    owned_write_buffer buf;
+    logstor_group& cg;
+    abort_source& as;
+    std::vector<future<>> pending_updates;
+
+    // Owned by the compaction, so that it can count what the buffer did also when it fails.
+    compaction_buffer_stats& stats;
+
+    compaction_buffer(segment_manager_impl& sm, owned_write_buffer buf, logstor_group& cg, abort_source& as, compaction_buffer_stats& stats)
+        : sm(sm)
+        , buf(std::move(buf))
+        , cg(cg)
+        , as(as)
+        , stats(stats)
+    {}
+
+    compaction_buffer(compaction_buffer&& o) noexcept
+        : sm(o.sm), buf(std::move(o.buf)), cg(o.cg), as(o.as)
+        , pending_updates(std::move(o.pending_updates)), stats(o.stats) {}
+
+    ~compaction_buffer() {
+        // A compaction that ends without a final flush - because it failed or was aborted - leaves
+        // index updates waiting for a flush that will never happen. close() fails them, so consume
+        // them here to keep them from being reported as ignored.
+        for (auto& update : pending_updates) {
+            (void)std::move(update).handle_exception([] (std::exception_ptr) {});
+        }
+    }
+
+    future<> flush() {
+        if (buf->has_data()) {
+            co_await sm.write_full_segment(*buf, cg, write_source::compaction, &as);
+            stats.flush_count++;
+            logstor_logger.trace("Compaction buffer flushed with {} bytes", buf->record_bytes());
+        }
+        auto updates = std::move(pending_updates);
+        pending_updates.clear();
+        co_await when_all_succeed(updates.begin(), updates.end());
+        co_await buf->close();
+        buf->reset();
+    }
+
+    // Closes the buffer and hands it back to the pool. Run from with_closeable(), so it also runs
+    // for a compaction that failed or was aborted, where the buffer can still hold records that
+    // were never flushed.
+    future<> close() noexcept {
+        co_await buf->abort_writes(std::make_exception_ptr(
+                std::runtime_error("logstor compaction buffer was closed before its records were flushed")));
+        buf.reset();
+    }
+
+    // Rewrite a single live record into this buffer, updating the index atomically.
+    // Returns immediately after queuing the write; caller must co_await close()/flush()
+    // to ensure all pending updates complete.
+    future<> rewrite_record(primary_index& index, record_location read_location, const record_header& header, log_record_bytes_view record_view) {
+        auto* index_ptr = &index;
+        auto key = header.index_key();
+
+        auto writer = log_record_bytes_writer(header, record_view);
+
+        if (!buf->fits(writer)) {
+            co_await flush();
+        }
+
+        auto write_and_update_index = buf->write(std::move(writer)).then_unpack(
+                [this, index_ptr, key = std::move(key), read_location]
+                (record_location new_location, seastar::gate::holder op) {
+            utils::get_local_injector().inject("logstor_compaction_fail_index_update", [] {
+                throw std::runtime_error("compaction index update failed by injection");
+            });
+            if (index_ptr->update_record_location(key, read_location, new_location)) {
+                stats.records_rewritten++;
+            } else {
+                // another write updated this key
+                stats.records_skipped++;
+            }
+        });
+
+        pending_updates.push_back(std::move(write_and_update_index));
+
+        utils::get_local_injector().inject("logstor_compaction_fail_after_rewrite", [] {
+            throw std::runtime_error("compaction failed after rewriting a record by injection");
+        });
+    }
+};
+
+// The two compaction buffers a split compaction rewrites into, one per target group, closed as a
+// unit so that a failure to close one still closes the other.
+struct split_buffer_pair {
+    std::array<compaction_buffer, 2> bufs;
+
+    future<> close() noexcept {
+        auto first = co_await coroutine::as_future(bufs[0].close());
+        co_await bufs[1].close();
+        if (first.failed()) {
+            logstor_logger.error("Failed to close a split compaction buffer: {}", first.get_exception());
+        }
+    }
+};
+
+// Frees each input segment of a compaction as soon as all its live records are in output segments
+// that are written and in the index.
+//
+// An input segment fits in an empty buffer, so the scan of the first input does not flush the buffer
+// of a normal compaction, and the scan of a later one flushes it at most once. So when the buffer
+// takes an output segment, the inputs it freed make up for all the output segments it took before,
+// and it never holds more than one output segment that its freed inputs do not make up for (a freed
+// input that a read still holds returns to the free segments when the read ends). That is one
+// segment of compaction_segment_reserve for every buffer, also when the writes took all the other
+// free segments. A split compaction frees an input segment only when both of its buffers wrote its
+// records, so it can hold more.
+class compaction_input_releaser {
+    // The flush count of each output buffer of a compaction. A normal compaction uses only the first.
+    using flush_counts = std::array<size_t, split_compaction_buffers>;
+
+    segment_manager_impl& _sm;
+    segment_set& _segments;
+    primary_index& _index;
+    // The dead inputs first, which need no scan, and then the others in the order of their scans.
+    std::vector<log_segment_id> _inputs;
+    size_t _dead_count;
+    // _inputs[0, _freed) are freed.
+    size_t _freed = 0;
+    // For each input from _freed on that is dead or whose scan ended, the flush count of each output
+    // buffer at which the records that the scan put in the buffer are written (zero for a dead
+    // input). A flush updates the index before it returns, and the counts are compared only between
+    // scans, so a count that a flush reached means that its records are in the index too.
+    std::deque<flush_counts> _written_at;
+
+    static bool is_written(const flush_counts& written_at, std::span<const compaction_buffer> bufs) noexcept {
+        for (size_t i = 0; i < bufs.size(); ++i) {
+            if (bufs[i].stats.flush_count < written_at[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Frees _inputs[_freed, end), after the reads that use their old locations.
+    future<> free_up_to(size_t end) {
+        if (end == _freed) {
+            co_return;
+        }
+        co_await _index.await_read_guards();
+        for (; _freed < end; ++_freed) {
+            const auto seg_id = _inputs[_freed];
+            logstor_logger.trace("Free segment {} by compaction", seg_id);
+            auto& desc = _sm.get_segment_descriptor(seg_id);
+            _segments.remove_segment(desc);
+            if (desc.ref_count == 0) {
+                _sm.free_segment(seg_id);
+            }
+        }
+    }
+
+public:
+    compaction_input_releaser(segment_manager_impl& sm, segment_set& segments, primary_index& index, std::vector<log_segment_id> inputs)
+        : _sm(sm), _segments(segments), _index(index), _inputs(std::move(inputs))
+    {
+        auto live = std::ranges::partition(_inputs, [this] (log_segment_id seg_id) {
+            return _sm.get_segment_descriptor(seg_id).record_bytes(_sm.get_segment_size()) == 0;
+        });
+        std::ranges::sort(live);
+        _dead_count = _inputs.size() - live.size();
+        _written_at.resize(_dead_count);
+    }
+
+    // The number of inputs freed so far.
+    size_t freed_count() const noexcept {
+        return _freed;
+    }
+
+    // The inputs that hold live records, in the order to scan them.
+    std::span<const log_segment_id> to_scan() const noexcept {
+        return std::span(_inputs).subspan(_dead_count);
+    }
+
+    // Called when the scan of the next input into `bufs` ended. The records that the scan put in a
+    // buffer that has data are written by its next flush, and the ones in a buffer that has no data
+    // are already written.
+    void on_scanned(std::span<const compaction_buffer> bufs) {
+        if (bufs.size() > split_compaction_buffers) {
+            on_internal_error(logstor_logger, fmt::format("A compaction has {} output buffers", bufs.size()));
+        }
+        auto& written_at = _written_at.emplace_back();
+        for (size_t i = 0; i < bufs.size(); ++i) {
+            written_at[i] = bufs[i].stats.flush_count + (bufs[i].buf->has_data() ? 1 : 0);
+        }
+    }
+
+    // Frees the inputs whose records are written: the dead ones, and the scanned ones whose records
+    // the flushes of `bufs` wrote. Called between scans, so that no flush is in progress.
+    future<> free_written(std::span<const compaction_buffer> bufs) {
+        auto end = _freed;
+        while (!_written_at.empty() && is_written(_written_at.front(), bufs)) {
+            _written_at.pop_front();
+            ++end;
+        }
+        co_await free_up_to(end);
+    }
+
+    // Frees the inputs that are not freed yet. Called when the compaction wrote all its records.
+    future<> free_rest() {
+        _written_at.clear();
+        co_await free_up_to(_inputs.size());
+    }
+};
+
+future<> compaction_manager_impl::do_compaction(logstor_group& cg, compaction_batch_limits limits, abort_source& as) {
+    const auto segment_size = _sm.get_segment_size();
+    auto batch = select_compaction_batch(cg.logstor_segments(), segment_size, limits);
+    if (!batch) {
+        co_return;
+    }
+    auto segments = batch->segments
+            | std::views::transform([this] (const segment_descriptor* desc) { return _sm.desc_to_segment_id(*desc); })
+            | std::ranges::to<std::vector<log_segment_id>>();
+
+    logstor_logger.trace("Starting compaction of segments {} of table {}: {} in, {} out, {} reclaimed, efficiency {}",
+            segments, cg.table_id(), batch->score.n_in, batch->score.n_out, batch->score.reclaimed(),
+            batch->score.efficiency(segment_size));
+
+    auto& index = cg.logstor_index();
+    const size_t compaction_segments_in = segments.size();
+    compaction_input_releaser releaser(_sm, cg.logstor_segments(), index, std::move(segments));
+    compaction_buffer_stats cb_stats;
+    // The compaction frees input segments and writes output segments as it goes, so it counts them
+    // also when it fails part way through.
+    auto update_stats = defer([this, &releaser, &cb_stats] () noexcept {
+        _stats.segments_in += releaser.freed_count();
+        _stats.segments_out += cb_stats.flush_count;
+        _stats.records_rewritten += cb_stats.records_rewritten;
+        _stats.records_skipped += cb_stats.records_skipped;
+    });
+
+    // A batch of dead segments has nothing to copy, so it does not take a buffer.
+    if (!releaser.to_scan().empty()) {
+        // with_closeable() returns the buffer to the pool on every way out, including the ones that
+        // throw - a compaction that fails part way through simply discards what it had buffered.
+        co_await with_closeable(
+                compaction_buffer(_sm, co_await _sm._compaction_buffer_pool.allocate(as), cg, as, cb_stats),
+                coroutine::lambda([this, &index, &releaser] (compaction_buffer& cb) -> future<> {
+            const auto bufs = std::span<const compaction_buffer>(&cb, 1);
+            for (auto seg_id : releaser.to_scan()) {
+                co_await releaser.free_written(bufs);
+                co_await _sm.for_each_record(seg_id, [&index, &cb] (const chunk_record& record) {
+                    if (!index.is_record_live(record.header.index_key(), record.location)) {
+                        cb.stats.records_skipped++;
+                        return make_ready_future<>();
+                    }
+                    return cb.rewrite_record(index, record.location, record.header, record.bytes);
+                });
+                _stats.bytes_read += _sm.get_segment_size();
+                releaser.on_scanned(bufs);
+            }
+            co_await releaser.free_written(bufs);
+            co_await cb.flush();
+        }));
+    }
+
+    logstor_logger.debug("Compaction complete: in {} out {}", compaction_segments_in, cb_stats.flush_count);
+
+    co_await utils::get_local_injector().inject("logstor_compaction_wait_before_remove_segments", utils::wait_for_message(std::chrono::seconds{60}));
+    co_await releaser.free_rest();
+}
+
+future<> compaction_manager_impl::do_split_compaction(logstor_group& src, mutation_writer::classify_by_token_group classifier, split_target_group target_group, abort_source& as) {
+    static constexpr size_t batch_size = 32;
+
+    auto& src_segments = src.logstor_segments();
+
+    // the src and target groups both share the table index
+    auto& index = src.logstor_index();
+
+    while (!src_segments.empty() && !as.abort_requested()) {
+        // Collect candidate IDs without yielding to avoid iterator invalidation.
+        std::vector<log_segment_id> candidates;
+        candidates.reserve(batch_size);
+        for (const auto& cand_desc : src_segments.by_free_space()) {
+            candidates.push_back(_sm.desc_to_segment_id(cand_desc));
+            if (candidates.size() == batch_size) {
+                break;
+            }
+        }
+
+        // For each candidate, check whether it already belongs to a single group (fast path)
+        // or straddles the split boundary (slow path).
+        // Fast-path segments are moved to the correct child group immediately.
+        // Slow-path segments are collected into a batch for rewriting.
+        std::vector<log_segment_id> batch;
+        batch.reserve(candidates.size());
+        for (auto cand_seg_id : candidates) {
+            auto cand_info = co_await _sm.read_segment_info(cand_seg_id);
+            if (!cand_info || !std::holds_alternative<segment_info::full>(cand_info->v)) {
+                on_internal_error(logstor_logger, format("Invalid segment header for segment {} during split compaction", cand_seg_id));
+            }
+            auto& cand_seg_info = std::get<segment_info::full>(cand_info->v);
+            if (classifier(cand_seg_info.first_token) == classifier(cand_seg_info.last_token)) {
+                // Fast path: segment already belongs to a single group.
+                // Remove from src and add to the correct child group.
+                logstor_logger.trace("Fast path split segment {} with token range [{}, {}]", cand_seg_id, cand_seg_info.first_token, cand_seg_info.last_token);
+                auto& target = target_group(cand_seg_id, cand_seg_info.first_token, cand_seg_info.last_token);
+                // A target that is the group being split would take the segment straight back, and
+                // the loop would keep handing it the same segment forever.
+                if (&target == &src) {
+                    on_internal_error(logstor_logger, format("Split compaction of segment {} targets the group it is split out of", cand_seg_id));
+                }
+                auto& cand_desc = _sm.get_segment_descriptor(cand_seg_id);
+                src_segments.remove_segment(cand_desc);
+                target.add_logstor_segment(cand_desc);
+            } else {
+                batch.push_back(cand_seg_id);
+            }
+        }
+
+        if (batch.empty()) {
+            continue;
+        }
+
+        // Slow path: rewrite live records from straddling segments into two compaction_buffers
+        // (one per target group). Both buffers write back into src; the next outer loop
+        // iteration will fast-path the resulting single-group segments to the correct child group.
+
+        const size_t batch_segments = batch.size();
+        compaction_input_releaser releaser(_sm, src_segments, index, std::move(batch));
+        auto split_buffers = co_await _sm._compaction_buffer_pool.allocate_many(2, as);
+        std::array<compaction_buffer_stats, 2> split_stats;
+        co_await with_closeable(
+                split_buffer_pair{
+                    compaction_buffer(_sm, std::move(split_buffers[0]), src, as, split_stats[0]),
+                    compaction_buffer(_sm, std::move(split_buffers[1]), src, as, split_stats[1]),
+                },
+                coroutine::lambda([this, &index, &classifier, &releaser] (split_buffer_pair& bufs) -> future<> {
+            const auto out_bufs = std::span<const compaction_buffer>(bufs.bufs);
+            // An input is freed only when both buffers wrote its records. When most of the records
+            // go to one side of the split, the buffer of the other side fills slowly, and the inputs
+            // wait for it while the other buffer takes output segments. When the writes may not take
+            // any more segments, a buffer is therefore flushed part full when the other one flushed
+            // max_split_flush_lead times since its last flush, which frees the inputs that waited
+            // for it. A part-full output segment costs space that the inputs it frees do not always
+            // make up for, so this is not done while segments are free.
+            static constexpr size_t max_split_flush_lead = 3;
+            std::array<size_t, 2> peer_flushes_at_last_flush{};
+            for (auto seg_id : releaser.to_scan()) {
+                co_await releaser.free_written(out_bufs);
+                const std::array flushes_before{bufs.bufs[0].stats.flush_count, bufs.bufs[1].stats.flush_count};
+                co_await _sm.for_each_record(seg_id, [&index, &bufs, &classifier] (const chunk_record& record) {
+                    if (!index.is_record_live(record.header.index_key(), record.location)) {
+                        return make_ready_future<>();
+                    }
+                    auto& cb = bufs.bufs[classifier(record.header.key.token())];
+                    return cb.rewrite_record(index, record.location, record.header, record.bytes);
+                });
+                _stats.bytes_read += _sm.get_segment_size();
+                releaser.on_scanned(out_bufs);
+                for (size_t i = 0; i < bufs.bufs.size(); ++i) {
+                    const auto peer_flushes = bufs.bufs[1 - i].stats.flush_count;
+                    if (bufs.bufs[i].stats.flush_count != flushes_before[i]) {
+                        peer_flushes_at_last_flush[i] = peer_flushes;
+                    } else if (peer_flushes - peer_flushes_at_last_flush[i] >= max_split_flush_lead
+                            && _sm.available_segment_count(write_source::normal_write) == 0) {
+                        co_await bufs.bufs[i].flush();
+                        peer_flushes_at_last_flush[i] = peer_flushes;
+                    }
+                }
+            }
+            co_await releaser.free_written(out_bufs);
+            co_await coroutine::parallel_for_each(bufs.bufs, &compaction_buffer::flush);
+        }));
+
+        logstor_logger.debug("Split compaction: flushed {} times from {} segments",
+                             split_stats[0].flush_count + split_stats[1].flush_count, batch_segments);
+
+        // All records are safely written to new segments in src.
+        co_await releaser.free_rest();
+    }
+}
+
+future<> compaction_manager_impl::flush_all_separator_buffers(std::optional<segment_sequence> seq) {
+    co_await coroutine::parallel_for_each(_groups, [seq] (auto& entry) {
+        return entry.first->flush_separator(seq);
+    });
+}
+
+void separator_index_update::operator()(record_location new_location, seastar::gate::holder) const {
+    index->update_record_location(key, prev_location, new_location);
+}
+
+future<> segment_manager_impl::write_to_separator(std::vector<separator_record>& records, segment_position chunk_position,
+        segment_ref seg_ref, segment_sequence segment_seq_num) {
+    static constexpr size_t separator_group_write_concurrency = 4;
+
+    struct separator_group_records {
+        logstor_group* cg;
+        std::vector<separator_record*> records;
+    };
+
+    std::vector<separator_group_records> groups;
+    groups.reserve(records.size());
+    absl::flat_hash_map<logstor_group*, size_t> group_index;
+    group_index.reserve(records.size());
+
+    for (auto& record : records) {
+        auto [it, inserted] = group_index.emplace(record.target.cg, groups.size());
+        if (inserted) {
+            groups.push_back(separator_group_records{
+                .cg = record.target.cg,
+            });
+        }
+        groups[it->second].records.push_back(&record);
+        co_await coroutine::maybe_yield();
+    }
+
+    co_await seastar::max_concurrent_for_each(groups, separator_group_write_concurrency,
+            [chunk_position, seg_ref, segment_seq_num] (separator_group_records& group) -> future<> {
+        for (auto* record : group.records) {
+            separator_index_update update {
+                .index = &group.cg->logstor_index(),
+                .key = record->writer.record().header.index_key(),
+                .prev_location = record->location(chunk_position),
+            };
+
+            co_await group.cg->write_to_separator(std::move(record->writer), seg_ref, segment_seq_num, std::move(update));
+        }
+    });
+}
+
+future<> compaction_manager_impl::flush_separator_buffer(separator_buffer& buf, logstor_group& cg) {
+    logstor_logger.trace("Flushing separator buffer with {} bytes of records", buf.record_bytes());
+
+    auto flush_result = co_await coroutine::as_future([this, &buf, &cg] () -> future<> {
+        utils::get_local_injector().inject("fail_flush_separator_buffer", []() {
+            throw std::runtime_error("flush_separator_buffer failed by injection");
+        });
+        co_await utils::get_local_injector().inject("logstor_separator_flush_wait",
+                utils::wait_for_message(std::chrono::seconds{60}), false);
+
+        if (!buf.empty()) {
+            co_await with_scheduling_group(_cfg.separator_sg, [&] {
+                return _sm.write_full_segment(*buf.buf, cg, write_source::separator);
+            });
+            _stats.separator_buffers_flushed++;
+        }
+
+        auto updates = std::move(buf.pending_updates);
+        buf.pending_updates.clear();
+        co_await when_all_succeed(updates.begin(), updates.end());
+        co_await buf.close();
+
+        // wait for read operations that use the old locations before freeing the old segments
+        co_await cg.logstor_index().await_read_guards();
+    }());
+
+    if (flush_result.failed()) {
+        auto ep = flush_result.get_exception();
+        ++_stats.separator_flush_failures;
+        logstor_logger.debug("logstor separator flush failure: {}", ep);
+
+        auto abort_result = co_await coroutine::as_future(buf.abort(ep));
+        if (abort_result.failed()) {
+            logstor_logger.warn("logstor separator buffer abort failed after flush failure: {}", abort_result.get_exception());
+        }
+
+        co_await buf.release();
+
+        co_await coroutine::return_exception_ptr(std::move(ep));
+    }
+
+    buf.release_held_segments();
+    co_await buf.release();
+}
+
+// One recovery of the segments of the shard. do_recovery() makes one and runs it. The steps run in
+// the order of run(), and each step starts from the state that the step before it leaves.
+class segment_manager_impl::recovery {
+    segment_manager_impl& _sm;
+    recovery_catalog& _catalog;
+    file_manager::recovery _files;
+    recovery_summary _summary;
+    recovery_stats _stats;
+    segment_sequence _max_segment_seq{0};
+    // The segment info of the first chunk of each found segment, by segment id, which the scan
+    // returns. The placement of the used segments reads it, so it does not read the segments again.
+    utils::chunked_vector<std::optional<segment_info>> _segment_infos;
+    // The count of the files from the first one to the last one that holds a used segment.
+    file_id_t _used_file_count{0};
+
+public:
+    recovery(segment_manager_impl& sm, recovery_catalog& catalog)
+        : _sm(sm)
+        , _catalog(catalog)
+        , _files(sm._file_mgr.start_recovery())
+    {}
+
+    future<recovery_summary> run();
+
+private:
+    future<> open_found_files();
+    future<> index_found_segments();
+    future<> place_found_segments();
+    future<> retire_unused_files();
+    void resume_segment_sequence();
+};
+
+future<recovery_summary> segment_manager_impl::recovery::run() {
+    logstor_logger.info("Starting recovery for shard {} in directory {}", this_shard_id(), _sm._cfg.base_dir.string());
+
+    co_await open_found_files();
+    co_await index_found_segments();
+    co_await place_found_segments();
+    co_await retire_unused_files();
+    resume_segment_sequence();
+    co_await _files.finish();
+
+    _summary.dropped_records = _stats.dropped_records;
+    _summary.separated_segments = _stats.separated_segments;
+    logstor_logger.info("Recovery complete: {} live records in {} used segments, {} free segments, {} found segments, "
+            "{} dropped records, {} full segments to separate, next segment sequence {}",
+            _sm._stats.live_record_count, _summary.used_segments, _summary.free_segments, _summary.found_segments,
+            _summary.dropped_records, _summary.separated_segments, _summary.next_segment_seq);
+    co_return _summary;
+}
+
+// Opens the found files, and makes every segment in them an empty segment that is not new.
+future<> segment_manager_impl::recovery::open_found_files() {
+    const file_id_t found_file_count = co_await _files.open_found_files();
+
+    // Recovery reads every found segment, so each of them needs a descriptor.
+    const uint64_t found_segment_count = found_file_count * _sm._geometry.segments_per_file();
+    _summary.found_segments = found_segment_count;
+    _sm._segment_descs.resize(std::max(_sm._segment_descs.size(), static_cast<size_t>(found_segment_count)));
+
+    _sm._next_new_segment_id = found_segment_count;
+
+    // Every segment starts out empty. The records that the scan puts in the index charge their
+    // segments through on_add_record().
+    for (uint64_t seg_idx = 0; seg_idx < found_segment_count; ++seg_idx) {
+        _sm.get_segment_descriptor(log_segment_id(seg_idx)).reset(_sm._cfg.segment_size);
+        co_await coroutine::maybe_yield();
+    }
+}
+
+// Scans every found segment into the indexes of the catalog.
+future<> segment_manager_impl::recovery::index_found_segments() {
+    auto rebuilt = co_await _sm.rebuild_index(_summary.found_segments, _sm.make_index_resolver(_catalog, _stats));
+    _segment_infos = std::move(rebuilt.segment_infos);
+    for (uint64_t seg_idx = 0; seg_idx < _summary.found_segments; ++seg_idx) {
+        const auto& info = _segment_infos[seg_idx];
+        _sm.get_segment_descriptor(log_segment_id(seg_idx)).seq = info ? info->segment_seq : segment_sequence(0);
+        co_await coroutine::maybe_yield();
+    }
+    _max_segment_seq = rebuilt.max_segment_seq;
+    logstor_logger.info("Recovery indexed {} live records", _sm._stats.live_record_count);
+}
+
+// Gives each used full segment back to its compaction group, lists the used segments whose records
+// start() must separate, and puts the free segments below the configured count on the free list. A
+// free segment at or above that count is in a file that an earlier, larger configuration made, and
+// is not used again.
+//
+// The scan started every found segment empty, and the indexes charge a segment for each entry that
+// points into it, so a segment is used exactly when it holds records. The placement reads nothing,
+// because it uses the segment infos that the scan kept.
+future<> segment_manager_impl::recovery::place_found_segments() {
+    for (uint64_t seg_idx = 0; seg_idx < _summary.found_segments; ++seg_idx) {
+        co_await coroutine::maybe_yield();
+        log_segment_id seg_id(seg_idx);
+        if (_sm.get_segment_descriptor(seg_id).record_count == 0) {
+            if (seg_idx < _sm._geometry.segment_count()) {
+                _sm._free_segments.push_back(seg_id);
+                _summary.free_segments++;
+            }
+            continue;
+        }
+        _summary.used_segments++;
+        _used_file_count = _sm._geometry.position_of(seg_id).file_id + 1;
+        // The scan indexes only the records of a valid chunk, so a used segment has a valid first
+        // chunk.
+        const auto& info = _segment_infos[seg_idx];
+        if (!info) {
+            on_internal_error(logstor_logger, format("Recovered segment {} holds records but has no segment info", seg_id));
+        }
+        logstor_logger.trace("Recovering used segment {}", seg_id);
+        if (_sm.place_recovered_segment(_catalog, seg_id, *info, _stats) == needs_separation::yes) {
+            _sm._recovered.to_separate.push_back(seg_id);
+        }
+    }
+    if (!_sm._recovered.to_separate.empty()) {
+        _sm._recovered.catalog = &_catalog;
+    }
+    logstor_logger.info("Found {} used segments and {} free segments", _summary.used_segments, _summary.free_segments);
+}
+
+// Removes the files at or above the configured count that come after the last file with a used
+// segment.
+future<> segment_manager_impl::recovery::retire_unused_files() {
+    co_await _files.retire_unused_files(_used_file_count);
+}
+
+// New segments get sequences above every sequence on disk.
+void segment_manager_impl::recovery::resume_segment_sequence() {
+    _sm._next_segment_seq = _max_segment_seq + 1;
+    _summary.next_segment_seq = _sm._next_segment_seq;
+}
+
+future<recovery_summary> segment_manager_impl::do_recovery(recovery_catalog& catalog) {
+    check_lifecycle(lifecycle::created, "do_recovery()");
+    recovery r(*this, catalog);
+    auto summary = co_await r.run();
+    _lifecycle = lifecycle::recovered;
+    co_return summary;
+}
+
+segment_manager_impl::index_resolver segment_manager_impl::make_index_resolver(recovery_catalog& catalog, recovery_stats& stats) {
+    return [&catalog, &stats] (const record_header& header) -> primary_index* {
+        auto [index, cg] = catalog.find(header.table, header.key.token());
+        if (!index) {
+            return nullptr;
+        }
+        if (!cg) {
+            ++stats.dropped_records;
+            logstor_logger.trace("Dropping record of table {} key {}: its token has no compaction group on this shard", header.table, header.key);
+            return nullptr;
+        }
+        return index;
+    };
+}
+
+future<segment_manager_impl::rebuild_index_result> segment_manager_impl::rebuild_index(uint64_t segment_count, const index_resolver& resolve) {
+    rebuild_index_result result;
+    auto& segment_infos = result.segment_infos;
+    segment_infos.resize(static_cast<size_t>(segment_count));
+    auto segment_seq_of = [&segment_infos] (log_segment_id seg_id) {
+        const auto& info = segment_infos[seg_id.value];
+        return info ? info->segment_seq : segment_sequence(0);
+    };
+
+    // Keep the latest record for each key. For equal records, keep the one from the segment with
+    // the highest sequence number.
+    primary_index::entry_cmp_fn cmp_with_seq = [&segment_seq_of] (const index_entry& old_entry, const index_entry& candidate) -> std::strong_ordering {
+        if (auto c = primary_index::default_entry_cmp{}(old_entry, candidate); c != 0) {
+            return c;
+        }
+        const auto old_seq = segment_seq_of(old_entry.location.segment);
+        const auto new_seq = segment_seq_of(candidate.location.segment);
+        if (auto c = old_seq <=> new_seq; c != 0) {
+            return c;
+        }
+        return old_entry.location.offset <=> candidate.location.offset;
+    };
+
+    // The scan of a large store takes a long time, so the scan logs its progress at this interval.
+    constexpr auto progress_interval = std::chrono::seconds(10);
+    uint64_t scanned_segment_count = 0;
+    auto last_progress_time = lowres_clock::now();
+    auto on_segment_scanned = [&] {
+        ++scanned_segment_count;
+        const auto now = lowres_clock::now();
+        if (now - last_progress_time >= progress_interval) {
+            last_progress_time = now;
+            logstor_logger.info("Scanned {} of {} segments ({}%)", scanned_segment_count, segment_count, 100 * scanned_segment_count / segment_count);
+        }
+    };
+
+    co_await max_concurrent_for_each(std::views::iota(uint64_t(0), segment_count), 32,
+        [this, &cmp_with_seq, &resolve, &segment_infos, &result, &on_segment_scanned] (uint64_t seg_idx) -> future<> {
+            const log_segment_id seg_id(seg_idx);
+            // The scan reads a whole segment in its first read, also when the first chunk is not
+            // valid. A segment that was never written, or that discard_segments() freed, starts
+            // with a block of zeros, and most segments of a new store are like this. So read only
+            // the headers of the first chunk first, and scan the segment only when they are valid.
+            // The scanner checks the headers of the first chunk in the same way, so it would find
+            // no chunk in the segments that this check skips.
+            if (auto info = co_await read_segment_info(seg_id)) {
+                logstor_logger.trace("Recovering segment {} with sequence {}", seg_id, info->segment_seq);
+                result.max_segment_seq = std::max(result.max_segment_seq, info->segment_seq);
+                segment_infos[seg_idx] = std::move(info);
+                co_await index_segment_records(seg_id, cmp_with_seq, resolve);
+            }
+            on_segment_scanned();
+        }
+    );
+
+    co_return result;
+}
+
+future<> segment_manager_impl::index_segment_records(log_segment_id segment_id, const primary_index::entry_cmp_fn& cmp,
+        const index_resolver& resolve) {
+    co_await for_each_record(segment_id, [&] (const chunk_record& record) {
+        const auto& header = record.header;
+        logstor_logger.trace("Recovery: read record at {} key {} ts {}", record.location, header.key, header.timestamp);
+        if (auto* index = resolve(header)) {
+            index->insert(header.index_key(), index_entry{.location = record.location, .timestamp = header.timestamp}, cmp);
+        }
+        return make_ready_future<>();
+    });
+}
+
+void segment_manager::on_add_record(record_location location) noexcept {
+    get_impl().on_add_record(location);
+}
+
+void segment_manager::on_free_record(record_location location) noexcept {
+    get_impl().on_free_record(location);
+}
+
+void segment_manager::on_move_record(record_location from, record_location to) noexcept {
+    get_impl().on_move_record(from, to);
+}
+
+segment_manager_impl::needs_separation segment_manager_impl::place_recovered_segment(recovery_catalog& catalog, log_segment_id seg_id, const segment_info& info, recovery_stats& stats) {
+    return std::visit(overloaded_functor{
+        [&] (const segment_info::mixed&) {
+            logstor_logger.debug("Recovering mixed segment {} using separator", seg_id);
+            return needs_separation::yes;
+        },
+        [&] (const segment_info::full& full) {
+            auto [index, cg] = catalog.find(full.table, full.first_token, full.last_token);
+            if (!index) {
+                // The table is gone, and its records with it.
+                return needs_separation::no;
+            }
+            if (cg) {
+                cg->add_logstor_segment(get_segment_descriptor(seg_id));
+                logstor_logger.debug("Added segment {} with tokens [{},{}] to compaction group of table {}", seg_id, full.first_token, full.last_token,
+                        seastar::value_of([&] { return catalog.table_name(full.table); }));
+                return needs_separation::no;
+            }
+            // The range of the segment is in two tablets of this shard, or part of the range
+            // is in a tablet that is not on this shard, so no compaction group of this shard
+            // owns the whole segment. A split cannot make such a segment, because a split moves
+            // a segment whole only when the segment fits one of the new tablets, and rewrites
+            // the segment otherwise. So this is a segment that an erase freed and that a stale
+            // copy brought back.
+            //
+            // The records of the segment that belong to this shard are separated one by one,
+            // like the records of a mixed segment.
+            ++stats.separated_segments;
+            logstor_logger.warn("Segment {} with tokens [{},{}] of table {} fits no compaction group of this shard, separating its records",
+                    seg_id, full.first_token, full.last_token, catalog.table_name(full.table));
+            return needs_separation::yes;
+        },
+    }, info.v);
+}
+
+future<> segment_manager_impl::separate_recovered_segments() {
+    auto recovered = std::exchange(_recovered, {});
+    if (recovered.to_separate.empty()) {
+        co_return;
+    }
+    logstor_logger.info("Separating the records of {} recovered segments", recovered.to_separate.size());
+    // If a separation throws, start() fails, and the segments that are not separated stay on disk.
+    // Nothing frees them, because no group owns them and the failed separation kept its segment.
+    // The index still points into them, so no record is lost, and the next recovery lists them
+    // again.
+    recovery_stats stats;
+    for (auto seg_id : recovered.to_separate) {
+        co_await separate_segment_records(*recovered.catalog, seg_id, stats);
+    }
+    if (stats.dropped_records) {
+        logstor_logger.warn("Dropped {} records of recovered segments that belong to no compaction group of this shard", stats.dropped_records);
+    }
+    logstor_logger.info("Separated the records of {} recovered segments", recovered.to_separate.size());
+}
+
+future<> segment_manager_impl::separate_segment_records(recovery_catalog& catalog, log_segment_id seg_id, recovery_stats& stats) {
+    segment_keep_guard keep_guard(make_segment_ref(seg_id));
+    co_await for_each_record(seg_id, [seg_ref = keep_guard.ref(), &catalog, &stats] (const chunk_record& record) {
+        const auto& header = record.header;
+        auto key = header.index_key();
+        auto* index = catalog.index(header.table);
+        if (!index || !index->is_record_live(key, record.location)) {
+            return make_ready_future<>();
+        }
+        auto* cg = catalog.find(header.table, key.token()).group;
+        if (!cg) {
+            // The scan indexed the record, so a group of this shard owned the token at
+            // that time, but no group owns the token now. The separation drops the record
+            // like the scan does, and also erases the index entry, because the segment
+            // cannot be freed while the index entry points into it.
+            ++stats.dropped_records;
+            index->erase(key, record.location);
+            return make_ready_future<>();
+        }
+        auto writer = log_record_bytes_writer(header, record.bytes);
+
+        return cg->write_to_separator(std::move(writer), seg_ref, std::nullopt,
+            separator_index_update {
+                .index = &cg->logstor_index(),
+                .key = key,
+                .prev_location = record.location,
+            }
+        );
+    });
+    keep_guard.cancel();
+}
+
+future<utils::chunked_vector<segment_snapshot>> segment_manager_impl::make_snapshot(logstor_group& cg) {
+    auto compaction_disable_guard = co_await _compaction_mgr.disable_compaction(cg);
+
+    auto& segments = cg.logstor_segments();
+
+    // iterate the segment list by index - safe to do with yields.
+    // segments may be added to the end of the list, but not removed since compaction is disabled.
+    const auto segment_count = segments.segment_count();
+    utils::chunked_vector<segment_snapshot> snp;
+    snp.reserve(segment_count);
+    for (size_t i = 0; i < segment_count; ++i) {
+        auto seg_id = desc_to_segment_id(segments.segment_at(i));
+        snp.push_back(segment_snapshot{
+            .segment_id = seg_id,
+            .seg_ref = make_segment_ref(seg_id),
+            .source = [this, seg_id] (const file_input_stream_options& opts) {
+                return create_segment_input_stream(seg_id, opts);
+            }
+        });
+        co_await coroutine::maybe_yield();
+    }
+
+    co_return std::move(snp);
+}
+
+// segment_manager wrapper
+
+segment_manager::segment_manager(segment_manager_config config)
+    : _impl(std::make_unique<segment_manager_impl>(std::move(config)))
+{ }
+
+segment_manager::~segment_manager() = default;
+
+segment_manager_impl& segment_manager::get_impl() noexcept {
+    return *_impl;
+}
+
+const segment_manager_impl& segment_manager::get_impl() const noexcept {
+    return *_impl;
+}
+
+future<recovery_summary> segment_manager::do_recovery(recovery_catalog& catalog) {
+    return _impl->do_recovery(catalog);
+}
+
+future<> segment_manager::rebuild_index_from_disk(index_resolver resolve) {
+    return _impl->rebuild_index_from_disk(std::move(resolve));
+}
+
+future<> segment_manager::start() {
+    return _impl->start();
+}
+
+future<> segment_manager::stop() {
+    return _impl->stop();
+}
+
+future<> segment_manager::write(mixed_write_buffer& wb) {
+    return _impl->write(wb);
+}
+
+future<log_record> segment_manager::read(const index_read_guard&, record_location location) noexcept {
+    return _impl->read(location);
+}
+
+compaction_manager& segment_manager::get_compaction_manager() noexcept {
+    return _impl->get_compaction_manager();
+}
+
+const compaction_manager& segment_manager::get_compaction_manager() const noexcept {
+    return _impl->get_compaction_manager();
+}
+
+uint64_t segment_manager::get_segment_size() const noexcept {
+    return _impl->get_segment_size();
+}
+
+shard_segment_totals& segment_manager::shard_segment_stats() noexcept {
+    return _impl->shard_segment_stats();
+}
+
+const shard_segment_totals& segment_manager::shard_segment_stats() const noexcept {
+    return _impl->shard_segment_stats();
+}
+
+sstring segment_manager::get_segment_file_path(log_segment_id segment_id) const {
+    return _impl->get_segment_file_path(segment_id);
+}
+
+future<> segment_manager::discard_segments(logstor_group& cg) {
+    return _impl->discard_segments(cg);
+}
+
+segment_manager_usage segment_manager::get_usage() const noexcept {
+    return segment_manager_usage{
+        .disk_usage = _impl->get_disk_usage(),
+        .segment_bytes_in_use = _impl->get_segment_bytes_in_use(),
+        .space_on_disk = _impl->get_space_on_disk(),
+        .memory_usage = _impl->get_memory_usage(),
+    };
+}
+
+future<> segment_manager::await_pending_writes() {
+    return _impl->await_pending_writes();
+}
+
+// Writes a streamed segment to a local segment. A direct write needs memory that is aligned to the
+// block size and a size that is a multiple of it, and the streamed buffers can have any address and
+// size. Thus the sink copies the streamed bytes to an aligned buffer, and appends the buffer to the
+// segment when the buffer is full and when the stream closes.
+class segment_data_sink_impl : public data_sink_impl {
+    seg_ptr _segment;
+    streamed_segment_rewriter _rewriter;
+    temporary_buffer<char> _buf;
+    size_t _buf_used = 0;
+
+    future<> consume(bytes_view data) {
+        while (!data.empty()) {
+            const auto n = std::min(data.size(), _buf.size() - _buf_used);
+            std::copy_n(data.data(), n, _buf.get_write() + _buf_used);
+            _buf_used += n;
+            data.remove_prefix(n);
+            if (_buf_used == _buf.size()) {
+                co_await append_buffer();
+            }
+        }
+    }
+
+    future<> append_buffer() {
+        if (_buf_used == 0) {
+            co_return;
+        }
+        // The data comes from another node, thus bad data fails the stream, and does not reach the
+        // direct write of the segment.
+        if (_buf_used % ondisk::block_alignment != 0) [[unlikely]] {
+            co_await coroutine::return_exception(std::runtime_error(fmt::format("Streamed data for {} ends with {} bytes, which is not a multiple of the block size {}",
+                    _segment->id(), _buf_used, ondisk::block_alignment)));
+        }
+        co_await _segment->append(bytes_view(reinterpret_cast<const int8_t*>(_buf.get()), _buf_used));
+        _buf_used = 0;
+    }
+
+public:
+    segment_data_sink_impl(seg_ptr segment)
+        : _segment(std::move(segment))
+        , _rewriter(_segment->id(), _segment->seq_num(), [this] (bytes_view data) {
+            return consume(data);
+        })
+        , _buf(temporary_buffer<char>::aligned(ondisk::block_alignment, _rewriter.buffer_size()))
+    {}
+
+    virtual future<> put(std::span<temporary_buffer<char>> data) override {
+        // The caller can release the buffers of `data` when put() returns, which is before the
+        // rewriter is done with them, so put() moves the buffers before the first suspension.
+        std::vector<temporary_buffer<char>> buffers;
+        buffers.reserve(data.size());
+        std::ranges::move(data, std::back_inserter(buffers));
+        co_await _rewriter.put(buffers);
+    }
+
+    virtual future<> close() override {
+        co_await _rewriter.close();
+        co_await append_buffer();
+    }
+
+    virtual size_t buffer_size() const noexcept override {
+        return _rewriter.buffer_size();
+    }
+};
+
+future<seastar::input_stream<char>> segment_manager_impl::create_segment_input_stream(log_segment_id segment_id, const seastar::file_input_stream_options& opts) {
+    auto [file_id, file_offset] = _geometry.position_of(segment_id);
+    auto stream = make_file_input_stream(_file_mgr.get_open_file(file_id), file_offset, _cfg.segment_size, opts);
+    co_return std::move(stream);
+}
+
+class segment_stream_sink_impl : public segment_stream_sink {
+    segment_manager_impl& _sm;
+    recovery_catalog& _catalog;
+    seg_ptr _seg;
+public:
+    segment_stream_sink_impl(segment_manager_impl& sm, recovery_catalog& catalog, seg_ptr seg)
+        : _sm(sm), _catalog(catalog), _seg(std::move(seg))
+    {}
+public:
+    log_segment_id segment_id() const noexcept override {
+        return _seg->id();
+    }
+    future<output_stream<char>> output() override {
+        auto sink = std::make_unique<segment_data_sink_impl>(_seg);
+        auto stream = output_stream<char>(data_sink(std::move(sink)));
+        co_return std::move(stream);
+    }
+    future<> close() override {
+        co_await _seg->stop();
+        co_await _sm.adopt_streamed_segment(_catalog, _seg->id());
+    }
+    future<> abort() override {
+        co_await _seg->stop();
+    }
+};
+
+future<> segment_manager_impl::adopt_streamed_segment(recovery_catalog& catalog, log_segment_id seg_id) {
+    recovery_stats stats;
+    const auto info = co_await read_segment_info(seg_id);
+    if (!info) {
+        // The segment has no valid chunk, so it holds no record.
+        co_return;
+    }
+    co_await index_segment_records(seg_id, primary_index::default_entry_cmp{}, make_index_resolver(catalog, stats));
+    if (place_recovered_segment(catalog, seg_id, *info, stats) == needs_separation::yes) {
+        co_await separate_segment_records(catalog, seg_id, stats);
+    }
+    if (stats.dropped_records) {
+        logstor_logger.warn("Dropped {} records of streamed segment {} that belong to no compaction group of this shard", stats.dropped_records, seg_id);
+    }
+}
+
+future<std::unique_ptr<segment_stream_sink>> segment_manager_impl::create_segment_output_stream(recovery_catalog& catalog) {
+    auto seg = co_await get_segment(write_source::streaming);
+    co_return std::make_unique<segment_stream_sink_impl>(*this, catalog, std::move(seg));
+}
+
+future<utils::chunked_vector<segment_snapshot>> segment_manager::make_snapshot(logstor_group& cg) {
+    return _impl->make_snapshot(cg);
+}
+
+future<std::unique_ptr<segment_stream_sink>> segment_manager::create_segment_output_stream(recovery_catalog& catalog) {
+    return _impl->create_segment_output_stream(catalog);
+}
+
+separator_buffer::~separator_buffer() {
+    if (held_segments.empty()) {
+        return;
+    }
+    logstor_logger.error("Destroying a separator buffer that still holds {} segments,"
+            " they will not be reclaimed", held_segments.size());
+}
+
+future<> separator_buffer::abort(std::exception_ptr ep) {
+    if (!empty()) {
+        co_await buf->abort_writes(std::move(ep));
+    }
+}
+
+future<> separator_buffer::release() {
+    if (buf && !buf->is_closed()) {
+        // The pool takes back only closed buffers, and closing waits for the writes the buffer
+        // holds, which only a flush or an abort resolves. A buffer that reaches this without either
+        // is one whose flush failed before it had anything to abort, so there is nothing to lose by
+        // failing its writes here - and a record that was never flushed is still on disk at the
+        // location the index points to.
+        co_await buf->abort_writes(std::make_exception_ptr(
+                std::runtime_error("logstor separator buffer was released before its records were flushed")));
+    }
+    buf.reset();
+    // A flush hands the updates to when_all_succeed() and leaves nothing here, so the ones still
+    // held are the ones a flush never waited for: writes that were just failed by abort(), or by the
+    // fallback above. Consume them rather than leaving them to be reported as ignored.
+    for (auto& update : pending_updates) {
+        (void)std::move(update).handle_exception([] (std::exception_ptr) {});
+    }
+    pending_updates.clear();
+    held_segments.clear();
+    min_seq_num.reset();
+}
+
+// logstor_group
+
+void logstor_group::switch_active_separator_buffer() {
+    if (!_separator_flush.available()) {
+        on_internal_error(logstor_logger, "Attempted to switch active separator buffer while flush is in progress");
+    }
+
+    std::swap(_active_buffer, _flushing_buffer);
+    ++_separator_generation;
+
+    _separator_flush = shared_future(logstor_compaction_manager().flush_separator_buffer(_flushing_buffer, *this));
+}
+
+future<> logstor_group::wait_for_active_separator_buffer() {
+    if (_active_buffer_allocation.available()) {
+        _active_buffer_allocation = shared_future(allocate_active_separator_buffer());
+    }
+    return _active_buffer_allocation.get_future();
+}
+
+future<> logstor_group::allocate_active_separator_buffer() {
+    auto buf = co_await logstor_compaction_manager().allocate_separator_buffer();
+    co_await utils::get_local_injector().inject("logstor_separator_buffer_allocated",
+            utils::wait_for_message(std::chrono::seconds{60}));
+    // The other writers of the group wait for this allocation and do not allocate a buffer.
+    // A switch needs an active buffer that holds records, so no switch happens during the wait.
+    if (_active_buffer.allocated()) {
+        on_internal_error(logstor_logger, fmt::format(
+                "The active separator buffer of table {} got a second pool buffer", table_id()));
+    }
+    if (_separator_enabled) {
+        _active_buffer.buf = std::move(buf);
+    } else {
+        // The group closed during the wait, and the pool takes back only a closed buffer.
+        co_await buf->close();
+    }
+}
+
+template <log_record_writer_concept Writer>
+future<> logstor_group::write_to_separator(Writer writer, segment_ref seg_ref, std::optional<segment_sequence> segment_seq_num, separator_index_update after_written) {
+    while (!_active_buffer.fits(writer)) {
+        if (!_separator_enabled) {
+            break;
+        }
+
+        if (!_active_buffer.allocated()) {
+            co_await wait_for_active_separator_buffer();
+            continue;
+        }
+
+        if (_active_buffer.empty()) {
+            // The record does not fit a buffer that has nothing in it, so no flush can make room
+            // for it and the loop would never end. The write path should bound a record by what a segment
+            // of either kind takes.
+            on_internal_error(logstor_logger, fmt::format(
+                    "logstor separator record of size {} does not fit a separator buffer of {} bytes",
+                    writer.record_size(), _active_buffer.buf->buffer_size()));
+        }
+
+        if (!_separator_flush.available()) {
+            auto f = co_await coroutine::as_future(_separator_flush.get_future());
+            f.ignore_ready_future();
+            continue;
+        }
+
+        switch_active_separator_buffer();
+    }
+
+    // Checked after the loop, so that it also covers the group being closed while this was waiting for
+    // a buffer or for a flush. Nothing flushes what a closed group buffers, so fail the write rather
+    // than take a record that would never be written out: it stays where it already is, and the caller
+    // keeps the segment holding it from being freed - see run_separator_fiber().
+    if (!_separator_enabled) {
+        throw std::runtime_error(fmt::format(
+                "logstor separator write to a closed compaction group of table {}", table_id()));
+    }
+
+    _active_buffer.write(std::move(seg_ref), segment_seq_num, std::move(writer), std::move(after_written));
+}
+
+template future<> logstor_group::write_to_separator(log_record_writer, segment_ref, std::optional<segment_sequence>, separator_index_update);
+template future<> logstor_group::write_to_separator(log_record_bytes_writer, segment_ref, std::optional<segment_sequence>, separator_index_update);
+
+future<> logstor_group::flush_separator(std::optional<segment_sequence> seq_num) {
+    // After close_separator() started, there is nothing to flush, because the close discards what
+    // the buffers hold.
+    auto calls_holder = _separator_flush_calls.try_hold();
+    if (!calls_holder) {
+        co_return;
+    }
+
+    auto should_flush = [seq_num] (separator_buffer& buf) {
+        return !buf.empty() && (!seq_num || (buf.min_seq_num && buf.min_seq_num < *seq_num));
+    };
+
+    auto target_generation = _separator_generation;
+    if (!should_flush(_active_buffer)) {
+        if (_separator_flush.available()) {
+            co_return;
+        }
+        target_generation--;
+    }
+
+    while (target_generation >= _separator_generation) {
+        if (!_separator_flush.available()) {
+            auto f = co_await coroutine::as_future(_separator_flush.get_future());
+            f.ignore_ready_future();
+            continue;
+        }
+
+        switch_active_separator_buffer();
+    }
+
+    if (target_generation == _separator_generation - 1 && !_separator_flush.available()) {
+        auto f = co_await coroutine::as_future(_separator_flush.get_future());
+        f.ignore_ready_future();
+    }
+}
+
+future<> logstor_group::close_separator() {
+    // Clear the flag before the first wait, so that a separator write that waits for the pool or
+    // for a flush fails when it resumes, and does not put a record into a buffer that goes back to
+    // the pool.
+    _separator_enabled = false;
+
+    co_await _separator_flush_calls.close();
+
+    // A flush in progress owns the buffer it is writing out, and releases it when it is done, so let
+    // it finish rather than pulling the buffer out from under it.
+    if (!_separator_flush.available()) {
+        auto f = co_await coroutine::as_future(_separator_flush.get_future());
+        f.ignore_ready_future();
+    }
+    // The cleared flag and the closed gate stop each switch of the buffers, so no flush can start
+    // during the wait above.
+    if (!_separator_flush.available()) {
+        on_internal_error(logstor_logger, fmt::format(
+                "A separator flush of table {} started while its compaction group closes", table_id()));
+    }
+
+    auto discard = [this] (separator_buffer& buf) -> future<> {
+        if (!buf.allocated()) {
+            co_return;
+        }
+        if (!buf.empty()) {
+            logstor_logger.warn("Discarding a separator buffer of table {} with {} bytes of records from {} segments,"
+                    " the segments will not be reclaimed", table_id(), buf.record_bytes(), buf.held_segments.size());
+        }
+        // A failed flush does the same teardown. abort() fails the writes of the buffer, which the
+        // close in release() needs, and release() drops the guards, which keep the held segments.
+        // If a step fails, the destruction of the group does the rest, so remove() only logs the
+        // error.
+        co_await buf.abort(std::make_exception_ptr(
+                std::runtime_error("logstor separator buffer was discarded with its compaction group")));
+        co_await buf.release();
+    };
+    co_await discard(_active_buffer);
+    co_await discard(_flushing_buffer);
+}
+
+}
+
+template<>
+size_t hist_key<replica::logstor::segment_descriptor>(const replica::logstor::segment_descriptor& desc) {
+    return desc.free_space;
+}

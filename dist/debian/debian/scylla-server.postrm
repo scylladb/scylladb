@@ -1,0 +1,32 @@
+#!/bin/sh
+
+set -e
+
+case "$1" in
+    purge|remove)
+        rm -rf /etc/systemd/system/scylla-helper.slice.d/
+        # We need to keep dependencies.conf and sysconfdir.conf on 'remove',
+        # otherwise it will be missing after rollback.
+        if [ "$1" = "purge" ]; then
+            rm -rf /etc/systemd/system/scylla-server.service.d/
+            # legacy cleanup: housekeeping is no longer shipped, but older
+            # installs left these drop-in dirs behind.
+            rm -rf /etc/systemd/system/scylla-housekeeping-daily.service.d/
+            rm -rf /etc/systemd/system/scylla-housekeeping-restart.service.d/
+            # written by scylla_kernel_memory_setup; drop kho=off from grub.cfg too
+            rm -f /etc/sysctl.d/99-scylla-lowmem-reserve.conf
+            if [ -e /etc/default/grub.d/99-scylla-kho.cfg ]; then
+                rm -f /etc/default/grub.d/99-scylla-kho.cfg
+                if command -v update-grub >/dev/null; then
+                    update-grub || true
+                fi
+            fi
+        fi
+        ;;
+esac
+
+if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+fi
+
+#DEBHELPER#

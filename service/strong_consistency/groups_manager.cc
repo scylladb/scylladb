@@ -1,0 +1,1752 @@
+/*
+ * Copyright (C) 2025-present ScyllaDB
+ */
+
+/*
+ * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+ */
+
+#include "groups_manager.hh"
+
+#include "locator/tablets.hh"
+#include "locator/tablet_sharder.hh"
+#include "raft/raft.hh"
+#include "service/migration_manager.hh"
+#include "service/strong_consistency/state_machine.hh"
+#include "service/strong_consistency/raft_groups_storage.hh"
+#include "service/strong_consistency/raft_resize_tracker.hh"
+#include "service/strong_consistency/serving_set.hh"
+#include "gms/feature_service.hh"
+#include "gms/gossiper.hh"
+#include "service/raft/raft_rpc.hh"
+#include "service/raft/raft_group0.hh"
+#include "service/raft/raft_timeout.hh"
+#include "service/raft/bounded_clock_adjtimex.hh"
+#include "service/raft/bounded_clock_clockbound.hh"
+#include "service/storage_proxy.hh"
+#include "replica/database.hh"
+#include "db/config.hh"
+#include "db/system_keyspace.hh"
+#include "service/topology_state_machine.hh"
+#include "serializer_impl.hh"
+#include "idl/strong_consistency/state_machine.dist.hh"
+#include "idl/strong_consistency/state_machine.dist.impl.hh"
+#include "idl/strong_consistency/groups_manager.dist.hh"
+#include "utils/error_injection.hh"
+#include "utils/exceptions.hh"
+#include "utils/on_internal_error.hh"
+#include <seastar/core/lowres_clock.hh>
+#include <seastar/coroutine/parallel_for_each.hh>
+#include <seastar/coroutine/maybe_yield.hh>
+#include <seastar/coroutine/as_future.hh>
+#include "utils/chain_abort_source.hh"
+#include "cql3/untyped_result_set.hh"
+#include "utils/exponential_backoff_retry.hh"
+#include "cql3/query_processor.hh"
+
+#include <seastar/core/abort_source.hh>
+#include <seastar/util/defer.hh>
+
+namespace service::strong_consistency {
+
+using namespace std::chrono_literals;
+
+using namespace locator;
+
+static logging::logger logger("sc_groups_manager");
+
+// How long the tablet cleanup waits for the raft server of a group this node left to
+// be torn down. Purely local: the deletion was scheduled when the stage that ended the
+// membership was published, which the cleanup has already synchronized with, and no
+// request holds the server by then, so all that's left is stopping it and erasing its row.
+static constexpr auto group_teardown_timeout = std::chrono::seconds(60);
+
+// Replicas whose priority lists disagree can hand the leadership back and forth. A
+// replica which gains it more than this many times within the window withdraws the
+// group's priority members for the hold, so that it keeps the leadership.
+static constexpr size_t max_leadership_gains = 3;
+static constexpr auto leadership_gains_window = std::chrono::minutes(1);
+static constexpr auto priority_members_hold = std::chrono::minutes(5);
+
+static raft::server_id to_server_id(host_id host_id) {
+    return raft::server_id{host_id.uuid()};
+};
+
+// Tests may lengthen the tick interval via error injection so that any
+// unwanted waiting on a raft tick becomes visible as a large delay.
+static raft_ticker_type::duration get_tick_interval() {
+    return utils::get_local_injector()
+            .inject_parameter<int64_t>("strongly-consistent-raft-group-tick-interval-in-ms")
+            .transform([](int64_t ms) { return raft_ticker_type::duration{std::chrono::milliseconds{ms}}; })
+            .value_or(raft_tick_interval);
+}
+
+// Returns the tokens the given group is responsible for: the range of the tablet it serves, or, for
+// a group which replaces the tablet's group once a resize is finalized, the range of the tablet it
+// will serve then. The range is the same before and after the finalization, and overlaps the
+// storage holding the group's data at both times.
+static dht::token_range token_range_of_group(const tablet_map& tablet_map, tablet_id tid, raft::group_id gid) {
+    if (tablet_map.get_tablet_raft_info(tid).group_id == gid) {
+        return tablet_map.get_token_range(tid);
+    }
+    // A child of this tablet's group. The left child of a split owns the tokens up to and
+    // including the split token, the right one the rest.
+    if (tablet_map.resize_decision().is_split()) {
+        const auto split_token = tablet_map.get_split_token(tid);
+        return tablet_map.get_token_range_after_split(
+                gid == tablet_map.get_raft_split_child_group_ids(tid).first ? split_token : tablet_map.get_last_token(tid));
+    }
+    // A merge produces a single child, which owns every token of each of its parents. No merge
+    // decision is emitted for a strongly consistent table yet, so this is not exercised.
+    const auto [first, second] = tablet_map.sibling_tablets(tid);
+    return dht::token_range::make(*tablet_map.get_token_range(first).start_copy(),
+            *tablet_map.get_token_range(second.value_or(first)).end_copy());
+}
+
+// The replicas of the tablet in its keyspace's preferred rack, or none if the keyspace
+// has no preferred rack.
+static std::vector<raft::server_id> preferred_leaders(const std::map<sstring, sstring>& preferred_rack,
+        replica_set_view replicas, const locator::topology& topo) {
+    std::vector<raft::server_id> preferred;
+    if (preferred_rack.empty()) {
+        return preferred;
+    }
+    replicas.for_each([&] (const locator::tablet_replica& replica) {
+        const auto* node = topo.find_node(replica.host);
+        if (!node) {
+            return;
+        }
+        const auto it = preferred_rack.find(node->dc());
+        if (it != preferred_rack.end() && it->second == node->rack()) {
+            preferred.push_back(to_server_id(replica.host));
+        }
+    });
+    return preferred;
+}
+
+class groups_manager::rpc_impl: public service::raft_rpc {
+public:
+    rpc_impl(raft_state_machine& sm, netw::messaging_service& ms,
+             shared_ptr<raft::failure_detector> failure_detector,
+             raft::group_id gid, raft::server_id my_id,
+             lw_shared_ptr<raft_rpc::stats> shared_stats)
+        : service::raft_rpc(sm, ms, std::move(failure_detector), gid, my_id, std::move(shared_stats))
+    {
+    }
+
+    void on_configuration_change(raft::server_address_set add, raft::server_address_set del) override {
+    }
+};
+
+raft_server::raft_server(groups_manager::raft_group_state& state, gate::holder holder)
+    : _state(state)
+    , _holder(std::move(holder))
+{
+}
+
+// conditional_variable::wait doesn't have an overload taking an abort_source.
+// This is a temporary workaround until we extend the interface.
+// See: scylladb/seastar#3292.
+static future<> wait_with_abort_source(condition_variable& cv, abort_source& as) {
+    if (as.abort_requested()) {
+        return make_exception_future<>(as.abort_requested_exception_ptr());
+    }
+
+    auto sub = as.subscribe([&cv] noexcept { cv.broadcast(); });
+
+    return cv.wait().then([&as, sub = std::move(sub)] {
+        return as.abort_requested()
+            ? make_exception_future<>(as.abort_requested_exception_ptr())
+            : make_ready_future();
+    });
+}
+
+// Test-only: emulate a named leader outside the serving set, as when a replica a tablet
+// migration demoted leads for one commit. The real window is too short to hit.
+static std::optional<raft::server_id> injected_stale_leader() {
+    if (utils::get_local_injector().enter("sc_report_stale_leader")) {
+        return raft::server_id{utils::UUID(0, 1)};
+    }
+    return std::nullopt;
+}
+
+// Test-only: shift the clock this replica takes its write timestamps from while it
+// leads, so that tests can hand the leadership to a replica whose clock is behind.
+static api::timestamp_type leader_clock_now() {
+    return api::new_timestamp()
+            + utils::get_local_injector().inject_parameter<int64_t>("sc_leader_timestamp_offset_us").value_or(0);
+}
+
+auto raft_server::begin_mutate(abort_source& as) -> begin_mutate_result {
+    if (const auto stale_leader = injected_stale_leader()) {
+        return raft::not_a_leader{*stale_leader};
+    }
+    const auto leader = _state.server->current_leader();
+    if (!leader) {
+        return need_wait_for_leader{_state.server->wait_for_leader(&as)};
+    }
+    if (leader != _state.server->id()) {
+        return raft::not_a_leader{leader};
+    }
+    const auto term = _state.server->get_current_term();
+    if (!_state.leader_info || _state.leader_info->term != term) {
+        // We are the leader, but the leader_info_updater fiber hasn't processed
+        // the state change yet (leader_info is either empty or stale).
+        //
+        // We must wait for the updater to catch up. It is safe to wait on
+        // leader_info_cond because the updater fiber guarantees a broadcast
+        // after every state change wake-up. This ensures we will not deadlock,
+        // even if the raft server state changes again (e.g., we lose leadership)
+        // before the updater gets a chance to run.
+        return need_wait_for_leader{wait_with_abort_source(_state.leader_info_cond, as)};
+    }
+    if (utils::get_local_injector().enter("sc_begin_mutate_wait_for_leader")) {
+        // Test-only: emulate a leader whose leader_info never becomes available,
+        // so callers wait on leader_info_cond until their own deadline fires.
+        return need_wait_for_leader{wait_with_abort_source(_state.leader_info_cond, as)};
+    }
+    const auto new_ts = std::max(leader_clock_now(), _state.leader_info->last_timestamp + 1);
+    _state.leader_info->last_timestamp = new_ts;
+    return timestamp_with_term{new_ts, term};
+}
+
+auto raft_server::begin_read(abort_source& as) -> begin_read_result {
+    if (const auto stale_leader = injected_stale_leader()) {
+        return raft::not_a_leader{*stale_leader};
+    }
+    const auto leader = _state.server->current_leader();
+    if (!leader) {
+        return need_wait_for_leader{_state.server->wait_for_leader(&as)};
+    }
+    if (leader != _state.server->id()) {
+        return raft::not_a_leader{leader};
+    }
+    return ok{};
+}
+
+// Renewal and the deferred commit are checked once per tick, so a lease under
+// this many ticks would be renewed on every tick.
+static constexpr int64_t min_lease_ticks = 3;
+
+// Above this a leader change stalls a group's writes for long enough to warn
+// about: the new leader commits nothing until the deposed lease has expired.
+static constexpr auto lease_duration_warn_threshold = std::chrono::seconds(8);
+
+// The lease duration (Delta): the configured value, or, when it is 0, the Raft
+// election timeout, the longest lease a crashed leader's successor never has
+// to wait out, since it is elected only after that long.
+static std::chrono::milliseconds lease_duration(const db::config& db_config) {
+    const auto tick = std::chrono::duration_cast<std::chrono::milliseconds>(get_tick_interval());
+    const auto configured = std::chrono::milliseconds(db_config.strong_consistency_lease_duration_in_ms());
+    const auto delta = configured.count() ? configured : tick * raft::ELECTION_TIMEOUT.count();
+    if (db_config.strong_consistency_enable_leases() && delta < tick * min_lease_ticks) {
+        throw std::invalid_argument(fmt::format(
+                "strong_consistency_lease_duration_in_ms must be at least {} raft ticks ({}ms) "
+                "when strong_consistency_enable_leases is set, got {}ms",
+                min_lease_ticks, (tick * min_lease_ticks).count(), delta.count()));
+    }
+    return delta;
+}
+
+groups_manager::groups_manager(netw::messaging_service& ms, 
+        raft_group_registry& raft_gr, cql3::query_processor& qp,
+        replica::database& db, service::migration_manager& mm, db::system_keyspace& sys_ks, gms::feature_service& features,
+        gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer, sharded<raft_resize_tracker>& resize_tracker)
+    : _ms(ms)
+    , _raft_gr(raft_gr)
+    , _qp(qp)
+    , _db(db)
+    , _mm(mm)
+    , _sys_ks(sys_ks)
+    , _features(features)
+    , _gossiper(gossiper)
+    , _raft_replay_buffer(raft_replay_buffer)
+    , _resize_tracker(resize_tracker.local())
+{
+    // Construct the selected LeaseGuard clock backend eagerly, but only when
+    // leader leases are enabled: the clockbound backend's constructor throws
+    // (failing node start) if the ClockBound shared-memory segment is missing
+    // or unreadable, which must not happen when leases are off. The selected
+    // source is fixed for the process lifetime (MustRestart config option).
+    // With leases off the clock only measures elapsed time, which a leader
+    // uses to wait out a lease a deposed leader left (see
+    // raft::server::configuration::leaseguard_configuration::enabled), so it is
+    // adjtimex regardless of the selected source.
+    const auto& db_config = _db.get_config();
+    _lease_duration = lease_duration(db_config);
+    if (db_config.strong_consistency_enable_leases()) {
+        using source = db::lease_clock_source_t::source;
+        const char* backend_name = nullptr;
+        switch (db_config.strong_consistency_lease_clock_source()) {
+        case source::adjtimex:
+            _bounded_clock = std::make_unique<service::bounded_clock_adjtimex>();
+            backend_name = "adjtimex";
+            break;
+        case source::clockbound:
+            _bounded_clock = std::make_unique<service::bounded_clock_clockbound>();
+            backend_name = "clockbound";
+            break;
+        }
+        // Log once per node (not once per shard) now that the backend has been
+        // successfully constructed, so the line records a backend that is in use.
+        // A clockbound constructor that throws (no readable segment) propagates
+        // and fails node start.
+        if (this_shard_id() == 0) {
+            logger.info("LeaseGuard leader leases enabled; using '{}' bounded-clock backend "
+                        "(lease duration {}ms)", backend_name, _lease_duration.count());
+            if (_lease_duration > lease_duration_warn_threshold) {
+                logger.warn("LeaseGuard lease duration {}ms is above {}ms: after every leader change "
+                            "a group's writes stall for up to the lease duration",
+                            _lease_duration.count(),
+                            std::chrono::duration_cast<std::chrono::milliseconds>(lease_duration_warn_threshold).count());
+            }
+        }
+    } else {
+        _bounded_clock = std::make_unique<service::bounded_clock_adjtimex>();
+        if (this_shard_id() == 0) {
+            logger.info("LeaseGuard leader leases disabled");
+        }
+    }
+
+    init_messaging_service();
+}
+
+future<> groups_manager::start_raft_group(global_tablet_id tablet,
+        raft::group_id group_id,
+        token_metadata_ptr tm,
+        lw_shared_ptr<raft::server_stats> server_stats,
+        lw_shared_ptr<raft_rpc::stats> rpc_stats,
+        lw_shared_ptr<state_machine_stats> apply_stats,
+        std::vector<raft::server_id> priority_members)
+{
+    const auto my_id = to_server_id(tm->get_my_id());
+    const auto this_replica = locator::tablet_replica{
+        .host = tm->get_my_id(),
+        .shard = this_shard_id(),
+    };
+
+    // Restore the parent's persisted resize state before we create its raft server. We check the
+    // tracker too: `tm` may predate an update() which already saw the resize end, and a stale start
+    // must not recreate the state that update() dropped.
+    {
+        const auto& tablet_map = tm->tablets().get_tablet_map(tablet.table);
+        if (tablet_map.has_raft_resize_info(tablet.tablet)
+                && tablet_map.get_tablet_raft_info(tablet.tablet).group_id == group_id
+                && _resize_tracker.is_resizing(group_id)) {
+            co_await _resize_tracker.restore_applied_markers(group_id);
+        }
+    }
+
+    co_await utils::get_local_injector().inject("sc_start_raft_group_pause",
+            utils::wait_for_message(std::chrono::minutes(1)));
+
+    auto* commitlog = _db.commitlog();
+    SCYLLA_ASSERT(commitlog);
+
+    auto replayed_data = _raft_replay_buffer.take_replayed_group_entries(group_id);
+    const auto replayed_entries = replayed_data.entries.size();
+    if (logger.is_enabled(log_level::debug)) {
+        logger.debug("Starting the raft group of tablet {}, group id {}, with {} replayed commitlog entries, indexes {}.",
+                tablet, group_id, replayed_data.entries.size(),
+                replayed_data.entries.empty() ? std::string("none")
+                        : fmt::format("{} to {}", replayed_data.entries.front()->idx, replayed_data.entries.back()->idx));
+    }
+
+    auto storage = std::make_unique<raft_groups_storage>(_qp, _db, group_id, my_id, this_shard_id(),
+        *commitlog, tablet.table, std::move(replayed_data),
+        [this](db::cf_id_type id, db::replay_position pos) { request_flush(id, pos); });
+
+    auto state_machine = make_state_machine(tablet, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
+
+    auto& state_machine_ref = *state_machine;
+    auto rpc = std::make_unique<rpc_impl>(state_machine_ref, _ms, _raft_gr.failure_detector(), group_id, my_id,
+        std::move(rpc_stats));
+    // Keep a reference to a specific RPC class.
+    auto& rpc_ref = *rpc;
+
+    // Store the initial configuration if this is the first time we create this group
+    // on this node
+    const auto snapshot = co_await storage->load_snapshot_descriptor();
+    if (!snapshot.id) {
+        // Replayed entries always come with the group's row. Commitlog replay hands over
+        // entries only for a group that has a row, and never those of a stay of the
+        // tablet on this shard that ended before the node started: it skips the batches
+        // written before the tablet's last cleanup. After replay, every erase of the row
+        // drops the replayed entries first, or follows the group's start, which took them.
+        if (replayed_entries != 0) {
+            on_internal_error(logger, format("start_raft_group(): tablet {}, group id {}: commitlog replay "
+                    "left {} entries for a group that has no row in system.raft_groups",
+                    tablet, group_id, replayed_entries));
+        }
+        const auto& tablet_map = tm->tablets().get_tablet_map(tablet.table);
+        const auto& tablet_info = tablet_map.get_tablet_info(tablet.tablet);
+        const auto* trinfo = tablet_map.get_tablet_transition_info(tablet.tablet);
+        const bool is_joining_replica = trinfo && !locator::contains(tablet_info.replicas, this_replica);
+
+        if (is_joining_replica) {
+            logger.debug("Bootstrapping the raft group of tablet {}, group id {}, as a joining replica with an empty configuration.",
+                    tablet, group_id);
+            raft::configuration configuration;
+            co_await storage->bootstrap(std::move(configuration), false);
+        } else {
+            raft::configuration configuration;
+            configuration.current.reserve(tablet_info.replicas.size());
+            for (const auto& r: tablet_info.replicas) {
+                configuration.current.emplace(raft::server_address{to_server_id(r.host), {}},
+                    raft::is_voter::yes);
+            }
+            logger.debug("Bootstrapping the raft group of tablet {}, group id {}, with the initial configuration {}.",
+                    tablet, group_id, configuration);
+            co_await storage->bootstrap(std::move(configuration), false);
+        }
+    }
+
+    auto& persistence_ref = *storage;
+    auto config = raft::server::configuration {
+        // Snapshotting is not implemented yet for strong consistency,
+        // so effectively disable periodic snapshotting.
+        // TODO: Revert after snapshots are implemented
+        .snapshot_threshold = std::numeric_limits<size_t>::max(),
+        .snapshot_threshold_log_size = 10 * 1024 * 1024, // 10MB
+        .max_log_size = raft_max_log_size,
+        .enable_forwarding = false,
+        .max_command_size = raft_max_command_size,
+        .on_background_error = [tablet, group_id](std::exception_ptr e) {
+            on_internal_error(logger, 
+                ::format("table {}, tablet {} raft group {} background error {}", 
+                    tablet.table, tablet.tablet, group_id, e));
+        },
+        .tag = format("sc-{}", group_id),
+        // Spread initial tablet-group leadership across nodes: derive the
+        // fast-bootstrap leader choice from the group id so that different
+        // groups pick different replicas instead of all electing the
+        // smallest-id node (which would concentrate load on one node when a
+        // table starts with many tablets).
+        .fast_bootstrap_seed = std::hash<raft::group_id>()(group_id),
+        .priority_members = std::move(priority_members)
+    };
+
+    // LeaseGuard leader leases. Off by default: leases require synchronized
+    // clocks on all nodes; when enabled, the leader serves local linearizable
+    // reads while its lease is valid and defers committing after a leadership
+    // change until the previous lease has expired. Configured with leases off
+    // too, so that a leader still waits out a lease a deposed leader with
+    // leases on left, which lets leases be enabled or disabled one node at a
+    // time. The clock is owned by this manager (per shard) and outlives the
+    // server.
+    SCYLLA_ASSERT(_bounded_clock);
+    config.leaseguard = raft::server::configuration::leaseguard_configuration {
+        .delta = _lease_duration,
+        .clock = *_bounded_clock,
+        .enabled = _db.get_config().strong_consistency_enable_leases(),
+    };
+
+    auto server = raft::create_server(my_id, std::move(rpc), std::move(state_machine),
+            std::move(storage), _raft_gr.failure_detector(), config, std::move(server_stats));
+
+    // initialize the corresponding timer to tick the raft server instance
+    auto ticker = std::make_unique<raft_ticker_type>([srv = server.get()] { srv->tick(); });
+
+    co_await _raft_gr.start_server_for_group(raft_server_for_group {
+        .gid = group_id,
+        .server = std::move(server),
+        .ticker = std::move(ticker),
+        .rpc = rpc_ref,
+        .persistence = persistence_ref,
+        .state_machine = state_machine_ref,
+        .default_op_timeout_in_ms = utils::updateable_value<uint32_t>(60000)
+    }, get_tick_interval());
+
+    // Publish the persistence only now, past every throw above: the raft::server
+    // owns it, so a throw destroys it with the server, and a published pointer to
+    // a destroyed persistence dangles in the flush handler.
+    if (auto it = _raft_groups.find(group_id); it != _raft_groups.end()) {
+        it->second.storage = &persistence_ref;
+        // The commitlog calls a flush handler only for closures after it is
+        // registered (see add_flush_handler). Replay runs before groups_manager
+        // exists, so a segment holding the replayed tail can already have been
+        // reported closed with nobody listening, and that report never repeats.
+        // Catch up once here.
+        try {
+            persistence_ref.maybe_release();
+        } catch (...) {
+            // A failed release leaves the record and its references in place, so
+            // the next commit, apply or flush round retries it. An escaped throw
+            // abandons a group whose server is already running.
+            logger.warn("group_id={}: releasing at startup failed: {}",
+                    group_id, std::current_exception());
+        }
+    }
+}
+
+void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_state& state,
+        group_deletion_reason reason) {
+    if (state.gate->is_closed()) {
+        return;
+    }
+    logger.info("schedule_raft_group_deletion(): group id {}: scheduling", id);
+
+    // Close the gate synchronously so state.gate->is_closed() flips immediately
+    // and a concurrent schedule_raft_group_deletion() for the same group bails
+    // out at the guard above. Closing inside the operation instead would let a
+    // second deletion slip past the guard, and both would call gate::close() on
+    // the same gate - the second call aborts the process.
+    //
+    // close() doesn't block here; the operation waits for the gate below. The
+    // gate won't drain until all holders are released, but in-flight writes may
+    // be stuck in add_entry awaiting a quorum that will never come (other nodes
+    // already destroyed their servers). Aborting the raft server releases those
+    // holders by making the stuck operations throw raft::stopped_error.
+    auto gate_fut = state.gate->close();
+    logger.debug("schedule_raft_group_deletion(): group id {}: gate close initiated, {} holders", id, state.gate->get_count());
+
+    chain_control_op(state, id, [this, &state, id, reason, g = state.gate, gate_fut = std::move(gate_fut)] () mutable -> future<> {
+        logger.debug("schedule_raft_group_deletion(): group id {}: starting", id);
+
+        co_await _raft_gr.abort_server(id);
+        logger.debug("schedule_raft_group_deletion(): group id {}: server aborted", id);
+
+        co_await utils::get_local_injector().inject("sc_raft_group_deletion_pause",
+                utils::wait_for_message(std::chrono::minutes(1)));
+
+        // The server is aborted, so nothing can append to this group any more,
+        // which release_all() requires. Clearing the pointer keeps the flush
+        // handler out of the persistence before the raft::server that owns it
+        // destroys it below.
+        if (state.storage) {
+            if (reason == group_deletion_reason::tablet_left) {
+                state.storage->release_all();
+            }
+            state.storage = nullptr;
+        }
+
+        co_await std::move(gate_fut);
+        logger.debug("schedule_raft_group_deletion(): group id {}: gate closed", id);
+
+        co_await std::move(state.leader_info_updater);
+
+        if (state.metrics) {
+            state.metrics->remove_server(*state.server);
+            state.metrics = nullptr;
+        }
+        _raft_gr.destroy_server(id);
+        state.server = nullptr;
+        // The hold is for the server which bounced; a restarted one starts clean.
+        state.priority_members_hold.cancel();
+        state.leadership_gains.clear();
+        logger.info("schedule_raft_group_deletion(): raft server for group id {} is destroyed", id);
+
+        // The group's part in its resize, if any: a parent's whole state, or a child's mapping.
+        const auto marker_timestamp = _resize_tracker.max_marker_timestamp(id);
+        _resize_tracker.erase_group(id);
+        // We erase the persisted state while the group is still in _raft_groups, which is what
+        // stop_shard() waits for. A failed erase is fatal, like any failure of a control
+        // operation (see chain_control_op()): nothing repeats this erase, and a row left behind
+        // would make the group read as bootstrapped.
+        if (reason == group_deletion_reason::tablet_left) {
+            co_await raft_groups_storage::erase_persisted_state(_qp, id, this_shard_id(), marker_timestamp);
+        }
+        // A start queued behind us, with a new gate, keeps the entry and bootstraps the group afresh.
+        if (state.gate.get() == g.get() && _raft_groups.erase(id) != 1) {
+            on_internal_error(logger, format("raft group {} is already deleted", id));
+        }
+    });
+}
+
+void groups_manager::maybe_reset_priority_members(raft_group_state& state, raft::group_id gid) {
+    const auto now = lowres_clock::now();
+    auto& gains = state.leadership_gains;
+    while (!gains.empty() && now - gains.front() > leadership_gains_window) {
+        gains.pop_front();
+    }
+    gains.push_back(now);
+    if (gains.size() <= max_leadership_gains || state.priority_members_hold.armed()) {
+        return;
+    }
+    const auto hold = utils::get_local_injector().inject_parameter<int64_t>("sc_priority_members_hold_ms")
+            .transform([] (int64_t ms) { return lowres_clock::duration(std::chrono::milliseconds(ms)); })
+            .value_or(priority_members_hold);
+    logger.warn("group {}: this replica gained the leadership {} times within {}s, ignoring the preferred leaders for {}s",
+            gid, gains.size(), std::chrono::duration_cast<std::chrono::seconds>(leadership_gains_window).count(),
+            std::chrono::duration_cast<std::chrono::seconds>(hold).count());
+    gains.clear();
+    state.priority_members_hold.set_callback([&state, gid] {
+        // A queued deletion cancels the hold, so the chained push can't run after it.
+        if (state.gate->is_closed()) {
+            return;
+        }
+        chain_control_op(state, gid, [&state] {
+            state.server->set_priority_members(state.effective_priority_members());
+            return make_ready_future<>();
+        });
+    });
+    state.priority_members_hold.arm(hold);
+    state.server->set_priority_members({});
+}
+
+void groups_manager::chain_control_op(raft_group_state& state, raft::group_id id,
+        noncopyable_function<future<>()> op, std::source_location loc) {
+    state.server_control_op = futurize_invoke([&state, id, op = std::move(op), loc](this auto) -> future<> {
+        co_await state.server_control_op.get_future();
+        auto f = co_await coroutine::as_future(futurize_invoke(op));
+        if (f.failed()) {
+            utils::on_fatal_internal_error(format("{}({}:{}) `{}`: raft group {}: control operation failed: {:t}",
+                    loc.file_name(), loc.line(), loc.column(), loc.function_name(), id, f.get_exception()));
+        }
+    });
+}
+
+std::optional<raft_server> groups_manager::try_acquire_server(raft_group_state& state) {
+    // No preemption between the checks, see raft_group_state.
+    auto h = state.gate->try_hold();
+    if (!h || !state.server_control_op.available()) {
+        return std::nullopt;
+    }
+    SCYLLA_ASSERT(state.server);
+    return raft_server(state, std::move(*h));
+}
+
+static table_metrics::reporting table_metrics_reporting(const db::config& cfg) {
+    if (cfg.enable_keyspace_column_family_metrics()) {
+        return table_metrics::reporting::per_shard;
+    }
+    if (cfg.enable_node_aggregated_table_metrics()) {
+        return table_metrics::reporting::per_node;
+    }
+    return table_metrics::reporting::none;
+}
+
+table_metrics& groups_manager::get_table_metrics(const schema& s) {
+    return _table_metrics.try_emplace(std::make_pair(s.ks_name(), s.cf_name()), s.ks_name(), s.cf_name(),
+        table_metrics_reporting(_db.get_config())).first->second;
+}
+
+void groups_manager::drop_dropped_tables_metrics() {
+    std::erase_if(_table_metrics, [this] (const auto& entry) {
+        return !_db.has_schema(entry.first.first, entry.first.second);
+    });
+}
+
+void groups_manager::schedule_raft_groups_deletion(group_deletion_reason reason) {
+    const bool shutdown = reason == group_deletion_reason::node_shutdown;
+    for (auto it = _raft_groups.begin(); it != _raft_groups.end(); ) {
+        const auto next = std::next(it);
+        auto& [group_id, group_state] = *it;
+        if (shutdown || !group_state.has_tablet) {
+            if (!group_state.gate->is_closed()) {
+                logger.debug("Deleting raft group {} because {}.", group_id,
+                        shutdown ? "the node is shutting down" : "its tablet left this shard, a resize replaced it, or its table was dropped");
+            }
+            schedule_raft_group_deletion(group_id, group_state, reason);
+        }
+        it = next;
+    }
+}
+
+future<> groups_manager::wait_for_groups_to_start(lowres_clock::time_point timeout) {
+    while (!_starting_groups.empty()) {
+        auto& state = _starting_groups.front();
+        co_await state.server_control_op.get_future(timeout); // the state is unlinked when this completes
+    }
+}
+
+future<> groups_manager::wait_for_group_deletion(raft::group_id group_id) {
+    const auto it = _raft_groups.find(group_id);
+    if (it == _raft_groups.end()) {
+        co_return;
+    }
+    if (it->second.gate && !it->second.gate->is_closed()) {
+        on_internal_error(logger, format("wait_for_group_deletion({}): the raft group is running and not being deleted",
+                group_id));
+    }
+    logger.debug("wait_for_group_deletion({}): waiting for the raft server to be torn down", group_id);
+    auto drained = co_await coroutine::as_future(it->second.server_control_op.get_future(
+            lowres_clock::now() + group_teardown_timeout));
+    if (drained.failed()) {
+        drained.ignore_ready_future();
+        co_await coroutine::return_exception(std::runtime_error(format(
+                "wait_for_group_deletion({}): the raft server was not torn down before the deadline", group_id)));
+    }
+}
+
+void groups_manager::init_messaging_service() {
+    ser::groups_manager_rpc_verbs::register_wait_for_raft_groups_to_start(&_ms,
+        [this] (rpc::opt_time_point timeout, raft::server_id dst_id, table_id table) -> future<> {
+            if (_raft_gr.get_my_raft_id() != dst_id) {
+                throw raft_destination_id_not_correct{_raft_gr.get_my_raft_id(), dst_id};
+            }
+            logger.debug("Received a request to wait for the raft groups of table {} to start.", table);
+            co_await _mm.get_group0_barrier().trigger(_as);
+            co_await container().invoke_on_all([timeout] (groups_manager& gm) {
+                return gm.wait_for_groups_to_start(*timeout);
+            });
+        }
+    );
+    ser::groups_manager_rpc_verbs::register_wait_for_snapshot_transfer(&_ms,
+        [this] (rpc::opt_time_point timeout, raft::server_id dst_id, locator::global_tablet_id tablet,
+                raft::group_id group_id, unsigned shard, service::session_id session, sstring stage) {
+            return handle_migration_rpc("wait_for_snapshot_transfer", timeout, dst_id, tablet, group_id, shard, session,
+                    std::move(stage), &groups_manager::wait_for_snapshot_transfer);
+        }
+    );
+    ser::groups_manager_rpc_verbs::register_sync_raft_group_config(&_ms,
+        [this] (rpc::opt_time_point timeout, raft::server_id dst_id, locator::global_tablet_id tablet,
+                raft::group_id group_id, unsigned shard, service::session_id session, sstring stage) {
+            return handle_migration_rpc("sync_raft_group_config", timeout, dst_id, tablet, group_id, shard, session,
+                    std::move(stage), &groups_manager::sync_raft_group_config);
+        }
+    );
+    ser::groups_manager_rpc_verbs::register_truncate_strongly_consistent_tablet(&_ms,
+        [this] (raft::server_id dst_id, global_tablet_id tablet, raft::group_id group_id,
+                utils::UUID request_id, service::frozen_topology_guard frozen_guard) -> future<bool> {
+            if (_raft_gr.get_my_raft_id() != dst_id) {
+                throw raft_destination_id_not_correct{_raft_gr.get_my_raft_id(), dst_id};
+            }
+            topology_guard guard(frozen_guard);
+            const auto shard = find_shard_for_tablet(tablet, group_id);
+            if (!shard) {
+                logger.debug("truncate_strongly_consistent_tablet: no local shard hosts group {} of tablet {}", group_id, tablet);
+                co_return false;
+            }
+            co_return co_await container().invoke_on(*shard, [group_id, request_id, frozen_guard] (groups_manager& gm) {
+                return gm.truncate_tablet_group(group_id, request_id, frozen_guard);
+            });
+        }
+    );
+}
+
+future<> groups_manager::uninit_messaging_service() {
+    return ser::groups_manager_rpc_verbs::unregister(&_ms);
+}
+
+std::optional<shard_id> groups_manager::find_shard_for_tablet(global_tablet_id tablet, raft::group_id expected_gid) const {
+    if (!_db.column_family_exists(tablet.table)) {
+        return std::nullopt;
+    }
+    auto erm = _db.find_column_family(tablet.table).get_effective_replication_map();
+    const auto& tm = erm->get_token_metadata();
+    const auto& tablet_map = tm.tablets().get_tablet_map(tablet.table);
+    // The caller entered the topology session, so this map is the one the coordinator resolved
+    // expected_gid from, not an older one; a tablet naming another group here is a bug.
+    if (!tablet_map.has_raft_info() || tablet.tablet.value() >= tablet_map.tablet_count()
+            || tablet_map.get_tablet_raft_info(tablet.tablet).group_id != expected_gid) {
+        on_internal_error(logger, format("truncate_strongly_consistent_tablet: tablet {} does not map to group {} on this host",
+                tablet, expected_gid));
+    }
+    return locator::get_shard_for_reads(tablet_map, tablet.tablet, tm.get_my_id());
+}
+
+future<bool> groups_manager::truncate_tablet_group(raft::group_id gid, utils::UUID request_id,
+        service::frozen_topology_guard frozen_guard) {
+    // Throws once the topology coordinator has closed the session; the caller sees an RPC error.
+    // No timeout of its own: the waits below are bounded by the guard's abort source, which
+    // fires when the session closes.
+    topology_guard guard(frozen_guard);
+
+    const auto it = _raft_groups.find(gid);
+    if (it == _raft_groups.end()) {
+        logger.debug("truncate_strongly_consistent_tablet: group {} is not known on this shard", gid);
+        co_return false;
+    }
+    // The group may not be started here yet, or may be going away. Both resolve on their own, so
+    // the topology coordinator retries.
+    auto srv = try_acquire_server(it->second);
+    if (!srv) {
+        logger.debug("truncate_strongly_consistent_tablet: the raft server of group {} is not available here", gid);
+        co_return false;
+    }
+
+    auto& as = guard.abort_source();
+
+    while (true) {
+        auto disposition = srv->begin_mutate(as);
+        if (std::holds_alternative<raft::not_a_leader>(disposition)) {
+            logger.debug("truncate_strongly_consistent_tablet: group {} is not led by this replica", gid);
+            co_return false;
+        }
+        if (auto* wait_for_leader = std::get_if<raft_server::need_wait_for_leader>(&disposition)) {
+            co_await std::move(wait_for_leader->future);
+            continue;
+        }
+        const auto& ts_with_term = std::get<raft_server::timestamp_with_term>(disposition);
+
+        // No suspension between begin_mutate() and add_entry(), see coordinator::mutate().
+        raft::command raft_cmd;
+        ser::serialize(raft_cmd, raft_command{.change = truncate_command{
+            .truncated_at = ts_with_term.timestamp,
+            .request_id = request_id,
+        }});
+        logger.info("truncate_strongly_consistent_tablet: group {}: adding a truncate at {} by request {}, term {}",
+                gid, ts_with_term.timestamp, request_id, ts_with_term.term);
+        auto res = co_await coroutine::as_future(
+                srv->server().add_entry(std::move(raft_cmd), raft::wait_type::committed, &as));
+        if (!res.failed()) {
+            co_return true;
+        }
+
+        auto ex = res.get_exception();
+        if (try_catch<raft::not_a_leader>(ex) || try_catch<raft::dropped_entry>(ex)) {
+            logger.debug("truncate_strongly_consistent_tablet: group {}: add_entry failed with {}, retrying", gid, ex);
+            continue;
+        }
+        if (try_catch<raft::commit_status_unknown>(ex)) {
+            // Maybe committed. The retry carries the same request id, so a second entry is a no-op.
+            logger.debug("truncate_strongly_consistent_tablet: group {}: the commit status of the truncate is unknown, asking for a retry", gid);
+            co_return false;
+        }
+        std::rethrow_exception(std::move(ex));
+    }
+}
+
+future<> groups_manager::wait_for_table_raft_groups_on_all_hosts(table_id table, lowres_clock::time_point timeout) {
+    auto& cf = _db.find_column_family(table);
+    auto erm = cf.get_effective_replication_map();
+    auto& tmap = erm->get_token_metadata().tablets().get_tablet_map(table);
+    if (!tmap.has_raft_info()) {
+        on_internal_error(logger, format("Table {} does not have raft info", table));
+    }
+
+    std::unordered_set<locator::host_id> hosts;
+    for (const auto& tablet_info : tmap.tablets()) {
+        for (const auto& replica : tablet_info.replicas) {
+            hosts.insert(replica.host);
+        }
+        co_await coroutine::maybe_yield();
+    }
+
+    logger.debug("wait_for_table_raft_groups_on_all_hosts: waiting for raft groups to start on {} hosts", hosts.size());
+
+    const auto my_id = erm->get_token_metadata().get_my_id();
+    auto live_members = _gossiper.get_live_members();
+
+    co_await coroutine::parallel_for_each(hosts, [&](locator::host_id host) -> future<> {
+        if (host == my_id) {
+            co_await container().invoke_on_all([timeout](groups_manager& gm) {
+                return gm.wait_for_groups_to_start(timeout);
+            });
+        } else if (live_members.contains(host)) {
+            auto dst = raft::server_id(host.uuid());
+            try {
+                co_await ser::groups_manager_rpc_verbs::send_wait_for_raft_groups_to_start(
+                        &_ms, host, timeout, dst, table);
+            } catch (...) {
+                static thread_local logger::rate_limit rate_limit{std::chrono::seconds(5)};
+                logger.log(log_level::warn, rate_limit,
+                    "wait_for_table_raft_groups_on_all_hosts: failed to complete on node {}: {}",
+                    host, std::current_exception());
+            }
+        }
+    });
+}
+
+future<> groups_manager::leader_info_updater(raft_group_state& state, table_id table, raft::group_id gid,
+        dht::token_range range) {
+    const range_based_tablet_id tablet{table, range};
+    try {
+        const auto schema = _db.find_schema(table);
+        const auto server_id = state.server->id();
+
+        while (true) {
+            const auto current_term = state.server->get_current_term();
+            const auto current_leader = state.server->current_leader();
+            logger.trace("The raft group of tablet {}, group id {}, is in term {} with leader {}.",
+                tablet, gid, current_term, current_leader);
+
+            notify_leader_change(gid);
+
+            const bool leading = current_leader == server_id;
+            const bool up_to_date = leading
+                    ? state.leader_info && state.leader_info->term == current_term
+                    : !state.leader_info;
+            if (up_to_date) {
+                // Every pass which changed leader_info ends here before the fiber sleeps,
+                // so the begin_mutate() waiters always see the latest value.
+                state.leader_info_cond.broadcast();
+                // We intentionally pass nullptr here. If the tablet is leaving this node,
+                // the Raft server will be aborted and the loop will break.
+                // The same will happen when the node is shutting down.
+                // There's no reason to abort this operation in any other case.
+                //
+                // wait_for_state_change() reports only the changes made after it is called.
+                // Nothing yields between the check above and this call, so no change can
+                // slip in between.
+                co_await state.server->wait_for_state_change(nullptr);
+                continue;
+            }
+
+            if (!leading) {
+                logger.debug("leader_info_updater({}, group_id={}): this replica {} is no longer a leader, current leader {}",
+                    tablet, gid, server_id, current_leader);
+                state.leader_info = std::nullopt;
+                continue;
+            }
+
+            // Reached once per led term. The leader of a child of a resize has to stay on the node
+            // which leads its parent, so we never withdraw the child's priority members.
+            if (!_resize_tracker.get_parent_group(gid)) {
+                maybe_reset_priority_members(state, gid);
+            }
+            logger.debug("leader_info_updater({}, group_id={}): current term {}, running read_barrier()",
+                tablet, gid,
+                current_term);
+            // We intentionally pass nullptr here. If the tablet is leaving this node,
+            // the Raft server will be aborted and the loop will break.
+            // The same will happen when the node is shutting down.
+            // There's no reason to abort this operation in any other case.
+            co_await state.server->read_barrier(nullptr);
+
+            const auto last_timestamp = schema->table().get_max_timestamp_for_token_range(range);
+            if (!last_timestamp) {
+                // This shard stores nothing for the group, so there is no clock here to seed
+                // the term from. The tablet is not served here any more - the storage goes
+                // when it leaves - and the group's own teardown follows. We end the fiber
+                // rather than hand out timestamps this replica cannot back.
+                logger.debug("leader_info_updater({}, group_id={}): the range is not stored by this shard, stopping",
+                    tablet, gid);
+                state.leader_info = std::nullopt;
+                state.leader_info_cond.broadcast();
+                co_return;
+            }
+            const auto truncate = co_await raft_groups_storage::load_truncate_record(_qp, gid, this_shard_id());
+            // The leadership may have changed during the barrier. The next pass re-checks
+            // it without yielding, so a stale value is never handed out.
+            state.leader_info = leader_info {
+                .term = current_term,
+                .last_timestamp = std::max(*last_timestamp, truncate.truncated_at)
+            };
+            logger.debug("leader_info_updater({}, group_id={}): read_barrier() completed, "
+                "new leader term {}, last_timestamp {}",
+                tablet, gid,
+                state.leader_info->term,
+                state.leader_info->last_timestamp);
+        }
+    } catch (const raft::request_aborted&) {
+        // thrown from read_barrier() and wait_for_state_change when the tablet leaves this shard
+        logger.debug("leader_info_updater({}, group_id={}): got raft::request_aborted {}",
+            tablet, gid, std::current_exception());
+    } catch (const raft::stopped_error&) {
+        // thrown from read_barrier() and wait_for_state_change when the tablet leaves this shard
+        logger.debug("leader_info_updater({}, group_id={}): got raft::stopped_error {}",
+            tablet, gid, std::current_exception());
+    } catch (const replica::no_such_column_family&) {
+        // thrown from find_schema() and schema->table() when the table is dropped
+        logger.debug("leader_info_updater({}, group_id={}): got replica::no_such_column_family {}",
+            tablet, gid, std::current_exception());
+    } catch (...) {
+        on_internal_error(logger, ::format("leader_info_updater({}, group_id={}): unexpected exception: {}",
+            tablet, gid, std::current_exception()));
+    }
+}
+
+// The raft group configuration implied by a tablet's replica set and the stage its
+// migration is in; see "Strongly-consistent tablets" in docs/dev/topology-over-raft.md.
+//
+// A replica leaves the group in two changes: it is demoted to a non-voter first, and
+// removed by a later stage, once no request can still be inside its raft server with
+// a view that lets it serve. The pending replica joins as a non-voter and is promoted
+// once it has caught up.
+raft::config_member_set expected_raft_config(
+        const locator::tablet_info& tinfo,
+        const locator::tablet_transition_info* trinfo) {
+    // The non-voter is inserted after the voters, so that an intra-node migration, where
+    // the leaving and the pending replica share a host, doesn't demote that host.
+    const auto config = [] (const locator::tablet_replica_set& voters,
+            const std::optional<locator::tablet_replica>& non_voter = std::nullopt) {
+        raft::config_member_set members;
+        members.reserve(voters.size() + 1);
+        for (const auto& r : voters) {
+            members.emplace(raft::server_address{to_server_id(r.host), {}}, raft::is_voter::yes);
+        }
+        if (non_voter) {
+            members.emplace(raft::server_address{to_server_id(non_voter->host), {}}, raft::is_voter::no);
+        }
+        return members;
+    };
+
+    if (!trinfo) {
+        return config(tinfo.replicas);
+    }
+
+    switch (trinfo->stage) {
+        case tablet_transition_stage::start_migration:
+        case tablet_transition_stage::sc_remove_pending:
+        case tablet_transition_stage::cleanup_target:
+        case tablet_transition_stage::revert_migration:
+            return config(tinfo.replicas);
+
+        case tablet_transition_stage::sc_add_nonvoter:
+        case tablet_transition_stage::sc_snapshot_transfer:
+        case tablet_transition_stage::sc_rollback:
+            return config(tinfo.replicas, trinfo->pending_replica);
+
+        case tablet_transition_stage::sc_become_voter:
+            return config(trinfo->next, get_leaving_replica(tinfo, *trinfo));
+
+        case tablet_transition_stage::use_new:
+        case tablet_transition_stage::cleanup:
+        case tablet_transition_stage::end_migration:
+            return config(trinfo->next);
+
+        case tablet_transition_stage::write_both_read_old_fallback_cleanup:
+        case tablet_transition_stage::rebuild_repair:
+        case tablet_transition_stage::repair:
+        case tablet_transition_stage::end_repair:
+        case tablet_transition_stage::restore:
+            break;
+    }
+    on_internal_error(logger, format("expected_raft_config: unexpected transition stage {} of a strongly "
+            "consistent tablet", trinfo->stage));
+}
+
+// Should this node host a raft server for the tablet's group at the tablet's current
+// migration stage?
+//
+// A replica hosts the group while it is a member of any configuration the group may
+// have while a view of the stage is live. The pending replica also hosts from
+// start_migration on, so that it can be added.
+//
+// Hosting ends only with the publish of a stage: raft never tells a removed server
+// about its removal, and after a restart hosting is derived from the stage again. The
+// stage that ends it is published after two things: a drain of every request that
+// could still be inside the replica's server with a view that lets it serve, and the
+// sync that removed the replica from the configuration. For the leaving replica that
+// is cleanup, after use_new drained and removed it. For the pending one it is
+// cleanup_target, after sc_remove_pending did. So no request holds the server when it
+// is torn down, and the leader never replicates into a server that is gone.
+bool hosts_raft_group(const locator::tablet_info& tinfo,
+        const locator::tablet_transition_info* trinfo,
+        const locator::tablet_replica& replica) {
+    if (!trinfo) {
+        return locator::contains(tinfo.replicas, replica);
+    }
+
+    const auto is_pending = trinfo->pending_replica == replica;
+
+    switch (trinfo->stage) {
+        case tablet_transition_stage::start_migration:
+        case tablet_transition_stage::sc_add_nonvoter:
+        case tablet_transition_stage::sc_snapshot_transfer:
+        case tablet_transition_stage::sc_become_voter:
+        case tablet_transition_stage::use_new:
+        case tablet_transition_stage::sc_rollback:
+        case tablet_transition_stage::sc_remove_pending:
+            return locator::contains(tinfo.replicas, replica) || is_pending;
+
+        case tablet_transition_stage::cleanup:
+        case tablet_transition_stage::end_migration:
+            return locator::contains(trinfo->next, replica);
+
+        case tablet_transition_stage::cleanup_target:
+        case tablet_transition_stage::revert_migration:
+            return locator::contains(tinfo.replicas, replica);
+
+        case tablet_transition_stage::write_both_read_old_fallback_cleanup:
+        case tablet_transition_stage::rebuild_repair:
+        case tablet_transition_stage::repair:
+        case tablet_transition_stage::end_repair:
+        case tablet_transition_stage::restore:
+            return locator::contains(tinfo.replicas, replica);
+    }
+    on_internal_error(logger, format("hosts_raft_group: unknown tablet transition stage {}",
+            static_cast<int>(trinfo->stage)));
+}
+
+// What modify_config() has to be given to turn `current` into `expected`. A member whose
+// voting status differs is added again, with the expected status.
+struct config_delta {
+    std::vector<raft::config_member> to_add;
+    std::vector<raft::server_id> to_del;
+};
+
+static config_delta diff_config(const raft::config_member_set& expected, const raft::config_member_set& current) {
+    config_delta delta;
+    for (const auto& member : expected) {
+        const auto it = current.find(member.addr.id);
+        if (it == current.end() || it->can_vote != member.can_vote) {
+            delta.to_add.push_back(member);
+        }
+    }
+    for (const auto& member : current) {
+        if (!expected.contains(member.addr.id)) {
+            delta.to_del.push_back(member.addr.id);
+        }
+    }
+    return delta;
+}
+
+future<> groups_manager::handle_migration_rpc(const char* verb, rpc::opt_time_point timeout, raft::server_id dst_id,
+        global_tablet_id tablet, raft::group_id group_id, unsigned shard, service::session_id session,
+        sstring stage_name, migration_rpc_method method) {
+    if (_raft_gr.get_my_raft_id() != dst_id) {
+        throw raft_destination_id_not_correct{_raft_gr.get_my_raft_id(), dst_id};
+    }
+    // The coordinator owns the budget for one attempt.
+    if (!timeout) {
+        on_internal_error(logger, format("{}({}-{}): no timeout", verb, tablet, group_id));
+    }
+    if (shard >= this_smp_shard_count()) {
+        throw std::runtime_error(format("{}({}-{}): shard {} out of range", verb, tablet, group_id, shard));
+    }
+    const auto deadline = *timeout;
+    const auto stage = locator::tablet_transition_stage_from_string(stage_name);
+    logger.debug("Received {} for tablet {}, group id {}, at stage {} in session {}, target shard {}.", verb, tablet, group_id, stage, session, shard);
+
+    // This node may not have applied the stage the RPC was sent for yet: a strongly
+    // consistent migration runs no barrier at some of its stages. Catching up keeps the
+    // target shard from refusing an RPC that is current.
+    co_await _mm.get_group0_barrier().trigger(_as);
+
+    // The explicit object parameter copies the captures into the coroutine frame.
+    co_await container().invoke_on(shard, [verb, tablet, group_id, session, stage, deadline, method]
+            (this auto, groups_manager& gm) -> future<> {
+        locator::tablet_metadata_guard guard(gm._db.find_column_family(tablet.table), tablet);
+
+        // An RPC that arrives late was sent for an earlier stage, or for an earlier
+        // migration of the tablet, which the session identifies: a strongly consistent
+        // migration keeps one session from the stage after start_migration to its end.
+        // Acting on the stage found here instead could run a sync's change before that
+        // stage's barrier drained the requests the change puts at risk, or reach for a
+        // raft server this replica no longer hosts.
+        {
+            const auto& tmap = guard.get_tablet_map();
+            const auto* trinfo = tmap.get_tablet_transition_info(tablet.tablet);
+            if (!trinfo || trinfo->session_id != session || trinfo->stage != stage) {
+                const auto msg = fmt::format("{}({}-{}): sent for stage {} in session {}, but the tablet is {}",
+                        verb, tablet, group_id, stage, session,
+                        trinfo ? fmt::format("at stage {} in session {}", trinfo->stage, trinfo->session_id)
+                               : std::string("not in transition"));
+                logger.debug("{}", msg);
+                throw std::runtime_error(msg);
+            }
+
+            const auto this_replica = locator::tablet_replica {
+                .host = guard.get_token_metadata()->get_my_id(),
+                .shard = this_shard_id()
+            };
+            if (!hosts_raft_group(tmap.get_tablet_info(tablet.tablet), trinfo, this_replica)) {
+                // The coordinator sends these RPCs only to replicas that host the group at
+                // the stage.
+                on_internal_error(logger, format("{}({}-{}): replica {} doesn't host the group at stage {}",
+                        verb, tablet, group_id, this_replica, trinfo->stage));
+            }
+        }
+
+        // Ends the call at the coordinator's deadline, when the tablet's stage moves on,
+        // or when the manager stops, whichever comes first. The raft calls of `method`
+        // are aborted by it too.
+        abort_on_expiry aoe(deadline);
+        auto sub = utils::chain_abort_source(aoe.abort_source(), guard.get_abort_source());
+        auto stop_sub = utils::chain_abort_source(aoe.abort_source(), gm._as);
+        const auto server = co_await gm.acquire_server(tablet.table, group_id, aoe.abort_source());
+
+        // Supersedes the migration RPC still running on the group, if any, before `method`
+        // first reads the group's state. A sync that is superseded proposes nothing more,
+        // so a later sync doesn't need a barrier to fence an earlier one; see sc_rollback
+        // in the topology coordinator.
+        auto& state = server._state;
+        if (state.migration_rpc_as) {
+            state.migration_rpc_as->request_abort();
+        }
+        const auto rpc_as = make_lw_shared<abort_source>();
+        state.migration_rpc_as = rpc_as;
+        auto rpc_sub = utils::chain_abort_source(aoe.abort_source(), *rpc_as);
+        // Runs while `server` still holds the group's gate, so `state` is alive.
+        const auto uninstall = defer([&state, rpc_as] () noexcept {
+            if (state.migration_rpc_as == rpc_as) {
+                state.migration_rpc_as = nullptr;
+            }
+        });
+
+        co_await (gm.*method)(tablet, group_id, server, guard, aoe.abort_source());
+        logger.debug("Completed {} for tablet {}, group id {}, at stage {}.", verb, tablet, group_id, stage);
+    });
+}
+
+future<> groups_manager::sync_raft_group_config(global_tablet_id tablet, raft::group_id gid, const raft_server& server,
+        locator::tablet_metadata_guard& guard, abort_source& as) {
+    // Taken from the guard's tablet map, which a later suspension may replace. Right for
+    // the whole call: a transition's replica sets don't change, and a change of stage
+    // aborts the call.
+    const auto expected_config = std::invoke([&] {
+        const auto& tmap = guard.get_tablet_map();
+        return expected_raft_config(tmap.get_tablet_info(tablet.tablet), tmap.get_tablet_transition_info(tablet.tablet));
+    });
+
+    auto retry = exponential_backoff_retry(10ms, 1s);
+    while (true) {
+        const auto config = server.server().get_configuration();
+        auto [to_add, to_del] = diff_config(expected_config, config.current);
+        // In a joint configuration the delta against C_new is already empty, but the
+        // change hasn't finished yet.
+        if (to_add.empty() && to_del.empty() && !config.is_joint()) {
+            logger.debug("The raft configuration of tablet {}, group id {}, converged to {}.", tablet, gid, config.current);
+            break;
+        }
+
+        // Checked right before a change is proposed, with no suspension in between, as
+        // modify_config() appends its entry before it first suspends. Once the stage has
+        // moved on on this host, or a newer migration RPC superseded this one, this call
+        // proposes nothing more; a change it proposed before that is already in the log,
+        // where the newer call sees it.
+        if (as.abort_requested()) {
+            const auto msg = fmt::format("sync_raft_group_config({}-{}): raft configuration didn't converge before "
+                    "the deadline, the stage moved on, or a newer call superseded this one: missing to_add={}, "
+                    "to_del={}, current config: {}",
+                    tablet, gid, to_add, to_del, config);
+            logger.debug("{}", msg);
+            throw std::runtime_error(msg);
+        }
+
+        // Only the errors below have known causes that resolve on their own, so only
+        // they are retried here. Anything else goes to the coordinator.
+        try {
+            if (server.server().is_leader()) {
+                // A joint configuration has to resolve before another change is proposed.
+                if (!config.is_joint()) {
+                    if (utils::get_local_injector().enter("sc_config_sync_fail")) {
+                        throw std::runtime_error("sc_config_sync_fail injection");
+                    }
+                    logger.debug("Proposing a raft configuration change for tablet {}, group id {}: adding {}, removing {}.", tablet, gid, to_add, to_del);
+                    co_await server.server().modify_config(std::move(to_add), std::move(to_del), &as);
+                    continue;
+                }
+            }
+            // A follower waits for the leader's change to reach it, and checks again after
+            // the backoff below. A configuration takes effect once its entry is appended,
+            // so a read barrier isn't needed, and it would also wait for the state machine
+            // to apply the log, however far behind that is.
+        } catch (const raft::not_a_leader& e) {
+            // The leadership moved while the change was in flight.
+            logger.debug("sync_raft_group_config({}-{}): {:t}, retrying", tablet, gid, e);
+        } catch (const raft::commit_status_unknown& e) {
+            // The leadership moved, and the change may or may not have landed; the next
+            // pass sees which.
+            logger.debug("sync_raft_group_config({}-{}): {:t}, retrying", tablet, gid, e);
+        } catch (const raft::conf_change_in_progress& e) {
+            // Another change is still in flight on this server: a duplicate of this sync,
+            // or an earlier change whose final entry isn't committed yet.
+            logger.debug("sync_raft_group_config({}-{}): {:t}, retrying", tablet, gid, e);
+        } catch (const raft::request_aborted&) {
+            // The deadline passed or the stage moved on; the next pass reports it.
+        }
+
+        try {
+            co_await retry.retry(as);
+        } catch (...) {
+            // Aborted; reported on the next pass.
+        }
+    }
+
+    const auto is_expected_voter = [&expected_config] (raft::server_id id) {
+        const auto it = expected_config.find(id);
+        return it != expected_config.end() && it->can_vote == raft::is_voter::yes;
+    };
+    if (is_expected_voter(_raft_gr.get_my_raft_id())) {
+        // After a demotion - of the leaving replica at sc_become_voter, of the pending
+        // one at sc_rollback - this replica may still name the demoted leader. Waiting
+        // for a voter here, before the coordinator publishes the next stage, keeps the
+        // requests of that stage from finding a named leader outside their serving set.
+        // Only the expected voters serve at the next stage, so only they wait.
+        //
+        // One wait is not enough: raft hands leadership over only to a voter that holds
+        // the whole log, so until one does, the demoted leader keeps leading, and each of
+        // its messages - same term - makes this replica name it again. Every pass ends on
+        // a leader's message, and the loop ends once a voter wins an election: its higher
+        // term makes this replica reject the demoted leader's messages.
+        for (auto leader = server.server().current_leader(); !leader || !is_expected_voter(leader);
+                leader = server.server().current_leader()) {
+            logger.debug("sync_raft_group_config({}-{}): named leader {} is not a voter of {}, waiting",
+                    tablet, gid, leader, expected_config);
+            co_await server.server().wait_for_leader(&as, bool(leader));
+        }
+    }
+
+    // Test-only: hold the migration at this stage once this replica has converged.
+    co_await utils::get_local_injector().inject("sc_pause_after_config_sync", utils::wait_for_message(5min));
+}
+
+future<> groups_manager::wait_for_snapshot_transfer(global_tablet_id tablet, raft::group_id gid, const raft_server& server,
+        locator::tablet_metadata_guard& guard, abort_source& as) {
+    co_await utils::get_local_injector().inject("sc_wait_for_snapshot_transfer", utils::wait_for_message(20min));
+    co_await server.server().read_barrier(&as);
+}
+
+void groups_manager::schedule_raft_group_start(global_tablet_id tablet, raft::group_id id, raft_group_state& state,
+        token_metadata_ptr tm, table_metrics& metrics) {
+    logger.info("update(): starting raft server for tablet {}, group id {}", tablet, id);
+    state.gate = make_lw_shared<gate>();
+    // Still linked if the previous start hasn't finished yet.
+    if (!state.is_linked()) {
+        _starting_groups.push_back(state);
+    }
+    const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), tablet.tablet, id);
+    chain_control_op(state, id, [this, &state, tablet, id, tm = std::move(tm), range, g = state.gate,
+            m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
+            rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats()] () mutable -> future<> {
+        co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
+                std::move(apply_stats), state.effective_priority_members());
+        state.server = &_raft_gr.get_server(id);
+        state.metrics = std::move(m);
+        if (state.metrics) {
+            state.metrics->add_server(*state.server);
+        }
+        state.leader_info_updater = leader_info_updater(state, tablet.table, id, range);
+        co_await wait_for_first_leader(tablet, id, state, *g);
+
+        // If a restart is already queued behind us, the group isn't started yet; that
+        // start will unlink the state.
+        if (state.gate.get() == g.get()) {
+            _starting_groups.erase(_starting_groups.iterator_to(state));
+        }
+        logger.info("update(): raft server for tablet {} and group id {} is started", tablet, id);
+    });
+}
+
+future<> groups_manager::wait_for_first_leader(global_tablet_id tablet, raft::group_id id, raft_group_state& state,
+        gate& g) {
+    // Up to a minute, and not beyond a deletion queued for this incarnation: `g` is its
+    // gate, while state.gate may already be a later incarnation's open gate. The server
+    // can't be destroyed meanwhile: a deletion runs only after the start that calls this.
+    abort_on_expiry aoe(lowres_clock::now() + std::chrono::seconds(60));
+    const auto stop_sub = utils::chain_abort_source(aoe.abort_source(), _as);
+    while (auto holder = g.try_hold()) {
+        auto srv = raft_server(state, std::move(*holder));
+        auto res = srv.begin_mutate(aoe.abort_source());
+        auto* w = get_if<raft_server::need_wait_for_leader>(&res);
+        if (!w) {
+            co_return;
+        }
+        logger.debug("The raft group of tablet {}, group id {}, waits for its first leader: {}.", tablet, id,
+                srv.server().current_leader() ? "its leader state isn't ready yet" : "no leader is known");
+        auto f = co_await coroutine::as_future(std::move(w->future));
+        if (f.failed()) {
+            auto ex = f.get_exception();
+            if (_as.abort_requested()) {
+                logger.debug("update(): stopped waiting for leader for tablet {}, group id {}, the manager is stopping",
+                        tablet, id);
+            } else {
+                const auto conf = srv.server().get_configuration();
+                logger.warn("update(): waiting for leader timed out for tablet {}, group id {}: {}, this replica is {} of "
+                        "the group's configuration {}", tablet, id, ex,
+                        conf.contains(srv.server().id()) ? "a member" : "not a member", conf);
+            }
+            co_return;
+        }
+    }
+}
+
+void groups_manager::update(token_metadata_ptr new_tm) {
+    if (!_features.strongly_consistent_tables) {
+        return;
+    }
+    if (_as.abort_requested()) {
+        logger.debug("update(): ignoring token metadata version {}, the manager is stopping", new_tm->get_version());
+        return;
+    }
+
+    if (!_started) {
+        _pending_tm = new_tm;
+        return;
+    }
+
+    for (auto& [id, state]: _raft_groups) {
+        state.has_tablet = false;
+    }
+    drop_dropped_tables_metrics();
+
+    const auto this_replica = locator::tablet_replica {
+        .host = new_tm->get_my_id(),
+        .shard = this_shard_id()
+    };
+
+    const auto& tablets = new_tm->tablets();
+
+    _leader_cache.begin_sweep();
+    for (const auto& [table_id, _]: tablets.all_table_groups()) {
+        const auto& tablet_map = tablets.get_tablet_map(table_id);
+        if (!tablet_map.has_raft_info()) {
+            continue;
+        }
+        const auto table = _db.get_tables_metadata().get_table_if_exists(table_id);
+        struct tablet_group_info {
+            tablet_id tid;
+            raft::group_id id;
+            std::optional<raft::group_id> parent_id;
+        };
+        static const std::map<sstring, sstring> no_preferred_rack;
+        const auto* preferred_rack = &no_preferred_rack;
+        if (table) {
+            const auto& keyspaces = _db.get_keyspaces();
+            if (const auto ks = keyspaces.find(table->schema()->ks_name()); ks != keyspaces.end()) {
+                preferred_rack = &ks->second->metadata()->preferred_rack();
+            }
+        }
+        std::vector<tablet_group_info> tablet_groups;
+        for (const auto& tid: tablet_map.tablet_ids()) {
+            const auto id = tablet_map.get_tablet_raft_info(tid).group_id;
+            _leader_cache.mark_seen(id);
+
+            if (!table || !hosts_raft_group(tablet_map.get_tablet_info(tid), tablet_map.get_tablet_transition_info(tid), this_replica)) {
+                // Either the table no longer exists, the tablet has no replica on
+                // this node, or a migration has ended this node's membership in the
+                // group. Leaving has_tablet false schedules the deletion of the raft
+                // server below.
+                continue;
+            }
+            tablet_groups.push_back(tablet_group_info{tid, id, std::nullopt});
+
+            // The group serves a tablet of its own, so it is nobody's child any more: the resize
+            // which created it was finalized. The group is not deleted, so we drop the mapping
+            // here. We check this on its own rather than with the case below, because a single
+            // token metadata change can carry both the finalization of one resize and the start of
+            // another in which this group is the parent.
+            if (_resize_tracker.get_parent_group(id)) {
+                logger.debug("update(): group {} is no longer a child, dropping its mapping", id);
+                _resize_tracker.erase_group(id);
+            }
+
+            // A resize this replica has observed only ever ends by the tablet map being replaced,
+            // which takes the parent's tablet away and has its teardown drop the state.
+            if (tablet_map.has_raft_resize_info(tid)) {
+                _resize_tracker.set_replacement_groups(id, tablet_map.get_raft_resize_info(tid).new_gids);
+                for (const auto new_gid : tablet_map.get_raft_resize_info(tid).new_gids) {
+                    tablet_groups.push_back(tablet_group_info{tid, new_gid, id});
+                }
+            }
+        }
+
+        for (const auto& [tid, id, parent_id]: tablet_groups) {
+            const auto tablet = global_tablet_id{table_id, tid};
+
+            auto& state = _raft_groups[id];
+            state.has_tablet = true;
+            if (!parent_id) {
+                // During a migration within the rack, both the leaving and the pending replica may
+                // be listed; Raft takes whichever is a voter.
+                auto priority_members = preferred_leaders(*preferred_rack,
+                        serving_replicas(tablet_map.get_tablet_info(tid), tablet_map.get_tablet_transition_info(tid)),
+                        new_tm->get_topology());
+                if (const auto host = utils::get_local_injector().inject_parameter<std::string_view>("sc_preferred_leader_override")) {
+                    priority_members = {raft::server_id(utils::UUID(*host))};
+                }
+                set_priority_members(state, id, std::move(priority_members));
+            } else {
+                // The only priority member of a child of a resize is the leader of its parent. We
+                // set it ahead of the child's start below, because a new child elects its first
+                // leader on its priority member.
+                if (!colocate_leader(id)) {
+                    _colocation_pending.insert(id);
+                    _colocation_cond.signal();
+                }
+            }
+            // Start the server, unless it is started or starting already and not being
+            // deleted. A new server gets the list on its start.
+            if (!state.gate || state.gate->is_closed()) {
+                schedule_raft_group_start(tablet, id, state, new_tm, get_table_metrics(*table->schema()));
+            }
+        }
+    }
+    _leader_cache.end_sweep();
+
+    // A group whose tablet left this shard is never replayed, so release its segments.
+    schedule_raft_groups_deletion(group_deletion_reason::tablet_left);
+}
+
+future<raft_server> groups_manager::acquire_server(table_id table_id, raft::group_id group_id, abort_source& as) {
+    if (!_features.strongly_consistent_tables) {
+        on_internal_error(logger, "strongly consistent tables are not enabled on this shard");
+    }
+
+    // A concurrent DROP TABLE may have already removed the table from database
+    // registries and erased the raft group from _raft_groups via
+    // schedule_raft_group_deletion.  The schema.table() in create_operation_ctx()
+    // might not fail though in this case because someone might be holding
+    // lw_shared_ptr<table>, so that the table is dropped but the table object
+    // is still alive.
+    //
+    // Check that the table still exists. The table is removed from the
+    // database (via schema_applier::commit_tables_and_views) BEFORE
+    // groups_manager::update() is called (which triggers gate closure via
+    // schedule_raft_group_deletion). Since there's no scheduling point
+    // between the column_family_exists check and try_hold below, the gate
+    // cannot be closed if the table exists.
+    //
+    // Node shutdown also closes gates (groups_manager::stop_all_shards() closes every gate
+    // regardless of table existence), but it requests _as on every shard before it closes
+    // any gate. A request that comes after that, for example through the maintenance
+    // socket, is refused here. There is no scheduling point from here to try_hold() either.
+    if (_as.abort_requested()) {
+        return make_exception_future<raft_server>(_as.abort_requested_exception_ptr());
+    }
+    if (!_db.column_family_exists(table_id)) {
+        return make_exception_future<raft_server>(
+            replica::no_such_column_family(table_id));
+    }
+
+    const auto it = _raft_groups.find(group_id);
+    if (it == _raft_groups.end()) {
+        on_internal_error(logger, format("raft group {} of table {} not found", group_id, table_id));
+    }
+    auto& state = it->second;
+    auto h = state.gate->try_hold();
+    if (!h) {
+        on_internal_error(logger, format("acquire_server: gate closed for group {} while table {} exists", group_id, table_id));
+    }
+    if (!state.server_control_op.available()) {
+        logger.trace("Waiting for the raft server of group id {} to start.", group_id);
+    }
+    // Holder and future are taken atomically, so the future completes with the
+    // start that created this gate, whose server the holder protects.
+    return state.server_control_op.get_future(as).then([&state, h = std::move(*h)] mutable {
+        return raft_server(state, std::move(h));
+    });
+}
+
+void groups_manager::set_priority_members(raft_group_state& state, raft::group_id gid, std::vector<raft::server_id> members) {
+    if (members == state.priority_members) {
+        return;
+    }
+    state.priority_members = std::move(members);
+    if (state.gate && !state.gate->is_closed()) {
+        chain_control_op(state, gid, [&state] {
+            state.server->set_priority_members(state.effective_priority_members());
+            return make_ready_future<>();
+        });
+    }
+}
+
+bool groups_manager::colocate_leader(raft::group_id child_gid) {
+    const auto parent_gid = _resize_tracker.get_parent_group(child_gid);
+    const auto child_it = _raft_groups.find(child_gid);
+    if (!parent_gid || child_it == _raft_groups.end()) {
+        // The resize is over on this replica, or the child is gone.
+        return true;
+    }
+    const auto parent_it = _raft_groups.find(*parent_gid);
+    if (parent_it == _raft_groups.end()) {
+        // The parent is gone, so the resize is over as well.
+        return true;
+    }
+    auto& child_state = child_it->second;
+    auto& parent_state = parent_it->second;
+
+    const auto parent = parent_state.gate ? try_acquire_server(parent_state) : std::nullopt;
+    if (!parent) {
+        // We cannot read a server while an operation on it, such as its start, is in progress.
+        return false;
+    }
+    const auto parent_leader = parent->server().current_leader();
+
+    std::vector<raft::server_id> members;
+    if (parent_leader) {
+        members.push_back(parent_leader);
+    }
+    if (members != child_state.priority_members) {
+        logger.debug("colocate_leader: priority members of group {} set to {}, its parent {} is led by {}",
+            child_gid, members, *parent_gid, parent_leader);
+        set_priority_members(child_state, child_gid, std::move(members));
+    }
+    return true;
+}
+
+void groups_manager::notify_leader_change(raft::group_id gid) {
+    const auto children = _resize_tracker.get_replacement_groups(gid);
+    if (children.empty()) {
+        return;
+    }
+    _colocation_pending.insert(children.begin(), children.end());
+    _colocation_cond.signal();
+}
+
+future<> groups_manager::leader_colocator() {
+    try {
+        while (true) {
+            if (_colocation_pending.empty()) {
+                co_await _colocation_cond.wait();
+            } else {
+                // We update the children left in the set again once per raft tick.
+                co_await _colocation_cond.wait(get_tick_interval())
+                        .handle_exception_type([] (const condition_variable_timed_out&) {});
+            }
+
+            // _colocation_pending gains groups while we yield below, so we take what it holds now.
+            const auto children = std::exchange(_colocation_pending, {});
+            for (const auto child_gid : children) {
+                if (!colocate_leader(child_gid)) {
+                    _colocation_pending.insert(child_gid);
+                }
+                co_await coroutine::maybe_yield();
+            }
+        }
+    } catch (const broken_condition_variable&) {
+        logger.debug("leader_colocator(): stopping");
+    } catch (...) {
+        on_internal_error_noexcept(logger, ::format("leader_colocator(): unexpected exception: {}", std::current_exception()));
+    }
+}
+
+future<> groups_manager::erase_rows_of_unhosted_groups() {
+    static const auto select_cql = format("SELECT group_id FROM system.{} WHERE shard = ? ALLOW FILTERING",
+            db::system_keyspace::RAFT_GROUPS);
+    const auto rows = co_await _qp.execute_internal(select_cql, {int16_t(this_shard_id())},
+            cql3::query_processor::cache_internal::yes);
+    for (const auto& row : *rows) {
+        const auto gid = raft::group_id{row.get_as<utils::UUID>("group_id")};
+        if (_raft_groups.contains(gid)) {
+            continue;
+        }
+        logger.info("erase_rows_of_unhosted_groups(): group id {} is not hosted by this shard, erasing its row", gid);
+        // Frees every unclaimed entry: replay hands entries only to a group with a row.
+        _raft_replay_buffer.take_replayed_group_entries(gid);
+        // At this node's clock, not above the resize markers: the group may come back after a cleanup.
+        co_await raft_groups_storage::erase_persisted_state(_qp, gid, this_shard_id());
+    }
+}
+
+future<> groups_manager::start() {
+    _started = true;
+    _leader_colocator = leader_colocator();
+
+    // Register the commitlog's flush handler, which tells every group how far the
+    // commitlog has closed segments. Gated on the configuration flag: the cluster
+    // feature can enable while the node runs, and update() then starts groups
+    // without start() running again, so a handler registered behind the feature
+    // could be missing. The flag also decides whether system.raft_groups has a
+    // schema at all: asking for its id without the flag aborts.
+    if (_db.get_config().check_experimental(
+                db::experimental_features_t::feature::STRONGLY_CONSISTENT_TABLES)) {
+        // The database always has a commitlog. The enable_commitlog and
+        // enable_in_memory_data_store options only keep the user tables from writing
+        // to it.
+        auto* commitlog = _db.commitlog();
+        SCYLLA_ASSERT(commitlog);
+        check_commitlog_can_hold_a_raft_entry(*commitlog);
+
+        // A round names one table, and only a round naming system.raft_groups says
+        // which of a group's segments are closed: a segment holding a live segment
+        // record is dirty under system.raft_groups because of the record's own
+        // reference (see segment_record::pin_raft_groups). A round naming the
+        // tablet's table says nothing, since a segment can hold raft entries the
+        // tablet's table has nothing in.
+        const db::cf_id_type raft_groups_id = db::system_keyspace::raft_groups()->id();
+        _flush_handler.emplace(commitlog->add_flush_handler(
+                [this, raft_groups_id](db::cf_id_type id, db::replay_position pos) {
+            if (id != raft_groups_id) {
+                return;
+            }
+            for (auto& [group_id, state] : _raft_groups) {
+                if (!state.storage) {
+                    continue;
+                }
+                // The commitlog catches a throw out of the handler, so an escaped
+                // failure in one group skips every group after it this round.
+                try {
+                    state.storage->mark_segment_closed(pos);
+                } catch (...) {
+                    logger.warn("group_id={}: releasing on a flush round failed: {}",
+                            group_id, std::current_exception());
+                }
+            }
+        }));
+    }
+
+    // Set at boot whenever the feature is on, so on any node with rows in system.raft_groups.
+    if (_pending_tm) {
+        update(std::move(_pending_tm));
+        // update() starts every hosted group. Other rows must go before a cleanup lets their
+        // tablets return, and no cleanup is served before start() returns.
+        co_await erase_rows_of_unhosted_groups();
+    }
+}
+
+future<> groups_manager::stepdown_leaders() {
+    if (!_started || !_features.strongly_consistent_tables) {
+        co_return;
+    }
+    if (_raft_groups.size() == 0) {
+        logger.debug("stepdown_leaders(): no tablet raft groups on this node");
+        co_return;
+    }
+
+    const auto stepdown_timeout_ticks = std::max<int64_t>(std::chrono::seconds(5) / get_tick_interval(), 1);
+    size_t transferred = 0;
+
+    logger.info("stepdown_leaders(): transferring leadership away from this node, {} raft group(s) to consider",
+        _raft_groups.size());
+
+    co_await coroutine::parallel_for_each(_raft_groups, [&] (auto& entry) -> future<> {
+        auto& [gid, state] = entry;
+
+        // The handle also pins the entry: its erase waits for the gate.
+        const auto srv = try_acquire_server(state);
+        if (!srv) {
+            co_return;
+        }
+        // The other replicas see this node as alive until its transport stops, and one
+        // of them would hand the leadership back to a preferred leader.
+        srv->server().decline_leadership();
+        if (!srv->server().is_leader()) {
+            co_return;
+        }
+
+        try {
+            co_await srv->server().stepdown(raft::logical_clock::duration(stepdown_timeout_ticks));
+            ++transferred;
+            logger.debug("stepdown_leaders(): group id {}: leadership transferred", gid);
+        } catch (...) {
+            logger.info("stepdown_leaders(): group id {}: failed to transfer leadership: {}",
+                gid, std::current_exception());
+        }
+    });
+
+    logger.info("stepdown_leaders(): transferred leadership for {} raft group(s)",
+        transferred);
+}
+
+void groups_manager::request_flush(db::cf_id_type id, db::replay_position pos) {
+    auto table = _db.get_tables_metadata().get_table_if_exists(id);
+    if (!table) {
+        // Dropped, so there is nothing to seal. The database's flush handler
+        // frees what the segments still count for a dropped id.
+        return;
+    }
+    // In the background. The continuation holds the table and captures nothing of
+    // groups_manager's, so neither this groups_manager nor the table need outlive it.
+    auto flushed = table->flush_memtables(pos);
+    (void)flushed.handle_exception([table = std::move(table), id, pos](std::exception_ptr error) {
+        logger.warn("flush request for table {} at {} failed: {}", id, pos, error);
+    });
+}
+
+future<> groups_manager::stop_all_shards() {
+    co_await container().invoke_on_all([] (groups_manager& gm) {
+        gm._as.request_abort();
+    });
+    logger.debug("stop_all_shards(): unregistering the RPC handlers on all shards");
+    co_await container().invoke_on_all(&groups_manager::uninit_messaging_service);
+    logger.debug("stop_all_shards(): stopping all shards");
+    co_await container().invoke_on_all(&groups_manager::stop_shard);
+    logger.debug("stop_all_shards(): done");
+}
+
+future<> groups_manager::stop_shard() {
+    if (!_started) {
+        co_return;
+    }
+    logger.info("stop_shard() enter");
+
+    _colocation_cond.broken();
+    co_await std::exchange(_leader_colocator, make_ready_future<>());
+
+    // The segments must survive so replay can recover the log.
+    schedule_raft_groups_deletion(group_deletion_reason::node_shutdown);
+
+    while (!_raft_groups.empty()) {
+        co_await _raft_groups.begin()->second.server_control_op.get_future();
+    }
+    _started = false;
+
+    logger.info("stop_shard() completed");
+}
+
+}

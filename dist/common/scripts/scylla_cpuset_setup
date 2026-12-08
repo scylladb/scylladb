@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+#
+# Copyright 2018-present ScyllaDB
+#
+
+#
+# SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
+
+import os
+import sys
+import argparse
+from scylla_util import is_container, sysconfig_parser, parse_cpuset_conf, cpuset_conf_cpus, setup_helper_slice_cpuset
+
+def cpuset_conf_changed(text, cpuset, smp):
+    """True when the cpuset.conf text does not set the --cpuset and --smp
+    values of the command line. Each value is a string, or None."""
+    conf_cpuset, conf_smp = parse_cpuset_conf(text)
+    return conf_cpuset != cpuset or (str(conf_smp) if conf_smp is not None else None) != smp
+
+def update_cpuset_conf(cpuset, smp, conf='/etc/scylla.d/cpuset.conf',
+                       perftune='/etc/scylla.d/perftune.yaml'):
+    """Write the --cpuset and --smp values to cpuset.conf and delete
+    perftune.yaml, so that scylla_prepare makes it again. Do nothing when
+    cpuset.conf already sets these values. Return True when cpuset.conf
+    changed."""
+    # Read the raw text first: sysconfig_parser fails on a file with two
+    # CPUSET= lines, and a rerun with the same values must still pass.
+    try:
+        with open(conf) as f:
+            changed = cpuset_conf_changed(f.read(), cpuset, smp)
+    except FileNotFoundError:
+        changed = True
+    if not changed:
+        return False
+
+    # sysconfig_parser creates the file when it is missing. It runs before
+    # perftune.yaml is deleted, so a parse error changes nothing.
+    cfg = sysconfig_parser(conf)
+    if os.path.exists(perftune):
+        os.remove(perftune)
+    cfg.set('CPUSET', '{cpuset}{smp}'.format( \
+            cpuset='--cpuset {} '.format(cpuset) if cpuset else '', \
+            smp='--smp {} '.format(smp) if smp else '' \
+            ))
+    cfg.commit()
+    return True
+
+if __name__ == '__main__':
+    if not is_container() and os.getuid() > 0:
+        print('Requires root permission.')
+        sys.exit(1)
+    parser = argparse.ArgumentParser(description='Configure cpuset configuration for Scylla.')
+    parser.add_argument('--cpuset',
+                        help='CPUs to use (in cpuset(7) format; default: all))')
+    parser.add_argument('--smp',
+                        help='number of threads (default: one per CPU)')
+    args = parser.parse_args()
+    if not args.cpuset and not args.smp:
+        parser.print_help()
+        sys.exit(1)
+
+    update_cpuset_conf(args.cpuset, args.smp)
+
+    # On cloud images this runs at first boot, after the package install.
+    # Read the cpuset back from the file, as scylla_prepare does, so that
+    # both pin the slice from the same value.
+    try:
+        setup_helper_slice_cpuset(cpuset_conf_cpus())
+    except Exception as e:
+        print(f'Warning: could not pin scylla-helper.slice: {e}', file=sys.stderr)

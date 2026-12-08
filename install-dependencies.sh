@@ -1,0 +1,430 @@
+#!/bin/bash -e
+#
+# This file is open source software, licensed to you under the terms
+# of the Apache License, Version 2.0 (the "License").  See the NOTICE file
+# distributed with this work for additional information regarding copyright
+# ownership.  You may not use this file except in compliance with the License.
+#
+# You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+
+trap 'echo "error $? in $0 line $LINENO"' ERR
+
+# os-release may be missing in container environment by default.
+if [ -f "/etc/os-release" ]; then
+    . /etc/os-release
+elif [ -f "/etc/arch-release" ]; then
+    export ID=arch
+else
+    echo "/etc/os-release missing."
+    exit 1
+fi
+
+debian_base_packages=(
+    clang
+    clang-tools
+    gdb
+    cargo
+    wabt
+    liblua5.3-dev
+    python3-pyparsing
+    python3-dev
+    python3-tabulate
+    python3-pip
+    libsnappy-dev
+    libjsoncpp-dev
+    rapidjson-dev
+    scylla-antlr35-c++-dev
+    git
+    pigz
+    libunistring-dev
+    libzstd-dev
+    libdeflate-dev
+    librapidxml-dev
+    libcrypto++-dev
+    libxxhash-dev
+    zlib1g-dev
+    slapd
+    ldap-utils
+    libcpp-jwt-dev
+    elfutils
+    curl
+    jq
+    git-lfs
+    e2fsprogs
+    fuse3
+    libev-dev # for python driver
+)
+
+fedora_packages=(
+    clang
+    clang-tools-extra
+    compiler-rt
+    libasan
+    libubsan
+    gdb
+    lua-devel
+    yaml-cpp-devel
+    jsoncpp-devel
+    rapidjson-devel
+    snappy-devel
+    systemd-devel
+    cryptopp-devel
+    git
+    git-lfs
+    python
+    sudo
+    patchelf
+    python3
+    python3-devel
+    python3-pip
+    python3-file-magic
+    python3-tabulate
+    python3-jinja2
+    dnf-utils
+    pigz
+    net-tools
+    tar
+    gzip
+    gawk
+    util-linux
+    ethtool
+    hwloc
+    glibc-langpack-en
+    makeself
+    libzstd-static libzstd-devel
+    lz4-static lz4-devel
+    zlib-ng-compat-devel
+    rpm-build
+    devscripts
+    debhelper
+    fakeroot
+    file
+    dpkg-dev
+    curl
+    rust
+    cargo
+    rapidxml-devel
+    rust-std-static-wasm32-wasip1
+    wabt
+    binaryen
+    lcov
+    e2fsprogs
+    fuse3
+
+    lld
+    llvm-bolt
+    moreutils
+    iproute
+    llvm
+    openldap-servers
+    openldap-devel
+    cyrus-sasl
+    fipscheck
+    cpp-jwt-devel
+
+    podman
+    buildah
+    passt
+
+    # for cassandra-stress
+    java-openjdk-headless
+    snappy
+
+    elfutils
+    jq
+
+    libev-devel # for python driver
+
+    # test.py re-execs itself under `uv run --locked` against
+    # test/pyproject.toml (see _ensure_running_under_uv() in test.py)
+    uv
+)
+
+fedora_python3_packages=(
+    python3-pyyaml
+    python3-urwid
+    python3-pyparsing
+    python3-requests
+    python3-setuptools
+    python3-psutil
+    python3-distro
+    python3-click
+    python3-six
+    python3-pyudev
+    python3-tabulate
+)
+
+# an associative array from packages to constrains
+#
+# These are packages also needed outside of test.py (e.g. by cqlsh, or by the
+# shipped python3 relocatable package / dist/common/scripts). test.py's own
+# dependencies (scylla-driver and everything else it or pytest needs to run)
+# live in test/pyproject.toml / test/uv.lock instead: test.py re-execs itself
+# under `uv run --locked` on startup (see _ensure_running_under_uv() in
+# test.py), so their versions stay decoupled from this frozen toolchain
+# image, and any invocation that needs them directly (e.g. bare pytest) is
+# expected to also go through `uv run --project test --locked` rather than
+# relying on this image.
+declare -A pip_packages=(
+    [conan]=""
+    [scylla-driver]="==$(cat tools/cqlsh/requirements.txt | grep scylla-driver | cut -d= -f3)"
+    [geomet]=""
+    [traceback-with-variables]=""
+    [scylla-api-client]=""
+)
+
+pip_symlinks=(
+    scylla-api-client
+)
+
+centos_packages=(
+    gdb
+    yaml-cpp-devel
+    scylla-antlr35-tool
+    scylla-antlr35-C++-devel
+    jsoncpp-devel snappy-devel
+    rapidjson-devel
+    scylla-boost163-static
+    scylla-python34-pyparsing20
+    systemd-devel
+    pigz
+    openldap-servers
+    openldap-devel
+    cpp-jwt-devel
+    python3-pip
+)
+
+# 1) glibc 2.30-3 has sys/sdt.h (systemtap include)
+#    some old containers may contain glibc older,
+#    so enforce update on that one.
+# 2) if problems with signatures, ensure having fresh
+#    archlinux-keyring: pacman -Sy archlinux-keyring && pacman -Syyu
+# 3) aur installations require having sudo and being
+#    a sudoer. makepkg does not work otherwise.
+#
+# aur: antlr3, antlr3-cpp-headers-git
+arch_packages=(
+    gdb
+    base-devel
+    filesystem
+    git
+    glibc
+    jsoncpp
+    lua
+    python-pip
+    python-pyparsing
+    python3
+    rapidjson
+    snappy
+    uv
+)
+
+go_arch() {
+    local -A GO_ARCH=(
+        ["x86_64"]=amd64
+        ["aarch64"]=arm64
+    )
+    echo ${GO_ARCH["$(arch)"]}
+}
+
+print_usage() {
+    echo "Usage: install-dependencies.sh [OPTION]..."
+    echo ""
+    echo "  --print-python3-runtime-packages Print required python3 packages for Scylla"
+    echo "  --print-pip-runtime-packages Print required pip packages for Scylla"
+    echo "  --print-pip-symlinks Print list of pip provided commands which need to install to /usr/bin"
+    echo "  --future Install dependencies for future toolchain (Fedora rawhide based)"
+    exit 1
+}
+
+PRINT_PYTHON3=false
+PRINT_PIP=false
+PRINT_PIP_SYMLINK=false
+FUTURE=false
+while [ $# -gt 0 ]; do
+    case "$1" in
+        "--print-python3-runtime-packages")
+            PRINT_PYTHON3=true
+            shift 1
+            ;;
+        "--print-pip-runtime-packages")
+            PRINT_PIP=true
+            shift 1
+            ;;
+        "--print-pip-symlinks")
+            PRINT_PIP_SYMLINK=true
+            shift 1
+            ;;
+        "--future")
+            FUTURE=true
+            shift 1
+            ;;
+         *)
+            print_usage
+            ;;
+    esac
+done
+
+if $PRINT_PYTHON3; then
+    if [ "$ID" != "fedora" ]; then
+        echo "Unsupported Distribution: $ID"
+        exit 1
+    fi
+    echo "${fedora_python3_packages[@]}"
+    exit 0
+fi
+
+if $PRINT_PIP; then
+    echo "${!pip_packages[@]}"
+    exit 0
+fi
+
+if $PRINT_PIP_SYMLINK; then
+    echo "${pip_symlinks[@]}"
+    exit 0
+fi
+
+if ! $FUTURE; then
+    fedora_packages+=(
+        python3-pytest-sugar
+    )
+fi
+
+umask 0022
+
+./seastar/install-dependencies.sh
+
+if [ "$ID" = "ubuntu" ] || [ "$ID" = "debian" ]; then
+    apt-get -y install "${debian_base_packages[@]}"
+    if [ "$VERSION_ID" = "8" ]; then
+        apt-get -y install libsystemd-dev scylla-antlr35 libyaml-cpp-dev
+    elif [ "$VERSION_ID" = "14.04" ]; then
+        apt-get -y install scylla-antlr35 libyaml-cpp-dev
+    elif [ "$VERSION_ID" = "9" ]; then
+        apt-get -y install libsystemd-dev antlr3 scylla-libyaml-cpp05-dev
+    else
+        apt-get -y install libsystemd-dev antlr3 libyaml-cpp-dev
+    fi
+    apt-get -y install libssl-dev
+
+    echo -e "Configure example:\n\t./configure.py --enable-dpdk --mode=release --static-boost --static-yaml-cpp --compiler=/opt/scylladb/bin/g++-7 --cflags=\"-I/opt/scylladb/include -L/opt/scylladb/lib/x86-linux-gnu/\" --ldflags=\"-Wl,-rpath=/opt/scylladb/lib\""
+elif [ "$ID" = "fedora" ]; then
+    fedora_packages+=(openssl-devel)
+    if rpm -q --quiet yum-utils; then
+        echo
+        echo "This script will install dnf-utils package, witch will conflict with currently installed package: yum-utils"
+        echo "Please remove the package and try to run this script again."
+        exit 1
+    fi
+    dnf install -y "${fedora_packages[@]}" "${fedora_python3_packages[@]}"
+
+    ./scripts/install-antlr3.sh
+
+    # Fedora 45 tightened key checks, and cassandra-stress is not signed yet.
+    dnf install --no-gpgchecks -y https://github.com/scylladb/cassandra-stress/releases/download/v3.18.1/cassandra-stress-java21-3.18.1-1.noarch.rpm
+
+    PIP_DEFAULT_ARGS="--only-binary=:all: -v"
+    pip_constrained_packages=""
+    for package in "${!pip_packages[@]}"
+    do
+        pip_constrained_packages="${pip_constrained_packages} ${package}${pip_packages[$package]}"
+    done
+    pip3 install --upgrade --no-cache-dir "$PIP_DEFAULT_ARGS" $pip_constrained_packages
+
+elif [ "$ID" = "centos" ]; then
+    centos_packages+=(openssl-devel)
+    dnf install -y "${centos_packages[@]}"
+    echo -e "Configure example:\n\tpython3.4 ./configure.py --enable-dpdk --mode=release --static-boost --compiler=/opt/scylladb/bin/g++-7.3 --python python3.4 --ldflag=-Wl,-rpath=/opt/scylladb/lib64 --cflags=-I/opt/scylladb/include --with-antlr3=/opt/scylladb/bin/antlr3"
+elif [ "$ID" == "arch" ]; then
+    # main
+    if [ "$EUID" -eq "0" ]; then
+        pacman -Sy --needed --noconfirm "${arch_packages[@]}"
+    else
+        echo "scylla: You now ran $0 as non-root. Run it again as root to execute the pacman part of the installation." 1>&2
+    fi
+
+    # aur
+    if [ ! -x /usr/bin/antlr3 ]; then
+        echo "Installing aur/antlr3..."
+        if (( EUID == 0 )); then
+            echo "You now ran $0 as root. This can only update dependencies with pacman. Please run again it as non-root to complete the AUR part of the installation." 1>&2
+            exit 1
+        fi
+        TEMP=$(mktemp -d)
+        pushd "$TEMP" > /dev/null || exit 1
+        git clone --depth 1 https://aur.archlinux.org/antlr3.git
+        cd antlr3 || exit 1
+        makepkg -si
+        popd > /dev/null || exit 1
+    fi
+    if [ ! -f /usr/include/antlr3.hpp ]; then
+        echo "Installing aur/antlr3-cpp-headers-git..."
+        if (( EUID == 0 )); then
+            echo "You now ran $0 as root. This can only update dependencies with pacman. Please run again it as non-root to complete the AUR part of the installation." 1>&2
+            exit 1
+        fi
+        TEMP=$(mktemp -d)
+        pushd "$TEMP" > /dev/null || exit 1
+        git clone --depth 1 https://aur.archlinux.org/antlr3-cpp-headers-git.git
+        cd antlr3-cpp-headers-git || exit 1
+        makepkg -si
+        popd > /dev/null || exit 1
+    fi
+    echo -e "Configure example:\n\t./configure.py\n\tninja release"
+fi
+
+# test.py re-execs itself under `uv run --locked` against test/pyproject.toml
+# (see _ensure_running_under_uv() in test.py), so uv is required on PATH.
+# Fedora and Arch get it from the distro package manager above. Debian, Ubuntu
+# and CentOS have no official uv package, so install Astral's standalone,
+# self-contained binary into /usr/local/bin rather than pip-installing it into
+# the system Python, which could clash with distro-managed packages on a
+# developer workstation. The release tarball is verified against a pinned
+# checksum instead of piping Astral's install.sh into a shell.
+UV_VERSION="0.12.0"
+declare -A UV_SHA256=(
+    ["x86_64"]=eaf842262aa1c418d8ecc5605f02ee1ebfd369124fa48548e85f9481a47831a9
+    ["aarch64"]=2c5d6e3092cc5223b10ff403880cc75121bf64e84644e7a0c69f643b0d89ac95
+)
+if [ "$ID" = "ubuntu" ] || [ "$ID" = "debian" ] || [ "$ID" = "centos" ]; then
+    if ! command -v uv > /dev/null; then
+        uv_tmpdir=$(mktemp -d)
+        uv_target="uv-$(arch)-unknown-linux-gnu"
+        curl -fSL -o "${uv_tmpdir}/${uv_target}.tar.gz" "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${uv_target}.tar.gz"
+        echo "${UV_SHA256["$(arch)"]}  ${uv_tmpdir}/${uv_target}.tar.gz" | sha256sum --check
+        tar -xzf "${uv_tmpdir}/${uv_target}.tar.gz" -C "${uv_tmpdir}"
+        install -m 755 "${uv_tmpdir}/${uv_target}/uv" "${uv_tmpdir}/${uv_target}/uvx" /usr/local/bin/
+        rm -rf "${uv_tmpdir}"
+    fi
+fi
+
+# configure.py needs Conan to resolve native dependencies. Fedora gets it from
+# pip_packages above; other distributions install the same PyPI package as an
+# isolated uv tool, since their system Python may refuse pip installs (PEP 668).
+if [ "$ID" != "fedora" ] && (( EUID == 0 )); then
+    UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
+        uv tool install --upgrade "conan${pip_packages[conan]}"
+fi
+
+# Keep this version in lockstep with the `cxx` crate pinned in rust/inc/Cargo.toml
+# and rust/wasmtime_bindings/Cargo.toml: the cxxbridge CLI generates the C++ side
+# of the FFI and the cxx crate generates the Rust side, so a version mismatch
+# breaks linking (unresolved cxxbridge symbols). Bumping one requires bumping the
+# other (and rebuilding the toolchain image).
+cargo --config net.git-fetch-with-cli=true install cxxbridge-cmd --version 1.0.83 --root /usr/local
+
+toxyproxy_version="v2.12.0"
+for bin in toxiproxy-cli toxiproxy-server; do
+    curl -fSL -o "/usr/local/bin/${bin}" "https://github.com/Shopify/toxiproxy/releases/download/${toxyproxy_version}/${bin}-linux-$(go_arch)"
+    chmod +x "/usr/local/bin/${bin}"
+done

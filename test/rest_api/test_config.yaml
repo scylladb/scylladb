@@ -1,0 +1,3 @@
+extra_scylla_cmdline_options:
+  - '--enable-tablets=true'
+  - '--tablets-initial-scale-factor=1'
