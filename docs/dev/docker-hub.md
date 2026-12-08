@@ -19,8 +19,13 @@ ScyllaDB Docker supports x86_64 for all versions, and aarch64 starting from Scyl
 To startup a ScyllaDB single-node cluster in developer mode, execute:
 
 ```console
-$ docker run --name some-scylla --hostname some-scylla -d scylladb/scylla --smp 1
+$ docker run --name some-scylla --hostname some-scylla -p 9042:9042 -d scylladb/scylla --smp 1
 ```
+
+The `-p 9042:9042` option publishes the CQL port on the host, so that
+drivers and applications on the host can connect to ScyllaDB at
+`127.0.0.1:9042`. You need this option on macOS and Windows, where the host
+cannot reach the container IP address directly.
 
 This command will start a ScyllaDB single-node cluster in developer mode
 (see `--developer-mode 1`) limited by a single CPU core (see `--smp`).
