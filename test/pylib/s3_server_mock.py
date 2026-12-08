@@ -5,64 +5,23 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
-# Mock S3 server to inject errors for testing.
+# Fakes the endpoints AWS clients take credentials from: the EC2 instance metadata
+# service (IMDSv2) and STS AssumeRole. S3 itself, and the faults tests inject into it,
+# are Labaz's (test/pylib/s3mock_server.py).
 
 import os
 import sys
 import asyncio
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
-import uuid
-from enum import Enum
 from functools import partial
-from collections import OrderedDict
-from xml.etree import ElementTree
-from xml.sax.saxutils import escape
 
 sys.path.insert(0, os.path.dirname(__file__))
 
 
-class Policy(Enum):
-    SUCCESS = 0
-    RETRYABLE_FAILURE = 1
-    NONRETRYABLE_FAILURE = 2
-    NEVERENDING_RETRYABLE_FAILURE = 3
-
-
-class LRUCache:
-    lock = threading.Lock()
-
-    def __init__(self, capacity: int):
-        self.cache = OrderedDict()
-        self.capacity = capacity
-
-    def get(self, key: str) -> Policy:
-        with self.lock:
-            if key not in self.cache:
-                return Policy.SUCCESS
-            self.cache.move_to_end(key)
-            return self.cache[key]
-
-    def put(self, key: str, value: Policy) -> None:
-        with self.lock:
-            if key in self.cache:
-                self.cache.move_to_end(key)
-            self.cache[key] = value
-            if len(self.cache) > self.capacity:
-                self.cache.popitem(last=False)
-
-
-# Simple HTTP handler for testing (at this moment) and injecting errors for S3 multipart uploads. It can be easily
-# extended to support whatever S3 call is needed by adding any logic to the `do_*` handlers. Also one can extend this
-# handler to process additional HTTP methods, for example HEAD.
-# In case one have to keep some sort of tracking or state there is shared LRUCache maintained by the MockS3Server class
-# (see below). At this moment this LRU is used to track failure policies for the test case by tracking it using the S3
-# object name. One can extend it to whatever key to accommodate new needs.
 class InjectingHandler(BaseHTTPRequestHandler):
 
-    def __init__(self, policies, logger, *args, **kwargs):
-        self.policies = policies
+    def __init__(self, logger, *args, **kwargs):
         self.logger = logger
         super().__init__(*args, **kwargs)
         self.close_connection = False
@@ -91,28 +50,6 @@ class InjectingHandler(BaseHTTPRequestHandler):
         parsed_url = urlparse(self.path)
         return parse_qs(parsed_url.query, keep_blank_values=True)
 
-    # AWS rejects a signed request which has a header that must be signed (Host, Content-MD5 or any x-amz-
-    # header), but is not among the headers that the Authorization header lists as signed. Sends that error and
-    # returns True if the request has such a header.
-    def reject_unsigned_headers(self):
-        authorization = self.headers['Authorization']
-        if not authorization or 'SignedHeaders=' not in authorization:
-            return False
-        signed = authorization.split('SignedHeaders=')[1].split(',')[0].split(';')
-        unsigned = [name.lower() for name in self.headers.keys()
-                    if (name.lower() in ('host', 'content-md5') or name.lower().startswith('x-amz-')) and name.lower() not in signed]
-        if not unsigned:
-            return False
-        response = f"""<?xml version="1.0" encoding="UTF-8"?>
-<Error><Code>AccessDenied</Code><Message>There were headers present in the request which were not signed</Message><HeadersNotSigned>{', '.join(unsigned)}</HeadersNotSigned></Error>""".encode('utf-8')
-        self.send_response(403)
-        self.send_header('Content-Type', 'application/xml')
-        self.send_header('Connection', 'keep-alive')
-        self.send_header('Content-Length', str(len(response)))
-        self.end_headers()
-        self.wfile.write(response)
-        return True
-
     def do_GET(self):
         content_length = self.headers['Content-Length']
         if content_length:
@@ -140,76 +77,33 @@ class InjectingHandler(BaseHTTPRequestHandler):
     # Processes POST method, see `build_POST_reponse` for details
     def do_POST(self):
         content_length = self.headers['Content-Length']
-        put_data = self.rfile.read(int(content_length)) if content_length else b''
-        if self.reject_unsigned_headers():
-            return
+        if content_length:
+            put_data = self.rfile.read(int(content_length))
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain; charset=utf-8')
         self.send_header('Connection', 'keep-alive')
-        response = self.build_POST_reponse(self.parsed_qs(), urlparse(self.path).path, put_data).encode('utf-8')
+        response = self.build_POST_reponse(self.parsed_qs(), urlparse(self.path).path).encode('utf-8')
         self.send_header('Content-Length', str(len(response)))
         self.end_headers()
         self.wfile.write(response)
 
-    # Processes PUT method, at this moment it serves for providing response for S3 upload part method, also it used to
-    # set values to the LRU cache entries by calling PUT with Key and Policy on the query string
+    # Processes PUT method: hands out the IMDSv2 session token
     def do_PUT(self):
         content_length = self.headers['Content-Length']
         if content_length:
             put_data = self.rfile.read(int(content_length))
-        if self.reject_unsigned_headers():
-            return
+        assert urlparse(self.path).path == '/latest/api/token'
+        assert self.headers["x-aws-ec2-metadata-token-ttl-seconds"] is not None
+        response_body = "VERYLONGSECURITYTOKEN".encode('utf-8')
         self.send_response(200)
         self.send_header('Content-Type', 'text/plain; charset=utf-8')
         self.send_header('Connection', 'keep-alive')
-        query_components = self.parsed_qs()
-        if 'Key' in query_components and 'Policy' in query_components:
-            self.policies.put(query_components['Key'][0], Policy(int(query_components['Policy'][0])))
-        elif 'uploadId' in query_components and 'partNumber' in query_components:
-            self.send_header('ETag', "SomeTag_" + query_components.get("partNumber")[0])
-        elif urlparse(self.path).path == '/latest/api/token':
-            assert self.headers["x-aws-ec2-metadata-token-ttl-seconds"] is not None
-            response_body = "VERYLONGSECURITYTOKEN".encode('utf-8')
-            self.send_header('Content-Length', str(len(response_body)))
-            self.end_headers()
-            self.wfile.write(response_body)
-            return
-        else:
-            self.send_header('ETag', "SomeTag")
-
-        if self.headers['x-amz-copy-source']:
-            response_body = """<CopyPartResult>
-                                    <LastModified>2011-04-11T20:34:56.000Z</LastModified>
-                                    <ETag>"9b2cf535f27731c974343645a3985328"</ETag>
-                               </CopyPartResult>""".encode('utf-8')
-            self.send_header('Content-Length', str(len(response_body)))
-            self.end_headers()
-            self.wfile.write(response_body)
-            return
-
-        self.send_header('Content-Length', '0')
+        self.send_header('Content-Length', str(len(response_body)))
         self.end_headers()
+        self.wfile.write(response_body)
 
-    # Processes DELETE method, does nothing except providing in the response expected headers and response code
-    def do_DELETE(self):
-        if self.reject_unsigned_headers():
-            return
-        query_components = self.parsed_qs()
-        if 'uploadId' in query_components and self.policies.get(
-                urlparse(self.path).path) == Policy.NONRETRYABLE_FAILURE:
-            self.send_response(404)
-        else:
-            self.send_response(204)
-        self.send_header('Content-Type', 'text/plain; charset=utf-8')
-        self.send_header('Content-Length', '0')
-        self.send_header('Connection', 'keep-alive')
-        self.end_headers()
-
-    # This function builds the XML response to satisfy the request type, for example `InitiateMultipartUpload` or
-    # `CompleteMultipartUpload`, and failure policy. For example, when the policy is `RETRYABLE_FAILURE` it will
-    # transmit the erroneous response for the first time and then switch the policy to `SUCCESS`. One can extend this
-    # mechanism by adding additional policies or rewriting the response body logic
-    def build_POST_reponse(self, query, path, body):
+    # Builds the STS AssumeRole response
+    def build_POST_reponse(self, query, path):
         if 'RoleArn' in query:
             return """<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
     <AssumeRoleResult>
@@ -236,73 +130,7 @@ class InjectingHandler(BaseHTTPRequestHandler):
         <RequestId>c6104cbe-af31-11e0-8154-cbc7ccf896c7</RequestId>
     </ResponseMetadata>
 </AssumeRoleResponse>"""
-        if 'delete' in query:
-            return self.build_delete_objects_response(path, body)
-        if 'uploads' in query:
-            req_uuid = str(uuid.uuid4())
-            return f"""<InitiateMultipartUploadResult>
-                            <Bucket>bucket</Bucket>
-                            <Key>key</Key>
-                            <UploadId>{req_uuid}</UploadId>
-                        </InitiateMultipartUploadResult>"""
-        if 'uploadId' in query:
-            match self.policies.get(path):
-                case Policy.SUCCESS:
-                    return """<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
-                                    <Location>http://Example-Bucket.s3.Region.amazonaws.com/Example-Object</Location>
-                                    <Bucket>Example-Bucket</Bucket>
-                                    <Key>Example-Object</Key>
-                                    <ETag>"3858f62230ac3c915f300c664312c11f-9"</ETag>
-                                </CompleteMultipartUploadResult>"""
-                case Policy.RETRYABLE_FAILURE | Policy.NEVERENDING_RETRYABLE_FAILURE:
-                    if self.policies.get(path) == Policy.RETRYABLE_FAILURE:
-                        # should succeed on retry
-                        self.policies.put(path, Policy.SUCCESS)
-                    return """<?xml version="1.0" encoding="UTF-8"?>
-
-                                <Error>
-                                    <Code>InternalError</Code>
-                                    <Message>We encountered an internal error. Please try again.</Message>
-                                    <RequestId>656c76696e6727732072657175657374</RequestId>
-                                    <HostId>Uuag1LuByRx9e6j5Onimru9pO4ZVKnJ2Qz7/C1NPcfTWAtRPfTaOFg==</HostId>
-                                </Error>"""
-                case Policy.NONRETRYABLE_FAILURE:
-                    return """<?xml version="1.0" encoding="UTF-8"?>
-
-                                <Error>
-                                    <Code>InvalidAction</Code>
-                                    <Message>Something went terribly wrong</Message>
-                                    <RequestId>656c76696e6727732072657175657374</RequestId>
-                                    <HostId>Uuag1LuByRx9e6j5Onimru9pO4ZVKnJ2Qz7/C1NPcfTWAtRPfTaOFg==</HostId>
-                                </Error>"""
-                case _:
-                    raise ValueError("Unknown policy")
-
         raise ValueError(f"No matching response for POST request: path={path}, query={query}")
-
-    # DeleteObjects in quiet mode: lists only the keys that failed, each according to the policy of the
-    # object (registered by its "/bucket/key" path), and RETRYABLE_FAILURE fails a key only once
-    def build_delete_objects_response(self, bucket_path, body):
-        errors = []
-        for node in ElementTree.fromstring(body).iter():
-            if not node.tag.endswith('Key'):
-                continue
-            key = node.text or ''
-            object_path = f"{bucket_path}/{key}"
-            match self.policies.get(object_path):
-                case Policy.SUCCESS:
-                    continue
-                case Policy.RETRYABLE_FAILURE | Policy.NEVERENDING_RETRYABLE_FAILURE as policy:
-                    if policy == Policy.RETRYABLE_FAILURE:
-                        self.policies.put(object_path, Policy.SUCCESS)
-                    code, message = 'InternalError', 'We encountered an internal error. Please try again.'
-                case Policy.NONRETRYABLE_FAILURE:
-                    code, message = 'AccessDenied', 'Access Denied'
-                case _:
-                    raise ValueError("Unknown policy")
-            errors.append(f"<Error><Key>{escape(key)}</Key><Code>{code}</Code><Message>{message}</Message></Error>")
-        return f"""<?xml version="1.0" encoding="UTF-8"?>
-<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">{''.join(errors)}</DeleteResult>"""
 
 
 # Mock server to setup `ThreadingHTTPServer` instance with custom request handler (see above), managing requests state
@@ -311,8 +139,7 @@ class InjectingHandler(BaseHTTPRequestHandler):
 # run it locally to provide mocking functionality for tests executed during development process
 class MockS3Server:
     def __init__(self, host, port, logger):
-        self.req_states = LRUCache(10000)
-        handler = partial(InjectingHandler, self.req_states, logger)
+        handler = partial(InjectingHandler, logger)
         self.server = ThreadingHTTPServer((host, port), handler)
         self.server_thread = None
         self.server.request_queue_size = 1000
