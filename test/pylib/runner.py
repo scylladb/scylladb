@@ -470,9 +470,13 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
     # Run stuff just once for the main pytest process (not in xdist workers).
     if not is_xdist_worker:
+        modes = get_modes_to_run(session.config)
+        options = session.config.option
         prepare_environment(
             tempdir_base=temp_dir,
-            modes=get_modes_to_run(session.config),
+            modes=modes,
+            # The modes test.py processes the coverage of after the run.
+            coverage_modes=[mode for mode in modes if options.coverage and (not options.coverage_modes or mode in options.coverage_modes)],
             gather_metrics=gather_metrics,
             save_log_on_success=session.config.getoption("--save-log-on-success"),
             toxiproxy_byte_limit= session.config.getoption("--byte-limit"),
@@ -945,9 +949,14 @@ def prepare_dir(dirname: pathlib.Path, pattern: str, save_log_on_success: bool) 
 def prepare_dirs(tempdir_base: pathlib.Path,
                  modes: list[str],
                  gather_metrics: bool,
+                 coverage_modes: list[str],
                  save_log_on_success: bool = False) -> None:
     setup_cgroup(gather_metrics)
     prepare_dir(tempdir_base, "*.log", save_log_on_success)
+    if coverage_modes:
+        # Even with --save-log-on-success: a run that produces no coverage would leave an earlier run's reports in place.
+        for report in tempdir_base.glob("test_coverage*"):
+            report.unlink()
     prepare_dir(tempdir_base/ PYTEST_TESTS_LOGS_FOLDER, "*.log", save_log_on_success)
     for directory in ['report', 'ldap_instances']:
         full_path_directory = tempdir_base / directory
@@ -1025,10 +1034,11 @@ async def start_3rd_party_services(tempdir_base: pathlib.Path, toxiproxy_byte_li
 
 def prepare_environment(tempdir_base: pathlib.Path,
                         modes: list[str],
+                        coverage_modes: list[str],
                         gather_metrics: bool,
                         save_log_on_success: bool,
                         toxiproxy_byte_limit: int) -> None:
-    prepare_dirs(tempdir_base, modes, gather_metrics, save_log_on_success=save_log_on_success)
+    prepare_dirs(tempdir_base, modes, gather_metrics, coverage_modes, save_log_on_success=save_log_on_success)
     start_3rd_party_services(tempdir_base=tempdir_base, toxiproxy_byte_limit=toxiproxy_byte_limit)
 
 
