@@ -520,6 +520,14 @@ So are the two options of the size-based trigger: `auto_repair_threshold_size_fr
 
 Both options are read on demand (the poll model) by the tablet load balancer when it builds a repair plan: once per table it resolves each option with `resolve_config` for the table's `lookup_context` and passes a stored value through the registry's `to_boolean`/`to_integer` converter. When no scope stores an override, the scheduler falls back to the node's `auto_repair_enabled_default` and `auto_repair_threshold_default_in_seconds` from `db/config.cc` rather than to the registered default, so clusters configured through `scylla.yaml` keep working and a stored override at any scope always wins over the yaml value. The yaml options are deprecated (a node that sets them warns at startup) and the fallback is temporary: once they are removed, the scheduler reads the options through the typed accessors and the registered default becomes the only default. They are not migrated through the registry because `value_status::Deprecated` in `db::config` means "accepted but ignored", which would drop the fallback in the same release.
 
+#### Consumer: The SSTable Format Of A Table
+
+`sstable_format` (text, one of `me`, `mt`, `mu`) is registered for the table-oriented scopes and shares its name with the `sstable_format` entry of `db/config.cc`. It is a native option and not an option migrated from `db::config.cc`: that category resolves per node and applies the value to the node's single `db::config` entry, whereas this option resolves per table.
+
+It is applied through a callback (registered on every shard in `main()`) that sets the format on `replica::table`; `table::get_preferred_sstable_version()` then passes it through the same cluster-feature checks as the `db::config` value, so a format the cluster does not support yet degrades the same way. When no scope stores an override the callback clears the table's format and the table follows the node's `sstable_format` from `db::config` again, live updates included, rather than the registered default. The yaml option is not deprecated: it is the per-node baseline, and accepts the same three formats. The callback ignores a stored value this node does not accept (a newer coordinator may know more formats) and keeps the format in use.
+
+The value reaches a table asynchronously: an sstable written before the first refresh after boot (for example by commitlog replay), or between `CREATE TABLE` and the refresh it triggers, uses the node's `db::config` value. Both formats are readable by every node that can write either, so this only delays the switch. The REST endpoint `/system/chosen_sstable_version` reports the node's `db::config`-based choice, or a table's when given the `keyspace` and `table` parameters.
+
 #### Introspection Limits In The Proposed First Version
 
 Read-back coverage depends on the option's scopes:

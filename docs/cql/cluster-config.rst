@@ -267,6 +267,18 @@ Available options
        maintain, so that allocations do not have to reclaim memory synchronously. Must be ``0`` or
        greater; a value above the shard's memory is capped at it. ``0`` disables background
        reclaiming. Default: ``60``.
+   * - ``sstable_format``
+     - text
+     - ``CLUSTER``, ``KEYSPACE``, ``TABLE``
+     - The :doc:`SSTable format </architecture/sstable/index>` which new SSTables of a table are
+       written with. Accepts ``'me'``, ``'mt'`` and ``'mu'``. As with the ``scylla.yaml``
+       parameter of the same name, a format that the cluster does not support yet is replaced
+       with the closest older one. When no scope sets this option, each node uses its
+       ``sstable_format`` value from ``scylla.yaml`` (default ``mt``). Changing the format does not rewrite
+       existing SSTables: they are rewritten as they are compacted, or by
+       ``nodetool upgradesstables``, which only rewrites SSTables of an older format. A node
+       applies the stored value shortly after it starts or after a table is created; an SSTable
+       written before that uses the ``scylla.yaml`` value.
 
 .. _cql-cluster-config-yaml-options:
 
