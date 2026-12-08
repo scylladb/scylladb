@@ -42,7 +42,9 @@ struct object_storage_page_cache_stats {
     // and the number of bytes they requested.
     uint64_t object_reads = 0;
     uint64_t object_read_bytes = 0;
-    // The pages evicted because their sstable was deleted.
+    // The pages evicted because the cache was full, and because their
+    // sstable was deleted.
+    uint64_t capacity_evictions = 0;
     uint64_t sstable_evictions = 0;
     // Failures of the cache, which don't fail any read (they are only
     // logged): failures to read pages, to cache them, to record their hits,

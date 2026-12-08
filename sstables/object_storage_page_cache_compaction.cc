@@ -627,7 +627,8 @@ void page_cache_compaction_output::decide_index_intervals() {
 // hit, and otherwise 2 more than the seconds of the last hit - so the
 // larger of two marks is that of their merged hotness. (Marks have 32 bits,
 // which the trie writer keeps at no cost, so the last hit of a copied index
-// page is rounded down to a second.)
+// page is rounded down to a second - a page's last hit is only known to
+// within an eviction pass anyway.)
 uint32_t page_cache_compaction_output::mark(const page_cache_hotness& hotness) noexcept {
     if (!hotness.hot) {
         return 0;

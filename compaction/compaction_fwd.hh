@@ -41,6 +41,12 @@ using take_maintenance_slot = seastar::bool_class<struct take_maintenance_slot_t
 // data writes no tombstone, so older versions of it, in sstables which aren't
 // compacted, come back. The data isn't compacted yet, so the wrapped reader
 // also returns data which tombstones that it returns delete.
+//
+// The reader may fail with a compaction_stopped_exception, to stop the
+// compaction: as when a user stops it, the input sstables which it already
+// released stay replaced by its complete output sstables, and the others stay
+// as they were. The reader must not end its stream early instead: the
+// compaction would then delete all its input.
 using input_filter = std::function<mutation_reader(mutation_reader)>;
 
 // How a major compaction differs from one which the user asks for.

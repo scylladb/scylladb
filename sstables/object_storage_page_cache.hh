@@ -82,8 +82,8 @@ public:
     // Caches the pages of an sstable's component which a compaction wrote
     // with the data of pages that were cached, or which a memtable flush
     // caches (see object_storage_page_cache_compaction.hh). Each page gets
-    // the last hit of the pages whose data it holds, if any, so it looks as
-    // recently used as they were.
+    // the last hit of the pages whose data it holds, if any, so it is evicted
+    // when they would have been.
     //
     // A flush must not wait for the memory of memtables, which only flushes
     // free - nor must a compaction, which a flush may wait for (see
