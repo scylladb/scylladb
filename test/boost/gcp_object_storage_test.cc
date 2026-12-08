@@ -169,7 +169,7 @@ static std::string make_name() {
 
 using fault_counts = std::map<sstring, unsigned>;
 
-// Talk to the control path of the validator sitting in front of the mock, and return
+// Talk to the control path of the validator sitting in front of the test server, and return
 // the faults still armed afterwards. Only reachable when the validator is running -
 // see local_gcs_wrapper::validating_uploads().
 // See test/pylib/gcs_upload_validator.py for the fault names.
