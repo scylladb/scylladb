@@ -69,7 +69,8 @@ command providing the Host ID of the node you are removing. See :doc:`nodetool r
 .. warning::
     * Using ``nodetool removenode`` is a fallback procedure that should only be used when a node is permanently down and cannot
       be recovered.
-    * You must never use ``nodetool removenode`` to remove a running node that can be reached by other nodes in the cluster.
+    * You should not use ``nodetool removenode`` to remove a running node that can be reached by other nodes in the cluster.
+      ScyllaDB rejects the ``removenode`` operation if the node being removed is alive.
 
 **Example:**
 

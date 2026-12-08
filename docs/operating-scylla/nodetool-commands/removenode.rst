@@ -2,8 +2,10 @@ Nodetool removenode
 ===================
 
 .. warning::
-    You must never use the ``nodetool removenode`` command to remove a running node that can be reached by other nodes in the cluster.
+    You should not use the ``nodetool removenode`` command to remove a running node that can be reached by other nodes in the cluster.
     Before using the command, make sure the node is permanently down and cannot be recovered.
+    ScyllaDB rejects the ``removenode`` operation if the node being removed or any of the
+    :ref:`ignored dead nodes <removenode-ignore-dead-nodes>` is alive.
 
     If the node is up and reachable by other nodes, use ``nodetool decommission``.
     See :doc:`Remove a Node from a ScyllaDB Cluster </operating-scylla/procedures/cluster-management/remove-node>` for more information.
