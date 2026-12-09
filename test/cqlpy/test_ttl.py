@@ -7,6 +7,7 @@
 #############################################################################
 
 from .util import new_test_table, unique_key_int
+from cassandra.protocol import SyntaxException
 from cassandra.query import UNSET_VALUE
 from cassandra.protocol import ConfigurationException
 import pytest
@@ -95,3 +96,9 @@ def test_default_time_to_live_limit(cql, test_keyspace):
 # Cassandra has no paxos_grace_seconds property.
 def test_paxos_grace_seconds_limit(scylla_only, cql, test_keyspace):
     check_ttl_property_limit(cql, test_keyspace, 'paxos_grace_seconds')
+
+# A TTL can only be an integer literal or a bind marker, unlike a TIMEOUT,
+# which can be any expression. So a function call is a syntax error.
+def test_ttl_function_call(cql, table_ttl_100):
+    with pytest.raises(SyntaxException):
+        cql.execute(f'INSERT INTO {table_ttl_100} (p, v) VALUES ({unique_key_int()}, 1) USING TTL blobAsInt(intAsBlob(100))')

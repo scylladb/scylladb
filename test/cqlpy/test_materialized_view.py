@@ -2052,3 +2052,23 @@ def test_view_build_cells_resurrected_by_compaction(cql, scylla_only):
                 assert list(cql.execute(f'SELECT p, c FROM {table} WHERE p = 1 AND c = 1')) == []
                 # Check that the view row is gone too
                 assert list(cql.execute(f'SELECT c, p FROM {mv} WHERE c = 1')) == []
+
+# The concurrency of PRUNE MATERIALIZED VIEW can be any expression of the int
+# type, so also a function call. Preparing such a statement used to fail with
+# an internal error. Reproduces SCYLLADB-7072.
+def test_prune_concurrency_function_call(scylla_only, cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, 'p int PRIMARY KEY, v int') as table:
+        with new_materialized_view(cql, table, '*', 'v, p', 'v IS NOT NULL AND p IS NOT NULL') as mv:
+            cql.execute(f'PRUNE MATERIALIZED VIEW {mv} USING CONCURRENCY blobAsInt(intAsBlob(4))')
+            # The function call is evaluated: its value is checked like a literal's.
+            with pytest.raises(InvalidRequest, match='Concurrency must be a positive integer'):
+                cql.execute(f'PRUNE MATERIALIZED VIEW {mv} USING CONCURRENCY blobAsInt(intAsBlob(0))')
+            # With a bind marker as its argument, the call is evaluated when
+            # the statement is executed, not when it is prepared.
+            prep = cql.prepare(f'PRUNE MATERIALIZED VIEW {mv} USING CONCURRENCY blobAsInt(intAsBlob(?))')
+            cql.execute(prep, (4,))
+            with pytest.raises(InvalidRequest, match='Concurrency must be a positive integer'):
+                cql.execute(prep, (0,))
+            # An aggregate is still rejected.
+            with pytest.raises(InvalidRequest, match='Aggregation functions are not supported in the USING clause'):
+                cql.execute(f'PRUNE MATERIALIZED VIEW {mv} USING CONCURRENCY max(4)')
