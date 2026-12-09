@@ -2571,6 +2571,60 @@ protected:
     }
 };
 
+// Splits `sst` without rewriting it (see sstable::split_in_place()), into sstables
+// which don't need to be split according to `opt`. Returns nothing if the sstable
+// can't be split in place (see sstable::can_split_in_place()), so the caller
+// rewrites it. The result's new_sstables are the children.
+static future<std::optional<compaction_result>>
+try_split_in_place(const sstables::shared_sstable& sst, compaction_group_view& t, const compaction_type_options::split& opt, abort_source& as) {
+    if (!sst->can_split_in_place()) {
+        co_return std::nullopt;
+    }
+    auto started_at = db_clock::now();
+    // A failure here would fail a rewrite too (I/O errors, a damaged sstable), or is a
+    // bug, which a rewrite would hide. So it isn't retried by rewriting.
+    auto children = co_await sst->split_in_place(
+            [&t, &sst] (sstables::shared_sstable) { return t.make_sstable(sst->state(), sst->get_version()); },
+            [&t] (dht::token token) { return t.get_token_range_after_split(token); },
+            t.make_compaction_reader_permit(),
+            as);
+    if (children.empty()) {
+        co_return std::nullopt;
+    }
+    for (const auto& child : children) {
+        if (opt.classifier(child->get_first_decorated_key().token()) != opt.classifier(child->get_last_decorated_key().token())) {
+            for (const auto& c : children) {
+                c->mark_for_deletion();
+            }
+            on_internal_error(cmlog, fmt::format("Splitting {} in place produced {} with partitions of more than one group",
+                    sst->get_filename(), child->get_filename()));
+        }
+    }
+    cmlog.info("Split {} in place into {}", sst->get_filename(),
+            fmt::join(children | std::views::transform([] (const auto& c) { return c->get_filename(); }), ", "));
+    // Record the split in compaction history like a split compaction, so it can be seen
+    // in nodetool compactionhistory.
+    auto basic_info = [] (const sstables::shared_sstable& s) {
+        return sstables::basic_info{.generation = s->generation(), .origin = s->get_origin(), .size = s->bytes_on_disk()};
+    };
+    compaction_result res {
+        .shard_id = this_shard_id(),
+        .type = compaction_type::Split,
+        .sstables_in = {basic_info(sst)},
+        .sstables_out = children | std::views::transform(basic_info) | std::ranges::to<std::vector>(),
+        .stats {
+            .started_at = started_at,
+            .ended_at = db_clock::now(),
+            .start_size = sst->bytes_on_disk(),
+        },
+    };
+    for (const auto& child : children) {
+        res.stats.end_size += child->bytes_on_disk();
+    }
+    res.new_sstables = std::move(children);
+    co_return res;
+}
+
 class split_compaction_task_executor final : public rewrite_sstables_compaction_task_executor {
     compaction_type_options::split _opt;
 public:
@@ -2610,7 +2664,43 @@ protected:
 
     future<compaction_result> do_rewrite_sstable(const sstables::shared_sstable sst) {
         if (sstable_needs_split(sst)) {
-            co_return co_await rewrite_sstables_compaction_task_executor::rewrite_sstable(std::move(sst));
+            if (!sst->can_split_in_place()) {
+                co_return co_await rewrite_sstables_compaction_task_executor::rewrite_sstable(std::move(sst));
+            }
+            co_await coroutine::switch_to(_cm.maintenance_sg());
+            // Retried like a rewrite (see rewrite_sstable()).
+            for (;;) {
+                setup_new_compaction(sst->run_identifier());
+                std::exception_ptr ex;
+                try {
+                    std::optional<compaction_result> res;
+                    try {
+                        res = co_await try_split_in_place(sst, *_compacting_table, _opt, _compaction_data.abort);
+                    } catch (const abort_requested_exception&) {
+                        throw make_compaction_stopped_exception();
+                    }
+                    if (!res) {
+                        // Nothing to split; can't happen, since the sstable needs a split.
+                        on_internal_error(cmlog, fmt::format("Splitting {} in place produced nothing", sst->get_filename()));
+                    }
+                    // Like the bypass below.
+                    compaction_completion_desc desc { .old_sstables = {sst}, .new_sstables = res->new_sstables };
+                    {
+                        auto& cs = _cm.get_compaction_state(_compacting_table);
+                        auto units = co_await get_units(cs.sstable_set_lock, 1);
+                        co_await _compacting_table->on_compaction_completion(std::move(desc), sstables::offstrategy::no);
+                    }
+                    co_await _cm.update_history(*_compacting_table, compaction_result(*res), _compaction_data);
+                    finish_compaction();
+                    co_return std::move(*res);
+                } catch (...) {
+                    ex = std::current_exception();
+                }
+                finish_compaction(state::failed);
+                if ((co_await maybe_retry(std::move(ex), true)) == stop_iteration::yes) {
+                    co_return compaction_result{};
+                }
+            }
         }
         // SSTable that doesn't require split can bypass compaction and the table will be able to place
         // it into the correct compaction group. Similar approach is done in off-strategy compaction for
@@ -3168,6 +3258,11 @@ compaction_manager::maybe_split_new_sstable(sstables::shared_sstable sst, compac
     auto gate = hold_compaction_state_gate(get_compaction_state(&t));
     compaction_progress_monitor monitor;
     compaction_data info = create_compaction_data();
+    if (auto res = co_await try_split_in_place(sst, t, opt, info.abort)) {
+        co_await update_history(t, compaction_result(*res), info);
+        co_await sst->unlink();
+        co_return std::move(res->new_sstables);
+    }
     compaction_descriptor desc = split_compaction_task_executor::make_descriptor(sst, opt);
     desc.creator = [&t, sst] (shard_id _) {
         // NOTE: preserves the sstable state, since we want the output to be on the same state as the original.
