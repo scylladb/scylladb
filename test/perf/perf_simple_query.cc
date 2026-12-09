@@ -36,6 +36,7 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/loop.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <algorithm>
 #include <cmath>
 #include <ranges>
@@ -242,6 +243,11 @@ static std::string make_timeout_using(const test_config& cfg) {
 
 static constexpr unsigned populate_concurrency = 100;
 
+// Whether the workers draw their keys from the sequences their shard owns (see build_shard_sequences()).
+static bool uses_shard_sequences(const test_config& cfg) {
+    return cfg.shard_aware && !cfg.query_single_key;
+}
+
 static void create_partitions(cql_test_env& env, test_config& cfg) {
     std::cout << "Creating " << cfg.partitions << " partitions..." << std::endl;
     auto id = env.prepare(cfg.counters ? make_counter_update_query() : make_write_query(cfg)).get();
@@ -273,25 +279,46 @@ static void create_partitions(cql_test_env& env, test_config& cfg) {
     }
 }
 
-// Groups partition sequence numbers by their read-owning shard. The sharder is
-// consulted on the local shard but reports the servicing shard for the whole
-// node, so the complete table can be built in one place and then distributed.
-// Returns a table with empty per-shard entries when the sequences won't be used
-// (shard-awareness disabled, or a fixed single key is queried).
-static shard_sequences build_shard_sequences(cql_test_env& env, test_config& cfg) {
-    shard_sequences result(this_smp_shard_count());
-    if (!cfg.shard_aware || cfg.query_single_key) {
-        return result;
-    }
+// Groups the partition sequence numbers congruent to the local shard id modulo the shard count by
+// the shard that services reads for them. The sharder reports the servicing shard for the whole
+// node, so each shard can classify its share of the sequences on its own.
+static future<shard_sequences> classify_local_sequences(cql_test_env& env, uint64_t partitions) {
+    const unsigned shard_count = this_smp_shard_count();
+    shard_sequences result(shard_count);
     auto& cf = env.local_db().find_column_family("ks", table_name);
     auto schema = cf.schema();
     auto erm = cf.get_effective_replication_map();
-    for (uint64_t seq = 0; seq < cfg.partitions; ++seq) {
+    for (uint64_t seq = this_shard_id(); seq < partitions; seq += shard_count) {
         auto pk = partition_key::from_single_value(*schema, make_key(seq));
         auto shard = erm->shard_for_reads(*schema, dht::get_token(*schema, pk));
         result[shard].push_back(seq);
+        co_await coroutine::maybe_yield();
     }
-    return result;
+    co_return result;
+}
+
+// Fills each shard's slice of \p shard_seqs with the partition sequence numbers it services reads
+// for. All shards classify a share of the sequences, then each shard collects the ones it owns
+// into its own memory, so that the hot path touches only NUMA-local memory. Leaves the slices
+// empty when the sequences won't be used (shard-awareness disabled, or a fixed single key is
+// queried).
+static void build_shard_sequences(cql_test_env& env, const test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
+    if (!uses_shard_sequences(cfg)) {
+        return;
+    }
+    // Indexed by the classifying shard, then by the owning shard.
+    std::vector<shard_sequences> classified(this_smp_shard_count());
+    smp::invoke_on_all([&env, &cfg, &classified] {
+        return classify_local_sequences(env, cfg.partitions).then([&classified] (shard_sequences result) {
+            classified[this_shard_id()] = std::move(result);
+        });
+    }).get();
+    shard_seqs.invoke_on_all([&classified] (std::vector<uint64_t>& local_sequences) {
+        for (const auto& by_owner : classified) {
+            const auto& owned = by_owner[this_shard_id()];
+            local_sequences.insert(local_sequences.end(), owned.begin(), owned.end());
+        }
+    }).get();
 }
 
 // Picks the key for the next operation on the current shard, drawing from the
@@ -434,17 +461,12 @@ static std::vector<query_perf_result> do_cql_test(cql_test_env& env, test_config
         }).get();
     }
 
-    // Build the shard->sequences table once, then hand each shard its own slice
-    // so the hot path reads only NUMA-local memory.
-    auto table = build_shard_sequences(env, cfg);
     sharded<std::vector<uint64_t>> shard_seqs;
     shard_seqs.start().get();
     auto stop_shard_seqs = defer([&shard_seqs] noexcept {
         shard_seqs.stop().get();
     });
-    shard_seqs.invoke_on_all([&table] (std::vector<uint64_t>& s) {
-        s = table[this_shard_id()];
-    }).get();
+    build_shard_sequences(env, cfg, shard_seqs);
 
     switch (cfg.mode) {
     case test_config::run_mode::read:
