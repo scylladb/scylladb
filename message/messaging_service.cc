@@ -944,7 +944,7 @@ messaging_service::get_rpc_client_idx(messaging_verb verb) {
             _scheduling_info_for_connection_index[it->second].sched_group != sg_for_tenant) {
         return add_statement_tenant(*service_level,sg_for_tenant) + (idx - PER_SHARD_CONNECTION_COUNT);
     }
-    return it->second;
+    return it->second + (idx - PER_SHARD_CONNECTION_COUNT);
 }
 
 std::vector<messaging_service::scheduling_info_for_connection_index>
