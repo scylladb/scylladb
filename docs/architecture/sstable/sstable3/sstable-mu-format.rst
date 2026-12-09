@@ -3,7 +3,7 @@
 SSTable mu Format: Physical Index Positions
 ============================================
 
-The ``mu`` format is the ``mt`` format with six changes. The first three
+The ``mu`` format is the ``mt`` format with seven changes. The first three
 apply only to compressed SSTables:
 
 * Each compressed chunk in ``Data.db`` stores its own length, in a header and
@@ -17,14 +17,17 @@ apply only to compressed SSTables:
 * ``Scylla.db`` always contains the ``incompatible_features`` subcomponent.
 * The cells of a row in ``Data.db`` are in the order of the columns in the
   serialization header. Complex columns aren't moved after simple columns.
+* The keys of the row index encode all the representations of a NaN, or of a
+  ``varint``, in the same way.
 
 With the first three changes, a reader can find any row without the chunk
 offsets from ``CompressionInfo.db``. Thus, it does not need to keep those
 offsets in memory.
 
 An uncompressed ``mu`` SSTable differs from an uncompressed ``mt`` SSTable in
-``Scylla.db``, in the page footers of ``Partitions.db`` and ``Rows.db``, and in
-the order of the cells in ``Data.db``.
+``Scylla.db``, in the page footers of ``Partitions.db`` and ``Rows.db``, in the
+order of the cells in ``Data.db``, and in the keys of ``Rows.db`` which hold
+such a NaN or ``varint``.
 All components not described on this page are identical to ``mt``.
 
 Notation and parameters
@@ -411,6 +414,30 @@ hold:
 Otherwise it uses the inline form. Thus, a partition which shares no chunk
 doesn't make the index larger. Within a page, the writer stores each chunk in
 one slot only.
+
+Rows.db: NaNs and varints in keys
+---------------------------------
+
+The keys of the row index are clustering keys in a byte-comparable encoding.
+The encoded keys must be ordered like the keys are in the partition. In ``mt``,
+two kinds of values break this rule:
+
+* A NaN of a ``float`` or a ``double`` is encoded from its bits. All NaNs are
+  equal to each other and greater than any other value. But a NaN with its
+  sign bit set is encoded before all the other values.
+* Only the first leading sign-only byte (``0x00``, or ``0xFF`` in a negative
+  number) of a ``varint`` is dropped before it is encoded. A ``varint`` of 8
+  bytes or more that starts with two or more such bytes is ordered like a
+  number with more bytes than it needs.
+
+A client can store both. In ``mu``, every NaN is encoded as the positive quiet
+NaN (``0x7FC00000`` or ``0x7FF8000000000000``), and all the leading sign-only
+bytes of a ``varint`` are dropped. Thus, all the representations of a value
+have the same encoding. This applies also to a value nested in a tuple, a
+user-defined type, a frozen collection or a vector.
+
+``Partitions.db`` isn't affected: as in ``mt``, it encodes a partition key as
+a whole, not column by column.
 
 Data.db: column order
 ---------------------

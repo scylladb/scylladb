@@ -3615,6 +3615,16 @@ bool uses_legacy_dk_order(sstable_version_types v) {
     return v != sstable_version_types::ms;
 }
 
+// Whether the keys of the trie-based indexes encode the NaNs of float and double, and
+// the varints with redundant sign bytes, in the canonical way, which orders them like
+// the comparators of these types do (see canonical_nans_and_varints).
+// The indexes of `ms` and `mt` were always written with the old encoding, and the
+// versions of Scylla which know only that one search every index of these formats
+// with it. So these formats keep it. Those versions can't read `mu`.
+bool index_keys_have_canonical_nans_and_varints(sstable_version_types v) {
+    return v >= sstable_version_types::mu;
+}
+
 // Whether the index of a compressed sstable holds physical (chunk position,
 // chunk size, offset inside chunk) rather than logical (i.e. pre-compression)
 // positions of rows and partitions. An uncompressed sstable always holds logical
@@ -5041,7 +5051,7 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
             start_position(),
             end_position(),
             _version,
-            canonical_nans_and_varints::no,
+            canonical_nans_and_varints(index_keys_have_canonical_nans_and_varints(_version)),
             _schema,
             get_bti_position_encoding(),
             std::move(permit),

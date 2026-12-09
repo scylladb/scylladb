@@ -2035,3 +2035,137 @@ SEASTAR_TEST_CASE(test_invalid_compression_offset_sample) {
         }
     });
 }
+
+// The keys of the trie-based indexes encode the NaNs, and the varints with redundant
+// sign bytes, in the canonical way only in the `mu` format. The indexes of the `ms` and
+// `mt` formats keep the old encoding (see canonical_nans_and_varints), which they were
+// always written with, and an index is only searched correctly with keys which are
+// encoded like its own.
+//
+// The partitions of this test are ones which the old encoding happens to order like
+// the comparator does, so they can be written in all three formats. Each time, every
+// row has to be found through the index by its key as it was written.
+//
+// A key in another representation of the same value - the varint without its redundant
+// sign bytes, the usual NaN - shows which encoding an index has. Only the canonical
+// encoding encodes it like the stored key, so it finds its row in `mu`. In `ms` and
+// `mt` it is ordered before all the keys of the index, or after all of them, so it
+// doesn't.
+SEASTAR_TEST_CASE(test_index_keys_with_nans_and_varints_in_each_format) {
+    return test_env::do_with_async([] (test_env& env) {
+        // An index block for every row, so the rows are only all found if the index is searched correctly.
+        env.manager().set_promoted_index_block_size(1);
+
+        struct row_key {
+            clustering_key stored;
+            // Another representation of the same value.
+            clustering_key other;
+        };
+        struct table {
+            schema_ptr s;
+            std::vector<row_key> keys;
+        };
+        std::vector<table> tables;
+        const int n_rows = 20;
+        for (const bool reverse : {false, true}) {
+            // Varints in 8 bytes, which is how a bigint is serialized. One byte is enough for these numbers.
+            for (const int sign : {1, -1}) {
+                auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                    .with_column("pk", int32_type, column_kind::partition_key)
+                    .with_column("ck", reverse ? reversed(varint_type) : varint_type, column_kind::clustering_key)
+                    .with_column("v", int32_type)
+                    .build();
+                std::vector<row_key> keys;
+                for (int i = 1; i <= n_rows; ++i) {
+                    keys.emplace_back(
+                            clustering_key::from_single_value(*s, long_type->decompose(int64_t(sign * i))),
+                            clustering_key::from_single_value(*s, byte_type->decompose(int8_t(sign * i))));
+                }
+                tables.emplace_back(std::move(s), std::move(keys));
+            }
+            // The same NaN, with its sign bit set, in the first clustering column of all the rows.
+            // The usual NaN doesn't have that bit.
+            auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                .with_column("pk", int32_type, column_kind::partition_key)
+                .with_column("ck1", reverse ? reversed(float_type) : float_type, column_kind::clustering_key)
+                .with_column("ck2", int32_type, column_kind::clustering_key)
+                .with_column("v", int32_type)
+                .build();
+            std::vector<row_key> keys;
+            for (int i = 1; i <= n_rows; ++i) {
+                keys.emplace_back(
+                        clustering_key::from_exploded(*s, {from_hex("ffc00000"), int32_type->decompose(i)}),
+                        clustering_key::from_exploded(*s, {from_hex("7fc00000"), int32_type->decompose(i)}));
+            }
+            tables.emplace_back(std::move(s), std::move(keys));
+        }
+
+        for (const auto version : {sstable_version_types::ms, sstable_version_types::mt, sstable_version_types::mu}) {
+            const bool canonical = version == sstable_version_types::mu;
+            for (auto& [s, keys] : tables) {
+                std::ranges::sort(keys, clustering_key::less_compare(*s), &row_key::stored);
+                const auto dk = dht::decorate_key(*s, partition_key::from_single_value(*s, int32_type->decompose(0)));
+                mutation m(s, dk);
+                for (const auto& k : keys) {
+                    m.set_clustered_cell(k.stored, "v", data_value(0), api::new_timestamp());
+                }
+                utils::chunked_vector<mutation> muts;
+                muts.push_back(std::move(m));
+                auto sst = make_sstable_containing(env.make_sstable(s, version), std::move(muts)).get();
+                // Open it like a node which didn't write it does.
+                sst = env.reusable_sst(sst).get();
+
+                const auto pr = dht::partition_range::make_singular(dk);
+                // Each row, by its key.
+                for (const auto& k : keys) {
+                    const auto slice = partition_slice_builder(*s)
+                        .with_range(query::clustering_range::make_singular(k.stored))
+                        .build();
+                    assert_that(sst->make_reader(s, env.make_reader_permit(), pr, slice))
+                        .produces_partition_start(dk)
+                        .produces_row_with_key(k.stored)
+                        .produces_partition_end()
+                        .produces_end_of_stream();
+                }
+                // A slice in the middle of the partition.
+                const int first = 5, end = 14;
+                const auto slice = partition_slice_builder(*s)
+                    .with_range(query::clustering_range::make({keys[first].stored, true}, {keys[end].stored, false}))
+                    .build();
+                auto reader = assert_that(sst->make_reader(s, env.make_reader_permit(), pr, slice));
+                reader.produces_partition_start(dk);
+                for (int i = first; i < end; ++i) {
+                    reader.produces_row_with_key(keys[i].stored);
+                }
+                reader.produces_partition_end().produces_end_of_stream();
+                // The same slice, read in reverse.
+                const auto reversed_s = s->make_reversed();
+                const auto reversed_slice = partition_slice_builder(*reversed_s)
+                    .with_range(query::clustering_range::make({keys[end].stored, false}, {keys[first].stored, true}))
+                    .with_option<query::partition_slice::option::reversed>()
+                    .build();
+                auto reversed_reader = assert_that(sst->make_reader(reversed_s, env.make_reader_permit(), pr, reversed_slice));
+                reversed_reader.produces_partition_start(dk);
+                for (int i = end - 1; i >= first; --i) {
+                    reversed_reader.produces_row_with_key(keys[i].stored);
+                }
+                reversed_reader.produces_partition_end().produces_end_of_stream();
+
+                // A row in the middle of the partition, by the other representation of its key.
+                // Where the key is ordered outside the keys of the index, the read ends after the
+                // first block, as the reader takes its end from the index too, or it starts at the
+                // end of the partition.
+                const auto& middle = keys[n_rows / 2];
+                const auto other_slice = partition_slice_builder(*s)
+                    .with_range(query::clustering_range::make_singular(middle.other))
+                    .build();
+                auto other_reader = assert_that(sst->make_reader(s, env.make_reader_permit(), pr, other_slice));
+                other_reader.produces_partition_start(dk);
+                if (canonical) {
+                    other_reader.produces_row_with_key(middle.stored);
+                }
+                other_reader.produces_partition_end().produces_end_of_stream();
+            }
+        }
+    });
+}
