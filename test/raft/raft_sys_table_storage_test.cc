@@ -1891,7 +1891,7 @@ SEASTAR_TEST_CASE(test_groups_dropped_table_batch_is_reported_as_applied) {
         raft::config_member srv{raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes};
         co_await storage.bootstrap(raft::configuration({srv}), false);
 
-        service::strong_consistency::raft_resize_tracker resize_tracker(env.get_system_keyspace().local());
+        service::strong_consistency::raft_resize_tracker resize_tracker;
         auto state_machine = service::strong_consistency::make_state_machine(
                 locator::global_tablet_id{.table = schema->id(), .tablet = locator::tablet_id(0)},
                 gid, env.local_db(), env.migration_manager().local(),

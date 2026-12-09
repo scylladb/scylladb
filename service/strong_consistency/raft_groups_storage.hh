@@ -10,6 +10,7 @@
 #include "raft/raft.hh"
 #include "mutation/timestamp.hh"
 #include "utils/UUID.hh"
+#include "utils/chunked_vector.hh"
 
 #include <optional>
 #include <vector>
@@ -184,6 +185,17 @@ public:
     // a resized parent, may pass it.
     static future<> erase_persisted_state(cql3::query_processor& qp, raft::group_id gid, shard_id shard,
             api::timestamp_type max_marker_timestamp = api::min_timestamp);
+
+    // What groups_manager::start() needs of a group `shard` persists a row for: the timestamps of
+    // the resize markers the group applied, if any. A marker's cell carries the marker's
+    // timestamp as its write time.
+    struct group_boot_state {
+        raft::group_id group_id;
+        std::optional<api::timestamp_type> start_resize_timestamp;
+        std::optional<api::timestamp_type> end_resize_timestamp;
+    };
+    // One for every row of `shard`.
+    static future<utils::chunked_vector<group_boot_state>> load_group_boot_states(cql3::query_processor& qp, shard_id shard);
 
     // The whole row, for a replay that has to decide what to keep.
     static future<persisted_descriptor> load_descriptor(cql3::query_processor& qp, raft::group_id gid, shard_id shard);
