@@ -13,6 +13,7 @@
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/maybe_yield.hh>
+#include <seastar/core/smp.hh>
 
 #include <queue>
 #include <tuple>
@@ -57,7 +58,14 @@ toppartitions_item_key::operator sstring() const {
 
 toppartitions_data_listener::toppartitions_data_listener(replica::database& db, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> table_filters,
         std::unordered_set<sstring> keyspace_filters, size_t capacity)
-        : _db(db), _table_filters(std::move(table_filters)), _keyspace_filters(std::move(keyspace_filters)), _top_k_read(capacity), _top_k_write(capacity) {
+        : _db(db), _keyspace_filters(std::move(keyspace_filters)), _include_all(table_filters.empty() && _keyspace_filters.empty())
+        , _top_k_read(capacity), _top_k_write(capacity) {
+    // A table missing now matches nothing, as does one created later under the same name.
+    for (auto& [ks, cf] : table_filters) {
+        if (_db.has_schema(ks, cf)) {
+            _table_filters.insert(_db.find_uuid(ks, cf));
+        }
+    }
     dblog.debug("toppartitions_data_listener: installing {}", fmt::ptr(this));
     _db.data_listeners().install(this);
 }
@@ -72,11 +80,13 @@ future<> toppartitions_data_listener::stop() {
     return make_ready_future<>();
 }
 
+bool toppartitions_data_listener::includes(const schema& s) const {
+    return _include_all || _table_filters.contains(s.id()) || _keyspace_filters.contains(s.ks_name());
+}
+
 mutation_reader toppartitions_data_listener::on_read(const schema_ptr& s, const dht::partition_range& range,
         const query::partition_slice& slice, mutation_reader&& rd) {
-    bool include_all = _table_filters.empty() && _keyspace_filters.empty();
-
-    if (include_all || _keyspace_filters.contains(s->ks_name()) || _table_filters.contains({s->ks_name(), s->cf_name()})) {
+    if (includes(*s)) {
         dblog.trace("toppartitions_data_listener::on_read: {}.{}", s->ks_name(), s->cf_name());
         return make_filtering_reader(std::move(rd), [zis = this->weak_from_this(), s = std::move(s)] (const dht::decorated_key& dk) {
             // The data query may be executing after the toppartitions_data_listener object has been removed, so check
@@ -96,9 +106,7 @@ mutation_reader toppartitions_data_listener::on_read(const schema_ptr& s, const 
 }
 
 void toppartitions_data_listener::on_write(const schema_ptr& s, const frozen_mutation& m) {
-    bool include_all = _table_filters.empty() && _keyspace_filters.empty();
-    
-    if (include_all || _keyspace_filters.contains(s->ks_name()) || _table_filters.contains({s->ks_name(), s->cf_name()})) {
+    if (includes(*s)) {
         dblog.trace("toppartitions_data_listener::on_write: {}.{}", s->ks_name(), s->cf_name());
         if (!_top_k_write.valid()) {
             return;
@@ -126,8 +134,12 @@ toppartitions_data_listener::globalize(top_k::results r) {
 
 toppartitions_query::toppartitions_query(sharded<replica::database>& xdb, std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash>&& table_filters,
         std::unordered_set<sstring>&& keyspace_filters, std::chrono::milliseconds duration, size_t list_size, size_t capacity)
-        : _xdb(xdb), _table_filters(std::move(table_filters)), _keyspace_filters(std::move(keyspace_filters)), _duration(duration), _list_size(list_size), _capacity(capacity),
+        : _xdb(xdb), _table_filters(std::move(table_filters)), _keyspace_filters(std::move(keyspace_filters))
+        , _duration(std::min(duration, max_duration)), _list_size(list_size), _capacity(capacity),
           _query(std::make_unique<sharded<toppartitions_data_listener>>()) {
+    if (duration > max_duration) {
+        dblog.warn("toppartitions_query: duration {} is above the maximum, using {}", duration, max_duration);
+    }
     dblog.debug("toppartitions_query on {} column families and {} keyspaces", !_table_filters.empty() ? std::to_string(_table_filters.size()) : "all",
                 !_keyspace_filters.empty() ? std::to_string(_keyspace_filters.size()) : "all");
 }
@@ -139,6 +151,27 @@ future<> toppartitions_query::scatter() {
         co_await _query->stop();
         co_await coroutine::return_exception_ptr(f.get_exception());
     }
+}
+
+thread_local semaphore toppartitions_query::_run_slots{toppartitions_query::max_concurrent_runs};
+
+size_t toppartitions_query::run_limit(run_priority priority) {
+    switch (priority) {
+    case run_priority::user: return max_concurrent_runs - 2;
+    case run_priority::rest_api: return max_concurrent_runs - 1;
+    case run_priority::superuser: return max_concurrent_runs;
+    }
+    std::abort();
+}
+
+future<toppartitions_query::run_slot> toppartitions_query::try_reserve_run(run_priority priority) {
+    return smp::submit_to(0, [priority] {
+        auto reserved = ssize_t(max_concurrent_runs - run_limit(priority));
+        if (_run_slots.available_units() <= reserved) {
+            return run_slot();
+        }
+        return make_foreign(std::make_unique<semaphore_units<>>(consume_units(_run_slots, 1)));
+    });
 }
 
 using top_t = toppartitions_data_listener::global_top_k_results;
@@ -178,6 +211,10 @@ static future<> merge_by_count(toppartitions_data_listener::top_k& into, const s
         }
         co_await coroutine::maybe_yield();
     }
+}
+
+future<> toppartitions_query::stop() noexcept {
+    return _query->stop();
 }
 
 future<toppartitions_query::results> toppartitions_query::gather(unsigned res_size) {

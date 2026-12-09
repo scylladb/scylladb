@@ -13,7 +13,6 @@
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/sleep.hh>
-#include <seastar/core/smp.hh>
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/maybe_yield.hh>
@@ -29,17 +28,22 @@
 #include "replica/database.hh"
 #include "service/client_state.hh"
 #include "service/storage_proxy.hh"
+#include "utils/log.hh"
 #include "view_info.hh"
 
 namespace cql3::commands {
 
 namespace {
 
+logging::logger tplog("toppartitions");
+
 using namespace std::chrono_literals;
 
-constexpr auto max_duration = std::chrono::milliseconds(1h);
+constexpr int32_t default_duration_ms = 5000;
 // Bounds how long a role that is not a superuser keeps listeners on every shard.
 constexpr auto max_non_superuser_duration = std::chrono::milliseconds(1min);
+// Each run logs and scatters listeners to every shard, so short runs in a loop would flood the log.
+constexpr auto min_non_superuser_duration = std::chrono::milliseconds(1s);
 constexpr int32_t default_capacity = 256;
 
 // EXECUTE COMMAND toppartitions: samples this node's reads/writes for `duration` ms, like
@@ -54,36 +58,21 @@ class toppartitions_impl : public command {
         return make_column_spec(db::system_keyspace::NAME, "toppartitions", std::move(name), std::move(type));
     }
 
-    // Each run installs listeners on every shard, so the bound is node-wide. The counter is only touched on shard 0.
-    static constexpr int max_concurrent_runs = 4;
-    static inline thread_local int _active_runs = 0;
-
-    // Non-superusers leave one slot free for a superuser.
-    static future<bool> try_reserve_run(bool superuser) {
-        return smp::submit_to(0, [superuser] {
-            if (_active_runs >= (superuser ? max_concurrent_runs : max_concurrent_runs - 1)) {
-                return false;
-            }
-            ++_active_runs;
-            return true;
-        });
-    }
-
-    static future<> release_run() {
-        return smp::submit_to(0, [] { --_active_runs; });
-    }
-
-    // scatter() installs listeners on every shard; only gather() removes them, so it runs
-    // even when shutdown cuts the sampling window short.
+    // scatter() installs listeners on every shard and gather() removes them, so it runs even when
+    // shutdown cuts the sampling window short, and the listeners are stopped even if gather() fails.
     static future<db::toppartitions_query::results> sample(sharded<replica::database>& db,
             std::unordered_set<std::tuple<sstring, sstring>, utils::tuple_hash> table_filters, std::unordered_set<sstring> keyspace_filters,
             std::chrono::milliseconds duration, int32_t list_size, int32_t capacity, abort_source& as) {
         db::toppartitions_query q(db, std::move(table_filters), std::move(keyspace_filters), duration, list_size, capacity);
         co_await q.scatter();
-        auto f = co_await coroutine::as_future(seastar::sleep_abortable(q.duration(), as));
-        auto g = co_await coroutine::as_future(q.gather(capacity));
+        // futurize_invoke(): an allocation failure before either returns its future must not skip gather().
+        auto f = co_await coroutine::as_future(futurize_invoke([&] { return seastar::sleep_abortable(q.duration(), as); }));
+        auto g = co_await coroutine::as_future(futurize_invoke([&] { return q.gather(capacity); }));
         if (g.failed()) {
             f.ignore_ready_future();
+            // Report gather()'s error, not one from stopping.
+            auto s = co_await coroutine::as_future(q.stop());
+            s.ignore_ready_future();
             co_return coroutine::exception(g.get_exception());
         }
         try {
@@ -144,8 +133,12 @@ public:
         auto cdc_base = s ? qp.db().get_cdc_base_table(*s) : nullptr;
         auto& auth_cf = s && s->is_view() ? s->view_info()->base_name() : (cdc_base ? cdc_base->cf_name() : *cf);
         co_await state.has_column_family_access(*ks, auth_cf, auth::permission::SELECT);
-        if (args.get<int32_t>(param::duration).value_or(0) > max_non_superuser_duration.count()) {
+        auto duration = args.get<int32_t>(param::duration).value_or(default_duration_ms);
+        if (duration > max_non_superuser_duration.count()) {
             throw exceptions::unauthorized_exception(format("Only a superuser can sample for more than {} ms", max_non_superuser_duration.count()));
+        }
+        if (duration < min_non_superuser_duration.count()) {
+            throw exceptions::unauthorized_exception(format("Only a superuser can sample for less than {} ms", min_non_superuser_duration.count()));
         }
         // Capacity sizes two samplers on every shard for the whole window.
         if (args.get<int32_t>(param::capacity).value_or(default_capacity) > default_capacity) {
@@ -157,7 +150,7 @@ public:
         // Defaults match nodetool's own.
         auto ks = args.get<sstring>(param::keyspace_name);
         auto cf = args.get<sstring>(param::table_name);
-        auto duration = std::chrono::milliseconds(args.get<int32_t>(param::duration).value_or(5000));
+        auto duration = std::chrono::milliseconds(args.get<int32_t>(param::duration).value_or(default_duration_ms));
         auto capacity = args.get<int32_t>(param::capacity).value_or(default_capacity);
         auto list_size = args.get<int32_t>(param::list_size).value_or(std::min(10, capacity));
         auto kind = args.get<sstring>(param::kind);
@@ -168,8 +161,8 @@ public:
         if (cf && !ks) {
             throw exceptions::invalid_request_exception("table_name requires keyspace_name");
         }
-        if (duration <= 0ms || duration > max_duration) {
-            throw exceptions::invalid_request_exception(format("duration must be in [1, {}] ms", max_duration.count()));
+        if (duration <= 0ms || duration > db::toppartitions_query::max_duration) {
+            throw exceptions::invalid_request_exception(format("duration must be in [1, {}] ms", db::toppartitions_query::max_duration.count()));
         }
         if (capacity <= 0 || size_t(capacity) > db::toppartitions_query::max_capacity) {
             throw exceptions::invalid_request_exception(format("capacity must be in [1, {}]", db::toppartitions_query::max_capacity));
@@ -193,6 +186,10 @@ public:
             if (!db.local().has_schema(*ks, *cf)) {
                 throw exceptions::invalid_request_exception(format("Unknown table {}.{}", *ks, *cf));
             }
+            // The listeners resolve the name again; fail rather than sample a table recreated since check_access().
+            if (authorized_id && db.local().find_uuid(*ks, *cf) != *authorized_id) {
+                throw exceptions::invalid_request_exception(format("Table {}.{} was created or recreated during the access check, try again", *ks, *cf));
+            }
             table_filters.emplace(*ks, *cf);
         } else if (ks) {
             if (!db.local().has_keyspace(*ks)) {
@@ -202,14 +199,25 @@ public:
         }
 
         // check_access() sets authorized_table for every non-superuser.
-        if (!co_await try_reserve_run(!authorized_id)) {
+        using enum db::toppartitions_query::run_priority;
+        auto priority = authorized_id ? user : superuser;
+        auto slot = co_await db::toppartitions_query::try_reserve_run(priority);
+        if (!slot) {
             // Not overloaded_exception: drivers retry that on the next host, which would run a local sample elsewhere.
-            throw exceptions::invalid_request_exception(format("Too many concurrent toppartitions runs on this node (max {}), try again later", max_concurrent_runs));
+            throw exceptions::invalid_request_exception(format("Too many concurrent toppartitions runs on this node (max {}), try again later",
+                    db::toppartitions_query::run_limit(priority)));
         }
-        // Released whether or not sampling fails, and before the response is sent.
+        // A run holds one of the node's few run slots for its whole window, so say who holds them.
+        tplog.info("starting: keyspace={} table={} duration={} capacity={} list_size={} ({})", ks.value_or("*"), cf.value_or("*"),
+                duration, capacity, list_size, authorized_id ? "user" : "superuser");
         auto f = co_await coroutine::as_future(sample(db, std::move(table_filters), std::move(keyspace_filters), duration, list_size, capacity, as));
-        co_await release_run();
-        auto results = co_await std::move(f);
+        tplog.info("finished: keyspace={} table={}{}", ks.value_or("*"), cf.value_or("*"), f.failed() ? " (failed)" : "");
+        if (f.failed()) {
+            co_await coroutine::return_exception_ptr(f.get_exception());
+        }
+        auto results = f.get();
+        // Free the slot before the response is sent; on failure, destroying it frees it.
+        co_await slot.destroy();
 
         auto rs = std::make_unique<result_set>(::make_shared<metadata>(*result_metadata));
         // list_size applies per kind across all tables; ranks are numbered per (table, kind).
@@ -220,7 +228,7 @@ public:
             }
             for (auto& r : co_await (k == "read" ? results.read : results.write).top_gently(list_size)) {
                 auto& s = *r.item.schema;
-                // The listeners filter by name; a table recreated meanwhile isn't the one access was checked for.
+                // Guards the short window between the check above and the listeners resolving the name.
                 if (authorized_id && s.id() != *authorized_id) {
                     continue;
                 }

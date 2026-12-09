@@ -43,8 +43,10 @@
 #include <seastar/util/short_streams.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/core/coroutine.hh>
+#include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/exception.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include "repair/row_level.hh"
 #include "locator/snitch_base.hh"
 #include "locator/tablets.hh"
@@ -122,34 +124,86 @@ static ss::token_range token_range_endpoints_to_json(const dht::token_range_endp
     return r;
 }
 
+using toppartitions_list = db::toppartitions_data_listener::top_k::results;
+
+static future<> write_toppartitions_list(output_stream<char>& out, std::string_view name, const toppartitions_list& list, bool legacy_request) {
+    // Left out when empty, as an unset json_list is.
+    if (list.empty()) {
+        co_return;
+    }
+    co_await out.write(fmt::format(", \"{}\": [", name));
+    bool first = true;
+    for (auto& d : list) {
+        cf::toppartitions_record r;
+        r.partition = (legacy_request ? "" : "(" + d.item.schema->ks_name() + ":" + d.item.schema->cf_name() + ") ") + sstring(d.item);
+        r.count = d.count;
+        r.error = d.error;
+        co_await out.write(std::exchange(first, false) ? r.to_json() : ", " + r.to_json());
+        co_await coroutine::maybe_yield();
+    }
+    co_await out.write("]");
+}
+
+static future<> write_toppartitions_body(output_stream<char>& out, const toppartitions_list& read, const toppartitions_list& write,
+        size_t read_cardinality, size_t write_cardinality, bool legacy_request) {
+    co_await out.write(fmt::format("{{\"read_cardinality\": {}, \"write_cardinality\": {}", read_cardinality, write_cardinality));
+    co_await write_toppartitions_list(out, "read", read, legacy_request);
+    co_await write_toppartitions_list(out, "write", write, legacy_request);
+    co_await out.write("}");
+    co_await out.flush();
+}
+
+// Written record by record: with a large capacity, formatting the whole response at once
+// stalls the reactor and needs contiguous allocations of several MB.
+static future<> write_toppartitions(output_stream<char> out, toppartitions_list read, toppartitions_list write,
+        size_t read_cardinality, size_t write_cardinality, bool legacy_request) {
+    auto f = co_await coroutine::as_future(futurize_invoke(write_toppartitions_body, std::ref(out), std::cref(read), std::cref(write),
+            read_cardinality, write_cardinality, legacy_request));
+    auto c = co_await coroutine::as_future(out.close());
+    // Report the write's error, not one from closing.
+    if (f.failed()) {
+        c.ignore_ready_future();
+        co_await coroutine::return_exception_ptr(f.get_exception());
+    }
+    if (c.failed()) {
+        co_await coroutine::return_exception_ptr(c.get_exception());
+    }
+}
+
 seastar::future<json::json_return_type> run_toppartitions_query(db::toppartitions_query& q, bool legacy_request) {
-    return q.scatter().then([&q, legacy_request] {
-        return sleep(q.duration()).then([&q, legacy_request] {
-            return q.gather(q.capacity()).then([&q, legacy_request] (auto topk_results) {
-                apilog.debug("toppartitions query: processing results");
-                cf::toppartitions_query_results results;
-
-                results.read_cardinality = topk_results.read.size();
-                results.write_cardinality = topk_results.write.size();
-
-                for (auto& d: topk_results.read.top(q.list_size())) {
-                    cf::toppartitions_record r;
-                    r.partition = (legacy_request ? "" : "(" + d.item.schema->ks_name() + ":" + d.item.schema->cf_name() + ") ") + sstring(d.item);
-                    r.count = d.count;
-                    r.error = d.error;
-                    results.read.push(r);
-                }
-                for (auto& d: topk_results.write.top(q.list_size())) {
-                    cf::toppartitions_record r;
-                    r.partition = (legacy_request ? "" : "(" + d.item.schema->ks_name() + ":" + d.item.schema->cf_name() + ") ") + sstring(d.item);
-                    r.count = d.count;
-                    r.error = d.error;
-                    results.write.push(r);
-                }
-                return make_ready_future<json::json_return_type>(results);
-            });
-        });
-    });
+    // Shares the node-wide limit with EXECUTE COMMAND toppartitions.
+    auto slot = co_await db::toppartitions_query::try_reserve_run(db::toppartitions_query::run_priority::rest_api);
+    if (!slot) {
+        co_return coroutine::exception(std::make_exception_ptr(httpd::base_exception(
+                fmt::format("Too many concurrent toppartitions runs on this node (max {}), try again later",
+                        db::toppartitions_query::run_limit(db::toppartitions_query::run_priority::rest_api)),
+                http::reply::status_type::service_unavailable)));
+    }
+    co_await q.scatter();
+    // As in EXECUTE COMMAND toppartitions: the listeners are stopped whatever fails.
+    // FIXME: not abortable, unlike EXECUTE COMMAND: a run holds its slot and delays shutdown for up to
+    // its duration (at most 1 hour). Needs an abort source for node shutdown passed to the API handlers.
+    auto f = co_await coroutine::as_future(futurize_invoke([&] { return sleep(q.duration()); }));
+    auto g = co_await coroutine::as_future(futurize_invoke([&] { return q.gather(q.capacity()); }));
+    if (g.failed()) {
+        f.ignore_ready_future();
+        // Report gather()'s error, not one from stopping.
+        auto s = co_await coroutine::as_future(q.stop());
+        s.ignore_ready_future();
+        co_return coroutine::exception(g.get_exception());
+    }
+    if (f.failed()) {
+        co_return coroutine::exception(f.get_exception());
+    }
+    auto topk_results = g.get();
+    apilog.debug("toppartitions query: processing results");
+    auto read = co_await topk_results.read.top_gently(q.list_size());
+    auto write = co_await topk_results.write.top_gently(q.list_size());
+    // The slot is released only once the response is sent, so the results it holds stay bounded.
+    co_return json::json_return_type(json::json_return_type::body_writer_type([slot = std::move(slot), read = std::move(read), write = std::move(write),
+            read_cardinality = topk_results.read.size(), write_cardinality = topk_results.write.size(), legacy_request] (output_stream<char>&& out) mutable {
+        return write_toppartitions(std::move(out), std::move(read), std::move(write), read_cardinality, write_cardinality, legacy_request);
+    }));
 }
 
 void set_transport_controller(http_context& ctx, routes& r, cql_transport::controller& ctl) {

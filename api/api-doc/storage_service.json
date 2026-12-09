@@ -125,7 +125,7 @@
          "operations":[
             {
                "method":"GET",
-               "summary":"Toppartitions query",
+               "summary":"Toppartitions query. Fails with 503 when 3 runs, counting EXECUTE COMMAND toppartitions, are in progress on the node",
                "type":"toppartitions_query_results",
                "nickname":"toppartitions_generic",
                "produces":[
@@ -156,7 +156,7 @@
                   },
                   {
                      "name":"duration",
-                     "description":"Duration (in milliseconds) of monitoring operation",
+                     "description":"Duration (in milliseconds) of monitoring operation; values above 3600000 (1 hour) are reduced to it",
                      "required":true,
                      "allowMultiple":false,
                      "type": "long",
@@ -172,7 +172,7 @@
                  },
                  {
                     "name":"capacity",
-                    "description":"capacity of stream summary: determines amount of resources used in query processing",
+                    "description":"capacity of stream summary: determines amount of resources used in query processing. Must be positive; values above 10000 are reduced to 10000",
                     "required":false,
                     "allowMultiple":false,
                     "type": "long",

@@ -198,3 +198,20 @@ def test_toppartitions_missing_positional_args(nodetool, positional_args):
         tuple(["toppartitions", *positional_args]),
         {},
         ["toppartitions requires either a keyspace, column family name and duration or no arguments at all"])
+
+
+# The server uses a capacity of at most 10000: a larger -s is sent as 10000, and -k is kept below it.
+def test_toppartitions_capacity_above_server_max(nodetool):
+    params = {
+        'duration': '1000',
+        'table_filters': 'ks:cf',
+        'capacity': '10000',
+        'list_size': '9999',
+    }
+    response = {'read_cardinality': 0, 'read': [], 'write_cardinality': 0, 'write': []}
+    res = nodetool("toppartitions", "--duration", "1000", "-s", "20000", "-k", "15000", "--cf-filters", "ks:cf",
+                   expected_requests=[
+                       expected_request("GET", "/storage_service/toppartitions/", params=params, response=response),
+                   ])
+    assert "(10000 capacity)" in res.stdout
+    assert "Top 9999 partitions" in res.stdout

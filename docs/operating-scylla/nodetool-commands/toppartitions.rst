@@ -9,6 +9,9 @@ Nodetool toppartitions
 
    The command needs to be run while there are writes and reads operations.
 
+   At most 3 runs can be in progress per node, counting ``EXECUTE COMMAND toppartitions`` (which keeps a fourth for a
+   superuser, and lets non-superusers take only 2); further runs fail with HTTP 503.
+
 ==========  ===================================
 Parameter   Description
 ==========  ===================================
@@ -16,7 +19,7 @@ keyspace    The keyspace name
 ----------  -----------------------------------
 table       The table name
 ----------  -----------------------------------
-duration    The duration in milliseconds. Given positionally together with keyspace and table, or with ``-d``/``--duration`` (default 5000) when no positional arguments are used.
+duration    The duration in milliseconds. Given positionally together with keyspace and table, or with ``-d``/``--duration`` (default 5000) when no positional arguments are used. At most 1 hour; a longer duration is reduced to 1 hour.
 ----------  -----------------------------------
 ks-filters  List of keyspaces
 ----------  -----------------------------------

@@ -293,10 +293,77 @@ def test_toppartitions_concurrent_runs_are_bounded(scylla_only, cql, test_keyspa
                 f.result()
                 ok += 1
             except InvalidRequest as e:
-                assert 'Too many concurrent toppartitions runs' in str(e)
+                assert 'Too many concurrent toppartitions runs on this node (max 4)' in str(e)
                 rejected += 1
         # Not ok >= 1: another test sharing the node may hold every slot.
         assert ok <= 4 and rejected > 0
+
+
+# REST runs share the node-wide limit with EXECUTE COMMAND, and are rejected with 503 rather than queued.
+def test_toppartitions_rest_shares_run_limit(scylla_only, cql, test_keyspace):
+    if not nodetool.has_rest_api(cql):
+        skip_env("REST API not available")
+    with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY") as table:
+        keyspace, cf = table.split('.')
+        query = f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 5000"
+        url = f"{nodetool.rest_api_url(cql)}/column_family/toppartitions/{keyspace}:{cf}"
+        runs = []  # (future, done event)
+        status = None
+        deadline = time.time() + 60
+        # Keep four long runs going until the slots are all taken and REST is turned away; a run that lost
+        # its slot to a short REST run, or to another test sharing the node, is replaced.
+        while status != 503 and time.time() < deadline:
+            runs = [(f, done) for f, done in runs if not done.is_set()]
+            while len(runs) < 4:
+                f, done = cql.execute_async(query, timeout=60), threading.Event()
+                f.add_callbacks(lambda _, d=done: d.set(), lambda _, d=done: d.set())
+                runs.append((f, done))
+            status = requests.get(url, params={"duration": 1}, timeout=10).status_code
+        for f, _ in runs:
+            try:
+                f.result()
+            except InvalidRequest:
+                pass
+        assert status == 503
+
+
+# Runs of roles that are not superusers cannot take the slots nodetool (the REST API) needs:
+# once such a role is turned away, a REST run still gets a slot.
+def test_toppartitions_user_runs_leave_rest_a_slot(scylla_only, cql, test_keyspace):
+    if not nodetool.has_rest_api(cql):
+        skip_env("REST API not available")
+    with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY") as table:
+        keyspace, cf = table.split('.')
+        url = f"{nodetool.rest_api_url(cql)}/column_family/toppartitions/{keyspace}:{cf}"
+        with util.new_user(cql) as user:
+            with util.new_session(cql, user) as user_cql:
+                cql.execute(f"GRANT SELECT ON {table} TO {user}")
+                query = (f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' "
+                         f"AND table_name = '{cf}' AND duration = 5000")
+                runs = []  # (future, done event)
+                rest_status = None
+                deadline = time.time() + 60
+                # Other tests sharing the node may hold slots too, so retry until the role is turned
+                # away while REST is not.
+                while rest_status != 200 and time.time() < deadline:
+                    runs = [(f, done) for f, done in runs if not done.is_set()]
+                    f, done = user_cql.execute_async(query, timeout=60), threading.Event()
+                    f.add_callbacks(lambda _, d=done: d.set(), lambda _, d=done: d.set())
+                    runs.append((f, done))
+                    # A rejection is immediate; a run that got a slot holds it for 5 s.
+                    if not done.wait(timeout=1):
+                        continue
+                    try:
+                        f.result()
+                    except InvalidRequest as e:
+                        assert 'Too many concurrent toppartitions runs on this node (max 2)' in str(e)
+                        rest_status = requests.get(url, params={"duration": 1}, timeout=10).status_code
+                for f, _ in runs:
+                    try:
+                        f.result()
+                    except InvalidRequest:
+                        pass
+                assert rest_status == 200
 
 
 # Parameters are ordinary terms, so they can be bind markers (positional or named),
@@ -361,11 +428,12 @@ def test_toppartitions_select_permission(scylla_only, cql, test_keyspace):
             with util.new_session(cql, user) as user_cql:
                 cql.execute(f"GRANT SELECT ON {table} TO {user}")
                 user_cql.execute(f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' "
-                                 f"AND table_name = '{cf}' AND duration = 1 AND capacity = 256")
+                                 f"AND table_name = '{cf}' AND duration = 1000 AND capacity = 256")
                 for where in ("keyspace_name = 'system_schema' AND table_name = 'keyspaces'",
                               f"table_name = '{other_cf}' AND keyspace_name = '{keyspace}'",
                               f"keyspace_name = '{keyspace}'",
                               "duration = 1",
+                              f"keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 999",
                               f"keyspace_name = '{keyspace}' AND table_name = '{cf}' AND duration = 60001",
                               f"keyspace_name = '{keyspace}' AND table_name = '{cf}' AND capacity = 257"):
                     with pytest.raises(Unauthorized):
@@ -381,7 +449,7 @@ def test_toppartitions_view_and_cdc_log_need_base_select(scylla_only, cql, test_
             with util.new_session(cql, user) as user_cql:
                 def run(target):
                     user_cql.execute(f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' "
-                                     f"AND table_name = '{target}' AND duration = 1")
+                                     f"AND table_name = '{target}' AND duration = 1000")
                 targets = [mv.split('.')[1], f"{cf}_scylla_cdc_log"]
                 for target in targets:
                     with pytest.raises(Unauthorized):
@@ -400,7 +468,7 @@ def test_toppartitions_select_permission_prepared(scylla_only, cql, test_keyspac
         with util.new_user(cql) as user:
             with util.new_session(cql, user) as user_cql:
                 cql.execute(f"GRANT SELECT ON {table} TO {user}")
-                stmt = user_cql.prepare("EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = ? AND table_name = ? AND duration = 1")
+                stmt = user_cql.prepare("EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = ? AND table_name = ? AND duration = 1000")
                 user_cql.execute(stmt, [keyspace, cf])
                 with pytest.raises(Unauthorized):
                     user_cql.execute(stmt, [keyspace, other_cf])
@@ -414,7 +482,7 @@ def test_toppartitions_select_permission_prepared(scylla_only, cql, test_keyspac
 # A UDF argument needs EXECUTE on the function, even when SELECT on the table is enough.
 def test_toppartitions_function_argument_requires_execute(scylla_only, cql, test_keyspace):
     with util.new_test_table(cql, test_keyspace, "pk int PRIMARY KEY") as table, \
-            util.new_function(cql, test_keyspace, "(x int) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 1'") as one:
+            util.new_function(cql, test_keyspace, "(x int) CALLED ON NULL INPUT RETURNS int LANGUAGE lua AS 'return 1000'") as one:
         keyspace, cf = table.split('.')
         query = (f"EXECUTE COMMAND toppartitions WITH local = true AND keyspace_name = '{keyspace}' AND "
                  f"table_name = '{cf}' AND duration = {test_keyspace}.{one}(0)")

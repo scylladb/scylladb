@@ -19,9 +19,11 @@ Parameters:
 * ``kind``: ``'read'`` or ``'write'`` to report a single sampler (``-a``, default both)
 
 Superusers can sample anything. Any other role can sample a single user table it has
-``SELECT`` on, given by both ``keyspace_name`` and ``table_name``, for at most 60000 ms with a ``capacity`` of at most 256.
+``SELECT`` on, given by both ``keyspace_name`` and ``table_name``, for 1000 to 60000 ms with a ``capacity`` of at most 256.
 As with ``SELECT``, a materialized view, an index or a CDC log table needs ``SELECT`` on its base table.
-At most 4 runs can be in progress per node, and roles that are not superusers can start only 3 of them, so one is always left for a superuser. Further runs are rejected with ``InvalidRequest``.
+At most 4 runs can be in progress per node, counting ``nodetool toppartitions``. Roles that are not superusers can
+start only 2 of them and ``nodetool toppartitions`` 3, so a superuser can always start one, and ``nodetool`` one
+that a non-superuser cannot block. Further runs are rejected with ``InvalidRequest``.
 Sampling a whole keyspace, all tables, or an internal table is superuser-only.
 
 .. code-block:: cql
