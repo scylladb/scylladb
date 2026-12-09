@@ -6836,7 +6836,7 @@ future<> table::wait_for_tablet_truncate(const dht::partition_range& range) {
     });
 }
 
-future<std::vector<compaction::compaction_reenabler>> table::disable_tablet_compaction(const utils::small_vector<compaction_group_ptr, 3>& cgs) {
+future<std::vector<compaction::compaction_reenabler>> table::disable_tablet_compaction(const utils::small_vector<compaction_group_ptr, 3>& cgs, sstring reason) {
     // Compaction stays disabled until the reenablers go out of scope, so no compaction
     // output lands in the sstable sets between capturing and swapping them. Every view has
     // to be disabled before the first preemption point, hence parallel_for_each: otherwise
@@ -6850,7 +6850,7 @@ future<std::vector<compaction::compaction_reenabler>> table::disable_tablet_comp
     std::vector<compaction::compaction_reenabler> cres;
     cres.reserve(views.size());
     co_await coroutine::parallel_for_each(views, [&] (compaction::compaction_group_view* view) -> future<> {
-        cres.push_back(co_await _compaction_manager.stop_and_disable_compaction("truncate", *view));
+        cres.push_back(co_await _compaction_manager.stop_and_disable_compaction(reason, *view));
     });
     co_return cres;
 }
@@ -6867,15 +6867,32 @@ class table::tablet_truncater : public row_cache::external_updater_impl {
     table& _t;
     const utils::small_vector<compaction_group_ptr, 3>& _cgs;
     std::vector<captured_sstables>& _captured;
+    // Set if the tablet gets new data, which may be no sstables at all. They go to the
+    // main group as they are, and the memtables have to be empty by then.
+    const std::vector<sstables::shared_sstable>* _new_sstables;
+    compaction_group_ptr _main_cg;
+    noncopyable_function<void () noexcept> _at_swap;
     std::vector<lw_shared_ptr<sstables::sstable_set>> _empty_main_sets;
     std::vector<lw_shared_ptr<sstables::sstable_set>> _empty_maintenance_sets;
+    lw_shared_ptr<sstables::sstable_set> _new_main_set;
 public:
     tablet_truncater(table& t, const utils::small_vector<compaction_group_ptr, 3>& cgs,
-            std::vector<captured_sstables>& captured)
+            std::vector<captured_sstables>& captured,
+            const std::vector<sstables::shared_sstable>* new_sstables = nullptr, compaction_group_ptr main_cg = {},
+            noncopyable_function<void () noexcept> at_swap = {})
             : _t(t)
             , _cgs(cgs)
             , _captured(captured)
+            , _new_sstables(new_sstables)
+            , _main_cg(std::move(main_cg))
+            , _at_swap(std::move(at_swap))
     {
+        if (_new_sstables && !_new_sstables->empty()) {
+            _new_main_set = make_lw_shared<sstables::sstable_set>(_main_cg->make_main_sstable_set());
+            for (auto& sst : *_new_sstables) {
+                _new_main_set->insert(sst);
+            }
+        }
         _empty_main_sets.reserve(_cgs.size());
         _empty_maintenance_sets.reserve(_cgs.size());
         for (auto& cg : _cgs) {
@@ -6906,6 +6923,12 @@ public:
         return make_ready_future<>();
     }
     virtual void execute() override {
+        // The memtables are not dropped with the old data: a write since the flush would
+        // be flushed on top of the new data.
+        if (_new_sstables && !std::ranges::all_of(_cgs, [] (const compaction_group_ptr& cg) { return cg->memtables()->empty(); })) {
+            on_fatal_internal_error(tlogger, format("Tablet of table {}.{} was written to while its data was being replaced",
+                    _t.schema()->ks_name(), _t.schema()->cf_name()));
+        }
         for (size_t i = 0; i < _cgs.size(); ++i) {
             auto& cg = _cgs[i];
             auto& pending = cg->_sstables_compacted_but_not_deleted;
@@ -6915,7 +6938,16 @@ public:
             cg->set_main_sstables(std::move(_empty_main_sets[i]));
             cg->set_maintenance_sstables(std::move(_empty_maintenance_sets[i]));
         }
+        if (_new_main_set) {
+            _main_cg->set_main_sstables(std::move(_new_main_set));
+            for (auto& sst : *_new_sstables) {
+                _main_cg->_max_seen_timestamp = std::max(_main_cg->_max_seen_timestamp, sst->get_stats_metadata().max_timestamp);
+            }
+        }
         _t.refresh_compound_sstable_set();
+        if (_at_swap) {
+            _at_swap();
+        }
     }
 };
 
@@ -6925,7 +6957,7 @@ future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
     auto sg_holder = sg.async_gate().hold();
     auto cgs = sg.compaction_groups_immediate();
 
-    auto cres = co_await disable_tablet_compaction(cgs);
+    auto cres = co_await disable_tablet_compaction(cgs, "truncate");
 
     std::vector<captured_sstables> captured;
     std::vector<shared_memtable> old_memtables;
@@ -7027,6 +7059,136 @@ future<> table::delete_swapped_out_sstables(const utils::small_vector<compaction
 future<> table::wait_for_reads_of_swapped_out_sstables(database& db, storage_group& sg) {
     co_await await_pending_reads();
     co_await clear_inactive_reads_for_tablet(db, sg);
+}
+
+future<> table::replace_tablet_data_locally(database& db, locator::tablet_id tid, std::vector<sstables::shared_sstable> new_sstables,
+        noncopyable_function<future<> (const std::vector<sstables::shared_sstable>&)> update_snapshot_on_disk,
+        noncopyable_function<void () noexcept> update_snapshot_in_memory) {
+    auto holder = async_gate().hold();
+    // A resize finalization which starts later waits for this in its barrier.
+    auto erm = get_effective_replication_map();
+    auto& sg = storage_group_for_id(tid.value());
+    auto sg_holder = sg.async_gate().hold();
+    auto cgs = sg.compaction_groups_immediate();
+
+    auto cres = co_await disable_tablet_compaction(cgs, "replace tablet data");
+
+    // The new sstables go to the main group as they are.
+    if (!sg.split_ready_compaction_groups().empty()) {
+        throw std::runtime_error(format("Cannot replace the data of tablet {} of table {}.{}: the tablet is being split",
+                tid, schema()->ks_name(), schema()->cf_name()));
+    }
+
+    // The caller keeps writes out, so from here on the sstables are all of the tablet's data.
+    co_await sg.flush_memtables();
+    if (!std::ranges::all_of(cgs, [] (const compaction_group_ptr& cg) { return cg->memtables()->empty(); })) {
+        auto msg = format("Cannot replace the data of tablet {} of table {}.{}: its memtables are not empty after a flush",
+                tid, schema()->ks_name(), schema()->cf_name());
+        // A flush gives up when the table is being stopped.
+        if (async_gate().is_closed()) {
+            throw std::runtime_error(std::move(msg));
+        }
+        on_internal_error(tlogger, std::move(msg));
+    }
+
+    auto tablet_sstables = [&cgs] {
+        std::vector<sstables::shared_sstable> ret;
+        auto add = [&ret] (const sstables::shared_sstable& sst) { ret.push_back(sst); };
+        for (auto& cg : cgs) {
+            std::ranges::for_each(cg->_sstables_compacted_but_not_deleted, add);
+            cg->main_sstables()->for_each_sstable(add);
+            cg->maintenance_sstables()->for_each_sstable(add);
+        }
+        return ret;
+    };
+    const auto old_sstables = tablet_sstables();
+
+    // The switch on disk: the caller makes its snapshot the new one and records old_sstables
+    // as replaced by new_sstables. No permit is held here, the caller's write may need a
+    // flush of its own.
+    co_await update_snapshot_on_disk(old_sstables);
+
+    // Throwing here would enable compaction on sstables which are recorded as replaced, and
+    // leave the tablet with the old data while its row has the new. So retry until the
+    // sstables are swapped: the gates held above keep the table and the tablet in place.
+    std::vector<captured_sstables> captured;
+    std::optional<sstable_list_permit> list_permit;
+    bool swapped = false;
+    exponential_backoff_retry backoff(1s, 10s);
+    while (!swapped) {
+        try {
+            list_permit.emplace(co_await get_sstable_list_permit());
+            // An sstable which was not recorded would be dropped without a record, and come
+            // back after a restart.
+            const std::unordered_set<sstables::shared_sstable> recorded(old_sstables.begin(), old_sstables.end());
+            for (const auto& sst : tablet_sstables()) {
+                if (!recorded.contains(sst)) {
+                    on_fatal_internal_error(tlogger, format("Tablet {} of table {}.{} got sstable {} while its data was being replaced",
+                            tid, schema()->ks_name(), schema()->cf_name(), sst->get_filename()));
+                }
+            }
+            // The switch in memory, in one step: the old sstables go out of the tablet's sets,
+            // the new ones in, and update_snapshot_in_memory is called. The cache of the
+            // tablet's range is dropped.
+            co_await _cache.invalidate(row_cache::external_updater(std::make_unique<tablet_truncater>(
+                    *this, cgs, captured, &new_sstables, sg.main_compaction_group(),
+                    [&] () noexcept {
+                        if (update_snapshot_in_memory) {
+                            update_snapshot_in_memory();
+                        }
+                        swapped = true;
+                    })),
+                    to_partition_range(sg.token_range()));
+        } catch (...) {
+            tlogger.warn("Failed to replace the data of tablet {} of table {}.{}, retrying: {}",
+                    tid, schema()->ks_name(), schema()->cf_name(), std::current_exception());
+        }
+        if (!swapped) {
+            list_permit.reset();
+            captured.clear();
+            try {
+                co_await backoff.retry();
+            } catch (...) {
+                // No memory for the timer either.
+            }
+            co_await coroutine::maybe_yield();
+        }
+    }
+
+    // The tablet has the new data. What is left cleans up after the old sstables.
+    try {
+        forget_swapped_out_sstables(cgs, captured);
+        if (!new_sstables.empty()) {
+            sg.main_compaction_group()->backlog_tracker_adjust_charges({}, new_sstables);
+        }
+        for (auto& sst : new_sstables) {
+            _large_data_guardrail->register_sstable(sst);
+        }
+    } catch (...) {
+        // The old sstables are still to be deleted.
+        tlogger.warn("Failed to update the compaction accounting of tablet {} of table {}.{} after replacing its data: {}",
+                tid, schema()->ks_name(), schema()->cf_name(), std::current_exception());
+    }
+    rebuild_statistics();
+
+    // Also if deleting them fails: they are recorded as replaced and the next start deletes
+    // them, while a group which keeps them would keep the table from stopping.
+    auto forget_old_sstables = defer([&cgs] () noexcept {
+        for (auto& cg : cgs) {
+            cg->_sstables_compacted_but_not_deleted.clear();
+        }
+    });
+    co_await utils::get_local_injector().inject("sc_snapshot_transfer_after_swap", utils::wait_for_message(std::chrono::minutes(5)));
+    co_await wait_for_reads_of_swapped_out_sstables(db, sg);
+
+    utils::get_local_injector().inject("sc_snapshot_transfer_fail_sstable_delete", [] {
+        throw std::runtime_error("sc_snapshot_transfer_fail_sstable_delete");
+    });
+    co_await delete_swapped_out_sstables(cgs);
+    rebuild_statistics();
+
+    tlogger.debug("Replaced the data of tablet {} of table {}.{} locally, {} new sstables, range {}",
+            tid, schema()->ks_name(), schema()->cf_name(), new_sstables.size(), sg.token_range());
 }
 
 shard_id table::shard_for_reads(dht::token t) const {

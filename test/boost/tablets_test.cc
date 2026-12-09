@@ -32,6 +32,7 @@
 #include "test/lib/eventually.hh"
 #include "test/lib/error_injection.hh"
 #include "test/lib/topology_builder.hh"
+#include "test/lib/sstable_utils.hh"
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
 #include "cql3/util.hh"
@@ -8986,6 +8987,94 @@ SEASTAR_TEST_CASE(test_truncate_tablet_locally) {
         BOOST_REQUIRE_EQUAL(tablet_count(), tablets_on_owner);
         check_no_sstables_in_tablet();
     }, cfg);
+}
+
+// replace_tablet_data_locally() has to put the given sstables in place of everything the
+// tablet has, what is in the memtables included, or leave the tablet with its data if
+// update_snapshot_on_disk fails.
+SEASTAR_TEST_CASE(test_replace_tablet_data_locally) {
+    return do_with_cql_env_thread([](cql_test_env& e) {
+        // No compaction: the test counts the tablet's sstables.
+        e.execute_cql("create table ks.cf (pk int, ck int, v int, primary key (pk, ck)) "
+                "with compaction = {'class': 'NullCompactionStrategy'}").get();
+        const auto tid = tablet_of(e, 0);
+        const auto owner = shard_of(e, tid);
+        // Half of the rows land in an sstable, the other half stays in the memtable.
+        write_partition(e, 0, 10, 1, 2);
+        replica::database::flush_table_on_all_shards(e.db(), "ks", "cf").get();
+        for (int ck = 1; ck < 10; ck += 2) {
+            e.execute_cql(format("insert into ks.cf (pk, ck, v) values (0, {}, 1)", ck)).get();
+        }
+        auto rows = [&] {
+            return paged_partition_read(e, 0, 100).rest();
+        };
+        // Populates the row cache, so a stale entry would show up below.
+        BOOST_REQUIRE_EQUAL(rows().size(), 10);
+
+        struct outcome {
+            bool failed = false;
+            bool swapped = false;
+            size_t replaced = 0;
+            size_t sstables = 0;
+        };
+        // Replaces the tablet's data with rows 0..2 of the partition, all with v = 2.
+        auto replace = [&] (bool fail) {
+            return e.db().invoke_on(owner, [tid, fail] (replica::database& db) -> future<outcome> {
+                auto& cf = db.find_column_family("ks", "cf");
+                auto make_sst = [&cf] (int first_ck, int last_ck, int v) {
+                    auto s = cf.schema();
+                    mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(0)));
+                    const auto ts = api::new_timestamp();
+                    for (int ck = first_ck; ck <= last_ck; ++ck) {
+                        m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(ck)), "v", data_value(v), ts);
+                    }
+                    utils::chunked_vector<mutation> muts;
+                    muts.push_back(std::move(m));
+                    return make_sstable_containing([&cf] { return cf.make_sstable(); }, std::move(muts));
+                };
+                auto sst = co_await make_sst(0, 2, 2);
+
+                outcome o;
+                try {
+                    co_await cf.replace_tablet_data_locally(db, tid, {sst}, [&] (const std::vector<sstables::shared_sstable>& replaced) {
+                        o.replaced = replaced.size();
+                        if (fail) {
+                            throw std::runtime_error("refused");
+                        }
+                        return make_ready_future<>();
+                    }, [&o] () noexcept {
+                        o.swapped = true;
+                    });
+                } catch (const std::runtime_error&) {
+                    o.failed = true;
+                }
+                if (o.failed) {
+                    co_await sst->unlink();
+                }
+                o.sstables = cf.get_sstables()->size();
+                co_return o;
+            }).get();
+        };
+
+        // The memtable is flushed before update_snapshot_on_disk is called.
+        auto o = replace(true);
+        BOOST_REQUIRE(o.failed);
+        BOOST_REQUIRE(!o.swapped);
+        BOOST_REQUIRE_EQUAL(o.replaced, 2);
+        BOOST_REQUIRE_EQUAL(o.sstables, 2);
+        BOOST_REQUIRE_EQUAL(rows().size(), 10);
+
+        o = replace(false);
+        BOOST_REQUIRE(!o.failed);
+        BOOST_REQUIRE(o.swapped);
+        BOOST_REQUIRE_EQUAL(o.replaced, 2);
+        BOOST_REQUIRE_EQUAL(o.sstables, 1);
+        BOOST_REQUIRE(rows() == (paged_partition_read::rows_type{{0, 2}, {1, 2}, {2, 2}}));
+
+        // The tablet is still writable.
+        e.execute_cql("insert into ks.cf (pk, ck, v) values (0, 7, 3)").get();
+        BOOST_REQUIRE_EQUAL(rows().size(), 4);
+    }, tablet_cql_test_config());
 }
 
 // A paged read parked between two pages must not go on reading the truncated data:
