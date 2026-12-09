@@ -122,3 +122,66 @@ async def test_split_in_place_and_scylla_sstable(manager: ScyllaClusterManager, 
         validation = run_scylla_sstable(scylla_path, node_workdir, "validate", sstables)
         for sst, res in validation.items():
             assert res["valid"], f"{sst}: {res}"
+
+
+def list_sstables(node_workdir, ks):
+    table_dir = glob.glob(os.path.join(node_workdir, "data", ks, "test-*"))[0]
+    return [f for f in glob.glob(os.path.join(table_dir, "*-Data.db"))
+            if os.path.exists(f.removesuffix("Data.db") + "TOC.txt")]
+
+
+async def test_split_in_place_then_rewrite_keeps_run_identifier(manager: ScyllaClusterManager):
+    """Sstables split in place share the index of the sstable they were split off.
+    Those which would shrink much by a rewrite are rewritten in the background.
+    Both the split and the rewrite must keep the run identifier, so the sstables
+    stay in their run, and e.g. ICS doesn't compact them."""
+    server = await manager.server_add(config={
+        'sstable_format': 'mu',
+        'tablet_load_stats_refresh_interval_in_seconds': 1,
+    }, cmdline=[
+        '--target-tablet-size-in-bytes', '16384',
+        '--logger-log-level', 'compaction=debug',
+    ])
+    # Rewrite even the small sstables of this test, if they'd shrink by 10%.
+    await manager.api.enable_injection(server.ip_addr, "split_sstable_rewrite_min_savings", one_shot=False, parameters={"value": 0})
+    cql = manager.get_cql()
+    tablet_count = 4
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int, ck int, v int, PRIMARY KEY (pk, ck))"
+                            f" WITH tablets = {{'max_tablet_count': {tablet_count}}}")
+        await manager.api.disable_autocompaction(server.ip_addr, ks, 'test')
+        await manager.disable_tablet_balancing()
+
+        # Many small partitions, so the index is a large part of the sstables.
+        n_partitions = 5000
+        stmt = cql.prepare(f"INSERT INTO {ks}.test (pk, ck, v) VALUES (?, 0, ?)")
+        for pk in range(n_partitions):
+            await cql.run_async(stmt, [pk, pk])
+        await manager.api.keyspace_flush(server.ip_addr, ks, 'test')
+
+        scylla_path = await manager.server_get_exe(server.server_id)
+        node_workdir = await manager.server_get_workdir(server.server_id)
+        flushed = run_scylla_sstable(scylla_path, node_workdir, "dump-scylla-metadata", list_sstables(node_workdir, ks))
+        run_identifiers = {m["run_identifier"] for m in flushed.values()}
+
+        log = await manager.server_open_log(server.server_id)
+        mark = await log.mark()
+        await manager.enable_tablet_balancing()
+
+        async def split_done():
+            return await get_tablet_count(manager, server, ks, 'test') == tablet_count or None
+        await wait_for(split_done, time.time() + 120)
+        await log.wait_for(r"Split .* in place into", from_mark=mark)
+
+        async def all_rewritten():
+            metadata = run_scylla_sstable(scylla_path, node_workdir, "dump-scylla-metadata", list_sstables(node_workdir, ks))
+            return metadata if all("data_subrange" not in m for m in metadata.values()) else None
+        metadata = await wait_for(all_rewritten, time.time() + 120)
+        await log.wait_for(r"Rewriting split sstable", from_mark=mark)
+
+        assert len(metadata) >= tablet_count
+        for sst, m in metadata.items():
+            assert m["run_identifier"] in run_identifiers, f"{sst} left its run: {m['run_identifier']}"
+
+        rows = await cql.run_async(f"SELECT pk, v FROM {ks}.test")
+        assert sorted((r.pk, r.v) for r in rows) == [(pk, pk) for pk in range(n_partitions)]

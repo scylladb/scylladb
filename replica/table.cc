@@ -682,7 +682,14 @@ compaction_group::do_add_sstable(lw_shared_ptr<sstables::sstable_set> sstables, 
 }
 
 void compaction_group::add_sstable(sstables::shared_sstable sstable) {
+    maybe_schedule_split_sstable_rewrite(sstable);
     _main_sstables = do_add_sstable(_main_sstables, std::move(sstable), enable_backlog_tracker::yes);
+}
+
+void compaction_group::maybe_schedule_split_sstable_rewrite(const sstables::shared_sstable& sst) {
+    if (compaction::compaction_manager::should_rewrite_split_sstable(sst)) {
+        get_compaction_manager().schedule_split_sstable_rewrite(view_for_sstable(sst));
+    }
 }
 
 const lw_shared_ptr<sstables::sstable_set>& compaction_group::main_sstables() const noexcept {
@@ -3005,6 +3012,9 @@ compaction_group::merge_sstables_from(compaction_group& group) {
         backlog_tracker_adjust_charges({}, sstables_to_merge);
     });
     _t.rebuild_statistics();
+    for (const auto& sst : sstables_to_merge) {
+        maybe_schedule_split_sstable_rewrite(sst);
+    }
     // No large data index update needed: SSTables just moved between
     // compaction groups within the same table, and the index is table-wide.
 }
@@ -3032,6 +3042,12 @@ compaction_group::integrate_maintenance_sstables() {
         // FIXME: backlog adjustment is not exception safe.
         backlog_tracker_adjust_charges({}, sstables);
     });
+    // Streaming or migration may have brought sstables which were split without
+    // rewriting them. The rewrite considers only the main set, so they weren't
+    // scheduled when they were added to the maintenance set.
+    for (const auto& sst : sstables) {
+        maybe_schedule_split_sstable_rewrite(sst);
+    }
     tlogger.debug("Integrated {} sstables of the maintenance set into the main set of group {} of {}.{}",
             sstables.size(), group_id(), schema()->ks_name(), schema()->cf_name());
     co_return sstables.size();
@@ -3296,6 +3312,11 @@ compaction_group::do_update_sstable_sets_on_compaction_completion(compaction::co
     cache.refresh_snapshot();
 
     _t.rebuild_statistics();
+
+    // Split compaction outputs, if split in place, may be worth rewriting.
+    for (auto& sst : desc.new_sstables) {
+        _t.compaction_group_for_sstable(sst).maybe_schedule_split_sstable_rewrite(sst);
+    }
 
     co_await builder.delete_sstables_atomically(unused_sstables_for_deletion(std::move(desc)));
 }
