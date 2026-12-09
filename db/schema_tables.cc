@@ -2158,7 +2158,6 @@ utils::chunked_vector<mutation> make_update_table_mutations(service::storage_pro
 
     make_update_columns_mutations(std::move(old_table), std::move(new_table), timestamp, mutations);
 
-    warn(unimplemented::cause::TRIGGERS);
     return mutations;
 }
 
