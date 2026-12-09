@@ -875,147 +875,72 @@ SEASTAR_TEST_CASE(test_raft_batch_records_across_segments) {
     });
 }
 
-// Test: the boot check accepts the smallest segment the commitlog allows.
-// commitlog_segment_size_in_mb is clamped to 1 and max_record_size() is half a
-// segment, so raft_max_command_size has 512KB of room on any configuration a node
-// can be given.
-SEASTAR_TEST_CASE(test_boot_check_accepts_the_smallest_segment) {
+// Test: a batch too large for one segment is still one batch. The commitlog spreads
+// it over several segments as fragments of one entry, the group gets one record for it,
+// and it reads back as one batch with every entry in order. allow_fragmented_entries is
+// on, as in production.
+SEASTAR_TEST_CASE(test_raft_batch_larger_than_a_segment_is_one_batch) {
     commitlog::config cfg;
     cfg.commitlog_segment_size_in_mb = 1;
-    return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
-        BOOST_REQUIRE_NO_THROW(
-                service::strong_consistency::check_commitlog_can_hold_a_raft_entry(log));
-        co_return;
-    });
-}
-
-// Test: the boot check refuses a command the commitlog cannot hold, and the message
-// carries the four numbers an operator needs. raft_max_command_size leaves 512KB of
-// room on every real configuration, so the command size is a parameter to reach the
-// refusal at all.
-SEASTAR_TEST_CASE(test_boot_check_refuses_a_command_the_commitlog_cannot_hold) {
-    commitlog::config cfg;
-    cfg.commitlog_segment_size_in_mb = 1;
-    return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
-        // A command as large as a whole commitlog entry, so the envelope pushes it past.
-        const auto too_large = log.max_record_size();
-        const auto needed = service::strong_consistency::max_single_entry_batch_size(too_large);
-        BOOST_REQUIRE_EXCEPTION(
-                service::strong_consistency::check_commitlog_can_hold_a_raft_entry(log, too_large),
-                std::runtime_error,
-                [&](const std::runtime_error& e) {
-                    const sstring what(e.what());
-                    return what.find("commitlog_segment_size_in_mb=1") != sstring::npos
-                            && what.find(format("({} bytes)", too_large)) != sstring::npos
-                            && what.find(format("needs {} bytes", needed)) != sstring::npos
-                            && what.find(format("at most {}", log.max_record_size())) != sstring::npos
-                            && what.find("Raise the segment size") != sstring::npos;
-                });
-        co_return;
-    });
-}
-
-// Test: max_single_entry_batch_size() tightly bounds what write_raft_batch()
-// measures for one entry. The check it feeds at startup is worthless once the
-// number stops tracking the format.
-SEASTAR_TEST_CASE(test_max_single_entry_batch_size_bounds_the_writer) {
-    return cl_test([](commitlog& log) -> future<> {
-        auto gid = make_group_id();
-
-        for (const size_t payload : {size_t(0), size_t(4096), size_t(100 * 1024)}) {
-            auto plain = make_command_entry_sized(raft::term_t(1), raft::index_t(1), payload);
-            const auto command_size = std::get<raft::command>(plain->data).size();
-            const auto bound = service::strong_consistency::max_single_entry_batch_size(command_size);
-
-            const std::vector<raft::log_entry_ptr> plain_batch{plain};
-            commitlog_raft_batch_writer plain_writer(gid, raft::index_t{0}, plain_batch);
-            BOOST_REQUIRE_LE(plain_writer.size(), bound);
-
-            // The bound is derived from the lease-stamped form, so here it must
-            // be exact. A loose bound like SIZE_MAX would pass the check above.
-            auto stamped = make_lw_shared<const raft::log_entry>(raft::log_entry{
-                    .term = raft::term_t(1), .idx = raft::index_t(1),
-                    .data = std::get<raft::command>(plain->data),
-                    .lease_time = raft::time_bounds{
-                            raft::lease_clock::time_point(std::chrono::nanoseconds(lease_earliest_ns)),
-                            raft::lease_clock::time_point(std::chrono::nanoseconds(lease_latest_ns))}});
-            const std::vector<raft::log_entry_ptr> stamped_batch{stamped};
-            commitlog_raft_batch_writer stamped_writer(gid, raft::index_t{0}, stamped_batch);
-            BOOST_REQUIRE_EQUAL(stamped_writer.size(), bound);
-        }
-        co_return;
-    });
-}
-
-// Test: a tail larger than one commitlog entry is split into runs that each fit, so a
-// recovered log that no single entry can hold is still rewritten. The tail is
-// bounded by raft_max_log_size, not by max_record_size(), so batches that each
-// fitted when they were written can add up to one that does not - and an
-// oversized rewrite would abort this replay and every one after it.
-SEASTAR_TEST_CASE(test_split_raft_batch_keeps_every_batch_writable) {
-    commitlog::config cfg;
-    cfg.commitlog_segment_size_in_mb = 1;
-    return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
-        auto gid = make_group_id();
-        auto tid = make_table_id();
-
-        // 16 x 64KB is over the half-segment cap, so one batch cannot hold it.
-        raft::log_entry_ptr_list tail;
-        for (int i = 1; i <= 16; ++i) {
-            tail.push_back(make_command_entry_sized(raft::term_t(1), raft::index_t(i), 64 * 1024));
-        }
-        BOOST_REQUIRE_GT(tail.size() * 64 * 1024, log.max_record_size());
-
-        const auto batch_ends = service::strong_consistency::split_raft_batch(
-                log, gid, raft::index_t(0), tail);
-        BOOST_REQUIRE_GT(batch_ends.size(), 1u);
-        BOOST_REQUIRE_EQUAL(batch_ends.back(), tail.size());
-
-        // Every batch is writable, covers its share in order, and none is empty.
-        size_t batch_begin = 0;
-        for (const auto batch_end : batch_ends) {
-            BOOST_REQUIRE_LT(batch_begin, batch_end);
-            const raft::log_entry_ptr_list batch(tail.begin() + batch_begin, tail.begin() + batch_end);
-            auto handle = co_await service::strong_consistency::write_raft_batch(
-                    log, tid, gid, raft::index_t(0), batch);
-            BOOST_REQUIRE(bool(handle));
-            batch_begin = batch_end;
-        }
-        BOOST_REQUIRE_EQUAL(batch_begin, tail.size());
-    });
-}
-
-// Test: a batch too large for one commitlog entry raises an internal error.
-// Fragmenting it would put one copy of an entry in two segments; the records and
-// the truncation records need a copy to live in exactly one segment (see
-// write_raft_batch()). allow_fragmented_entries is on, as in production: there
-// commitlog::add() fragments an oversized batch instead of rejecting it, so the
-// check under test is all that stops it.
-SEASTAR_TEST_CASE(test_raft_batch_too_large_is_an_internal_error) {
-    commitlog::config cfg;
-    cfg.commitlog_segment_size_in_mb = 1;
+    cfg.commitlog_total_space_in_mb = 64 * this_smp_shard_count();
     cfg.allow_fragmented_entries = true;
     return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
         auto gid = make_group_id();
         auto tid = make_table_id();
+        auto rg_tid = make_table_id();
+        const raft::index_t commit_idx{3};
 
-        // A single commitlog entry is capped at half a segment, so 16 x 64KB is over.
+        // 24 x 64KB is 1.5MB: more than a whole segment, and three times what one
+        // unfragmented commitlog entry may hold.
         raft::log_entry_ptr_list big;
-        for (int i = 1; i <= 16; ++i) {
-            big.push_back(make_command_entry_sized(raft::term_t(1), raft::index_t(i), 64 * 1024));
+        for (int i = 1; i <= 24; ++i) {
+            big.push_back(make_command_entry_sized(raft::term_t(1), commit_idx + raft::index_t(i), 64 * 1024));
         }
-        BOOST_REQUIRE_GT(big.size() * 64 * 1024, log.max_record_size());
+        BOOST_REQUIRE_GT(big.size() * 64 * 1024, 2 * log.max_record_size());
 
-        seastar::testing::scoped_no_abort_on_internal_error no_abort;
-        try {
-            co_await service::strong_consistency::write_raft_batch(
-                    log, tid, gid, raft::index_t(0), big);
-            BOOST_FAIL("expected an oversized batch to be rejected");
-        } catch (const std::runtime_error& e) {
-            // on_internal_error's exception, not the commitlog's invalid_argument.
-            BOOST_REQUIRE(sstring(e.what()).find("does not fit in one commitlog entry")
-                    != sstring::npos);
+        std::deque<service::strong_consistency::segment_record> segment_queue;
+        service::strong_consistency::account_batch(segment_queue, rg_tid,
+                co_await service::strong_consistency::write_raft_batch(
+                        log, tid, gid, commit_idx, big), big);
+        BOOST_REQUIRE_EQUAL(segment_queue.size(), 1);
+        BOOST_REQUIRE_EQUAL(segment_queue.front().first_index, big.front()->idx);
+        BOOST_REQUIRE_EQUAL(segment_queue.front().max_index, big.back()->idx);
+        BOOST_REQUIRE(bool(segment_queue.front().pin_table));
+
+        co_await log.sync_all_segments();
+
+        // The segments in the order they were written, read with one replay state: it
+        // collects the fragments of the batch across the files.
+        auto segments = log.get_active_segment_names();
+        BOOST_REQUIRE_GT(segments.size(), 1u);
+        std::ranges::sort(segments, std::less<>{}, [] (const sstring& name) {
+            return commitlog::descriptor(name).id;
+        });
+        commitlog::replay_state state;
+        size_t batches = 0;
+        for (const auto& name : segments) {
+            co_await commitlog::read_log_file(state, name, commitlog::descriptor::FILENAME_PREFIX,
+                    [&](commitlog::buffer_and_replay_position buf_rp) -> future<> {
+                commitlog_entry_reader reader(buf_rp.buffer,
+                        detail::commitlog_entry_serialization_format::variant);
+                auto& item = reader.entry().item;
+                BOOST_REQUIRE(std::holds_alternative<raft_commitlog_batch>(item));
+                auto& read = std::get<raft_commitlog_batch>(item);
+                ++batches;
+
+                BOOST_REQUIRE_EQUAL(read.group_id, gid);
+                BOOST_REQUIRE_EQUAL(read.commit_idx, commit_idx);
+                BOOST_REQUIRE_EQUAL(read.entries.size(), big.size());
+                for (size_t i = 0; i < big.size(); ++i) {
+                    BOOST_REQUIRE_EQUAL(read.entries[i]->idx, big[i]->idx);
+                    BOOST_REQUIRE_EQUAL(read.entries[i]->term, big[i]->term);
+                    BOOST_REQUIRE(std::get<raft::command>(read.entries[i]->data)
+                            == std::get<raft::command>(big[i]->data));
+                }
+                co_return;
+            });
         }
+        BOOST_REQUIRE_EQUAL(batches, 1u);
     });
 }
 
@@ -1574,9 +1499,9 @@ BOOST_AUTO_TEST_CASE(test_replay_superseded_by) {
     BOOST_REQUIRE_EQUAL(superseded_by(buf, same(2), raft::index_t(1)), buf.size());
 
     // The same term at the overlap is another copy of entries already buffered,
-    // so nothing is superseded. A crash between the runs of a split rewrite
-    // leaves such a duplicate, and dropping the tail above the run loses
-    // entries this replica already acknowledged. same(7) overlaps the last
+    // so nothing is superseded. A tail that an earlier replay rewrote before the
+    // node crashed again leaves such a duplicate, and dropping the tail above it
+    // loses entries this replica already acknowledged. same(7) overlaps the last
     // buffered entry only, which is the narrowest overlap the term check sees.
     BOOST_REQUIRE_EQUAL(superseded_by(buf, same(3), no_commit), 0);
     BOOST_REQUIRE_EQUAL(superseded_by(buf, same(6), no_commit), 0);

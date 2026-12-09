@@ -1020,7 +1020,8 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , commitlog_use_hard_size_limit(this, "commitlog_use_hard_size_limit", value_status::Deprecated, true,
         "Whether or not to use a hard size limit for commitlog disk usage. Default is true. Enabling this can cause latency spikes, whereas disabling this can lead to occasional disk usage peaks.\n")
     , commitlog_use_fragmented_entries(this, "commitlog_use_fragmented_entries", value_status::Used, true,
-        "Whether or not to allow commitlog entries to fragment across segments, allowing for larger entry sizes.\n")
+        "Whether or not to allow commitlog entries to fragment across segments, allowing for larger entry sizes. "
+        "Strongly consistent tables need it: a node with it off does not support them.\n")
     , strongly_consistent_tables_start_on_damaged_commitlog(this, "strongly_consistent_tables_start_on_damaged_commitlog", value_status::Used, false,
         "Whether or not to start when commitlog replay could not read a segment in full while this shard hosts strongly consistent raft groups. "
         "The unread bytes may have held raft batches the node already acknowledged, so starting can drop committed entries and diverge the replica from the quorum. "

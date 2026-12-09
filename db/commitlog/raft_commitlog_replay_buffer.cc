@@ -397,10 +397,6 @@ future<> raft_commitlog_replay_buffer::finish_replay() {
     logger.info("processing {} raft groups with {} total entries from commitlog replay",
             _groups.size(), _total_entries);
 
-    // The rewrite below writes batches, so the write path's size rule applies.
-    // It runs before groups_manager::start() checks that rule, so check here.
-    service::strong_consistency::check_commitlog_can_hold_a_raft_entry(*new_commitlog_ptr);
-
     // Checked before any descriptor is written, so a refused boot leaves the rows
     // unchanged.
     for (const auto& [group_id, group] : _groups) {
@@ -449,23 +445,12 @@ future<> raft_commitlog_replay_buffer::finish_replay() {
             for (auto& buffered : group.buf) {
                 uncommitted.push_back(buffered.entry);
             }
-            // Batches in the format store_log_entries() writes, so a reference
-            // holds their records and a descriptor releases them, as after
-            // startup. The tail is split into runs that each fit one commitlog
-            // entry. raft_max_log_size bounds it, which one entry need not hold,
-            // and an oversized rewrite would abort every replay from here on.
-            const auto batch_ends = service::strong_consistency::split_raft_batch(
-                    *new_commitlog_ptr, group_id, group.commit_idx, uncommitted);
-            size_t batch_begin = 0;
-            for (const auto batch_end : batch_ends) {
-                const raft::log_entry_ptr_list batch(
-                        uncommitted.begin() + batch_begin, uncommitted.begin() + batch_end);
-                auto handle = co_await service::strong_consistency::write_raft_batch(
-                        *new_commitlog_ptr, group.tablet.table, group_id, group.commit_idx, batch);
-                service::strong_consistency::account_batch(group_data.records,
-                        db::system_keyspace::raft_groups()->id(), std::move(handle), batch);
-                batch_begin = batch_end;
-            }
+            // One batch in the format store_log_entries() writes, so a reference
+            // holds its record and a descriptor releases it, as after startup.
+            auto handle = co_await service::strong_consistency::write_raft_batch(
+                    *new_commitlog_ptr, group.tablet.table, group_id, group.commit_idx, uncommitted);
+            service::strong_consistency::account_batch(group_data.records,
+                    db::system_keyspace::raft_groups()->id(), std::move(handle), uncommitted);
             for (auto& entry : uncommitted) {
                 group_data.entries.push_back(std::move(entry));
             }

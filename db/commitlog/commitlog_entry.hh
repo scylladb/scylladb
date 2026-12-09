@@ -95,8 +95,8 @@ public:
 
 // One raft batch as stored in the commitlog: the group id, the group's commit
 // index at write time, and the entries the batch appended. One commitlog entry,
-// so one position. An oversized batch is rejected; the commitlog would otherwise
-// fragment it across segments.
+// so one position, whatever its size: the commitlog spreads an entry too large for
+// one segment over several, and replays it at the position of its first fragment.
 struct raft_commitlog_batch {
     raft::group_id group_id;
     raft::index_t commit_idx;
