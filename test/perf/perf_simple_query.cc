@@ -253,6 +253,33 @@ static bool uses_shard_sequences(const test_config& cfg) {
     return cfg.shard_aware && !cfg.query_single_key;
 }
 
+// Runs \p func on every partition sequence number in [begin, end), each on a single shard, with up
+// to populate_concurrency calls in flight on every shard. When the workers use the sequences their
+// shard owns, a sequence is handed to the shard that owns it, so that the operation is serviced
+// locally; otherwise the shards split the sequences between them round robin. Relies on the owned
+// sequences of every shard being sorted.
+template <typename Func>
+static void for_each_sequence_on_all_shards(const test_config& cfg, sharded<local_sequences>& shard_seqs,
+        uint64_t begin, uint64_t end, Func func) {
+    const bool owned = uses_shard_sequences(cfg);
+    const unsigned shard_count = this_smp_shard_count();
+    shard_seqs.invoke_on_all([&func, owned, shard_count, begin, end] (const local_sequences& owned_sequences) {
+        if (owned) {
+            auto first = std::lower_bound(owned_sequences.begin(), owned_sequences.end(), begin);
+            auto last = std::lower_bound(first, owned_sequences.end(), end);
+            return max_concurrent_for_each(first, last, populate_concurrency, auto(func));
+        }
+        // The first sequence in [begin, end) that is congruent to the shard id modulo the shard count.
+        const uint64_t first = begin + (this_shard_id() + shard_count - begin % shard_count) % shard_count;
+        const uint64_t count = first < end ? (end - first + shard_count - 1) / shard_count : 0;
+        auto indexes = std::views::iota(uint64_t(0), count);
+        return max_concurrent_for_each(indexes.begin(), indexes.end(), populate_concurrency,
+                [func, first, shard_count] (uint64_t index) {
+            return func(first + index * shard_count);
+        });
+    }).get();
+}
+
 static void create_partitions(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
     std::cout << "Creating " << cfg.partitions << " partitions..." << std::endl;
     auto id = env.prepare(cfg.counters ? make_counter_update_query() : make_write_query(cfg)).get();
@@ -262,41 +289,20 @@ static void create_partitions(cql_test_env& env, test_config& cfg, sharded<local
         return env.execute_prepared(id, {{cql3::raw_value::make_value(make_key(sequence))}},
                 db::consistency_level::QUORUM).discard_result();
     };
-    if (cfg.memtable_partitions > 0) {
-        // Flushing every so many partitions needs the writes to happen in a known order.
-        unsigned next_flush = cfg.memtable_partitions;
-        for (unsigned sequence = 0; sequence < cfg.partitions; ++sequence) {
-            write(sequence).get();
-            if (sequence + 1 >= next_flush) {
-                env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
-                next_flush += cfg.memtable_partitions;
-            }
-        }
-        // The partitions written after the last full memtable are left in the memtable unless asked
-        // for. The other path always flushes everything, so --flush has nothing to add there.
-        if (cfg.flush_memtables) {
+    // The partitions are written from all shards, a memtable's worth at a time, flushing after each
+    // full memtable. Without --memtable-partitions, all of them make up a single memtable.
+    const uint64_t memtable_partitions = cfg.memtable_partitions > 0 ? cfg.memtable_partitions : cfg.partitions;
+    for (uint64_t begin = 0; begin < cfg.partitions; begin += memtable_partitions) {
+        const uint64_t end = std::min<uint64_t>(begin + memtable_partitions, cfg.partitions);
+        for_each_sequence_on_all_shards(cfg, shard_seqs, begin, end, write);
+        if (end - begin == memtable_partitions) {
+            env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
+        } else if (cfg.flush_memtables) {
+            // The partitions written after the last full memtable are left in the memtable unless
+            // asked for.
             fmt::print("Flushing partitions...\n");
             env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
         }
-    } else {
-        // Every shard writes its share of the partitions. When the workers use the sequences their
-        // shard owns, these are the ones written, so that each write is serviced locally; otherwise
-        // the shards split the sequences between them round robin.
-        const bool owned = uses_shard_sequences(cfg);
-        const unsigned shard_count = this_smp_shard_count();
-        shard_seqs.invoke_on_all([&cfg, &write, owned, shard_count] (const local_sequences& owned_sequences) {
-            if (owned) {
-                return max_concurrent_for_each(owned_sequences.begin(), owned_sequences.end(), populate_concurrency, auto(write));
-            }
-            const uint64_t first = this_shard_id();
-            const uint64_t count = first < cfg.partitions ? (cfg.partitions - first + shard_count - 1) / shard_count : 0;
-            auto indexes = std::views::iota(uint64_t(0), count);
-            return max_concurrent_for_each(indexes.begin(), indexes.end(), populate_concurrency,
-                    [&write, first, shard_count] (uint64_t index) {
-                return write(first + index * shard_count);
-            });
-        }).get();
-        env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
     }
 }
 
@@ -345,6 +351,8 @@ static void build_shard_sequences(cql_test_env& env, const test_config& cfg, sha
                 owned_sequences.push_back(seq);
             }
         }
+        // Sorted, so that a range of sequences can be found in them (see for_each_sequence_on_all_shards()).
+        std::sort(owned_sequences.begin(), owned_sequences.end());
     }).get();
 }
 
@@ -601,7 +609,7 @@ int scylla_simple_query_main(int argc, char** argv) {
                 "initial number of tablets per shard (the total is rounded to the nearest power of two)")
         ("sstable-summary-ratio", bpo::value<double>(), "Generate summary entry, so that summary file size / data file size ~= this ratio")
         ("sstable-format", bpo::value<std::string>(), "SSTable format name to use")
-        ("flush", "with --memtable-partitions, also flush the partitions written after the last full memtable (they are otherwise always flushed)")
+        ("flush", "with --memtable-partitions, also flush the partitions written after the last full memtable")
         ("memtable-partitions", bpo::value<unsigned>(), "apply this number of partitions to memtable, then flush")
         ("json-result", bpo::value<std::string>(), "name of the json result file")
         ("enable-cache", bpo::value<bool>()->default_value(true), "enable row cache")
