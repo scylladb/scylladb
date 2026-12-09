@@ -182,6 +182,15 @@ future<> filesystem_storage::rename_new_file(const sstable& sst, sstring from_na
 }
 
 static future<file> maybe_wrap_file(const sstable& sst, component_type type, open_flags flags, future<file> f) {
+    if (type == component_type::Data) {
+        if (auto base = sst.data_file_base()) {
+            // Below the extensions, which see the positions of the data component
+            // this one was split off (see make_shifted_data_file()).
+            f = f.then([base] (file f) {
+                return make_shifted_data_file(std::move(f), base);
+            });
+        }
+    }
     if (type != component_type::TOC && type != component_type::TemporaryTOC) {
         for (auto * ext : sst.manager().file_io_extensions()) {
             f = with_file_close_on_failure(std::move(f), [ext, &sst, type, flags] (file f) {

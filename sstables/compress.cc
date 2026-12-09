@@ -767,6 +767,8 @@ class compressed_raw_file_data_source_impl : public data_source_impl {
     reader_permit _permit;
     uint64_t _pos{0};
     uint64_t _current_chunk_index{0};
+    // The number of unchecked bytes before the first chunk.
+    uint64_t _prefix_len{0};
 
 private:
     uint64_t get_chunk_len(uint64_t chunk_index) const {
@@ -782,12 +784,15 @@ public:
     compressed_raw_file_data_source_impl(sstables::stream_creator_fn stream_creator, sstables::compression* cm,
                 sstables::sstable_version_types version,
                 file_input_stream_options options,
-                reader_permit permit, std::optional<uint32_t> digest)
+                reader_permit permit, std::optional<uint32_t> digest,
+                uint64_t file_start = 0, uint64_t first_chunk_position = 0)
             : _compression_metadata(cm)
             , _codec(version, cm->uncompressed_chunk_length())
             , _chunk_reader(_codec)
             , _offsets(_compression_metadata->offsets.get_accessor())
             , _permit(std::move(permit))
+            , _pos(first_chunk_position)
+            , _prefix_len(first_chunk_position - file_start)
     {
         if constexpr (check_digest) {
             if (!digest) {
@@ -795,8 +800,11 @@ public:
             }
             _digests = {true, *digest, crc32_utils::init_checksum()};
         }
+        if (first_chunk_position && (!_codec.framed() || check_digest || file_start > first_chunk_position)) {
+            on_internal_error(sstables::sstlog, "A compressed raw stream can start after position 0 only for framed chunks, without a digest");
+        }
 
-        _stream_creator = [stream_creator{std::move(stream_creator)}, start = _pos, length = _compression_metadata->compressed_file_length(), options] mutable {
+        _stream_creator = [stream_creator{std::move(stream_creator)}, start = file_start, length = _compression_metadata->compressed_file_length() - file_start, options] mutable {
             return stream_creator(start, length, std::move(options));
         };
     }
@@ -808,6 +816,11 @@ public:
 
         if (!_input_stream) {
             _input_stream = co_await _stream_creator();
+        }
+
+        if (_prefix_len) {
+            auto prefix = co_await _input_stream->read_exactly(std::exchange(_prefix_len, 0));
+            co_return prefix;
         }
 
         uint64_t chunk_len;
@@ -873,9 +886,10 @@ template <bool check_digest>
 class compressed_raw_file_data_source : public data_source {
 public:
     compressed_raw_file_data_source(sstables::stream_creator_fn stream_creator, sstables::compression* cm,
-            sstables::sstable_version_types version, file_input_stream_options options, reader_permit permit, std::optional<uint32_t> digest)
+            sstables::sstable_version_types version, file_input_stream_options options, reader_permit permit, std::optional<uint32_t> digest,
+            uint64_t file_start = 0, uint64_t first_chunk_position = 0)
         : data_source(std::make_unique<compressed_raw_file_data_source_impl<check_digest>>(
-                std::move(stream_creator), cm, version, std::move(options), std::move(permit), digest))
+                std::move(stream_creator), cm, version, std::move(options), std::move(permit), digest, file_start, first_chunk_position))
         {}
 };
 
@@ -1099,4 +1113,11 @@ input_stream<char> sstables::make_compressed_raw_file_input_stream(sstables::str
     }
     return input_stream<char>(compressed_raw_file_data_source<false>(
             std::move(stream_creator), cm, version, std::move(options), std::move(permit), digest));
+}
+
+input_stream<char> sstables::make_compressed_raw_file_input_stream(sstables::stream_creator_fn stream_creator, sstables::compression *cm,
+        sstable_version_types version, file_input_stream_options options, reader_permit permit,
+        uint64_t file_start, uint64_t first_chunk_position) {
+    return input_stream<char>(compressed_raw_file_data_source<false>(
+            std::move(stream_creator), cm, version, std::move(options), std::move(permit), std::nullopt, file_start, first_chunk_position));
 }

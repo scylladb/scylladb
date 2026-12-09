@@ -49,7 +49,11 @@ struct reader_position_tracker {
 // file before its chunk, scaled to data_size().
 class read_progress_estimator {
     uint64_t _data_size;
-    uint64_t _ondisk_data_size;
+    // The position of the data that the sstable owns. Not 0 for an sstable
+    // split off a larger one (see data_subrange_type). Logical, or the
+    // position of a chunk.
+    uint64_t _start;
+    uint64_t _end;
 public:
     explicit read_progress_estimator(const sstable& sst);
     uint64_t operator()(sstable_position pos) const;

@@ -768,7 +768,7 @@ public:
 private:
     // Returns position right after all partitions in the sstable
     uint64_t data_file_end() const {
-        return _sstable->data_size();
+        return _sstable->logical_data_end();
     }
 
     static future<> close(index_bound& b) noexcept {

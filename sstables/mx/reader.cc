@@ -2261,6 +2261,10 @@ future<uint64_t> validate(
 
     auto idx_reader = sstable->make_index_reader(permit, tracing::trace_state_ptr{}, sstables::use_caching::no, false);
     auto big_index_reader = dynamic_cast<index_reader*>(idx_reader.get());
+    if (sstable->has_data_subrange()) {
+        // The index begins with partitions that the sstable doesn't own.
+        co_await idx_reader->advance_to(dht::partition_range::make_open_ended_both_sides());
+    }
 
     try {
         monitor.on_read_started(context->reader_position());
