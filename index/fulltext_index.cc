@@ -6,9 +6,10 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include "cql3/statements/index_prop_defs.hh"
 #include "cql3/statements/index_target.hh"
-#include "cql3/util.hh"
 #include "exceptions/exceptions.hh"
+#include "gms/feature_service.hh"
 #include "schema/schema.hh"
 #include "index/fulltext_index.hh"
 #include "index/index_option_utils.hh"
@@ -34,19 +35,20 @@ const static std::unordered_map<sstring, std::function<void(std::string_view, co
 };
 
 std::optional<cql3::description> fulltext_index::describe(const index_metadata& im, const schema& base_schema) const {
-    auto target = im.options().at(cql3::statements::index_target::target_option_name);
-    auto target_column = cql3::statements::index_target::column_name_from_target_string(target);
-    return describe_with_target(im, base_schema, cql3::util::maybe_quote(target_column));
+    return describe_with_target(im, base_schema, targets_to_cql(im.options().at(cql3::statements::index_target::target_option_name)));
 }
 
-void fulltext_index::check_target(const schema& schema, const std::vector<::shared_ptr<cql3::statements::index_target>>& targets) const {
+void fulltext_index::check_target(const schema& schema, const std::vector<::shared_ptr<cql3::statements::index_target>>& targets,
+        const gms::feature_service& features) const {
     using cql3::statements::index_target;
 
-    if (targets.size() != 1) {
+    const bool is_local = !targets.empty() && std::holds_alternative<index_target::multiple_columns>(targets.front()->value);
+    const size_t target_idx = is_local ? 1 : 0;
+    if (targets.size() != target_idx + 1) {
         throw exceptions::invalid_request_exception("Fulltext index must have exactly one target column");
     }
 
-    auto& target = targets[0];
+    auto& target = targets[target_idx];
     if (!std::holds_alternative<index_target::single_column>(target->value)) {
         throw exceptions::invalid_request_exception("Fulltext index target must be a single column");
     }
@@ -65,6 +67,20 @@ void fulltext_index::check_target(const schema& schema, const std::vector<::shar
         throw exceptions::invalid_request_exception(
                 format("Fulltext index is only supported on text, varchar, or ascii columns, but column {} has an incompatible type", c_name));
     }
+
+    if (is_local) {
+        if (!features.local_fulltext_index) {
+            throw exceptions::invalid_request_exception("Local fulltext indexes are not supported by some older nodes in this cluster."
+                    " Upgrade the whole cluster first in order to be able to create them");
+        }
+        for (const auto& key : std::get<index_target::multiple_columns>(targets.front()->value)) {
+            if (key->name() == column->name()) {
+                throw exceptions::invalid_request_exception(
+                        format("Local fulltext index cannot be partitioned by its indexed column {}", c_name));
+            }
+            check_filtering_column(schema, *key);
+        }
+    }
 }
 
 void fulltext_index::check_index_options(const cql3::statements::index_specific_prop_defs& properties) const {
@@ -78,9 +94,9 @@ void fulltext_index::check_index_options(const cql3::statements::index_specific_
 }
 
 void fulltext_index::validate(const schema& schema, const cql3::statements::index_specific_prop_defs& properties,
-        const std::vector<::shared_ptr<cql3::statements::index_target>>& targets, const gms::feature_service&, const data_dictionary::database& db) const {
+        const std::vector<::shared_ptr<cql3::statements::index_target>>& targets, const gms::feature_service& fs, const data_dictionary::database& db) const {
     check_uses_tablets(schema, db);
-    check_target(schema, targets);
+    check_target(schema, targets, fs);
     check_cdc_options(schema);
     check_index_options(properties);
 }
