@@ -1728,6 +1728,13 @@ class CQLAuditTester(AuditTester):
             with self.assert_entries_were_added(session, [expected_entry]):
                 assert_invalid(test_session, "INSERT INTO ks.test1 (k, v1) VALUES (2, 2)", expected=Unauthorized)
 
+            # A denied EXECUTE is audited like the denied QUERY above (SCYLLADB-7073).
+            prepared_insert = test_session.prepare("INSERT INTO ks.test1 (k, v1) VALUES (?, ?)")
+            expected_entry = AuditEntry(category="DML", cl="ONE", error=True, ks="ks",
+                                        statement="INSERT INTO ks.test1 (k, v1) VALUES (?, ?)", table="test1", user="test")
+            with self.assert_entries_were_added(session, [expected_entry]):
+                assert_invalid(test_session, prepared_insert.bind([3, 3]), expected=Unauthorized)
+
             session.execute("DROP USER IF EXISTS test")
 
     async def _test_batch(self, helper_class):
