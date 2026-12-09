@@ -2888,8 +2888,6 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_needing_more_outputs_than_the_r
         .segment_size = segment_size,
         .disk_size = segment_count * segment_size,
     });
-    // A space floor of a quarter of the disk lets a compaction take 32 segments.
-    cfg.segment_manager_cfg.compaction_space_floor = utils::updateable_value<double>(0.25);
 
     shared_logstor_cache cache;
     logstor ls(std::move(cfg), cache.shared_tracker);
@@ -3034,6 +3032,108 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_disabled_group_does_not_compact_on_submit)
     assert_that(*actual_pk1).is_equal_to(pk1_v1);
     assert_that(*actual_pk2).is_equal_to(pk2_v0);
 }
+
+#ifdef SCYLLA_ENABLE_ERROR_INJECTION
+
+// Checks a compaction that fails after it freed a part of its segments. The freed segments are out
+// of the group, the other segments stay in the group, every record is readable, and the next
+// compaction of the group frees the segments that the failed one left.
+SEASTAR_THREAD_TEST_CASE(test_logstor_compaction_that_fails_after_a_free_keeps_the_other_segments) {
+    auto schema = make_kv_schema();
+    tmpdir dir;
+
+    shared_logstor_cache cache;
+    logstor ls(make_test_logstor_config(dir.path()), cache.shared_tracker);
+    test_recovery_catalog no_tables;
+    ls.do_recovery(no_tables).get();
+    ls.start().get();
+    auto stop_store = seastar::defer([&ls] noexcept { ls.stop().get(); });
+
+    test_logstor_group cg(schema, ls);
+    auto setup_guard = std::make_optional(ls.get_compaction_manager().disable_compaction(cg).get());
+
+    // A segment holds 10 records of this value size, and has no room for one more.
+    constexpr size_t tenth_of_segment_value_size = 12000;
+    constexpr size_t tenth_of_segment_records = 10;
+    constexpr size_t input_count = 4;
+    constexpr size_t overwrites_per_segment = tenth_of_segment_records / 2;
+
+    auto make_version = [&] (size_t segment, size_t record, unsigned version) {
+        return make_kv_mutation(schema, seastar::format("s{}r{}", segment, record),
+                sstring(tenth_of_segment_value_size, char('a' + version)), api::timestamp_type(1 + version));
+    };
+    auto require_latest_versions = [&] {
+        for (size_t s = 0; s < input_count; ++s) {
+            for (size_t r = 0; r < tenth_of_segment_records; ++r) {
+                const auto expected = make_version(s, r, r < overwrites_per_segment ? 1 : 0);
+                auto actual = read_mutation(ls, schema, cg.logstor_index(), expected.decorated_key(), schema->full_slice()).get();
+                BOOST_REQUIRE(actual);
+                assert_that(*actual).is_equal_to(expected);
+            }
+        }
+    };
+    auto segment_ids = [&] {
+        return snapshot_segment_ids(ls.get_segment_manager().make_snapshot(cg).get());
+    };
+
+    for (size_t s = 0; s < input_count; ++s) {
+        std::vector<mutation> ms;
+        for (size_t r = 0; r < tenth_of_segment_records; ++r) {
+            ms.push_back(make_version(s, r, 0));
+        }
+        write_and_flush_segment(ls, cg, ms);
+    }
+    const auto input_ids = segment_ids();
+    BOOST_REQUIRE_EQUAL(input_ids.size(), input_count);
+
+    // Overwrite half of the records of each segment. The overwrites fill their own segments, so
+    // the compaction takes the first segments only. Their live records need two new segments, and
+    // the first flush comes before the end of the scan.
+    std::vector<mutation> ms;
+    for (size_t s = 0; s < input_count; ++s) {
+        for (size_t r = 0; r < overwrites_per_segment; ++r) {
+            ms.push_back(make_version(s, r, 1));
+        }
+        if (ms.size() == tenth_of_segment_records) {
+            write_and_flush_segment(ls, cg, ms);
+            ms.clear();
+        }
+    }
+    BOOST_REQUIRE(ms.empty());
+    const auto segment_count_before = cg.logstor_segments().segment_count();
+    const auto segments_in_before = read_segment_manager_metric("compaction_segments_in");
+    const auto segments_out_before = read_segment_manager_metric("compaction_segments_out");
+
+    // One shot, so that the next compaction of the group completes.
+    utils::get_local_injector().enable("logstor_compaction_fail_after_free", true);
+
+    setup_guard.reset();
+    ls.get_compaction_manager().submit(cg);
+    setup_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    // The compaction wrote one new segment and freed the segments that the new segment emptied.
+    const auto ids_after_failure = segment_ids();
+    const auto kept_inputs = std::ranges::count_if(input_ids, [&] (log_segment_id id) { return ids_after_failure.contains(id); });
+    BOOST_REQUIRE_GT(kept_inputs, 0);
+    BOOST_REQUIRE_LT(kept_inputs, input_count);
+    BOOST_REQUIRE_EQUAL(ids_after_failure.size(), segment_count_before - (input_count - kept_inputs) + 1);
+    // The metrics count the segments that the failed compaction freed and wrote.
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("compaction_segments_in") - segments_in_before, input_count - kept_inputs);
+    BOOST_REQUIRE_EQUAL(read_segment_manager_metric("compaction_segments_out") - segments_out_before, 1);
+    require_latest_versions();
+
+    // The next compaction takes the inputs that the first one left, and frees them.
+    setup_guard.reset();
+    ls.get_compaction_manager().submit(cg);
+    setup_guard = ls.get_compaction_manager().disable_compaction(cg).get();
+
+    const auto ids_after_next_compaction = segment_ids();
+    BOOST_REQUIRE_EQUAL(ids_after_next_compaction.size(), ids_after_failure.size() - kept_inputs + 1);
+    BOOST_REQUIRE(std::ranges::none_of(input_ids, [&] (log_segment_id id) { return ids_after_next_compaction.contains(id); }));
+    require_latest_versions();
+}
+
+#endif // SCYLLA_ENABLE_ERROR_INJECTION
 
 // Split compaction hands every segment of a group to the group its records belong to after the
 // split: a segment whose records are all on one side is moved as it is, and one that straddles the

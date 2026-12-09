@@ -1902,6 +1902,9 @@ class compaction_input_releaser {
                 _sm.free_segment(seg_id);
             }
         }
+        utils::get_local_injector().inject("logstor_compaction_fail_after_free", [] {
+            throw std::runtime_error("compaction failed after it freed segments by injection");
+        });
     }
 
 public:
