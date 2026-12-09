@@ -310,7 +310,7 @@ groups_manager::groups_manager(netw::messaging_service& ms,
     init_messaging_service();
 }
 
-future<> groups_manager::start_raft_group(global_tablet_id tablet,
+future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raft_group(global_tablet_id tablet,
         raft::group_id group_id,
         token_metadata_ptr tm,
         lw_shared_ptr<raft::server_stats> server_stats,
@@ -442,6 +442,7 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
 
     auto server = raft::create_server(my_id, std::move(rpc), std::move(state_machine),
             std::move(storage), _raft_gr.failure_detector(), config, std::move(server_stats));
+    auto& server_ref = *server;
 
     // initialize the corresponding timer to tick the raft server instance
     auto ticker = std::make_unique<raft_ticker_type>([srv = server.get()] { srv->tick(); });
@@ -455,13 +456,7 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         .state_machine = state_machine_ref,
         .default_op_timeout_in_ms = utils::updateable_value<uint32_t>(60000)
     }, get_tick_interval());
-
-    // Publish the persistence only now, past every throw above: the raft::server
-    // owns it, so a throw destroys it with the server, and a published pointer to
-    // a destroyed persistence dangles in the flush handler.
-    if (auto it = _raft_groups.find(group_id); it != _raft_groups.end()) {
-        it->second.storage = &persistence_ref;
-    }
+    co_return std::pair{&server_ref, &persistence_ref};
 }
 
 void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_state& state,
@@ -1283,9 +1278,9 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
     chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
             rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table)] () mutable -> future<> {
-        co_await start_raft_group(tablet, id, std::move(tm), std::move(server_stats), std::move(rpc_stats),
-                std::move(apply_stats), state.effective_priority_members(), std::move(table));
-        state.server = &_raft_gr.get_server(id);
+        std::tie(state.server, state.storage) = co_await start_raft_group(tablet, id, std::move(tm),
+                std::move(server_stats), std::move(rpc_stats), std::move(apply_stats),
+                state.effective_priority_members(), std::move(table));
         state.metrics = std::move(m);
         if (state.metrics) {
             state.metrics->add_server(*state.server);

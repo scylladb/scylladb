@@ -240,8 +240,9 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // lease_duration() in the .cc.
     std::chrono::milliseconds _lease_duration{};
 
-    // Should be called on the shard that hosts the Raft group
-    future<> start_raft_group(locator::global_tablet_id tablet,
+    // Should be called on the shard that hosts the Raft group. Returns the group's
+    // server and its persistence, which the server owns.
+    future<std::pair<raft::server*, raft_groups_storage*>> start_raft_group(locator::global_tablet_id tablet,
         raft::group_id group_id,
         locator::token_metadata_ptr tm,
         lw_shared_ptr<raft::server_stats> server_stats,
