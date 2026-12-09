@@ -277,6 +277,10 @@ public:
     const std::vector<sstables::shared_sstable>& compacted_undeleted_sstables() const noexcept;
     // Triggers regular compaction.
     void trigger_compaction();
+
+    // Schedules a rewrite of `sst`, added to this group, if it was split off a larger
+    // sstable without rewriting it and a rewrite would shrink it much.
+    void maybe_schedule_split_sstable_rewrite(const sstables::shared_sstable& sst);
     // Submits a compaction of the logstor segments of the group. It runs also when the user turned
     // off automatic compaction of the table, as a major compaction of sstables does.
     void trigger_logstor_compaction();

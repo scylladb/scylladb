@@ -56,6 +56,7 @@ class regular_compaction_task_executor;
 class offstrategy_compaction_task_executor;
 class rewrite_sstables_compaction_task_executor;
 class automatic_scrub_task_executor;
+class split_sstable_rewrite_task_executor;
 class rewrite_sstables_component_compaction_task_executor;
 class split_compaction_task_executor;
 class cleanup_sstables_compaction_task_executor;
@@ -146,6 +147,16 @@ private:
     // Compaction groups views which should be considered for automatic scrub.
     std::unordered_set<compaction::compaction_group_view*> _awaiting_automatic_scrub;
 
+    // Fiber which waits for a signal and rewrites split sstables which would shrink
+    // much by it (see should_rewrite_split_sstable()).
+    std::optional<future<>> _waiting_split_sstable_rewrite_reevaluation;
+
+    // Used to signal that split sstables may need to be rewritten.
+    condition_variable _split_sstable_rewrite_reevaluation;
+
+    // Compaction groups views which may have split sstables to rewrite.
+    std::unordered_set<compaction::compaction_group_view*> _awaiting_split_sstable_rewrite;
+
     std::unordered_map<compaction::compaction_group_view*, compaction_state> _compaction_state;
 
     // Purpose is to serialize all maintenance (non regular) compaction activity to reduce aggressiveness and space requirement.
@@ -174,6 +185,12 @@ private:
     future<> do_one_automatic_scrub_reevaluation();
 
     future<> stop_automatic_scrub() noexcept;
+
+    void reevaluate_split_sstable_rewrite() noexcept;
+    // Fiber waiting for signal and rewriting split sstables.
+    future<> split_sstable_rewrite_reevaluation();
+    future<> do_one_split_sstable_rewrite_reevaluation();
+    future<> stop_split_sstable_rewrite() noexcept;
 
     // all registered tables are reevaluated at a constant interval.
     // Submission is a NO-OP when there's nothing to do, so it's fine to call it regularly.
@@ -418,7 +435,21 @@ private:
     future<> on_compaction_completion(compaction_group_view& t, compaction_completion_desc desc, sstables::offstrategy offstrategy);
 
     future<> submit_automatic_scrub(compaction_group_view& t);
+
+    future<> submit_split_sstable_rewrite(compaction_group_view& t);
 public:
+    // Whether `sst`, split off a larger sstable without rewriting it (see
+    // sstable::split_in_place()), shares so much of the components of the larger
+    // sstable that it's worth rewriting: the rewrite would save more than 10% of
+    // its size, and more than 2MB.
+    static bool should_rewrite_split_sstable(const sstables::shared_sstable& sst);
+
+    // Rewrites, in the background, the sstables of `t` which should be rewritten
+    // (see should_rewrite_split_sstable()). Its priority is lower than that of
+    // other maintenance operations; it doesn't take sstables which another
+    // compaction took, nor those which left `t`.
+    void schedule_split_sstable_rewrite(compaction::compaction_group_view& t);
+
     // Submit a table to be upgraded and wait for its termination.
     future<> perform_sstable_upgrade(owned_ranges_ptr sorted_owned_ranges, compaction::compaction_group_view& t, bool exclude_current_version, tasks::task_info info);
 
@@ -583,6 +614,7 @@ public:
     friend class compaction::offstrategy_compaction_task_executor;
     friend class compaction::rewrite_sstables_compaction_task_executor;
     friend class compaction::automatic_scrub_task_executor;
+    friend class compaction::split_sstable_rewrite_task_executor;
     friend class compaction::rewrite_sstables_component_compaction_task_executor;
     friend class compaction::cleanup_sstables_compaction_task_executor;
     friend class compaction::validate_sstables_compaction_task_executor;
@@ -647,6 +679,10 @@ protected:
     future<> perform();
 
     virtual future<compaction_manager::compaction_stats_opt> do_run() = 0;
+
+    // Whether the completion of this task should make the rewrite of split
+    // sstables, which waits for other tasks, reconsider its queued tables.
+    virtual bool wakes_split_sstable_rewrite() const noexcept { return true; }
 
     // Called once the executor won't run any more, whether it ran or not,
     // before its state is reset.
