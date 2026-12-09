@@ -33,6 +33,7 @@
 #include "keys/keys.hh"
 #include "dht/i_partitioner.hh"
 #include "replica/database.hh"
+#include "utils/chunked_vector.hh"
 #include <seastar/core/sleep.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/loop.hh>
@@ -161,12 +162,16 @@ struct test_config {
     bool auto_compaction;
 };
 
+// The partition sequence numbers one shard services reads for. A chunked vector, since a shard can
+// own millions of them, and 32 bits a sequence number, since --partitions is an unsigned.
+using local_sequences = utils::chunked_vector<uint32_t>;
+
 // Partition sequence numbers grouped by the shard that services reads for them,
 // indexed by shard id. Lets a worker running on shard S pick a key owned by S,
 // avoiding cross-shard hops. Each shard is later handed its own slice
-// (a sharded<std::vector<uint64_t>>) so the hot path touches only NUMA-local
+// (a sharded<local_sequences>) so the hot path touches only NUMA-local
 // memory.
-using shard_sequences = std::vector<std::vector<uint64_t>>;
+using shard_sequences = std::vector<local_sequences>;
 
 std::ostream& operator<<(std::ostream& os, const test_config::run_mode& m) {
     switch (m) {
@@ -248,7 +253,7 @@ static bool uses_shard_sequences(const test_config& cfg) {
     return cfg.shard_aware && !cfg.query_single_key;
 }
 
-static void create_partitions(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
+static void create_partitions(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
     std::cout << "Creating " << cfg.partitions << " partitions..." << std::endl;
     auto id = env.prepare(cfg.counters ? make_counter_update_query() : make_write_query(cfg)).get();
     // Strongly consistent writes need QUORUM/LOCAL_QUORUM. For eventual consistency it does not
@@ -279,9 +284,9 @@ static void create_partitions(cql_test_env& env, test_config& cfg, sharded<std::
         // the shards split the sequences between them round robin.
         const bool owned = uses_shard_sequences(cfg);
         const unsigned shard_count = this_smp_shard_count();
-        shard_seqs.invoke_on_all([&cfg, &write, owned, shard_count] (const std::vector<uint64_t>& local_sequences) {
+        shard_seqs.invoke_on_all([&cfg, &write, owned, shard_count] (const local_sequences& owned_sequences) {
             if (owned) {
-                return max_concurrent_for_each(local_sequences.begin(), local_sequences.end(), populate_concurrency, auto(write));
+                return max_concurrent_for_each(owned_sequences.begin(), owned_sequences.end(), populate_concurrency, auto(write));
             }
             const uint64_t first = this_shard_id();
             const uint64_t count = first < cfg.partitions ? (cfg.partitions - first + shard_count - 1) / shard_count : 0;
@@ -298,7 +303,7 @@ static void create_partitions(cql_test_env& env, test_config& cfg, sharded<std::
 // Groups the partition sequence numbers congruent to the local shard id modulo the shard count by
 // the shard that services reads for them. The sharder reports the servicing shard for the whole
 // node, so each shard can classify its share of the sequences on its own.
-static future<shard_sequences> classify_local_sequences(cql_test_env& env, uint64_t partitions) {
+static future<shard_sequences> classify_local_sequences(cql_test_env& env, uint32_t partitions) {
     const unsigned shard_count = this_smp_shard_count();
     shard_sequences result(shard_count);
     auto& cf = env.local_db().find_column_family("ks", table_name);
@@ -318,7 +323,7 @@ static future<shard_sequences> classify_local_sequences(cql_test_env& env, uint6
 // into its own memory, so that the hot path touches only NUMA-local memory. Leaves the slices
 // empty when the sequences won't be used (shard-awareness disabled, or a fixed single key is
 // queried).
-static void build_shard_sequences(cql_test_env& env, const test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
+static void build_shard_sequences(cql_test_env& env, const test_config& cfg, sharded<local_sequences>& shard_seqs) {
     if (!uses_shard_sequences(cfg)) {
         return;
     }
@@ -329,10 +334,16 @@ static void build_shard_sequences(cql_test_env& env, const test_config& cfg, sha
             classified[this_shard_id()] = std::move(result);
         });
     }).get();
-    shard_seqs.invoke_on_all([&classified] (std::vector<uint64_t>& local_sequences) {
+    shard_seqs.invoke_on_all([&classified] (local_sequences& owned_sequences) {
+        size_t count = 0;
         for (const auto& by_owner : classified) {
-            const auto& owned = by_owner[this_shard_id()];
-            local_sequences.insert(local_sequences.end(), owned.begin(), owned.end());
+            count += by_owner[this_shard_id()].size();
+        }
+        owned_sequences.reserve(count);
+        for (const auto& by_owner : classified) {
+            for (auto seq : by_owner[this_shard_id()]) {
+                owned_sequences.push_back(seq);
+            }
         }
     }).get();
 }
@@ -342,7 +353,7 @@ static void build_shard_sequences(cql_test_env& env, const test_config& cfg, sha
 // serviced locally. Returns nullopt when this shard owns no partitions in
 // shard-aware mode, signalling the worker to stay idle rather than issue a
 // cross-shard query.
-static std::optional<bytes> next_key(test_config& cfg, const std::vector<uint64_t>& shard_seqs) {
+static std::optional<bytes> next_key(test_config& cfg, const local_sequences& shard_seqs) {
     if (cfg.query_single_key) {
         return make_key(0);
     }
@@ -368,7 +379,7 @@ static void warm_logstor_cache(cql_test_env& env, const test_config& cfg, cql3::
     max_concurrent_for_each(sequences.begin(), sequences.end(), populate_concurrency, std::move(read)).get();
 }
 
-static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
+static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
     create_partitions(env, cfg, shard_seqs);
     sstring query = "select \"C0\", \"C1\", \"C2\", \"C3\", \"C4\"";
     if (cfg.collection > 0) {
@@ -396,7 +407,7 @@ static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& 
         }, cfg.concurrency, cfg.duration_in_seconds, cfg.operations_per_shard, cfg.stop_on_error, query_stats_updater(env.db()));
 }
 
-static std::vector<query_perf_result> test_write(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
+static std::vector<query_perf_result> test_write(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
     auto id = env.prepare(make_write_query(cfg, make_timeout_using(cfg))).get();
     return time_parallel_ex<query_perf_result>([&env, &cfg, &shard_seqs, id] {
             auto key = next_key(cfg, shard_seqs.local());
@@ -409,7 +420,7 @@ static std::vector<query_perf_result> test_write(cql_test_env& env, test_config&
         }, cfg.concurrency, cfg.duration_in_seconds, cfg.operations_per_shard, cfg.stop_on_error, query_stats_updater(env.db()));
 }
 
-static std::vector<query_perf_result> test_delete(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
+static std::vector<query_perf_result> test_delete(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
     create_partitions(env, cfg, shard_seqs);
     auto id = env.prepare(make_delete_query(cfg, make_timeout_using(cfg))).get();
     return time_parallel_ex<query_perf_result>([&env, &cfg, &shard_seqs, id] {
@@ -423,7 +434,7 @@ static std::vector<query_perf_result> test_delete(cql_test_env& env, test_config
         }, cfg.concurrency, cfg.duration_in_seconds, cfg.operations_per_shard, cfg.stop_on_error, query_stats_updater(env.db()));
 }
 
-static std::vector<query_perf_result> test_counter_update(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
+static std::vector<query_perf_result> test_counter_update(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
     auto id = env.prepare(make_counter_update_query(make_timeout_using(cfg))).get();
     return time_parallel_ex<query_perf_result>([&env, &cfg, &shard_seqs, id] {
             auto key = next_key(cfg, shard_seqs.local());
@@ -477,7 +488,7 @@ static std::vector<query_perf_result> do_cql_test(cql_test_env& env, test_config
         }).get();
     }
 
-    sharded<std::vector<uint64_t>> shard_seqs;
+    sharded<local_sequences> shard_seqs;
     shard_seqs.start().get();
     auto stop_shard_seqs = defer([&shard_seqs] noexcept {
         shard_seqs.stop().get();
