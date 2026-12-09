@@ -794,7 +794,11 @@ query_processor::authorize_and_execute_prepared(
         std::optional<service::group0_guard> guard,
         statements::prepared_statement::checked_weak_ptr prepared,
         cql3::prepared_cache_key_type cache_key) {
-    co_await statement->check_access(*this, query_state.get_client_state());
+    auto access_future = co_await coroutine::as_future(statement->check_access(*this, query_state.get_client_state()));
+    if (access_future.failed()) {
+        co_await audit::inspect(statement, query_state, options, true);
+        co_return coroutine::exception(access_future.get_exception());
+    }
     try {
         co_await _authorized_prepared_cache.insert(*query_state.get_client_state().user(), std::move(cache_key), std::move(prepared));
     } catch (...) {
