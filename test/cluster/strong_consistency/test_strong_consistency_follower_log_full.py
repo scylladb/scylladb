@@ -179,9 +179,11 @@ MIN_REELECTION_CYCLES = 1
 # writes, and a re-election cycle commits next to nothing.
 MIN_WRITES = 100
 MIN_READS = 100
-# Upper bounds on a run, long enough for its cycles in debug mode.  A cycle with
-# one follower stalled takes a few seconds; one with both is dominated by the
-# hold.
+# Upper bounds on a run, before scale_timeout().  A run ends once it has its
+# cycles and history, so the bound only stops a run that would not.  It scales
+# with the mode like the cycles do: a cycle with one follower stalled takes a
+# few seconds; one with both is dominated by the hold, which is two write
+# timeouts, and filling the logs takes longer in a slower mode too.
 ONE_FOLLOWER_DURATION_S = 30
 BOTH_FOLLOWERS_DURATION_S = 60
 # A re-election cycle waits for the failure detector, and an election timeout.
@@ -588,7 +590,7 @@ async def staller_task(state: StallerState) -> None:
     await stop_with_enough_history(state.workload)
 
 
-async def run_staller(cql, state: StallerState, duration_s: int,
+async def run_staller(cql, state: StallerState, duration_s: float,
                       extra_disruptors: Sequence[tuple[str, Callable]] = ()) -> None:
     """Run the workload with the staller, and check what every stall test
     checks at the end."""
@@ -633,7 +635,7 @@ async def test_sc_linearizability_with_full_follower_logs(
         state = StallerState(workload=workload, group=group, follower_limits=DEFAULT_LIMITS,
                              stalled=stalled, timeout=scale_timeout(60),
                              both_full_hold_s=BOTH_FULL_HOLD_WRITE_TIMEOUTS * cluster.write_timeout_s)
-        await run_staller(cluster.cql, state, duration_s)
+        await run_staller(cluster.cql, state, scale_timeout(duration_s))
 
         if state.stalls_all:
             # Otherwise the hold no longer outlasts the write timeout, and the
@@ -663,7 +665,7 @@ async def test_sc_linearizability_with_follower_log_full_below_threshold(
 
         state = StallerState(workload=workload, group=group, follower_limits=BELOW_THRESHOLD_LIMITS,
                              stalled=1, timeout=scale_timeout(60), min_below_threshold=1)
-        await run_staller(cluster.cql, state, ONE_FOLLOWER_DURATION_S, ballast.disruptors())
+        await run_staller(cluster.cql, state, scale_timeout(ONE_FOLLOWER_DURATION_S), ballast.disruptors())
 
         logger.info("Ballast: %d written, %d failed; %d of %d cycles below the threshold",
                     ballast.written, ballast.failed, state.below_threshold, state.cycles)
@@ -929,15 +931,16 @@ async def test_sc_linearizability_with_full_follower_log_after_reelection(
         state = ReelectionState(workload=workload, cql=cluster.cql, group=group, ballast=ballast,
                                 timeout=scale_timeout(60), fill_timeout=scale_timeout(10),
                                 commit_timeout=scale_timeout(10))
+        duration_s = scale_timeout(REELECTION_DURATION_S)
         task_errors = await run_workload(
-            workload, cluster.cql, REELECTION_DURATION_S,
+            workload, cluster.cql, duration_s,
             disruptors=[("reelection", lambda: reelection_task(state))],
         )
 
         logger.info("Stats: %s | re-election cycles=%d", workload.stats_line(), state.cycles)
         await check_run(workload, group, task_errors)
         assert state.cycles >= MIN_REELECTION_CYCLES, (
-            f"no re-election cycle completed in {REELECTION_DURATION_S}s, {state.missed} missed")
+            f"no re-election cycle completed in {duration_s}s, {state.missed} missed")
 
         await check_linearizable(
             workload, output_dir=tmp_path / "porcupine-checker-output")
