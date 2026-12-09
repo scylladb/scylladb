@@ -57,8 +57,8 @@ class db::commitlog_replayer::impl {
     friend class db::commitlog_replayer;
 public:
     impl(seastar::sharded<replica::database>& db, seastar::sharded<db::system_keyspace>& sys_ks,
-            seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, seastar::sharded<cql3::query_processor>* qp,
-            commitlog_replayer::table_filter filter, sstring context);
+            seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, commitlog_replayer::table_filter filter,
+            sstring context);
 
     future<> init();
 
@@ -127,7 +127,6 @@ public:
     seastar::sharded<replica::database>& _db;
     seastar::sharded<db::system_keyspace>& _sys_ks;
     seastar::sharded<raft_commitlog_replay_buffer>* _raft_buffer;
-    seastar::sharded<cql3::query_processor>* _qp;
     commitlog_replayer::table_filter _table_filter;
     sstring _context;
     shard_rpm_map _rpm;
@@ -137,12 +136,11 @@ public:
 
 db::commitlog_replayer::impl::impl(
         seastar::sharded<replica::database>& db, seastar::sharded<db::system_keyspace>& sys_ks,
-        seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, seastar::sharded<cql3::query_processor>* qp,
-        commitlog_replayer::table_filter filter, sstring context)
+        seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, commitlog_replayer::table_filter filter,
+        sstring context)
     : _db(db)
     , _sys_ks(sys_ks)
     , _raft_buffer(raft_buffer)
-    , _qp(qp)
     , _table_filter(std::move(filter))
     , _context(std::move(context))
 {}
@@ -238,7 +236,7 @@ db::commitlog_replayer::impl::recover(const commitlog::descriptor& d, const comm
             // What the unread part held is unknowable, so the raft side decides,
             // where it knows whether this shard hosts a group at all: it throws to
             // refuse the boot.
-            _raft_buffer->local().on_unreadable_segment(_db.local(), id);
+            _raft_buffer->local().on_unreadable_segment(id);
         }
         return make_ready_future<stats>(*s);
     });
@@ -273,12 +271,11 @@ future<> db::commitlog_replayer::impl::process(
             SCYLLA_ASSERT(_raft_buffer);
             rlogger.debug("Adding raft batch for group {} at {} to replay buffer: {} entries, commit_idx {}",
                     batch.group_id, rp, batch.entries.size(), batch.commit_idx);
-            SCYLLA_ASSERT(_qp);
             // Everything for this batch is decided as it arrives: see
             // raft_commitlog_replay_buffer.
             try {
                 auto& raft_buffer = _raft_buffer->local();
-                const auto* hosted = raft_buffer.find_hosted_group(_db.local(), batch.group_id);
+                const auto* hosted = raft_buffer.find_hosted_group(batch.group_id);
                 if (!hosted) {
                     rlogger.debug("raft batch at {}: group {} is not hosted by this shard. skipping", rp, batch.group_id);
                     co_return;
@@ -292,8 +289,7 @@ future<> db::commitlog_replayer::impl::process(
                             rp, batch.group_id, hosted->tablet);
                     co_return;
                 }
-                co_await raft_buffer.add_batch(_db.local(), _qp->local(), _sys_ks.local(),
-                        batch.group_id, *hosted, rp.id, batch.commit_idx, batch.entries);
+                co_await raft_buffer.add_batch(batch.group_id, *hosted, rp.id, batch.commit_idx, batch.entries);
             } catch (...) {
                 std::throw_with_nested(raft_replay_error(fmt::format(
                         "failed to replay raft batch for group {} at {}", batch.group_id, rp)));
@@ -426,9 +422,8 @@ future<> db::commitlog_replayer::impl::process(
 
 db::commitlog_replayer::commitlog_replayer(
         seastar::sharded<replica::database>& db, seastar::sharded<db::system_keyspace>& sys_ks,
-        seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, seastar::sharded<cql3::query_processor>* qp,
-        table_filter filter, sstring context)
-    : _impl(std::make_unique<impl>(db, sys_ks, raft_buffer, qp, std::move(filter), std::move(context)))
+        seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, table_filter filter, sstring context)
+    : _impl(std::make_unique<impl>(db, sys_ks, raft_buffer, std::move(filter), std::move(context)))
 {}
 
 db::commitlog_replayer::commitlog_replayer(commitlog_replayer&& r) noexcept
@@ -440,9 +435,8 @@ db::commitlog_replayer::~commitlog_replayer()
 
 future<db::commitlog_replayer> db::commitlog_replayer::create_replayer(
         seastar::sharded<replica::database>& db, seastar::sharded<db::system_keyspace>& sys_ks,
-        seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, seastar::sharded<cql3::query_processor>* qp,
-        table_filter filter, sstring context) {
-    return do_with(commitlog_replayer(db, sys_ks, raft_buffer, qp, std::move(filter), std::move(context)), [](auto&& rp) {
+        seastar::sharded<raft_commitlog_replay_buffer>* raft_buffer, table_filter filter, sstring context) {
+    return do_with(commitlog_replayer(db, sys_ks, raft_buffer, std::move(filter), std::move(context)), [](auto&& rp) {
         auto f = rp._impl->init();
         return f.then([rp = std::move(rp)]() mutable {
             return make_ready_future<commitlog_replayer>(std::move(rp));
