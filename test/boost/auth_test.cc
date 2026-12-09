@@ -14,6 +14,7 @@
 #include <seastar/core/future-util.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/core/with_scheduling_group.hh>
 #include <seastar/util/defer.hh>
 
 #include "cql3/CqlParser.hpp"
@@ -31,6 +32,8 @@
 #include "auth/password_authenticator.hh"
 #include "auth/service.hh"
 #include "auth/authenticated_user.hh"
+#include "message/messaging_service.hh"
+#include "service/qos/service_level_controller.hh"
 
 #include "db/config.hh"
 #include "utils/chunked_string.hh"
@@ -467,6 +470,40 @@ SEASTAR_TEST_CASE(test_guard_conflict_warning_masks_passwords) {
         BOOST_REQUIRE(log_output.find("\"ALTER ROLE q WITH PASSWORD = '***'\"") != std::string::npos);
     }, auth_on(true));
 #endif
+}
+
+// Reproducer for SCYLLADB-7064: once a service level's RPC tenant existed, get_rpc_client_idx()
+// returned the index of the tenant's statement connection for MUTATION_DONE and MAPREDUCE_REQUEST too.
+SEASTAR_TEST_CASE(test_service_level_tenant_uses_ack_and_mapreduce_connections) {
+    using netw::messaging_verb;
+    // One verb for each per-tenant connection, in connection order: statement, statement-ack, mapreduce.
+    static const std::array<messaging_verb, 3> verb_per_tenant_connection = {
+        messaging_verb::MUTATION, messaging_verb::MUTATION_DONE, messaging_verb::MAPREDUCE_REQUEST,
+    };
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        auto& messaging = env.get_messaging_service().local();
+        auto& sl_controller = env.service_level_controller_service().local();
+        // The first get_rpc_client_idx() call creates the tenant. Later calls find the tenant
+        // in _dynamic_tenants_to_client_idx. Both paths must return the same index for a verb.
+        auto create_and_check_service_level = [&] (const sstring& service_level, messaging_verb tenant_creating_verb) {
+            cquery_nofail(env, fmt::format("CREATE SERVICE LEVEL {}", service_level));
+            const auto tenant_statement_idx = with_scheduling_group(sl_controller.get_scheduling_group(service_level), [&] {
+                BOOST_REQUIRE_EQUAL(sl_controller.get_active_service_level().value_or(""), service_level);
+                const auto creating_call_idx = messaging.get_rpc_client_idx(tenant_creating_verb);
+                const auto statement_idx = messaging.get_rpc_client_idx(messaging_verb::MUTATION);
+                for (size_t offset = 0; offset < verb_per_tenant_connection.size(); ++offset) {
+                    BOOST_TEST_INFO("service level " << service_level << ", connection offset " << offset);
+                    BOOST_REQUIRE_EQUAL(messaging.get_rpc_client_idx(verb_per_tenant_connection[offset]), statement_idx + offset);
+                }
+                BOOST_REQUIRE_EQUAL(creating_call_idx, messaging.get_rpc_client_idx(tenant_creating_verb));
+                return statement_idx;
+            }).get();
+            // The test thread runs outside the service level's scheduling group, so MUTATION must map to a different connection.
+            BOOST_REQUIRE_NE(messaging.get_rpc_client_idx(messaging_verb::MUTATION), tenant_statement_idx);
+        };
+        create_and_check_service_level("sl_statement_first", messaging_verb::MUTATION);
+        create_and_check_service_level("sl_ack_first", messaging_verb::MUTATION_DONE);
+    });
 }
 
 BOOST_AUTO_TEST_SUITE_END()
