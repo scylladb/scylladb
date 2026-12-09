@@ -2593,7 +2593,7 @@ def configure_seastar(build_dir, mode, mode_config, compiler_cache=None):
         # the pkg-config HINTS, so the host's c-ares is not consulted.
         '-Dc-ares_ROOT={}'.format(c_ares_install_dir(build_dir, mode)),
         '-DSeastar_LD_FLAGS={}'.format(semicolon_separated(mode_config['lib_ldflags'], seastar_cxx_ld_flags)),
-        '-DSeastar_API_LEVEL=9',
+        '-DSeastar_API_LEVEL=10',
         '-DSeastar_DEPRECATED_OSTREAM_FORMATTERS=OFF',
         '-DSeastar_UNUSED_RESULT_ERROR=ON',
         '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
