@@ -9,6 +9,7 @@
 #include "cql3/statements/index_prop_defs.hh"
 #include "cql3/statements/index_target.hh"
 #include "exceptions/exceptions.hh"
+#include "gms/feature_service.hh"
 #include "schema/schema.hh"
 #include "index/fulltext_index.hh"
 #include "index/index_option_utils.hh"
@@ -36,7 +37,8 @@ std::optional<cql3::description> fulltext_index::describe(const index_metadata& 
     return describe_with_target(im, base_schema, targets_to_cql(im.options().at(cql3::statements::index_target::target_option_name)));
 }
 
-void fulltext_index::check_target(const schema& schema, const std::vector<::shared_ptr<cql3::statements::index_target>>& targets) const {
+void fulltext_index::check_target(const schema& schema, const std::vector<::shared_ptr<cql3::statements::index_target>>& targets,
+        const gms::feature_service& features) const {
     using cql3::statements::index_target;
 
     const bool is_local = !targets.empty() && std::holds_alternative<index_target::multiple_columns>(targets.front()->value);
@@ -66,6 +68,10 @@ void fulltext_index::check_target(const schema& schema, const std::vector<::shar
     }
 
     if (is_local) {
+        if (!features.local_fulltext_index) {
+            throw exceptions::invalid_request_exception("Local fulltext indexes are not supported by some older nodes in this cluster."
+                    " Upgrade the whole cluster first in order to be able to create them");
+        }
         for (const auto& key : std::get<index_target::multiple_columns>(targets.front()->value)) {
             if (key->name() == column->name()) {
                 throw exceptions::invalid_request_exception(
@@ -88,9 +94,9 @@ void fulltext_index::check_index_options(const cql3::statements::index_specific_
 }
 
 void fulltext_index::validate(const schema& schema, const cql3::statements::index_specific_prop_defs& properties,
-        const std::vector<::shared_ptr<cql3::statements::index_target>>& targets, const gms::feature_service&, const data_dictionary::database& db) const {
+        const std::vector<::shared_ptr<cql3::statements::index_target>>& targets, const gms::feature_service& fs, const data_dictionary::database& db) const {
     check_uses_tablets(schema, db);
-    check_target(schema, targets);
+    check_target(schema, targets, fs);
     check_cdc_options(schema);
     check_index_options(properties);
 }
