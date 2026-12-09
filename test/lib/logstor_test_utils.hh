@@ -152,6 +152,12 @@ public:
         return _table_id;
     }
 
+    // A test group holds the whole ring.
+    const dht::token_range& token_range() const noexcept override {
+        static const dht::token_range full_ring;
+        return full_ring;
+    }
+
     replica::logstor::primary_index& logstor_index() noexcept override {
         return _index;
     }
@@ -306,6 +312,15 @@ inline void require_equal_indexes(const replica::logstor::primary_index& expecte
     };
     BOOST_FAIL(fmt::format("the expected index has {} entries, the actual index has {}:{}{}", expected_entries.size(), actual_entries.size(),
             describe(expected_entries, actual_entries, "expected"), describe(actual_entries, expected_entries, "actual")));
+}
+
+// Requires that the index of `table` that recovery rebuilds from disk holds the entries of the
+// `live` index.
+// The same rules as for rebuild_index_from_disk() apply, so nothing may write, separate or compact
+// while it runs.
+inline void require_recovery_matches(replica::logstor::logstor& ls, ::table_id table, const replica::logstor::primary_index& live) {
+    null_space_accounting accounting;
+    require_equal_indexes(live, *rebuild_index_from_disk(ls, table, accounting));
 }
 
 } // namespace tests::logstor
