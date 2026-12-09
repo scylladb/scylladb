@@ -591,6 +591,7 @@ The content is dumped in JSON, using the following schema:
         "large_data_records": [$LARGE_DATA_RECORD, ...]
         "scrub_time": int64
         "incompatible_features": [Uint64, ...]
+        "data_subrange": $DATA_SUBRANGE
     }
 
     $SHARDING_METADATA := {
@@ -624,6 +625,21 @@ The content is dumped in JSON, using the following schema:
         "elements_count": Uint64,    // rows (partition_size, rows_in_partition) or collection elements (cell_size, elements_in_collection), 0 for row_size
         "range_tombstones": Uint64,  // range tombstones (partition_size records only, 0 otherwise)
         "dead_rows": Uint64          // dead rows (partition_size records only, 0 otherwise)
+    }
+
+    $DATA_SUBRANGE := {
+        "first_key": String,         // human-readable partition key
+        "last_key": String,          // human-readable partition key
+        "start": $DATA_POSITION,
+        "end": $DATA_POSITION,
+        "data_file_base": Uint64,
+        "data_size": Uint64,
+        "estimated_partition_count": Uint64
+    }
+
+    $DATA_POSITION := {
+        "chunk_position": Uint64,
+        "offset_within_chunk": Uint
     }
 
 .. _scylla-sstable-dump-operation:

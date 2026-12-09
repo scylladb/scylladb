@@ -1711,6 +1711,7 @@ const char* to_string(sstables::scylla_metadata_type t) {
         case sstables::scylla_metadata_type::LargeDataRecords: return "large_data_records";
         case sstables::scylla_metadata_type::ScrubTime: return "scrub_time";
         case sstables::scylla_metadata_type::IncompatibleFeatures: return "incompatible_features";
+        case sstables::scylla_metadata_type::DataSubrange: return "data_subrange";
     }
     std::abort();
 }
@@ -1919,6 +1920,42 @@ public:
             _writer.Uint64(w);
         }
         _writer.EndArray();
+    }
+
+    void operator()(const sstables::disk_sstable_position& pos) const {
+        _writer.StartObject();
+        _writer.Key("chunk_position");
+        _writer.Uint64(pos.chunk_position);
+        _writer.Key("offset_within_chunk");
+        _writer.Uint(pos.offset_within_chunk);
+        _writer.EndObject();
+    }
+
+    void operator()(const sstables::data_subrange_type& val) const {
+        auto key_to_json = [this] (const sstables::disk_string<uint32_t>& k) {
+            if (_schema) {
+                auto pk = sstables::key_view(k.value).to_partition_key(*_schema);
+                _writer.String(key_to_str(pk, *_schema));
+            } else {
+                _writer.String(to_hex(k.value));
+            }
+        };
+        _writer.StartObject();
+        _writer.Key("first_key");
+        key_to_json(val.first_key);
+        _writer.Key("last_key");
+        key_to_json(val.last_key);
+        _writer.Key("start");
+        (*this)(val.start);
+        _writer.Key("end");
+        (*this)(val.end);
+        _writer.Key("data_file_base");
+        _writer.Uint64(val.data_file_base);
+        _writer.Key("data_size");
+        _writer.Uint64(val.data_size);
+        _writer.Key("estimated_partition_count");
+        _writer.Uint64(val.estimated_partition_count);
+        _writer.EndObject();
     }
 };
 
