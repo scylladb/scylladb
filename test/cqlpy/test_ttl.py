@@ -8,7 +8,7 @@
 
 from .util import new_test_table, unique_key_int, is_scylla, is_cassandra_older_than
 from test.pylib.skip_types import skip_env
-from cassandra.protocol import InvalidRequest
+from cassandra.protocol import InvalidRequest, SyntaxException
 from cassandra.query import UNSET_VALUE
 from cassandra.protocol import ConfigurationException
 import pytest
@@ -392,3 +392,9 @@ def test_overlapped_rows_ttls(cql, test_keyspace, clock, strategy):
 # IncrementalCompactionStrategy is a Scylla-only compaction strategy.
 def test_overlapped_rows_ttls_ics(cql, test_keyspace, clock, scylla_only):
     check_overlapped_rows_ttls(cql, test_keyspace, clock, 'IncrementalCompactionStrategy')
+
+# A TTL can only be an integer literal or a bind marker, unlike a TIMEOUT,
+# which can be any expression. So a function call is a syntax error.
+def test_ttl_function_call(cql, table_ttl_100):
+    with pytest.raises(SyntaxException):
+        cql.execute(f'INSERT INTO {table_ttl_100} (p, v) VALUES ({unique_key_int()}, 1) USING TTL blobAsInt(intAsBlob(100))')
