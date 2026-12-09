@@ -248,12 +248,12 @@ static bool uses_shard_sequences(const test_config& cfg) {
     return cfg.shard_aware && !cfg.query_single_key;
 }
 
-static void create_partitions(cql_test_env& env, test_config& cfg) {
+static void create_partitions(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
     std::cout << "Creating " << cfg.partitions << " partitions..." << std::endl;
     auto id = env.prepare(cfg.counters ? make_counter_update_query() : make_write_query(cfg)).get();
     // Strongly consistent writes need QUORUM/LOCAL_QUORUM. For eventual consistency it does not
     // matter because there is only one node involved.
-    auto write = [&env, id] (unsigned sequence) {
+    auto write = [&env, id] (uint64_t sequence) {
         return env.execute_prepared(id, {{cql3::raw_value::make_value(make_key(sequence))}},
                 db::consistency_level::QUORUM).discard_result();
     };
@@ -268,8 +268,23 @@ static void create_partitions(cql_test_env& env, test_config& cfg) {
             }
         }
     } else {
-        auto sequences = std::views::iota(0u, cfg.partitions);
-        max_concurrent_for_each(sequences.begin(), sequences.end(), populate_concurrency, std::move(write)).get();
+        // Every shard writes its share of the partitions. When the workers use the sequences their
+        // shard owns, these are the ones written, so that each write is serviced locally; otherwise
+        // the shards split the sequences between them round robin.
+        const bool owned = uses_shard_sequences(cfg);
+        const unsigned shard_count = this_smp_shard_count();
+        shard_seqs.invoke_on_all([&cfg, &write, owned, shard_count] (const std::vector<uint64_t>& local_sequences) {
+            if (owned) {
+                return max_concurrent_for_each(local_sequences.begin(), local_sequences.end(), populate_concurrency, auto(write));
+            }
+            const uint64_t first = this_shard_id();
+            const uint64_t count = first < cfg.partitions ? (cfg.partitions - first + shard_count - 1) / shard_count : 0;
+            auto indexes = std::views::iota(uint64_t(0), count);
+            return max_concurrent_for_each(indexes.begin(), indexes.end(), populate_concurrency,
+                    [&write, first, shard_count] (uint64_t index) {
+                return write(first + index * shard_count);
+            });
+        }).get();
         env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
     }
 
@@ -353,7 +368,7 @@ static void warm_logstor_cache(cql_test_env& env, const test_config& cfg, cql3::
 }
 
 static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
-    create_partitions(env, cfg);
+    create_partitions(env, cfg, shard_seqs);
     sstring query = "select \"C0\", \"C1\", \"C2\", \"C3\", \"C4\"";
     if (cfg.collection > 0) {
         query += ", \"CC\"";
@@ -394,7 +409,7 @@ static std::vector<query_perf_result> test_write(cql_test_env& env, test_config&
 }
 
 static std::vector<query_perf_result> test_delete(cql_test_env& env, test_config& cfg, sharded<std::vector<uint64_t>>& shard_seqs) {
-    create_partitions(env, cfg);
+    create_partitions(env, cfg, shard_seqs);
     auto id = env.prepare(make_delete_query(cfg, make_timeout_using(cfg))).get();
     return time_parallel_ex<query_perf_result>([&env, &cfg, &shard_seqs, id] {
             auto key = next_key(cfg, shard_seqs.local());
