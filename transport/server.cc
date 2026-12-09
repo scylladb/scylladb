@@ -2712,11 +2712,25 @@ future<> cql_server::response::write_message(output_stream<char>& out, uint8_t v
     if (compression != cql_compression::none) {
         compress(compression);
     }
-    utils::result_with_exception_ptr<temporary_buffer<char>> frame = make_frame(version, _body.size());
+    utils::result_with_exception_ptr<cql_binary_frame_v3> frame = make_frame(version, _body.size());
     if (!frame) [[unlikely]] {
         return make_exception_future<>(std::move(frame).assume_error());
     }
-    return out.write(std::move(frame).assume_value()).then([this, &out, del = std::move(del)] mutable {
+    const auto* header = reinterpret_cast<const char*>(&frame.assume_value());
+    // Copying a small response into the stream's buffer is cheaper than handing
+    // it over zero-copy, which takes a buffer and a deleter share per fragment.
+    // write(const char*, size_t) has copied the data by the time it returns.
+    constexpr size_t max_copied_body_size = 4096;
+    if (_body.size() <= max_copied_body_size) {
+        return out.write(header, sizeof(cql_binary_frame_v3)).then([this, &out, del = std::move(del)] mutable {
+            return do_for_each(_body.begin(), _body.end(), [&out, del = std::move(del)] (bytes_view fragment) {
+                return out.write(reinterpret_cast<const char*>(fragment.data()), fragment.size());
+            }).then([&out] {
+                return out.flush();
+            });
+        });
+    }
+    return out.write(temporary_buffer<char>(header, sizeof(cql_binary_frame_v3))).then([this, &out, del = std::move(del)] mutable {
         return do_for_each(_body.begin(), _body.end(), [&out, del = std::move(del)] (bytes_view fragment) mutable {
             temporary_buffer<char> buf(reinterpret_cast<char*>(const_cast<signed char*>(fragment.data())), fragment.size(), del.share());
             return out.write(std::move(buf));

@@ -112,19 +112,18 @@ private:
     void compress_snappy();
 
     template <typename CqlFrameHeaderType>
-    temporary_buffer<char> make_frame_one(uint8_t version, size_t length) {
-        temporary_buffer<char> frame_buf(sizeof(CqlFrameHeaderType));
-        auto* frame = reinterpret_cast<CqlFrameHeaderType*>(frame_buf.get_write());
-        frame->version = version | 0x80;
-        frame->flags   = _flags;
-        frame->opcode  = static_cast<uint8_t>(_opcode);
-        frame->length  = htonl(length);
-        frame->stream = net::hton((decltype(frame->stream))_stream);
+    CqlFrameHeaderType make_frame_one(uint8_t version, size_t length) {
+        CqlFrameHeaderType frame;
+        frame.version = version | 0x80;
+        frame.flags   = _flags;
+        frame.opcode  = static_cast<uint8_t>(_opcode);
+        frame.length  = htonl(length);
+        frame.stream = net::hton((decltype(frame.stream))_stream);
 
-        return frame_buf;
+        return frame;
     }
 
-    utils::result_with_exception_ptr<temporary_buffer<char>> make_frame(uint8_t version, size_t length) {
+    utils::result_with_exception_ptr<cql_binary_frame_v3> make_frame(uint8_t version, size_t length) {
         if (version > 0x04) {
             return bo::failure(std::make_exception_ptr(exceptions::protocol_exception(format("Invalid or unsupported protocol version: {:d}", version))));
         }
