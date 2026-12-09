@@ -1866,7 +1866,6 @@ deps['test/boost/combined_tests'] += [
     'test/boost/tablets_test.cc',
     'test/boost/tracing_test.cc',
     'test/boost/user_function_test.cc',
-    'test/boost/user_types_test.cc',
     'test/boost/vector_index_test.cc',
     'test/boost/view_build_test.cc',
     'test/boost/virtual_reader_test.cc',
