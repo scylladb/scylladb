@@ -45,6 +45,7 @@
 #include "service/strong_consistency/raft_resize_tracker.hh"
 #include "service/storage_service.hh"
 #include "service/storage_proxy.hh"
+#include "vector_search/vector_store_client.hh"
 #include "service/mapreduce_service.hh"
 #include "service/endpoint_lifecycle_subscriber.hh"
 #include "auth/service.hh"
