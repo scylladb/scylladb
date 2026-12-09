@@ -378,13 +378,13 @@ static std::optional<bytes> next_key(test_config& cfg, const local_sequences& sh
 // write does not put its partition in the logstor cache: only a read that misses it does. Read every
 // key once, so that a logstor read test measures the reads a warm cache serves, as the sstable one
 // does, rather than a mix of them and the first reads of the keys.
-static void warm_logstor_cache(cql_test_env& env, const test_config& cfg, cql3::prepared_cache_key_type id) {
+static void warm_logstor_cache(cql_test_env& env, const test_config& cfg, sharded<local_sequences>& shard_seqs,
+        cql3::prepared_cache_key_type id) {
     std::cout << "Warming the logstor cache..." << std::endl;
-    auto read = [&env, &cfg, id] (unsigned sequence) {
+    auto read = [&env, &cfg, id] (uint64_t sequence) {
         return env.execute_prepared(id, {{cql3::raw_value::make_value(make_key(sequence))}}, cfg.consistency_level).discard_result();
     };
-    auto sequences = std::views::iota(0u, cfg.partitions);
-    max_concurrent_for_each(sequences.begin(), sequences.end(), populate_concurrency, std::move(read)).get();
+    for_each_sequence_on_all_shards(cfg, shard_seqs, 0, cfg.partitions, read);
 }
 
 static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& cfg, sharded<local_sequences>& shard_seqs) {
@@ -402,7 +402,7 @@ static std::vector<query_perf_result> test_read(cql_test_env& env, test_config& 
     }
     auto id = env.prepare(query).get();
     if (cfg.logstor && !cfg.bypass_cache) {
-        warm_logstor_cache(env, cfg, id);
+        warm_logstor_cache(env, cfg, shard_seqs, id);
     }
     return time_parallel_ex<query_perf_result>([&env, &cfg, &shard_seqs, id] {
             auto key = next_key(cfg, shard_seqs.local());
