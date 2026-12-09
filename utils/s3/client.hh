@@ -304,6 +304,9 @@ public:
     future<sstring> put_object_and_get_etag(sstring object_name, temporary_buffer<char> buf, object_metadata = {}, seastar::abort_source* = nullptr);
     future<sstring> put_object_and_get_etag(sstring object_name, ::memory_data_sink_buffers bufs, object_metadata = {}, seastar::abort_source* = nullptr);
     future<> copy_object(sstring source_object, sstring target_object, object_metadata = {}, std::optional<size_t> part_size = {}, std::optional<tag> tag = {}, seastar::abort_source* = nullptr);
+    // Copies the bytes [offset, offset + len) of `source_object` to the new object
+    // `target_object`, on the server. `len` must not be 0.
+    future<> copy_object_range(sstring source_object, sstring target_object, uint64_t offset, uint64_t len, object_metadata = {}, std::optional<tag> tag = {}, seastar::abort_source* = nullptr);
     future<> delete_object(sstring object_name, seastar::abort_source* = nullptr);
     // Deletes the keys (relative to the bucket, i.e. without the bucket and with no leading '/')
     // with as few DeleteObjects requests as it takes. Like with delete_object(), keys that don't

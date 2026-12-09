@@ -171,6 +171,12 @@ public:
     future<> copy_object(object_name src, object_name dst, object_storage_attributes attributes, abort_source* as) override {
         return _client->copy_object(src.str(), dst.str(), std::move(attributes), std::nullopt, std::nullopt, as);
     }
+    bool can_copy_object_range() const override {
+        return true;
+    }
+    future<> copy_object_range(object_name src, object_name dst, uint64_t offset, uint64_t len, object_storage_attributes attributes, abort_source* as) override {
+        return _client->copy_object_range(src.str(), dst.str(), offset, len, std::move(attributes), std::nullopt, as);
+    }
     future<> delete_object(object_name name, abort_source* as) override {
         return _client->delete_object(name.str(), as);
     }
