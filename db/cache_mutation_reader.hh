@@ -666,6 +666,10 @@ void cache_mutation_reader::maybe_add_to_cache(const clustering_row& cr) {
         }
 
         rows_entry& e = *it;
+        // The row is returned from underlying, so it has been read.
+        if (e.flush_unread()) [[unlikely]] {
+            e.set_flush_unread(false);
+        }
         if (ensure_population_lower_bound()) {
             if (_read_context.is_reversed()) [[unlikely]] {
                 clogger.trace("csm {}: set_continuous({})", fmt::ptr(this), _last_row.position());
@@ -1024,6 +1028,7 @@ void cache_mutation_reader::add_to_buffer(const partition_snapshot_row_cursor& r
     position_in_partition::less_compare less(*_schema);
     if (!row.dummy()) {
         _read_context.cache().on_row_hit();
+        row.clear_flush_unread();
         if (_read_context.digest_requested()) {
             row.latest_row_prepare_hash();
         }

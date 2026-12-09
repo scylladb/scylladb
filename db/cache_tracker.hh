@@ -57,6 +57,9 @@ public:
         uint64_t rows_processed_from_memtable;
         uint64_t rows_dropped_from_memtable;
         uint64_t rows_merged_from_memtable;
+        uint64_t rows_inserted_into_new_partitions_from_memtable;
+        uint64_t rows_evicted_unread_from_memtable;
+        uint64_t bytes_evicted_unread_from_memtable;
         uint64_t dummy_processed_from_memtable;
         uint64_t rows_covered_by_range_tombstones_from_memtable;
         uint64_t partition_evictions;
@@ -124,6 +127,8 @@ private:
     seastar::lowres_clock::time_point _ghost_epoch = seastar::lowres_clock::now();
     uint64_t _pressure_evicted_bytes = 0;
     bool _evicting_under_pressure = false;
+    // Set when the current eviction removed a row inserted by a flush and never read.
+    bool _evicted_unread_from_memtable = false;
     eviction_age_histogram _ghost_hit_age;
     ghost_bytes_histogram _ghost_hit_evicted_bytes;
     eviction_age_histogram _row_ghost_hit_age;
@@ -138,6 +143,12 @@ private:
     void coarsen_age_markers() noexcept;
     void pop_front_age_markers() noexcept;
     void on_age_timer() noexcept;
+    void account_evicted_unread_from_memtable(size_t freed) noexcept {
+        if (_evicted_unread_from_memtable) {
+            _stats.bytes_evicted_unread_from_memtable += freed;
+            _evicted_unread_from_memtable = false;
+        }
+    }
     void refresh_age_markers(seastar::lowres_clock::time_point) noexcept;
     ghost& ghost_slot(uint64_t fingerprint) noexcept { return _ghosts[fingerprint % _ghosts.size()]; }
 public:
@@ -173,6 +184,7 @@ public:
     void on_row_processed_from_memtable() noexcept { ++_stats.rows_processed_from_memtable; }
     void on_row_dropped_from_memtable() noexcept { ++_stats.rows_dropped_from_memtable; }
     void on_row_merged_from_memtable() noexcept { ++_stats.rows_merged_from_memtable; }
+    void on_row_inserted_into_new_partition_from_memtable() noexcept { ++_stats.rows_inserted_into_new_partitions_from_memtable; }
     void on_range_tombstone_read() noexcept { ++_stats.range_tombstone_reads; }
     void on_row_tombstone_read() noexcept { ++_stats.row_tombstone_reads; }
     void on_row_compacted() noexcept { ++_stats.rows_compacted; }

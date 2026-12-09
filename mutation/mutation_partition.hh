@@ -951,7 +951,9 @@ class rows_entry final : public evictable {
         // Marks a dummy entry which is after_all_clustered_rows() position.
         // Needed so that eviction, which can't use comparators, can check if it's dealing with it.
         bool _last_dummy : 1;
-        flags() : _before_ck(0), _after_ck(0), _continuous(true), _dummy(false), _last_dummy(false) { }
+        // Inserted into cache by a memtable flush and not read since.
+        bool _flush_unread : 1;
+        flags() : _before_ck(0), _after_ck(0), _continuous(true), _dummy(false), _last_dummy(false), _flush_unread(false) { }
     } _flags{};
 public:
     struct last_dummy_tag {};
@@ -1019,6 +1021,8 @@ public:
     bool is_last_dummy() const { return _flags._last_dummy; }
     void set_dummy(bool value) { _flags._dummy = value; }
     void set_dummy(is_dummy value) { _flags._dummy = bool(value); }
+    bool flush_unread() const { return _flags._flush_unread; }
+    void set_flush_unread(bool value) { _flags._flush_unread = value; }
     void replace_with(rows_entry&& other) noexcept;
 
     void apply(row_tombstone t) {

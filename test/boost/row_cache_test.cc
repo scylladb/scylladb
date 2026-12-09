@@ -1134,6 +1134,51 @@ SEASTAR_THREAD_TEST_CASE(test_row_ghost_hits_in_wide_partition) {
     BOOST_REQUIRE_EQUAL(histogram_samples(tracker.ghost_hit_age()), 0);
 }
 
+SEASTAR_THREAD_TEST_CASE(test_rows_evicted_unread_from_memtable) {
+    simple_schema s;
+    tests::reader_concurrency_semaphore_wrapper semaphore;
+    cache_tracker tracker;
+    memtable_snapshot_source underlying(s.schema());
+    row_cache cache(s.schema(), snapshot_source([&] { return underlying(); }), tracker, is_continuous::yes);
+
+    auto make_partition = [&] (int pk) {
+        mutation m(s.schema(), s.make_pkey(pk));
+        for (int i = 0; i < 3; ++i) {
+            s.add_row(m, s.make_ckey(i), "v");
+        }
+        return m;
+    };
+    // Already cached before the flush, so its flushed row is merged and not counted.
+    auto cached = make_partition(2);
+    underlying.apply(cached);
+    cache.populate(cached);
+
+    std::vector<mutation> muts{make_partition(0), make_partition(1), mutation(s.schema(), cached.decorated_key())};
+    s.add_row(muts.back(), s.make_ckey(3), "v");
+    auto mt = make_lw_shared<replica::memtable>(s.schema());
+    for (auto& m : muts) {
+        mt->apply(m);
+    }
+    cache.update(row_cache::external_updater([&] {
+        for (auto& m : muts) {
+            underlying.apply(m);
+        }
+    }), *mt).get();
+    BOOST_REQUIRE_EQUAL(tracker.get_stats().rows_inserted_into_new_partitions_from_memtable, 6);
+
+    auto rd = cache.make_reader(s.schema(), semaphore.make_permit(), dht::partition_range::make_singular(muts[0].decorated_key()));
+    {
+        auto close_rd = deferred_close(rd);
+        while (rd().get()) {}
+    }
+
+    while (tracker.region().evict_some() == memory::reclaiming_result::reclaimed_something) ;
+    BOOST_REQUIRE_EQUAL(tracker.get_stats().partitions, 0);
+    // Only the partition flushed and never read.
+    BOOST_REQUIRE_EQUAL(tracker.get_stats().rows_evicted_unread_from_memtable, 3);
+    BOOST_REQUIRE_GT(tracker.get_stats().bytes_evicted_unread_from_memtable, 0);
+}
+
 void test_sliced_read_row_presence(mutation_reader reader, schema_ptr s, std::deque<int> expected)
 {
     auto close_reader = deferred_close(reader);

@@ -139,7 +139,9 @@ cache_tracker::cache_tracker(utils::updateable_value<double> index_cache_fractio
                 _evicting_under_pressure = !index_eviction;
                 auto ret = _lru.evict(should_evict_index);
                 _evicting_under_pressure = false;
-                _pressure_evicted_bytes += used_before - std::min(used_before, _region.occupancy().used_space());
+                size_t freed = used_before - std::min(used_before, _region.occupancy().used_space());
+                _pressure_evicted_bytes += freed;
+                account_evicted_unread_from_memtable(freed);
                 return ret;
             }
             // Markers free no memory, so skip them to evict a real entry.
@@ -150,6 +152,7 @@ cache_tracker::cache_tracker(utils::updateable_value<double> index_cache_fractio
             _evicting_under_pressure = false;
             auto now = lowres_clock::now();
             size_t used_after = _region.occupancy().used_space();
+            account_evicted_unread_from_memtable(used_before - std::min(used_before, used_after));
             // Unlinking a last dummy frees nothing; don't let it weigh as an evicted entry.
             if (used_after < used_before) {
                 _pressure_evicted_bytes += used_before - used_after;
@@ -298,6 +301,12 @@ cache_tracker::setup_metrics() {
             sm::description("total number of rows in memtables which were dropped during cache update on memtable flush")),
         sm::make_counter("rows_merged_from_memtable", _stats.rows_merged_from_memtable,
             sm::description("total number of rows in memtables which were merged with existing rows during cache update on memtable flush"))(basic_level),
+        sm::make_counter("rows_inserted_into_new_partitions_from_memtable", _stats.rows_inserted_into_new_partitions_from_memtable,
+            sm::description("total number of rows inserted into cache by memtable flush as part of partitions not cached before")),
+        sm::make_counter("rows_evicted_unread_from_memtable", _stats.rows_evicted_unread_from_memtable,
+            sm::description("total number of rows inserted into cache by memtable flush into partitions not cached before, and evicted under memory pressure without being read")),
+        sm::make_counter("bytes_evicted_unread_from_memtable", _stats.bytes_evicted_unread_from_memtable,
+            sm::description("memory freed by evictions of rows counted in rows_evicted_unread_from_memtable, including their partition when it was the last row")),
         sm::make_counter("range_tombstone_reads", _stats.range_tombstone_reads,
             sm::description("total amount of range tombstones processed during read"))(basic_level),
         sm::make_counter("row_tombstone_reads", _stats.row_tombstone_reads,
@@ -444,7 +453,7 @@ void cache_tracker::check_ghost(table_id id, dht::token t) noexcept {
 }
 
 void cache_tracker::on_row_evicted(rows_entry& e) noexcept {
-    if (!_evicting_under_pressure || _ghosts.empty() || e.dummy()) {
+    if (!_evicting_under_pressure || e.dummy() || (_ghosts.empty() && !e.flush_unread())) {
         return;
     }
     mutation_partition_v2::rows_type::iterator it(&e);
@@ -452,6 +461,13 @@ void cache_tracker::on_row_evicted(rows_entry& e) noexcept {
     auto& pv = partition_version::container_of(mutation_partition_v2::container_of(rows));
     // A row of an older version may still be cached in a newer one, so it is not gone yet.
     if (!pv.is_referenced_from_entry()) {
+        return;
+    }
+    if (e.flush_unread()) {
+        ++_stats.rows_evicted_unread_from_memtable;
+        _evicted_unread_from_memtable = true;
+    }
+    if (_ghosts.empty()) {
         return;
     }
     // The partition's last row: the partition ghost recorded right after covers it.
@@ -1375,7 +1391,7 @@ future<> row_cache::update(external_updater eu, replica::memtable& m, preemption
             _tracker.insert(*entry);
             mem_e.upgrade_schema(_tracker.region(), _schema, _tracker.memtable_cleaner());
             return entry->partition().apply_to_incomplete(*_schema, std::move(mem_e.partition()), _tracker.memtable_cleaner(),
-                alloc, _tracker.region(), _tracker, _underlying_phase, acc, preempt_src);
+                alloc, _tracker.region(), _tracker, _underlying_phase, acc, preempt_src, true);
         } else {
             return utils::make_empty_coroutine();
         }

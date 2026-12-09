@@ -720,7 +720,8 @@ public:
         cache_tracker& this_tracker,
         partition_snapshot::phase_type,
         real_dirty_memory_accounter&,
-        preemption_source&);
+        preemption_source&,
+        bool mark_inserted_rows = false);
 
     // If this entry is evictable, cache_tracker must be provided.
     // Must not be called when is_locked().
