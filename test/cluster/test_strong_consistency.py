@@ -601,6 +601,22 @@ async def test_sc_multishard_metadata_reads(manager: ScyllaClusterManager):
 
     await manager.server_stop_gracefully(server.server_id)
 
+async def test_sc_refresh_and_restore_are_refused(manager: ScyllaClusterManager):
+    """
+    Refresh and restore put sstables into the replicas past the raft log, so they
+    are refused for a strongly consistent table.
+    """
+    server = await manager.server_add(cmdline=DEFAULT_CMDLINE)
+    await manager.get_ready_cql([server])
+
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'initial': 2} AND consistency = 'global'") as ks:
+        async with new_test_table(manager, ks, "pk int PRIMARY KEY, c int") as table:
+            cf = table.split('.')[1]
+            with pytest.raises(HTTPError, match="strongly consistent"):
+                await manager.api.load_new_sstables(server.ip_addr, ks, cf)
+            with pytest.raises(HTTPError, match="strongly consistent"):
+                await manager.api.restore(server.ip_addr, ks, cf, "no-such-endpoint", "bucket", "prefix", ["me-1-big-TOC.txt"])
+
 async def test_sc_persistence_restart_with_smp_increase(manager: ScyllaClusterManager):
     """
     Verify that the metadata for strongly-consistent tables
