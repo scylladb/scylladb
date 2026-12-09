@@ -1416,7 +1416,36 @@ public:
     // the positions of the whole checksummed chunks (see CRC.db) with its data.
     // Its digest covers them.
     std::pair<uint64_t, uint64_t> checksummed_data_window() const;
+    // Whether split_in_place() can split this sstable.
+    bool can_split_in_place() const noexcept;
+    // Splits this sstable without rewriting it. Each new sstable holds the partitions
+    // of this sstable whose tokens are in one range, as returned by `token_range_of`
+    // for the tokens of the partitions. It shares the components of this sstable,
+    // except for Data.db, which holds the part of the Data.db of this sstable with
+    // its partitions, and Scylla.db, which describes the part (see data_subrange_type).
+    // The new sstables are created by `sstable_creator`, and returned sealed and open.
+    //
+    // Returns no sstables if all the partitions are in one range.
+    //
+    // Tombstones aren't garbage-collected, and the Statistics.db of the new sstables
+    // is that of this sstable, so it describes a superset of their data.
+    //
+    // Only if can_split_in_place().
+    future<std::vector<shared_sstable>> split_in_place(std::function<shared_sstable(shared_sstable)> sstable_creator,
+            std::function<dht::token_range(dht::token)> token_range_of,
+            reader_permit permit,
+            seastar::abort_source& as);
 private:
+    // Reads the key of the partition that starts at `pos` in Data.db.
+    future<dht::decorated_key> read_partition_key_at(sstable_position pos, reader_permit permit);
+    // The end, in Data.db, of the part of the Data.db with the partitions before `pos`
+    // (a position of the start of a partition, or end_position()).
+    future<uint64_t> data_file_end_of_partitions_before(sstable_position pos);
+    // Creates the new sstable of split_in_place() with the part [start, end) of
+    // this sstable, at the file positions [file_start, file_end).
+    future<shared_sstable> split_off_part(std::function<shared_sstable(shared_sstable)>& sstable_creator,
+            const dht::decorated_key& first, const dht::decorated_key& last, sstable_position start, sstable_position end,
+            uint64_t file_start, uint64_t file_end, uint64_t alignment, double compression_ratio, seastar::abort_source& as);
     future<uint64_t> component_filesize(component_type type) const noexcept;
 };
 
