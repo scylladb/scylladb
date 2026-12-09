@@ -19,6 +19,8 @@ import logging
 import time
 import random
 
+from cassandra.query import SimpleStatement
+
 logger = logging.getLogger(__name__)
 
 async def inject_error_one_shot_on(manager, error_name, servers):
@@ -407,7 +409,11 @@ async def test_tablet_split_merge_with_many_tables(build_mode: str, manager: Scy
         f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {rf}}} AND tablets = {{'initial': 1}}"))
     await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c blob) WITH compression = {{'sstable_compression': ''}};")
     num_tables = 200 if build_mode not in DEBUG_MODES else 5
-    await asyncio.gather(*[cql.run_async(f"CREATE TABLE {ks}.test{i} (pk int PRIMARY KEY, c blob);") for i in range(1, num_tables)])
+    # Concurrent schema changes can fail with a transient group 0 conflict. IF NOT EXISTS makes
+    # the statement safe to repeat, so the driver can retry it.
+    await asyncio.gather(*[cql.run_async(SimpleStatement(
+        f"CREATE TABLE IF NOT EXISTS {ks}.test{i} (pk int PRIMARY KEY, c blob);", is_idempotent=True))
+        for i in range(1, num_tables)])
 
     async def check_logs(when):
         for server in servers:

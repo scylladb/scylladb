@@ -20,8 +20,8 @@ from test.cluster.dtest.tools import assertions
 logger = logging.getLogger(__name__)
 
 
-def create_c1c2_table(session, cf="cf", read_repair=None, debug_query=True, compaction=None, caching=True, speculative_retry=None):  # noqa: PLR0913
-    create_cf(session, cf, columns={"c1": "text", "c2": "text"}, read_repair=read_repair, debug_query=debug_query, compaction=compaction, caching=caching, speculative_retry=speculative_retry)
+def create_c1c2_table(session, cf="cf", read_repair=None, debug_query=True, compaction=None, caching=True, speculative_retry=None, idempotent=False):  # noqa: PLR0913
+    create_cf(session, cf, columns={"c1": "text", "c2": "text"}, read_repair=read_repair, debug_query=debug_query, compaction=compaction, caching=caching, speculative_retry=speculative_retry, idempotent=idempotent)
 
 
 def insert_c1c2(  # noqa: PLR0913

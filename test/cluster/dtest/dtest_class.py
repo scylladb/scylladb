@@ -16,6 +16,7 @@ from cassandra import ConsistencyLevel
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import ExecutionProfile, Session
 from cassandra.policies import RetryPolicy
+from cassandra.query import SimpleStatement
 
 from test.cluster.dtest.ccmlib.common import run_sync
 from test.cluster.dtest.ccmlib.scylla_node import ScyllaNode
@@ -310,7 +311,10 @@ def create_cf(  # noqa: PLR0912, PLR0913
     dclocal_read_repair_chance=None,
     scylla_encryption_options=None,
     key_name: str = "key",
+    idempotent: bool = False,
 ):
+    # With `idempotent`, the statement is CREATE ... IF NOT EXISTS marked idempotent, so the driver may retry it.
+    create = "CREATE COLUMNFAMILY IF NOT EXISTS" if idempotent else "CREATE COLUMNFAMILY"
     compaction_fragment = None
     if compaction_strategy:
         compaction_fragment = "compaction = {'class': '%s', 'enabled': 'true'}" % compaction_strategy
@@ -321,11 +325,11 @@ def create_cf(  # noqa: PLR0912, PLR0913
             additional_columns = f"{additional_columns}, {k} {v}"
 
     if additional_columns == "":
-        query = f"CREATE COLUMNFAMILY {name} ({key_name} {key_type}, c varchar, v varchar, PRIMARY KEY(key, c)) WITH comment='test cf'"
+        query = f"{create} {name} ({key_name} {key_type}, c varchar, v varchar, PRIMARY KEY(key, c)) WITH comment='test cf'"
     elif primary_key:
-        query = f"CREATE COLUMNFAMILY {name} ({key_name} {key_type}{additional_columns}, PRIMARY KEY({primary_key})) WITH comment='test cf'"
+        query = f"{create} {name} ({key_name} {key_type}{additional_columns}, PRIMARY KEY({primary_key})) WITH comment='test cf'"
     else:
-        query = f"CREATE COLUMNFAMILY {name} ({key_name} {key_type} PRIMARY KEY{additional_columns}) WITH comment='test cf'"
+        query = f"{create} {name} ({key_name} {key_type} PRIMARY KEY{additional_columns}) WITH comment='test cf'"
 
     if compaction is not None:
         query = f"{query} AND compaction={compaction}"
@@ -363,6 +367,8 @@ def create_cf(  # noqa: PLR0912, PLR0913
     if paxos_grace_seconds is not None:
         query = "%s AND paxos_grace_seconds=%d" % (query, paxos_grace_seconds)
 
+    if idempotent:
+        query = SimpleStatement(query, is_idempotent=True)
     try:
         retry_till_success(session.execute, query=query, timeout=120, bypassed_exception=cassandra.OperationTimedOut)
     except cassandra.AlreadyExists:
