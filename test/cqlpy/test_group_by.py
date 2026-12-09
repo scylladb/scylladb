@@ -244,7 +244,7 @@ def test_group_by_non_aggregated_mutation_attribute_of_column(cql, table1):
     results = sorted(results, key=lambda row: row[0])
     assert [row[0] for row in results] == [1, 3, 5, 7]
     assert [row[1] for row in results] == [100000001, 100000003, 100000005, 100000007]
-    assert all([[row[2] > 900000] for row in results])
+    assert all(row[2] > 900000 for row in results)
 
 # This test is from cassandra_tests/validation/operations/select_group_by_test.py::testGroupByWithPaging()
 # Reproduces #21267
