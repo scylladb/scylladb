@@ -27,7 +27,6 @@ std::string_view format_as(cause c) {
         case cause::VALIDATION: return "VALIDATION";
         case cause::REVERSED: return "REVERSED";
         case cause::HINT: return "HINT";
-        case cause::SUPER: return "SUPER";
         case cause::API: return "API";
     }
     abort();

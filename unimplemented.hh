@@ -22,7 +22,6 @@ enum class cause {
     VALIDATION,
     REVERSED,
     HINT,
-    SUPER,
 };
 
 [[noreturn]] void fail(cause what);
