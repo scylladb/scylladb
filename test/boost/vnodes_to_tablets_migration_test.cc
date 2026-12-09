@@ -9,7 +9,11 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 
+#include "cdc/generation.hh"
+#include "cdc/generation_service.hh"
+#include "cdc/log.hh"
 #include "db/config.hh"
+#include "test/lib/cql_assertions.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/exception_utils.hh"
 #include "test/lib/topology_builder.hh"
@@ -1020,15 +1024,18 @@ void require_error(noncopyable_function<void()> f, std::string_view what) {
     });
 }
 
-// Prepares `ks`, running `while_paused` once the coordinator has committed the first
-// command of the request and paused with the request still queued.
-void prepare_with_pause(cql_test_env& e, const sstring& ks, noncopyable_function<void()> while_paused) {
-    constexpr std::string_view pause = "prepare_migration_after_part";
+// Prepares `ks`, running `while_paused` once the coordinator has paused at `pause` with
+// the request still queued.
+void prepare_with_pause(cql_test_env& e, const sstring& ks, noncopyable_function<void()> while_paused,
+        std::string_view pause = "prepare_migration_after_part") {
     scoped_error_injection injection(pause, true, {});
     auto prepare = e.get_storage_service().local().prepare_for_tablets_migration(ks);
     std::exception_ptr ex;
     try {
         REQUIRE_EVENTUALLY_EQUAL<size_t>([&] { return utils::get_local_injector().waiters(pause); }, 1);
+        BOOST_REQUIRE(eventually_true([&] {
+            return !e.get_topology_state_machine().local()._topology.global_requests_queue.empty();
+        }));
         while_paused();
     } catch (...) {
         ex = std::current_exception();
@@ -1284,6 +1291,230 @@ SEASTAR_TEST_CASE(test_drop_in_migrating_keyspace_drops_tablet_maps) {
                 exceptions::invalid_request_exception,
                 exception_predicate::message_contains("last table"));
         BOOST_REQUIRE_MESSAGE(has_map(t2), "a rejected DROP TABLE dropped the tablet map");
+    });
+}
+
+static void wait_for_published_cdc_generations(cql_test_env& e) {
+    BOOST_REQUIRE(eventually_true([&] {
+        return e.get_topology_state_machine().local()._topology.unpublished_cdc_generations.empty();
+    }));
+}
+
+// Preparing a keyspace with a CDC table co-locates the log table and gives it the vnode
+// streams set; the log writes keep using the vnode-based CDC generations.
+SEASTAR_TEST_CASE(test_cdc_log_tablet_map_creation) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks_name = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks_name);
+        e.execute_cql(format("ALTER TABLE {}.t WITH cdc = {{'enabled': true}}", ks_name)).get();
+        auto base_id = e.local_db().find_schema(ks_name, "t")->id();
+        auto log_id = e.local_db().find_schema(ks_name, cdc::log_name("t"))->id();
+        wait_for_published_cdc_generations(e);
+
+        e.get_storage_service().local().prepare_for_tablets_migration(ks_name).get();
+
+        const auto& tablets = e.local_db().get_shared_token_metadata().get()->tablets();
+        BOOST_REQUIRE(tablets.is_base_table(base_id));
+        BOOST_REQUIRE(tablets.get_base_table(log_id) == base_id);
+        BOOST_REQUIRE(&tablets.get_tablet_map(log_id) == &tablets.get_tablet_map(base_id));
+
+        assert_that(e.execute_cql(format("SELECT DISTINCT timestamp FROM system.cdc_streams_state WHERE table_id = {}", log_id)).get())
+                .is_rows().with_rows({{timestamp_type->decompose(cdc::vnode_streams_timestamp)}});
+        auto streams = e.execute_cql(format("SELECT stream_id FROM system.cdc_streams_state WHERE table_id = {}", log_id)).get();
+        assert_that(streams).is_rows().with_rows({{cdc::vnode_streams_set_stream().to_bytes()}});
+        assert_that(e.execute_cql(format("SELECT * FROM system.cdc_timestamps WHERE keyspace_name = '{}' AND table_name = 't'", ks_name)).get())
+                .is_rows().is_empty();
+        BOOST_REQUIRE(e.get_cdc_generation_service().local().get_tables_awaiting_vnodes_to_tablets_switch().empty());
+        assert_that(e.execute_cql(format("SELECT * FROM system.cdc_streams WHERE keyspace_name = '{}' AND table_name = 't'", ks_name)).get())
+                .is_rows().is_empty();
+
+        e.execute_cql(format("INSERT INTO {}.t (pk, v) VALUES (1, 1)", ks_name)).get();
+        auto log_rows = e.execute_cql(format("SELECT \"cdc$stream_id\" FROM {}.{}", ks_name, cdc::log_name("t"))).get();
+        assert_that(log_rows).is_rows().with_size(1);
+        auto rows_of = [] (const shared_ptr<cql_transport::messages::result_message>& msg) -> const auto& {
+            return dynamic_cast<cql_transport::messages::result_message::rows&>(*msg).rs().result_set().rows();
+        };
+        auto written_stream = rows_of(log_rows).front().front();
+        for (const auto& row : rows_of(streams)) {
+            BOOST_REQUIRE(row.front() != written_stream);
+        }
+    });
+}
+
+// A failed preparation drops the CDC stream state it wrote, on every shard.
+SEASTAR_TEST_CASE(test_cdc_log_failed_preparation_drops_streams) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    return make_ready_future<>();
+#endif
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
+        // Fails the request on its second command.
+        scoped_error_injection fail_on_resume("prepare_migration_fail_on_resume", true, {});
+        const sstring ks = "test_migration_ks";
+        auto tables = create_vnode_keyspace(e, ks, 2);
+        auto all_tables = tables;
+        std::vector<table_id> log_ids;
+        for (const auto& table : tables) {
+            e.execute_cql(format("ALTER TABLE {}.{} WITH cdc = {{'enabled': true}}", ks, table)).get();
+            all_tables.push_back(cdc::log_name(table));
+            log_ids.push_back(e.local_db().find_schema(ks, cdc::log_name(table))->id());
+        }
+        wait_for_published_cdc_generations(e);
+        auto& ss = e.get_storage_service().local();
+
+        auto stored_streams = [&] (table_id log_id) {
+            auto msg = e.execute_cql(format("SELECT stream_id FROM system.cdc_streams_state WHERE table_id = {}", log_id)).get();
+            std::vector<cdc::stream_id> streams;
+            for (const auto& row : dynamic_cast<cql_transport::messages::result_message::rows&>(*msg).rs().result_set().rows()) {
+                streams.emplace_back(to_bytes(*row.front()));
+            }
+            return streams;
+        };
+        auto require_loaded = [&] (table_id log_id, const std::vector<cdc::stream_id>& expected) {
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+                auto loaded = e.get_cdc_generation_service().invoke_on(shard, [log_id] (cdc::generation_service& svc) {
+                    std::optional<std::pair<size_t, std::vector<cdc::stream_id>>> ret;
+                    const auto& all_streams = svc.get_cdc_metadata().get_all_tablet_streams();
+                    if (auto it = all_streams.find(log_id); it != all_streams.end()) {
+                        const auto& streams = it->second->begin()->second.streams;
+                        ret.emplace(it->second->size(), std::vector<cdc::stream_id>(streams.begin(), streams.end()));
+                    }
+                    return ret;
+                }).get();
+                if (expected.empty()) {
+                    BOOST_REQUIRE(!loaded);
+                } else {
+                    BOOST_REQUIRE(loaded);
+                    BOOST_REQUIRE_EQUAL(loaded->first, 1u);
+                    BOOST_REQUIRE(loaded->second == expected);
+                }
+            }
+        };
+
+        require_error([&] { ss.prepare_for_tablets_migration(ks).get(); }, "injected prepare_migration failure");
+        require_mapped(e, ks, all_tables, 0);
+        for (auto log_id : log_ids) {
+            BOOST_REQUIRE(stored_streams(log_id).empty());
+            require_loaded(log_id, {});
+        }
+
+        ss.prepare_for_tablets_migration(ks).get();
+        require_mapped(e, ks, all_tables, all_tables.size());
+        for (auto log_id : log_ids) {
+            auto streams = stored_streams(log_id);
+            BOOST_REQUIRE(!streams.empty());
+            require_loaded(log_id, streams);
+        }
+    });
+}
+
+// The migration of a keyspace with CDC tables waits until all nodes support it.
+SEASTAR_TEST_CASE(test_prepare_rejects_cdc_tables_without_feature) {
+    cql_test_config cfg;
+    cfg.disabled_features.insert("CDC_VNODES_TO_TABLETS_MIGRATION");
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        create_vnode_keyspace_with_table(e, "test_cdc_ks");
+        e.execute_cql("ALTER TABLE test_cdc_ks.t WITH cdc = {'enabled': true}").get();
+        BOOST_REQUIRE_EXCEPTION(e.get_storage_service().local().prepare_for_tablets_migration("test_cdc_ks").get(),
+                std::runtime_error, exception_predicate::message_contains("not all nodes can migrate"));
+
+        create_vnode_keyspace_with_table(e, "test_migration_ks");
+        e.get_storage_service().local().prepare_for_tablets_migration("test_migration_ks").get();
+    }, cfg);
+}
+
+// Enabling CDC is refused during the migration, unless the CDC log table exists.
+SEASTAR_TEST_CASE(test_block_enabling_cdc_during_migration) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks);
+        e.execute_cql(format("CREATE TABLE {}.t2 (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}", ks)).get();
+        wait_for_published_cdc_generations(e);
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+
+        require_rejected_during_migration(e, format("ALTER TABLE {}.t WITH cdc = {{'enabled': true}}", ks));
+        BOOST_REQUIRE(!e.local_db().has_schema(ks, cdc::log_name("t")));
+
+        e.execute_cql(format("ALTER TABLE {}.t2 WITH cdc = {{'enabled': false}}", ks)).get();
+        e.execute_cql(format("ALTER TABLE {}.t2 WITH cdc = {{'enabled': true}}", ks)).get();
+        e.execute_cql(format("INSERT INTO {}.t2 (pk, v) VALUES (1, 1)", ks)).get();
+        assert_that(e.execute_cql(format("SELECT * FROM {}.{}", ks, cdc::log_name("t2"))).get()).is_rows().with_size(1);
+    });
+}
+
+// Enabling CDC is refused while the preparation is queued, too.
+SEASTAR_TEST_CASE(test_block_enabling_cdc_while_preparation_is_queued) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    return make_ready_future<>();
+#endif
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto ks = sstring("test_migration_ks");
+        create_vnode_keyspace_with_table(e, ks);
+        auto t_id = e.local_db().find_schema(ks, "t")->id();
+
+        prepare_with_pause(e, ks, [&] {
+            BOOST_REQUIRE(!e.local_db().get_token_metadata().tablets().has_tablet_map(t_id));
+            require_rejected_during_migration(e, format("ALTER TABLE {}.t WITH cdc = {{'enabled': true}}", ks));
+            require_rejected_during_migration(e, format("CREATE TABLE {}.t2 (pk int PRIMARY KEY, v int) WITH cdc = {{'enabled': true}}", ks));
+        }, "topology_coordinator_pause_before_processing_backlog");
+
+        BOOST_REQUIRE(e.local_db().get_token_metadata().tablets().has_tablet_map(t_id));
+        BOOST_REQUIRE(!e.local_db().has_schema(ks, cdc::log_name("t")));
+        BOOST_REQUIRE(!e.local_db().has_schema(ks, "t2"));
+    });
+}
+
+// Dropping a CDC log table during the migration, with its base table or on its own,
+// drops its tablet map and its stream state.
+SEASTAR_TEST_CASE(test_drop_cdc_tables_in_migrating_keyspace) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const sstring ks = "test_migration_ks";
+        create_vnode_keyspace_with_table(e, ks);
+        e.execute_cql(format("CREATE TABLE {}.t2 (pk int PRIMARY KEY, v int)", ks)).get();
+        std::vector<table_id> log_ids;
+        for (const auto& table : {"t", "t2"}) {
+            e.execute_cql(format("ALTER TABLE {}.{} WITH cdc = {{'enabled': true}}", ks, table)).get();
+            log_ids.push_back(e.local_db().find_schema(ks, cdc::log_name(table))->id());
+        }
+        wait_for_published_cdc_generations(e);
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+
+        e.execute_cql(format("DROP TABLE {}.t", ks)).get();
+        // Disabling CDC detaches the log table, which can then be dropped on its own.
+        e.execute_cql(format("ALTER TABLE {}.t2 WITH cdc = {{'enabled': false}}", ks)).get();
+        e.execute_cql(format("DROP TABLE {}.{}", ks, cdc::log_name("t2"))).get();
+
+        const auto tmptr = e.local_db().get_shared_token_metadata().get();
+        for (auto log_id : log_ids) {
+            BOOST_REQUIRE(!tmptr->tablets().has_tablet_map(log_id));
+            assert_that(e.execute_cql(format("SELECT stream_id FROM system.cdc_streams_state WHERE table_id = {}", log_id)).get())
+                    .is_rows().is_empty();
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+                BOOST_REQUIRE(!e.get_cdc_generation_service().invoke_on(shard, [log_id] (cdc::generation_service& svc) {
+                    return svc.get_cdc_metadata().get_all_tablet_streams().contains(log_id);
+                }).get());
+            }
+        }
+        // The stream GC looks up the table of every stream state it finds.
+        utils::chunked_vector<canonical_mutation> muts;
+        e.get_cdc_generation_service().local().garbage_collect_cdc_streams(muts, api::new_timestamp()).get();
+        BOOST_REQUIRE(muts.empty());
+    });
+}
+
+// The CDC log table of the last base table of a migrating keyspace goes with it, so it
+// doesn't make the base table droppable.
+SEASTAR_TEST_CASE(test_drop_last_cdc_table_in_migrating_keyspace) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        const sstring ks = "test_migration_ks";
+        create_vnode_keyspace_with_table(e, ks);
+        e.execute_cql(format("ALTER TABLE {}.t WITH cdc = {{'enabled': true}}", ks)).get();
+        wait_for_published_cdc_generations(e);
+        e.get_storage_service().local().prepare_for_tablets_migration(ks).get();
+
+        BOOST_REQUIRE_EXCEPTION(e.execute_cql(format("DROP TABLE {}.t", ks)).get(),
+                exceptions::invalid_request_exception, exception_predicate::message_contains("last table"));
+        BOOST_REQUIRE(e.local_db().has_schema(ks, cdc::log_name("t")));
     });
 }
 

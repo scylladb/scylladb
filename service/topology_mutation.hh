@@ -136,6 +136,8 @@ public:
     topology_mutation_builder& del_global_topology_request_id();
     topology_mutation_builder& queue_global_topology_request_id(const utils::UUID& value);
     topology_mutation_builder& drop_first_global_topology_request_id(const std::vector<utils::UUID>&, const utils::UUID&);
+    // Drops `id` from the front of the queue and queues `new_id` at its end.
+    topology_mutation_builder& replace_first_global_topology_request_id(const std::vector<utils::UUID>& values, const utils::UUID& id, const utils::UUID& new_id);
     // Drops `ids` from the front of the queue. The plural counterpart of the above, for
     // when several queued requests are handled together, see handle_global_request().
     //

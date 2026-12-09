@@ -98,6 +98,7 @@
 #include <seastar/core/metrics.hh>
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
+#include "cdc/log.hh"
 #include "repair/repair.hh"
 #include "repair/row_level.hh"
 #include "gms/generation-number.hh"
@@ -1406,20 +1407,7 @@ future<bool> storage_service::ongoing_rf_change(const group0_guard& guard, sstri
 }
 
 future<std::optional<utils::UUID>> storage_service::ongoing_prepare_migration(const group0_guard& guard, std::optional<sstring> ks) const {
-    auto ongoing_ks_prepare = [&] (utils::UUID request_id) -> future<bool> {
-        auto req_entry = co_await _sys_ks.local().get_topology_request_entry(request_id);
-        co_return std::holds_alternative<global_topology_request>(req_entry.request_type) &&
-            std::get<global_topology_request>(req_entry.request_type) == global_topology_request::prepare_migration &&
-            (!ks || (req_entry.prepare_migration_ks_name.has_value() && req_entry.prepare_migration_ks_name.value() == *ks));
-    };
-    // A prepare_migration request always goes through the queue, never through
-    // global_request_id.
-    for (auto request_id : _topology_state_machine._topology.global_requests_queue) {
-        if (co_await ongoing_ks_prepare(request_id)) {
-            co_return request_id;
-        }
-    }
-    co_return std::nullopt;
+    co_return co_await _topology_state_machine.find_queued_prepare_migration(_sys_ks.local(), ks);
 }
 
 future<> storage_service::raft_initialize_discovery_leader(const join_node_request_params& params, const db::initial_cluster_config& initial_config) {
@@ -3640,6 +3628,10 @@ future<> storage_service::raft_check_and_repair_cdc_streams() {
     while (true) {
         rtlogger.info("request check_and_repair_cdc_streams, refreshing topology");
         auto guard = co_await _group0->client().start_operation(_group0_as, raft_timeout{});
+        if (co_await _topology_state_machine.is_cdc_switch_to_tablet_streams_queued(_sys_ks.local())) {
+            throw std::runtime_error{"check_and_repair_cdc_streams: the CDC log tables of keyspaces migrated from vnodes to tablets"
+                    " are being switched to tablet streams, try again once system.cdc_timestamps lists their switches"};
+        }
         std::optional<global_topology_request> curr_req;
         if (_topology_state_machine._topology.global_request) {
             curr_req = *_topology_state_machine._topology.global_request;
@@ -4269,6 +4261,7 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
                     " availability.", ks_name);
         }
         co_await validate_keyspace_views_for_tablets_migration(db, get_system_keyspace(), _topology_state_machine._topology, ks_name);
+        validate_keyspace_cdc_for_tablets_migration(db, _feature_service, _topology_state_machine._topology, ks_name);
 
         // A keyspace whose tables all have a map has nothing left to prepare, so don't
         // queue a request which would do nothing.
@@ -4283,7 +4276,7 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
         // Every table which has no tablet map yet, co-located views included: the request
         // records them, together with their targets.
         std::vector<std::pair<table_id, sstring>> unmapped_tables;
-        // The views among them which are co-located with their base table, keyed by the
+        // The tables among them which are co-located with their base table, keyed by the
         // base table. They share its tablet map, so they are sized together with it.
         std::unordered_map<table_id, std::vector<table_id>> tables_to_colocate;
         for (const auto& [name, schema] : cf_meta_data) {
@@ -4291,7 +4284,8 @@ future<> storage_service::prepare_for_tablets_migration(const sstring& ks_name) 
                 continue;
             }
             unmapped_tables.push_back({schema->id(), name});
-            if (auto base_id = schema->is_view() ? db.get_base_table_for_tablet_colocation(*schema, {}) : std::nullopt) {
+            bool may_colocate = schema->is_view() || cdc::is_log_schema(*schema);
+            if (auto base_id = may_colocate ? db.get_base_table_for_tablet_colocation(*schema, {}) : std::nullopt) {
                 tables_to_colocate[*base_id].push_back(schema->id());
             }
         }
@@ -7151,6 +7145,17 @@ future<join_node_request_result> storage_service::join_node_request_handler(join
             co_return result;
         }
 
+        if (!params.replaced_id && co_await _topology_state_machine.is_cdc_switch_to_tablet_streams_queued(_sys_ks.local())) {
+            rtlogger.warn("the node {} attempted to bootstrap while the CDC log tables of keyspaces migrated from vnodes to tablets"
+                    " are being switched to tablet streams. Rejecting the node", params.host_id);
+            result.result = join_node_request_result::rejected{
+                .reason = "Cannot bootstrap a node while the CDC log tables of keyspaces migrated from vnodes to tablets"
+                          " are being switched to tablet streams. Once system.cdc_timestamps lists their switches, clear the"
+                          " data directory of the node and start it again.",
+            };
+            co_return result;
+        }
+
         utils::UUID old_request_id;
 
         if (params.replaced_id) {
@@ -7899,7 +7904,14 @@ future<> storage_service::register_protocol_server(protocol_server& server, bool
 }
 
 std::vector<table_id> storage_service::get_tables_with_cdc_tablet_streams() const {
-    return _cdc_gens.local().get_cdc_metadata().get_tables_with_cdc_tablet_streams();
+    const auto& cdc_metadata = _cdc_gens.local().get_cdc_metadata();
+    return cdc_metadata.get_tables_with_cdc_tablet_streams()
+            | std::views::filter([&] (table_id table) {
+                // Tables of keyspaces being migrated have stream state before they use tablets.
+                auto t = _db.local().get_tables_metadata().get_table_if_exists(table);
+                return t && _db.local().find_keyspace(t->schema()->ks_name()).uses_tablets();
+            })
+            | std::ranges::to<std::vector<table_id>>();
 }
 
 future<> storage_service::query_cdc_timestamps(table_id table, bool ascending, noncopyable_function<future<>(db_clock::time_point)> f) {

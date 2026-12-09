@@ -30,6 +30,7 @@
 #include "cdc/cdc_options.hh"
 #include "cdc/generation.hh"
 #include "cdc/generation_service.hh"
+#include "cdc/log.hh"
 #include "cql3/statements/ks_prop_defs.hh"
 #include "db/system_distributed_keyspace.hh"
 #include "db/system_keyspace.hh"
@@ -1730,6 +1731,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             auto ks_name = *req_entry.finalize_migration_ks_name;
             utils::chunked_vector<canonical_mutation> updates;
             sstring error;
+            bool switch_cdc_logs = false;
 
             if (_db.has_keyspace(ks_name)) {
                 try {
@@ -1901,6 +1903,20 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                             }
                         }
 
+                        for (const auto& table : old_md->tables()) {
+                            if (!cdc::is_log_schema(*table)) {
+                                continue;
+                            }
+                            if (tablet_metadata.is_base_table(table->id())
+                                    || !_cdc_gens.get_cdc_metadata().has_only_vnode_streams_set(table->id())) {
+                                throw std::runtime_error(fmt::format(
+                                    "CDC log table {}.{} was prepared for the migration by a version that didn't support"
+                                    " CDC tables. Roll the migration back and start it again.",
+                                    ks_name, table->cf_name()));
+                            }
+                            switch_cdc_logs = true;
+                        }
+
                         // All nodes have been migrated. ALTER the keyspace to use tablets.
                         auto new_md = data_dictionary::keyspace_metadata::new_keyspace(
                             old_md->name(),
@@ -1925,6 +1941,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         // Rollback: delete tablet maps for all tables in the keyspace.
                         for (const auto& schema : tables) {
                             updates.emplace_back(replica::make_drop_tablet_map_mutation(schema->id(), guard.write_timestamp()));
+                            if (cdc::is_log_schema(*schema)) {
+                                for (auto& m : cdc::make_drop_table_streams_mutations(schema->id(), guard.write_timestamp())) {
+                                    updates.emplace_back(m);
+                                }
+                            }
                         }
                     }
                 } catch (const std::exception& e) {
@@ -1932,6 +1953,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     rtlogger.error("Couldn't process global_topology_request::finalize_migration for keyspace '{}': {}",
                                    ks_name, std::current_exception());
                     updates.clear();
+                    switch_cdc_logs = false;
                 }
             } else {
                 error = fmt::format("Keyspace '{}' does not exist", ks_name);
@@ -1939,8 +1961,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
             topology_mutation_builder tbuilder(guard.write_timestamp());
             tbuilder.del_global_topology_request()
-                    .del_global_topology_request_id()
-                    .drop_first_global_topology_request_id(_topo_sm._topology.global_requests_queue, req_id);
+                    .del_global_topology_request_id();
+            if (switch_cdc_logs) {
+                const auto switch_req_id = guard.new_group0_state_id();
+                tbuilder.replace_first_global_topology_request_id(_topo_sm._topology.global_requests_queue, req_id, switch_req_id);
+                updates.push_back(canonical_mutation(
+                        topology_request_tracking_mutation_builder(switch_req_id, _feature_service.topology_requests_type_column)
+                             .set("done", false)
+                             .set("start_time", db_clock::now())
+                             .set("request_type", global_topology_request::switch_cdc_logs_to_tablet_streams)
+                             .build()));
+            } else {
+                tbuilder.drop_first_global_topology_request_id(_topo_sm._topology.global_requests_queue, req_id);
+            }
 
             if (error.empty()) {
                 // Only clear the storage mode columns if no other keyspace is still under
@@ -1991,6 +2024,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         break;
         case global_topology_request::prepare_migration:
             co_await handle_prepare_migration(std::move(guard), req_id, req_entry);
+            break;
+        case global_topology_request::switch_cdc_logs_to_tablet_streams:
+            co_await handle_switch_cdc_logs_to_tablet_streams(std::move(guard), req_id);
             break;
         case global_topology_request::restore_tablets: {
             rtlogger.info("restore_tablets requested");
@@ -3962,6 +3998,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         const auto* nts = validate_keyspace_for_migration(_db, ks_name, _topo_sm._topology);
         validate_rf_for_tablets_migration(_db, tmptr, *nts, ks_name);
         co_await validate_keyspace_views_for_tablets_migration(_db, _sys_ks, _topo_sm._topology, ks_name);
+        validate_keyspace_cdc_for_tablets_migration(_db, _feature_service, _topo_sm._topology, ks_name);
         auto& ks = _db.find_keyspace(ks_name);
         const auto erm = ks.get_static_effective_replication_map();
 
@@ -3981,8 +4018,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         // that cannot be co-located with their base table.
         std::vector<map_to_build> tables_to_build_maps;
         // Tables that share the tablet map of another table, keyed by the
-        // table whose map they share. Currently, these are views co-located
-        // with their base table. Each only needs an entry saying so, written
+        // table whose map they share: views co-located with their base table
+        // and CDC log tables. Each only needs an entry saying so, written
         // in the same command as the base table's map.
         std::unordered_map<table_id, std::vector<std::pair<table_id, sstring>>> tables_to_colocate;
         for (const auto& [name, schema] : ks.metadata()->cf_meta_data()) {
@@ -3991,7 +4028,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 continue;
             }
             ++remaining_tables;
-            if (auto base_id = schema->is_view() ? _db.get_base_table_for_tablet_colocation(*schema, {}) : std::nullopt) {
+            bool may_colocate = schema->is_view() || cdc::is_log_schema(*schema);
+            if (auto base_id = may_colocate ? _db.get_base_table_for_tablet_colocation(*schema, {}) : std::nullopt) {
                 tables_to_colocate[*base_id].push_back({schema->id(), name});
             } else {
                 tables_to_build_maps.emplace_back(map_to_build{0, schema->id(), name});
@@ -4024,23 +4062,13 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             return std::make_pair(a.target_pow2, a.id) < std::make_pair(b.target_pow2, b.id);
         });
 
-        // The command has to fit what group0 allows and what rpc admits; on a node with
-        // little memory per shard the second is the smaller of the two. What rpc admits is
-        // judged by this node's memory, so nodes are assumed to have similar memory per
-        // shard. Besides the maps, room is left for the tracking mutations, the group0
-        // history entry and the framing, 64 KiB, and for the earlier entries raft may send
-        // in the same append, which stop short of its append_request_threshold of 100 KB.
-        constexpr size_t command_size_headroom = 64 * 1024 + 100'000;
-        const size_t max_command_size = std::min<size_t>(_raft.max_command_size(),
-                                                         _messaging.max_admissible_message_size());
-        const size_t max_maps_size = max_command_size > command_size_headroom
-                ? max_command_size - command_size_headroom : 0;
+        const size_t max_maps_size = max_command_payload_size();
         size_t batch_budget = std::min<size_t>(_raft.max_command_size() / 2, max_maps_size);
         if (utils::get_local_injector().is_enabled("prepare_migration_one_table_per_command")) {
             batch_budget = 0;
         }
 
-        // Appends to `out` the entries of the views co-located with `base_id`, adding their
+        // Appends to `out` the entries of the tables co-located with `base_id`, adding their
         // size to `size`, and returns how many there are.
         auto append_colocated_tablet_map_mutations = [&] (table_id base_id, utils::chunked_vector<canonical_mutation>& out,
                 size_t& size) -> future<size_t> {
@@ -4048,12 +4076,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             if (it == tables_to_colocate.end()) {
                 co_return 0;
             }
-            for (const auto& [tid, cf_name] : it->second) {
-                auto cm = co_await make_canonical_mutation_gently(
-                        replica::colocated_tablet_map_to_mutation(tid, ks_name, cf_name, base_id, guard.write_timestamp()));
+            auto append = [&] (canonical_mutation cm) {
                 size += cm.representation().size();
                 out.emplace_back(std::move(cm));
+            };
+            for (const auto& [tid, cf_name] : it->second) {
+                append(co_await make_canonical_mutation_gently(
+                        replica::colocated_tablet_map_to_mutation(tid, ks_name, cf_name, base_id, guard.write_timestamp())));
                 rtlogger.info("Built co-located tablet map for {}.{} (shares the tablet map of {})", ks_name, cf_name, base_id);
+                if (cdc::is_log_schema(*_db.find_schema(tid))) {
+                    append(co_await make_canonical_mutation_gently(co_await cdc::create_table_streams_mutation(
+                            tid, cdc::vnode_streams_timestamp, utils::chunked_vector<cdc::stream_id>{cdc::vnode_streams_set_stream()},
+                            guard.write_timestamp())));
+                }
             }
             co_return it->second.size();
         };
@@ -4086,7 +4121,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         table_updates.emplace_back(std::move(cm));
                     });
             measured = table_size;
-            // The views co-located with the table go into the same command as its map.
+            // The tables co-located with the table go into the same command as its map.
             const size_t colocated = co_await append_colocated_tablet_map_mutations(tid, table_updates, table_size);
 
             // A single map can't be split: its rows have to be applied together. A command
@@ -4160,6 +4195,11 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             for (const auto& [tid, _] : *req.prepare_migration_tables) {
                 if (tmptr->tablets().has_tablet_map(tid)) {
                     updates.emplace_back(replica::make_drop_tablet_map_mutation(tid, guard.write_timestamp()));
+                    if (_db.column_family_exists(tid) && cdc::is_log_schema(*_db.find_schema(tid))) {
+                        for (auto& m : cdc::make_drop_table_streams_mutations(tid, guard.write_timestamp())) {
+                            updates.emplace_back(std::move(m));
+                        }
+                    }
                     ++dropped;
                 }
             }
@@ -4682,6 +4722,70 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         }
 
         return std::make_pair(false, std::move(guard));
+    }
+
+    // The command has to fit what group0 allows and what rpc admits; on a node with
+    // little memory per shard the second is the smaller of the two. What rpc admits is
+    // judged by this node's memory, so nodes are assumed to have similar memory per
+    // shard. Room is left for the tracking mutations, the group0 history entry and the
+    // framing, 64 KiB, and for the earlier entries raft may send in the same append,
+    // which stop short of its append_request_threshold of 100 KB.
+    size_t max_command_payload_size() const {
+        constexpr size_t command_size_headroom = 64 * 1024 + 100'000;
+        const size_t max_command_size = std::min<size_t>(_raft.max_command_size(),
+                                                         _messaging.max_admissible_message_size());
+        return max_command_size > command_size_headroom ? max_command_size - command_size_headroom : 0;
+    }
+
+    future<> handle_switch_cdc_logs_to_tablet_streams(group0_guard guard, utils::UUID req_id) {
+        if (utils::get_local_injector().is_enabled("delay_cdc_vnodes_to_tablets_switch")) {
+            release_guard(std::move(guard));
+            co_await seastar::sleep_abortable(std::chrono::milliseconds(100), _as);
+            co_return;
+        }
+        if (const auto& unpublished = _topo_sm._topology.unpublished_cdc_generations; !unpublished.empty()) {
+            rtlogger.info("Holding the switch of CDC log tables migrated from vnodes to tablet streams until"
+                    " the CDC generations {} are published", unpublished);
+            release_guard(std::move(guard));
+            co_await await_event();
+            co_return;
+        }
+        size_t budget = max_command_payload_size();
+        if (utils::get_local_injector().is_enabled("cdc_vnodes_to_tablets_switch_one_table_per_command")) {
+            budget = 0;
+        }
+        const auto tables = _cdc_gens.get_tables_awaiting_vnodes_to_tablets_switch();
+        const auto tmptr = get_token_metadata_ptr();
+        utils::chunked_vector<canonical_mutation> updates;
+        size_t size = 0;
+        size_t switched = 0;
+        for (const auto table : tables) {
+            utils::chunked_vector<canonical_mutation> table_updates;
+            co_await _cdc_gens.generate_vnodes_to_tablets_switch(table_updates, table,
+                    tmptr->tablets().get_tablet_map(table), guard.write_timestamp());
+            size_t table_size = 0;
+            for (const auto& cm : table_updates) {
+                table_size += cm.representation().size();
+            }
+            if (switched && size + table_size > budget) {
+                break;
+            }
+            size += table_size;
+            ++switched;
+            std::move(table_updates.begin(), table_updates.end(), std::back_inserter(updates));
+        }
+        if (switched == tables.size()) {
+            updates.emplace_back(topology_request_tracking_mutation_builder(req_id)
+                                      .done()
+                                      .build());
+            updates.emplace_back(topology_mutation_builder(guard.write_timestamp())
+                                      .drop_first_global_topology_request_id(
+                                              _topo_sm._topology.global_requests_queue, req_id)
+                                      .build());
+        }
+        co_await update_topology_state(std::move(guard), std::move(updates),
+                format("switch {} CDC log table(s) migrated from vnodes to tablet streams", switched));
+        rtlogger.info("Committed the switch of {} CDC log table(s) migrated from vnodes to tablet streams", switched);
     }
 
     void cleanup_ignored_nodes_on_left(topology_mutation_builder& builder, raft::server_id id) {

@@ -211,6 +211,8 @@ public:
     gms::feature cluster_config { *this, "CLUSTER_CONFIG"sv };
     // Restore persists tablet transitions and a topology request that older nodes fail to parse.
     gms::feature tablet_aware_restore { *this, "TABLET_AWARE_RESTORE"sv };
+    // Gates the migration of keyspaces with CDC tables from vnodes to tablets.
+    gms::feature cdc_vnodes_to_tablets_migration { *this, "CDC_VNODES_TO_TABLETS_MIGRATION"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

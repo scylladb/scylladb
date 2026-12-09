@@ -282,6 +282,12 @@ struct topology_state_machine {
             abort_source& as, utils::UUID id, bool require_entry,
             std::optional<lowres_clock::time_point> deadline = std::nullopt);
 
+    // The queued prepare_migration request of `ks`, or of any keyspace if not given.
+    future<std::optional<utils::UUID>> find_queued_prepare_migration(db::system_keyspace& sys_ks,
+            std::optional<std::string_view> ks) const;
+
+    future<bool> is_cdc_switch_to_tablet_streams_queued(db::system_keyspace& sys_ks) const;
+
     // Generates mutations that cancel a topology request which is active on the given node.
     // If no request is found, or it cannot be canceled at this stage, no mutations are generated.
     // In case it's topology_request::join/replace, you must also call respond_to_joining_node().
