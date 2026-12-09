@@ -424,7 +424,7 @@ def test_vector_search_when_tracing_is_enabled(cql, test_keyspace, vector_store_
 # Reproduces SCYLLADB-7067: now() in the restrictions of a prepared vector
 # search must be evaluated on each execution, not once when the statement
 # is prepared.
-@pytest.mark.parametrize("prepared", [pytest.param(True, marks=pytest.mark.xfail(reason="SCYLLADB-7067")), False])
+@pytest.mark.parametrize("prepared", [True, False])
 def test_vector_search_now_is_evaluated_per_execution(cql, test_keyspace, vector_store_mock, skip_without_tablets, prepared):
     schema = "p int, c timeuuid, v vector<float, 3>, PRIMARY KEY (p, c)"
     with new_test_table(cql, test_keyspace, schema) as table:
