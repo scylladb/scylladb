@@ -416,7 +416,13 @@ future<> filesystem_storage::create_links_common(const sstable& sst, sstring dst
     co_await check_create_links_replay(sst, dst_dir, generation, comps);
     // TemporaryTOC is always first, TOC is always last
     auto dst = filename(sst, dst_dir, generation, component_type::TemporaryTOC);
-    co_await sst.sstable_write_io_check(idempotent_link_file, fmt::to_string(sst.filename(component_type::TOC)), std::move(dst));
+    auto src_toc = fmt::to_string(sst.filename(component_type::TOC));
+    if (leave_unsealed && !co_await file_exists(src_toc)) {
+        // The source isn't sealed yet either (e.g. it was just streamed in, and is
+        // split before it's added to the table), so it only has a TemporaryTOC.
+        src_toc = fmt::to_string(sst.filename(component_type::TemporaryTOC));
+    }
+    co_await sst.sstable_write_io_check(idempotent_link_file, std::move(src_toc), std::move(dst));
     auto dir = opened_directory(dst_dir);
     co_await dir.sync(sst._write_error_handler);
     co_await parallel_for_each(comps, [this, &sst, &dst_dir, generation, leave_unsealed] (auto p) {
