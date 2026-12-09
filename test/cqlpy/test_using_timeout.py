@@ -156,6 +156,26 @@ def test_invalid_timeout(scylla_only, cql, table1):
     invalid_syntax(f"SELECT * FROM {table} USING TIMEOUT 60s AND TTL 123 AND TIMESTAMP 911")
     invalid_syntax(f"DELETE FROM {table} USING TIMEOUT 60s AND TTL 42 WHERE p = 42")
 
+# A timeout can be any expression of the duration type, so also a function
+# call. Preparing such a statement used to fail with an internal error.
+# Reproduces SCYLLADB-7072.
+def test_timeout_function_call(scylla_only, cql, table1):
+    table = table1
+    key = unique_key_int()
+    cql.execute(f"INSERT INTO {table} (p,c,v) VALUES ({key},1,1) USING TIMEOUT blobAsDuration(durationAsBlob(60m))")
+    assert len(list(cql.execute(f"SELECT * FROM {table} WHERE p = {key} USING TIMEOUT blobAsDuration(durationAsBlob(60m))"))) == 1
+    with pytest.raises(ReadTimeout):
+        cql.execute(f"SELECT * FROM {table} USING TIMEOUT blobAsDuration(durationAsBlob(0ms))")
+    # With a bind marker as its argument, the call is evaluated when the
+    # statement is executed, not when it is prepared.
+    prep = cql.prepare(f"SELECT * FROM {table} USING TIMEOUT blobAsDuration(durationAsBlob(?))")
+    assert len(list(cql.execute(prep, (Duration(nanoseconds=10**15),)))) >= 1
+    with pytest.raises(ReadTimeout):
+        cql.execute(prep, (Duration(nanoseconds=0),))
+    # An aggregate is still rejected.
+    with pytest.raises(InvalidRequest, match="Aggregation functions are not supported in the USING clause"):
+        cql.execute(f"SELECT * FROM {table} USING TIMEOUT max(60m)")
+
 def test_truncate_using_timeout(scylla_only, cql, table1):
     table = table1
     key = unique_key_int()
