@@ -147,21 +147,27 @@ size_t superseded_by(const std::deque<buffered_entry>& buf, const raft::log_entr
 
 } // namespace raft_buffer_detail
 
-const raft_commitlog_replay_buffer::hosted_group* raft_commitlog_replay_buffer::find_hosted_group(
-        replica::database& db, raft::group_id group_id) {
+raft_commitlog_replay_buffer::raft_commitlog_replay_buffer(replica::database& db, cql3::query_processor& qp,
+        db::system_keyspace& sys_ks)
+    : _db(db)
+    , _qp(qp)
+    , _schemas(db, sys_ks)
+{}
+
+const raft_commitlog_replay_buffer::hosted_group* raft_commitlog_replay_buffer::find_hosted_group(raft::group_id group_id) {
     if (!_hosted_groups) {
-        _hosted_groups = build_hosted_groups_map(db);
+        _hosted_groups = build_hosted_groups_map(_db);
     }
     const auto it = _hosted_groups->find(group_id);
     return it == _hosted_groups->end() ? nullptr : &it->second;
 }
 
-future<> raft_commitlog_replay_buffer::resolve_group(cql3::query_processor& qp, raft::group_id group_id,
-        const hosted_group& hosted, group_state& group) {
+future<> raft_commitlog_replay_buffer::resolve_group(raft::group_id group_id, const hosted_group& hosted,
+        group_state& group) {
     group.resolved = true;
 
     // The floor: every index at or below it is committed.
-    auto persisted = co_await service::strong_consistency::raft_groups_storage::load_descriptor(qp, group_id, this_shard_id());
+    auto persisted = co_await service::strong_consistency::raft_groups_storage::load_descriptor(_qp, group_id, this_shard_id());
     if (!persisted.exists) {
         on_internal_error(logger, fmt::format(
                 "group {} is hosted by this shard and has a raft batch in the commitlog, but no row in "
@@ -211,8 +217,8 @@ void raft_commitlog_replay_buffer::note_committed(group_state& group, const raft
     }
 }
 
-future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db::system_keyspace& sys_ks,
-        raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry) {
+future<> raft_commitlog_replay_buffer::apply_committed(raft::group_id group_id, group_state& group,
+        const raft::log_entry_ptr& entry) {
     if (!std::holds_alternative<raft::command>(entry->data)) {
         co_return;
     }
@@ -221,7 +227,7 @@ future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db
         // Goes to the group's row, not the tablet, so a truncate above it drops nothing of it.
         logger.debug("group {}: replaying the {} marker", group_id, marker->kind);
         auto m = sc::make_resize_marker_mutation(group_id, this_shard_id(), *marker);
-        co_await db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
+        co_await _db.apply_in_memory(m, m.schema()->table(), db::rp_handle(), db::no_timeout);
         co_return;
     }
     if (entry->idx <= group.truncate.truncate_index) {
@@ -230,46 +236,41 @@ future<> raft_commitlog_replay_buffer::apply_committed(replica::database& db, db
         co_return;
     }
     if (auto* write = std::get_if<sc::write_mutation>(&cmd.change)) {
-        if (!_schemas) {
-            _schemas.emplace(db, sys_ks);
-        }
-        auto schema = co_await _schemas->resolve_and_upgrade(write->mutation);
-        co_await db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
+        auto schema = co_await _schemas.resolve_and_upgrade(write->mutation);
+        co_await _db.apply_in_memory(write->mutation, std::move(schema), db::rp_handle(), db::no_timeout,
                 db::noop_large_data_guardrail::instance());
     } else {
         // The same code the state machine runs. It drops the entries applied above, like
         // the truncate did before the crash, and advances the record the entries after it
         // are checked against.
-        co_await sc::apply_truncate_command(db, group.tablet, group_id, entry->idx,
+        co_await sc::apply_truncate_command(_db, group.tablet, group_id, entry->idx,
                 std::get<sc::truncate_command>(cmd.change), group.truncate);
     }
 }
 
-future<> raft_commitlog_replay_buffer::drain_committed(replica::database& db, db::system_keyspace& sys_ks,
-        raft::group_id group_id, group_state& group) {
+future<> raft_commitlog_replay_buffer::drain_committed(raft::group_id group_id, group_state& group) {
     while (!group.buf.empty() && group.buf.front().entry->idx <= group.commit_idx) {
         auto entry = std::move(group.buf.front().entry);
         group.buf.pop_front();
         note_committed(group, entry);
-        co_await apply_committed(db, sys_ks, group_id, group, entry);
+        co_await apply_committed(group_id, group, entry);
         ++group.applied;
         co_await seastar::coroutine::maybe_yield();
     }
 }
 
-future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::query_processor& qp,
-        db::system_keyspace& sys_ks, raft::group_id group_id, const hosted_group& hosted,
+future<> raft_commitlog_replay_buffer::add_batch(raft::group_id group_id, const hosted_group& hosted,
         db::segment_id_type segment, raft::index_t commit_idx, const std::vector<raft::log_entry_ptr>& entries) {
     auto& group = _groups[group_id];
     if (!group.resolved) {
-        co_await resolve_group(qp, group_id, hosted, group);
+        co_await resolve_group(group_id, hosted, group);
     }
     _total_entries += entries.size();
     group.commit_idx = std::max(group.commit_idx, commit_idx);
     // Raft never replaces a committed entry, so every index at or below this
     // header's commit_idx had its current copy written before the batch and
     // already read by replay. The entries the buffer holds there are final.
-    co_await drain_committed(db, sys_ks, group_id, group);
+    co_await drain_committed(group_id, group);
 
     // Drop the copies a truncation superseded.
     std::vector<raft::log_entry_ptr> remaining_entries = entries;
@@ -356,7 +357,7 @@ future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::qu
             // nothing: a write carries the timestamp it had, a resize marker sets its
             // cell to the value the cell already holds, and a recorded truncate is skipped.
             note_committed(group, entry);
-            co_await apply_committed(db, sys_ks, group_id, group, entry);
+            co_await apply_committed(group_id, group, entry);
             ++group.applied;
         } else {
             group.buf.push_back(raft_buffer_detail::buffered_entry{.entry = entry, .segment = segment});
@@ -365,7 +366,7 @@ future<> raft_commitlog_replay_buffer::add_batch(replica::database& db, cql3::qu
     }
 }
 
-future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3::query_processor& qp) {
+future<> raft_commitlog_replay_buffer::finish_replay() {
     // The floor persisted below says every index at or below commit_idx reached a
     // memtable. An index between the loaded floor and commit_idx that no batch carried
     // breaks that, and a group with no batch at all declares no commit_idx, so this
@@ -390,7 +391,7 @@ future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3
     if (_groups.empty()) {
         co_return;
     }
-    auto* new_commitlog_ptr = db.commitlog();
+    auto* new_commitlog_ptr = _db.commitlog();
     SCYLLA_ASSERT(new_commitlog_ptr);
 
     logger.info("processing {} raft groups with {} total entries from commitlog replay",
@@ -439,7 +440,7 @@ future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3
         // The recovered floor is a real descriptor: every index at or below
         // commit_idx is committed, and commit_term is the term of the entry there.
         co_await service::strong_consistency::raft_groups_storage::store_descriptor(
-                qp, group_id, this_shard_id(), group.commit_idx, group.commit_term, group.config, group.truncations);
+                _qp, group_id, this_shard_id(), group.commit_idx, group.commit_term, group.config, group.truncations);
 
         auto& group_data = _per_group_data[group_id];
         if (!group.buf.empty()) {
@@ -477,9 +478,9 @@ future<> raft_commitlog_replay_buffer::finish_replay(replica::database& db, cql3
     logger.info("Raft groups commit log replayed data processing complete");
 }
 
-void raft_commitlog_replay_buffer::on_unreadable_segment(replica::database& db, db::segment_id_type segment) {
+void raft_commitlog_replay_buffer::on_unreadable_segment(db::segment_id_type segment) {
     if (!_hosted_groups) {
-        _hosted_groups = build_hosted_groups_map(db);
+        _hosted_groups = build_hosted_groups_map(_db);
     }
     if (_hosted_groups->empty()) {
         return;
@@ -488,7 +489,7 @@ void raft_commitlog_replay_buffer::on_unreadable_segment(replica::database& db, 
     // no evidence: the batch that would have carried the higher commit index is among
     // the unread bytes, so no index check sees a log short of entries the node
     // acknowledged.
-    if (db.get_config().strongly_consistent_tables_start_on_damaged_commitlog()) {
+    if (_db.get_config().strongly_consistent_tables_start_on_damaged_commitlog()) {
         logger.warn("segment {} could not be read in full while this shard hosts {} "
                 "strongly consistent raft group(s), and the unread bytes may have held "
                 "raft batches this node acknowledged. Starting because "

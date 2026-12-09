@@ -1053,7 +1053,7 @@ private:
             _raft_resize_tracker.start().get();
             auto stop_raft_resize_tracker = defer_verbose_shutdown("Raft resize tracker", [this] { _raft_resize_tracker.stop().get(); });
 
-            _raft_replay_buffer.start().get();
+            _raft_replay_buffer.start(std::ref(_db), std::ref(_qp), std::ref(_sys_ks)).get();
             auto stop_raft_replay_buffer = defer_verbose_shutdown("raft_replay_buffer", [this] { _raft_replay_buffer.stop().get(); });
 
             _groups_manager.start(std::ref(_ms), std::ref(_group0_registry), std::ref(_qp), 

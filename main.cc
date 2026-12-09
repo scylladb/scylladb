@@ -1657,7 +1657,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
               auto paths = sch_cl->get_segments_to_replay().get();
               if (!paths.empty()) {
                   checkpoint(stop_signal, "replaying schema commit log");
-                  auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, nullptr, nullptr, {}, "schema").get();
+                  auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, nullptr, {}, "schema").get();
                   rp.recover(paths, db::schema_tables::COMMITLOG_FILENAME_PREFIX).get();
                   startlog.info("replaying schema commit log - flushing memtables");
                   // The schema commitlog lives only on the null shard.
@@ -2176,7 +2176,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // Create per-shard buffer to collect raft log entries during commitlog replay.
             // These entries are later consumed by tablet raft groups when they start.
             static seastar::sharded<db::raft_commitlog_replay_buffer> raft_replay_buffer;
-            raft_replay_buffer.start().get();
+            raft_replay_buffer.start(std::ref(db), std::ref(qp), std::ref(sys_ks)).get();
             auto stop_raft_replay_buffer = defer_verbose_shutdown("raft_replay_buffer", [&] {
                 raft_replay_buffer.stop().get();
             });
@@ -2373,7 +2373,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                             system_tables.insert(id);
                         }
                     });
-                    auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, nullptr, nullptr,
+                    auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, nullptr,
                             [tables = std::move(system_tables)] (table_id id) { return tables.contains(id); },
                             "system tables").get();
                     rp.recover(paths, db::commitlog::descriptor::FILENAME_PREFIX).get();
@@ -2407,7 +2407,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 auto paths = cl->get_segments_to_replay().get();
                 if (!paths.empty()) {
                     checkpoint(stop_signal, "replaying commit log");
-                    auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, &raft_replay_buffer, &qp).get();
+                    auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, &raft_replay_buffer).get();
                     rp.recover(paths, db::commitlog::descriptor::FILENAME_PREFIX).get();
 
                     // Persist each group's recovered descriptor and rewrite its
@@ -2417,9 +2417,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     // applied mutations still need flushing, and the rewritten tail makes
                     // the old segments expendable.
                     supervisor::notify("processing raft replay buffer");
-                    raft_replay_buffer.invoke_on_all([&db, &qp](db::raft_commitlog_replay_buffer& buffer) mutable {
-                        return buffer.finish_replay(db.local(), qp.local());
-                    }).get();
+                    raft_replay_buffer.invoke_on_all(&db::raft_commitlog_replay_buffer::finish_replay).get();
 
                     startlog.info("replaying commit log - flushing memtables");
                     db.invoke_on_all(&replica::database::flush_all_memtables).get();

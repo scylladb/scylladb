@@ -122,7 +122,8 @@ future<> cl_test(commitlog::config cfg, noncopyable_function<future<>(commitlog&
     cfg.commit_log_location = tmp.path().string();
     return commitlog::create_commitlog(cfg)
             .then([f = std::move(f)](commitlog log) mutable {
-                return do_with(std::move(log), [f = std::move(f)](commitlog& log) {
+                // Kept alive with the commitlog: a coroutine `f` keeps its captures in it.
+                return do_with(std::move(log), std::move(f), [](commitlog& log, auto& f) {
                     return futurize_invoke(f, log).finally([&log] {
                         return log.shutdown().then([&log] {
                             return log.clear();
@@ -135,6 +136,10 @@ future<> cl_test(commitlog::config cfg, noncopyable_function<future<>(commitlog&
 
 future<> cl_test(noncopyable_function<future<>(commitlog&)> f) {
     return cl_test(commitlog::config{}, std::move(f));
+}
+
+db::raft_commitlog_replay_buffer make_replay_buffer(cql_test_env& env) {
+    return db::raft_commitlog_replay_buffer(env.local_db(), env.local_qp(), env.get_system_keyspace().local());
 }
 
 // Write a raft log entry to the commitlog and return the rp_handle.
@@ -1018,39 +1023,45 @@ SEASTAR_TEST_CASE(test_raft_batch_too_large_is_an_internal_error) {
 // reason raft_commitlog_replay_buffer::stop() gives. The segments must stay dirty
 // here, unlike in test_raft_commitlog_release_all_frees_the_segments.
 SEASTAR_TEST_CASE(test_replay_buffer_stop_detaches_unclaimed_records) {
-    commitlog::config cfg;
-    cfg.commitlog_segment_size_in_mb = 1;
-    return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
-        auto gid = make_group_id();
-        auto tid = make_table_id();
-        auto rg_tid = make_table_id();
+    // The buffer is built with the services of a node, and holds references to the
+    // segments of a commitlog of the test's own.
+    return do_with_cql_env([] (cql_test_env& env) {
+        commitlog::config cfg;
+        cfg.commitlog_segment_size_in_mb = 1;
+        // The node's commitlog has the default category.
+        cfg.metrics_category_name = "test_commitlog";
+        return cl_test(std::move(cfg), [&env](commitlog& log) -> future<> {
+            auto gid = make_group_id();
+            auto tid = make_table_id();
+            auto rg_tid = make_table_id();
 
-        // Build the records as finish_replay() does: write the tail as a batch
-        // and account it. Fill past one segment: only sealed ones are dirty.
-        service::strong_consistency::replayed_data_per_group data;
-        raft::index_t next{1};
-        while (log.get_num_dirty_segments() == 0) {
-            raft::log_entry_ptr_list batch;
-            for (int i = 0; i < 4; ++i) {
-                batch.push_back(make_command_entry_sized(raft::term_t(1), next, 64 * 1024));
-                next = next + raft::index_t{1};
+            // Build the records as finish_replay() does: write the tail as a batch
+            // and account it. Fill past one segment: only sealed ones are dirty.
+            service::strong_consistency::replayed_data_per_group data;
+            raft::index_t next{1};
+            while (log.get_num_dirty_segments() == 0) {
+                raft::log_entry_ptr_list batch;
+                for (int i = 0; i < 4; ++i) {
+                    batch.push_back(make_command_entry_sized(raft::term_t(1), next, 64 * 1024));
+                    next = next + raft::index_t{1};
+                }
+                auto handle = co_await service::strong_consistency::write_raft_batch(
+                        log, tid, gid, raft::index_t(0), batch);
+                service::strong_consistency::account_batch(data.records, rg_tid, std::move(handle), batch);
             }
-            auto handle = co_await service::strong_consistency::write_raft_batch(
-                    log, tid, gid, raft::index_t(0), batch);
-            service::strong_consistency::account_batch(data.records, rg_tid, std::move(handle), batch);
-        }
-        const auto dirty = log.get_num_dirty_segments();
-        BOOST_REQUIRE_GT(dirty, 0);
-        BOOST_REQUIRE(!data.records.empty());
+            const auto dirty = log.get_num_dirty_segments();
+            BOOST_REQUIRE_GT(dirty, 0);
+            BOOST_REQUIRE(!data.records.empty());
 
-        {
-            db::raft_commitlog_replay_buffer buffer;
-            raft_replay_buffer_tester::seed(buffer, gid, std::move(data));
-            co_await buffer.stop();
-        }
-        // Asserted after the buffer is gone: a stop() that only cleared the map
-        // leaves the destructor to decrement, and the segment goes clean.
-        BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), dirty);
+            {
+                auto buffer = make_replay_buffer(env);
+                raft_replay_buffer_tester::seed(buffer, gid, std::move(data));
+                co_await buffer.stop();
+            }
+            // Asserted after the buffer is gone: a stop() that only cleared the map
+            // leaves the destructor to decrement, and the segment goes clean.
+            BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), dirty);
+        });
     });
 }
 
@@ -1058,35 +1069,41 @@ SEASTAR_TEST_CASE(test_replay_buffer_stop_detaches_unclaimed_records) {
 // failure in sharded::stop() causes (see the destructor's comment). A destructor that
 // decremented the pins retires the segments holding a rewritten tail.
 SEASTAR_TEST_CASE(test_replay_buffer_destructor_detaches_unclaimed_records) {
-    commitlog::config cfg;
-    cfg.commitlog_segment_size_in_mb = 1;
-    return cl_test(std::move(cfg), [](commitlog& log) -> future<> {
-        auto gid = make_group_id();
-        auto tid = make_table_id();
-        auto rg_tid = make_table_id();
+    // The buffer is built with the services of a node, and holds references to the
+    // segments of a commitlog of the test's own.
+    return do_with_cql_env([] (cql_test_env& env) {
+        commitlog::config cfg;
+        cfg.commitlog_segment_size_in_mb = 1;
+        // The node's commitlog has the default category.
+        cfg.metrics_category_name = "test_commitlog";
+        return cl_test(std::move(cfg), [&env](commitlog& log) -> future<> {
+            auto gid = make_group_id();
+            auto tid = make_table_id();
+            auto rg_tid = make_table_id();
 
-        service::strong_consistency::replayed_data_per_group data;
-        raft::index_t next{1};
-        while (log.get_num_dirty_segments() == 0) {
-            raft::log_entry_ptr_list batch;
-            for (int i = 0; i < 4; ++i) {
-                batch.push_back(make_command_entry_sized(raft::term_t(1), next, 64 * 1024));
-                next = next + raft::index_t{1};
+            service::strong_consistency::replayed_data_per_group data;
+            raft::index_t next{1};
+            while (log.get_num_dirty_segments() == 0) {
+                raft::log_entry_ptr_list batch;
+                for (int i = 0; i < 4; ++i) {
+                    batch.push_back(make_command_entry_sized(raft::term_t(1), next, 64 * 1024));
+                    next = next + raft::index_t{1};
+                }
+                auto handle = co_await service::strong_consistency::write_raft_batch(
+                        log, tid, gid, raft::index_t(0), batch);
+                service::strong_consistency::account_batch(data.records, rg_tid, std::move(handle), batch);
             }
-            auto handle = co_await service::strong_consistency::write_raft_batch(
-                    log, tid, gid, raft::index_t(0), batch);
-            service::strong_consistency::account_batch(data.records, rg_tid, std::move(handle), batch);
-        }
-        const auto dirty = log.get_num_dirty_segments();
-        BOOST_REQUIRE_GT(dirty, 0);
-        BOOST_REQUIRE(!data.records.empty());
+            const auto dirty = log.get_num_dirty_segments();
+            BOOST_REQUIRE_GT(dirty, 0);
+            BOOST_REQUIRE(!data.records.empty());
 
-        {
-            db::raft_commitlog_replay_buffer buffer;
-            raft_replay_buffer_tester::seed(buffer, gid, std::move(data));
-            // Deliberately no stop().
-        }
-        BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), dirty);
+            {
+                auto buffer = make_replay_buffer(env);
+                raft_replay_buffer_tester::seed(buffer, gid, std::move(data));
+                // Deliberately no stop().
+            }
+            BOOST_REQUIRE_EQUAL(log.get_num_dirty_segments(), dirty);
+        });
     });
 }
 
@@ -1658,12 +1675,11 @@ raft::log_entry_ptr make_mutation_entry(const schema_ptr& schema, raft::term_t t
 // Hands one raft batch to the buffer the way commitlog_replayer does for a group this
 // shard hosts. The group must be in tablet metadata before the buffer is asked about
 // any group: the buffer builds its map of hosted groups once.
-void replay_batch(cql_test_env& env, db::raft_commitlog_replay_buffer& buffer, raft::group_id gid,
+void replay_batch(db::raft_commitlog_replay_buffer& buffer, raft::group_id gid,
         db::segment_id_type segment, raft::index_t commit_idx, const std::vector<raft::log_entry_ptr>& entries) {
-    const auto* hosted = buffer.find_hosted_group(env.local_db(), gid);
+    const auto* hosted = buffer.find_hosted_group(gid);
     BOOST_REQUIRE(hosted);
-    buffer.add_batch(env.local_db(), env.local_qp(), env.get_system_keyspace().local(),
-            gid, *hosted, segment, commit_idx, entries).get();
+    buffer.add_batch(gid, *hosted, segment, commit_idx, entries).get();
 }
 
 } // anonymous namespace
@@ -1696,7 +1712,7 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
             for (auto i = first; i <= last; i = i + raft::index_t{1}) {
                 batch.push_back(make_dummy_entry(raft::term_t(1), i));
             }
-            replay_batch(env, buffer, gid, segment, commit_idx, batch);
+            replay_batch(buffer, gid, segment, commit_idx, batch);
         };
         const auto run_in_term = [&](raft::group_id gid, raft::term_t term, raft::index_t first,
                 raft::index_t last, raft::index_t commit_idx, db::segment_id_type segment,
@@ -1705,12 +1721,12 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
             for (auto i = first; i <= last; i = i + raft::index_t{1}) {
                 batch.push_back(make_dummy_entry(term, i));
             }
-            replay_batch(env, buffer, gid, segment, commit_idx, batch);
+            replay_batch(buffer, gid, segment, commit_idx, batch);
         };
         const auto refuses_with = [](db::raft_commitlog_replay_buffer& buffer, cql_test_env& env,
                 const sstring& detail) {
             BOOST_REQUIRE_EXCEPTION(
-                    buffer.finish_replay(env.local_db(), env.local_qp()).get(),
+                    buffer.finish_replay().get(),
                     std::runtime_error,
                     [&](const std::runtime_error& e) {
                         const sstring what(e.what());
@@ -1723,7 +1739,7 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
         {
             const auto gid = make_group_id();
             seed(gid, {});
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             run(gid, raft::index_t(1), raft::index_t(3), raft::index_t(0), 1, buffer);
             run(gid, raft::index_t(11), raft::index_t(12), raft::index_t(10), 3, buffer);
             refuses_with(buffer, env, "read only to 3");
@@ -1737,7 +1753,7 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
             const auto gid = make_group_id();
             seed(gid, {service::strong_consistency::truncation_record{
                     .segment = 1, .from = raft::index_t(2), .to = raft::index_t(3)}});
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             run(gid, raft::index_t(1), raft::index_t(3), raft::index_t(0), 1, buffer);
             run(gid, raft::index_t(5), raft::index_t(5), raft::index_t(4), 3, buffer);
             refuses_with(buffer, env, "read only to 1");
@@ -1750,11 +1766,11 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
         {
             const auto gid = make_group_id();
             seed(gid, {});
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             run(gid, raft::index_t(3), raft::index_t(4), raft::index_t(0), 1, buffer);
             run(gid, raft::index_t(1), raft::index_t(4), raft::index_t(0), 2, buffer);
             run(gid, raft::index_t(5), raft::index_t(5), raft::index_t(2), 3, buffer);
-            BOOST_REQUIRE_NO_THROW(buffer.finish_replay(env.local_db(), env.local_qp()).get());
+            BOOST_REQUIRE_NO_THROW(buffer.finish_replay().get());
             buffer.stop().get();
         }
 
@@ -1765,12 +1781,12 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
         {
             const auto gid = make_group_id();
             seed_at(gid, raft::index_t(5), {});
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             run_in_term(gid, raft::term_t(1), raft::index_t(7), raft::index_t(7),
                     raft::index_t(5), 1, buffer);
             run_in_term(gid, raft::term_t(2), raft::index_t(6), raft::index_t(6),
                     raft::index_t(5), 1, buffer);
-            BOOST_REQUIRE_NO_THROW(buffer.finish_replay(env.local_db(), env.local_qp()).get());
+            BOOST_REQUIRE_NO_THROW(buffer.finish_replay().get());
             buffer.stop().get();
         }
 
@@ -1780,7 +1796,7 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
         {
             const auto gid = make_group_id();
             seed(gid, {});
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             run(gid, raft::index_t(3), raft::index_t(4), raft::index_t(0), 1, buffer);
             BOOST_REQUIRE_EXCEPTION(
                     run(gid, raft::index_t(2), raft::index_t(4), raft::index_t(0), 2, buffer),
@@ -1799,14 +1815,14 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_gap_below_the_commit_index) {
         {
             const auto gid = make_group_id();
             seed(gid, {});
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             const auto batch = [&](raft::term_t term, raft::index_t first, raft::index_t last,
                     raft::index_t commit_idx, db::segment_id_type segment) {
                 std::vector<raft::log_entry_ptr> entries;
                 for (auto i = first; i <= last; i = i + raft::index_t{1}) {
                     entries.push_back(make_dummy_entry(term, i));
                 }
-                replay_batch(env, buffer, gid, segment, commit_idx, entries);
+                replay_batch(buffer, gid, segment, commit_idx, entries);
             };
             batch(raft::term_t(1), raft::index_t(1), raft::index_t(2), raft::index_t(0), 1);
             batch(raft::term_t(2), raft::index_t(1), raft::index_t(1), raft::index_t(0), 2);
@@ -1837,17 +1853,17 @@ SEASTAR_TEST_CASE(test_the_damage_override_does_not_start_a_node_over_a_gap) {
             for (auto i = first; i <= last; i = i + raft::index_t{1}) {
                 batch.push_back(make_dummy_entry(raft::term_t(1), i));
             }
-            replay_batch(env, buffer, gid, segment, commit_idx, batch);
+            replay_batch(buffer, gid, segment, commit_idx, batch);
         };
 
         // The gap of the first case in test_replay_refuses_a_gap_below_the_commit_index:
         // index 10 is committed while the run of read indexes stopped at 3.
-        db::raft_commitlog_replay_buffer buffer;
+        auto buffer = make_replay_buffer(env);
         run(raft::index_t(1), raft::index_t(3), raft::index_t(0), 1, buffer);
         run(raft::index_t(11), raft::index_t(12), raft::index_t(10), 3, buffer);
-        buffer.on_unreadable_segment(env.local_db(), 2);
+        buffer.on_unreadable_segment(2);
         BOOST_REQUIRE_EXCEPTION(
-                buffer.finish_replay(env.local_db(), env.local_qp()).get(),
+                buffer.finish_replay().get(),
                 std::runtime_error,
                 [](const std::runtime_error& e) {
                     const sstring what(e.what());
@@ -1880,12 +1896,12 @@ SEASTAR_TEST_CASE(test_a_refused_replay_leaves_the_row_untouched) {
             for (auto i = first; i <= last; i = i + raft::index_t{1}) {
                 batch.push_back(make_dummy_entry(raft::term_t(1), i));
             }
-            replay_batch(env, buffer, gid, segment, commit_idx, batch);
+            replay_batch(buffer, gid, segment, commit_idx, batch);
         };
         const auto refuses_with = [&](db::raft_commitlog_replay_buffer& buffer,
                 const sstring& missing, const sstring& detail) {
             BOOST_REQUIRE_EXCEPTION(
-                    buffer.finish_replay(env.local_db(), env.local_qp()).get(),
+                    buffer.finish_replay().get(),
                     std::runtime_error,
                     [&](const std::runtime_error& e) {
                         const sstring what(e.what());
@@ -1906,7 +1922,7 @@ SEASTAR_TEST_CASE(test_a_refused_replay_leaves_the_row_untouched) {
         {
             const auto gid = make_group_id();
             seed(gid, raft::index_t(5));
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             run(gid, raft::index_t(6), raft::index_t(8), raft::index_t(8), 1, buffer);
             run(gid, raft::index_t(10), raft::index_t(11), raft::index_t(8), 2, buffer);
             refuses_with(buffer, "is missing indexes 9 to 9", "starts at 10 over a floor of 8");
@@ -1919,7 +1935,7 @@ SEASTAR_TEST_CASE(test_a_refused_replay_leaves_the_row_untouched) {
         {
             const auto gid = make_group_id();
             seed(gid, raft::index_t(5));
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             run(gid, raft::index_t(6), raft::index_t(6), raft::index_t(5), 1, buffer);
             run(gid, raft::index_t(8), raft::index_t(8), raft::index_t(5), 2, buffer);
             refuses_with(buffer, "is missing indexes 7 to 7", "jumps from 6 to 8");
@@ -1948,7 +1964,7 @@ struct damaged_segment_fixture {
         const auto batch = std::vector<raft::log_entry_ptr>{
             make_dummy_entry(raft::term_t(1), raft::index_t(6)),
         };
-        replay_batch(env, buffer, gid, 2, raft::index_t(5), batch);
+        replay_batch(buffer, gid, 2, raft::index_t(5), batch);
     }
 };
 
@@ -1970,9 +1986,9 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_damaged_segment) {
             damaged_segment_fixture fixture{env};
             fixture.seed(locator::tablet_replica_set{
                     {locator::host_id{utils::UUID_gen::get_time_UUID()}, 0}});
-            db::raft_commitlog_replay_buffer buffer;
-            BOOST_REQUIRE(!buffer.find_hosted_group(env.local_db(), fixture.gid));
-            BOOST_REQUIRE_NO_THROW(buffer.on_unreadable_segment(env.local_db(), 3));
+            auto buffer = make_replay_buffer(env);
+            BOOST_REQUIRE(!buffer.find_hosted_group(fixture.gid));
+            BOOST_REQUIRE_NO_THROW(buffer.on_unreadable_segment(3));
             drop_sc_tablet_metadata(env, fixture.table).get();
             buffer.stop().get();
         }
@@ -1982,10 +1998,10 @@ SEASTAR_TEST_CASE(test_replay_refuses_a_damaged_segment) {
         {
             damaged_segment_fixture fixture{env};
             fixture.seed(locator::tablet_replica_set{{my_id, this_shard_id()}});
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             fixture.read_one_batch(buffer);
             BOOST_REQUIRE_EXCEPTION(
-                    buffer.on_unreadable_segment(env.local_db(), 3),
+                    buffer.on_unreadable_segment(3),
                     std::runtime_error,
                     [](const std::runtime_error& e) {
                         const sstring what(e.what());
@@ -2010,10 +2026,10 @@ SEASTAR_TEST_CASE(test_replay_starts_on_a_damaged_segment_when_the_override_is_s
         const auto my_id = env.local_db().get_token_metadata().get_my_id();
         damaged_segment_fixture fixture{env};
         fixture.seed(locator::tablet_replica_set{{my_id, this_shard_id()}});
-        db::raft_commitlog_replay_buffer buffer;
+        auto buffer = make_replay_buffer(env);
         fixture.read_one_batch(buffer);
-        BOOST_REQUIRE_NO_THROW(buffer.on_unreadable_segment(env.local_db(), 3));
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        BOOST_REQUIRE_NO_THROW(buffer.on_unreadable_segment(3));
+        buffer.finish_replay().get();
         // The tail replay recovered is handed over, so the group starts with index 6.
         auto data = buffer.take_replayed_group_entries(fixture.gid);
         BOOST_REQUIRE_EQUAL(data.entries.size(), 1u);
@@ -2107,9 +2123,9 @@ SEASTAR_TEST_CASE(test_replay_discards_groups_without_local_replica) {
         set_sc_tablet_metadata(env, table, gid,
                 locator::tablet_replica_set{{locator::host_id{utils::UUID_gen::get_time_UUID()}, 0}}).get();
 
-        db::raft_commitlog_replay_buffer buffer;
-        BOOST_CHECK(!buffer.find_hosted_group(env.local_db(), gid));
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        auto buffer = make_replay_buffer(env);
+        BOOST_CHECK(!buffer.find_hosted_group(gid));
+        buffer.finish_replay().get();
         drop_sc_tablet_metadata(env, table).get();
 
         auto data = buffer.take_replayed_group_entries(gid);
@@ -2122,13 +2138,12 @@ SEASTAR_TEST_CASE(test_replay_discards_groups_without_local_replica) {
         set_sc_tablet_metadata(env, table, gid,
                 locator::tablet_replica_set{{my_id, this_shard_id()}}).get();
 
-        db::raft_commitlog_replay_buffer owned_buffer;
-        const auto* hosted = owned_buffer.find_hosted_group(env.local_db(), gid);
+        auto owned_buffer = make_replay_buffer(env);
+        const auto* hosted = owned_buffer.find_hosted_group(gid);
         BOOST_REQUIRE(hosted);
         BOOST_CHECK(hosted->tablet == (locator::global_tablet_id{table, locator::tablet_id(0)}));
-        owned_buffer.add_batch(env.local_db(), env.local_qp(), env.get_system_keyspace().local(),
-                gid, *hosted, 1, raft::index_t(0), batch).get();
-        owned_buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        owned_buffer.add_batch(gid, *hosted, 1, raft::index_t(0), batch).get();
+        owned_buffer.finish_replay().get();
 
         // Nothing is committed - the floor is 0 - so both entries are kept for the
         // group's log, each held by a record of the rewrite.
@@ -2154,11 +2169,11 @@ SEASTAR_TEST_CASE(test_replay_of_a_hosted_group_without_a_row_is_an_internal_err
         BOOST_REQUIRE(!service::strong_consistency::raft_groups_storage::load_descriptor(
                 env.local_qp(), gid, this_shard_id()).get().exists);
 
-        db::raft_commitlog_replay_buffer buffer;
+        auto buffer = make_replay_buffer(env);
         {
             seastar::testing::scoped_no_abort_on_internal_error no_abort;
             BOOST_REQUIRE_EXCEPTION(
-                    replay_batch(env, buffer, gid, 1, raft::index_t(0), std::vector<raft::log_entry_ptr>{
+                    replay_batch(buffer, gid, 1, raft::index_t(0), std::vector<raft::log_entry_ptr>{
                             make_dummy_entry(raft::term_t(1), raft::index_t(1)),
                             make_dummy_entry(raft::term_t(1), raft::index_t(2))}),
                     std::runtime_error,
@@ -2197,11 +2212,11 @@ SEASTAR_TEST_CASE(test_second_replay_recovers_the_rewritten_tail) {
         // One replay pass, returning what a starting group gets. A
         // fresh buffer each time, as a fresh startup has.
         const auto replay = [&] (const std::vector<replayed_batch>& batches) {
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             for (const auto& batch : batches) {
-                replay_batch(env, buffer, gid, batch.segment, batch.commit_idx, batch.entries);
+                replay_batch(buffer, gid, batch.segment, batch.commit_idx, batch.entries);
             }
-            buffer.finish_replay(env.local_db(), env.local_qp()).get();
+            buffer.finish_replay().get();
             auto data = buffer.take_replayed_group_entries(gid);
             buffer.stop().get();
             return data;
@@ -2348,11 +2363,11 @@ SEASTAR_TEST_CASE(test_second_replay_drops_the_copies_the_first_one_superseded) 
         };
 
         const auto replay = [&] (const std::vector<replayed_batch>& batches) {
-            db::raft_commitlog_replay_buffer buffer;
+            auto buffer = make_replay_buffer(env);
             for (const auto& batch : batches) {
-                replay_batch(env, buffer, gid, batch.segment, batch.commit_idx, batch.entries);
+                replay_batch(buffer, gid, batch.segment, batch.commit_idx, batch.entries);
             }
-            buffer.finish_replay(env.local_db(), env.local_qp()).get();
+            buffer.finish_replay().get();
             auto data = buffer.take_replayed_group_entries(gid);
             buffer.stop().get();
             return data;
@@ -2427,18 +2442,18 @@ SEASTAR_TEST_CASE(test_replay_persists_the_committed_configuration) {
         const auto committed_config = make_config_entry(raft::term_t(1), raft::index_t(2));
         const auto uncommitted_config = make_config_entry(raft::term_t(1), raft::index_t(5));
 
-        db::raft_commitlog_replay_buffer buffer;
+        auto buffer = make_replay_buffer(env);
         // 1..3 are committed, so the configuration at 2 is the one raft agreed on.
-        replay_batch(env, buffer, gid, 1, raft::index_t(3),
+        replay_batch(buffer, gid, 1, raft::index_t(3),
                 std::vector<raft::log_entry_ptr>{
                         make_dummy_entry(raft::term_t(1), raft::index_t(1)),
                         committed_config,
                         make_dummy_entry(raft::term_t(1), raft::index_t(3))});
-        replay_batch(env, buffer, gid, 2, raft::index_t(3),
+        replay_batch(buffer, gid, 2, raft::index_t(3),
                 std::vector<raft::log_entry_ptr>{
                         make_dummy_entry(raft::term_t(1), raft::index_t(4)),
                         uncommitted_config});
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        buffer.finish_replay().get();
 
         const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
                 env.local_qp(), gid, this_shard_id()).get();
@@ -2473,10 +2488,10 @@ SEASTAR_TEST_CASE(test_replay_keeps_the_floors_configuration_over_an_older_copy)
         const auto older_config = make_config_entry(raft::term_t(1), raft::index_t(5));
         const auto add = [&](db::segment_id_type segment, raft::index_t commit_idx,
                 std::vector<raft::log_entry_ptr> entries, db::raft_commitlog_replay_buffer& buffer) {
-            replay_batch(env, buffer, gid, segment, commit_idx, entries);
+            replay_batch(buffer, gid, segment, commit_idx, entries);
         };
 
-        db::raft_commitlog_replay_buffer buffer;
+        auto buffer = make_replay_buffer(env);
         // A segment older than the floor still holds the configuration at 5.
         add(1, raft::index_t(0), {older_config}, buffer);
         // 11 and 12 are committed by the header of the batch after them, which raises the
@@ -2485,7 +2500,7 @@ SEASTAR_TEST_CASE(test_replay_keeps_the_floors_configuration_over_an_older_copy)
                 make_dummy_entry(raft::term_t(1), raft::index_t(12))}, buffer);
         add(3, raft::index_t(12), {make_dummy_entry(raft::term_t(1), raft::index_t(13)),
                 make_dummy_entry(raft::term_t(1), raft::index_t(14))}, buffer);
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        buffer.finish_replay().get();
 
         const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
                 env.local_qp(), gid, this_shard_id()).get();
@@ -2516,10 +2531,10 @@ SEASTAR_TEST_CASE(test_replay_takes_the_commit_term_from_the_entry_at_the_floor)
 
         const auto add = [&](db::segment_id_type segment, raft::index_t commit_idx,
                 std::vector<raft::log_entry_ptr> entries, db::raft_commitlog_replay_buffer& buffer) {
-            replay_batch(env, buffer, gid, segment, commit_idx, entries);
+            replay_batch(buffer, gid, segment, commit_idx, entries);
         };
 
-        db::raft_commitlog_replay_buffer buffer;
+        auto buffer = make_replay_buffer(env);
         // 6 to 10 in term 3 raise the floor from 5 to 10, so term 3 is the term at the floor.
         add(1, raft::index_t(10), {make_dummy_entry(raft::term_t(3), raft::index_t(6)),
                 make_dummy_entry(raft::term_t(3), raft::index_t(7)),
@@ -2530,7 +2545,7 @@ SEASTAR_TEST_CASE(test_replay_takes_the_commit_term_from_the_entry_at_the_floor)
         // was applied as read, never buffered, so the dedupe against the buffered tail
         // does not run. The copy reaches note_committed().
         add(2, raft::index_t(10), {make_dummy_entry(raft::term_t(2), raft::index_t(7))}, buffer);
-        buffer.finish_replay(env.local_db(), env.local_qp()).get();
+        buffer.finish_replay().get();
 
         const auto persisted = service::strong_consistency::raft_groups_storage::load_descriptor(
                 env.local_qp(), gid, this_shard_id()).get();
