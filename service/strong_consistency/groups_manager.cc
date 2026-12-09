@@ -404,10 +404,12 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         // so effectively disable periodic snapshotting.
         // TODO: Revert after snapshots are implemented
         .snapshot_threshold = std::numeric_limits<size_t>::max(),
-        .snapshot_threshold_log_size = 10 * 1024 * 1024, // 10MB
-        .max_log_size = raft_max_log_size,
+        .snapshot_threshold_log_size = _raft_snapshot_threshold_log_size,
+        .snapshot_trailing = _raft_snapshot_trailing,
+        .snapshot_trailing_size = _raft_snapshot_trailing_size,
+        .max_log_size = _raft_max_log_size,
         .enable_forwarding = false,
-        .max_command_size = raft_max_command_size,
+        .max_command_size = _raft_max_command_size,
         // A stopped fiber leaves the group voting and acking without applying, and a
         // committed entry cannot be skipped, so the node goes down instead.
         .on_background_error = [tablet, group_id](std::exception_ptr e) {
@@ -440,29 +442,6 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         .enabled = _db.get_config().strong_consistency_enable_leases(),
     };
 
-    // Tests may shrink the in-memory raft log, so that a follower with a stalled state
-    // machine reaches its bound after a few thousand small writes instead of ~21MB of
-    // them. The trailing part is half of the log: a follower which stopped taking
-    // entries stays reachable until its leader writes that much more, and with no
-    // snapshot transfer it is lost after that. A snapshot keeps at most
-    // snapshot_trailing entries as well, 200 by default, which small writes reach
-    // long before the byte limit, so that one is lifted. The value has to be at least
-    // twice max_command_size, or raft::server refuses the configuration.
-    //
-    // The threshold and the trailing part can be set on their own, e.g. for a follower
-    // whose log fills up below the threshold. A leader admits a command only once it
-    // fits into max_log_size, and frees room only by a snapshot at the threshold, so a
-    // node which may be a leader needs max_log_size - snapshot_threshold_log_size of at
-    // least max_command_size, or it can stop admitting commands for good.
-    auto& injector = utils::get_local_injector();
-    if (auto size = injector.inject_parameter<size_t>("sc_raft_max_log_size")) {
-        config.max_log_size = *size;
-        config.snapshot_threshold_log_size = injector.inject_parameter<size_t>("sc_raft_max_log_size", "snapshot_threshold_log_size")
-                .value_or(*size / 4 * 3);
-        config.snapshot_trailing_size = injector.inject_parameter<size_t>("sc_raft_max_log_size", "snapshot_trailing_size")
-                .value_or(*size / 2);
-        config.snapshot_trailing = std::numeric_limits<size_t>::max();
-    }
     auto server = raft::create_server(my_id, std::move(rpc), std::move(state_machine),
             std::move(storage), _raft_gr.failure_detector(), config, std::move(server_stats));
 
@@ -1550,7 +1529,78 @@ future<> groups_manager::start() {
         // to it.
         auto* commitlog = _db.commitlog();
         SCYLLA_ASSERT(commitlog);
-        check_commitlog_can_hold_a_raft_entry(*commitlog);
+
+        // Tests may shrink the in-memory raft log, so that a follower with a stalled
+        // state machine reaches its bound after a few thousand small writes instead of
+        // ~21MB of them, or so that a small commitlog can hold a follower's whole log.
+        // The trailing part is half of the log: a follower which stopped taking
+        // entries stays reachable until its leader writes that much more, and with no
+        // snapshot transfer it is lost after that. A snapshot keeps at most
+        // snapshot_trailing entries as well, 200 by default, which small writes reach
+        // long before the byte limit, so that one is lifted. The value has to be at
+        // least twice max_command_size, or raft::server refuses the configuration.
+        //
+        // The threshold and the trailing part can be set on their own, e.g. for a
+        // follower whose log fills up below the threshold. A leader admits a command
+        // only once it fits into max_log_size, and frees room only by a snapshot at the
+        // threshold, so a node which may be a leader needs max_log_size -
+        // snapshot_threshold_log_size of at least max_command_size, or it can stop
+        // admitting commands for good.
+        auto& injector = utils::get_local_injector();
+        if (const auto size = injector.inject_parameter<size_t>("sc_raft_max_log_size")) {
+            _raft_max_log_size = *size;
+            _raft_snapshot_threshold_log_size = injector.inject_parameter<size_t>(
+                    "sc_raft_max_log_size", "snapshot_threshold_log_size").value_or(*size / 4 * 3);
+            _raft_snapshot_trailing_size = injector.inject_parameter<size_t>(
+                    "sc_raft_max_log_size", "snapshot_trailing_size").value_or(*size / 2);
+            _raft_snapshot_trailing = std::numeric_limits<size_t>::max();
+        }
+        // Lets a test write a single entry larger than half a commitlog segment. It
+        // must not exceed max_log_size - snapshot_trailing_size, or raft::server
+        // refuses the configuration.
+        if (const auto size = injector.inject_parameter<size_t>("sc_raft_max_command_size")) {
+            _raft_max_command_size = *size;
+        }
+
+        {
+            // Make sure the commitlog can accept the largest batch a group may write.
+            //
+            // The worst case is a follower writing its whole log as one batch. Raft
+            // bounds a follower's log by max_log_size + snapshot_trailing_size. A
+            // follower which installed a snapshot from its leader holds no trailing
+            // entries, so the whole bound can be entries it has not persisted yet,
+            // and its raft io fiber writes every entry appended since its previous
+            // batch as one batch. We add 1/8 on top for the bytes raft does not
+            // count: batch and entry headers, configuration entries and commitlog
+            // checksums.
+            //
+            // The commitlog rejects any entry larger than its per-shard disk limit
+            // minus one segment, and a rejected batch stops the group's raft io fiber,
+            // which takes the node down. A limit of 0 (commitlog_total_space_in_mb: 0)
+            // means unlimited, so the commitlog accepts an entry of any size.
+            //
+            // The check covers one batch only. Every group and table of the shard
+            // shares the commitlog, which deletes segments oldest first, so a group
+            // that cannot commit, e.g. one that lost its majority, keeps the segment
+            // of its oldest unreleased batch on disk and every newer segment too. Once
+            // they reach the disk limit, every write of the shard waits for a free
+            // segment. The group may stay stuck even after its majority returns: its
+            // raft io fiber persists a new term or new entries before it applies
+            // committed ones. A restart keeps only the entries not yet known to be
+            // committed. No bound checked here can rule this out, since the number of
+            // groups on a shard changes. SCYLLADB-670 tracks the fix. Until then, a
+            // node stuck this way gets going again once commitlog_total_space_in_mb
+            // is raised and the node restarted.
+            const uint64_t largest_batch = (_raft_max_log_size + _raft_snapshot_trailing_size) * 9 / 8;
+            const uint64_t segment_size = std::max<uint64_t>(commitlog->active_config().commitlog_segment_size_in_mb, 1)
+                    * 1024 * 1024;
+            if (commitlog->disk_limit() != 0 && commitlog->disk_limit() < largest_batch + segment_size) {
+                throw std::runtime_error(fmt::format(
+                        "the commitlog holds at most {} bytes per shard, and a raft batch of a strongly "
+                        "consistent table needs up to {} bytes on top of one {}-byte segment. Raise "
+                        "commitlog_total_space_in_mb", commitlog->disk_limit(), largest_batch, segment_size));
+            }
+        }
 
         // A round names one table, and only a round naming system.raft_groups says
         // which of a group's segments are closed: a segment holding a live segment

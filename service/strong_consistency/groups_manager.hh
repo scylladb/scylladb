@@ -221,6 +221,17 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     // position to every group; see raft_commitlog::closed_up_to().
     std::optional<db::commitlog::flush_handler_anchor> _flush_handler;
 
+    // The bounds of every group's raft server. A test changes them with error
+    // injections, which start() reads before any group starts, so that the
+    // commitlog is checked against the bounds the groups run with.
+    size_t _raft_max_log_size = raft_max_log_size;
+    // Half of max_log_size: a leader's log never grows past max_log_size, so a
+    // threshold that high could be out of reach and the log never trimmed.
+    size_t _raft_snapshot_threshold_log_size = raft_max_log_size / 2;
+    size_t _raft_snapshot_trailing_size = raft_snapshot_trailing_size;
+    size_t _raft_snapshot_trailing = raft::server::configuration{}.snapshot_trailing;
+    size_t _raft_max_command_size = raft_max_command_size;
+
     // Ask table `id` to flush, in the background. `pos` only decides whether the
     // table skips the request.
     void request_flush(db::cf_id_type id, db::replay_position pos);

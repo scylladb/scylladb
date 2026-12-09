@@ -60,96 +60,16 @@ void segment_record::trim_from(const raft::index_t idx) {
     }
 }
 
-size_t max_single_entry_batch_size(size_t command_size) {
-    // Measured, not summed from field widths, so it follows the format. Size
-    // prefixes are fixed width, so one measurement of an empty command is enough.
-    static thread_local const size_t envelope = [] {
-        auto entry = seastar::make_lw_shared<const raft::log_entry>(raft::log_entry{
-                .term = raft::term_t{1},
-                .idx = raft::index_t{1},
-                .data = raft::command{},
-                .lease_time = raft::time_bounds{
-                        raft::lease_clock::time_point(std::chrono::nanoseconds(1)),
-                        raft::lease_clock::time_point(std::chrono::nanoseconds(2))}});
-        const std::vector<raft::log_entry_ptr> entries{std::move(entry)};
-        return commitlog_raft_batch_writer(raft::group_id{}, raft::index_t{0}, entries).size();
-    }();
-    return envelope + command_size;
-}
-
-void check_commitlog_can_hold_a_raft_entry(const db::commitlog& cl, size_t command_size) {
-    const auto largest_entry = max_single_entry_batch_size(command_size);
-    if (largest_entry > cl.max_record_size()) {
-        throw std::runtime_error(fmt::format(
-                "cannot start with strongly consistent tables enabled and "
-                "commitlog_segment_size_in_mb={}: one raft entry with a command of "
-                "max_command_size ({} bytes) needs {} bytes on disk, and a commitlog "
-                "entry holds at most {}. Raise the segment size or lower "
-                "max_command_size.",
-                cl.active_config().commitlog_segment_size_in_mb,
-                command_size, largest_entry, cl.max_record_size()));
-    }
-}
-
-// Write a batch whose writer the caller already built. Measuring is a full serialize
-// into a measuring stream, so a caller that had to measure the batch to decide whether
-// it fits passes the writer on rather than paying for a second pass.
-static future<db::rp_handle> add_measured_raft_batch(db::commitlog& cl, table_id table,
-        raft::group_id group_id, const raft::log_entry_ptr_list& entries,
-        const commitlog_raft_batch_writer& writer) {
-    const auto batch_size = writer.size();
-    if (batch_size > cl.max_record_size()) {
-        // See the declaration for why this is fatal.
-        on_internal_error(logger, fmt::format(
-                "raft batch of {} entries does not fit in one commitlog entry ({} > {}) for group_id={}",
-                entries.size(), batch_size, cl.max_record_size(), group_id));
-    }
-    const auto write_fn = [&writer](auto& out) {
-        return writer.write(out);
-    };
-    auto handle = co_await cl.add(table, batch_size, db::no_timeout, db::commitlog_force_sync::yes, write_fn);
-    logger.trace("wrote raft batch: group_id={}, entries=[{}, {}], size={}, rp={}",
-            group_id, entries.front()->idx, entries.back()->idx, batch_size, handle.rp());
-    co_return handle;
-}
-
 future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id table,
         raft::group_id group_id, raft::index_t commit_idx, const raft::log_entry_ptr_list& entries) {
     SCYLLA_ASSERT(!entries.empty());
-    // Awaited, not returned: the writer is a local and add_measured_raft_batch()
-    // holds a reference to it across its suspension.
     const commitlog_raft_batch_writer writer(group_id, commit_idx, entries);
-    co_return co_await add_measured_raft_batch(cl, table, group_id, entries, writer);
-}
-
-std::vector<size_t> split_raft_batch(const db::commitlog& cl, raft::group_id group_id,
-        raft::index_t commit_idx, const raft::log_entry_ptr_list& entries) {
-    const auto max_batch_size = cl.max_record_size();
-    if (commitlog_raft_batch_writer(group_id, commit_idx, entries).size() <= max_batch_size) {
-        return {entries.size()};
-    }
-    // Every size prefix in the encoding is fixed width, so a batch measures as its
-    // header plus the sum of its entries. That makes one measurement per entry
-    // enough, where measuring each candidate batch would be quadratic.
-    const raft::log_entry_ptr_list no_entries;
-    const auto header_size = commitlog_raft_batch_writer(group_id, commit_idx, no_entries).size();
-
-    std::vector<size_t> batch_ends;
-    auto current_batch_size = header_size;
-    for (size_t i = 0; i < entries.size(); ++i) {
-        const raft::log_entry_ptr_list one_entry{entries[i]};
-        const auto entry_size =
-                commitlog_raft_batch_writer(group_id, commit_idx, one_entry).size() - header_size;
-        // An entry too large on its own still goes in a batch of its own, for
-        // write_raft_batch() to reject: that is the bound the boot check covers.
-        if (current_batch_size > header_size && current_batch_size + entry_size > max_batch_size) {
-            batch_ends.push_back(i);
-            current_batch_size = header_size;
-        }
-        current_batch_size += entry_size;
-    }
-    batch_ends.push_back(entries.size());
-    return batch_ends;
+    const auto batch_size = writer.size();
+    auto handle = co_await cl.add(table, batch_size, db::no_timeout, db::commitlog_force_sync::yes,
+            std::bind_front(&commitlog_raft_batch_writer::write, &writer));
+    logger.trace("wrote raft batch: group_id={}, entries=[{}, {}], size={}, rp={}",
+            group_id, entries.front()->idx, entries.back()->idx, batch_size, handle.rp());
+    co_return handle;
 }
 
 void account_batch(std::deque<segment_record>& segment_queue, const db::cf_id_type& raft_groups_table_id,
@@ -219,34 +139,10 @@ future<> raft_commitlog::store_log_entries(const std::vector<raft::log_entry_ptr
     if (entries.empty()) {
         co_return;
     }
-    // One commitlog entry per batch. Measured here rather than inside the write, so
-    // the common batch - one that fits - is serialized once to measure and once to
-    // write, and never a third time to decide whether it needs splitting.
-    const commitlog_raft_batch_writer writer(_group_id, commit_idx, entries);
-    if (writer.size() <= _commit_log.max_record_size()) {
-        auto handle = co_await add_measured_raft_batch(
-                _commit_log, _table_id, _group_id, entries, writer);
-        account_batch(_commitlog_segment_queue, _raft_groups_table_id, std::move(handle), entries);
-        logger.trace("store_log_entries: group_id={}, entries=[{}, {}], segments={}",
-                _group_id, entries.front()->idx, entries.back()->idx,
-                _commitlog_segment_queue.size());
-        co_return;
-    }
-
-    // Too large for one commitlog entry: as many whole batches as it takes, which is
-    // also what replay's rewrite does. Splitting is what keeps a segment size too
-    // small for a whole batch a supported configuration.
-    const auto batch_ends = split_raft_batch(_commit_log, _group_id, commit_idx, entries);
-    size_t batch_begin = 0;
-    for (const auto batch_end : batch_ends) {
-        const raft::log_entry_ptr_list batch(
-                entries.begin() + batch_begin, entries.begin() + batch_end);
-        auto handle = co_await write_raft_batch(_commit_log, _table_id, _group_id, commit_idx, batch);
-        account_batch(_commitlog_segment_queue, _raft_groups_table_id, std::move(handle), batch);
-        batch_begin = batch_end;
-    }
-    logger.trace("store_log_entries: group_id={}, entries=[{}, {}], batches={}, segments={}",
-            _group_id, entries.front()->idx, entries.back()->idx, batch_ends.size(),
+    auto handle = co_await write_raft_batch(_commit_log, _table_id, _group_id, commit_idx, entries);
+    account_batch(_commitlog_segment_queue, _raft_groups_table_id, std::move(handle), entries);
+    logger.trace("store_log_entries: group_id={}, entries=[{}, {}], segments={}",
+            _group_id, entries.front()->idx, entries.back()->idx,
             _commitlog_segment_queue.size());
 }
 
