@@ -36,6 +36,8 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/core/loop.hh>
+#include <algorithm>
+#include <cmath>
 #include <ranges>
 
 static const sstring table_name = "cf";
@@ -144,6 +146,7 @@ struct test_config {
     bool stop_on_error;
     sstring timeout;
     bool bypass_cache;
+    std::optional<double> tablets_per_shard;
     std::optional<unsigned> initial_tablets;
     unsigned collection = 0;
     db::consistency_level consistency_level;
@@ -465,6 +468,9 @@ void write_json_result(std::string result_file, const test_config& cfg, const ag
     params["cpus"] = this_smp_shard_count();
     params["duration"] = cfg.duration_in_seconds;
     params["concurrency,partitions,cpus,duration"] = fmt::format("{},{},{},{}", cfg.concurrency, cfg.partitions, this_smp_shard_count(), cfg.duration_in_seconds);
+    if (cfg.tablets_per_shard) {
+        params["tablets_per_shard"] = *cfg.tablets_per_shard;
+    }
     if (cfg.initial_tablets) {
         params["initial_tablets"] = cfg.initial_tablets.value();
     }
@@ -507,6 +513,16 @@ static void set_from_cli(const char* name, app_template& app, utils::config_file
     }
 }
 
+// The tablet count for the table: \p tablets_per_shard times the shard count, rounded to the
+// nearest power of two in the logarithmic sense, since the tablet count is a power of two.
+static unsigned tablet_count_for(double tablets_per_shard) {
+    if (!(tablets_per_shard > 0)) {
+        throw std::invalid_argument(fmt::format("--initial-tablets-per-shard must be positive, got {}", tablets_per_shard));
+    }
+    const auto exponent = std::lround(std::log2(tablets_per_shard * this_smp_shard_count()));
+    return 1u << std::clamp(exponent, 0L, 31L);
+}
+
 namespace perf {
 
 int scylla_simple_query_main(int argc, char** argv) {
@@ -532,7 +548,8 @@ int scylla_simple_query_main(int argc, char** argv) {
         ("auto-compaction", bpo::value<bool>(), "run compaction during the measurement (defaults to on for --logstor, off otherwise)")
         ("strongly-consistent-tables", "use strongly consistent tables")
         ("consistency-level", bpo::value<std::string>()->default_value("QUORUM"), "consistency level used for read and write operations")
-        ("initial-tablets", bpo::value<unsigned>()->default_value(128), "initial number of tablets")
+        ("initial-tablets-per-shard", bpo::value<double>()->default_value(128),
+                "initial number of tablets per shard (the total is rounded to the nearest power of two)")
         ("sstable-summary-ratio", bpo::value<double>(), "Generate summary entry, so that summary file size / data file size ~= this ratio")
         ("sstable-format", bpo::value<std::string>(), "SSTable format name to use")
         ("flush", "flush memtables before test")
@@ -583,9 +600,14 @@ int scylla_simple_query_main(int argc, char** argv) {
             const auto logstor = app.configuration().contains("logstor");
             // Logstor is only used with tablets, and its compaction groups are the tablets of the
             // table, so a logstor run is a tablets run.
+            std::optional<double> tablets_per_shard;
+            std::optional<unsigned> initial_tablets;
             if (app.configuration().contains("tablets") || logstor) {
+                tablets_per_shard = app.configuration()["initial-tablets-per-shard"].as<double>();
+                initial_tablets = tablet_count_for(*tablets_per_shard);
+                fmt::print("initial-tablets-per-shard={} initial-tablets={}\n", *tablets_per_shard, *initial_tablets);
                 cfg.db_config->tablets_mode_for_new_keyspaces.set(db::tablets_mode_t::mode::enabled);
-                cfg.initial_tablets = app.configuration()["initial-tablets"].as<unsigned>();
+                cfg.initial_tablets = *initial_tablets;
             }
             std::vector<enum_option<db::experimental_features_t>> experimental_features;
             if (app.configuration().contains("strongly-consistent-tables")) {
@@ -611,7 +633,7 @@ int scylla_simple_query_main(int argc, char** argv) {
             if (app.configuration().contains("audit-rules")) {
                 cfg.db_config->audit_rules(audit::parse_audit_rules_from_json(app.configuration()["audit-rules"].as<std::string>()));
             }
-          return do_with_cql_env_thread([&app] (auto&& env) {
+          return do_with_cql_env_thread([&app, tablets_per_shard, initial_tablets] (auto&& env) {
             auto cfg = test_config();
             cfg.partitions = app.configuration()["partitions"].as<unsigned>();
             cfg.duration_in_seconds = app.configuration()["duration"].as<unsigned>();
@@ -630,9 +652,8 @@ int scylla_simple_query_main(int argc, char** argv) {
             if (cfg.logstor && app.configuration().contains("strongly-consistent-tables")) {
                 throw std::invalid_argument("--strongly-consistent-tables and --logstor are mutually exclusive: logstor is not supported in strongly consistent keyspaces");
             }
-            if (app.configuration().contains("tablets") || cfg.logstor) {
-                cfg.initial_tablets = app.configuration()["initial-tablets"].as<unsigned>();
-            }
+            cfg.tablets_per_shard = tablets_per_shard;
+            cfg.initial_tablets = initial_tablets;
             if (app.configuration().contains("write")) {
                 cfg.mode = test_config::run_mode::write;
             } else if (app.configuration().contains("delete")) {
