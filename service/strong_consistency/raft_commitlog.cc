@@ -7,6 +7,8 @@
  */
 
 #include <algorithm>
+#include <functional>
+#include <iterator>
 #include <seastar/core/on_internal_error.hh>
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
@@ -22,14 +24,6 @@
 namespace service::strong_consistency {
 namespace {
 seastar::logger logger("raft_commitlog");
-
-bool is_command(const raft::log_entry& e) {
-    return std::holds_alternative<raft::command>(e.data);
-}
-
-bool is_config(const raft::log_entry& e) {
-    return std::holds_alternative<raft::configuration>(e.data);
-}
 } // namespace
 
 std::optional<raft::index_t> segment_record::last_cmd() const {
@@ -60,22 +54,31 @@ void segment_record::trim_from(const raft::index_t idx) {
     }
 }
 
-future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id table,
+future<db::rp_handle> write_raft_batch(db::commitlog& cl, table_id raft_groups_table,
         raft::group_id group_id, raft::index_t commit_idx, const raft::log_entry_ptr_list& entries) {
     SCYLLA_ASSERT(!entries.empty());
     const commitlog_raft_batch_writer writer(group_id, commit_idx, entries);
     const auto batch_size = writer.size();
-    auto handle = co_await cl.add(table, batch_size, db::no_timeout, db::commitlog_force_sync::yes,
+    auto handle = co_await cl.add(raft_groups_table, batch_size, db::no_timeout, db::commitlog_force_sync::yes,
             std::bind_front(&commitlog_raft_batch_writer::write, &writer));
     logger.trace("wrote raft batch: group_id={}, entries=[{}, {}], size={}, rp={}",
             group_id, entries.front()->idx, entries.back()->idx, batch_size, handle.rp());
     co_return handle;
 }
 
-void account_batch(std::deque<segment_record>& segment_queue, const db::cf_id_type& raft_groups_table_id,
-        db::rp_handle&& handle, std::span<const raft::log_entry_ptr> entries) {
+void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& handle,
+        std::span<const raft::log_entry_ptr> entries) {
     if (entries.empty()) {
         return;
+    }
+    const raft::index_t first = entries.front()->idx;
+    while (!segment_queue.empty() && segment_queue.back().max_index >= first) {
+        auto& newest = segment_queue.back();
+        if (newest.first_index >= first) {
+            segment_queue.pop_back();
+        } else {
+            newest.trim_from(first);
+        }
     }
     // Segment ids strictly increase, so a batch either extends the newest record
     // or starts a new one. Asserted rather than assumed: the "extend" branch below
@@ -87,28 +90,27 @@ void account_batch(std::deque<segment_record>& segment_queue, const db::cf_id_ty
     }
     if (segment_queue.empty() || handle.rp().id > segment_queue.back().segment()) {
         // Built whole before it joins the queue. A throw partway through would
-        // otherwise leave a record with no pins and no terms at the front, and
+        // otherwise leave a record with no reference and no terms at the front, and
         // that record passes every release gate: the next flush round would
         // persist index 0 over the group's real descriptor.
         segment_record fresh;
-        fresh.pin_raft_groups = handle.clone(raft_groups_table_id);
-        fresh.pin_table = std::move(handle);
-        fresh.first_index = entries.front()->idx;
-        fresh.terms.push_back(raft_term_and_index{.idx = entries.front()->idx, .term = entries.front()->term});
+        fresh.ref = std::move(handle);
+        fresh.first_index = first;
+        fresh.terms.push_back(raft_term_and_index{.idx = first, .term = entries.front()->term});
         segment_queue.push_back(std::move(fresh));
     }
-    // If the batch landed in the same segment, the record and its pins already
-    // exist and this batch's own handle is dropped.
+    // If the batch landed in the same segment, the record already holds the
+    // segment and this batch's own handle is dropped.
     auto& record = segment_queue.back();
     record.max_index = entries.back()->idx;
     for (const auto& entry : entries) {
         if (record.terms.back().term != entry->term) {
             record.terms.push_back(raft_term_and_index{.idx = entry->idx, .term = entry->term});
         }
-        if (is_config(*entry)) {
-            record.configs.emplace_back(entry->idx, std::get<raft::configuration>(entry->data));
+        if (const auto* config = std::get_if<raft::configuration>(&entry->data)) {
+            record.configs.emplace_back(entry->idx, *config);
         }
-        if (!is_command(*entry)) {
+        if (!std::holds_alternative<raft::command>(entry->data)) {
             record.noncmd_indexes.push_back(entry->idx);
         }
     }
@@ -120,10 +122,9 @@ raft_commitlog::raft_commitlog(raft::group_id group_id, db::commitlog& commit_lo
     , _table_id(target_table_id)
     , _raft_groups_table_id(raft_groups_table_id)
     , _commit_log(commit_log)
-    , _commitlog_segment_queue(std::move(replayed_data.records))
     , _replayed_entries(std::move(replayed_data.entries)) {
-    logger.debug("raft_commitlog group_id={}: replayed_entries={}, seeded_records={}",
-            _group_id, _replayed_entries.size(), _commitlog_segment_queue.size());
+    account_batch(_commitlog_segment_queue, std::move(replayed_data.ref), _replayed_entries);
+    logger.debug("raft_commitlog group_id={}: replayed_entries={}", _group_id, _replayed_entries.size());
 }
 
 raft_commitlog::~raft_commitlog() {
@@ -139,66 +140,39 @@ future<> raft_commitlog::store_log_entries(const std::vector<raft::log_entry_ptr
     if (entries.empty()) {
         co_return;
     }
-    auto handle = co_await write_raft_batch(_commit_log, _table_id, _group_id, commit_idx, entries);
-    account_batch(_commitlog_segment_queue, _raft_groups_table_id, std::move(handle), entries);
+    auto handle = co_await write_raft_batch(_commit_log, _raft_groups_table_id, _group_id, commit_idx, entries);
+    // No preemption from here on: a release between the write and the accounting
+    // would see a queue that does not hold the batch yet.
+    account_batch(_commitlog_segment_queue, std::move(handle), entries);
     logger.trace("store_log_entries: group_id={}, entries=[{}, {}], segments={}",
             _group_id, entries.front()->idx, entries.back()->idx,
             _commitlog_segment_queue.size());
 }
 
-void raft_commitlog::truncate_log(const raft::index_t idx) {
-    logger.debug("truncate_log: group_id={}, idx={}", _group_id, idx);
-    // Raft calls this right before appending the conflicting entries, so the
-    // copies being discarded are the current ones for their indexes.
-    while (!_commitlog_segment_queue.empty() && _commitlog_segment_queue.back().first_index >= idx) {
-        auto& record = _commitlog_segment_queue.back();
-        _truncations.push_back(truncation_record{
-                .segment = record.segment(), .from = record.first_index, .to = record.max_index});
-        _commitlog_segment_queue.pop_back();
+const db::rp_handle& raft_commitlog::front_ref(raft::index_t idx) const {
+    if (_commitlog_segment_queue.empty()) {
+        on_internal_error(logger, fmt::format("no record holds idx={} for group_id={}: the queue is empty",
+                idx, _group_id));
     }
-    if (!_commitlog_segment_queue.empty() && _commitlog_segment_queue.back().max_index >= idx) {
-        auto& record = _commitlog_segment_queue.back();
-        _truncations.push_back(truncation_record{
-                .segment = record.segment(), .from = idx, .to = record.max_index});
-        record.trim_from(idx);
+    const auto& front = _commitlog_segment_queue.front();
+    if (idx < front.first_index || idx > front.max_index) {
+        on_internal_error(logger, fmt::format(
+                "idx={} is outside the front record [{}, {}] for group_id={} (segments={})",
+                idx, front.first_index, front.max_index, _group_id, _commitlog_segment_queue.size()));
     }
+    return front.ref;
 }
 
-const db::rp_handle& raft_commitlog::pin_table(raft::index_t idx) {
-    // The index is usually in the front record: records cover ascending disjoint
-    // ranges and commands apply in index order. A release whose descriptor write
-    // threw leaves its record at the front for a retry, and maybe_release() swallows
-    // the throw, so the applier reaches the next record's commands with the front
-    // record still queued.
-    const auto record_it = std::ranges::find_if(_commitlog_segment_queue,
-            [idx](const segment_record& record) {
-                return record.first_index <= idx && idx <= record.max_index;
-            });
-    if (record_it == _commitlog_segment_queue.end()) {
-        on_internal_error(logger, fmt::format("no record holds idx={} for group_id={} (segments={})",
-                idx, _group_id, _commitlog_segment_queue.size()));
-    }
-    if (record_it != _commitlog_segment_queue.begin()) {
-        // Releases are front-first, so a front record the applier has already passed
-        // holds up every record behind it. The warn is the only sign when the release
-        // gate stays shut for a reason that throws nothing.
-        logger.log(log_level::warn, _pin_past_front_rate_limit,
-                "group_id={}: idx={} is held behind an unreleased front record (segments={})",
-                _group_id, idx, _commitlog_segment_queue.size());
-    }
-    return record_it->pin_table;
+db::rp_handle raft_commitlog::pin_target_table_for_apply(raft::index_t idx) const {
+    return front_ref(idx).clone(_table_id);
 }
 
-db::rp_handle raft_commitlog::pin_target_table_for_apply(raft::index_t idx) {
-    return pin_table(idx).clone(_table_id);
-}
-
-db::rp_handle raft_commitlog::pin_raft_groups_for_apply(raft::index_t idx) {
-    return pin_table(idx).clone(_raft_groups_table_id);
+db::rp_handle raft_commitlog::pin_raft_groups_for_apply(raft::index_t idx) const {
+    return front_ref(idx).clone(_raft_groups_table_id);
 }
 
 void raft_commitlog::mark_segment_closed(db::replay_position pos) {
-    _reported_up_to = std::max(_reported_up_to, pos);
+    _closed_up_to = std::max(_closed_up_to, pos);
 }
 
 segment_record* raft_commitlog::front_releasable(raft::index_t commit_idx, raft::index_t apply_idx) {
@@ -206,13 +180,13 @@ segment_record* raft_commitlog::front_releasable(raft::index_t commit_idx, raft:
         return nullptr;
     }
     auto& record = _commitlog_segment_queue.front();
-    // A record is final once no more of this group's entries can land in its
-    // segment: a later record in the queue means a newer segment was allocated.
+    // A segment is closed once no more entries can land in it. A later record in
+    // the queue means a newer segment was allocated, and segments never reopen.
     // The last record has no successor and relies on the flush rounds, which name
-    // only closed segments (see closed_up_to()).
-    const bool is_final = _commitlog_segment_queue.size() > 1
-            || record.pin_table.rp() <= closed_up_to();
-    if (!is_final || record.max_index > commit_idx) {
+    // only closed segments.
+    const bool is_closed = _commitlog_segment_queue.size() > 1
+            || record.segment() <= _closed_up_to.id;
+    if (!is_closed || record.max_index > commit_idx) {
         return nullptr;
     }
     if (const auto last_cmd = record.last_cmd(); last_cmd && *last_cmd > apply_idx) {
@@ -225,45 +199,17 @@ void raft_commitlog::pop_released() {
     _commitlog_segment_queue.pop_front();
 }
 
-void raft_commitlog::purge_stale_truncations() {
-    const db::segment_id_type oldest_segment = _commit_log.min_position().id;
-    // The list is not sorted by segment (see _truncations), so a stale record can
-    // sit after a live one.
-    std::erase_if(_truncations, [oldest_segment](const truncation_record& t) {
-        return t.segment < oldest_segment;
-    });
-}
-
-std::optional<db::replay_position> raft_commitlog::flush_position_for_release_all() const {
-    const db::replay_position reported = closed_up_to();
-    std::optional<db::segment_id_type> newest;
-    // Oldest first, and segment ids increase, so the last match is the newest.
-    for (const auto& record : _commitlog_segment_queue) {
-        // With no command, apply() got no reference into this segment, so the
-        // tablet table holds nothing there.
-        if (record.last_cmd() && record.pin_table.rp() <= reported) {
-            newest = record.segment();
-        }
-    }
-    if (!newest) {
-        return std::nullopt;
-    }
-    // The start of the segment after the newest match, so it is above everything
-    // written in any of them.
-    return db::replay_position(*newest + 1, 0);
-}
-
 void raft_commitlog::release_all() {
     // Destroying the handles decrements the segments' use counts, and the emptied
     // queue leaves the destructor nothing to detach.
     const auto released = _commitlog_segment_queue.size();
     _commitlog_segment_queue.clear();
-    _truncations.clear();
     logger.debug("released the references of {} records for group_id={}", released, _group_id);
 }
 
 raft::log_entries raft_commitlog::load_log() {
-    return std::move(_replayed_entries);
+    auto entries = std::exchange(_replayed_entries, {});
+    return raft::log_entries(std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.end()));
 }
 
 } // namespace service::strong_consistency
