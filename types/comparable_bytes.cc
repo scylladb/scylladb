@@ -318,16 +318,24 @@ uint64_t decode_varint_length(managed_bytes_view& src, int64_t sign_mask) {
 //    2^32          as F900000000
 //    2^56-1        as FEFFFFFFFFFFFFFF
 //    2^56          as FF000100000000000000
-static void encode_varint_type(managed_bytes_view& serialized_bytes_view, bytes_ostream& out) {
+static void encode_varint_type(managed_bytes_view& serialized_bytes_view, bytes_ostream& out, canonical_nans_and_varints canonical) {
     if (serialized_bytes_view.empty()) {
         throw_with_backtrace<marshal_exception>("encode_varint_type - empty varint");
     }
     // Peek first byte
     uint8_t first_byte = static_cast<uint8_t>(serialized_bytes_view[0]);
     const int64_t sign_mask = first_byte < 0x80 ? 0 : -1;
-    // Discard first byte if it is a sign only byte
-    if (first_byte == uint8_t(sign_mask & 0xFF)) {
+    // Discard the leading sign only bytes, like Cassandra does. The serializer writes at most
+    // one of them, but a varint sent by a client or made by blobAsVarint() can have any number
+    // of them. They don't change the number, so they must not change its encoding, and in
+    // particular its length.
+    // The old encoding (canonical_nans_and_varints::no) discards only the first of them.
+    const auto sign_only_byte = uint8_t(sign_mask & 0xFF);
+    while (!serialized_bytes_view.empty() && static_cast<uint8_t>(serialized_bytes_view[0]) == sign_only_byte) {
         serialized_bytes_view.remove_prefix(1);
+        if (!canonical) {
+            break;
+        }
     }
 
     const size_t serialized_bytes_size = serialized_bytes_view.size_bytes();
@@ -1246,7 +1254,7 @@ struct to_comparable_bytes_visitor {
 
     // Encode variable length integers
     void operator()(const varint_type_impl&) {
-        encode_varint_type(serialized_bytes_view, out);
+        encode_varint_type(serialized_bytes_view, out, canonical);
     }
 
     // Encoding for float and double
