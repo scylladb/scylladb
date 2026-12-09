@@ -1191,6 +1191,9 @@ private:
 
     future<> clear_inactive_reads_for_tablet(database& db, storage_group& sg);
     future<> truncate_locally(database& db, locator::tablet_id tid);
+    future<> replace_data_locally(database& db, locator::tablet_id tid, std::vector<sstables::shared_sstable> new_sstables,
+            noncopyable_function<future<> (const std::vector<sstables::shared_sstable>&)> update_snapshot_on_disk,
+            noncopyable_function<void () noexcept> update_snapshot_in_memory);
     future<> stop_compaction_groups(storage_group& sg);
     future<> cleanup_compaction_groups(db::system_keyspace& sys_ks, locator::tablet_id tid, storage_group& sg);
 public:
@@ -1212,10 +1215,29 @@ public:
     // is written: commitlog replay applies the group's entries in Raft log order, the truncate
     // among them, so the truncate drops again what replay applied ahead of it
     future<> truncate_tablet_locally(database& db, raft::group_id gid);
+    // Replaces all the data of the tablet which the given raft group of a strongly consistent
+    // table serves with `new_sstables`, which are sealed, owned by this shard and not in the
+    // table. A read sees all of the old data or all of the new. The caller keeps writes out of
+    // the tablet for the whole call, and nothing else may add sstables to it. Fails if this
+    // shard holds no data of the group, if the group is a child of a resize which is not
+    // finalized, or if the tablet is being split.
+    //
+    // `update_snapshot_on_disk` is called with the tablet's sstables once its memtables are
+    // flushed and before the sstables are swapped. The caller makes its snapshot on disk the
+    // new one there, and records these sstables as replaced. If it fails, the tablet keeps
+    // its data. Once it has returned the swap is retried until it is done. A failure which
+    // is returned after that is one of cleaning up the old sstables, and the tablet has the
+    // new data.
+    //
+    // `update_snapshot_in_memory` is called in the same step in which the sstables are
+    // swapped in memory, for what the caller keeps in memory of its snapshot.
+    future<> replace_tablet_data_locally(database& db, raft::group_id gid, std::vector<sstables::shared_sstable> new_sstables,
+            noncopyable_function<future<> (const std::vector<sstables::shared_sstable>&)> update_snapshot_on_disk,
+            noncopyable_function<void () noexcept> update_snapshot_in_memory = {});
 private:
     struct captured_sstables;
     class tablet_truncater;
-    future<std::vector<compaction::compaction_reenabler>> disable_tablet_compaction(const utils::small_vector<compaction_group_ptr, 3>& cgs);
+    future<std::vector<compaction::compaction_reenabler>> disable_tablet_compaction(const utils::small_vector<compaction_group_ptr, 3>& cgs, sstring reason);
     // Removes the captured sstables from the backlog tracker and the cleanup state.
     void forget_swapped_out_sstables(const utils::small_vector<compaction_group_ptr, 3>& cgs, const std::vector<captured_sstables>& captured);
     // Waits for the reads which are in progress and evicts the readers which paged reads

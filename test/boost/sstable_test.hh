@@ -66,6 +66,14 @@ public:
         return cf.truncate_locally(db, tid);
     }
 
+    // Like table::replace_tablet_data_locally(), for a tablet of any table.
+    static future<> replace_tablet_data_locally(replica::column_family& cf, replica::database& db, locator::tablet_id tid,
+            std::vector<sstables::shared_sstable> new_sstables,
+            noncopyable_function<future<> (const std::vector<sstables::shared_sstable>&)> update_snapshot_on_disk,
+            noncopyable_function<void () noexcept> update_snapshot_in_memory = {}) {
+        return cf.replace_data_locally(db, tid, std::move(new_sstables), std::move(update_snapshot_on_disk), std::move(update_snapshot_in_memory));
+    }
+
     // Like table::rotate_memtables(), for a tablet of any table.
     static void rotate_memtables(replica::column_family& cf, locator::tablet_id tid) {
         utils::chunked_vector<replica::storage_group_ptr> sgs;
