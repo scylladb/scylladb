@@ -2453,7 +2453,7 @@ schema_ptr create_table_from_mutations(const schema_ctxt& ctxt, schema_mutations
         for (auto& s : *flags) {
             if (s == "super") {
                 // cf = cf_type::super;
-                fail(unimplemented::cause::SUPER);
+                throw std::runtime_error(format("Table {}.{} is a super column family, which is not supported", ks_name, cf_name));
             } else if (s == "dense") {
                 is_dense = true;
             } else if (s == "compound") {
