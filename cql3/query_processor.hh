@@ -31,7 +31,6 @@
 #include "transport/messages/result_message_base.hh"
 #include "service/client_state.hh"
 #include "service/query_state.hh"
-#include "vector_search/vector_store_client.hh"
 #include "utils/assert.hh"
 #include "utils/observable.hh"
 #include "utils/rolling_max_tracker.hh"
@@ -52,6 +51,7 @@ namespace query {
 struct mapreduce_request;
 struct mapreduce_result;
 }
+namespace vector_search { class vector_store_client; }
 namespace service {
 class storage_service;
 class migration_manager;

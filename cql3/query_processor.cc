@@ -39,6 +39,7 @@
 #include "service/migration_manager.hh"
 #include "utils/labels.hh"
 #include "audit/audit.hh"
+#include "vector_search/vector_store_client.hh"
 
 namespace cql3 {
 
