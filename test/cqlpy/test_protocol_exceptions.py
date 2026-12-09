@@ -12,9 +12,10 @@ import requests
 import socket
 import struct
 from unittest import mock
+from test.cqlpy import cql_frames
 from test.cqlpy import nodetool
 from test.cqlpy.cql_frames import recv_frame, send_frame
-from test.cqlpy.util import cql_session
+from test.cqlpy.util import cql_session, new_test_table
 from test.pylib.skip_types import skip_env
 
 def get_protocol_error_metrics(host) -> int:
@@ -371,3 +372,38 @@ def test_supported_includes_host_id(scylla_only, no_ssl, cql, host, request):
             pass
 
     assert captured_supported["SCYLLA_HOST_ID"] == [expected_host_id]
+
+PROTOCOL_ERROR = 0x000A
+PARTITION_START = 0
+CLUSTERED = 2
+
+# A paging state for partition p = 0 that ends at the given position, laid out
+# as in idl/paging_state.idl.hh. The fields after the position are left out.
+def _paging_state(region=CLUSTERED, weight=0, c=None):
+    def key(value):
+        return struct.pack("<III", 16, 1, 4) + struct.pack(">i", value)  # size, one 4-byte component
+    fields = key(0)
+    fields += b"\x00" if c is None else b"\x01" + key(c)
+    fields += struct.pack("<I", 100)  # rows remaining
+    fields += bytes(16 + 4 + 1 + 12)  # no query id, last replicas, read repair decision or rows fetched
+    fields += struct.pack("<bB", weight, region)
+    return struct.pack("<iI", 0, 4 + len(fields)) + fields  # format version, size
+
+@pytest.fixture(scope="module")
+def select_partition(cql, test_keyspace):
+    with new_test_table(cql, test_keyspace, "p int, c int, PRIMARY KEY (p, c)") as table:
+        yield cql.prepare(f"SELECT * FROM {table} WHERE p = ?").query_id
+
+# Reproduces SCYLLADB-3884.
+@pytest.mark.parametrize("position", [
+    pytest.param(dict(), id="clustered_without_key"),
+    pytest.param(dict(region=200), id="unknown_region"),
+    pytest.param(dict(c=1, weight=77), id="unknown_weight"),
+    pytest.param(dict(c=1, region=PARTITION_START), id="partition_start_with_key"),
+])
+def test_paging_state_invalid_position(scylla_only, no_ssl, request, host, select_partition, position):
+    with cql_frames.connection(host, int(request.config.getoption("--port"))) as sock:
+        response = cql_frames.execute(sock, select_partition, [0], page_size=100, paging_state=_paging_state(**position))
+    assert response.opcode == cql_frames.ERROR
+    assert response.body.read_int() == PROTOCOL_ERROR
+    assert response.body.read_string() == "Invalid position in the paging state"
