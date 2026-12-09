@@ -988,13 +988,26 @@ compaction_manager::stop_and_disable_compaction_no_wait(compaction_group_view& t
 future<compaction_reenabler>
 compaction_manager::stop_and_disable_compaction(sstring reason, compaction_group_view& t) {
     compaction_reenabler cre(*this, t);
+    if (_state != state::stopped) {
+        // A capture registers its task before it releases sstable_set_lock, see "Capturing
+        // sstables for a maintenance operation" in compaction_state.hh. Wait for an ongoing
+        // capture, so its task is stopped below too. Signal the tasks first, as one of them
+        // may hold the lock until it is stopped.
+        auto tasks = _tasks
+                | std::views::filter([&t] (const auto& task) { return task.compacting_table() == &t; })
+                | std::views::transform([] (auto& task) { return task.shared_from_this(); })
+                | std::ranges::to<std::vector<shared_ptr<compaction_task_executor>>>();
+        stop_tasks(tasks, reason);
+        auto& cs = get_compaction_state(&t);
+        auto units = co_await get_units(cs.sstable_set_lock, 1);
+    }
     co_await stop_ongoing_compactions(std::move(reason), &t);
     co_return cre;
 }
 
 future<>
 compaction_manager::run_with_compaction_disabled(compaction_group_view& t, std::function<future<> ()> func, sstring reason) {
-    compaction_reenabler cre = co_await stop_and_disable_compaction(std::move(reason), t);
+    compaction_reenabler cre = co_await stop_and_disable_compaction(reason, t);
 
     // Hold sstable_set_lock while running the function (which typically captures
     // sstables and registers them as compacting).  This serializes with
@@ -2726,13 +2739,15 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_tas
     // must ensure that all sstables created before we run are included
     // in the re-write, we need to barrier out any previously running
     // compaction.
-    std::vector<sstables::shared_sstable> sstables;
-    compacting_sstable_registration compacting(*this, get_compaction_state(&t));
-    co_await run_with_compaction_disabled(t, [&sstables, &compacting, get_func = std::move(get_func)] () -> future<> {
+    std::optional<registered_task> task;
+    co_await run_with_compaction_disabled(t, [&] () -> future<> {
         // Getting sstables and registering them as compacting must be atomic, to avoid a race condition where
         // regular compaction runs in between and picks the same files.
-        sstables = co_await get_func();
-        compacting.register_compacting(sstables);
+        auto sstables = co_await get_func();
+        if (sstables.empty()) {
+            co_return;
+        }
+        compacting_sstable_registration compacting(*this, get_compaction_state(&t), sstables);
 
         // sort sstables by size in descending order, such that the smallest files will be rewritten first
         // (as sstable to be rewritten is popped off from the back of container), so rewrite will have higher
@@ -2740,11 +2755,14 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_tas
         std::sort(sstables.begin(), sstables.end(), [](sstables::shared_sstable& a, sstables::shared_sstable& b) {
             return a->data_size() > b->data_size();
         });
-    }, std::move(reason));
-    if (sstables.empty()) {
+        // Registered before releasing sstable_set_lock, so a stopper sees it.
+        task.emplace(register_task<TaskType>(do_throw_if_stopping, &t, std::move(options), std::move(owned_ranges_ptr), std::move(sstables),
+                std::move(compacting), std::forward<Args>(args)...));
+    }, reason);
+    if (!task) {
         co_return std::nullopt;
     }
-    co_return co_await perform_compaction<TaskType>(std::move(params), do_throw_if_stopping, info, &t, std::move(options), std::move(owned_ranges_ptr), std::move(sstables), std::move(compacting), std::forward<Args>(args)...);
+    co_return co_await perform_compaction(std::move(*task), std::move(params), info);
 }
 
 future<compaction_manager::compaction_stats_opt>
@@ -2776,24 +2794,29 @@ compaction_manager::rewrite_sstables_component(compaction_group_view& t,
     //      cross-CG routing mismatch), and
     //   2) no other operation can move them to a different CG or pick them up
     //      for a different compaction while the rewrite is in flight.
-    std::vector<sstables::shared_sstable> sstables;
-    compacting_sstable_registration compacting(*this, get_compaction_state(&t));
-    co_await run_with_compaction_disabled(t, [&t, &sstables, &compacting, &filter] () -> future<> {
+    std::optional<registered_task> task;
+    co_await run_with_compaction_disabled(t, [&] () -> future<> {
+        std::vector<sstables::shared_sstable> sstables;
         auto candidates = co_await get_all_sstables(t);
         for (auto& sst : candidates) {
             if (filter(sst)) {
                 sstables.push_back(sst);
             }
         }
-        compacting.register_compacting(sstables);
+        if (sstables.empty()) {
+            co_return;
+        }
+        compacting_sstable_registration compacting(*this, get_compaction_state(&t), sstables);
+        // Registered before releasing sstable_set_lock, so a stopper sees it.
+        task.emplace(register_task<rewrite_sstables_component_compaction_task_executor>(throw_if_stopping::no, &t,
+                std::move(options), std::move(sstables), std::move(compacting), rewritten_sstables));
     }, "component_rewrite");
 
-    if (sstables.empty()) {
+    if (!task) {
         co_return std::nullopt;
     }
 
-    co_return co_await perform_compaction<rewrite_sstables_component_compaction_task_executor>({.type = "sstables compaction", .entity = "component_rewrite"}, throw_if_stopping::no, info, &t,
-        std::move(options), std::move(sstables), std::move(compacting), rewritten_sstables);
+    co_return co_await perform_compaction(std::move(*task), {.type = "sstables compaction", .entity = "component_rewrite"}, info);
 }
 
 class validate_sstables_compaction_task_executor : public sstables_task_executor {
@@ -2897,19 +2920,23 @@ future<compaction_manager::compaction_stats_opt> compaction_manager::perform_sst
 
     // Collect and register all sstables as compacting while compaction is disabled, to avoid a race condition where
     // regular compaction runs in between and picks the same files.
-    std::vector<sstables::shared_sstable> all_sstables;
-    compacting_sstable_registration compacting(*this, get_compaction_state(&t));
-    co_await run_with_compaction_disabled(t, [&all_sstables, &compacting, &t] () -> future<> {
+    std::optional<registered_task> task;
+    co_await run_with_compaction_disabled(t, [&] () -> future<> {
         // All sstables must be included.
-        all_sstables = co_await get_all_sstables(t);
-        compacting.register_compacting(all_sstables);
+        auto all_sstables = co_await get_all_sstables(t);
+        if (all_sstables.empty()) {
+            co_return;
+        }
+        compacting_sstable_registration compacting(*this, get_compaction_state(&t), all_sstables);
+        // Registered before releasing sstable_set_lock, so a stopper sees it.
+        task.emplace(register_task<validate_sstables_compaction_task_executor>(throw_if_stopping::no, &t, std::move(all_sstables), quarantine_sstables,
+                std::move(compacting)));
     }, "disabling compaction to run scrub validate");
-    if (all_sstables.empty()) {
+    if (!task) {
         co_return compaction_stats_opt{};
     }
 
-    co_return co_await perform_compaction<validate_sstables_compaction_task_executor>({.type = "sstables compaction"}, throw_if_stopping::no, info, &t, std::move(all_sstables), quarantine_sstables,
-        std::move(compacting));
+    co_return co_await perform_compaction(std::move(*task), {.type = "sstables compaction"}, info);
 }
 
 class cleanup_sstables_compaction_task_executor : public compaction_task_executor {
