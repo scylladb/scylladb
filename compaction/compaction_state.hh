@@ -67,6 +67,16 @@ namespace compaction {
 // Lock ordering (when both are acquired):
 //    lock -> sstable_set_lock
 //
+// Capturing sstables for a maintenance operation
+// ==============================================
+//
+// Upgrade, scrub, cleanup, split and component rewrite capture the sstables of
+// the view in run_with_compaction_disabled(), under sstable_set_lock: they pick
+// the sstables, register them as compacting and register their task in the
+// manager, which starts it once the capture released compaction. Anything that
+// stops the tasks of the view first waits for sstable_set_lock, so an ongoing
+// capture is either finished, and its task is stopped, or starts after the stop.
+//
 struct compaction_state {
 private:
     // Used both by compaction tasks that refer to the compaction_state
