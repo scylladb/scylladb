@@ -77,6 +77,17 @@ namespace compaction {
 // stops the tasks of the view first waits for sstable_set_lock, so an ongoing
 // capture is either finished, and its task is stopped, or starts after the stop.
 //
+// Captures are serialized by run_with_compaction_disabled_lock, which a capture
+// holds from before its stop until it registered its task. So the stop of a
+// capture always sees the tasks of the captures before it, and two of them
+// never hold the same sstables. sstable_set_lock can't be held over the stop
+// instead: a stopped task may need it to finish, e.g. in its replacer. Tasks
+// never take run_with_compaction_disabled_lock, so waiting for them while holding
+// it is safe.
+//
+// Lock ordering (when both are acquired):
+//    run_with_compaction_disabled_lock -> sstable_set_lock
+//
 struct compaction_state {
 private:
     // Used both by compaction tasks that refer to the compaction_state
@@ -102,6 +113,10 @@ public:
     // (snapshot + filter + registration) against sstable set mutations
     // (on_compaction_completion which moves sstables between groups/views).
     seastar::semaphore sstable_set_lock{1};
+
+    // Only taken by run_with_compaction_disabled(): serializes the functions running under it,
+    // together with its stop, see "Capturing sstables for a maintenance operation" above.
+    seastar::semaphore run_with_compaction_disabled_lock{1};
 
     // Compations like major need to work on all sstables in the unrepaired
     // set, no matter if the sstable is being repaired or not. The

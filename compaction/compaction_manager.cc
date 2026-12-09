@@ -1007,13 +1007,15 @@ compaction_manager::stop_and_disable_compaction(sstring reason, compaction_group
 
 future<>
 compaction_manager::run_with_compaction_disabled(compaction_group_view& t, std::function<future<> ()> func, sstring reason) {
+    // Keeps other captures out from before the stop until after func(), see run_with_compaction_disabled_lock.
+    auto& cs = get_compaction_state(&t);
+    auto run_units = co_await get_units(cs.run_with_compaction_disabled_lock, 1);
     compaction_reenabler cre = co_await stop_and_disable_compaction(reason, t);
 
     // Hold sstable_set_lock while running the function (which typically captures
     // sstables and registers them as compacting).  This serializes with
     // concurrent replacers that mutate the sstable set, preventing them from
     // making the captured snapshot stale.
-    auto& cs = get_compaction_state(&t);
     auto units = co_await get_units(cs.sstable_set_lock, 1);
     co_await func();
 }
