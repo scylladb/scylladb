@@ -350,8 +350,7 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
     }
 
     auto storage = std::make_unique<raft_groups_storage>(_qp, _db, group_id, my_id, this_shard_id(),
-        *commitlog, tablet.table, std::move(replayed_data),
-        [this](db::cf_id_type id, db::replay_position pos) { request_flush(id, pos); });
+        *commitlog, tablet.table, std::move(replayed_data));
 
     auto state_machine = make_state_machine(tablet, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
 
@@ -463,20 +462,6 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
     // a destroyed persistence dangles in the flush handler.
     if (auto it = _raft_groups.find(group_id); it != _raft_groups.end()) {
         it->second.storage = &persistence_ref;
-        // The commitlog calls a flush handler only for closures after it is
-        // registered (see add_flush_handler). Replay runs before groups_manager
-        // exists, so a segment holding the replayed tail can already have been
-        // reported closed with nobody listening, and that report never repeats.
-        // Catch up once here.
-        try {
-            persistence_ref.maybe_release();
-        } catch (...) {
-            // A failed release leaves the record and its references in place, so
-            // the next commit, apply or flush round retries it. An escaped throw
-            // abandons a group whose server is already running.
-            logger.warn("group_id={}: releasing at startup failed: {}",
-                    group_id, std::current_exception());
-        }
     }
 }
 
@@ -511,9 +496,11 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
                 utils::wait_for_message(std::chrono::minutes(1)));
 
         // The server is aborted, so nothing can append to this group any more,
-        // which release_all() requires. Clearing the pointer keeps the flush
-        // handler out of the persistence before the raft::server that owns it
-        // destroys it below.
+        // which release_all() requires. Without release_all() the references are
+        // not dropped when the persistence is destroyed below: its destructor
+        // detaches them, so the segments stay on disk and the next start replays
+        // the group's log. Clearing the pointer keeps the flush handler out of the
+        // persistence before the raft::server that owns it destroys it.
         if (state.storage) {
             if (reason == group_deletion_reason::tablet_left) {
                 state.storage->release_all();
@@ -1605,28 +1592,33 @@ future<> groups_manager::start() {
         // A round names one table, and only a round naming system.raft_groups says
         // which of a group's segments are closed: a segment holding a live segment
         // record is dirty under system.raft_groups because of the record's own
-        // reference (see segment_record::pin_raft_groups). A round naming the
-        // tablet's table says nothing, since a segment can hold raft entries the
-        // tablet's table has nothing in.
-        const db::cf_id_type raft_groups_id = db::system_keyspace::raft_groups()->id();
+        // reference (see segment_record::ref). A round naming the tablet's table says
+        // nothing, since a segment can hold raft entries the tablet's table has
+        // nothing in.
         _flush_handler.emplace(commitlog->add_flush_handler(
-                [this, raft_groups_id](db::cf_id_type id, db::replay_position pos) {
-            if (id != raft_groups_id) {
+                [this, raft_groups = db::system_keyspace::raft_groups()](db::cf_id_type id, db::replay_position pos) {
+            if (id != raft_groups->id()) {
                 return;
             }
+
             for (auto& [group_id, state] : _raft_groups) {
-                if (!state.storage) {
-                    continue;
-                }
-                // The commitlog catches a throw out of the handler, so an escaped
-                // failure in one group skips every group after it this round.
-                try {
+                if (state.storage) {
                     state.storage->mark_segment_closed(pos);
-                } catch (...) {
-                    logger.warn("group_id={}: releasing on a flush round failed: {}",
-                            group_id, std::current_exception());
                 }
             }
+
+            // The releases above move segment references at or below pos into the
+            // system.raft_groups memtable. The commitlog calls its flush handlers in
+            // no fixed order, so the database's handler may have run first, found
+            // nothing at or below pos and skipped the flush, leaving the segments to
+            // the next round. This call adds no work otherwise. It returns at once if
+            // the memtable holds nothing at or below pos. If the database's handler
+            // requested a flush in this round, the call joins it: a round calls the
+            // handlers without yielding, and memtable_list::flush() hands every
+            // request the same flush until it switches the memtable.
+            (void)raft_groups->table().flush_memtables(pos).handle_exception([pos](std::exception_ptr e) {
+                logger.error("failed to flush system.raft_groups up to {}: {:t}", pos, e);
+            });
         }));
     }
 
@@ -1706,21 +1698,6 @@ future<> groups_manager::stepdown_leaders() {
 
     logger.info("stepdown_leaders(): transferred leadership for {} raft group(s)",
         transferred);
-}
-
-void groups_manager::request_flush(db::cf_id_type id, db::replay_position pos) {
-    auto table = _db.get_tables_metadata().get_table_if_exists(id);
-    if (!table) {
-        // Dropped, so there is nothing to seal. The database's flush handler
-        // frees what the segments still count for a dropped id.
-        return;
-    }
-    // In the background. The continuation holds the table and captures nothing of
-    // groups_manager's, so neither this groups_manager nor the table need outlive it.
-    auto flushed = table->flush_memtables(pos);
-    (void)flushed.handle_exception([table = std::move(table), id, pos](std::exception_ptr error) {
-        logger.warn("flush request for table {} at {} failed: {}", id, pos, error);
-    });
 }
 
 future<> groups_manager::stop_all_shards() {

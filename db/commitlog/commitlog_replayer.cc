@@ -267,17 +267,18 @@ future<> db::commitlog_replayer::impl::process(
             }
             // One raft batch: its entries, and how far the group had committed
             // when it was written.
-            const auto& batch = std::get<raft_commitlog_batch>(read_entry);
+            auto batch = std::get<raft_commitlog_batch>(std::move(cer).entry().item);
+            const auto group_id = batch.group_id;
             SCYLLA_ASSERT(_raft_buffer);
             rlogger.debug("Adding raft batch for group {} at {} to replay buffer: {} entries, commit_idx {}",
-                    batch.group_id, rp, batch.entries.size(), batch.commit_idx);
+                    group_id, rp, batch.entries.size(), batch.commit_idx);
             // Everything for this batch is decided as it arrives: see
             // raft_commitlog_replay_buffer.
             try {
                 auto& raft_buffer = _raft_buffer->local();
-                const auto* hosted = raft_buffer.find_hosted_group(batch.group_id);
+                const auto* hosted = raft_buffer.find_hosted_group(group_id);
                 if (!hosted) {
-                    rlogger.debug("raft batch at {}: group {} is not hosted by this shard. skipping", rp, batch.group_id);
+                    rlogger.debug("raft batch at {}: group {} is not hosted by this shard. skipping", rp, group_id);
                     co_return;
                 }
                 // The tablet's commitlog cleanup record, as for a mutation below: a
@@ -286,13 +287,13 @@ future<> db::commitlog_replayer::impl::process(
                 // only writer of such a record for a strongly consistent table.
                 if (rp <= token_min_pos(hosted->tablet.table, rp.shard_id(), hosted->last_token)) {
                     rlogger.debug("raft batch at {}: group {} wrote it before tablet {} was last cleaned up. skipping",
-                            rp, batch.group_id, hosted->tablet);
+                            rp, group_id, hosted->tablet);
                     co_return;
                 }
-                co_await raft_buffer.add_batch(batch.group_id, *hosted, rp.id, batch.commit_idx, batch.entries);
+                co_await raft_buffer.add_batch(std::move(batch), *hosted);
             } catch (...) {
                 std::throw_with_nested(raft_replay_error(fmt::format(
-                        "failed to replay raft batch for group {} at {}", batch.group_id, rp)));
+                        "failed to replay raft batch for group {} at {}", group_id, rp)));
             }
             co_return;
         } else if (std::holds_alternative<mutation_entry>(read_entry)) {
@@ -409,7 +410,7 @@ future<> db::commitlog_replayer::impl::process(
         throw;
     } catch (raft_replay_error&) {
         // Skipping one raft batch takes its state transitions with it. The rest
-        // of the pass then runs against a floor and truncation cursors that never
+        // of the pass then runs against a commit index and a buffer that never
         // saw it, which can hole a group's log. Startup deletes the old segments,
         // so the skipped copy goes with them. Fail the replay instead.
         throw;
