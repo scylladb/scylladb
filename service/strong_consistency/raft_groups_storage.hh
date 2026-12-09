@@ -197,6 +197,7 @@ class raft_groups_storage : public raft::persistence {
     const db::cf_id_type _raft_groups_table_id;
     // Called when the unsealed writes reach seal_bytes. Must not throw.
     std::function<void()> _request_seal;
+    noncopyable_function<future<> (const raft::snapshot_descriptor&)> _on_snapshot_stored;
 
     // The group's raft log in the commitlog; see raft_commitlog's class comment.
     raft_commitlog _raft_commitlog;
@@ -228,9 +229,13 @@ public:
     future<raft::log_entries> load_log() override;
     future<raft::snapshot_descriptor> load_snapshot_descriptor() override;
 
-    // A no-op: the record releases write the descriptor, from the indexes the
-    // group has made durable.
+    // Writes nothing: the record releases write the descriptor, from the indexes the
+    // group has made durable. Raft calls it before it stores any entry above the snapshot,
+    // so a received snapshot replaces the tablet's data from here, see set_on_snapshot_stored().
     future<> store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) override;
+    void set_on_snapshot_stored(noncopyable_function<future<> (const raft::snapshot_descriptor&)> fn) {
+        _on_snapshot_stored = std::move(fn);
+    }
     // Makes `snap`, which came with the data of another replica, the snapshot of the group.
     // `add_to_row` adds what else changes in the group's row. The log at or below the
     // snapshot is forgotten in the same step in which the write completes.

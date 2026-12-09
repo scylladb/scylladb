@@ -8,8 +8,11 @@
 
 #include <seastar/core/abort_source.hh>
 #include <seastar/core/gate.hh>
+#include <seastar/core/semaphore.hh>
 #include <seastar/core/shard_id.hh>
+#include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/on_internal_error.hh>
+#include <seastar/util/defer.hh>
 #include <ranges>
 #include "state_machine.hh"
 #include "db/schema_tables.hh"
@@ -54,6 +57,11 @@ struct received_snapshot {
     size_t tablet_count;
 };
 
+struct fetched_snapshot {
+    raft::snapshot_descriptor descriptor;
+    received_snapshot data;
+};
+
 } // anonymous namespace
 
 mutation make_resize_marker_mutation(raft::group_id gid, shard_id shard, const resize_marker& marker) {
@@ -92,6 +100,12 @@ class state_machine : public raft_state_machine {
     abort_source _as;
     gate _repair_time_updates;
     gate _transfer_gate;
+    // A snapshot which was fetched and which raft has neither stored nor given up yet.
+    std::optional<fetched_snapshot> _fetched;
+    bool _fetching = false;
+    // Held by apply() for a batch and by replace_with_received_snapshot(): a batch which raft handed out
+    // before it accepted the snapshot must not run on top of the snapshot's data.
+    semaphore _apply_lock{1};
 
 public:
     state_machine(table_id table,
@@ -113,6 +127,9 @@ public:
         , _resize_tracker(resize_tracker)
         , _stats(std::move(stats))
     {
+        _persistence.set_on_snapshot_stored([this] (const raft::snapshot_descriptor& snp) {
+            return on_snapshot_stored(snp);
+        });
     }
 
 private:
@@ -199,6 +216,8 @@ private:
 public:
     future<> apply(raft::log_entry_ptr_list command) override {
         static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
+        // Before anything can wait: raft checked just now that no snapshot covers the batch.
+        const auto units = co_await get_units(_apply_lock, 1);
         try {
             co_await utils::get_local_injector().inject("strong_consistency_state_machine_wait_before_apply", utils::wait_for_message(20min));
             logger.trace("Table {}, raft group {}, applies {} entries, indexes {} to {}.",
@@ -343,12 +362,49 @@ public:
     }
 
     void drop_snapshot(raft::snapshot_id id) override {
-        // Taking a snapshot is a no-op, so dropping a snapshot is also a no-op.
-        (void) id;
+        // Only a fetched snapshot holds anything.
+        (void)try_with_gate(_transfer_gate, [this, id] {
+            return discard_fetched(id);
+        }).handle_exception_type([] (const gate_closed_exception&) {});
     }
 
     future<> load_snapshot(raft::snapshot_id id) override {
+        // Raft calls this to make the state machine take its state from the snapshot: after
+        // a received snapshot is stored, and at every start. Here there is nothing to take.
+        // A received snapshot replaced the tablet's data already, in on_snapshot_stored(),
+        // and at start the tablet's sstables are its state.
         return make_ready_future<>();
+    }
+
+    // Raft stores a snapshot before any entry above it. A received one replaces the tablet's data here, not
+    // in load_snapshot(), so that the disk never holds such entries beside the old data.
+    future<> on_snapshot_stored(const raft::snapshot_descriptor& snp) {
+        if (!_fetched || _fetched->descriptor.id != snp.id) {
+            // Taken here: the tablet has its data.
+            co_return;
+        }
+        auto fetched = *std::exchange(_fetched, std::nullopt);
+        _fetching = true;
+        auto done = defer([this] () noexcept { _fetching = false; });
+        // Failing would stop raft's io fiber, and returning would let raft write the entries above a
+        // snapshot the tablet doesn't have. So retry, until the data is replaced or the group is stopped.
+        exponential_backoff_retry backoff(1s, 10s);
+        while (!co_await replace_with_received_snapshot(fetched)) {
+            try {
+                co_await backoff.retry(_as);
+            } catch (...) {
+                // Aborted, or no memory for the timer.
+            }
+            co_await coroutine::maybe_yield();
+            if (_as.abort_requested()) {
+                co_await unlink_sstables_to_delete(std::move(fetched.data.sstables));
+                _as.check();
+            }
+        }
+    }
+
+    future<> snapshot_not_accepted(raft::snapshot_id id) override {
+        return discard_fetched(id);
     }
 
     future<> abort() override {
@@ -450,7 +506,110 @@ public:
         std::rethrow_exception(ex);
     }
 
-    // FIXME: once implemented, the transfer has to carry the group's metadata (resize markers) stored in system.raft_groups
+    future<> discard_fetched(raft::snapshot_id id) noexcept {
+        if (!_fetched || _fetched->descriptor.id != id) {
+            return make_ready_future<>();
+        }
+        logger.info("group {}: the snapshot at {} is not used, deleting its {} sstables",
+                _group_id, _fetched->descriptor.idx, _fetched->data.sstables.size());
+        auto sstables = std::move(_fetched->data.sstables);
+        _fetched.reset();
+        return unlink_sstables_to_delete(std::move(sstables));
+    }
+
+    // Fetches a snapshot for on_snapshot_stored(). One at a time: the leader may send the same
+    // snapshot again while the first one is still on its way through raft.
+    future<> fetch_snapshot(raft::server_id from, raft::snapshot_descriptor snp) {
+        if (_fetching || _fetched) {
+            throw std::runtime_error(fmt::format("group {}: another snapshot is being received", _group_id));
+        }
+        _fetching = true;
+        auto fetched = defer([this] () noexcept { _fetching = false; });
+        auto data = co_await receive_snapshot(from, snp.idx);
+        _fetched.emplace(std::move(snp), std::move(data));
+    }
+
+    // Makes a fetched snapshot the group's state. First on disk, with one write of the
+    // group's row: a restart from then on starts from the snapshot. Then in memory, by
+    // swapping the tablet's sstables: reads from then on see the snapshot's data.
+    // False if it failed before the row was written.
+    future<bool> replace_with_received_snapshot(fetched_snapshot& snp) {
+        static thread_local logging::logger::rate_limit rate_limit(std::chrono::seconds(10));
+        logger.info("group {}: replacing the tablet's data with the snapshot at {}, {} sstables", _group_id, snp.descriptor.idx, snp.data.sstables.size());
+        auto& state = snp.data.state;
+        std::vector<sstables::generation_type> replaced;
+        bool row_written = false;
+        gate::holder holder;
+        std::exception_ptr ex;
+        try {
+            const auto received = snp.data.sstables | std::views::transform(&sstables::sstable::generation) | std::ranges::to<std::vector>();
+            holder = _transfer_gate.hold();
+            // Keeps writes out of the tablet.
+            // A batch which waits for a schema holds it for long, and raft's io fiber waits
+            // here with it: the replica stores nothing and grants no vote in that time.
+            const auto units = co_await get_units(_apply_lock, 1, _as);
+            _as.check();
+            utils::get_local_injector().inject("sc_snapshot_transfer_fail_before_row_write", [] {
+                throw std::runtime_error("sc_snapshot_transfer_fail_before_row_write");
+            });
+            // The switch on disk, one durable write of the group's row:
+            //  - the group's snapshot is the received one,
+            //  - the received sstables go off the list of sstables to delete, the tablet's
+            //    old ones go on it,
+            //  - the seals and the truncate record are the received ones.
+            // When the write is done the group's position moves to the snapshot and its
+            // log up to the snapshot is forgotten, in memory, with no yield in between.
+            auto update_snapshot_on_disk = [&] (const std::vector<sstables::shared_sstable>& old_sstables) -> future<> {
+                replaced = old_sstables | std::views::transform(&sstables::sstable::generation) | std::ranges::to<std::vector>();
+                co_await _persistence.update_snapshot_on_disk(snp.descriptor, [&] (mutation& m) {
+                    m.apply(make_sstables_to_delete_mutation(_group_id, this_shard_id(), replaced, received, next_raft_groups_row_timestamp()));
+                    m.apply(make_replace_seals_mutation(_group_id, this_shard_id(), state.seals, state.promoted_seal));
+                    m.apply(raft_groups_storage::make_truncate_record_mutation(_group_id, this_shard_id(), state.truncate));
+                });
+                row_written = true;
+                co_await utils::get_local_injector().inject("sc_snapshot_transfer_after_row_write", utils::wait_for_message(5min));
+            };
+            // The switch in memory, in the same step as the tablet's sstables.
+            auto update_snapshot_in_memory = [&] () noexcept {
+                _persistence.replace_seals(std::move(state.seals), state.promoted_seal);
+                _persistence.set_last_truncate(state.truncate);
+            };
+            // A retry may come after a resize which started since the fetch has replaced the
+            // tablet: the data must not go to one of the new ones.
+            check_not_resizing(snp.data.tablet_count);
+            co_await _db.find_column_family(_table).replace_tablet_data_locally(_db, _group_id, snp.data.sstables,
+                    std::move(update_snapshot_on_disk), std::move(update_snapshot_in_memory));
+        } catch (...) {
+            ex = std::current_exception();
+        }
+        if (ex && !row_written) {
+            // The tablet has its data.
+            if (!_as.abort_requested()) {
+                logger.log(log_level::warn, rate_limit, "group {}: failed to replace the tablet's data with the snapshot at {}, retrying: {}",
+                        _group_id, snp.descriptor.idx, ex);
+            }
+            co_return false;
+        }
+        // The group has the snapshot: once the row is written the swap doesn't fail.
+        try {
+            if (const auto& promoted = _persistence.promoted_seal()) {
+                record_promoted_seal(_db.find_column_family(_table), _group_id, promoted->ts);
+            }
+            if (ex) {
+                std::rethrow_exception(ex);
+            }
+            co_await store_sstables_to_delete({}, replaced);
+        } catch (...) {
+            // They stay on the list.
+            logger.warn("group {}: failed to clean up the sstables replaced by the snapshot at {}: {}",
+                    _group_id, snp.descriptor.idx, std::current_exception());
+        }
+        logger.info("group {}: replaced the tablet's data with the snapshot at {}", _group_id, snp.descriptor.idx);
+        co_return true;
+    }
+
+    // FIXME: the transfer has to carry the group's metadata (resize markers) stored in system.raft_groups
+    // FIXME: call fetch_snapshot() once a starting node deletes the sstables on the group's list.
     future<> transfer_snapshot(raft::server_id from_id, raft::snapshot_descriptor snp) override {
         throw std::runtime_error("transfer_snapshot() not implemented");
     }

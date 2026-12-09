@@ -392,8 +392,7 @@ future<raft::snapshot_descriptor> raft_groups_storage::load_snapshot_descriptor(
 }
 
 future<> raft_groups_storage::store_snapshot_descriptor(const raft::snapshot_descriptor& snap, size_t preserve_log_entries) {
-    // Nothing to do: see the declaration.
-    return make_ready_future<>();
+    return _on_snapshot_stored ? _on_snapshot_stored(snap) : make_ready_future<>();
 }
 
 future<> raft_groups_storage::update_snapshot_on_disk(raft::snapshot_descriptor snap,
