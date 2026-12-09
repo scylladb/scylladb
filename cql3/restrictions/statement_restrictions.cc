@@ -2086,7 +2086,7 @@ dht::partition_range_vector partition_ranges_from_singles(
     std::vector<std::vector<managed_bytes>> column_values(schema.partition_key_size());
     size_t product_size = 1;
     for (const auto& e : expressions) {
-                const value_set vals = solve(e, options);
+                value_set vals = solve(e, options);
                 if (auto lst = std::get_if<value_list>(&vals)) {
                     if (lst->empty()) {
                         return {};
