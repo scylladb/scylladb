@@ -1325,7 +1325,8 @@ public:
     // however much room those segments still have.
     uint64_t logstor_live_record_bytes() const;
 
-    locator::combined_load_stats table_load_stats() const;
+    // See storage_group_manager::table_load_stats().
+    locator::combined_load_stats table_load_stats(bool report_unrepaired_sizes) const;
 
     const db::view::stats& get_view_stats() const {
         return _view_stats;

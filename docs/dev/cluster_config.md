@@ -245,6 +245,8 @@ The cost is one feature name per option, about fifty bytes, in gossip and in `sy
 
 Config values are stored and transported as text, regardless of an option's declared type. The registry type is the single point of validation: before any mutation is generated, the textual value is validated against it (`text`, `integer`, `floating_point`, `boolean`), and an invalid value is rejected before any schema mutation.
 
+An `integer` or `floating_point` option may also declare a `valid_range` of the matching kind (`integer_range`, `floating_point_range`) that must contain the option's default; a value outside it is rejected the same way. An `integer_range` has inclusive bounds. A `floating_point_range` is an `interval<double>` (`utils/interval.hh`), so each bound may be inclusive, exclusive or absent: `make({0}, {1})` is `[0, 1]`, `make({0, false}, {1})` is `(0, 1]` and `make_starting_with({0})` is any non-negative number. A `floating_point` option rejects `NaN` whether or not it declares a range. The infinities are ordinary values to a range: an option without one accepts them, and a ranged option accepts an infinity only when a bound is that infinity or is absent, so `make_starting_with({0})` admits `Infinity` while `make({0}, {DBL_MAX})` is unbounded but finite.
+
 For an option whose value cannot be expressed as a registry type, the option may instead declare a per-option parser and validator.
 
 ### Storage Model
@@ -529,6 +531,8 @@ ALTER TABLE ks.tbl WITH auto_repair_enabled = true;
 ```
 
 `auto_repair_threshold_in_seconds` (integer seconds counted from the start of the last successful unfiltered repair, default `86400`, `0` disables time-based repair) is registered the same way and is set through the same forms.
+
+So are the two options of the size-based trigger: `auto_repair_threshold_size_fraction` (floating point, from `0` to `1`, default `0.1`, `0` disables the size-based trigger) and `auto_repair_threshold_min_size_in_bytes` (integer, `0` or more, default `10485760`), which together repair a tablet once the average unrepaired size of its replicas reaches that fraction of their average SSTable size and at least that many bytes. Logstor data is not classified by repair, so it is in neither term and a table stored in logstor is repaired on the interval alone. The fraction is bounded by a floating-point `valid_range`. How the trigger gets its input and how it combines with the time-based one is described in [auto-repair-triggers.md](auto-repair-triggers.md).
 
 #### Consumer: The Tablet Repair Scheduler
 

@@ -14,6 +14,8 @@
 #include "locator/abstract_replication_strategy.hh"
 #include "tablet_allocator_fwd.hh"
 #include "locator/token_metadata_fwd.hh"
+#include <chrono>
+#include <optional>
 #include <seastar/core/metrics.hh>
 #include <seastar/core/sharded.hh>
 #include <seastar/util/bool_class.hh>
@@ -37,7 +39,53 @@ struct auto_repair_stats {
     size_t enabled_nr = 0;
     // Number of tabelts with auto repair enabled that currently needs repair.
     size_t needs_repair_nr = 0;
+    // Of those, the ones each trigger selected. A tablet selected by more than one trigger
+    // is counted by each, so these do not sum to needs_repair_nr.
+    size_t needs_repair_by_time_nr = 0;
+    size_t needs_repair_by_size_nr = 0;
 };
+
+struct auto_repair_settings {
+    bool enabled;
+    std::chrono::seconds threshold;
+    // The size-based trigger: the fraction of a tablet that has to be unrepaired before
+    // it is repaired ahead of its interval, and the floor in bytes below which that
+    // fraction is not consulted at all. A fraction of 0 leaves the trigger off, so only
+    // the interval applies. These initializers are not the effective default, which comes
+    // from the registry; they only stand where resolve_auto_repair_settings() leaves them
+    // alone because the trigger could not fire anyway.
+    double size_fraction = 0;
+    int64_t min_size_in_bytes = 0;
+};
+
+// The effective auto repair settings for a table: the auto_repair_enabled and
+// auto_repair_threshold_in_seconds cluster config options resolved through the table -> keyspace
+// -> cluster chain, or, for an option no scope sets, the node's yaml defaults
+// (auto_repair_enabled_default, auto_repair_threshold_default_in_seconds).
+//
+// Also what a replica consults to tell whether anything reads the unrepaired sizes of a table.
+auto_repair_settings resolve_auto_repair_settings(const replica::database& db, const db::cluster_config_manager& cluster_config_manager,
+        table_id table);
+
+// How far past its own threshold a tablet is, which is what orders the repair plan: the larger
+// of the time since the last repair over the repair interval and the unrepaired fraction over
+// the size threshold. A term whose trigger is disabled, or whose measurement is missing, is 0.
+//
+// Reaching 1 on either term is what selects a tablet; ordering the selected ones by the larger
+// term is what keeps either trigger from holding the other back indefinitely. The size term is
+// bounded by 1/size_fraction and capped at max_auto_repair_size_urgency, while the time term
+// grows every round, so a time-selected tablet overtakes each size-selected one once more
+// intervals than that tablet's ratio have passed since its own last repair.
+//
+// The cap is what makes that bound hold for any fraction: without it, a fraction of 0.01 would
+// keep a wholly unrepaired tablet ahead of every tablet less than 100 intervals past its last
+// repair. It equals the bound at the default fraction of 0.1, which it therefore leaves as it
+// is. With a smaller fraction several size-selected tablets can sit at the cap; the plan
+// orders tablets of equal urgency by their unrepaired fraction, so those are still repaired
+// most unrepaired first.
+inline constexpr double max_auto_repair_size_urgency = 10;
+double auto_repair_urgency(std::chrono::seconds time_since_repair, std::chrono::seconds interval,
+        std::optional<double> unrepaired_fraction, double size_fraction);
 
 struct load_balancer_dc_stats {
     uint64_t calls = 0;
@@ -103,6 +151,8 @@ struct load_balancer_cluster_stats {
     uint64_t resizes_revoked = 0;
     uint64_t resizes_finalized = 0;
     uint64_t auto_repair_needs_repair_nr = 0;
+    uint64_t auto_repair_needs_repair_by_time_nr = 0;
+    uint64_t auto_repair_needs_repair_by_size_nr = 0;
     uint64_t auto_repair_enabled_nr = 0;
 
     uint64_t repairs_produced = 0;
@@ -157,10 +207,36 @@ struct table_resize_plan {
     }
 };
 
-struct tablet_repair_plan {
-    std::unordered_set<locator::global_tablet_id> _repairs;
+// Which auto repair trigger selected a tablet. A tablet that both triggers selected counts
+// as selected by size, the trigger with the more specific thing to say about why; the plan
+// order itself comes from auto_repair_decision::urgency, which takes both into account.
+enum class auto_repair_trigger : uint8_t {
+    none,
+    // The tablet_keep_repairing error injection, which selects a tablet whatever the
+    // triggers say. It has a kind of its own so that a plan dump does not attribute an
+    // injected repair to a trigger that did not fire.
+    forced,
+    time,
+    size,
+};
 
-    const std::unordered_set<locator::global_tablet_id>& repairs() const {
+// The outcome of evaluating the auto repair triggers for one tablet.
+struct auto_repair_decision {
+    auto_repair_trigger trigger = auto_repair_trigger::none;
+    // How much of the tablet is unrepaired, set only when the size trigger selected it.
+    double unrepaired_fraction = 0;
+    // auto_repair_urgency() of the tablet, which orders the repair plan. 0 for a forced
+    // repair, which is ordered ahead of the rest regardless.
+    double urgency = 0;
+
+    explicit operator bool() const { return trigger != auto_repair_trigger::none; }
+};
+
+struct tablet_repair_plan {
+    // The tablets to repair, each with what selected it; trigger none for a user request.
+    std::unordered_map<locator::global_tablet_id, auto_repair_decision> _repairs;
+
+    const std::unordered_map<locator::global_tablet_id, auto_repair_decision>& repairs() const {
         return _repairs;
     }
 
@@ -172,8 +248,8 @@ struct tablet_repair_plan {
         }
     }
 
-    void add(const locator::global_tablet_id& gid) {
-        _repairs.insert(gid);
+    void add(const locator::global_tablet_id& gid, const auto_repair_decision& decision) {
+        _repairs.emplace(gid, decision);
     }
 };
 
@@ -472,6 +548,12 @@ bool rf_count_per_dc_equals(const locator::replication_strategy_config_options& 
 std::unordered_map<sstring, std::vector<sstring>> subtract_replication(const std::unordered_map<sstring, std::vector<sstring>>& left, const std::unordered_map<sstring, std::vector<sstring>>& right);
 
 }
+
+// Prints why an auto repair was selected: the trigger, and what the plan order weighed it by.
+template <>
+struct fmt::formatter<service::auto_repair_decision> : fmt::formatter<string_view> {
+    auto format(const service::auto_repair_decision&, fmt::format_context& ctx) const -> decltype(ctx.out());
+};
 
 template <>
 struct fmt::formatter<service::tablet_migration_info> : fmt::formatter<string_view> {

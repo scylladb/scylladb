@@ -2363,7 +2363,7 @@ future<> handle_resize_finalize(cql_test_env& e, group0_guard& guard, const migr
 }
 
 static future<> apply_repair_transitions(token_metadata& tm, const migration_plan& plan) {
-    for (const auto& repair : plan.repair_plan().repairs()) {
+    for (const auto& [repair, _] : plan.repair_plan().repairs()) {
         co_await tm.tablets().mutate_tablet_map_async(repair.table, [&] (tablet_map& tmap) {
             auto tablet_info = tmap.get_tablet_info(repair.tablet);
             tmap.set_tablet_transition_info(repair.tablet, tablet_transition_info{
@@ -9481,7 +9481,7 @@ public:
         BOOST_REQUIRE(plan.migrations().empty());
         std::unordered_map<host_id, size_t> repairs;
         auto& tmap = stm.get()->tablets().get_tablet_map(_table);
-        for (const auto& gid : plan.repair_plan().repairs()) {
+        for (const auto& [gid, _] : plan.repair_plan().repairs()) {
             for (const auto& r : tmap.get_tablet_info(gid.tablet).replicas) {
                 ++repairs[r.host];
             }
@@ -9634,7 +9634,7 @@ public:
                 &_e.get_system_keyspace().local(), _topo.get_load_stats()).get();
         BOOST_REQUIRE(plan.migrations().empty());
         std::set<size_t> repairs;
-        for (const auto& gid : plan.repair_plan().repairs()) {
+        for (const auto& [gid, _] : plan.repair_plan().repairs()) {
             repairs.insert(gid.tablet.value());
         }
         stm.mutate_token_metadata([&] (token_metadata& tm) {
@@ -11029,6 +11029,46 @@ SEASTAR_THREAD_TEST_CASE(test_merge_tablet_info_does_not_advance_tombstone_gc) {
                     fmt::format("tablet {}: gc_before={} expected={}", tid, gc_before, expected_gc_before(t)));
         }
     }
+}
+
+// The repair plan is ordered by auto_repair_urgency(): how far past its own threshold a tablet
+// is, on whichever trigger says it is further. Covers what the cluster test cannot set up
+// precisely: a size-selected tablet ahead of a slightly overdue one, a long overdue tablet
+// ahead of a size-selected one, the crossover at 1/size_fraction where even a wholly
+// unrepaired tablet is overtaken, the cap that keeps that crossover in place for a smaller
+// fraction, and a disabled trigger contributing nothing.
+SEASTAR_THREAD_TEST_CASE(test_auto_repair_urgency) {
+    using namespace std::chrono_literals;
+    constexpr auto day = 24h;
+
+    // Just past its threshold scores 1 on either trigger.
+    BOOST_REQUIRE_CLOSE(auto_repair_urgency(day, day, std::nullopt, 0.1), 1.0, 1e-9);
+    BOOST_REQUIRE_CLOSE(auto_repair_urgency(0s, day, 0.1, 0.1), 1.0, 1e-9);
+
+    // Size-selected at twice its fraction is ahead of a tablet an hour overdue...
+    BOOST_REQUIRE_GT(auto_repair_urgency(0s, day, 0.2, 0.1), auto_repair_urgency(25h, day, std::nullopt, 0.1));
+    // ...and behind one a whole interval overdue.
+    BOOST_REQUIRE_LT(auto_repair_urgency(0s, day, 0.2, 0.1), auto_repair_urgency(49h, day, std::nullopt, 0.1));
+
+    // A wholly unrepaired tablet scores 1/size_fraction, the most the size trigger can say, so
+    // a time-selected tablet overtakes it once more intervals than that have passed since its
+    // last repair.
+    BOOST_REQUIRE_CLOSE(auto_repair_urgency(0s, day, 1.0, 0.1), 10.0, 1e-9);
+    BOOST_REQUIRE_LT(auto_repair_urgency(0s, day, 1.0, 0.1), auto_repair_urgency(11 * day, day, std::nullopt, 0.1));
+
+    // A smaller fraction selects a tablet sooner but does not move that crossover: the size
+    // term is capped, or a fraction of 0.01 would keep a wholly unrepaired tablet ahead for a
+    // hundred intervals.
+    BOOST_REQUIRE_CLOSE(auto_repair_urgency(0s, day, 0.05, 0.01), 5.0, 1e-9);
+    BOOST_REQUIRE_CLOSE(auto_repair_urgency(0s, day, 1.0, 0.01), max_auto_repair_size_urgency, 1e-9);
+    BOOST_REQUIRE_LT(auto_repair_urgency(0s, day, 1.0, 0.01), auto_repair_urgency(11 * day, day, std::nullopt, 0.01));
+
+    // A tablet both triggers selected is as urgent as the more urgent of the two says.
+    BOOST_REQUIRE_CLOSE(auto_repair_urgency(3 * day, day, 0.2, 0.1), 3.0, 1e-9);
+
+    // A disabled trigger contributes nothing.
+    BOOST_REQUIRE_EQUAL(auto_repair_urgency(3 * day, 0s, std::nullopt, 0.1), 0.0);
+    BOOST_REQUIRE_EQUAL(auto_repair_urgency(0s, day, 1.0, 0.0), 0.0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
