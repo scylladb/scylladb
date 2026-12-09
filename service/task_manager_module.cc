@@ -309,10 +309,12 @@ future<std::optional<status_helper>> tablet_virtual_task::get_status_helper(task
     auto task_type = hint.get_task_type();
     auto table_ptr = _ss._db.local().get_tables_metadata().get_table_if_exists(table);
     if (!table_ptr) {
-        co_return tasks::task_status {
-            .task_id = id,
-            .kind = tasks::task_kind::cluster,
-            .is_abortable = co_await is_abortable(std::move(hint)),
+        co_return status_helper{
+            .status = tasks::task_status {
+                .task_id = id,
+                .kind = tasks::task_kind::cluster,
+                .is_abortable = co_await is_abortable(std::move(hint)),
+            },
         };
     }
     auto schema = table_ptr->schema();

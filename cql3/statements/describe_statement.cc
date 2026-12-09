@@ -1098,10 +1098,10 @@ future<managed_bytes_opt> cluster_describe_statement::range_ownership(const serv
         return std::pair(token_end, endpoints_list);
     }) | std::ranges::to<std::vector>();
 
-    co_return make_map_value(map_type, map_type_impl::native_type(
+    co_return managed_bytes_opt(make_map_value(map_type, map_type_impl::native_type(
         std::make_move_iterator(ring_ranges.begin()),
         std::make_move_iterator(ring_ranges.end())
-    )).serialize();
+    )).serialize());
 }
 
 future<std::vector<std::vector<managed_bytes_opt>>> cluster_describe_statement::describe(cql3::query_processor& qp, const service::client_state& client_state) const {   

@@ -20,7 +20,7 @@ future<table_dropped> table_sync_and_check(replica::database& db, service::migra
     // Trigger read barrier to synchronize schema.
     co_await mm.get_group0_barrier().trigger(mm.get_abort_source());
 
-    co_return !db.column_family_exists(uuid);
+    co_return table_dropped(!db.column_family_exists(uuid));
 }
 
 future<table_dropped> with_table_drop_silenced(replica::database& db, service::migration_manager& mm, const table_id& uuid,
