@@ -138,7 +138,7 @@ changes far less often.
 ### Write path
 
 Raft hands the io fiber a batch of entries to persist. The batch becomes one commitlog
-entry, or, when it is too large for one, as many whole batches as it takes:
+entry:
 
 ```
 Raft engine
@@ -149,10 +149,8 @@ raft_groups_storage::store_log_entries()
     ▼
 raft_commitlog::store_log_entries()
     │
-    │  measure the batch once; if it fits, serialize
-    │  {group_id, commit_idx, entries} as one raft_commitlog_batch
-    │  and add() it (force_sync = yes). If it does not fit,
-    │  split_raft_batch() cuts it into runs that each do.
+    │  serialize {group_id, commit_idx, entries} as one
+    │  raft_commitlog_batch and add() it (force_sync = yes)
     │
     ▼
 one commitlog entry, one replay position, one rp_handle
@@ -165,14 +163,14 @@ Key points:
 
 - One commitlog entry per batch, not per raft entry: the group id and the entry
   envelope are written once per batch instead of once per entry, and the batch has a
-  single position. A batch too large for one commitlog entry is split into whole
-  batches by `split_raft_batch()`, the same way replay rewrites a recovered tail,
-  because the commitlog would otherwise fragment it and a copy of an entry has to
-  live in exactly one segment.
-  A single *command* entry always fits: `check_commitlog_can_hold_a_raft_entry()`
-  compares `max_single_entry_batch_size(max_command_size)` against
-  `commitlog::max_record_size()` before any group starts, and again before replay
-  rewrites a recovered tail, and the node refuses to start if it would not fit.
+  single position. A batch of any size is one entry: the commitlog writes an entry
+  larger than half a segment as fragments over several segments, and replays it at
+  the position of the first one. The reference that `write_raft_batch()` returns is on
+  that first segment, which keeps the others, and the others are newer, so they cannot
+  be deleted before it. The commitlog refuses an entry larger than its per-shard disk
+  limit less one segment, and a refused batch stops the group's Raft io fiber, so
+  `groups_manager::start()` refuses to start the node on a commitlog that cannot hold a
+  follower's whole log.
 - The batch header carries the group's `commit_idx` at write time. Replay uses it as a
   floor to decide which of the entries it reads are already committed.
 - The group does not keep a handle per index. It keeps a queue of `segment_record`s,
@@ -431,10 +429,9 @@ term is the same entry, so the buffer keeps its tail
 ```
 
 At the end of the pass, `finish_replay()` walks the groups and, for each one, writes
-its recomputed row and then rewrites its buffered tail to the new commitlog. The
-tail can outgrow one commitlog entry, so `split_raft_batch()` cuts it into runs and
-each run is written as its own batch. The order matters within a group, not across
-them: the row goes through CQL, and `system.raft_groups` carries
+its recomputed row and then rewrites its buffered tail to the new commitlog, as one
+batch whatever its size. The order matters within a group, not across them: the row
+goes through CQL, and `system.raft_groups` carries
 `wait_for_sync_to_commitlog`, so the row is in the commitlog before the write returns.
 A rewritten batch on disk therefore always has a durable base row. The rewrite is also
 what gives the tail fresh references in the new session, through the same

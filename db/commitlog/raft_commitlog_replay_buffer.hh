@@ -173,8 +173,7 @@ public:
 
     // Called after commitlog replay completes, but before the old segments are
     // deleted and the memtables flushed. Persists each group's recovered descriptor
-    // and rewrites the buffered tail to the new commitlog, split across as many
-    // batches as it takes for each batch to fit a commitlog entry.
+    // and rewrites the buffered tail to the new commitlog as one batch.
     future<> finish_replay();
 
     // Take a group's replayed data out of the buffer: the caller takes ownership

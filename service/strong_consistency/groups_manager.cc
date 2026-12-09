@@ -394,8 +394,11 @@ future<> groups_manager::start_raft_group(global_tablet_id tablet,
         // so effectively disable periodic snapshotting.
         // TODO: Revert after snapshots are implemented
         .snapshot_threshold = std::numeric_limits<size_t>::max(),
-        .snapshot_threshold_log_size = 10 * 1024 * 1024, // 10MB
-        .max_log_size = raft_max_log_size,
+        // Half of max_log_size: a leader's log never grows past max_log_size, so a
+        // threshold that high could be out of reach and the log never trimmed.
+        .snapshot_threshold_log_size = _raft_max_log_size / 2,
+        .snapshot_trailing_size = _raft_snapshot_trailing_size,
+        .max_log_size = _raft_max_log_size,
         .enable_forwarding = false,
         .max_command_size = raft_max_command_size,
         .on_background_error = [tablet, group_id](std::exception_ptr e) {
@@ -1513,7 +1516,29 @@ future<> groups_manager::start() {
         // to it.
         auto* commitlog = _db.commitlog();
         SCYLLA_ASSERT(commitlog);
-        check_commitlog_can_hold_a_raft_entry(*commitlog);
+
+        if (const auto max_log_size = utils::get_local_injector().inject_parameter<size_t>("sc_raft_max_log_size")) {
+            _raft_max_log_size = *max_log_size;
+            _raft_snapshot_trailing_size = *max_log_size / 4;
+        }
+        {
+            // The largest batch a group writes is a follower's whole log. An eighth on
+            // top covers what raft does not count: the batch and entry headers, the
+            // configuration entries and the commitlog's checksums. The commitlog
+            // refuses an entry larger than its per-shard disk limit less one segment,
+            // and a refused batch stops the group's raft io fiber. A limit of 0, from
+            // commitlog_total_space_in_mb: 0, is no limit, and the commitlog takes an
+            // entry of any size.
+            const uint64_t largest_batch = (_raft_max_log_size + _raft_snapshot_trailing_size) * 9 / 8;
+            const uint64_t segment_size = std::max<uint64_t>(commitlog->active_config().commitlog_segment_size_in_mb, 1)
+                    * 1024 * 1024;
+            if (commitlog->disk_limit() != 0 && commitlog->disk_limit() < largest_batch + segment_size) {
+                throw std::runtime_error(fmt::format(
+                        "the commitlog holds at most {} bytes per shard, and a raft batch of a strongly "
+                        "consistent table needs up to {} bytes on top of one {}-byte segment. Raise "
+                        "commitlog_total_space_in_mb", commitlog->disk_limit(), largest_batch, segment_size));
+            }
+        }
 
         // A round names one table, and only a round naming system.raft_groups says
         // which of a group's segments are closed: a segment holding a live segment

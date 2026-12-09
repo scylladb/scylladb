@@ -103,6 +103,11 @@ std::set<sstring> get_disabled_features_from_db_config(const db::config& cfg, st
     }
     if (!cfg.commitlog_use_fragmented_entries()) {
         disabled.insert("FRAGMENTED_COMMITLOG_ENTRIES"s);
+        // A raft batch of a strongly consistent table is one commitlog entry, up to a
+        // follower's whole log, and only a fragmented entry can be larger than half a
+        // segment. A cluster where every node supports STRONGLY_CONSISTENT_TABLES
+        // then also enables FRAGMENTED_COMMITLOG_ENTRIES.
+        disabled.insert("STRONGLY_CONSISTENT_TABLES"s);
     }
 
     if (!gms::is_test_only_feature_enabled()) {

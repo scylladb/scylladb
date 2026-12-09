@@ -751,6 +751,7 @@ async def test_replay_after_a_crash_between_the_teardown_and_the_cleanup(manager
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
 async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
     """A recycled segment keeps its old contents past the point the new writer
     reached, and those sectors carry valid checksums and the previous segment's id.
@@ -760,12 +761,15 @@ async def test_crash_after_recycling_a_segment(manager: ScyllaClusterManager):
     Reported as damage, the old contents refuse the boot of every node that hosts a
     strongly consistent group and has been up long enough to recycle a segment. A
     short test never recycles, so the test sets a small commitlog_total_space_in_mb
-    and asserts that recycling happened."""
+    and asserts that recycling happened. A node refuses to start with strongly
+    consistent tables on a commitlog that cannot hold a group's largest raft batch,
+    so the test lowers the groups' raft log bound too."""
     config = {
         # Small segments and a small budget, so the commitlog reclaims and recycles
         # rather than keeping every segment it ever wrote.
         'commitlog_segment_size_in_mb': 1,
         'commitlog_total_space_in_mb': 5,
+        'error_injections_at_startup': [{'name': 'sc_raft_max_log_size', 'value': str(512 * 1024)}],
     }
     cmdline = ['--logger-log-level', 'commitlog=debug']
     server = await manager.server_add(config=config, cmdline=cmdline)
