@@ -3094,6 +3094,15 @@ async def test_cluster_snapshot_and_backup_reject_bad_table_list(manager: Scylla
         await assert_rejected(valid, {'keyspace': ks})
         await assert_rejected(valid, {'keyspace': ks, 'table': 't1'})
 
+        # The body is the array of locations, or an object that holds it: a table list
+        # sent as the whole body has no locations, and a scalar body is neither.
+        no_datacenter = [{k: v for k, v in locations[0].items() if k != 'datacenter'}]
+        for body in ([{'keyspace': ks, 'table': 't1'}], 'x', 5, no_datacenter):
+            with pytest.raises(HTTPError) as e:
+                await manager.api.client.post("/storage_service/tablets/backup", host=server.ip_addr,
+                                              params={'snapshot': snapshot_name, 'keyspace': ks}, json=body)
+            assert e.value.code == 400, f"backup with body {body}: {e.value}"
+
         # An empty name in the table query parameter must not select the whole keyspace.
         for table in ('t1,', 't1,,t1'):
             with pytest.raises(HTTPError) as e:
@@ -3107,6 +3116,12 @@ async def test_cluster_snapshot_and_backup_reject_bad_table_list(manager: Scylla
 
         assert not list(cql.execute(f"SELECT * FROM system_distributed.snapshots WHERE name = '{snapshot_name}'"))
         assert not bucket_objects(object_storage, f'{prefix}/')
+
+        # An empty query parameter names nothing, so it does not conflict with the table list.
+        other_snapshot = unique_name('snap_')
+        await manager.api.client.post("/storage_service/tablets/snapshots", host=server.ip_addr,
+                                      params={'tag': other_snapshot, 'keyspace': '', 'table': ''}, json={'tables': valid})
+        assert list(cql.execute(f"SELECT * FROM system_distributed.snapshots WHERE name = '{other_snapshot}'"))
 
 
 @pytest.mark.asyncio
