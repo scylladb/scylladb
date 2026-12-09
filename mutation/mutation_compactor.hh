@@ -464,7 +464,10 @@ public:
     requires CompactedFragmentsConsumer<Consumer> && CompactedFragmentsConsumer<GCConsumer>
     stop_iteration consume(static_row&& sr, Consumer& consumer, GCConsumer& gc_consumer) {
         _validator(mutation_fragment_v2::kind::static_row, sr.position(), {});
-        _last_static_row = static_row(_schema, sr);
+        if constexpr (!sstable_compaction()) {
+            // Only paging (start_new_page(), detach_state()) needs it.
+            _last_static_row = static_row(_schema, sr);
+        }
         _last_pos = position_in_partition(position_in_partition::static_row_tag_t());
         auto current_tombstone = _partition_tombstone;
         if constexpr (collect_garbage<GCConsumer>()) {
@@ -665,6 +668,7 @@ public:
             gc_clock::time_point query_time,
             partition_region next_fragment_region,
             Consumer& consumer) {
+        static_assert(!sstable_compaction(), "Paging is not supported for sstable compaction.");
         _empty_partition = true;
         _partition_is_live = false;
         _static_row_live = false;
@@ -722,6 +726,7 @@ public:
     /// If the currently compacted partition is exhausted a disengaged optional
     /// is returned -- in this case there is no state to detach.
     std::optional<detached_compaction_state> detach_state() && {
+        static_assert(!sstable_compaction(), "Paging is not supported for sstable compaction.");
         // If we exhausted the partition, there is no need to detach-restore the
         // compaction state.
         // We exhausted the partition if `consume_partition_end()` was called
