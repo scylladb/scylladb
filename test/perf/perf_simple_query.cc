@@ -267,6 +267,12 @@ static void create_partitions(cql_test_env& env, test_config& cfg, sharded<std::
                 next_flush += cfg.memtable_partitions;
             }
         }
+        // The partitions written after the last full memtable are left in the memtable unless asked
+        // for. The other path always flushes everything, so --flush has nothing to add there.
+        if (cfg.flush_memtables) {
+            fmt::print("Flushing partitions...\n");
+            env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
+        }
     } else {
         // Every shard writes its share of the partitions. When the workers use the sequences their
         // shard owns, these are the ones written, so that each write is serviced locally; otherwise
@@ -285,11 +291,6 @@ static void create_partitions(cql_test_env& env, test_config& cfg, sharded<std::
                 return write(first + index * shard_count);
             });
         }).get();
-        env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
-    }
-
-    if (cfg.flush_memtables) {
-        std::cout << "Flushing partitions..." << std::endl;
         env.db().invoke_on_all(&replica::database::flush_all_memtables).get();
     }
 }
@@ -589,7 +590,7 @@ int scylla_simple_query_main(int argc, char** argv) {
                 "initial number of tablets per shard (the total is rounded to the nearest power of two)")
         ("sstable-summary-ratio", bpo::value<double>(), "Generate summary entry, so that summary file size / data file size ~= this ratio")
         ("sstable-format", bpo::value<std::string>(), "SSTable format name to use")
-        ("flush", "flush memtables before test")
+        ("flush", "with --memtable-partitions, also flush the partitions written after the last full memtable (they are otherwise always flushed)")
         ("memtable-partitions", bpo::value<unsigned>(), "apply this number of partitions to memtable, then flush")
         ("json-result", bpo::value<std::string>(), "name of the json result file")
         ("enable-cache", bpo::value<bool>()->default_value(true), "enable row cache")
