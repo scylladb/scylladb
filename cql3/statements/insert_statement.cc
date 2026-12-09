@@ -229,8 +229,6 @@ utils::chunked_vector<mutation> insert_statement::apply_updates(
         }
     }
 
-    warn(unimplemented::cause::INDEXES);
-
     return mutations;
 }
 
