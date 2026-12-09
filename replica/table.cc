@@ -6855,69 +6855,69 @@ future<std::vector<compaction::compaction_reenabler>> table::disable_tablet_comp
     co_return cres;
 }
 
-    // Told apart because only the main sstables are charged to the backlog tracker below.
-    struct table::captured_sstables {
-        std::vector<sstables::shared_sstable> main;
-        std::vector<sstables::shared_sstable> maintenance;
-    };
+// Told apart because only the main sstables are charged to the backlog tracker below.
+struct table::captured_sstables {
+    std::vector<sstables::shared_sstable> main;
+    std::vector<sstables::shared_sstable> maintenance;
+};
 
-    // Swaps the sstable sets of all the groups in one step, for the same reason
-    // retire_memtables() swaps all the memtable lists in one.
-    class table::tablet_truncater : public row_cache::external_updater_impl {
-        table& _t;
-        const utils::small_vector<compaction_group_ptr, 3>& _cgs;
-        std::vector<captured_sstables>& _captured;
-        std::vector<lw_shared_ptr<sstables::sstable_set>> _empty_main_sets;
-        std::vector<lw_shared_ptr<sstables::sstable_set>> _empty_maintenance_sets;
-    public:
-        tablet_truncater(table& t, const utils::small_vector<compaction_group_ptr, 3>& cgs,
-                std::vector<captured_sstables>& captured)
-                : _t(t)
-                , _cgs(cgs)
-                , _captured(captured)
-        {
-            _empty_main_sets.reserve(_cgs.size());
-            _empty_maintenance_sets.reserve(_cgs.size());
-            for (auto& cg : _cgs) {
-                _empty_main_sets.push_back(make_lw_shared<sstables::sstable_set>(cg->make_main_sstable_set()));
-                _empty_maintenance_sets.push_back(cg->make_maintenance_sstable_set());
-            }
+// Swaps the sstable sets of all the groups in one step, for the same reason
+// retire_memtables() swaps all the memtable lists in one.
+class table::tablet_truncater : public row_cache::external_updater_impl {
+    table& _t;
+    const utils::small_vector<compaction_group_ptr, 3>& _cgs;
+    std::vector<captured_sstables>& _captured;
+    std::vector<lw_shared_ptr<sstables::sstable_set>> _empty_main_sets;
+    std::vector<lw_shared_ptr<sstables::sstable_set>> _empty_maintenance_sets;
+public:
+    tablet_truncater(table& t, const utils::small_vector<compaction_group_ptr, 3>& cgs,
+            std::vector<captured_sstables>& captured)
+            : _t(t)
+            , _cgs(cgs)
+            , _captured(captured)
+    {
+        _empty_main_sets.reserve(_cgs.size());
+        _empty_maintenance_sets.reserve(_cgs.size());
+        for (auto& cg : _cgs) {
+            _empty_main_sets.push_back(make_lw_shared<sstables::sstable_set>(cg->make_main_sstable_set()));
+            _empty_maintenance_sets.push_back(cg->make_maintenance_sstable_set());
         }
-        virtual future<> prepare() override {
-            // The sets cannot change before execute() swaps them out: compaction is
-            // disabled and the sstable list permit is held. Captured aside so a throw here
-            // records no live sstable as pending deletion; the transfer capacity is
-            // reserved here too, where throwing is still safe.
-            _captured.reserve(_cgs.size());
-            auto capture = [] (const lw_shared_ptr<sstables::sstable_set>& set, std::vector<sstables::shared_sstable>& out) {
-                out.reserve(set->size());
-                set->for_each_sstable([&] (const sstables::shared_sstable& sst) {
-                    out.push_back(sst);
-                });
-            };
-            for (auto& cg : _cgs) {
-                captured_sstables c;
-                capture(cg->main_sstables(), c.main);
-                capture(cg->maintenance_sstables(), c.maintenance);
-                auto& pending = cg->_sstables_compacted_but_not_deleted;
-                pending.reserve(pending.size() + c.main.size() + c.maintenance.size());
-                _captured.push_back(std::move(c));
-            }
-            return make_ready_future<>();
+    }
+    virtual future<> prepare() override {
+        // The sets cannot change before execute() swaps them out: compaction is
+        // disabled and the sstable list permit is held. Captured aside so a throw here
+        // records no live sstable as pending deletion; the transfer capacity is
+        // reserved here too, where throwing is still safe.
+        _captured.reserve(_cgs.size());
+        auto capture = [] (const lw_shared_ptr<sstables::sstable_set>& set, std::vector<sstables::shared_sstable>& out) {
+            out.reserve(set->size());
+            set->for_each_sstable([&] (const sstables::shared_sstable& sst) {
+                out.push_back(sst);
+            });
+        };
+        for (auto& cg : _cgs) {
+            captured_sstables c;
+            capture(cg->main_sstables(), c.main);
+            capture(cg->maintenance_sstables(), c.maintenance);
+            auto& pending = cg->_sstables_compacted_but_not_deleted;
+            pending.reserve(pending.size() + c.main.size() + c.maintenance.size());
+            _captured.push_back(std::move(c));
         }
-        virtual void execute() override {
-            for (size_t i = 0; i < _cgs.size(); ++i) {
-                auto& cg = _cgs[i];
-                auto& pending = cg->_sstables_compacted_but_not_deleted;
-                // Copied, not moved: _captured is used again below. Reserved in prepare().
-                pending.insert(pending.end(), _captured[i].main.begin(), _captured[i].main.end());
-                pending.insert(pending.end(), _captured[i].maintenance.begin(), _captured[i].maintenance.end());
-                cg->set_main_sstables(std::move(_empty_main_sets[i]));
-                cg->set_maintenance_sstables(std::move(_empty_maintenance_sets[i]));
-            }
-            _t.refresh_compound_sstable_set();
+        return make_ready_future<>();
+    }
+    virtual void execute() override {
+        for (size_t i = 0; i < _cgs.size(); ++i) {
+            auto& cg = _cgs[i];
+            auto& pending = cg->_sstables_compacted_but_not_deleted;
+            // Copied, not moved: _captured is used again below. Reserved in prepare().
+            pending.insert(pending.end(), _captured[i].main.begin(), _captured[i].main.end());
+            pending.insert(pending.end(), _captured[i].maintenance.begin(), _captured[i].maintenance.end());
+            cg->set_main_sstables(std::move(_empty_main_sets[i]));
+            cg->set_maintenance_sstables(std::move(_empty_maintenance_sets[i]));
         }
-    };
+        _t.refresh_compound_sstable_set();
+    }
+};
 
 future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
     auto holder = async_gate().hold();
@@ -6996,37 +6996,37 @@ future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
 }
 
 void table::forget_swapped_out_sstables(const utils::small_vector<compaction_group_ptr, 3>& cgs, const std::vector<captured_sstables>& captured) {
-        // The swap changed the sstable sets and nothing else. The backlog tracker and the
-        // cleanup state learn about removals only from here, and unlike in
-        // compaction_group::cleanup() the group is not stopped afterwards.
-        for (size_t i = 0; i < cgs.size(); ++i) {
-            auto& cg = cgs[i];
-            cg->backlog_tracker_adjust_charges(captured[i].main, {});
-            for (auto& sst : captured[i].main) {
-                erase_sstable_cleanup_state(sst);
-            }
-            for (auto& sst : captured[i].maintenance) {
-                erase_sstable_cleanup_state(sst);
-            }
+    // The swap changed the sstable sets and nothing else. The backlog tracker and the
+    // cleanup state learn about removals only from here, and unlike in
+    // compaction_group::cleanup() the group is not stopped afterwards.
+    for (size_t i = 0; i < cgs.size(); ++i) {
+        auto& cg = cgs[i];
+        cg->backlog_tracker_adjust_charges(captured[i].main, {});
+        for (auto& sst : captured[i].main) {
+            erase_sstable_cleanup_state(sst);
         }
+        for (auto& sst : captured[i].maintenance) {
+            erase_sstable_cleanup_state(sst);
+        }
+    }
 }
 
 future<> table::delete_swapped_out_sstables(const utils::small_vector<compaction_group_ptr, 3>& cgs) {
-        for (auto& cg : cgs) {
-            if (cg->_sstables_compacted_but_not_deleted.empty()) {
-                continue;
-            }
-            auto gh = _sstable_deletion_gate.hold();
-            auto deletion = make_atomic_deletion(cg->_sstables_compacted_but_not_deleted);
-            co_await deletion.commit();
-            cg->_sstables_compacted_but_not_deleted.clear();
-            co_await deletion.execute();
+    for (auto& cg : cgs) {
+        if (cg->_sstables_compacted_but_not_deleted.empty()) {
+            continue;
         }
+        auto gh = _sstable_deletion_gate.hold();
+        auto deletion = make_atomic_deletion(cg->_sstables_compacted_but_not_deleted);
+        co_await deletion.commit();
+        cg->_sstables_compacted_but_not_deleted.clear();
+        co_await deletion.execute();
+    }
 }
 
 future<> table::wait_for_reads_of_swapped_out_sstables(database& db, storage_group& sg) {
-        co_await await_pending_reads();
-        co_await clear_inactive_reads_for_tablet(db, sg);
+    co_await await_pending_reads();
+    co_await clear_inactive_reads_for_tablet(db, sg);
 }
 
 shard_id table::shard_for_reads(dht::token t) const {
