@@ -133,24 +133,6 @@ sstring to_sstring(column_kind k);
 std::string_view column_kind_name(column_kind k);
 bool is_compatible(column_kind k1, column_kind k2);
 
-enum class cf_type : uint8_t {
-    standard,
-};
-
-inline sstring cf_type_to_sstring(cf_type t) {
-    if (t == cf_type::standard) {
-        return "Standard";
-    }
-    throw std::invalid_argument(format("unknown type: {:d}\n", uint8_t(t)));
-}
-
-inline cf_type sstring_to_cf_type(sstring name) {
-    if (name == "Standard") {
-        return cf_type::standard;
-    }
-    throw std::invalid_argument(format("unknown type: {}\n", name));
-}
-
 struct speculative_retry {
     enum class type {
         NONE, CUSTOM, PERCENTILE, ALWAYS
@@ -569,7 +551,6 @@ private:
         bool _is_dense = false;
         bool _is_compound = true;
         bool _is_counter = false;
-        cf_type _type = cf_type::standard;
         db::per_partition_rate_limit_options _per_partition_rate_limit_options;
         table_schema_version _version;
         std::unordered_map<sstring, dropped_column> _dropped_columns;
@@ -702,10 +683,6 @@ public:
     }
     bool is_counter() const {
         return _raw._is_counter;
-    }
-
-    cf_type type() const {
-        return _raw._type;
     }
 
     gc_clock::duration gc_grace_seconds() const {
