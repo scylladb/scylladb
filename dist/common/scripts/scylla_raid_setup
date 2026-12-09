@@ -256,14 +256,26 @@ if __name__ == '__main__':
 
     run('udevadm settle', shell=True, check=True)
 
+    # Linux 7.0+ supports filesystems with blocks larger than the page size as
+    # a stable feature (kernel commit 4d6d335ea955, "xfs: promote metadata
+    # directories and large block support"). Use 16k blocks, and enable reflink,
+    # which lets an sstable be split without copying its data. XFS reserves space
+    # for the reference count btree up front, sized for one record per block, so
+    # the reservation is inversely proportional to the block size: ~0.6% of the
+    # filesystem with 4k blocks, ~0.15% with 16k blocks. The space shows as used.
+    #
     # On Linux 5.12+, sub-block overwrites are supported well, so keep the default block
     # size, which will play better with the SSD.
-    if is_kernel_version_at_least(5, 12):
+    reflink = 0
+    if is_kernel_version_at_least(7, 0):
+        block_size_opt = "-b size=16384"
+        reflink = 1
+    elif is_kernel_version_at_least(5, 12):
         block_size_opt = ""
     else:
         block_size_opt = f"-b size={block_size}"
 
-    run(f'mkfs.xfs {block_size_opt} {fsdev} -K -m rmapbt=0 -m reflink=0', shell=True, check=True)
+    run(f'mkfs.xfs {block_size_opt} {fsdev} -K -m rmapbt=0 -m reflink={reflink}', shell=True, check=True)
     run('udevadm settle', shell=True, check=True)
 
     if is_debian_variant():
