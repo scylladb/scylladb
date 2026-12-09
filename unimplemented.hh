@@ -19,7 +19,6 @@ enum class cause {
     INDEXES,
     METRICS,
     VALIDATION,
-    REVERSED,
     HINT,
 };
 

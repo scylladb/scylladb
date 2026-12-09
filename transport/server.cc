@@ -3024,7 +3024,7 @@ public:
         }
 
         if (type->is_reversed()) {
-            fail(unimplemented::cause::REVERSED);
+            on_internal_error(clogger, format("CQL type encoding got a reversed type: {}", type->name()));
         }
         if (type->is_user_type()) {
             r.write_short(uint16_t(type_id::UDT));

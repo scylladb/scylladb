@@ -24,7 +24,6 @@ std::string_view format_as(cause c) {
         case cause::INDEXES: return "INDEXES";
         case cause::METRICS: return "METRICS";
         case cause::VALIDATION: return "VALIDATION";
-        case cause::REVERSED: return "REVERSED";
         case cause::HINT: return "HINT";
         case cause::API: return "API";
     }
