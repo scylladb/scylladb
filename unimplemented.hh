@@ -16,7 +16,6 @@ namespace unimplemented {
 
 enum class cause {
     API,
-    INDEXES,
     METRICS,
     VALIDATION,
     HINT,

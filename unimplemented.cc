@@ -21,7 +21,6 @@ static logging::logger ulogger("unimplemented");
 
 std::string_view format_as(cause c) {
     switch (c) {
-        case cause::INDEXES: return "INDEXES";
         case cause::METRICS: return "METRICS";
         case cause::VALIDATION: return "VALIDATION";
         case cause::HINT: return "HINT";
