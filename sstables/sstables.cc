@@ -5323,6 +5323,13 @@ public:
     virtual future<> advance_reverse_to_next_partition() override {
         return _underlying->advance_reverse_to_next_partition();
     }
+    virtual future<bool> advance_lower_to_previous_partition() override {
+        if (_outside != outside::no) {
+            co_return false;
+        }
+        co_return co_await _underlying->advance_lower_to_previous_partition()
+                && _underlying->sstable_positions().start >= _start;
+    }
     virtual future<> prefetch_lower_bound(position_in_partition_view pos) override {
         return _underlying->prefetch_lower_bound(pos);
     }
