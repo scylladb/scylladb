@@ -6836,12 +6836,7 @@ future<> table::wait_for_tablet_truncate(const dht::partition_range& range) {
     });
 }
 
-future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
-    auto holder = async_gate().hold();
-    auto& sg = storage_group_for_id(tid.value());
-    auto sg_holder = sg.async_gate().hold();
-    auto cgs = sg.compaction_groups_immediate();
-
+future<std::vector<compaction::compaction_reenabler>> table::disable_tablet_compaction(const utils::small_vector<compaction_group_ptr, 3>& cgs) {
     // Compaction stays disabled until the reenablers go out of scope, so no compaction
     // output lands in the sstable sets between capturing and swapping them. Every view has
     // to be disabled before the first preemption point, hence parallel_for_each: otherwise
@@ -6857,16 +6852,18 @@ future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
     co_await coroutine::parallel_for_each(views, [&] (compaction::compaction_group_view* view) -> future<> {
         cres.push_back(co_await _compaction_manager.stop_and_disable_compaction("truncate", *view));
     });
+    co_return cres;
+}
 
     // Told apart because only the main sstables are charged to the backlog tracker below.
-    struct captured_sstables {
+    struct table::captured_sstables {
         std::vector<sstables::shared_sstable> main;
         std::vector<sstables::shared_sstable> maintenance;
     };
 
     // Swaps the sstable sets of all the groups in one step, for the same reason
     // retire_memtables() swaps all the memtable lists in one.
-    class tablet_truncater : public row_cache::external_updater_impl {
+    class table::tablet_truncater : public row_cache::external_updater_impl {
         table& _t;
         const utils::small_vector<compaction_group_ptr, 3>& _cgs;
         std::vector<captured_sstables>& _captured;
@@ -6922,6 +6919,14 @@ future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
         }
     };
 
+future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
+    auto holder = async_gate().hold();
+    auto& sg = storage_group_for_id(tid.value());
+    auto sg_holder = sg.async_gate().hold();
+    auto cgs = sg.compaction_groups_immediate();
+
+    auto cres = co_await disable_tablet_compaction(cgs);
+
     std::vector<captured_sstables> captured;
     std::vector<shared_memtable> old_memtables;
     auto p_range = to_partition_range(sg.token_range());
@@ -6970,33 +6975,11 @@ future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
         // each such querier is either closed or saved, and the eviction drops the saved
         // ones. Same pair as in cleanup_drop_table_on_all_shards(). After the gate above
         // reopened, or the readers parked in it would never finish.
-        co_await await_pending_reads();
-        co_await clear_inactive_reads_for_tablet(db, sg);
+        co_await wait_for_reads_of_swapped_out_sstables(db, sg);
 
-        // The swap changed the sstable sets and nothing else. The backlog tracker and the
-        // cleanup state learn about removals only from here, and unlike in
-        // compaction_group::cleanup() the group is not stopped afterwards.
-        for (size_t i = 0; i < cgs.size(); ++i) {
-            auto& cg = cgs[i];
-            cg->backlog_tracker_adjust_charges(captured[i].main, {});
-            for (auto& sst : captured[i].main) {
-                erase_sstable_cleanup_state(sst);
-            }
-            for (auto& sst : captured[i].maintenance) {
-                erase_sstable_cleanup_state(sst);
-            }
-        }
+        forget_swapped_out_sstables(cgs, captured);
 
-        for (auto& cg : cgs) {
-            if (cg->_sstables_compacted_but_not_deleted.empty()) {
-                continue;
-            }
-            auto gh = _sstable_deletion_gate.hold();
-            auto deletion = make_atomic_deletion(cg->_sstables_compacted_but_not_deleted);
-            co_await deletion.commit();
-            cg->_sstables_compacted_but_not_deleted.clear();
-            co_await deletion.execute();
-        }
+        co_await delete_swapped_out_sstables(cgs);
         rebuild_statistics();
     }
 
@@ -7010,6 +6993,40 @@ future<> table::truncate_tablet_locally(database& db, locator::tablet_id tid) {
 
     tlogger.debug("Truncated tablet {} of table {}.{} locally, range {}",
             tid, schema()->ks_name(), schema()->cf_name(), sg.token_range());
+}
+
+void table::forget_swapped_out_sstables(const utils::small_vector<compaction_group_ptr, 3>& cgs, const std::vector<captured_sstables>& captured) {
+        // The swap changed the sstable sets and nothing else. The backlog tracker and the
+        // cleanup state learn about removals only from here, and unlike in
+        // compaction_group::cleanup() the group is not stopped afterwards.
+        for (size_t i = 0; i < cgs.size(); ++i) {
+            auto& cg = cgs[i];
+            cg->backlog_tracker_adjust_charges(captured[i].main, {});
+            for (auto& sst : captured[i].main) {
+                erase_sstable_cleanup_state(sst);
+            }
+            for (auto& sst : captured[i].maintenance) {
+                erase_sstable_cleanup_state(sst);
+            }
+        }
+}
+
+future<> table::delete_swapped_out_sstables(const utils::small_vector<compaction_group_ptr, 3>& cgs) {
+        for (auto& cg : cgs) {
+            if (cg->_sstables_compacted_but_not_deleted.empty()) {
+                continue;
+            }
+            auto gh = _sstable_deletion_gate.hold();
+            auto deletion = make_atomic_deletion(cg->_sstables_compacted_but_not_deleted);
+            co_await deletion.commit();
+            cg->_sstables_compacted_but_not_deleted.clear();
+            co_await deletion.execute();
+        }
+}
+
+future<> table::wait_for_reads_of_swapped_out_sstables(database& db, storage_group& sg) {
+        co_await await_pending_reads();
+        co_await clear_inactive_reads_for_tablet(db, sg);
 }
 
 shard_id table::shard_for_reads(dht::token t) const {

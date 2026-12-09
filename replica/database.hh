@@ -77,6 +77,7 @@
 #include "utils/serialized_action.hh"
 #include "compaction/compaction_fwd.hh"
 #include "replica/compaction_group_fwd.hh"
+#include "utils/small_vector.hh"
 #include "replica/database_config.hh"
 #include "service/qos/qos_configuration_change_subscriber.hh"
 #include "replica/tables_metadata_lock.hh"
@@ -1196,6 +1197,18 @@ public:
     // Hence no truncation or commitlog cleanup record is written:
     // the commitlog is filtered by Raft index during replay, not by replay position
     future<> truncate_tablet_locally(database& db, locator::tablet_id tid);
+private:
+    struct captured_sstables;
+    class tablet_truncater;
+    future<std::vector<compaction::compaction_reenabler>> disable_tablet_compaction(const utils::small_vector<compaction_group_ptr, 3>& cgs);
+    // Removes the captured sstables from the backlog tracker and the cleanup state.
+    void forget_swapped_out_sstables(const utils::small_vector<compaction_group_ptr, 3>& cgs, const std::vector<captured_sstables>& captured);
+    // Waits for the reads which are in progress and evicts the readers which paged reads
+    // have parked: they may still use the sstables which were swapped out.
+    future<> wait_for_reads_of_swapped_out_sstables(database& db, storage_group& sg);
+    // Deletes the sstables which the groups hold as compacted but not deleted.
+    future<> delete_swapped_out_sstables(const utils::small_vector<compaction_group_ptr, 3>& cgs);
+public:
     // Switches every compaction group of the storage groups overlapping the range to a
     // new memtable without yielding, and flushes the old ones in the background. A flush
     // of the table started after the call waits for them.
