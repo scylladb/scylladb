@@ -5041,6 +5041,7 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
             start_position(),
             end_position(),
             _version,
+            canonical_nans_and_varints::no,
             _schema,
             get_bti_position_encoding(),
             std::move(permit),

@@ -572,7 +572,7 @@ static data_value maybe_make_null_or_empty(data_value&& value) {
     return std::move(value);
 }
 
-extern void encode_component(const abstract_type& type, managed_bytes_view serialized_bytes_view, bytes_ostream& out);
+extern void encode_component(const abstract_type& type, managed_bytes_view serialized_bytes_view, bytes_ostream& out, canonical_nans_and_varints canonical);
 extern void decode_component(const abstract_type& type, managed_bytes_view& comparable_bytes_view, bytes_ostream& out);
 extern void decode_empty_component(bytes_ostream& out);
 BOOST_AUTO_TEST_CASE(test_encode_decode_component) {
@@ -587,7 +587,7 @@ BOOST_AUTO_TEST_CASE(test_encode_decode_component) {
         const auto& type = *test_value.type();
         out.clear();
         auto serialized_bytes = test_value.serialize_nonnull();
-        encode_component(type, managed_bytes_view(serialized_bytes), out);
+        encode_component(type, managed_bytes_view(serialized_bytes), out, canonical_nans_and_varints::yes);
         auto comparable_bytes = std::move(out).to_managed_bytes();
         auto comparable_bytes_view = managed_bytes_view(comparable_bytes);
         out.clear();

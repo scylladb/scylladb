@@ -194,8 +194,8 @@ static index_files write_index_files(
         sstables::file_writer rows_db_writer(data_sink(std::make_unique<memory_data_sink>(files.rows_db)));
         auto close_partitions_db = defer([&] noexcept { partitions_db_writer.close(); });
         auto close_rows_db = defer([&] noexcept { rows_db_writer.close(); });
-        auto partition_index_writer = sstables::trie::bti_partition_index_writer(sst_ver, partitions_db_writer, encoding);
-        auto row_index_writer = sstables::trie::bti_row_index_writer(sst_ver, rows_db_writer, encoding);
+        auto partition_index_writer = sstables::trie::bti_partition_index_writer(sst_ver, canonical_nans_and_varints::yes, partitions_db_writer, encoding);
+        auto row_index_writer = sstables::trie::bti_row_index_writer(sst_ver, canonical_nans_and_varints::yes, rows_db_writer, encoding);
         for (const auto& p : partitions) {
             auto key = sstables::key::from_partition_key(s, p.dk.key());
             for (const auto& b : p.blocks) {
@@ -1556,8 +1556,10 @@ static void test_exhaustive_for_version(sstables::sstable_version_types sst_ver)
 
         // This test uses logical positions, so the payloads use the legacy
         // (non-physical) serialization.
-        auto partition_index_writer = sstables::trie::bti_partition_index_writer(sst_ver, partitions_db_writer, sstables::trie::bti_position_encoding::logical());
-        auto row_index_writer = sstables::trie::bti_row_index_writer(sst_ver, rows_db_writer, sstables::trie::bti_position_encoding::logical());
+        auto partition_index_writer = sstables::trie::bti_partition_index_writer(sst_ver, canonical_nans_and_varints::yes, partitions_db_writer,
+                sstables::trie::bti_position_encoding::logical());
+        auto row_index_writer = sstables::trie::bti_row_index_writer(sst_ver, canonical_nans_and_varints::yes, rows_db_writer,
+                sstables::trie::bti_position_encoding::logical());
 
         // The positions are logical; the post-compression (physical) position
         // isn't exercised here.
@@ -1643,6 +1645,7 @@ static void test_exhaustive_for_version(sstables::sstable_version_types sst_ver)
                 sstables::sstable_position::from_logical(0),
                 sstables::sstable_position::from_logical(std::get<eof_index_entry>(dataset.entries.back()).data_file_offset),
                 sst_ver,
+                canonical_nans_and_varints::yes,
                 the_schema,
                 sstables::trie::bti_position_encoding::logical(),
                 semaphore.make_permit(),
@@ -1844,10 +1847,12 @@ SEASTAR_THREAD_TEST_CASE(test_physical_partition_payload_encoding) {
 
         auto partition_index_writer = sstables::trie::bti_partition_index_writer(
             sstables::sstable_version_types::mu,
+            canonical_nans_and_varints::yes,
             partitions_db_writer,
             sstables::trie::bti_position_encoding::physical(sstables::framed_chunk_codec::for_framed_chunks(uncompressed_chunk_length)));
         auto row_index_writer = sstables::trie::bti_row_index_writer(
             sstables::sstable_version_types::mu,
+            canonical_nans_and_varints::yes,
             rows_db_writer,
             sstables::trie::bti_position_encoding::physical(sstables::framed_chunk_codec::for_framed_chunks(uncompressed_chunk_length)));
 
@@ -1903,6 +1908,7 @@ SEASTAR_THREAD_TEST_CASE(test_physical_partition_payload_encoding) {
         direct_expected,
         eof,
         sstables::sstable_version_types::mu,
+        canonical_nans_and_varints::yes,
         the_schema,
         sstables::trie::bti_position_encoding::physical(sstables::framed_chunk_codec::for_framed_chunks(uncompressed_chunk_length)),
         semaphore.make_permit(),

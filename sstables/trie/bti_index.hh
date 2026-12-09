@@ -16,6 +16,7 @@
 #include "sstables/abstract_index_reader.hh"
 #include "sstables/framed_chunk.hh"
 #include "utils/assert.hh"
+#include "types/comparable_bytes.hh"
 
 namespace sstables {
     class file_writer;
@@ -228,7 +229,10 @@ public:
     // to find the root of the trie.
     // The encoding selects the on-disk payload format. It must match the
     // position kind of the `sstable_position`s passed to `add()`.
-    explicit bti_partition_index_writer(sstable_version_types, sstables::file_writer&, bti_position_encoding);
+    //
+    // `canonical_nans_and_varints` selects the encoding of the keys.
+    // The reader of the index has to be told which one was used.
+    explicit bti_partition_index_writer(sstable_version_types, canonical_nans_and_varints, sstables::file_writer&, bti_position_encoding);
     bti_partition_index_writer(bti_partition_index_writer&&) noexcept;
     bti_partition_index_writer& operator=(bti_partition_index_writer&&) noexcept;
     ~bti_partition_index_writer() noexcept;
@@ -273,7 +277,10 @@ public:
     // and it can be extended later.
     // The encoding selects the on-disk payload format. It must match the
     // position kind of the `sstable_position`s passed to `add()` and `finish()`.
-    explicit bti_row_index_writer(sstable_version_types, sstables::file_writer&, bti_position_encoding);
+    //
+    // `canonical_nans_and_varints` selects the encoding of the keys.
+    // The reader of the index has to be told which one was used.
+    explicit bti_row_index_writer(sstable_version_types, canonical_nans_and_varints, sstables::file_writer&, bti_position_encoding);
     bti_row_index_writer(bti_row_index_writer&&) noexcept;
     bti_row_index_writer& operator=(bti_row_index_writer&&) noexcept;
     explicit operator bool() const noexcept { return bool(_impl); }
@@ -328,6 +335,7 @@ public:
 // (As we don't want to repeat that for every query).
 // The encoding must match the one the index was written with, and the position
 // kind of `start_position` and `end_position`.
+// `canonical_nans_and_varints` must be the one which the writers of the two files were given.
 std::unique_ptr<sstables::abstract_index_reader> make_bti_index_reader(
     seastar::shared_ptr<cached_file> partitions_db,
     seastar::shared_ptr<cached_file> rows_db,
@@ -335,6 +343,7 @@ std::unique_ptr<sstables::abstract_index_reader> make_bti_index_reader(
     sstables::sstable_position start_position,
     sstables::sstable_position end_position,
     sstable_version_types,
+    canonical_nans_and_varints,
     schema_ptr,
     bti_position_encoding,
     reader_permit,

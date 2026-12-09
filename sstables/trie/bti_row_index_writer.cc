@@ -24,7 +24,7 @@ namespace sstables::trie {
 
 class row_index_writer_impl {
 public:
-    row_index_writer_impl(sstable_version_types, bti_node_sink&, bti_position_encoding);
+    row_index_writer_impl(sstable_version_types, canonical_nans_and_varints, bti_node_sink&, bti_position_encoding);
     ~row_index_writer_impl();
     row_index_writer_impl(row_index_writer_impl&&) = delete;
 private:
@@ -54,6 +54,8 @@ public:
 private:
     trie_writer<bti_node_sink> _wr;
     sstable_version_types _sst_ver;
+    // The encoding of the keys in the index.
+    canonical_nans_and_varints _canonical;
     // Selects the payload format, and checks the kind of the positions given to us.
     bti_position_encoding _encoding;
     size_t _added_blocks = 0;
@@ -80,9 +82,11 @@ private:
     std::remove_reference_t<decltype(_keys[0])>* _tmp_key = &_keys[2];
 };
 
-row_index_writer_impl::row_index_writer_impl(sstable_version_types sst_ver, bti_node_sink& out, bti_position_encoding encoding)
+row_index_writer_impl::row_index_writer_impl(sstable_version_types sst_ver, canonical_nans_and_varints canonical, bti_node_sink& out,
+        bti_position_encoding encoding)
     : _wr(out)
     , _sst_ver(sst_ver)
+    , _canonical(canonical)
     , _encoding(std::move(encoding))
 {}
 row_index_writer_impl::~row_index_writer_impl() {
@@ -230,8 +234,8 @@ void row_index_writer_impl::add(
         block_start,
         range_tombstone_before_first_ck
     );
-    auto first_ck = lazy_comparable_bytes_from_clustering_position(s, first_ck_info);
-    _tmp_key->emplace(s, std::move(last_ck_info));
+    auto first_ck = lazy_comparable_bytes_from_clustering_position(s, first_ck_info, _canonical);
+    _tmp_key->emplace(s, std::move(last_ck_info), _canonical);
 
     auto payload = make_payload(partition_data_start, block_start, range_tombstone_before_first_ck);
 
@@ -471,9 +475,9 @@ struct bti_row_index_writer::impl
     : bti_node_sink
     , row_index_writer_impl
 {
-    impl(sstable_version_types sst_ver, sstables::file_writer& fw, bti_position_encoding encoding)
+    impl(sstable_version_types sst_ver, canonical_nans_and_varints canonical, sstables::file_writer& fw, bti_position_encoding encoding)
         : bti_node_sink(fw, BTI_PAGE_SIZE, bti_index_has_page_footers(sst_ver))
-        , row_index_writer_impl(sst_ver, static_cast<bti_node_sink&>(*this), std::move(encoding))
+        , row_index_writer_impl(sst_ver, canonical, static_cast<bti_node_sink&>(*this), std::move(encoding))
     {}
     impl(impl&&) = delete;
 };
@@ -482,8 +486,9 @@ bti_row_index_writer::bti_row_index_writer() noexcept = default;
 
 bti_row_index_writer::~bti_row_index_writer() noexcept = default;
 
-bti_row_index_writer::bti_row_index_writer(sstable_version_types sst_ver, sstables::file_writer& fw, bti_position_encoding encoding)
-    : _impl(std::make_unique<impl>(sst_ver, fw, std::move(encoding)))
+bti_row_index_writer::bti_row_index_writer(sstable_version_types sst_ver, canonical_nans_and_varints canonical, sstables::file_writer& fw,
+        bti_position_encoding encoding)
+    : _impl(std::make_unique<impl>(sst_ver, canonical, fw, std::move(encoding)))
 {}
 bti_row_index_writer::bti_row_index_writer(bti_row_index_writer&&) noexcept = default;
 bti_row_index_writer& bti_row_index_writer::operator=(bti_row_index_writer&&) noexcept = default;
