@@ -19,9 +19,6 @@
 #include <span>
 #include <unordered_map>
 
-// Test seam, defined by commitlog_raft_replay_test.
-class raft_replay_buffer_tester;
-
 namespace cql3 {
 class query_processor;
 }
@@ -87,12 +84,49 @@ struct segment_record {
     }
 };
 
+// Holds a segment reference that outlives its holder: destroying or overwriting the
+// holder detaches the reference, giving up the count without decrementing it, so the
+// segment survives the process and the next replay reads it. Where a reference must
+// go for good, take() it out and drop the plain handle, which decrements.
+class rp_holder {
+    db::rp_handle _handle;
+public:
+    rp_holder() = default;
+    explicit rp_holder(db::rp_handle handle) noexcept
+        : _handle(std::move(handle)) {}
+    rp_holder(rp_holder&&) noexcept = default;
+    rp_holder& operator=(rp_holder&& other) noexcept {
+        if (this != &other) {
+            _handle.release();
+            _handle = std::move(other._handle);
+        }
+        return *this;
+    }
+    ~rp_holder() {
+        _handle.release();
+    }
+
+    explicit operator bool() const noexcept {
+        return bool(_handle);
+    }
+    db::rp_handle take() && noexcept {
+        return std::move(_handle);
+    }
+};
+
 // What commitlog replay hands a starting group: its uncommitted entries, and the
 // reference of the one batch replay rewrote them as. No entries, no reference.
+//
+// The reference detaches unless taken: a log no group takes, because the node
+// stops before the group starts, must survive into the next replay. A decrement
+// would let its segment go, and with it entries acknowledged to a leader.
 struct recovered_raft_log {
-    db::rp_handle ref;
+    rp_holder ref;
     raft::log_entry_ptr_list entries;
 };
+
+// The logs commitlog replay recovered on a shard, by group.
+using recovered_raft_logs = std::unordered_map<raft::group_id, recovered_raft_log>;
 
 // Bounds on a group's log. raft's add_entry() rejects a command over
 // raft_max_command_size, fsm's log_limiter_semaphore holds a leader's accounted log
@@ -242,7 +276,8 @@ public:
 
 // Per-shard state for replaying the raft log of strongly consistent tablets out of
 // the commitlog. Batches arrive through add_batch() in write order and each is
-// decided as it is read; finish_replay() persists what is left.
+// decided as it is read; finalize() persists what is left and returns the logs the
+// groups start with.
 //
 // How a group's log is rebuilt. Every batch carries the commit index the group had
 // reached when the batch was written. Entries are buffered until a later batch's
@@ -261,9 +296,6 @@ public:
 // log order. The row's index only bounds where applying may start, and is taken
 // into account again at the end.
 class raft_replay_consumer {
-    // Lets a test seed the buffer directly, skipping the replay that fills it.
-    friend class ::raft_replay_buffer_tester;
-
 public:
     // A raft group this shard hosts, and where its tablet is.
     struct hosted_group {
@@ -281,7 +313,6 @@ private:
     replica::database& _db;
     cql3::query_processor& _qp;
     std::unordered_map<raft::group_id, group_state> _groups;
-    std::unordered_map<raft::group_id, recovered_raft_log> _per_group_data;
     uint64_t _total_entries = 0;
     // One schema store for the whole replay, so each schema version resolves once
     // across all groups.
@@ -294,17 +325,11 @@ private:
 
     // Apply one committed entry: a write to its table's memtable, a resize marker
     // to the group's row in system.raft_groups, a truncate to the tablet. A
-    // configuration is remembered for the row that finish_replay() writes.
+    // configuration is remembered for the row that finalize() writes.
     future<> apply_committed(raft::group_id group_id, group_state& group, const raft::log_entry_ptr& entry);
 
     // Apply and drop the buffered entries at or below `up_to`.
     future<> apply_buffered(raft::group_id group_id, group_state& group, raft::index_t up_to);
-
-    // Give up the references of the rewritten tails no group took, without
-    // decrementing: such a tail must survive into the next replay, and a decrement
-    // retires its segments and loses entries already acknowledged to a leader.
-    // Returns the number of groups this was done for.
-    size_t detach_unclaimed();
 
 public:
     raft_replay_consumer(replica::database& db, cql3::query_processor& qp, db::system_keyspace& sys_ks);
@@ -328,21 +353,10 @@ public:
 
     // Called after commitlog replay completes, but before the old segments are
     // deleted and the memtables flushed. Writes each group's row if replay moved
-    // its index, and rewrites the buffered entries to the new commitlog as one
-    // batch. An internal error if a group's log has a hole.
-    future<> finish_replay();
-
-    // Take a group's replayed data out of the buffer: the caller takes ownership
-    // of the reference.
-    recovered_raft_log take_replayed_group_entries(const raft::group_id group_id) {
-        auto group_it = _per_group_data.find(group_id);
-        if (group_it == _per_group_data.end()) {
-            return {};
-        }
-        recovered_raft_log result = std::move(group_it->second);
-        _per_group_data.erase(group_it);
-        return result;
-    }
+    // its index, rewrites the buffered entries to the new commitlog as one batch,
+    // and returns them with the reference of that batch, by group. An internal
+    // error if a group's log has a hole.
+    future<recovered_raft_logs> finalize();
 
     uint64_t total_entries() const {
         return _total_entries;
@@ -356,11 +370,6 @@ public:
     // and strongly_consistent_tables_start_on_damaged_commitlog is not set.
     void on_unreadable_segment(db::segment_id_type segment);
 
-    // See detach_unclaimed().
-    future<> stop();
-
-    // Detaches like stop() does, for the one path that skips stop(): an allocation
-    // failure in the submit_to of sharded::stop()'s first phase.
     ~raft_replay_consumer();
 };
 

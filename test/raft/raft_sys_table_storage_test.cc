@@ -526,7 +526,8 @@ SEASTAR_TEST_CASE(test_groups_load_log_from_replayed_data) {
         // What a commitlog replay hands over: the entries, and the reference of the
         // batch it rewrote them as.
         recovered_raft_log replayed_data{
-            .ref = co_await write_raft_batch(cl, db::system_keyspace::raft_groups()->id(), gid, raft::index_t(0), entries),
+            .ref = rp_holder(
+                    co_await write_raft_batch(cl, db::system_keyspace::raft_groups()->id(), gid, raft::index_t(0), entries)),
             .entries = entries,
         };
 
@@ -628,7 +629,8 @@ SEASTAR_TEST_CASE(test_groups_storage_shard_isolation) {
         // the release below needs an index to commit to.
         std::vector<raft::log_entry_ptr> entries = create_test_log(1, 20);
         recovered_raft_log replayed_data0{
-            .ref = co_await write_raft_batch(cl, db::system_keyspace::raft_groups()->id(), iso_gid, raft::index_t(0), entries),
+            .ref = rp_holder(
+                    co_await write_raft_batch(cl, db::system_keyspace::raft_groups()->id(), iso_gid, raft::index_t(0), entries)),
             .entries = entries,
         };
 
