@@ -489,8 +489,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_packed_location_limits) {
 
 // The `memory_usage` of an index counts the nodes and entries of the B+tree, and its
 // `entries_memory_usage` counts the entries alone, so the first has to be the larger of the two, and
-// it has to follow the index up and back down. clear() erases element-wise and leaves the root node
-// standing, so after clear() the index has to use as much as an index whose only key was erased.
+// it has to follow the index up and back down. The tree frees its last leaf with its last key, so
+// after clear(), and after the erase of the only key, the index holds nothing.
 SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_memory_usage) {
     auto schema = make_logstor_schema();
     primary_index index(noop_space_accounting, nullptr, false);
@@ -530,15 +530,14 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_memory_usage) {
     index.clear().get();
     BOOST_REQUIRE_EQUAL(index.get_usage().key_count, 0u);
     BOOST_REQUIRE_EQUAL(index.get_usage().entries_memory_usage, 0u);
-    const size_t after_clear = index.get_usage().memory_usage;
-    testlog.info("primary index after clear: allocated {} bytes", after_clear);
+    BOOST_REQUIRE_EQUAL(index.get_usage().memory_usage, 0u);
 
-    primary_index root_only(noop_space_accounting, nullptr, false);
+    primary_index one_key(noop_space_accounting, nullptr, false);
     const auto location = record_location{.segment = log_segment_id{1}, .offset = 0, .size = 32};
-    root_only.insert(keys[0], index_entry{.location = location, .timestamp = 1});
-    BOOST_REQUIRE(root_only.erase(keys[0], location));
-    BOOST_REQUIRE_GT(root_only.get_usage().memory_usage, 0u);
-    BOOST_REQUIRE_EQUAL(after_clear, root_only.get_usage().memory_usage);
+    one_key.insert(keys[0], index_entry{.location = location, .timestamp = 1});
+    BOOST_REQUIRE_GT(one_key.get_usage().memory_usage, 0u);
+    BOOST_REQUIRE(one_key.erase(keys[0], location));
+    BOOST_REQUIRE_EQUAL(one_key.get_usage().memory_usage, 0u);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_cache_invalidation_and_eviction) {
@@ -695,9 +694,8 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_primary_index_cache_survives_index_rebalan
 
     BOOST_REQUIRE_EQUAL(cache.shared_tracker.get_stats().partition_insertions, hot_keys.size());
 
-    // Touch all cached entries first, then force same-token bucket growth and
-    // in-bucket compaction. Without cache-pointer rebinding on moves, these
-    // operations can leave cached entries with stale _owner_cached_ptr values.
+    // Touch all cached entries first, then insert and erase keys of the same token, so that the
+    // tree splits and merges nodes around the cached entries.
     for (size_t i = 0; i < hot_keys.size(); ++i) {
         assert_that(schema, lookup(index, hot_keys[i], schema)).is_equal_to(hot_mutations[i].partition());
     }
