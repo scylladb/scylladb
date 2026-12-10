@@ -23,7 +23,6 @@
 #include "clocks-impl.hh"
 #include "db/commitlog/commitlog.hh"
 #include "db/commitlog/commitlog_entry.hh"
-#include "db/commitlog/raft_commitlog_replay_buffer.hh"
 #include "test/lib/tmpdir.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
@@ -57,7 +56,7 @@
 // needs a database, a query processor and tablet metadata.
 class raft_replay_buffer_tester {
 public:
-    static void seed(db::raft_commitlog_replay_buffer& buffer, raft::group_id gid,
+    static void seed(service::strong_consistency::raft_commitlog_replay_buffer& buffer, raft::group_id gid,
             service::strong_consistency::replayed_data_per_group data) {
         buffer._per_group_data[gid] = std::move(data);
     }
@@ -139,8 +138,8 @@ future<> cl_test(noncopyable_function<future<>(commitlog&)> f) {
     return cl_test(commitlog::config{}, std::move(f));
 }
 
-db::raft_commitlog_replay_buffer make_replay_buffer(cql_test_env& env) {
-    return db::raft_commitlog_replay_buffer(env.local_db(), env.local_qp(), env.get_system_keyspace().local());
+service::strong_consistency::raft_commitlog_replay_buffer make_replay_buffer(cql_test_env& env) {
+    return service::strong_consistency::raft_commitlog_replay_buffer(env.local_db(), env.local_qp(), env.get_system_keyspace().local());
 }
 
 // Write a raft log entry to the commitlog and return the rp_handle.
@@ -1665,14 +1664,14 @@ void seed_hosted_group(cql_test_env& env, table_id table, raft::group_id gid,
 // Hands one raft batch to the buffer the way commitlog_replayer does for a group this
 // shard hosts. The group must be in tablet metadata before the buffer is asked about
 // any group: the buffer builds its map of hosted groups once.
-void replay_batch(db::raft_commitlog_replay_buffer& buffer, raft::group_id gid,
+void replay_batch(service::strong_consistency::raft_commitlog_replay_buffer& buffer, raft::group_id gid,
         raft::index_t commit_idx, const std::vector<raft::log_entry_ptr>& entries) {
     const auto* hosted = buffer.find_hosted_group(gid);
     BOOST_REQUIRE(hosted);
     buffer.add_batch(raft_commitlog_batch{gid, commit_idx, entries}, *hosted).get();
 }
 
-void finish_replay(db::raft_commitlog_replay_buffer& buffer) {
+void finish_replay(service::strong_consistency::raft_commitlog_replay_buffer& buffer) {
     buffer.finish_replay().get();
 }
 
@@ -1705,7 +1704,7 @@ void require_refused_over_a_hole(std::function<void()> replay_step, const sstrin
 }
 
 // add_batch() must refuse the batch, as above.
-void require_refused_over_a_hole(db::raft_commitlog_replay_buffer& buffer,
+void require_refused_over_a_hole(service::strong_consistency::raft_commitlog_replay_buffer& buffer,
         raft::group_id gid, raft::index_t commit_idx, const std::vector<raft::log_entry_ptr>& entries,
         const sstring& missing) {
     require_refused_over_a_hole([&] { replay_batch(buffer, gid, commit_idx, entries); }, missing);
@@ -1997,7 +1996,7 @@ struct damaged_segment_fixture {
         set_sc_tablet_metadata(env, table, gid, std::move(replicas)).get();
     }
 
-    void read_one_batch(db::raft_commitlog_replay_buffer& buffer) {
+    void read_one_batch(service::strong_consistency::raft_commitlog_replay_buffer& buffer) {
         replay_batch(buffer, gid, raft::index_t(5), dummies(1, 6, 6));
     }
 };
@@ -2659,7 +2658,7 @@ SEASTAR_TEST_CASE(test_replay_treats_an_impossible_batch_header_as_an_internal_e
         const auto table = table_id(utils::UUID_gen::get_time_UUID());
         seastar::testing::scoped_no_abort_on_internal_error no_abort;
 
-        const auto fails_with = [&](db::raft_commitlog_replay_buffer& buffer, raft::group_id gid,
+        const auto fails_with = [&](service::strong_consistency::raft_commitlog_replay_buffer& buffer, raft::group_id gid,
                 raft::index_t commit_idx, const std::vector<raft::log_entry_ptr>& entries,
                 const sstring& detail) {
             BOOST_REQUIRE_EXCEPTION(
@@ -2896,7 +2895,7 @@ SEASTAR_TEST_CASE(test_replay_truncates_again_and_skips_the_retry) {
         // reads. The tablet is handed to add_batch() directly: find_hosted_group() would
         // need `d`'s tablet map replaced by one with raft info, and the fixture keeps
         // that map as CQL made it.
-        const db::raft_commitlog_replay_buffer::hosted_group hosted{
+        const service::strong_consistency::raft_commitlog_replay_buffer::hosted_group hosted{
                 .tablet = fx.data_tablet, .last_token = fx.data_tablet_last_token};
 
         const auto term = raft::term_t(1);

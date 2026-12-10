@@ -30,9 +30,11 @@
 #include "mutation/mutation_partition_view.hh"
 #include <seastar/core/on_internal_error.hh>
 #include "locator/tablet_replication_strategy.hh"
-#include "raft_commitlog_replay_buffer.hh"
+#include "service/strong_consistency/raft_commitlog.hh"
 
 static logging::logger rlogger("commitlog_replayer");
+
+using raft_commitlog_replay_buffer = service::strong_consistency::raft_commitlog_replay_buffer;
 
 // Thrown when a raft batch cannot be replayed. Unlike a bad mutation entry, a
 // raft batch must not be skipped: see the catch in impl::process().

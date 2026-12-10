@@ -187,7 +187,7 @@ private:
     sharded<compaction::compaction_manager> _cm;
     sharded<tasks::task_manager> _task_manager;
     sharded<netw::messaging_service> _ms;
-    sharded<db::raft_commitlog_replay_buffer> _raft_replay_buffer;
+    sharded<service::strong_consistency::raft_commitlog_replay_buffer> _raft_replay_buffer;
     sharded<service::strong_consistency::raft_resize_tracker> _raft_resize_tracker;
     sharded<service::strong_consistency::groups_manager> _groups_manager;
     sharded<service::strong_consistency::coordinator> _sc_coordinator;
@@ -516,7 +516,7 @@ public:
         return _vector_store_client;
     }
 
-    virtual sharded<db::raft_commitlog_replay_buffer>& raft_replay_buffer() override {
+    virtual sharded<service::strong_consistency::raft_commitlog_replay_buffer>& raft_replay_buffer() override {
         return _raft_replay_buffer;
     }
 
