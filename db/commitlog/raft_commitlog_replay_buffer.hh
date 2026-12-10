@@ -16,6 +16,7 @@
 #include "db/commitlog/replay_position.hh"
 #include "db/commitlog/commitlog_entry.hh"
 #include "service/strong_consistency/raft_commitlog.hh"
+#include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/state_machine.hh"
 
 // Test seam, defined by commitlog_raft_replay_test.
