@@ -835,6 +835,7 @@ static constexpr unsigned do_get_rpc_client_idx(messaging_verb verb) {
     case messaging_verb::ALTERNATOR_EXPORT_CONVERT_TABLET:
     case messaging_verb::ALTERNATOR_EXPORT_RUN_STEP:
     case messaging_verb::ALTERNATOR_EXPORT_STOP_WORK:
+    case messaging_verb::CHECK_SNAPSHOT_DISK_SPACE:
         return 1;
     case messaging_verb::CLIENT_ID:
     case messaging_verb::MUTATION:

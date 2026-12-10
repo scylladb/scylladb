@@ -230,8 +230,9 @@ enum class messaging_verb : int32_t {
     ALTERNATOR_EXPORT_CONVERT_TABLET = 99,
     ALTERNATOR_EXPORT_RUN_STEP = 100,
     ALTERNATOR_EXPORT_STOP_WORK = 101,
+    CHECK_SNAPSHOT_DISK_SPACE = 102,
 
-    LAST = 102,
+    LAST = 103,
 };
 
 } // namespace netw
