@@ -706,6 +706,15 @@ protected:
             // more tombstones, never purge more.
             descriptor.gc_scope = tombstone_gc_scope::skip_memtable;
         }
+        // A stop requested while waiting for the sstable set lock or for the candidates above
+        // is recorded in _compaction_data, which setup_new_compaction() replaces, so check it
+        // again, or the compaction would run to completion despite the stop.
+        if (!can_proceed(_do_throw_if_stopping)) {
+            if (_do_throw_if_stopping) {
+                throw compaction_stopped_exception(_compacting_table->schema()->ks_name(), _compacting_table->schema()->cf_name(), "compaction is disabled");
+            }
+            co_return std::nullopt;
+        }
         auto compacting = compacting_sstable_registration(_cm, _cm.get_compaction_state(t), descriptor.sstables);
         auto on_replace = compacting.update_on_sstable_replacement();
         setup_new_compaction(descriptor.run_identifier);
@@ -2078,6 +2087,12 @@ private:
             auto on_replace = compacting.update_on_sstable_replacement();
 
             try {
+                // A stop requested while the next job was selected is recorded in
+                // _compaction_data, which setup_new_compaction() replaces, so check it
+                // first, or the job would run to completion despite the stop.
+                if (_compaction_data.is_stop_requested()) {
+                    throw make_compaction_stopped_exception();
+                }
                 setup_new_compaction();
                 compaction_result res = co_await compact_sstables(std::move(*desc), _compaction_data, on_replace,
                                                                           compaction_manager::can_purge_tombstones::no,
