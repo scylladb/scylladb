@@ -327,7 +327,13 @@ public:
     // sink could make sense of, so the caller is expected to check for that. The caller has
     // to consume the future even if the upload fails, or seastar reports it as an ignored
     // exceptional future.
-    std::pair<data_sink, future<sstring>> make_upload_sink_and_get_etag(sstring object_name, object_metadata = {}, seastar::abort_source* = nullptr);
+    // `part_size` is the least size of a part of the multipart upload, except of the last part. It is
+    // minimum_part_size by default, and it is clamped to [minimum_part_size, maximum_part_size]. A larger
+    // part size makes a larger object possible: S3 accepts at most maximum_parts_in_piece parts. Each
+    // part waits in memory until the sink uploads it. A larger part counts as several parts in flight,
+    // so the parts in flight do not hold more memory.
+    std::pair<data_sink, future<sstring>> make_upload_sink_and_get_etag(sstring object_name, object_metadata = {}, seastar::abort_source* = nullptr,
+            std::optional<size_t> part_size = {});
     // Writes the data into temporary "piece" objects of max_parts_per_piece parts
     // (maximum_parts_in_piece by default) and copies each piece into the target
     // object, in ranges of at most max_copy_part_size (maximum_part_size by default;
