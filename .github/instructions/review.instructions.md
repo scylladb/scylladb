@@ -42,8 +42,7 @@ Consider at least:
   perf-simple-query run in relevant mode (or other microbenchmark). Prefer insn/op to
   throughput to isolate CPU frequency fluctuations. Note: ignore this for in-progress
   work that does not yet have a cover letter.
-- New tests should state how long they take to run and the result of a
-  `--repeat 100 --max-failures 1` run.
+- New tests should state how long they take to run.
 - Changes that affect compatibility should explain how mixed-cluster operation and
   downgrades (as part of rolling-upgrade rollback) are supported.
 - The amount of detail in cover letters and patch changelogs should be related to the
