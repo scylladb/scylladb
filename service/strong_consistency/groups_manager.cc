@@ -494,12 +494,10 @@ void groups_manager::schedule_raft_group_deletion(raft::group_id id, raft_group_
         // detaches them, so the segments stay on disk and the next start replays
         // the group's log. Clearing the pointer keeps the flush handler out of the
         // persistence before the raft::server that owns it destroys it.
-        if (state.storage) {
-            if (reason == group_deletion_reason::tablet_left) {
-                state.storage->release_all();
-            }
-            state.storage = nullptr;
+        if (reason == group_deletion_reason::tablet_left) {
+            state.storage->release_all();
         }
+        state.storage = nullptr;
 
         co_await std::move(gate_fut);
         logger.debug("schedule_raft_group_deletion(): group id {}: gate closed", id);
