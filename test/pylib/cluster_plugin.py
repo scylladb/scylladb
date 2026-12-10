@@ -70,6 +70,7 @@ def testpy_cluster_factory(request: pytest.FixtureRequest,
             config_options=suite_config.cfg.get("extra_scylla_config_options", {}),
             append_env=base_env,
             scylla_exe=scylla_binary,
+            initial_cluster_config=suite_config.cfg.get("initial_cluster_config", {}),
         )
         testpy_logger.info("Created Scylla cluster %s for test %s", cluster, test_name)
         try:
