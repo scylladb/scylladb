@@ -107,7 +107,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_destroyed_permit_rele
         auto units2 = permit.consume_memory(1024);
 
         auto handle = semaphore.register_inactive_read(make_empty_mutation_reader(s.schema(), permit));
-        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read());
+        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read().get());
     }
     BOOST_REQUIRE_EQUAL(semaphore.available_resources(), initial_resources);
 
@@ -124,7 +124,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_destroyed_permit_rele
         auto units1 = permit.consume_memory(1024);
 
         auto handle = semaphore.register_inactive_read(make_empty_mutation_reader(s.schema(), permit));
-        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read());
+        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read().get());
     }
     BOOST_REQUIRE_EQUAL(semaphore.available_resources(), initial_resources);
 }
@@ -140,6 +140,219 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_abandoned_handle_clos
         // The handle is destroyed here, triggering the destrution of the inactive read.
         // If the test fails an SCYLLA_ASSERT() is triggered due to the reader being
         // destroyed without having been closed before.
+    }
+}
+
+namespace {
+
+struct close_tracking_reader_state {
+    // Set when the reader is closed: whether it was closed from a task. Timer
+    // callbacks run in the reactor's poller context, outside of any task, so
+    // engine().current_task() is null there.
+    std::optional<bool> closed_in_task;
+    // If engaged, close() doesn't resolve until unblock_close() is called.
+    std::optional<promise<>> close_blocker;
+
+    void unblock_close() noexcept {
+        if (auto blocker = std::exchange(close_blocker, std::nullopt)) {
+            blocker->set_value();
+        }
+    }
+};
+
+class close_tracking_reader : public mutation_reader::impl {
+    close_tracking_reader_state& _state;
+public:
+    close_tracking_reader(schema_ptr s, reader_permit permit, close_tracking_reader_state& state)
+        : impl(std::move(s), std::move(permit))
+        , _state(state)
+    { }
+    virtual future<> fill_buffer() override { return make_ready_future<>(); }
+    virtual future<> next_partition() override { return make_ready_future<>(); }
+    virtual future<> fast_forward_to(const dht::partition_range&) override { return make_ready_future<>(); }
+    virtual future<> fast_forward_to(position_range) override { return make_ready_future<>(); }
+    virtual future<> close() noexcept override {
+        _state.closed_in_task = engine().current_task() != nullptr;
+        return _state.close_blocker ? _state.close_blocker->get_future() : make_ready_future<>();
+    }
+};
+
+// Makes the timer of the inactive read expire: either its TTL or the timeout of the read.
+void expire_inactive_read(reader_concurrency_semaphore& semaphore, reader_concurrency_semaphore::inactive_read_handle& handle,
+        reader_permit permit, bool ttl, reader_concurrency_semaphore::eviction_notify_handler notify_handler = {}) {
+    if (ttl) {
+        semaphore.set_notify_handler(handle, std::move(notify_handler), std::chrono::seconds(0));
+    } else {
+        semaphore.set_notify_handler(handle, std::move(notify_handler), std::nullopt);
+        permit.set_timeout(db::timeout_clock::now());
+    }
+}
+
+// The timer is not armed anymore once it fired.
+bool timer_expired(const reader_permit& permit) {
+    return permit.timeout() == db::no_timeout;
+}
+
+// Keeps the eviction loop busy closing an evicted read, until state.unblock_close() is called.
+// Inactive reads whose timer expires in the meanwhile stay scheduled for eviction.
+void block_eviction_loop(reader_concurrency_semaphore& semaphore, schema_ptr schema, close_tracking_reader_state& state) {
+    state.close_blocker.emplace();
+    auto permit = semaphore.make_tracking_only_permit(schema, "block_eviction_loop", db::no_timeout, {});
+    auto handle = semaphore.register_inactive_read(make_mutation_reader<close_tracking_reader>(schema, permit, state));
+    BOOST_REQUIRE(handle);
+    expire_inactive_read(semaphore, handle, permit, false);
+    BOOST_REQUIRE(eventually_true([&] { return state.closed_in_task.has_value(); }));
+    BOOST_REQUIRE(!handle);
+}
+
+} // anonymous namespace
+
+// An inactive read whose timer expired must not be evicted in the timer
+// callback: timer callbacks run in the reactor's poller context, outside of
+// any task quota, so closing its reader (potentially expensive) would stall
+// the reactor.
+SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_expired_inactive_read_not_evicted_in_timer_callback) {
+    simple_schema s;
+
+    for (const bool ttl : {true, false}) {
+        testlog.info("ttl={}", ttl);
+
+        reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::no_limits{}, get_name(), reader_concurrency_semaphore::register_metrics::no);
+        auto stop_sem = deferred_stop(semaphore);
+
+        auto permit = semaphore.make_tracking_only_permit(s.schema(), get_name(), db::no_timeout, {});
+
+        close_tracking_reader_state reader_state;
+        std::optional<bool> evicted_in_task;
+        std::optional<reader_concurrency_semaphore::evict_reason> evict_reason;
+
+        auto handle = semaphore.register_inactive_read(make_mutation_reader<close_tracking_reader>(s.schema(), permit, reader_state));
+        BOOST_REQUIRE(handle);
+
+        expire_inactive_read(semaphore, handle, permit, ttl, [&] (reader_concurrency_semaphore::evict_reason reason) {
+            evict_reason = reason;
+            evicted_in_task = engine().current_task() != nullptr;
+        });
+
+        BOOST_REQUIRE(eventually_true([&] { return reader_state.closed_in_task.has_value(); }));
+
+        BOOST_REQUIRE(evict_reason == reader_concurrency_semaphore::evict_reason::time);
+        BOOST_REQUIRE(*evicted_in_task);
+        BOOST_REQUIRE(*reader_state.closed_in_task);
+        BOOST_REQUIRE(!handle);
+        BOOST_REQUIRE(permit.get_state() == reader_permit::state::evicted);
+        BOOST_REQUIRE(bool(permit.get_abort_exception()));
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().time_based_evictions, 1);
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().inactive_reads, 0);
+    }
+}
+
+// An inactive read whose timer expired stays registered until the eviction
+// loop gets to evict it. If it is unregistered before that, it is not evicted.
+// The read is only timed out if the timer was its timeout, not if it was the
+// TTL of the inactive read.
+SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_expired_inactive_read_unregistered_before_eviction) {
+    simple_schema s;
+
+    for (const bool ttl : {true, false}) {
+        testlog.info("ttl={}", ttl);
+
+        reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::no_limits{}, get_name(), reader_concurrency_semaphore::register_metrics::no);
+        auto stop_sem = deferred_stop(semaphore);
+
+        close_tracking_reader_state blocker_state;
+        auto unblock_eviction_loop = defer([&] () noexcept { blocker_state.unblock_close(); });
+        block_eviction_loop(semaphore, s.schema(), blocker_state);
+
+        auto permit = semaphore.make_tracking_only_permit(s.schema(), get_name(), db::no_timeout, {});
+
+        close_tracking_reader_state reader_state;
+        bool evicted = false;
+
+        auto handle = semaphore.register_inactive_read(make_mutation_reader<close_tracking_reader>(s.schema(), permit, reader_state));
+        BOOST_REQUIRE(handle);
+
+        expire_inactive_read(semaphore, handle, permit, ttl, [&] (reader_concurrency_semaphore::evict_reason) {
+            evicted = true;
+        });
+        BOOST_REQUIRE(eventually_true([&] { return timer_expired(permit); }));
+
+        // Scheduled for eviction, but still registered.
+        BOOST_REQUIRE(handle);
+        BOOST_REQUIRE(!evicted);
+        BOOST_REQUIRE(permit.get_state() == reader_permit::state::inactive);
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().inactive_reads, 1);
+
+        auto reader_opt = semaphore.unregister_inactive_read(std::move(handle));
+        BOOST_REQUIRE(reader_opt);
+        BOOST_REQUIRE(permit.get_state() == reader_permit::state::active);
+        BOOST_REQUIRE_EQUAL(bool(permit.get_abort_exception()), !ttl);
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().inactive_reads, 0);
+        BOOST_REQUIRE(!reader_state.closed_in_task);
+        reader_opt->close().get();
+
+        // The eviction loop has nothing left to evict.
+        blocker_state.unblock_close();
+        seastar::yield().get();
+        BOOST_REQUIRE(!evicted);
+        // Only the read blocking the eviction loop was evicted.
+        BOOST_REQUIRE_EQUAL(semaphore.get_stats().time_based_evictions, 1);
+    }
+}
+
+// Inactive reads scheduled for eviction are still inactive reads for
+// evict_inactive_reads_for_table(), clear_inactive_reads() and stop().
+SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_expired_inactive_read_evicted_before_eviction_loop) {
+    simple_schema s;
+
+    enum class evicted_by { evict_inactive_reads_for_table, clear_inactive_reads, stop };
+
+    for (const auto by : {evicted_by::evict_inactive_reads_for_table, evicted_by::clear_inactive_reads, evicted_by::stop}) {
+        testlog.info("evicted_by={}", static_cast<int>(by));
+
+        close_tracking_reader_state blocker_state;
+        close_tracking_reader_state reader_state;
+        reader_concurrency_semaphore::inactive_read_handle handle;
+        std::optional<reader_concurrency_semaphore::evict_reason> evict_reason;
+
+        {
+            reader_concurrency_semaphore semaphore(reader_concurrency_semaphore::no_limits{}, get_name(), reader_concurrency_semaphore::register_metrics::no);
+            auto stop_sem = deferred_stop(semaphore);
+
+            auto unblock_eviction_loop = defer([&] () noexcept { blocker_state.unblock_close(); });
+            block_eviction_loop(semaphore, s.schema(), blocker_state);
+
+            {
+                auto permit = semaphore.make_tracking_only_permit(s.schema(), get_name(), db::no_timeout, {});
+                handle = semaphore.register_inactive_read(make_mutation_reader<close_tracking_reader>(s.schema(), permit, reader_state));
+                BOOST_REQUIRE(handle);
+                expire_inactive_read(semaphore, handle, permit, true, [&] (reader_concurrency_semaphore::evict_reason reason) {
+                    evict_reason = reason;
+                });
+                BOOST_REQUIRE(eventually_true([&] { return timer_expired(permit); }));
+            }
+            BOOST_REQUIRE(handle);
+            BOOST_REQUIRE(!evict_reason);
+
+            switch (by) {
+                case evicted_by::evict_inactive_reads_for_table:
+                    semaphore.evict_inactive_reads_for_table(s.schema()->id()).get();
+                    BOOST_REQUIRE(evict_reason == reader_concurrency_semaphore::evict_reason::manual);
+                    break;
+                case evicted_by::clear_inactive_reads:
+                    semaphore.clear_inactive_reads();
+                    BOOST_REQUIRE(evict_reason == reader_concurrency_semaphore::evict_reason::time);
+                    break;
+                case evicted_by::stop:
+                    // stop() waits for the read blocking the eviction loop too.
+                    blocker_state.unblock_close();
+                    break;
+            }
+        }
+
+        BOOST_REQUIRE(!handle);
+        BOOST_REQUIRE(evict_reason);
+        BOOST_REQUIRE(reader_state.closed_in_task.has_value());
     }
 }
 
@@ -165,7 +378,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_readmission_preserves
         BOOST_REQUIRE_EQUAL(semaphore.available_resources(), initial_resources - permit->consumed_resources());
 
         auto handle = semaphore.register_inactive_read(make_empty_mutation_reader(s.schema(), *permit));
-        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read());
+        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read().get());
         BOOST_REQUIRE_EQUAL(permit->consumed_resources(), residue_units->resources());
 
         BOOST_REQUIRE_EQUAL(semaphore.available_resources(), initial_resources - permit->consumed_resources());
@@ -841,7 +1054,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_admission) {
         auto permit = semaphore.obtain_permit(schema, get_name(), 1024, db::no_timeout, {}).get();
 
         auto irh = semaphore.register_inactive_read(make_empty_mutation_reader(s.schema(), permit));
-        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read());
+        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read().get());
         BOOST_REQUIRE(!irh);
 
         reader_permit::need_cpu_guard _{permit};
@@ -3047,7 +3260,7 @@ SEASTAR_THREAD_TEST_CASE(test_reader_concurrency_semaphore_release_base_resource
         auto irh = semaphore.register_inactive_read(make_empty_mutation_reader(s.schema(), permit));
         BOOST_REQUIRE(irh);
 
-        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read());
+        BOOST_REQUIRE(semaphore.try_evict_one_inactive_read().get());
         BOOST_REQUIRE(!irh);
 
         BOOST_REQUIRE_EQUAL(permit.consumed_resources(), reader_resources{});
