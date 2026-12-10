@@ -22,7 +22,7 @@ class database;
 }
 
 namespace service::strong_consistency {
-class raft_commitlog_replay_buffer;
+class raft_replay_consumer;
 }
 
 namespace db {
@@ -34,7 +34,7 @@ class commitlog_replayer {
 public:
     // Restricts a replay to the tables the predicate accepts.  A restricted
     // replay also leaves raft batches alone: the full replay that follows
-    // owns the raft replay buffer, and add_batch() decides each batch as it
+    // owns the raft replay consumer, and add_batch() decides each batch as it
     // arrives, so each batch must reach add_batch() once.  Unset replays
     // everything, which is what recovery on startup does.  The predicate is
     // called from every shard.
@@ -48,7 +48,7 @@ public:
     ~commitlog_replayer();
 
     static future<commitlog_replayer> create_replayer(seastar::sharded<replica::database>&, seastar::sharded<db::system_keyspace>&,
-            seastar::sharded<service::strong_consistency::raft_commitlog_replay_buffer>* raft_buffer = nullptr, table_filter filter = {},
+            seastar::sharded<service::strong_consistency::raft_replay_consumer>* raft_replay_consumer = nullptr, table_filter filter = {},
             sstring context = default_context);
 
     future<> recover(std::vector<sstring> files, sstring fname_prefix);
@@ -56,7 +56,7 @@ public:
 
 private:
     commitlog_replayer(seastar::sharded<replica::database>&, seastar::sharded<db::system_keyspace>&,
-            seastar::sharded<service::strong_consistency::raft_commitlog_replay_buffer>* raft_buffer, table_filter filter, sstring context);
+            seastar::sharded<service::strong_consistency::raft_replay_consumer>* raft_replay_consumer, table_filter filter, sstring context);
 
     class impl;
     std::unique_ptr<impl> _impl;

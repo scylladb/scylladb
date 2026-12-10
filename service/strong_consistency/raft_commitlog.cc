@@ -243,7 +243,7 @@ namespace {
 //
 // Tablet metadata is not older here than it was at the crash: it is kept in the schema
 // commitlog, which is replayed before this one.
-std::unordered_map<raft::group_id, raft_commitlog_replay_buffer::hosted_group> build_hosted_groups_map(replica::database& db) {
+std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> build_hosted_groups_map(replica::database& db) {
     const auto token_metadata = db.get_shared_token_metadata().get();
     const auto& tm = *token_metadata;
     if (!tm.get_my_id()) {
@@ -251,14 +251,14 @@ std::unordered_map<raft::group_id, raft_commitlog_replay_buffer::hosted_group> b
         // replay would silently discard committed entries that were never flushed. The id
         // reaches the topology config early in boot, long before replay, so an absent one
         // means the boot sequence changed under us. Fail loudly instead.
-        on_internal_error(replay_logger, "processing the raft replay buffer before the local host id is known");
+        on_internal_error(replay_logger, "processing the raft replay consumer before the local host id is known");
     }
     const auto this_replica = locator::tablet_replica {
         .host = tm.get_my_id(),
         .shard = this_shard_id()
     };
 
-    std::unordered_map<raft::group_id, raft_commitlog_replay_buffer::hosted_group> result;
+    std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> result;
     const auto& tablets = tm.tablets();
     for (const auto& [tid, _] : tablets.all_table_groups()) {
         const auto& tablet_map = tablets.get_tablet_map(tid);
@@ -272,7 +272,7 @@ std::unordered_map<raft::group_id, raft_commitlog_replay_buffer::hosted_group> b
                 continue;
             }
             const auto gid = tablet_map.get_tablet_raft_info(tablet_id).group_id;
-            result.emplace(gid, raft_commitlog_replay_buffer::hosted_group{
+            result.emplace(gid, raft_replay_consumer::hosted_group{
                     .tablet = locator::global_tablet_id{.table = tid, .tablet = tablet_id},
                     .last_token = tablet_map.get_last_token(tablet_id)});
         }
@@ -292,7 +292,7 @@ std::unordered_map<raft::group_id, raft_commitlog_replay_buffer::hosted_group> b
 }
 } // anonymous namespace
 
-struct raft_commitlog_replay_buffer::group_state {
+struct raft_replay_consumer::group_state {
     // `row` is the group's row as read at the group's first batch.
     group_state(const hosted_group& hosted,
             const raft_groups_storage::persisted_descriptor& row);
@@ -327,7 +327,7 @@ struct raft_commitlog_replay_buffer::group_state {
     uint64_t replaced = 0;
 };
 
-raft_commitlog_replay_buffer::group_state::group_state(const hosted_group& hosted,
+raft_replay_consumer::group_state::group_state(const hosted_group& hosted,
         const raft_groups_storage::persisted_descriptor& row)
     : tablet(hosted.tablet)
     , row_idx(row.idx)
@@ -337,14 +337,14 @@ raft_commitlog_replay_buffer::group_state::group_state(const hosted_group& hoste
     , truncate(row.truncate)
 {}
 
-raft_commitlog_replay_buffer::raft_commitlog_replay_buffer(replica::database& db, cql3::query_processor& qp,
+raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_processor& qp,
         db::system_keyspace& sys_ks)
     : _db(db)
     , _qp(qp)
     , _schemas(db, sys_ks)
 {}
 
-const raft_commitlog_replay_buffer::hosted_group* raft_commitlog_replay_buffer::find_hosted_group(raft::group_id group_id) {
+const raft_replay_consumer::hosted_group* raft_replay_consumer::find_hosted_group(raft::group_id group_id) {
     if (!_hosted_groups) {
         _hosted_groups = build_hosted_groups_map(_db);
     }
@@ -352,7 +352,7 @@ const raft_commitlog_replay_buffer::hosted_group* raft_commitlog_replay_buffer::
     return it == _hosted_groups->end() ? nullptr : &it->second;
 }
 
-future<> raft_commitlog_replay_buffer::apply_committed(raft::group_id group_id, group_state& group,
+future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_state& group,
         const raft::log_entry_ptr& entry) {
     // An entry is applied right after what is accounted for: the row's index, or
     // the last entry applied. Everything up to the row's index is committed, and so
@@ -396,7 +396,7 @@ future<> raft_commitlog_replay_buffer::apply_committed(raft::group_id group_id, 
     }
 }
 
-future<> raft_commitlog_replay_buffer::apply_buffered(raft::group_id group_id, group_state& group, raft::index_t up_to) {
+future<> raft_replay_consumer::apply_buffered(raft::group_id group_id, group_state& group, raft::index_t up_to) {
     while (!group.buf.empty() && group.buf.front()->idx <= up_to) {
         co_await apply_committed(group_id, group, group.buf.front());
         group.buf.pop_front();
@@ -404,7 +404,7 @@ future<> raft_commitlog_replay_buffer::apply_buffered(raft::group_id group_id, g
     }
 }
 
-future<> raft_commitlog_replay_buffer::add_batch(::raft_commitlog_batch batch, const hosted_group& hosted) {
+future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hosted_group& hosted) {
     const auto group_id = batch.group_id;
     const auto commit_idx = batch.commit_idx;
     auto& entries = batch.entries;
@@ -486,7 +486,7 @@ future<> raft_commitlog_replay_buffer::add_batch(::raft_commitlog_batch batch, c
     group.buf.insert(group.buf.end(), std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.end()));
 }
 
-future<> raft_commitlog_replay_buffer::finish_replay() {
+future<> raft_replay_consumer::finish_replay() {
     if (_groups.empty()) {
         co_return;
     }
@@ -546,7 +546,7 @@ future<> raft_commitlog_replay_buffer::finish_replay() {
     replay_logger.info("Raft groups commit log replayed data processing complete");
 }
 
-void raft_commitlog_replay_buffer::on_unreadable_segment(db::segment_id_type segment) {
+void raft_replay_consumer::on_unreadable_segment(db::segment_id_type segment) {
     if (!_hosted_groups) {
         _hosted_groups = build_hosted_groups_map(_db);
     }
@@ -576,7 +576,7 @@ void raft_commitlog_replay_buffer::on_unreadable_segment(db::segment_id_type seg
             "on what replay could read", segment, _hosted_groups->size()));
 }
 
-size_t raft_commitlog_replay_buffer::detach_unclaimed() {
+size_t raft_replay_consumer::detach_unclaimed() {
     const auto groups = _per_group_data.size();
     for (auto& [group_id, data] : _per_group_data) {
         data.ref.release();
@@ -585,7 +585,7 @@ size_t raft_commitlog_replay_buffer::detach_unclaimed() {
     return groups;
 }
 
-raft_commitlog_replay_buffer::~raft_commitlog_replay_buffer() {
+raft_replay_consumer::~raft_replay_consumer() {
     if (const auto groups = detach_unclaimed()) {
         replay_logger.error("destroyed with the replayed entries of {} groups unclaimed: stop() did not run. "
                 "Their references are detached, so the segments survive for the next replay, "
@@ -593,7 +593,7 @@ raft_commitlog_replay_buffer::~raft_commitlog_replay_buffer() {
     }
 }
 
-future<> raft_commitlog_replay_buffer::stop() {
+future<> raft_replay_consumer::stop() {
     if (const auto groups = detach_unclaimed()) {
         replay_logger.info("{} groups never started; detached the references of their replayed entries "
                 "so the entries can be recovered again", groups);
