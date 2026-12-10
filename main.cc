@@ -2402,7 +2402,8 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
                     // Persist each group's recovered descriptor and rewrite its
                     // uncommitted tail to the new commitlog. The committed entries were
-                    // applied to memtables as replay read them. Must run after replay and
+                    // applied to memtables as replay read them, except those of the children
+                    // of a resize, which wait for finish_replay(). Must run after replay and
                     // before the memtable flush and the deletion of the old segments: the
                     // applied mutations still need flushing, and the rewritten tail makes
                     // the old segments expendable.
