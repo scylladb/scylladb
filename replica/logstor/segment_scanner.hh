@@ -199,7 +199,6 @@ future<std::optional<scanned_chunk>> parse_chunk(temporary_buffer<char> chunk);
 //     and then stops.
 //   - At a chunk whose body fails its CRC check, the scan returns the chunk with its info and no
 //     records, and then continues at the next chunk.
-//   - At the only chunk of a full segment, the scan returns the chunk and then stops.
 //   - At a chunk that has the segment_seq of the segment and a format version that this code does
 //     not read or an unknown flag, next_chunk() throws std::runtime_error. Such a chunk is from
 //     another release and does not mark the end of the segment.
