@@ -42,8 +42,9 @@ validations are enforced at prepare time: `LIMIT` is required; `PER PARTITION LI
 aggregation and `SELECT DISTINCT` are rejected; a matching `WHERE BM25(column, ...) > 0`
 must be present on the **same column** as the `ORDER BY`, unless the `ORDER BY` runs several
 searches, when no `WHERE`
-is accepted (see `hybrid_search.md`); any additional `WHERE` restrictions are rejected. The
-search-term expression is captured during prepare so that bind markers are correctly
+is accepted (see `hybrid_search.md`). Any other `WHERE` restrictions are turned into
+the filter sent with the search, as for a vector search (see [Local indexes](#local-indexes)).
+The search-term expression is captured during prepare so that bind markers are correctly
 evaluated at execute time.
 
 `BM25()` and `BM25_HIGHLIGHT()` in `SELECT` report two values of the same search: the row's
@@ -60,6 +61,41 @@ and compared - they must be identical. This catches mismatches that cannot be de
 prepare time, such as two different bind markers being given different values. The same check
 covers the terms of the `SELECT` occurrences, which is why a rejection there names the function
 the mismatching term was written in.
+
+### Local indexes
+
+A local full-text index, `((p, c), body)`, stores its target in the JSON format shared by every
+index backed by Vector Store, `{"tc":"body","pk":["p","c"]}`, described in `vector_index.md`.
+Unlike a vector index, it takes no filtering columns after the indexed column, so its target never
+has `fc`. The index is registered under its indexed column, which is how a BM25 query finds it.
+
+The columns in parentheses pass the same checks as the filtering columns of a vector index:
+non-static, of a type Vector Store can filter by. They can be primary key or regular columns,
+in any order, but not the indexed column.
+
+Nodes that predate local full-text indexes misread this target and register the index under
+its first column in parentheses. Creating a local full-text index is therefore refused until
+the `LOCAL_FULLTEXT_INDEX` cluster feature is enabled. A global index is not gated by it.
+
+A BM25 query sends its `WHERE` restrictions, except the `BM25()` one, to the `/bm25` endpoint as
+a `filter`, in the format a vector search uses, together with `ALLOW FILTERING`. A query with no
+such restriction and without `ALLOW FILTERING` sends no filter, so its request is the same
+as before local indexes. ScyllaDB rejects only the restrictions the filter cannot express (`CONTAINS`,
+`LIKE`, map elements, `token()`), and leaves the rest to Vector Store: it accepts only `==`
+restrictions on every partition column of a local index, rejects any other restriction, and
+its error reaches the client. In particular, ScyllaDB does not check that the whole index
+partition is restricted.
+
+Vector Store keeps one Tantivy index per index partition, so the BM25 statistics (document
+frequencies and average text length) and therefore the scores and ranks are computed within
+one index partition.
+
+The index serving a query is the first full-text index on the column in
+`secondary_index_manager::list_indexes()`, local or global, as for ANN. That order is
+unspecified, so the user documentation advises keeping a single full-text index per column.
+
+A hybrid query builds no filter (it takes no `WHERE` clause), so it cannot search a local
+full-text index.
 
 ### Execution
 
