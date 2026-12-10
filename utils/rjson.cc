@@ -18,6 +18,10 @@
 #include <rapidjson/stream.h>
 #include <rapidjson/error/en.h>
 
+#include <algorithm>
+#include <functional>
+#include <vector>
+
 namespace rjson {
 
 allocator the_allocator;
@@ -227,6 +231,71 @@ std::string print(const rjson::value& value, size_t max_nested_level) {
     string_buffer buffer;
     guarded_yieldable_json_handler<writer, false> writer(buffer, max_nested_level);
     value.Accept(writer);
+    return std::string(buffer.GetString());
+}
+
+// Passes the value to the handler like value.Accept(handler) does, but with
+// the members of every object ordered by their names.
+template<typename Handler>
+static bool accept_with_sorted_keys(const rjson::value& value, Handler& handler) {
+    if (value.IsObject()) {
+        if (!handler.StartObject()) {
+            return false;
+        }
+        auto accept_member = [&handler] (const rjson::value::Member& member) {
+            return handler.Key(member.name.GetString(), member.name.GetStringLength())
+                    && accept_with_sorted_keys(member.value, handler);
+        };
+        auto member_name = [] (const rjson::value::Member& member) {
+            return to_string_view(member.name);
+        };
+        const auto object = value.GetObject();
+        // An object with one member, such as an Alternator typed value
+        // {"S": "x"}, is always sorted. Write a sorted object without the
+        // allocation below.
+        if (std::ranges::is_sorted(object, std::less<>(), member_name)) {
+            for (const auto& member : object) {
+                if (!accept_member(member)) {
+                    return false;
+                }
+            }
+        } else {
+            std::vector<const rjson::value::Member*> members;
+            members.reserve(value.MemberCount());
+            for (const auto& member : object) {
+                members.push_back(&member);
+            }
+            // Members with the same name keep their input order, as on the
+            // already-sorted path above.
+            std::ranges::stable_sort(members, std::less<>(), [&member_name] (const rjson::value::Member* member) {
+                return member_name(*member);
+            });
+            for (const rjson::value::Member* member : members) {
+                if (!accept_member(*member)) {
+                    return false;
+                }
+            }
+        }
+        return handler.EndObject(value.MemberCount());
+    }
+    if (value.IsArray()) {
+        if (!handler.StartArray()) {
+            return false;
+        }
+        for (const rjson::value& element : value.GetArray()) {
+            if (!accept_with_sorted_keys(element, handler)) {
+                return false;
+            }
+        }
+        return handler.EndArray(value.Size());
+    }
+    return value.Accept(handler);
+}
+
+std::string print_with_sorted_keys(const rjson::value& value, size_t max_nested_level) {
+    string_buffer buffer;
+    guarded_yieldable_json_handler<writer, false> writer(buffer, max_nested_level);
+    accept_with_sorted_keys(value, writer);
     return std::string(buffer.GetString());
 }
 

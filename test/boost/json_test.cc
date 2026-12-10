@@ -54,3 +54,44 @@ BOOST_AUTO_TEST_CASE(test_parsing_map_from_null) {
     BOOST_REQUIRE(map1 == map2);
     BOOST_REQUIRE(map1 == empty_map);
 }
+
+BOOST_AUTO_TEST_CASE(test_print_with_sorted_keys) {
+    // Objects at any depth, also inside arrays, are printed with their
+    // members sorted by name. Arrays keep their order.
+    auto value = rjson::parse(R"({"b": {"y": 1, "x": [{"q": true, "p": null}, 2]}, "a": "s", "": 1.5})");
+    BOOST_REQUIRE_EQUAL(rjson::print_with_sorted_keys(value),
+            R"({"":1.5,"a":"s","b":{"x":[{"p":null,"q":true},2],"y":1}})");
+    // These two values differ only in the order of the members of their
+    // objects, so they are printed identically.
+    auto reordered = rjson::parse(R"({"": 1.5, "b": {"x": [{"p": null, "q": true}, 2], "y": 1}, "a": "s"})");
+    BOOST_REQUIRE_EQUAL(rjson::print_with_sorted_keys(reordered), rjson::print_with_sorted_keys(value));
+    BOOST_REQUIRE_NE(rjson::print_with_sorted_keys(rjson::parse("[1, 2]")),
+            rjson::print_with_sorted_keys(rjson::parse("[2, 1]")));
+    // Names are compared byte by byte, so a non-ASCII name follows the ASCII
+    // ones, and a name is preceded by its prefix.
+    BOOST_REQUIRE_EQUAL(rjson::print_with_sorted_keys(rjson::parse(R"({"ż": 1, "ab": 2, "a": 3, "B": 4})")),
+            R"({"B":4,"a":3,"ab":2,"ż":1})");
+}
+
+BOOST_AUTO_TEST_CASE(test_print_with_sorted_keys_same_as_print_for_sorted_value) {
+    // A value whose objects are already sorted is printed exactly as by
+    // print(). A caller can then change from print() to
+    // print_with_sorted_keys() and keep the bytes of such values.
+    for (const char* json : {
+            R"({"M":{"a":{"N":"1"},"b":{"L":[{"S":"x"},{"M":{}}]}}})",
+            R"({"SS":["b","a"]})",
+            R"({"NULL":true})",
+            R"("str\u0000ing\n")",
+            R"([1,-2,3.25,1e300,18446744073709551615,-9223372036854775808])",
+            "{}",
+            "[]"}) {
+        auto value = rjson::parse(json);
+        BOOST_REQUIRE_EQUAL(rjson::print_with_sorted_keys(value), rjson::print(value));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_print_with_sorted_keys_max_nested_level) {
+    auto value = rjson::parse(R"({"a":[{"b":1}]})");
+    BOOST_REQUIRE_EQUAL(rjson::print_with_sorted_keys(value, 3), R"({"a":[{"b":1}]})");
+    BOOST_REQUIRE_THROW(rjson::print_with_sorted_keys(value, 2), rjson::error);
+}

@@ -269,6 +269,41 @@ BOOST_AUTO_TEST_CASE(test_allocator_fail_gracefully) {
     BOOST_REQUIRE_THROW(stack.Push<char>(too_large_alloc_size), rjson::error);
 }
 
+// Maps (M) which differ only in the order of their elements are equal.
+// With sort_map_keys, serialize_item() must serialize them to identical
+// bytes, also when they are nested in a list or in another map. CDC
+// compares the serialized values to skip a stream record for an update
+// which doesn't change the item. Refs #27375.
+BOOST_AUTO_TEST_CASE(test_serialize_item_reordered_map) {
+    using alternator::serialize_item;
+    auto map = rjson::parse(R"({"M": {"dog": {"N": "1"}, "cat": {"N": "2"}, "mouse": {"N": "3"}}})");
+    auto reordered_map = rjson::parse(R"({"M": {"cat": {"N": "2"}, "mouse": {"N": "3"}, "dog": {"N": "1"}}})");
+    BOOST_REQUIRE(serialize_item(map, true) == serialize_item(reordered_map, true));
+    // operator== of rjson::value ignores the order of object members.
+    BOOST_REQUIRE(alternator::deserialize_item(serialize_item(reordered_map, true)) == map);
+
+    auto nested = rjson::parse(R"({"L": [{"M": {"b": {"M": {"y": {"S": "a"}, "x": {"S": "b"}}}, "a": {"NULL": true}}}]})");
+    auto reordered_nested = rjson::parse(R"({"L": [{"M": {"a": {"NULL": true}, "b": {"M": {"x": {"S": "b"}, "y": {"S": "a"}}}}}]})");
+    BOOST_REQUIRE(serialize_item(nested, true) == serialize_item(reordered_nested, true));
+
+    auto list = rjson::parse(R"({"L": [{"S": "a"}, {"S": "b"}]})");
+    auto reordered_list = rjson::parse(R"({"L": [{"S": "b"}, {"S": "a"}]})");
+    BOOST_REQUIRE(serialize_item(list, true) != serialize_item(reordered_list, true));
+}
+
+// Without sort_map_keys, serialize_item() keeps the elements of a map in the
+// order of the request. A map which is already sorted serializes to the same
+// bytes with and without sort_map_keys.
+BOOST_AUTO_TEST_CASE(test_serialize_item_map_unsorted) {
+    using alternator::serialize_item;
+    auto unsorted_map = rjson::parse(R"({"M": {"dog": {"N": "1"}, "cat": {"N": "2"}}})");
+    auto sorted_map = rjson::parse(R"({"M": {"cat": {"N": "2"}, "dog": {"N": "1"}}})");
+    BOOST_REQUIRE(serialize_item(unsorted_map, false) != serialize_item(sorted_map, false));
+    BOOST_REQUIRE(serialize_item(sorted_map, false) == serialize_item(sorted_map, true));
+    BOOST_REQUIRE(serialize_item(unsorted_map, false) != serialize_item(unsorted_map, true));
+    BOOST_REQUIRE(alternator::deserialize_item(serialize_item(unsorted_map, false)) == unsorted_map);
+}
+
 // Test the alternator::internal::magnitude_and_precision() function which we
 // use to used to check if a number exceeds DynamoDB's limits on magnitude and
 // precision (for issue #6794). This just tests the internal implementation -

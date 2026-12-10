@@ -1499,7 +1499,6 @@ def test_streams_updateitem_identical(test_table_ss_keys_only, test_table_ss_new
 # different serialization (the map's elements are ordered differently).
 # Since the value is nevertheless the same, here too we expect not to see
 # a change event in the stream. Reproduces issue #27375.
-@pytest.mark.xfail(reason="issue #27375")
 def test_streams_updateitem_equal_but_not_identical(test_table_ss_keys_only, test_table_ss_new_image, test_table_ss_old_image, test_table_ss_new_and_old_images, dynamodb, dynamodbstreams):
     def do_updates(table, p, c):
         events = []
@@ -1532,6 +1531,105 @@ def test_streams_updateitem_equal_but_not_identical(test_table_ss_keys_only, tes
         do_test(test_table_ss_new_image, dynamodb, dynamodbstreams, do_updates, 'NEW_IMAGE')
         do_test(test_table_ss_old_image, dynamodb, dynamodbstreams, do_updates, 'OLD_IMAGE')
         do_test(test_table_ss_new_and_old_images, dynamodb, dynamodbstreams, do_updates, 'NEW_AND_OLD_IMAGES')
+
+# Two JSON forms of the same value of attribute x. They differ in the order
+# of the elements of the top-level map, of a nested map and of a map in a
+# list. No map in the first form is sorted.
+EQUAL_BUT_NOT_IDENTICAL_X = [
+    '{"M": {"dog": {"N": "1"}, "cat": {"L": [{"M": {"b": {"S": "x"}, "a": {"S": "y"}}}]}, "mouse": {"M": {"z": {"N": "3"}, "y": {"N": "4"}}}}}',
+    '{"M": {"mouse": {"M": {"y": {"N": "4"}, "z": {"N": "3"}}}, "cat": {"L": [{"M": {"a": {"S": "y"}, "b": {"S": "x"}}}]}, "dog": {"N": "1"}}}',
+]
+EQUAL_BUT_NOT_IDENTICAL_X_PYTHON = {'dog': 1, 'cat': [{'a': 'y', 'b': 'x'}], 'mouse': {'y': 4, 'z': 3}}
+
+# Returns a do_updates function for do_test(). It writes each JSON value of xs
+# to attribute x of one item. It calls write(table, p, c, x, i), where i is the
+# index of the write. All values are equal, so only the first write produces an
+# event. do_test() stops when it has all the expected events. The final
+# delete makes do_test() read past all the writes, so it also sees an
+# unexpected event.
+def do_updates_equal_but_not_identical(write, xs=EQUAL_BUT_NOT_IDENTICAL_X):
+    def do_updates(table, p, c):
+        item = {'p': p, 'c': c, 'x': EQUAL_BUT_NOT_IDENTICAL_X_PYTHON}
+        for i, x in enumerate(xs):
+            write(table, p, c, x, i)
+        table.delete_item(Key={'p': p, 'c': c})
+        return [['INSERT', {'p': p, 'c': c}, None, item],
+                ['REMOVE', {'p': p, 'c': c}, item, None]]
+    return do_updates
+
+# Each of the next three functions returns a write function for
+# do_updates_equal_but_not_identical(), which sets attribute x with one
+# PutItem, BatchWriteItem or UpdateItem request. manual_request() sends the
+# JSON as is, so the SDK cannot change the order of the map elements.
+def putitem_x(dynamodb):
+    def write(table, p, c, x, i):
+        item = f'{{"p": {{"S": "{p}"}}, "c": {{"S": "{c}"}}, "x": {x}}}'
+        manual_request(dynamodb, 'PutItem', f'{{"TableName": "{table.name}", "Item": {item}}}')
+    return write
+
+def batchwriteitem_x(dynamodb):
+    def write(table, p, c, x, i):
+        item = f'{{"p": {{"S": "{p}"}}, "c": {{"S": "{c}"}}, "x": {x}}}'
+        response = manual_request(dynamodb, 'BatchWriteItem', f'{{"RequestItems": {{"{table.name}": [{{"PutRequest": {{"Item": {item}}}}}]}}}}')
+        assert not response.get('UnprocessedItems')
+    return write
+
+def updateitem_x(dynamodb):
+    def write(table, p, c, x, i):
+        key = f'{{"p": {{"S": "{p}"}}, "c": {{"S": "{c}"}}}}'
+        manual_request(dynamodb, 'UpdateItem', f'{{"TableName": "{table.name}", "Key": {key}, '
+            f'"UpdateExpression": "SET x = :x", "ExpressionAttributeValues": {{":x": {x}}}}}')
+    return write
+
+# Like test_streams_updateitem_equal_but_not_identical, but the reordered maps
+# are also nested in a map and in a list. PutItem, BatchWriteItem and
+# UpdateItem each compute sort_map_keys in their own code, so test each of
+# them. Reproduces #27375.
+@pytest.mark.parametrize('writer', [putitem_x, batchwriteitem_x, updateitem_x])
+def test_streams_write_equal_but_not_identical_nested(writer, test_table_ss_keys_only, test_table_ss_new_image, test_table_ss_old_image, test_table_ss_new_and_old_images, dynamodb, dynamodbstreams):
+    do_updates = do_updates_equal_but_not_identical(writer(dynamodb))
+    with scylla_config_temporary(dynamodb, 'alternator_streams_increased_compatibility', 'true', nop=is_aws(dynamodb)):
+        do_test(test_table_ss_keys_only, dynamodb, dynamodbstreams, do_updates, 'KEYS_ONLY')
+        do_test(test_table_ss_new_image, dynamodb, dynamodbstreams, do_updates, 'NEW_IMAGE')
+        do_test(test_table_ss_old_image, dynamodb, dynamodbstreams, do_updates, 'OLD_IMAGE')
+        do_test(test_table_ss_new_and_old_images, dynamodb, dynamodbstreams, do_updates, 'NEW_AND_OLD_IMAGES')
+
+# Like test_streams_write_equal_but_not_identical_nested, but the option is
+# turned off after the first write. For NEW_IMAGE and NEW_AND_OLD_IMAGES
+# streams, CDC compares the old and new values also without the option. So the
+# maps must be sorted also then. With other view types, nothing is compared.
+# Reproduces #27375.
+def test_streams_write_equal_but_not_identical_option_turned_off(test_table_ss_new_image, test_table_ss_new_and_old_images, dynamodb, dynamodbstreams):
+    update = updateitem_x(dynamodb)
+    def write(table, p, c, x, i):
+        option = 'true' if i == 0 else 'false'
+        with scylla_config_temporary(dynamodb, 'alternator_streams_increased_compatibility', option, nop=is_aws(dynamodb)):
+            update(table, p, c, x, i)
+    # The second write repeats the first request. The third changes only the
+    # order of the map elements.
+    xs = [EQUAL_BUT_NOT_IDENTICAL_X[0], EQUAL_BUT_NOT_IDENTICAL_X[0], EQUAL_BUT_NOT_IDENTICAL_X[1]]
+    do_updates = do_updates_equal_but_not_identical(write, xs)
+    do_test(test_table_ss_new_image, dynamodb, dynamodbstreams, do_updates, 'NEW_IMAGE')
+    do_test(test_table_ss_new_and_old_images, dynamodb, dynamodbstreams, do_updates, 'NEW_AND_OLD_IMAGES')
+
+# Like test_streams_write_equal_but_not_identical_option_turned_off, but the
+# option is turned on after the first write. CDC then compares the later
+# writes with a value written while the option was off, so the maps must be
+# sorted also without the option. Reproduces #27375.
+def test_streams_write_equal_but_not_identical_option_turned_on(test_table_ss_keys_only, test_table_ss_new_image, test_table_ss_old_image, test_table_ss_new_and_old_images, dynamodb, dynamodbstreams):
+    update = updateitem_x(dynamodb)
+    def write(table, p, c, x, i):
+        option = 'false' if i == 0 else 'true'
+        with scylla_config_temporary(dynamodb, 'alternator_streams_increased_compatibility', option, nop=is_aws(dynamodb)):
+            update(table, p, c, x, i)
+    # The second write repeats the first request. The third changes only the
+    # order of the map elements.
+    xs = [EQUAL_BUT_NOT_IDENTICAL_X[0], EQUAL_BUT_NOT_IDENTICAL_X[0], EQUAL_BUT_NOT_IDENTICAL_X[1]]
+    do_updates = do_updates_equal_but_not_identical(write, xs)
+    do_test(test_table_ss_keys_only, dynamodb, dynamodbstreams, do_updates, 'KEYS_ONLY')
+    do_test(test_table_ss_new_image, dynamodb, dynamodbstreams, do_updates, 'NEW_IMAGE')
+    do_test(test_table_ss_old_image, dynamodb, dynamodbstreams, do_updates, 'OLD_IMAGE')
+    do_test(test_table_ss_new_and_old_images, dynamodb, dynamodbstreams, do_updates, 'NEW_AND_OLD_IMAGES')
 
 # Tests that deleting a missing attribute with UpdateItem doesn't generate a
 # REMOVE event. Other cases are tested in test_streams_batch_delete_missing
