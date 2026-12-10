@@ -1654,6 +1654,74 @@ async def test_tablet_migration_retries_a_failed_record_stream(manager: ScyllaCl
         assert await owned_live_record_bytes(manager, dst) == live_bytes
         await check_values(cql, ks, nkeys, f"1_{value}")
 
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_tablet_migration_roll_back_erases_the_streamed_records(manager: ScyllaClusterManager):
+    """
+    Test that a tablet migration that is rolled back leaves no records of the tablet on the
+    destination.
+
+    The destination fails each record stream after it wrote a segment, and the segments that it
+    wrote before the failure stay in their group. The coordinator then rolls the migration back,
+    and the cleanup of the destination must erase these segments, also across a restart. The tablet
+    stays on the source with all its data.
+    """
+    cmdline = ['--logger-log-level', 'stream_blob=debug', '--smp=1']
+    servers = await manager.servers_add(2, cmdline=cmdline, property_file={"dc": "dc1", "rack": "rack1"})
+    cql = manager.get_cql()
+    await manager.disable_tablet_balancing()
+
+    value_size = 30 * 1024
+    nkeys = 20
+    async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets={'initial': 1}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, v text) WITH storage_engine = 'logstor'")
+        value = 'x' * value_size
+        await write_with_churn(cql, ks, nkeys, value, versions=2)
+        for s in servers:
+            await manager.api.keyspace_flush(s.ip_addr, ks, "test")
+
+        src_host, src_shard = await get_tablet_replica(manager, servers[0], ks, 'test', 0)
+        hosts = [await manager.get_host_id(s.server_id) for s in servers]
+        src, dst = (servers[0], servers[1]) if hosts[0] == src_host else (servers[1], servers[0])
+        dst_host = hosts[servers.index(dst)]
+        live_bytes = await owned_live_record_bytes(manager, src)
+        assert await owned_live_record_bytes(manager, dst) == 0
+
+        # Every stream fails after the destination wrote its first segment, so a retry of the
+        # stream cannot complete the migration before the coordinator rolls it back.
+        dst_log = await manager.server_open_log(dst.server_id)
+        mark = await dst_log.mark()
+        await manager.api.enable_injection(dst.ip_addr, "logstor_stream_sink_after_flush", one_shot=False)
+        move = asyncio.create_task(manager.api.move_tablet(servers[0].ip_addr, ks, "test", src_host, src_shard, dst_host, 0, 0))
+        await dst_log.wait_for("logstor_stream_sink_after_flush injection", from_mark=mark, timeout=60)
+        assert await owned_live_record_bytes(manager, dst) > 0
+
+        # The coordinator rolls the migration back at the next failed stream.
+        for s in servers:
+            await manager.api.enable_injection(s.ip_addr, "stream_tablet_move_to_cleanup", one_shot=False)
+        # The call returns when the transition ends, also when the migration was rolled back.
+        await asyncio.wait_for(move, timeout=120)
+        for s in servers:
+            await manager.api.disable_injection(s.ip_addr, "stream_tablet_move_to_cleanup")
+        await manager.api.disable_injection(dst.ip_addr, "logstor_stream_sink_after_flush")
+
+        assert await get_tablet_replica(manager, servers[0], ks, 'test', 0) == (src_host, src_shard)
+        assert await owned_live_record_bytes(manager, dst) == 0
+        assert await owned_live_record_bytes(manager, src) == live_bytes
+        await check_values(cql, ks, nkeys, f"1_{value}")
+
+        mark = await dst_log.mark()
+        await manager.server_restart(dst.server_id)
+        await manager.driver_connect()
+        cql = manager.get_cql()
+        assert await owned_live_record_bytes(manager, dst) == 0
+        await check_values(cql, ks, nkeys, f"1_{value}")
+        # Recovery drops the records of a tablet that the shard does not own, so the live record
+        # bytes are 0 also when a streamed segment is still valid on disk. The destination has no
+        # other logstor data, so recovery must find no segment that holds records.
+        matches = await dst_log.grep(r"Recovery complete: .* in (\d+) used segments, .*, (\d+) dropped records", from_mark=mark)
+        assert matches
+        assert all(int(m.group(1)) == 0 and int(m.group(2)) == 0 for _, m in matches)
+
 # A cluster for the tests of a migration while the table prepares a split. The split cannot finalize
 # until a test removes the injection, so that the test sees the tablet before the split.
 split_test_config = {
