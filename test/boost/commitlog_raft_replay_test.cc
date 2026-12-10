@@ -57,7 +57,7 @@
 class raft_replay_buffer_tester {
 public:
     static void seed(service::strong_consistency::raft_replay_consumer& buffer, raft::group_id gid,
-            service::strong_consistency::replayed_data_per_group data) {
+            service::strong_consistency::recovered_raft_log data) {
         buffer._per_group_data[gid] = std::move(data);
     }
 };
@@ -1119,7 +1119,7 @@ SEASTAR_TEST_CASE(test_replay_buffer_stop_detaches_unclaimed_records) {
 
             // Hold a reference as finish_replay() leaves it: the one of a written batch.
             // Fill past one segment: only sealed ones are dirty.
-            service::strong_consistency::replayed_data_per_group data;
+            service::strong_consistency::recovered_raft_log data;
             raft::index_t next{1};
             while (log.get_num_dirty_segments() == 0) {
                 raft::log_entry_ptr_list batch;
@@ -1166,7 +1166,7 @@ SEASTAR_TEST_CASE(test_replay_buffer_destructor_detaches_unclaimed_records) {
             auto gid = make_group_id();
             auto rg_tid = make_table_id();
 
-            service::strong_consistency::replayed_data_per_group data;
+            service::strong_consistency::recovered_raft_log data;
             raft::index_t next{1};
             while (log.get_num_dirty_segments() == 0) {
                 raft::log_entry_ptr_list batch;
@@ -1677,7 +1677,7 @@ void finish_replay(service::strong_consistency::raft_replay_consumer& buffer) {
 
 // One replay pass over `batches`, returning what the starting group gets. A fresh
 // buffer each time, as a fresh startup has.
-service::strong_consistency::replayed_data_per_group replay_pass(cql_test_env& env, raft::group_id gid,
+service::strong_consistency::recovered_raft_log replay_pass(cql_test_env& env, raft::group_id gid,
         const std::vector<replayed_batch>& batches) {
     auto buffer = make_replay_buffer(env);
     for (const auto& batch : batches) {
@@ -2998,7 +2998,7 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
                 service::strong_consistency::raft_groups_storage storage(
                         env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(),
                         this_shard_id(), log, schema->id(),
-                        service::strong_consistency::replayed_data_per_group{});
+                        service::strong_consistency::recovered_raft_log{});
                 auto stop_storage = defer([&] noexcept { storage.abort().get(); });
 
                 storage.store_log_entries(std::vector<raft::log_entry_ptr>{entry}).get();
@@ -3170,7 +3170,7 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
                 service::strong_consistency::raft_groups_storage storage(
                         env.qp().local(), db, gid, raft::server_id::create_random_id(),
                         this_shard_id(), *db.commitlog(), table,
-                        service::strong_consistency::replayed_data_per_group{});
+                        service::strong_consistency::recovered_raft_log{});
                 auto stop_storage = defer([&] noexcept { storage.abort().get(); });
                 storage.store_log_entries(entries).get();
 

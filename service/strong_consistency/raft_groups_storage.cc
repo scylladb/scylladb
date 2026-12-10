@@ -64,14 +64,14 @@ partition_key make_row_key(raft::group_id gid, shard_id shard) {
 
 raft_groups_storage::raft_groups_storage(cql3::query_processor& qp, replica::database& db, raft::group_id gid,
         raft::server_id server_id, shard_id shard, db::commitlog& commit_log, table_id target_table_id,
-        replayed_data_per_group replayed_data)
+        recovered_raft_log recovered)
     : _group_id(std::move(gid))
     , _server_id(std::move(server_id))
     , _row_key(make_row_key(_group_id, shard))
     , _qp(qp)
     , _db(db)
     , _raft_groups_table_id(db::system_keyspace::raft_groups()->id())
-    , _raft_commitlog(_group_id, commit_log, target_table_id, _raft_groups_table_id, std::move(replayed_data))
+    , _raft_commitlog(_group_id, commit_log, target_table_id, _raft_groups_table_id, std::move(recovered))
 {
     rgslog.trace("Creating raft_groups_storage for group_id={}, server_id={}, shard={}", _group_id, _server_id, shard);
     if (shard > std::numeric_limits<int16_t>::max()) {
