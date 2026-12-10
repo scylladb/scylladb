@@ -132,13 +132,13 @@ void account_batch(std::deque<segment_record>& segment_queue, db::rp_handle&& ha
 }
 
 raft_commitlog::raft_commitlog(raft::group_id group_id, db::commitlog& commit_log, table_id target_table_id,
-        db::cf_id_type raft_groups_table_id, replayed_data_per_group replayed_data)
+        db::cf_id_type raft_groups_table_id, recovered_raft_log recovered)
     : _group_id(group_id)
     , _table_id(target_table_id)
     , _raft_groups_table_id(raft_groups_table_id)
     , _commit_log(commit_log)
-    , _replayed_entries(std::move(replayed_data.entries)) {
-    account_batch(_commitlog_segment_queue, std::move(replayed_data.ref), _replayed_entries);
+    , _replayed_entries(std::move(recovered.entries)) {
+    account_batch(_commitlog_segment_queue, std::move(recovered.ref), _replayed_entries);
     logger.debug("raft_commitlog group_id={}: replayed_entries={}", _group_id, _replayed_entries.size());
 }
 
@@ -537,7 +537,7 @@ future<> raft_replay_consumer::finish_replay() {
         raft::log_entry_ptr_list tail(std::make_move_iterator(group.buf.begin()),
                 std::make_move_iterator(group.buf.end()));
         auto ref = co_await write_raft_batch(*new_commitlog_ptr, raft_groups_id, group_id, floor, tail);
-        _per_group_data.emplace(group_id, replayed_data_per_group {
+        _per_group_data.emplace(group_id, recovered_raft_log {
             .ref = std::move(ref),
             .entries = std::move(tail)
         });

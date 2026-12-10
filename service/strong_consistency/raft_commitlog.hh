@@ -89,7 +89,7 @@ struct segment_record {
 
 // What commitlog replay hands a starting group: its uncommitted entries, and the
 // reference of the one batch replay rewrote them as. No entries, no reference.
-struct replayed_data_per_group {
+struct recovered_raft_log {
     db::rp_handle ref;
     raft::log_entry_ptr_list entries;
 };
@@ -202,7 +202,7 @@ class raft_commitlog {
 
 public:
     raft_commitlog(raft::group_id group_id, db::commitlog& commit_log, table_id target_table_id,
-        db::cf_id_type raft_groups_table_id, replayed_data_per_group replayed_data);
+        db::cf_id_type raft_groups_table_id, recovered_raft_log recovered);
     ~raft_commitlog();
 
     // Write the entries as one batch (see write_raft_batch) and account it.
@@ -281,7 +281,7 @@ private:
     replica::database& _db;
     cql3::query_processor& _qp;
     std::unordered_map<raft::group_id, group_state> _groups;
-    std::unordered_map<raft::group_id, replayed_data_per_group> _per_group_data;
+    std::unordered_map<raft::group_id, recovered_raft_log> _per_group_data;
     uint64_t _total_entries = 0;
     // One schema store for the whole replay, so each schema version resolves once
     // across all groups.
@@ -334,12 +334,12 @@ public:
 
     // Take a group's replayed data out of the buffer: the caller takes ownership
     // of the reference.
-    replayed_data_per_group take_replayed_group_entries(const raft::group_id group_id) {
+    recovered_raft_log take_replayed_group_entries(const raft::group_id group_id) {
         auto group_it = _per_group_data.find(group_id);
         if (group_it == _per_group_data.end()) {
             return {};
         }
-        replayed_data_per_group result = std::move(group_it->second);
+        recovered_raft_log result = std::move(group_it->second);
         _per_group_data.erase(group_it);
         return result;
     }
