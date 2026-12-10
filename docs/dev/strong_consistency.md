@@ -741,7 +741,7 @@ Commitlog replayer (startup)
     │
     ├── mutation entry → apply to memtable (existing path)
     │
-    └── raft_commitlog_batch → raft_commitlog_replay_buffer
+    └── raft_commitlog_batch → raft_replay_consumer
 ```
 
 Raft replay is a single pass. Nothing is collected and sorted afterwards: each batch is
@@ -762,7 +762,7 @@ a raft batch of group g, at position p:
                                                     // an earlier incarnation
     add_batch(g, batch)
 
-// raft_commitlog_replay_buffer
+// raft_replay_consumer
 
 add_batch(g, batch):
     st = the state of g

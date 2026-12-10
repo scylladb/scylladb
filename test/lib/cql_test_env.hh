@@ -41,7 +41,7 @@ class system_distributed_keyspace;
 }
 
 namespace service::strong_consistency {
-class raft_commitlog_replay_buffer;
+class raft_replay_consumer;
 }
 
 namespace db::view {
@@ -277,7 +277,7 @@ public:
 
     virtual sharded<auth::cache>& auth_cache() = 0;
 
-    virtual sharded<service::strong_consistency::raft_commitlog_replay_buffer>& raft_replay_buffer() = 0;
+    virtual sharded<service::strong_consistency::raft_replay_consumer>& raft_replay_buffer() = 0;
 };
 
 future<> do_with_cql_env(std::function<future<>(cql_test_env&)> func, cql_test_config = {}, std::optional<cql_test_init_configurables> = {});

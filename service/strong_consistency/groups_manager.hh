@@ -201,7 +201,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     db::system_keyspace& _sys_ks;
     gms::feature_service& _features;
     gms::gossiper& _gossiper;
-    raft_commitlog_replay_buffer& _raft_replay_buffer;
+    raft_replay_consumer& _raft_replay_buffer;
     raft_resize_tracker& _resize_tracker;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
@@ -368,7 +368,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 public:
     groups_manager(netw::messaging_service& ms, raft_group_registry& raft_gr,
         cql3::query_processor& qp, replica::database& _db, service::migration_manager& mm, db::system_keyspace& sys_ks,
-        gms::feature_service& features, gms::gossiper& gossiper, raft_commitlog_replay_buffer& raft_replay_buffer,
+        gms::feature_service& features, gms::gossiper& gossiper, raft_replay_consumer& raft_replay_buffer,
         sharded<raft_resize_tracker>& resize_tracker);
 
     // Called whenever a new token_metadata is published on this shard.

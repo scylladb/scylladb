@@ -260,7 +260,7 @@ public:
 // starting commit index. Every committed command that is read is applied again, in
 // log order. The row's index only bounds where applying may start, and is taken
 // into account again at the end.
-class raft_commitlog_replay_buffer {
+class raft_replay_consumer {
     // Lets a test seed the buffer directly, skipping the replay that fills it.
     friend class ::raft_replay_buffer_tester;
 
@@ -307,7 +307,7 @@ private:
     size_t detach_unclaimed();
 
 public:
-    raft_commitlog_replay_buffer(replica::database& db, cql3::query_processor& qp, db::system_keyspace& sys_ks);
+    raft_replay_consumer(replica::database& db, cql3::query_processor& qp, db::system_keyspace& sys_ks);
 
     // The group `group_id` if this shard hosts it, by the rule that tears a running
     // group down (hosts_raft_group()); nullptr otherwise. A batch of a group that
@@ -361,7 +361,7 @@ public:
 
     // Detaches like stop() does, for the one path that skips stop(): an allocation
     // failure in the submit_to of sharded::stop()'s first phase.
-    ~raft_commitlog_replay_buffer();
+    ~raft_replay_consumer();
 };
 
 } // namespace service::strong_consistency

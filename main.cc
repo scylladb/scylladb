@@ -2175,7 +2175,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
 
             // Create per-shard buffer to collect raft log entries during commitlog replay.
             // These entries are later consumed by tablet raft groups when they start.
-            static seastar::sharded<service::strong_consistency::raft_commitlog_replay_buffer> raft_replay_buffer;
+            static seastar::sharded<service::strong_consistency::raft_replay_consumer> raft_replay_buffer;
             raft_replay_buffer.start(std::ref(db), std::ref(qp), std::ref(sys_ks)).get();
             auto stop_raft_replay_buffer = defer_verbose_shutdown("raft_replay_buffer", [&] {
                 raft_replay_buffer.stop().get();
@@ -2413,7 +2413,7 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     // applied mutations still need flushing, and the rewritten tail makes
                     // the old segments expendable.
                     supervisor::notify("processing raft replay buffer");
-                    raft_replay_buffer.invoke_on_all(&service::strong_consistency::raft_commitlog_replay_buffer::finish_replay).get();
+                    raft_replay_buffer.invoke_on_all(&service::strong_consistency::raft_replay_consumer::finish_replay).get();
 
                     startlog.info("replaying commit log - flushing memtables");
                     db.invoke_on_all(&replica::database::flush_all_memtables).get();
