@@ -4,7 +4,7 @@
 
 from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
-from cassandra.protocol import InvalidRequest
+from cassandra.protocol import InvalidRequest, ConfigurationException
 
 from .util import new_test_table, unique_name
 from .nodetool import flush
@@ -279,3 +279,18 @@ def test_rename_column_of_fake_cdc_log_table(cql, test_keyspace, scylla_only):
         cql.execute(f"ALTER TABLE {test_keyspace}.{fake_cdc_log_table_name} RENAME p TO q")
     finally:
         cql.execute(f"DROP TABLE IF EXISTS {test_keyspace}.{fake_cdc_log_table_name}")
+
+# The CDC ttl option ends up as the TTL of the log rows, so it must respect
+# the same maximum as USING TTL (20 years), otherwise the sstable reader
+# rejects the log sstables ("Too big ttl"). Reproduces SCYLLADB-6065.
+@pytest.mark.parametrize("test_keyspace",
+                         [pytest.param("tablets", marks=[pytest.mark.xfail(reason="issue #16317")]), "vnodes"],
+                         indirect=True)
+def test_cdc_ttl_option_limit(scylla_only, cql, test_keyspace):
+    max_ttl = 20 * 365 * 24 * 60 * 60
+    with pytest.raises(ConfigurationException, match=f"ttl must be less than or equal to {max_ttl}"):
+        with new_test_table(cql, test_keyspace, "p int PRIMARY KEY", f"WITH cdc = {{'enabled': true, 'ttl': '{max_ttl + 1}'}}"):
+            pass
+    with new_test_table(cql, test_keyspace, "p int PRIMARY KEY", f"WITH cdc = {{'enabled': true, 'ttl': '{max_ttl}'}}") as table:
+        with pytest.raises(ConfigurationException, match=f"ttl must be less than or equal to {max_ttl}"):
+            cql.execute(f"ALTER TABLE {table} WITH cdc = {{'enabled': true, 'ttl': '{max_ttl + 1}'}}")
