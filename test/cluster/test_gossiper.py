@@ -6,12 +6,13 @@
 
 import logging
 
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 import pytest
 
 logger = logging.getLogger(__name__)
 
-@pytest.mark.prepare_3_racks_cluster
+@use_cluster(ThreeRacks)
 async def test_gossiper_endpoints(manager: ScyllaClusterManager) -> None:
     servers = await manager.running_servers()
     servers_ips = [await manager.get_host_ip(server.server_id) for server in servers]

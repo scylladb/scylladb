@@ -3,14 +3,14 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.scylla_cluster import ReplaceConfig
-import pytest
 import uuid
 import logging
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 async def test_global_ignored_nodes_list(manager: ScyllaClusterManager, random_tables) -> None:

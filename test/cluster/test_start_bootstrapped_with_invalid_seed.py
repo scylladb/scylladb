@@ -8,11 +8,12 @@ import asyncio
 import pytest
 import logging
 
+from test.cluster.cluster_specs import ThreeNodes, use_cluster
 from test.pylib.internal_types import IPAddress
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_nodes_cluster
+pytestmark = use_cluster(ThreeNodes)
 
 
 @pytest.mark.skip_bug(

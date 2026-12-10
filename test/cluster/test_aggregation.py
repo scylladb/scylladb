@@ -12,13 +12,14 @@ import random
 from cassandra.cluster import NoHostAvailable  # type: ignore
 from cassandra.protocol import ServerError
 
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.rest_client import inject_error
 from test.pylib.util import graceful_stop_timeout, wait_for, wait_for_cql_and_get_hosts
 from test.cluster.util import new_test_keyspace, new_test_table
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')

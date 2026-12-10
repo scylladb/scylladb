@@ -11,6 +11,7 @@ import asyncio
 import random
 import time
 from test import pylib
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.util import gather_safely, wait_for
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.random_tables import RandomTables
@@ -20,7 +21,7 @@ import pytest
 
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 async def test_remove_node_add_column(manager: ScyllaClusterManager, random_tables: RandomTables):

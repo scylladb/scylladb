@@ -14,6 +14,7 @@ from typing import Set, Optional, List
 from cassandra.cluster import Session  # type: ignore # pylint: disable=no-name-in-module
 from cassandra.pool import Host        # type: ignore # pylint: disable=no-name-in-module
 
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster import ReplaceConfig
@@ -23,7 +24,7 @@ import pytest
 
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 

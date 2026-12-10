@@ -7,10 +7,10 @@
 Test consistency of schema changes with server hard stop.
 """
 import time
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.cluster.util import wait_for_token_ring_and_group0_consistency
-import pytest
 
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 async def test_topology_schema_changes(manager, random_tables):

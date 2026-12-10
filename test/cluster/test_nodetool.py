@@ -2,12 +2,13 @@ import pytest
 import asyncio
 import re
 import subprocess
+from test.cluster.cluster_specs import ThreeNodes, use_cluster
 from test.cluster.util import create_new_test_keyspace
 from test.pylib.internal_types import ServerInfo
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_first_completed
 
-pytestmark = pytest.mark.prepare_3_nodes_cluster
+pytestmark = use_cluster(ThreeNodes)
 
 
 async def run_nodetool(manager: ScyllaClusterManager, server: ServerInfo, *args: str,

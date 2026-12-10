@@ -13,12 +13,13 @@ size, and/or special Scylla parameters.
 import logging
 import pytest
 
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.cluster.util import new_test_keyspace, new_test_table, new_materialized_view
 
 ksdef = "WITH REPLICATION = { 'class': 'NetworkTopologyStrategy', 'replication_factor': 3 } AND TABLETS = {'enabled': false }"
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 @pytest.mark.skip_bug(link="https://github.com/scylladb/scylladb/issues/24816", reason="tombstone_gc repair mode is not supported yet for MVs due to #24816")

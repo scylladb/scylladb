@@ -6,10 +6,10 @@
 """
 Test rejoin of a server after it was stopped suddenly (crash-like)
 """
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-import pytest
 
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 async def test_start_after_sudden_stop(manager: ScyllaClusterManager, random_tables) -> None:

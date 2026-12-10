@@ -4,16 +4,16 @@
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
 
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from cassandra.connection import ConnectionShutdown
 from test.cluster.util import new_test_keyspace
 
 import asyncio
 import logging
-import pytest
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 async def test_upgrade_to_ssl(manager: ScyllaClusterManager) -> None:

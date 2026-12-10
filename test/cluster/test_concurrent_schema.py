@@ -5,12 +5,12 @@
 #
 import asyncio
 import logging
-import pytest
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.random_tables import Column, UUIDType, IntType
 
 
 logger = logging.getLogger('schema-test')
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 

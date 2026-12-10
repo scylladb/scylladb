@@ -3,6 +3,7 @@
 #
 # SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
 #
+from test.cluster.cluster_specs import ThreeNodes, use_cluster
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.util import wait_for_first_completed
 from collections.abc import Coroutine
@@ -11,7 +12,7 @@ import logging
 import asyncio
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_nodes_cluster
+pytestmark = use_cluster(ThreeNodes)
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')

@@ -192,7 +192,7 @@ def test_failing_driver_close_does_not_skip_the_drain(run: HarnessRun) -> None:
 
 
 def test_markers_and_command_line_options(tmp_path_factory: pytest.TempPathFactory) -> None:
-    """The prepare_3_* markers add servers before the driver connects, with the connection options from the command line.
+    """ThreeRacks and ThreeNodes add servers before the driver connects, with the connection options from the command line.
 
     check_nodes_for_errors widens the log check and --gather-metrics asks for the IO totals.
     """
@@ -206,12 +206,14 @@ def test_markers_and_command_line_options(tmp_path_factory: pytest.TempPathFacto
         test_mod="""\
             import pytest
 
-            @pytest.mark.prepare_3_racks_cluster
+            from test.cluster.cluster_specs import ThreeNodes, ThreeRacks, use_cluster
+
+            @use_cluster(ThreeRacks)
             @pytest.mark.check_nodes_for_errors
             async def test_racks(manager):
                 pass
 
-            @pytest.mark.prepare_3_nodes_cluster
+            @use_cluster(ThreeNodes)
             async def test_nodes(manager):
                 pass
             """)

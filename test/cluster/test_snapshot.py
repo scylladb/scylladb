@@ -8,13 +8,14 @@ Test snapshot transfer by forcing threshold and performing schema changes
 """
 import asyncio
 import logging
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.rest_client import inject_error_one_shot, inject_error
 import pytest
 from cassandra.query import SimpleStatement              # type: ignore # pylint: disable=no-name-in-module
 
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')

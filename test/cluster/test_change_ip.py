@@ -10,17 +10,17 @@ Test clusters can restart fine after an IP address change.
 import logging
 import time
 
-import pytest
 import uuid
 from cassandra.cluster import NoHostAvailable  # type: ignore # pylint: disable=no-name-in-module
 from cassandra.pool import Host  # type: ignore # pylint: disable=no-name-in-module
+from test.cluster.cluster_specs import ThreeRacks, use_cluster
 from test.pylib.internal_types import ServerInfo
 from test.pylib.random_tables import Column, IntType, TextType
 from test.pylib.util import wait_for_cql_and_get_hosts, wait_for
 from test.cluster.util import reconnect_driver
 
 logger = logging.getLogger(__name__)
-pytestmark = pytest.mark.prepare_3_racks_cluster
+pytestmark = use_cluster(ThreeRacks)
 
 
 

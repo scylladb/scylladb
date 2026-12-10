@@ -20,7 +20,7 @@ from cassandra.connection import DRIVER_NAME, DRIVER_VERSION
 from test import TOP_SRC_DIR, MODES_TIMEOUT_FACTOR
 from test.cluster.util import FeatureConfig
 from test.pylib.async_cql import run_async
-from test.cluster.cluster_specs import EmptyCluster, ThreeNodes, ThreeRacks, use_cluster
+from test.cluster.cluster_specs import EmptyCluster, use_cluster
 from test.pylib.cluster_plugin import LIVE_CLUSTER_KEY, ClusterFactory, TeardownCallback, cluster_for
 from test.pylib.connect_options import add_cql_connection_options, add_s3_options
 from test.pylib.encryption_provider import KeyProvider, make_key_provider_factory
@@ -44,8 +44,6 @@ from collections.abc import AsyncGenerator, AsyncIterator
 # A test of test/cluster gets a new cluster without servers, unless it asks for another one.
 pytestmark = use_cluster(EmptyCluster)
 
-PREPARED_CLUSTERS = {"prepare_3_nodes_cluster": ThreeNodes, "prepare_3_racks_cluster": ThreeRacks}
-
 Session.run_async = run_async     # patch Session for convenience
 
 
@@ -59,12 +57,6 @@ def pytest_addoption(parser):
     add_s3_options(parser)
     parser.addoption('--skip-internet-dependent-tests', action='store_true', default=False,
                      help='Skip tests which depend on artifacts from the internet')
-
-
-def pytest_itemcollected(item: pytest.Item) -> None:
-    for name, spec in PREPARED_CLUSTERS.items():
-        if item.get_closest_marker(name):
-            item.add_marker(use_cluster(spec))
 
 
 @pytest.fixture
