@@ -22,6 +22,7 @@
 #include <seastar/util/bool_class.hh>
 
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 namespace cql3 {
@@ -276,6 +277,12 @@ public:
             db::consistency_level cl = db::consistency_level::QUORUM);
     future<> delete_snapshot_attempt(std::string_view tag, utils::UUID attempt,
             db::consistency_level cl = db::consistency_level::QUORUM);
+    /* Deletes all catalog rows of the cluster snapshot `tag` of one table in one datacenter: the
+     * SSTables, tablets, nodes, schema and remote locations of each attempt of the tag, the
+     * attempts and the snapshot row. Only for a snapshot that holds no other table and no other
+     * datacenter, such as the snapshot of an Alternator export to S3. */
+    future<> delete_snapshot(std::string_view tag, std::string_view ks, std::string_view table, std::string_view dc,
+            db::consistency_level cl = db::consistency_level::QUORUM);
     /* Returns the name of the snapshot attempt as written in the catalog tables, i.e. "{tag}/{attempt}"
        or nullopt when none is committed.*/
     future<std::optional<sstring>> find_committed_snapshot_name(std::string_view tag,
@@ -338,6 +345,10 @@ public:
         , std::span<const snapshot_node_entry> nodes
         , db::consistency_level cl = db::consistency_level::QUORUM
     );
+
+    // The racks of the nodes in `datacenter` that hold rows of the snapshot attempt `snapshot_name`.
+    future<std::set<sstring>> get_snapshot_racks(std::string_view snapshot_name, std::string_view datacenter,
+            db::consistency_level cl = db::consistency_level::QUORUM);
 
     /**
      * Get all nodes in snapshot for a given datacenter and optionally rack

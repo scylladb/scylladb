@@ -88,7 +88,7 @@ future<> db::snapshot::check_snapshot_has_tables(db::snapshot_table_helper& sth,
     }
 }
 
-static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string& snapshot_name, const std::unordered_multimap<sstring, sstring>& ks_tables, const std::set<std::pair<sstring, sstring>>& named_tables, std::unordered_map<sstring, db::snapshot_dc_location>& dc_locations, bool remove_on_uploaded, tasks::task_manager::task::progress& total_progress, abort_source& as) {
+static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string& snapshot_name, const std::unordered_multimap<sstring, sstring>& ks_tables, const std::set<std::pair<sstring, sstring>>& named_tables, std::unordered_map<sstring, db::snapshot_dc_location>& dc_locations, bool remove_on_uploaded, tasks::task_manager::task::progress& total_progress, abort_source& as, bool take_snapshot = true) {
     using namespace db::snapshot;
 
     snap_log.info("Begin processing {} {}", snapshot_name, ks_tables);
@@ -96,6 +96,9 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
     db::snapshot_table_helper sth(snap_ctl.qp().local());
     auto snapshot = co_await sth.get_snapshot(snapshot_name);
     if (!snapshot) {
+        if (!take_snapshot) {
+            throw std::runtime_error(fmt::format("Snapshot {} is not in the snapshot catalog", snapshot_name));
+        }
         snap_log.info("No snapshot named {} in snapshot table. Creating...", snapshot_name);
         co_await snap_ctl.sp().local().snapshot_keyspace(ks_tables, snapshot_name, {});
         snapshot = co_await sth.get_snapshot(snapshot_name);
@@ -457,6 +460,21 @@ db::snapshot::start_global_backup(db::snapshot_ctl& ctl, tasks::task_manager::mo
         });
     });
     co_return task->id();
+}
+
+future<>
+db::snapshot::backup_cluster_snapshot(db::snapshot_ctl& ctl, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables,
+        std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files, abort_source& as) {
+    if (ks_tables.empty()) {
+        throw std::invalid_argument("No tables provided for backup");
+    }
+    check_in_place_backup_destinations(ctl.db().local(), ks_tables, locations);
+    tasks::task_manager::task::progress progress;
+    // do_cluster_backup() keeps a reference to it while it runs.
+    const std::set<std::pair<sstring, sstring>> named_tables;
+    co_await ctl.run_snapshot_gate_operation([&] {
+        return do_cluster_backup(ctl, snapshot_name, ks_tables, named_tables, locations, move_files, progress, as, false);
+    });
 }
 
 // Marks an sstable as backedup in the snapshot_sstables catalog table.

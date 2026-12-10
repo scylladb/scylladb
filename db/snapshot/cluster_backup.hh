@@ -11,6 +11,8 @@
 
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
 
 #include "tasks/task_manager.hh"
@@ -43,6 +45,17 @@ future<> check_snapshot_has_tables(db::snapshot_table_helper&, std::string_view 
 // named_tables are the tables the request named explicitly, which the snapshot must hold.
 future<tasks::task_id> 
 start_global_backup(db::snapshot_ctl&, tasks::task_manager::module_ptr, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables, std::set<std::pair<sstring, sstring>> named_tables, std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files);
+
+// Backs up the committed cluster snapshot `snapshot_name` of `ks_tables` to `locations`, as
+// start_global_backup() does, but in the calling fiber, without a task of the task manager.
+// Unlike start_global_backup(), it takes no snapshot: it throws if the catalog has no snapshot
+// `snapshot_name`.
+// An abort of `as` stops the backup only before it sends the upload requests to the nodes. A node
+// that got its request uploads all SSTables of the request. Must run on shard 0.
+// If `move_files` is true, each node deletes each file of its snapshot after its upload.
+future<>
+backup_cluster_snapshot(db::snapshot_ctl&, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables,
+        std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files, abort_source& as);
 
 future<>
 backup_sstables(db::snapshot_ctl&, table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move);

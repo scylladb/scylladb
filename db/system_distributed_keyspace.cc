@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <set>
+
 #include "utils/assert.hh"
 #include "db/system_distributed_keyspace.hh"
 
@@ -993,6 +995,40 @@ future<> snapshot_table_helper::delete_snapshot_attempt(std::string_view tag, ut
             { sstring(tag), attempt }, cql3::query_processor::cache_internal::yes).discard_result();
 }
 
+future<> snapshot_table_helper::delete_snapshot(std::string_view tag, std::string_view ks, std::string_view table, std::string_view dc,
+        db::consistency_level cl) {
+    static const sstring sstables_query = format("DELETE FROM {}.{} USING TIMESTAMP ? WHERE snapshot_name = ? AND \"keyspace\" = ? AND \"table\" = ? "
+            "AND datacenter = ? AND rack = ?", system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_SSTABLES);
+    static const sstring tablets_query = format("DELETE FROM {}.{} USING TIMESTAMP ? WHERE snapshot_name = ? AND keyspace_name = ? AND table_name = ? "
+            "AND datacenter = ?", system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_TABLETS);
+    static const sstring locations_query = format("DELETE FROM {}.{} USING TIMESTAMP ? WHERE snapshot_name = ?",
+            system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_REMOTE_LOCATIONS);
+    static const sstring snapshot_query = format("DELETE FROM {}.{} USING TIMESTAMP ? WHERE name = ?",
+            system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOTS);
+    auto execute = [&] (const sstring& query, query_data_vector values) -> future<> {
+        co_await _qp.execute_internal(query, cl, internal_distributed_query_state(), values,
+                cql3::query_processor::cache_internal::yes).discard_result();
+    };
+    // The deletion uses the clock of this node. If another node wrote a row with a later timestamp,
+    // the row stays. No reader uses such a row after the snapshot row is gone.
+    const int64_t ts = api::new_timestamp();
+    // The snapshot row is the commit marker, so it goes first: a reader then does not see a
+    // committed snapshot without its rows.
+    co_await execute(snapshot_query, {ts, sstring(tag)});
+    for (const auto& attempt : co_await get_snapshot_attempts(tag, cl)) {
+        const auto name = make_snapshot_attempt_name(tag, attempt.attempt);
+        // The nodes rows name the partitions of the SSTables, so they go last.
+        for (const auto& rack : co_await get_snapshot_racks(name, dc, cl)) {
+            co_await execute(sstables_query, {ts, name, sstring(ks), sstring(table), sstring(dc), rack});
+        }
+        co_await execute(tablets_query, {ts, name, sstring(ks), sstring(table), sstring(dc)});
+        co_await execute(locations_query, {ts, name});
+        co_await delete_snapshot_schema_rows(name, ts, cl);
+        co_await delete_snapshot_nodes_rows(name, ts, cl);
+        co_await delete_snapshot_attempt(tag, attempt.attempt, cl);
+    }
+}
+
 future<std::optional<sstring>> snapshot_table_helper::find_committed_snapshot_name(std::string_view tag, db::consistency_level cl) {
     const auto attempts = co_await get_snapshot_attempts(tag, cl);
     const auto committed = std::ranges::find_if(attempts, &snapshot_attempt_entry::committed);
@@ -1268,6 +1304,15 @@ future<> snapshot_table_helper::insert_snapshot_nodes(std::string_view snapshot_
                         cql3::query_processor::cache_internal::yes).discard_result();
         });
     }
+}
+
+future<std::set<sstring>> snapshot_table_helper::get_snapshot_racks(std::string_view snapshot_name, std::string_view datacenter,
+        db::consistency_level cl) {
+    std::set<sstring> racks;
+    for (const auto& node : co_await get_snapshot_nodes(snapshot_name, datacenter, {}, cl)) {
+        racks.insert(sstring(node.rack));
+    }
+    co_return racks;
 }
 
 /**
