@@ -109,6 +109,7 @@ static future<> test_tablet_map_creation(std::vector<int64_t> tokens) {
     cfg.db_config->initial_token.set(std::move(initial_token));
 
     return do_with_cql_env_thread([tokens] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto ks_name = sstring("test_migration_ks");
         e.execute_cql(format("CREATE KEYSPACE {} "
                 "WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} "
@@ -159,6 +160,7 @@ SEASTAR_TEST_CASE(test_tablet_map_creation_already_pow2_layout) {
     cfg.db_config->tablets_initial_scale_factor.set(vnode_count * 2);
 
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto ks_name = sstring("test_migration_ks");
         e.execute_cql(format("CREATE KEYSPACE {} "
                 "WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} "
@@ -665,6 +667,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_simple_strategy) {
 // such keyspaces, whether RF-rack-validity is enforced or not.
 SEASTAR_TEST_CASE(test_prepare_rejects_rf_larger_than_node_count) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto dc = add_dc(e, {1});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
 
@@ -697,6 +700,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_keyspace_when_rack_list_enforced) {
 // with views that would not be RF-rack-valid.
 SEASTAR_TEST_CASE(test_prepare_rejects_rf_rack_invalid_keyspace_with_views) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto dc = add_dc(e, {2});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
         e.execute_cql("CREATE MATERIALIZED VIEW test_migration_ks.mv AS SELECT * FROM test_migration_ks.t "
@@ -714,6 +718,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_rf_rack_invalid_keyspace_with_views) {
 // even without views.
 SEASTAR_TEST_CASE(test_prepare_rejects_rf_rack_invalid_keyspace_when_enforced) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto dc = add_dc(e, {2});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
 
@@ -728,6 +733,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_rf_rack_invalid_keyspace_when_enforced) {
 // keyspace is allowed with tablets, so the migration must accept it.
 SEASTAR_TEST_CASE(test_prepare_accepts_rf_rack_invalid_keyspace_when_not_enforced) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto dc = add_dc(e, {2});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
 
@@ -742,6 +748,7 @@ SEASTAR_TEST_CASE(test_prepare_accepts_rf_rack_invalid_keyspace_when_not_enforce
 // accept it even when RF-rack-validity is enforced.
 SEASTAR_TEST_CASE(test_prepare_accepts_rf_rack_valid_keyspace) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto dc = add_dc(e, {1, 1});
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}, {dc, 2}});
 
@@ -757,6 +764,7 @@ SEASTAR_TEST_CASE(test_prepare_accepts_rf_rack_valid_keyspace) {
 // instead of creating independent tablet maps for them.
 SEASTAR_TEST_CASE(test_colocated_view_tablet_map_creation) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto ks_name = sstring("test_migration_ks");
         create_vnode_keyspace_with_table(e, ks_name);
         e.execute_cql(format("CREATE TABLE {}.t2 (pk int PRIMARY KEY, v int)", ks_name)).get();
@@ -806,6 +814,7 @@ SEASTAR_TEST_CASE(test_colocated_view_tablet_map_creation) {
 // same partition key in the same keyspace remain co-located.
 SEASTAR_TEST_CASE(test_non_colocated_view_tablet_map_creation) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto ks_name = sstring("test_migration_ks");
         create_vnode_keyspace_with_table(e, ks_name);
         // Subscribe before creating the views: wait_until_built() only reports
@@ -869,6 +878,7 @@ SEASTAR_TEST_CASE(test_prepare_rejects_unbuilt_view) {
     return make_ready_future<>();
 #else
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         const auto pause = "view_builder_pause_before_mark_success";
         auto ks_name = sstring("test_migration_ks");
         create_vnode_keyspace_with_table(e, ks_name);
@@ -927,6 +937,7 @@ static void require_rejected_during_migration(cql_test_env& e, const sstring& cq
 
 SEASTAR_TEST_CASE(test_block_table_schema_changes_during_migration) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto ks = start_migration_with_views(e, "test_migration_ks");
         require_rejected_during_migration(e, format("CREATE TABLE {}.t2 (pk int PRIMARY KEY)", ks));
         require_rejected_during_migration(e, format("DROP KEYSPACE {}", ks));
@@ -939,6 +950,7 @@ SEASTAR_TEST_CASE(test_block_table_schema_changes_during_migration) {
 
 SEASTAR_TEST_CASE(test_block_view_schema_changes_during_migration) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto ks = start_migration_with_views(e, "test_migration_ks");
         require_rejected_during_migration(e, format("CREATE MATERIALIZED VIEW {}.mv2 AS SELECT * FROM {}.t "
                 "WHERE pk IS NOT NULL AND v IS NOT NULL PRIMARY KEY (pk, v)", ks, ks));
@@ -952,6 +964,7 @@ SEASTAR_TEST_CASE(test_block_view_schema_changes_during_migration) {
 
 SEASTAR_TEST_CASE(test_block_index_schema_changes_during_migration) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto ks = start_migration_with_views(e, "test_migration_ks");
         require_rejected_during_migration(e, format("CREATE INDEX ON {}.t (v)", ks));
         // Altering the backing view of an index doesn't change the set of tables.
@@ -1053,6 +1066,7 @@ SEASTAR_TEST_CASE(test_prepare_splits_tablet_maps_across_commands) {
     return make_ready_future<>();
 #endif
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         const sstring ks = "test_migration_ks";
         auto tables = create_vnode_keyspace(e, ks, 5);
@@ -1074,6 +1088,7 @@ SEASTAR_TEST_CASE(test_failed_preparation_drops_its_maps) {
     return make_ready_future<>();
 #endif
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         // Fails the request on its second command, once the first table has its map.
         scoped_error_injection fail_on_resume("prepare_migration_fail_on_resume", true, {});
@@ -1104,6 +1119,7 @@ SEASTAR_TEST_CASE(test_no_marking_or_finalizing_mid_preparation) {
     return make_ready_future<>();
 #endif
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         const sstring ks = "test_migration_ks";
         auto tables = create_vnode_keyspace(e, ks, 4);
@@ -1130,6 +1146,7 @@ SEASTAR_TEST_CASE(test_preparation_covers_views) {
     return make_ready_future<>();
 #endif
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         scoped_error_injection fail_on_resume("prepare_migration_fail_on_resume", true, {});
         const sstring ks = "test_migration_ks";
@@ -1163,6 +1180,7 @@ SEASTAR_TEST_CASE(test_preparation_covers_colocated_views) {
     return make_ready_future<>();
 #endif
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         scoped_error_injection one_table_per_command("prepare_migration_one_table_per_command");
         scoped_error_injection fail_on_resume("prepare_migration_fail_on_resume", true, {});
         const sstring ks = "test_migration_ks";
@@ -1207,6 +1225,7 @@ SEASTAR_TEST_CASE(test_preparation_covers_colocated_views) {
 // dropped.
 SEASTAR_TEST_CASE(test_drop_in_migrating_keyspace_drops_tablet_maps) {
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         auto has_map = [&] (table_id id) {
             return e.local_db().get_shared_token_metadata().get()->tablets().has_tablet_map(id);
         };

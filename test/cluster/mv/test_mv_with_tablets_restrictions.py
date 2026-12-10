@@ -192,6 +192,7 @@ async def test_add_node_in_new_rack_restriction_with_mv(manager: ScyllaClusterMa
         {"dc": "dc1", "rack": "r3"},
     ])
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 3} AND tablets = {'enabled': true}")
     await cql.run_async("CREATE TABLE ks.t (p int PRIMARY KEY, v int)")
@@ -236,6 +237,7 @@ async def test_remove_node_violating_rf_rack(manager: ScyllaClusterManager, op: 
         {"dc": "dc1", "rack": "r3"},
     ])
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 3} AND tablets = {'enabled': true}")
     await cql.run_async("CREATE TABLE ks.t (p int PRIMARY KEY, v int)")

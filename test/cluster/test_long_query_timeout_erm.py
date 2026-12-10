@@ -62,6 +62,7 @@ async def test_long_query_timeout_erm(request, manager: ScyllaClusterManager, qu
     selected_server = servers[0]
     logger.info(f"Creating a client with selected_server: {selected_server}")
     cql = await manager.get_cql_exclusive(selected_server)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     logger.info("Create a table")
     random_tables = RandomTables(request.node.name, manager, "ks", replication_factor=3, enable_tablets=True)
@@ -204,6 +205,7 @@ async def test_read_with_failed_extra_target_releases_erm(manager: ScyllaCluster
     """
     servers = await manager.servers_add(3, config={"rf_rack_valid_keyspaces": False})
     cql = await manager.get_cql_exclusive(servers[0])
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}")
     await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v int) WITH speculative_retry = 'ALWAYS'")
     await cql.run_async(SimpleStatement("INSERT INTO ks.t (pk, v) VALUES (0, 0)", consistency_level=ConsistencyLevel.ALL))
@@ -271,6 +273,7 @@ async def test_read_with_stuck_extra_target_releases_erm(manager: ScyllaClusterM
     """
     servers = await manager.servers_add(3, config={"rf_rack_valid_keyspaces": False})
     cql = await manager.get_cql_exclusive(servers[0])
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     await cql.run_async("CREATE KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3}")
     await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY, v int) WITH speculative_retry = 'ALWAYS'")
     await cql.run_async(SimpleStatement("INSERT INTO ks.t (pk, v) VALUES (0, 0)", consistency_level=ConsistencyLevel.ALL))

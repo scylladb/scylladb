@@ -6318,6 +6318,26 @@ future<std::optional<group0_guard>> topology_coordinator::maybe_migrate_system_t
         }
     }
 
+    // New clusters enforce rack lists. A cluster with the option's feature and no stored value
+    // is a new one: an existing cluster gets its value with the feature (enable_features()).
+    const auto& enforce_rack_list = *db::cluster_config_registry::find(db::cluster_config_registry::option_name::enforce_rack_list);
+    auto& qp = _sys_ks.query_processor();
+    if (db::cluster_config_registry::is_supported(enforce_rack_list, _feature_service) && !co_await db::enforce_rack_list::stored_value(qp)) {
+        // DDL follows true already, so no numeric keyspace should exist. Check anyway, like
+        // ALTER CLUSTER does: a node refuses to start with one while the value is true.
+        const auto keyspaces = db::enforce_rack_list::keyspaces_without_rack_lists(_db);
+        const bool value = keyspaces.empty();
+        if (!value) {
+            rtlogger.warn("Not enforcing rack lists in the new cluster: keyspaces {} use numeric replication factors", keyspaces);
+        }
+        utils::chunked_vector<canonical_mutation> updates;
+        for (auto& m : co_await db::enforce_rack_list::make_store_mutations(qp, value, guard.write_timestamp())) {
+            updates.emplace_back(m);
+        }
+        co_await update_topology_state_with_mixed_change(std::move(guard), std::move(updates), ::format("new cluster: enforce_rack_list = {}", value));
+        co_return std::nullopt;
+    }
+
     co_return std::move(guard);
 }
 

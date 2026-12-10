@@ -109,8 +109,8 @@ void validate_scope_target_exists(query_processor& qp,
 future<> validate_enforce_rack_list(query_processor& qp, const service::group0_guard& guard, const db::cluster_config_registry::option& option,
         const std::optional<sstring>& value) {
     if (!value) {
-        // Without a stored value, each node would follow its own scylla.yaml again, and a node
-        // whose scylla.yaml enables the option refuses to start while a numeric keyspace exists.
+        // A cluster without a stored value counts as new: DDL would follow true, and the
+        // topology coordinator would store the new-cluster value again.
         throw exceptions::invalid_request_exception(format(
                 "Cluster config '{}' cannot be removed. Set it to true or false.", option.name));
     }

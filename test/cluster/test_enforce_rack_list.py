@@ -7,7 +7,7 @@
 import time
 
 import pytest
-from cassandra.protocol import InvalidRequest  # type: ignore # pylint: disable=no-name-in-module
+from cassandra.protocol import ConfigurationException, InvalidRequest  # type: ignore # pylint: disable=no-name-in-module
 
 from test.cluster.util import CLUSTER_CONFIGS_QUERY, get_replication, get_topology_coordinator, wait_for_config_map_value_on_hosts
 from test.pylib.rest_client import HTTPError, inject_error_one_shot
@@ -49,6 +49,26 @@ async def finish_upgrade(manager: ScyllaClusterManager, servers):
     for host in hosts:
         await wait_for_feature(FEATURE, cql, host, deadline)
     return cql, hosts
+
+
+async def test_new_cluster_enforces_rack_lists(manager: ScyllaClusterManager) -> None:
+    """A new cluster stores enforce_rack_list = true, whatever scylla.yaml says. CREATE KEYSPACE
+    turns a numeric replication factor into a rack list, so a cluster with one rack allows only
+    replication factor 1, and a keyspace cannot move from vnodes to tablets."""
+    server = await manager.server_add(config=YAML_FALSE | {"num_tokens": 16}, property_file=RACK1)
+    cql, hosts = await manager.get_ready_cql([server])
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "true")
+
+    await cql.run_async(create_keyspace("ks", 1))
+    assert get_replication(cql, "ks")["dc1"] == ["rack1"]
+    with pytest.raises(ConfigurationException, match=r"Replication factor 2 exceeds the number of racks \(1\) in dc dc1"):
+        await cql.run_async(create_keyspace("ks_rf2", 2))
+
+    await cql.run_async("CREATE KEYSPACE ks_vnodes WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                        " AND tablets = {'enabled': false}")
+    await cql.run_async("CREATE TABLE ks_vnodes.t (pk int PRIMARY KEY)")
+    with pytest.raises(HTTPError, match="Cannot migrate keyspace ks_vnodes to tablets: the enforce_rack_list option is enabled"):
+        await manager.api.create_vnode_tablet_migration(server.ip_addr, "ks_vnodes")
 
 
 async def test_alter_cluster_enforce_rack_list(manager: ScyllaClusterManager) -> None:

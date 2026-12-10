@@ -86,6 +86,7 @@ async def test_learn_consistency_survives_an_unmet_condition(manager: ScyllaClus
     servers = await manager.servers_add(3, config=CONFIG, cmdline=CMDLINE)
     n1, n2, n3 = servers
     cql, (h1, h2, h3) = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_test_keyspace(manager, KS_OPTS) as ks:
         await create_table(cql, ks)

@@ -58,21 +58,22 @@ future<std::optional<bool>> stored_value(cql3::query_processor& qp) {
 }
 
 future<bool> committed_value(cql3::query_processor& qp) {
-    const bool yaml_value = qp.db().get_config().enforce_rack_list();
     // Nothing can be stored before every node knows the option.
     if (!cluster_config_registry::is_supported(registry_option(), qp.proxy().features())) {
-        co_return yaml_value;
+        co_return qp.db().get_config().enforce_rack_list();
     }
-    co_return (co_await stored_value(qp)).value_or(yaml_value);
+    // An existing cluster gets a value together with the option's feature, so a cluster with
+    // the feature and no value is a new one, which the topology coordinator has not stored
+    // true for yet.
+    co_return (co_await stored_value(qp)).value_or(true);
 }
 
 bool applied_value(const replica::database& db, const cluster_config_manager& manager) {
-    const bool yaml_value = db.get_config().enforce_rack_list();
     if (!cluster_config_registry::is_supported(registry_option(), db.features())) {
-        return yaml_value;
+        return db.get_config().enforce_rack_list();
     }
     const auto value = manager.resolve_config(registry_option().name, {});
-    return value ? cluster_config_registry::to_boolean(registry_option(), value) : yaml_value;
+    return value ? cluster_config_registry::to_boolean(registry_option(), value) : true;
 }
 
 future<utils::chunked_vector<mutation>> make_store_mutations(cql3::query_processor& qp, bool value, api::timestamp_type ts) {

@@ -147,7 +147,7 @@ constexpr std::array registry_options = {
         .name = option_name::enforce_rack_list,
         .description = "Require every tablet keyspace to use rack lists. CREATE KEYSPACE turns a numeric replication factor into a rack list, and ALTER KEYSPACE cannot change a numeric replication factor",
         .scopes = scope_set::of<scope::cluster>(),
-        .default_value = false,
+        .default_value = true,
     },
 };
 

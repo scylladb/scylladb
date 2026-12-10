@@ -22,6 +22,7 @@ async def test_strongly_consistent_keyspace_uses_rack_lists(manager: ScyllaClust
         {'dc': 'dc1', 'rack': 'r1'}, {'dc': 'dc1', 'rack': 'r2'}, {'dc': 'dc1', 'rack': 'r2'},
         {'dc': 'dc2', 'rack': 'r1'}])
     cql, hosts = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     # All statements go to the same node, so there is no need to wait for schema agreement. A node
     # responds to a schema change after applying it locally, but the other nodes may apply it later.
     host = hosts[0]

@@ -120,6 +120,7 @@ async def test_multi_column_lwt_during_migration(manager: ScyllaClusterManager, 
     cfg = storage_config.get_cluster_cfg(cfg)
 
     servers = await manager.servers_add(4, config=cfg)
+    await manager.get_cql().run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     await manager.disable_tablet_balancing()
 
     rf = 3

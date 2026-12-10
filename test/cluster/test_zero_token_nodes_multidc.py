@@ -55,6 +55,9 @@ async def test_zero_token_nodes_multidc_basic(manager: ScyllaClusterManager, zer
     # rf_rack_valid_keyspaces == True:  We'll only create RF-rack-valid keyspaces and so all of the created tables
     #                                   will have enough normal token owners.
     rf_range = (normal_nodes_in_dc2 + 1) if rf_rack_valid_keyspaces else 3
+    if not rf_rack_valid_keyspaces:
+        # A new cluster enforces rack lists, which would also fail CREATE KEYSPACE.
+        await dc1_cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     for rf in range(rf_range):
         failed = False

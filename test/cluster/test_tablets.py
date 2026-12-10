@@ -21,7 +21,7 @@ from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas
 from test.pylib.util import unique_name, wait_for, wait_for_first_completed
 from test.cluster.util import wait_for_cql_and_get_hosts, create_new_test_keyspace, new_test_keyspace, reconnect_driver, \
     get_topology_coordinator, parse_replication_options, get_replication, get_replica_count, get_current_group0_config, \
-    FeatureConfig
+    FeatureConfig, CLUSTER_CONFIGS_QUERY, wait_for_config_map_value_on_hosts
 from contextlib import nullcontext as does_not_raise
 import time
 import pytest
@@ -52,6 +52,7 @@ async def test_tablet_replication_factor_enough_nodes(manager: ScyllaClusterMana
     servers = await manager.servers_add(2, config=cfg)
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     res = await cql.run_async("SELECT data_center FROM system.local")
     this_dc = res[0].data_center
 
@@ -486,6 +487,7 @@ async def test_tablets_api_consistency(manager: ScyllaClusterManager, endpoint):
 async def test_singledc_alter_tablets_rf(manager: ScyllaClusterManager):
     await manager.server_add(config={"rf_rack_valid_keyspaces": "false", "enable_tablets": "true"}, property_file={"dc": "dc1", "rack": "r1"})
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1}") as ks:
         async def change_rf(rf):
@@ -516,6 +518,7 @@ async def test_arbitrary_multi_rf_change_fails(manager: ScyllaClusterManager):
     await manager.server_add(config=config, cmdline=cmdline, property_file={"dc": "dc3", "rack": "r7"})
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     err_msg = "Only one DC's RF can be changed at a time and not by more than 1"
     nts = "'class': 'NetworkTopologyStrategy'"
@@ -733,6 +736,8 @@ async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager:
 
     cql = manager.get_cql()
     host = (await wait_for_cql_and_get_hosts(cql, [servers[0]], time.time() + 30))[0]
+    # A new cluster stores enforce_rack_list = true, or false if a numeric keyspace exists by then.
+    await wait_for_config_map_value_on_hosts(cql, [host], CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "true")
 
     await cql.run_async(f"create keyspace ks1 with replication = {{'class': 'NetworkTopologyStrategy', 'dc1': 1}} and tablets = {{'initial': 4}};")
     await cql.run_async("create table ks1.t (pk int primary key);")
@@ -935,7 +940,7 @@ async def test_multi_rf_change_colocated_tables_0_N(request: pytest.FixtureReque
 @pytest.mark.parametrize("enforce_rack_list", ['false', 'true'])
 async def test_multi_rf_change_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, enforce_rack_list) -> None:
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
-    cmdline = ["--enforce-rack-list", enforce_rack_list, "--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+    cmdline = ["--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
 
     servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
                 await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
@@ -943,6 +948,7 @@ async def test_multi_rf_change_0_N(request: pytest.FixtureRequest, manager: Scyl
                 await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc2', 'rack': 'rack2b'})]
 
     cql = manager.get_cql()
+    await cql.run_async(f"ALTER CLUSTER WITH enforce_rack_list = {enforce_rack_list}")
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a', 'rack1b']} AND tablets = {'initial': 4}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.t (pk int PRIMARY KEY)")

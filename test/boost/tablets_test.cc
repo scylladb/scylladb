@@ -4082,6 +4082,7 @@ SEASTAR_THREAD_TEST_CASE(test_merge_does_not_overload_racks) {
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         topology_builder topo(e);
 
         auto rack1 = topo.rack();
@@ -4471,6 +4472,7 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_skipped_on_two_drained_nodes_is_scheduled_o
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         topology_builder topo(e);
 
         auto host1 = topo.add_node(node_state::normal, 1);
@@ -7386,6 +7388,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_merge_colocation_with_single_rack) 
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         const int rf = 2;
         const int n_racks = 1;
         const int n_hosts = 2;
@@ -7472,6 +7475,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_merge_colocation_with_decomission) 
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         const int rf = 3;
         const int n_racks = 1;
         const int n_hosts = 4;
