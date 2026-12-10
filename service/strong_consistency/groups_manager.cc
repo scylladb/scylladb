@@ -1560,7 +1560,12 @@ future<> groups_manager::start(recovered_raft_logs recovered_logs) {
     }
 
     // Set at boot whenever the feature is on, so on any node with rows in system.raft_groups.
+    // Replay recovers a log only for a group with a row.
     if (!_pending_tm) {
+        if (!_recovered_logs.empty()) {
+            on_internal_error(logger, format("start(): {} recovered raft logs, but no token metadata to start "
+                    "their groups with", _recovered_logs.size()));
+        }
         _started = true;
         co_return;
     }
@@ -1593,6 +1598,15 @@ future<> groups_manager::start(recovered_raft_logs recovered_logs) {
         }
         _resize_tracker.erase_group(group.group_id);
         co_await raft_groups_storage::erase_persisted_state(_qp, group.group_id, this_shard_id());
+    }
+
+    // Replay recovers a log only for a group with a row, and nothing erases a row
+    // between replay and the scan above, so every log's group is in `groups`. The loop
+    // released the logs of the groups that are not in _raft_groups, and every group
+    // that is had its log handed over when update_raft_group() queued its start.
+    if (!_recovered_logs.empty()) {
+        on_internal_error(logger, format("start(): {} recovered raft logs left, of groups neither started nor erased",
+                _recovered_logs.size()));
     }
 }
 
