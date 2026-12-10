@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <numeric>
 #include <sstream>
-#include <json/json.h>
 
 #include <seastar/core/app-template.hh>
 #include <seastar/core/coroutine.hh>
@@ -262,7 +261,7 @@ struct metrics {
 
     void write_json(const test_config& cfg, uint64_t final_sstable_count,
                     uint64_t total_bytes_on_disk, uint64_t major_compacted_bytes,
-                    const Json::Value* extra = nullptr) const {
+                    const rjson::value* extra = nullptr) const {
         auto sorted_ra = read_amp_samples;
         std::sort(sorted_ra.begin(), sorted_ra.end());
 
@@ -275,33 +274,33 @@ struct metrics {
             ? static_cast<double>(compaction_bytes_written) / flush_bytes_written
             : 0;
 
-        Json::Value root;
-        root["strategy"] = std::string(cfg.compaction_strategy);
-        root["random_seed"] = cfg.random_seed;
-        root["total_operations"] = Json::Value::UInt64(total_operations);
-        root["unique_writes"] = Json::Value::UInt64(unique_writes);
-        root["rewrites"] = Json::Value::UInt64(rewrites);
-        root["deletes"] = Json::Value::UInt64(deletes);
-        root["duration_seconds"] = fmt::format("{:.2f}", duration_seconds());
-        root["throughput_ops_per_sec"] = fmt::format("{:.2f}", total_operations / duration_seconds());
-        root["total_flushes"] = Json::Value::UInt64(total_flushes);
-        root["final_sstable_count"] = Json::Value::UInt64(final_sstable_count);
-        root["flush_bytes_written"] = Json::Value::UInt64(flush_bytes_written);
-        root["compaction_bytes_written"] = Json::Value::UInt64(compaction_bytes_written);
-        root["total_bytes_on_disk"] = Json::Value::UInt64(total_bytes_on_disk);
-        root["major_compacted_bytes_on_disk"] = Json::Value::UInt64(major_compacted_bytes);
+        rjson::value root = rjson::empty_object();
+        rjson::add(root, "strategy", std::string(cfg.compaction_strategy));
+        rjson::add(root, "random_seed", cfg.random_seed);
+        rjson::add(root, "total_operations", total_operations);
+        rjson::add(root, "unique_writes", unique_writes);
+        rjson::add(root, "rewrites", rewrites);
+        rjson::add(root, "deletes", deletes);
+        rjson::add(root, "duration_seconds", fmt::format("{:.2f}", duration_seconds()));
+        rjson::add(root, "throughput_ops_per_sec", fmt::format("{:.2f}", total_operations / duration_seconds()));
+        rjson::add(root, "total_flushes", total_flushes);
+        rjson::add(root, "final_sstable_count", final_sstable_count);
+        rjson::add(root, "flush_bytes_written", flush_bytes_written);
+        rjson::add(root, "compaction_bytes_written", compaction_bytes_written);
+        rjson::add(root, "total_bytes_on_disk", total_bytes_on_disk);
+        rjson::add(root, "major_compacted_bytes_on_disk", major_compacted_bytes);
         double space_amp = major_compacted_bytes > 0
             ? static_cast<double>(total_bytes_on_disk) / major_compacted_bytes
             : 0;
-        root["space_amplification"] = fmt::format("{:.2f}", space_amp);
-        root["write_amplification"] = fmt::format("{:.2f}", write_amp);
-        root["read_amp_samples"] = Json::Value::UInt64(sorted_ra.size());
+        rjson::add(root, "space_amplification", fmt::format("{:.2f}", space_amp));
+        rjson::add(root, "write_amplification", fmt::format("{:.2f}", write_amp));
+        rjson::add(root, "read_amp_samples", sorted_ra.size());
         if (!sorted_ra.empty()) {
-            root["read_amp_avg"] = fmt::format("{:.2f}", avg_ra);
-            root["read_amp_p50"] = Json::Value::UInt64(percentile(sorted_ra, 50));
-            root["read_amp_p95"] = Json::Value::UInt64(percentile(sorted_ra, 95));
-            root["read_amp_p99"] = Json::Value::UInt64(percentile(sorted_ra, 99));
-            root["read_amp_max"] = Json::Value::UInt64(sorted_ra.back());
+            rjson::add(root, "read_amp_avg", fmt::format("{:.2f}", avg_ra));
+            rjson::add(root, "read_amp_p50", percentile(sorted_ra, 50));
+            rjson::add(root, "read_amp_p95", percentile(sorted_ra, 95));
+            rjson::add(root, "read_amp_p99", percentile(sorted_ra, 99));
+            rjson::add(root, "read_amp_max", sorted_ra.back());
         }
 
         if (!compaction_efficiency_samples.empty()) {
@@ -310,24 +309,21 @@ struct metrics {
             double weighted_avg_ce = total_compaction_input_bytes > 0
                 ? (static_cast<int64_t>(total_compaction_input_bytes) - static_cast<int64_t>(total_compaction_output_bytes)) / static_cast<double>(total_compaction_input_bytes)
                 : 0;
-            root["compaction_efficiency_samples"] = Json::Value::UInt64(sorted_ce.size());
-            root["compaction_efficiency_weighted_avg"] = fmt::format("{:.4f}", weighted_avg_ce);
-            root["compaction_efficiency_p50"] = fmt::format("{:.4f}", percentile_double(sorted_ce, 50));
-            root["compaction_efficiency_p95"] = fmt::format("{:.4f}", percentile_double(sorted_ce, 95));
-            root["compaction_efficiency_p99"] = fmt::format("{:.4f}", percentile_double(sorted_ce, 99));
-            root["compaction_efficiency_max"] = fmt::format("{:.4f}", sorted_ce.back());
+            rjson::add(root, "compaction_efficiency_samples", sorted_ce.size());
+            rjson::add(root, "compaction_efficiency_weighted_avg", fmt::format("{:.4f}", weighted_avg_ce));
+            rjson::add(root, "compaction_efficiency_p50", fmt::format("{:.4f}", percentile_double(sorted_ce, 50)));
+            rjson::add(root, "compaction_efficiency_p95", fmt::format("{:.4f}", percentile_double(sorted_ce, 95)));
+            rjson::add(root, "compaction_efficiency_p99", fmt::format("{:.4f}", percentile_double(sorted_ce, 99)));
+            rjson::add(root, "compaction_efficiency_max", fmt::format("{:.4f}", sorted_ce.back()));
         }
 
         if (extra) {
-            for (const auto& key : extra->getMemberNames()) {
-                root[key] = (*extra)[key];
+            for (auto it = extra->MemberBegin(); it != extra->MemberEnd(); ++it) {
+                rjson::replace_with_string_name(root, rjson::to_string_view(it->name), rjson::copy(it->value));
             }
         }
 
-        Json::StreamWriterBuilder builder;
-        builder["indentation"] = "  ";
-        auto json_str = Json::writeString(builder, root);
-        fmt::print("{}\n", json_str);
+        fmt::print("{}\n", perf::pretty_print_json(root));
     }
 };
 
@@ -1334,51 +1330,51 @@ void do_concurrent_compaction_test(cql_test_env& env, test_config& cfg) {
     }
 
     if (cfg.output_format == "json") {
-        Json::Value storm;
-        storm["configured_flush_rate"] = cfg.flush_rate;
-        storm["tablets"] = cfg.tablets;
-        storm["read_ratio"] = cfg.read_ratio;
-        storm["configured_write_rate"] = cfg.write_rate;
-        storm["flush_triggers"] = Json::Value::UInt64(flush_triggers);
-        storm["flush_skipped"] = Json::Value::UInt64(flush_skipped);
-        storm["observed_flush_rate"] = fmt::format("{:.2f}", observed_flush_rate);
-        storm["sstables_created"] = Json::Value::UInt64(sstables_created);
-        storm["sstable_creation_rate"] = fmt::format("{:.2f}", creation_rate);
-        storm["avg_created_sstable_kb"] = fmt::format("{:.2f}", observed_flush_kb);
-        storm["flushed_bytes"] = Json::Value::UInt64(total_flush_bytes);
-        storm["samples"] = Json::Value::UInt64(sstable_count_series.size());
-        storm["sstable_count_mean"] = fmt::format("{:.2f}", sstable_count_series.mean());
-        storm["sstable_count_p50"] = fmt::format("{:.0f}", sstable_count_series.percentile(50));
-        storm["sstable_count_p90"] = fmt::format("{:.0f}", sstable_count_series.percentile(90));
-        storm["sstable_count_p99"] = fmt::format("{:.0f}", sstable_count_series.percentile(99));
-        storm["sstable_count_max"] = fmt::format("{:.0f}", sstable_count_series.max());
-        storm["sstable_count_p90_first_half"] = fmt::format("{:.0f}", sstable_count_series.percentile_of_half(90, false));
-        storm["sstable_count_p90_second_half"] = fmt::format("{:.0f}", sstable_count_series.percentile_of_half(90, true));
-        storm["norm_backlog_mean"] = fmt::format("{:.4f}", norm_backlog_series.mean());
-        storm["norm_backlog_p50"] = fmt::format("{:.4f}", norm_backlog_series.percentile(50));
-        storm["norm_backlog_p90"] = fmt::format("{:.4f}", norm_backlog_series.percentile(90));
-        storm["norm_backlog_p99"] = fmt::format("{:.4f}", norm_backlog_series.percentile(99));
-        storm["norm_backlog_max"] = fmt::format("{:.4f}", norm_backlog_series.max());
-        storm["shares_mean"] = fmt::format("{:.2f}", shares_series.mean());
-        storm["shares_p50"] = fmt::format("{:.2f}", shares_series.percentile(50));
-        storm["shares_p90"] = fmt::format("{:.2f}", shares_series.percentile(90));
-        storm["shares_max"] = fmt::format("{:.2f}", shares_series.max());
-        storm["shares_changes"] = Json::Value::UInt64(shares_series.changes());
-        storm["shares_fraction_at_floor"] = fmt::format("{:.4f}", shares_series.fraction_at(shares_floor));
-        storm["shares_fraction_at_max"] = fmt::format("{:.4f}", shares_series.fraction_at(shares_ceiling));
-        storm["active_compactions_mean"] = fmt::format("{:.2f}", active_compactions_series.mean());
-        storm["active_compactions_max"] = fmt::format("{:.0f}", active_compactions_series.max());
-        storm["pending_compactions_mean"] = fmt::format("{:.2f}", pending_compactions_series.mean());
-        storm["pending_compactions_max"] = fmt::format("{:.0f}", pending_compactions_series.max());
-        storm["compaction_jobs"] = Json::Value::UInt64(jobs.jobs);
-        storm["compaction_bytes_in"] = Json::Value::UInt64(jobs.bytes_in);
-        storm["compaction_bytes_out"] = Json::Value::UInt64(jobs.bytes_out);
-        storm["compaction_fan_in_p50"] = fmt::format("{:.0f}", jobs.fan_in.percentile(50));
-        storm["compaction_fan_in_p90"] = fmt::format("{:.0f}", jobs.fan_in.percentile(90));
-        storm["compaction_fan_in_max"] = fmt::format("{:.0f}", jobs.fan_in.max());
-        storm["compaction_duration_ms_p50"] = fmt::format("{:.0f}", jobs.duration_ms.percentile(50));
-        storm["compaction_duration_ms_p90"] = fmt::format("{:.0f}", jobs.duration_ms.percentile(90));
-        storm["compaction_duration_ms_max"] = fmt::format("{:.0f}", jobs.duration_ms.max());
+        rjson::value storm = rjson::empty_object();
+        rjson::add(storm, "configured_flush_rate", cfg.flush_rate);
+        rjson::add(storm, "tablets", cfg.tablets);
+        rjson::add(storm, "read_ratio", cfg.read_ratio);
+        rjson::add(storm, "configured_write_rate", cfg.write_rate);
+        rjson::add(storm, "flush_triggers", flush_triggers);
+        rjson::add(storm, "flush_skipped", flush_skipped);
+        rjson::add(storm, "observed_flush_rate", fmt::format("{:.2f}", observed_flush_rate));
+        rjson::add(storm, "sstables_created", sstables_created);
+        rjson::add(storm, "sstable_creation_rate", fmt::format("{:.2f}", creation_rate));
+        rjson::add(storm, "avg_created_sstable_kb", fmt::format("{:.2f}", observed_flush_kb));
+        rjson::add(storm, "flushed_bytes", total_flush_bytes);
+        rjson::add(storm, "samples", sstable_count_series.size());
+        rjson::add(storm, "sstable_count_mean", fmt::format("{:.2f}", sstable_count_series.mean()));
+        rjson::add(storm, "sstable_count_p50", fmt::format("{:.0f}", sstable_count_series.percentile(50)));
+        rjson::add(storm, "sstable_count_p90", fmt::format("{:.0f}", sstable_count_series.percentile(90)));
+        rjson::add(storm, "sstable_count_p99", fmt::format("{:.0f}", sstable_count_series.percentile(99)));
+        rjson::add(storm, "sstable_count_max", fmt::format("{:.0f}", sstable_count_series.max()));
+        rjson::add(storm, "sstable_count_p90_first_half", fmt::format("{:.0f}", sstable_count_series.percentile_of_half(90, false)));
+        rjson::add(storm, "sstable_count_p90_second_half", fmt::format("{:.0f}", sstable_count_series.percentile_of_half(90, true)));
+        rjson::add(storm, "norm_backlog_mean", fmt::format("{:.4f}", norm_backlog_series.mean()));
+        rjson::add(storm, "norm_backlog_p50", fmt::format("{:.4f}", norm_backlog_series.percentile(50)));
+        rjson::add(storm, "norm_backlog_p90", fmt::format("{:.4f}", norm_backlog_series.percentile(90)));
+        rjson::add(storm, "norm_backlog_p99", fmt::format("{:.4f}", norm_backlog_series.percentile(99)));
+        rjson::add(storm, "norm_backlog_max", fmt::format("{:.4f}", norm_backlog_series.max()));
+        rjson::add(storm, "shares_mean", fmt::format("{:.2f}", shares_series.mean()));
+        rjson::add(storm, "shares_p50", fmt::format("{:.2f}", shares_series.percentile(50)));
+        rjson::add(storm, "shares_p90", fmt::format("{:.2f}", shares_series.percentile(90)));
+        rjson::add(storm, "shares_max", fmt::format("{:.2f}", shares_series.max()));
+        rjson::add(storm, "shares_changes", shares_series.changes());
+        rjson::add(storm, "shares_fraction_at_floor", fmt::format("{:.4f}", shares_series.fraction_at(shares_floor)));
+        rjson::add(storm, "shares_fraction_at_max", fmt::format("{:.4f}", shares_series.fraction_at(shares_ceiling)));
+        rjson::add(storm, "active_compactions_mean", fmt::format("{:.2f}", active_compactions_series.mean()));
+        rjson::add(storm, "active_compactions_max", fmt::format("{:.0f}", active_compactions_series.max()));
+        rjson::add(storm, "pending_compactions_mean", fmt::format("{:.2f}", pending_compactions_series.mean()));
+        rjson::add(storm, "pending_compactions_max", fmt::format("{:.0f}", pending_compactions_series.max()));
+        rjson::add(storm, "compaction_jobs", jobs.jobs);
+        rjson::add(storm, "compaction_bytes_in", jobs.bytes_in);
+        rjson::add(storm, "compaction_bytes_out", jobs.bytes_out);
+        rjson::add(storm, "compaction_fan_in_p50", fmt::format("{:.0f}", jobs.fan_in.percentile(50)));
+        rjson::add(storm, "compaction_fan_in_p90", fmt::format("{:.0f}", jobs.fan_in.percentile(90)));
+        rjson::add(storm, "compaction_fan_in_max", fmt::format("{:.0f}", jobs.fan_in.max()));
+        rjson::add(storm, "compaction_duration_ms_p50", fmt::format("{:.0f}", jobs.duration_ms.percentile(50)));
+        rjson::add(storm, "compaction_duration_ms_p90", fmt::format("{:.0f}", jobs.duration_ms.percentile(90)));
+        rjson::add(storm, "compaction_duration_ms_max", fmt::format("{:.0f}", jobs.duration_ms.max()));
         m.write_json(cfg, final_sstable_count, total_bytes_on_disk, major_compacted_bytes, &storm);
     } else {
         m.print_results(cfg, final_sstable_count, total_bytes_on_disk, major_compacted_bytes);
