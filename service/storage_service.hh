@@ -1010,6 +1010,13 @@ public:
     future<> abort_restore_tablets(table_id);
     future<> set_tablet_balancing_enabled(bool);
 
+    // Disabling also revokes the pending split and merge decisions, so the tablet count of every
+    // table stays fixed from the moment this returns.
+    future<> set_tablet_resize_enabled(bool enabled);
+
+    // Reflects every set_tablet_resize_enabled() which completed before the call, on any node.
+    future<bool> get_tablet_resize_enabled();
+
     future<utils::UUID> submit_quiesce_topology_request();
     // The body of await_topology_quiesced(), run through _quiesce_topology so that
     // concurrent callers share a single request. Shard 0 only.
