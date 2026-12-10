@@ -250,7 +250,7 @@ static std::chrono::milliseconds lease_duration(const db::config& db_config) {
 groups_manager::groups_manager(netw::messaging_service& ms, 
         raft_group_registry& raft_gr, cql3::query_processor& qp,
         replica::database& db, service::migration_manager& mm, db::system_keyspace& sys_ks, gms::feature_service& features,
-        gms::gossiper& gossiper, raft_replay_consumer& raft_replay_buffer, sharded<raft_resize_tracker>& resize_tracker)
+        gms::gossiper& gossiper, sharded<raft_resize_tracker>& resize_tracker)
     : _ms(ms)
     , _raft_gr(raft_gr)
     , _qp(qp)
@@ -259,7 +259,6 @@ groups_manager::groups_manager(netw::messaging_service& ms,
     , _sys_ks(sys_ks)
     , _features(features)
     , _gossiper(gossiper)
-    , _raft_replay_buffer(raft_replay_buffer)
     , _resize_tracker(resize_tracker.local())
 {
     // Construct the selected LeaseGuard clock backend eagerly, but only when
@@ -317,7 +316,8 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
         lw_shared_ptr<raft_rpc::stats> rpc_stats,
         lw_shared_ptr<state_machine_stats> apply_stats,
         std::vector<raft::server_id> priority_members,
-        lw_shared_ptr<replica::table> table)
+        lw_shared_ptr<replica::table> table,
+        recovered_raft_log recovered)
 {
     const auto my_id = to_server_id(tm->get_my_id());
     const auto this_replica = locator::tablet_replica{
@@ -340,17 +340,16 @@ future<std::pair<raft::server*, raft_groups_storage*>> groups_manager::start_raf
                 "the database's commitlog", tablet, group_id, table->schema()->ks_name(), table->schema()->cf_name()));
     }
 
-    auto replayed_data = _raft_replay_buffer.take_replayed_group_entries(group_id);
-    const auto replayed_entries = replayed_data.entries.size();
+    const auto replayed_entries = recovered.entries.size();
     if (logger.is_enabled(log_level::debug)) {
         logger.debug("Starting the raft group of tablet {}, group id {}, with {} replayed commitlog entries, indexes {}.",
-                tablet, group_id, replayed_data.entries.size(),
-                replayed_data.entries.empty() ? std::string("none")
-                        : fmt::format("{} to {}", replayed_data.entries.front()->idx, replayed_data.entries.back()->idx));
+                tablet, group_id, recovered.entries.size(),
+                recovered.entries.empty() ? std::string("none")
+                        : fmt::format("{} to {}", recovered.entries.front()->idx, recovered.entries.back()->idx));
     }
 
     auto storage = std::make_unique<raft_groups_storage>(_qp, _db, group_id, my_id, this_shard_id(),
-        *commitlog, tablet.table, std::move(replayed_data));
+        *commitlog, tablet.table, std::move(recovered));
 
     auto state_machine = make_state_machine(tablet, group_id, _db, _mm, _sys_ks, *storage, _resize_tracker, std::move(apply_stats));
 
@@ -1275,12 +1274,18 @@ const groups_manager::raft_group_state& groups_manager::update_raft_group(global
         _starting_groups.push_back(state);
     }
     const auto range = token_range_of_group(tm->tablets().get_tablet_map(tablet.table), tablet.tablet, id);
+    // The log commitlog replay recovered for the group, if this is its first start since then.
+    recovered_raft_log recovered;
+    if (auto node = _recovered_logs.extract(id)) {
+        recovered = std::move(node.mapped());
+    }
     chain_control_op(state, id, [this, &state, tablet, id, tm, range, g = state.gate,
             m = metrics.weak_from_this(), server_stats = metrics.server_stats(),
-            rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table)] () mutable -> future<> {
+            rpc_stats = metrics.rpc_stats(), apply_stats = metrics.apply_stats(), table = std::move(table),
+            recovered = std::move(recovered)] () mutable -> future<> {
         std::tie(state.server, state.storage) = co_await start_raft_group(tablet, id, std::move(tm),
                 std::move(server_stats), std::move(rpc_stats), std::move(apply_stats),
-                state.effective_priority_members(), std::move(table));
+                state.effective_priority_members(), std::move(table), std::move(recovered));
         state.metrics = std::move(m);
         if (state.metrics) {
             state.metrics->add_server(*state.server);
@@ -1493,7 +1498,9 @@ void groups_manager::set_priority_members(raft_group_state& state, raft::group_i
     }
 }
 
-future<> groups_manager::start() {
+future<> groups_manager::start(recovered_raft_logs recovered_logs) {
+    _recovered_logs = std::move(recovered_logs);
+
     // Register the commitlog's flush handler, which tells every group how far the
     // commitlog has closed segments. Gated on the configuration flag: the cluster
     // feature can enable while the node runs, and update() then starts groups
@@ -1579,8 +1586,11 @@ future<> groups_manager::start() {
             continue;
         }
         logger.info("start(): group id {} is not hosted by this shard, erasing its row", group.group_id);
-        // Frees every unclaimed entry: replay hands entries only to a group with a row.
-        _raft_replay_buffer.take_replayed_group_entries(group.group_id);
+        // Gives up the group's recovered entries and their segment for good: replay
+        // hands entries only to a group with a row.
+        if (auto node = _recovered_logs.extract(group.group_id)) {
+            std::move(node.mapped().ref).take();
+        }
         _resize_tracker.erase_group(group.group_id);
         co_await raft_groups_storage::erase_persisted_state(_qp, group.group_id, this_shard_id());
     }

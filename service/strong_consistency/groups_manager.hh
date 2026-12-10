@@ -201,8 +201,12 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     db::system_keyspace& _sys_ks;
     gms::feature_service& _features;
     gms::gossiper& _gossiper;
-    raft_replay_consumer& _raft_replay_buffer;
     raft_resize_tracker& _resize_tracker;
+    // The logs commitlog replay recovered on this shard, by group, during start():
+    // update_raft_group() hands a group its own when it queues the group's start, and
+    // start() releases those of the groups this shard does not host. Empty once start()
+    // is done.
+    recovered_raft_logs _recovered_logs;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
     // with, so that two entries can never register colliding series.
@@ -248,7 +252,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         lw_shared_ptr<raft_rpc::stats> rpc_stats,
         lw_shared_ptr<state_machine_stats> apply_stats,
         std::vector<raft::server_id> priority_members,
-        lw_shared_ptr<replica::table> table);
+        lw_shared_ptr<replica::table> table,
+        recovered_raft_log recovered);
 
     // Creates them if the table does not have any yet.
     table_metrics& get_table_metrics(const schema& s);
@@ -368,8 +373,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 public:
     groups_manager(netw::messaging_service& ms, raft_group_registry& raft_gr,
         cql3::query_processor& qp, replica::database& _db, service::migration_manager& mm, db::system_keyspace& sys_ks,
-        gms::feature_service& features, gms::gossiper& gossiper, raft_replay_consumer& raft_replay_buffer,
-        sharded<raft_resize_tracker>& resize_tracker);
+        gms::feature_service& features, gms::gossiper& gossiper, sharded<raft_resize_tracker>& resize_tracker);
 
     // Called whenever a new token_metadata is published on this shard.
     // Starts raft::server instances for all strongly consistent tablets now
@@ -384,8 +388,9 @@ public:
     future<raft_server> acquire_server(table_id table_id, raft::group_id group_id, abort_source& as);
 
     // Called during node boot. Starts all raft::server instances corresponding
-    // to the latest group0 state in the background.
-    future<> start();
+    // to the latest group0 state in the background. `recovered_logs` is what
+    // commitlog replay recovered on this shard, empty if there was no replay.
+    future<> start(recovered_raft_logs recovered_logs);
 
     // Stops the groups of every shard, from any shard: unregisters the RPC handlers
     // on every shard, waiting for those still running, and then stops every shard.

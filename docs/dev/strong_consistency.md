@@ -781,7 +781,7 @@ add_batch(g, batch):
     st.buf.append(batch.entries)
     st.top = batch.entries.back().idx
 
-finish_replay(), after the pass, for each group:
+finalize(), after the pass, for each group:
     S = max(st.c, st.row.snapshot_idx)
     apply and drop the buffered entries with idx <= S
     accounted = max(st.row.snapshot_idx, the last entry applied)
@@ -792,15 +792,18 @@ finish_replay(), after the pass, for each group:
     write st.buf as one batch with header S into the new commitlog
 
 then: flush all memtables, delete the replayed segments, drop the cleanup records.
-A group takes its rewritten entries and the reference of their batch when it starts
-(take_replayed_group_entries()), and makes a segment record of them.
+finalize() returns each group's rewritten entries with the reference of their batch
+(recovered_raft_logs), and groups_manager::start() takes them. Queuing a group's start
+hands the group its own, and the group makes a segment record of them. start() releases
+the references of the groups the shard does not host. A log whose group has not started
+yet when the node shuts down is detached, never released.
 ```
 
 "Apply" an entry (`apply_committed()`): it must be at or below
 `max(st.row.snapshot_idx, the last entry applied) + 1`, or it is a hole; a write goes to the
 memtable of its table; a resize marker goes to the group's row; a truncate runs
 `apply_truncate_command()`; a configuration is remembered for the row that
-`finish_replay()` writes. No write made by replay carries a segment reference: all
+`finalize()` writes. No write made by replay carries a segment reference: all
 memtables are flushed before any replayed segment is deleted.
 
 The checks and rules, one by one:
@@ -827,7 +830,7 @@ The checks and rules, one by one:
   | release | no, memtable only | No. Replay takes the commit index from batch headers. |
   | resize marker | no, memtable only | No. Replay writes it again when it applies the marker entry. |
   | truncate record | no, memtable only | No. Either it is in an sstable, or the truncate entry is on disk and replay applies it again. |
-  | the row written by `finish_replay()` | yes, in the new commitlog | No. A later replay computes the same value from the same segments. |
+  | the row written by `finalize()` | yes, in the new commitlog | No. A later replay computes the same value from the same segments. |
 
 - **A hosted group with a batch that is not skipped always has a row.** The bootstrap row
   is written by CQL, synced, before the group's Raft server starts. A missing row is an
@@ -849,7 +852,7 @@ The checks and rules, one by one:
   the old segments; the rewritten copy comes later in the commitlog. So replay checks
   only where the missing entries are needed: an entry is applied right after what is
   accounted for, the row's index or the last entry applied, and the log handed to Raft
-  in `finish_replay()` continues right after what is accounted for.
+  in `finalize()` continues right after what is accounted for.
 - **The log handed to Raft continues right after what is accounted for.** It is a hole
   when it starts further on: a header committed entries that are in no segment. It is a
   hole too when the log read ends at or below the row's index: once one batch is read,
@@ -877,7 +880,7 @@ The checks and rules, one by one:
   below `snapshot_idx`, waiting for its replacement later in the commitlog. It can never
   sit at or below a commit index read from a header. So `st.c` starts at 0 and comes only
   from headers, and the row's index is used when the first entry is applied and in
-  `finish_replay()`.
+  `finalize()`.
 - **The row is written only if replay moved its index.** The write goes through CQL, and
   `system.raft_groups` has `wait_for_sync_to_commitlog`, so the row is in the new
   commitlog before the rewritten batch.

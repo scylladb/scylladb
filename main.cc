@@ -2173,19 +2173,11 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                 raft_resize_tracker.stop().get();
             });
 
-            // Create per-shard buffer to collect raft log entries during commitlog replay.
-            // These entries are later consumed by tablet raft groups when they start.
-            static seastar::sharded<service::strong_consistency::raft_replay_consumer> raft_replay_buffer;
-            raft_replay_buffer.start(std::ref(db), std::ref(qp), std::ref(sys_ks)).get();
-            auto stop_raft_replay_buffer = defer_verbose_shutdown("raft_replay_buffer", [&] {
-                raft_replay_buffer.stop().get();
-            });
-
             checkpoint(stop_signal, "initializing strongly consistent groups manager");
             sharded<service::strong_consistency::groups_manager> groups_manager;
             groups_manager.start(std::ref(messaging), std::ref(raft_gr), std::ref(qp), 
                 std::ref(db), std::ref(mm), std::ref(sys_ks), std::ref(feature_service), std::ref(gossiper),
-                std::ref(raft_replay_buffer), std::ref(raft_resize_tracker)).get();
+                std::ref(raft_resize_tracker)).get();
             auto stop_groups_manager = defer_verbose_shutdown("strongly consistent groups manager", [&] {
                 groups_manager.stop().get();
             });
@@ -2399,11 +2391,22 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             utils::get_local_injector().inject("stop_after_starting_commitlog",
                 [] { std::raise(SIGSTOP); });
 
+            // The raft logs the replay below recovers, one map per shard, for
+            // groups_manager::start(). A foreign_ptr destroys each map on its own shard,
+            // which detaches the references nobody took (see rp_holder).
+            std::vector<foreign_ptr<std::unique_ptr<service::strong_consistency::recovered_raft_logs>>> recovered_raft_logs;
             if (cl != nullptr) {
                 auto paths = cl->get_segments_to_replay().get();
                 if (!paths.empty()) {
                     checkpoint(stop_signal, "replaying commit log");
-                    auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, &raft_replay_buffer).get();
+
+                    // Built here, once tablet metadata is loaded: it decides which raft
+                    // groups this node hosts.
+                    sharded<service::strong_consistency::raft_replay_consumer> raft_replay_consumer;
+                    raft_replay_consumer.start(std::ref(db), std::ref(qp), std::ref(sys_ks)).get();
+                    auto stop_raft_replay_consumer = deferred_stop(raft_replay_consumer);
+
+                    auto rp = db::commitlog_replayer::create_replayer(db, sys_ks, &raft_replay_consumer).get();
                     rp.recover(paths, db::commitlog::descriptor::FILENAME_PREFIX).get();
 
                     // Persist each group's recovered descriptor and rewrite its
@@ -2412,8 +2415,12 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
                     // before the memtable flush and the deletion of the old segments: the
                     // applied mutations still need flushing, and the rewritten tail makes
                     // the old segments expendable.
-                    supervisor::notify("processing raft replay buffer");
-                    raft_replay_buffer.invoke_on_all(&service::strong_consistency::raft_replay_consumer::finish_replay).get();
+                    supervisor::notify("finalizing raft replay");
+                    recovered_raft_logs = raft_replay_consumer.map([] (service::strong_consistency::raft_replay_consumer& consumer) {
+                        return consumer.finalize().then([] (service::strong_consistency::recovered_raft_logs logs) {
+                            return make_foreign(std::make_unique<service::strong_consistency::recovered_raft_logs>(std::move(logs)));
+                        });
+                    }).get();
 
                     startlog.info("replaying commit log - flushing memtables");
                     db.invoke_on_all(&replica::database::flush_all_memtables).get();
@@ -2710,8 +2717,9 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // groups_manager::start() starts all these Raft groups, so when we begin
             // RPC messaging below, the system is ready to accept proxied requests
             // from other replicas.
-            groups_manager.invoke_on_all([](service::strong_consistency::groups_manager& m) {
-                return m.start();
+            groups_manager.invoke_on_all([&recovered_raft_logs] (service::strong_consistency::groups_manager& m) {
+                return m.start(recovered_raft_logs.empty() ? service::strong_consistency::recovered_raft_logs{}
+                        : std::move(*recovered_raft_logs[this_shard_id()]));
             }).get();
 
             api::set_server_storage_service(ctx, ss, snapshot_ctl, group0_client).get();

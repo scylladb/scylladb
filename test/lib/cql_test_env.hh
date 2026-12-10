@@ -40,10 +40,6 @@ class cluster_config_manager;
 class system_distributed_keyspace;
 }
 
-namespace service::strong_consistency {
-class raft_replay_consumer;
-}
-
 namespace db::view {
 class view_builder;
 class view_building_worker;
@@ -276,8 +272,6 @@ public:
     virtual sharded<vector_search::vector_store_client>& vector_store_client() = 0;
 
     virtual sharded<auth::cache>& auth_cache() = 0;
-
-    virtual sharded<service::strong_consistency::raft_replay_consumer>& raft_replay_buffer() = 0;
 };
 
 future<> do_with_cql_env(std::function<future<>(cql_test_env&)> func, cql_test_config = {}, std::optional<cql_test_init_configurables> = {});
