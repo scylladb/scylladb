@@ -54,6 +54,7 @@ target_include_directories(perf-lib
     ${CMAKE_SOURCE_DIR})
 target_link_libraries(perf-lib
   PUBLIC
+    utils
     Seastar::seastar
   PRIVATE
     xxHash::xxhash)
