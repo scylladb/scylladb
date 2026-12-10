@@ -251,7 +251,7 @@ std::unordered_map<raft::group_id, raft_replay_consumer::hosted_group> build_hos
         // replay would silently discard committed entries that were never flushed. The id
         // reaches the topology config early in boot, long before replay, so an absent one
         // means the boot sequence changed under us. Fail loudly instead.
-        on_internal_error(replay_logger, "processing the raft replay consumer before the local host id is known");
+        on_internal_error(replay_logger, "building the raft replay consumer before the local host id is known");
     }
     const auto this_replica = locator::tablet_replica {
         .host = tm.get_my_id(),
@@ -341,17 +341,15 @@ raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_pr
         db::system_keyspace& sys_ks)
     : _db(db)
     , _qp(qp)
+    , _hosted_groups(build_hosted_groups_map(db))
     , _schemas(db, sys_ks)
 {}
 
 raft_replay_consumer::~raft_replay_consumer() = default;
 
-const raft_replay_consumer::hosted_group* raft_replay_consumer::find_hosted_group(raft::group_id group_id) {
-    if (!_hosted_groups) {
-        _hosted_groups = build_hosted_groups_map(_db);
-    }
-    const auto it = _hosted_groups->find(group_id);
-    return it == _hosted_groups->end() ? nullptr : &it->second;
+const raft_replay_consumer::hosted_group* raft_replay_consumer::find_hosted_group(raft::group_id group_id) const {
+    const auto it = _hosted_groups.find(group_id);
+    return it == _hosted_groups.end() ? nullptr : &it->second;
 }
 
 future<> raft_replay_consumer::apply_committed(raft::group_id group_id, group_state& group,
@@ -550,11 +548,8 @@ future<recovered_raft_logs> raft_replay_consumer::finalize() {
     co_return logs;
 }
 
-void raft_replay_consumer::on_unreadable_segment(db::segment_id_type segment) {
-    if (!_hosted_groups) {
-        _hosted_groups = build_hosted_groups_map(_db);
-    }
-    if (_hosted_groups->empty()) {
+void raft_replay_consumer::on_unreadable_segment(db::segment_id_type segment) const {
+    if (_hosted_groups.empty()) {
         return;
     }
     // The unread bytes may have held raft batches. A lost end of a group's log leaves
@@ -566,7 +561,7 @@ void raft_replay_consumer::on_unreadable_segment(db::segment_id_type segment) {
                 "strongly consistent raft group(s), and the unread bytes may have held "
                 "raft batches this node acknowledged. Starting because "
                 "strongly_consistent_tables_start_on_damaged_commitlog is set",
-                segment, _hosted_groups->size());
+                segment, _hosted_groups.size());
         return;
     }
     throw std::runtime_error(fmt::format(
@@ -577,7 +572,7 @@ void raft_replay_consumer::on_unreadable_segment(db::segment_id_type segment) {
             "committed entries. Recovering means restoring the segment file, or "
             "rebuilding this replica once it is gone for good. Setting "
             "strongly_consistent_tables_start_on_damaged_commitlog starts the node "
-            "on what replay could read", segment, _hosted_groups->size()));
+            "on what replay could read", segment, _hosted_groups.size()));
 }
 
 } // namespace service::strong_consistency
