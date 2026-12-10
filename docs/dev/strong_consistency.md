@@ -744,6 +744,10 @@ Commitlog replayer (startup)
     └── raft_commitlog_batch → raft_replay_consumer
 ```
 
+`raft_replay_consumer` lives for this one replay. `main()` starts it on every shard right
+before the replay, once tablet metadata is loaded, because it decides at construction
+which groups the shard hosts.
+
 Raft replay is a single pass. Nothing is collected and sorted afterwards: each batch is
 processed as it is read. This bounds what is buffered to a group's uncommitted entries,
 plus the committed ones that no batch header has reported yet.

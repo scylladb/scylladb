@@ -275,9 +275,10 @@ public:
 };
 
 // Per-shard state for replaying the raft log of strongly consistent tablets out of
-// the commitlog. Batches arrive through add_batch() in write order and each is
-// decided as it is read; finalize() persists what is left and returns the logs the
-// groups start with.
+// the commitlog. It lives for one commitlog replay at startup, and is built once
+// tablet metadata is loaded. Batches arrive through add_batch() in write order and
+// each is decided as it is read; finalize() persists what is left and returns the
+// logs the groups start with.
 //
 // How a group's log is rebuilt. Every batch carries the commit index the group had
 // reached when the batch was written. Entries are buffered until a later batch's
@@ -312,16 +313,14 @@ private:
 
     replica::database& _db;
     cql3::query_processor& _qp;
+    // The raft groups this shard hosts, by hosts_raft_group(), from the tablet
+    // metadata as of the construction; replay changes no tablet.
+    const std::unordered_map<raft::group_id, hosted_group> _hosted_groups;
     std::unordered_map<raft::group_id, group_state> _groups;
     uint64_t _total_entries = 0;
     // One schema store for the whole replay, so each schema version resolves once
     // across all groups.
     schema_store _schemas;
-
-    // The raft groups this shard hosts, by hosts_raft_group(). Built once, on
-    // first use, by walking every tablet in the cluster's metadata; replay
-    // changes no tablet.
-    std::optional<std::unordered_map<raft::group_id, hosted_group>> _hosted_groups;
 
     // Apply one committed entry: a write to its table's memtable, a resize marker
     // to the group's row in system.raft_groups, a truncate to the tablet. A
@@ -339,7 +338,7 @@ public:
     // is not hosted must be skipped. Such batches are routine: a group gives up
     // its segment references when its tablet leaves the shard or its table is
     // dropped, and the segments stay on disk until their other users let them go.
-    const hosted_group* find_hosted_group(raft::group_id group_id);
+    const hosted_group* find_hosted_group(raft::group_id group_id) const;
 
     // Called once per raft batch of a hosted group during replay, in write order.
     // The caller has checked that the batch is not covered by a commitlog cleanup
@@ -368,7 +367,7 @@ public:
     //
     // Throws, which refuses the boot, if this shard hosts a strongly consistent group
     // and strongly_consistent_tables_start_on_damaged_commitlog is not set.
-    void on_unreadable_segment(db::segment_id_type segment);
+    void on_unreadable_segment(db::segment_id_type segment) const;
 
     ~raft_replay_consumer();
 };
