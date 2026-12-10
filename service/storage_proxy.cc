@@ -6337,7 +6337,7 @@ public:
     }
 };
 
-result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw_shared_ptr<query::read_command> cmd,
+result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw_shared_ptr<query::read_command> cmd, replica::table& table,
         locator::effective_replication_map_ptr erm,
         schema_ptr schema,
         dht::partition_range partition_range,
@@ -6358,7 +6358,7 @@ result<::shared_ptr<abstract_read_executor>> storage_proxy::get_read_executor(lw
     // orders the list by proximity to the local endpoint.
     is_read_non_local |= !all_replicas.empty() && all_replicas.front() != erm->get_topology().my_host_id();
 
-    auto cf = _db.local().find_column_family(schema).shared_from_this();
+    auto cf = table.shared_from_this();
     host_id_vector_replica_set target_replicas = filter_replicas_for_read(cl, *erm, all_replicas, preferred_endpoints,
             retry_type == speculative_retry::type::NONE ? nullptr : &extra_replica,
             _db.local().get_config().cache_hit_rate_read_balancing() ? &*cf : nullptr);
@@ -6481,14 +6481,16 @@ void storage_proxy::handle_read_error(std::variant<exceptions::coordinator_excep
 }
 
 future<result<storage_proxy::coordinator_query_result>>
-storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
+storage_proxy::query_singular(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd,
         dht::partition_range_vector&& partition_ranges,
         db::consistency_level cl,
         storage_proxy::coordinator_query_options query_options) {
     utils::small_vector<std::pair<::shared_ptr<abstract_read_executor>, dht::token_range>, 1> exec;
     exec.reserve(partition_ranges.size());
 
-    schema_ptr schema = local_schema_registry().get(cmd->schema_version);
+    // The caller's schema is normally the command's, registered: spare the registry lookup.
+    schema_ptr schema = query_schema->version() == cmd->schema_version && query_schema->registry_entry()
+            ? std::move(query_schema) : local_schema_registry().get(cmd->schema_version);
 
     replica::table& table = _db.local().find_column_family(schema->id());
     auto erm = table.get_effective_replication_map();
@@ -6503,11 +6505,15 @@ storage_proxy::query_singular(lw_shared_ptr<query::read_command> cmd,
         }
 
         auto token_range = dht::token_range::make_singular(pr.start()->value().token());
-        auto it = query_options.preferred_replicas.find(token_range);
-        const auto replicas = it == query_options.preferred_replicas.end()
-            ? host_id_vector_replica_set{} : (it->second | std::ranges::to<host_id_vector_replica_set>());
+        host_id_vector_replica_set replicas;
+        if (!query_options.preferred_replicas.empty()) {
+            auto it = query_options.preferred_replicas.find(token_range);
+            if (it != query_options.preferred_replicas.end()) {
+                replicas = it->second | std::ranges::to<host_id_vector_replica_set>();
+            }
+        }
 
-        auto r_read_executor = get_read_executor(cmd, erm, schema, std::move(pr), cl,
+        auto r_read_executor = get_read_executor(cmd, table, erm, schema, std::move(pr), cl,
                                                  query_options.trace_state, replicas, is_read_non_local,
                                                  query_options.permit,
                                                  query_options.node_local_only);
@@ -7006,7 +7012,7 @@ storage_proxy::do_query(schema_ptr s,
 
         if (query::is_single_partition(partition_ranges[0])) { // do not support mixed partitions (yet?)
             try {
-                return query_singular(cmd,
+                return query_singular(s, cmd,
                         std::move(partition_ranges),
                         cl,
                         std::move(query_options)).finally([lc, p] () mutable {

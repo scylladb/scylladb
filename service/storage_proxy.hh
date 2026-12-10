@@ -360,7 +360,7 @@ private:
     std::map<locator::token_metadata::version_t, lw_shared_ptr<gate>> _pending_fenceable_writes;
     shared_future<> _stale_pending_writes{make_ready_future<>()};
 private:
-    future<result<coordinator_query_result>> query_singular(lw_shared_ptr<query::read_command> cmd,
+    future<result<coordinator_query_result>> query_singular(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd,
             dht::partition_range_vector&& partition_ranges,
             db::consistency_level cl,
             coordinator_query_options optional_params);
@@ -419,7 +419,7 @@ private:
     host_id_vector_replica_set filter_replicas_for_read(db::consistency_level, const locator::effective_replication_map&, host_id_vector_replica_set live_endpoints, const host_id_vector_replica_set& preferred_endpoints, std::optional<locator::host_id>* extra, replica::column_family*) const;
     // As above with extra=nullptr.
     host_id_vector_replica_set filter_replicas_for_read(db::consistency_level, const locator::effective_replication_map&, const host_id_vector_replica_set& live_endpoints, const host_id_vector_replica_set& preferred_endpoints, replica::column_family*) const;
-    result<::shared_ptr<abstract_read_executor>> get_read_executor(lw_shared_ptr<query::read_command> cmd,
+    result<::shared_ptr<abstract_read_executor>> get_read_executor(lw_shared_ptr<query::read_command> cmd, replica::table& table,
             locator::effective_replication_map_ptr ermp,
             schema_ptr schema,
             dht::partition_range pr,
