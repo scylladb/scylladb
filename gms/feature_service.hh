@@ -212,6 +212,8 @@ public:
     // Restore persists tablet transitions and a topology request that older nodes fail to parse.
     gms::feature tablet_aware_restore { *this, "TABLET_AWARE_RESTORE"sv };
     gms::feature local_fulltext_index { *this, "LOCAL_FULLTEXT_INDEX"sv };
+    // Gates the clear_snapshot_directory RPC verb of the cluster clearsnapshot.
+    gms::feature cluster_clear_snapshot { *this, "CLUSTER_CLEAR_SNAPSHOT"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a
