@@ -2540,6 +2540,192 @@ SEASTAR_TEST_CASE(test_replay_takes_the_commit_term_from_the_entry_at_the_floor)
     }, sc_replay_config());
 }
 
+namespace {
+
+// A COMMAND entry carrying a resize marker, as the coordinator of a resize appends it.
+raft::log_entry_ptr make_marker_entry(raft::term_t term, raft::index_t idx,
+        service::strong_consistency::resize_marker_kind kind) {
+    raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{
+            .change = service::strong_consistency::resize_marker{.kind = kind, .timestamp = api::new_timestamp()}});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{
+            .term = term, .idx = idx, .data = std::move(cmd)});
+}
+
+// A tablet split in progress, for the replay of its children. `data` takes the writes of
+// the children. The tablet map of another table names `parent` as the group of its only
+// tablet, and `left` and `right` as the children which replace it.
+struct split_replay_setup {
+    schema_ptr data;
+    raft::group_id parent = make_group_id();
+    raft::group_id left = make_group_id();
+    raft::group_id right = make_group_id();
+};
+
+split_replay_setup set_up_split_replay(cql_test_env& env) {
+    env.execute_cql("create table ks.d (pk int primary key, v int)").get();
+    env.execute_cql("create table ks.g (pk int primary key)").get();
+    split_replay_setup setup{.data = env.local_db().find_schema("ks", "d")};
+
+    // apply_committed() writes to the memtable of the shard replay runs on, so `d`'s tablet
+    // must have a replica on this shard.
+    const auto token_metadata = env.local_db().get_shared_token_metadata().get();
+    const auto& data_tablets = token_metadata->tablets().get_tablet_map(setup.data->id());
+    BOOST_REQUIRE(data_tablets.has_replica(*data_tablets.tablet_ids().begin(),
+            locator::tablet_replica{.host = token_metadata->get_my_id(), .shard = this_shard_id()}));
+
+    // We record no resize decision, because replay reads only the ids of the children, and
+    // a split decision would let the tablet load balancer finalize the split under the test.
+    const auto table = env.local_db().find_schema("ks", "g")->id();
+    const auto replicas = locator::tablet_replica_set{{token_metadata->get_my_id(), this_shard_id()}};
+    locator::shared_token_metadata::mutate_on_all_shards(env.shared_token_metadata(),
+            [table, replicas, parent = setup.parent, left = setup.left, right = setup.right]
+            (locator::token_metadata& tm) -> future<> {
+        locator::tablet_map tmap(1, true /* with_raft_info */);
+        const auto tid = *tmap.tablet_ids().begin();
+        tmap.set_tablet(tid, locator::tablet_info{replicas});
+        tmap.set_tablet_raft_info(tid, locator::tablet_raft_info{parent});
+        tmap.set_raft_resize_info(tid, locator::tablet_raft_resize_info{.new_gids = {left, right}});
+        locator::tablet_metadata tmeta = co_await tm.tablets().copy();
+        tmeta.set_tablet_map(table, std::move(tmap));
+        tm.set_tablets(std::move(tmeta));
+    }).get();
+
+    // The rows bootstrap() writes before each group's first batch.
+    for (const auto gid : {setup.parent, setup.left, setup.right}) {
+        service::strong_consistency::raft_groups_storage::store_descriptor(
+                env.local_qp(), gid, this_shard_id(), raft::index_t(0), raft::term_t(0),
+                raft::configuration{}, {}).get();
+    }
+    return setup;
+}
+
+// The writes of a child at indexes `from` to `to`. The write at index i puts 100 + i at pk i.
+std::vector<raft::log_entry_ptr> child_writes(const split_replay_setup& setup, int from, int to) {
+    std::vector<raft::log_entry_ptr> entries;
+    for (int i = from; i <= to; ++i) {
+        entries.push_back(make_mutation_entry(setup.data, replay_term, raft::index_t(i), i, 100 + i, api::new_timestamp()));
+    }
+    return entries;
+}
+
+// The rows child_writes() puts in the data table for indexes `from` to `to`.
+std::vector<std::vector<bytes_opt>> child_rows(int from, int to) {
+    std::vector<std::vector<bytes_opt>> rows;
+    for (int i = from; i <= to; ++i) {
+        rows.push_back({int32_type->decompose(i), int32_type->decompose(100 + i)});
+    }
+    return rows;
+}
+
+// Replays the batches of the left child, in which indexes 1 to 3 are committed and 4 is not.
+void replay_child_writes(cql_test_env& env, db::raft_commitlog_replay_buffer& buffer,
+        const split_replay_setup& setup, db::segment_id_type segment) {
+    replay_batch(env, buffer, setup.left, segment, raft::index_t{0}, child_writes(setup, 1, 3));
+    replay_batch(env, buffer, setup.left, segment, raft::index_t{3}, child_writes(setup, 4, 4));
+}
+
+} // anonymous namespace
+
+// Test: replay leaves the committed entries of a child of a resize unapplied while its
+// parent has not applied end_resize on this replica. Here the parent appended end_resize,
+// but no batch declares it committed.
+SEASTAR_TEST_CASE(test_replay_holds_back_a_child_whose_parent_has_not_applied_end_resize) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        using enum service::strong_consistency::resize_marker_kind;
+        const auto setup = set_up_split_replay(env);
+
+        db::raft_commitlog_replay_buffer buffer;
+        replay_batch(env, buffer, setup.parent, 1, raft::index_t{1}, {
+                make_marker_entry(replay_term, raft::index_t{1}, start_resize),
+                make_marker_entry(replay_term, raft::index_t{2}, end_resize)});
+        replay_child_writes(env, buffer, setup, 1);
+        buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
+        const auto child = buffer.take_replayed_group_entries(setup.left);
+        buffer.stop().get();
+
+        // Every entry goes back to raft, the committed ones too.
+        BOOST_REQUIRE_EQUAL(log_shape(child.entries), "1:1,1:2,1:3,1:4");
+        BOOST_REQUIRE_EQUAL(service::strong_consistency::raft_groups_storage::load_descriptor(
+                env.local_qp(), setup.left, this_shard_id()).get().idx, raft::index_t{0});
+        assert_that(env.execute_cql("select pk, v from ks.d").get()).is_rows().is_empty();
+    }, sc_replay_config());
+}
+
+// Test: replay applies the committed entries of a child of a resize once its parent has
+// applied end_resize in the same replay, even though the child's batches come first.
+SEASTAR_TEST_CASE(test_replay_applies_a_child_once_its_parent_applies_end_resize) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        using enum service::strong_consistency::resize_marker_kind;
+        const auto setup = set_up_split_replay(env);
+
+        db::raft_commitlog_replay_buffer buffer;
+        replay_batch(env, buffer, setup.parent, 1, raft::index_t{0}, {
+                make_marker_entry(replay_term, raft::index_t{1}, start_resize),
+                make_marker_entry(replay_term, raft::index_t{2}, end_resize)});
+        replay_child_writes(env, buffer, setup, 1);
+        // The batch which declares end_resize committed, in a later segment.
+        replay_batch(env, buffer, setup.parent, 2, raft::index_t{2}, {make_dummy_entry(replay_term, raft::index_t{3})});
+        buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
+        const auto child = buffer.take_replayed_group_entries(setup.left);
+        buffer.stop().get();
+
+        BOOST_REQUIRE_EQUAL(log_shape(child.entries), "1:4");
+        BOOST_REQUIRE_EQUAL(service::strong_consistency::raft_groups_storage::load_descriptor(
+                env.local_qp(), setup.left, this_shard_id()).get().idx, raft::index_t{3});
+        assert_that(env.execute_cql("select pk, v from ks.d").get()).is_rows().with_rows_ignore_order(child_rows(1, 3));
+    }, sc_replay_config());
+}
+
+// Test: replay applies the committed entries of a child of a resize whose parent applied
+// end_resize before the restart, when no batch of the parent is left to replay.
+SEASTAR_TEST_CASE(test_replay_applies_a_child_whose_parent_applied_end_resize_before_the_restart) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        using enum service::strong_consistency::resize_marker_kind;
+        const auto setup = set_up_split_replay(env);
+        for (const auto kind : {start_resize, end_resize}) {
+            const auto m = service::strong_consistency::make_resize_marker_mutation(setup.parent, this_shard_id(),
+                    service::strong_consistency::resize_marker{.kind = kind, .timestamp = api::new_timestamp()});
+            env.local_db().apply(m.schema(), freeze(m), tracing::trace_state_ptr(),
+                    db::commitlog_force_sync::no, db::no_timeout).get();
+        }
+
+        db::raft_commitlog_replay_buffer buffer;
+        replay_child_writes(env, buffer, setup, 1);
+        buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get();
+        const auto child = buffer.take_replayed_group_entries(setup.left);
+        buffer.stop().get();
+
+        BOOST_REQUIRE_EQUAL(log_shape(child.entries), "1:4");
+        BOOST_REQUIRE_EQUAL(service::strong_consistency::raft_groups_storage::load_descriptor(
+                env.local_qp(), setup.left, this_shard_id()).get().idx, raft::index_t{3});
+        assert_that(env.execute_cql("select pk, v from ks.d").get()).is_rows().with_rows_ignore_order(child_rows(1, 3));
+    }, sc_replay_config());
+}
+
+// Test: replay refuses the boot when a committed entry at the end of the log of a held-back
+// child of a resize is missing. The child's floor stays, but raft would get a log short of
+// an entry this replica acknowledged.
+SEASTAR_TEST_CASE(test_replay_refuses_a_held_back_child_missing_a_committed_entry) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        const auto setup = set_up_split_replay(env);
+
+        db::raft_commitlog_replay_buffer buffer;
+        replay_batch(env, buffer, setup.left, 1, raft::index_t{0}, child_writes(setup, 1, 2));
+        // Index 4 is committed, but the batch which carried it is gone.
+        replay_batch(env, buffer, setup.left, 1, raft::index_t{4}, child_writes(setup, 3, 3));
+        BOOST_REQUIRE_EXCEPTION(
+                buffer.finish_replay(env.local_db(), env.local_qp(), env.get_system_keyspace().local()).get(),
+                std::runtime_error,
+                [&](const std::runtime_error& e) {
+                    const sstring what(e.what());
+                    return what.find("committed entries are missing") != sstring::npos
+                            && what.find("committed to 4 but read only to 3") != sstring::npos;
+                });
+        buffer.stop().get();
+    }, sc_replay_config());
+}
+
 // Test that state_machine::apply() doesn't let the commitlog reclaim
 // the segment of an entry it failed to apply.
 //
