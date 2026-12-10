@@ -82,8 +82,12 @@ raft_rpc::two_way_rpc(sloc loc, raft::server_id id,
 }
 
 future<raft::snapshot_reply> raft_rpc::send_snapshot(raft::server_id id, const raft::install_snapshot& snap, seastar::abort_source& as) {
-    auto l = [](auto&&...args) -> decltype(auto) { return ser::raft_rpc_verbs::send_raft_send_snapshot(std::forward<decltype(args)>(args)...); };
-    return two_way_rpc(sloc::current(), id, std::move(l), snap);
+    // An aborted transfer stops waiting for the reply, so a leader that stops or changes
+    // its term is not held by a long copy. The receiver's handler keeps running.
+    auto send = [&as] (netw::messaging_service* ms, locator::host_id host, auto timeout, auto&&... args) -> decltype(auto) {
+        return ser::raft_rpc_verbs::send_raft_send_snapshot(ms, host, timeout, as, std::forward<decltype(args)>(args)...);
+    };
+    return two_way_rpc(sloc::current(), id, std::move(send), snap);
 }
 
 future<> raft_rpc::send_append_entries(raft::server_id id, const raft::append_request& append_request) {
