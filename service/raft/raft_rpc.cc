@@ -227,7 +227,11 @@ future<raft::snapshot_reply> raft_rpc::apply_snapshot(raft::server_id from, raft
     // would be released while parked between the two, and abort() could then complete
     // and destroy this object before the continuation runs.
     auto holder = _shutdown_gate.hold();
-    co_await _sm.transfer_snapshot(from, snp.snp);
+    try {
+        co_await _sm.transfer_snapshot(from, snp.snp);
+    } catch (const snapshot_transfer_busy&) {
+        co_return raft::snapshot_reply{.current_term = snp.current_term, .success = false};
+    }
     co_await utils::get_local_injector().inject("raft_rpc_apply_snapshot_after_transfer", utils::wait_for_message(std::chrono::seconds(300)));
     // abort() may have run during the transfer. `_client` must not be called after
     // that, and there must be no suspension point between this check and the call.

@@ -7,6 +7,7 @@
  */
 
 #include <algorithm>
+#include <deque>
 #include <unordered_set>
 #include <boost/test/unit_test.hpp>
 #include <fmt/ranges.h>
@@ -26,8 +27,11 @@
 #include "test/lib/tmpdir.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/cql_assertions.hh"
+#include "test/lib/exception_utils.hh"
+#include "transport/messages/result_message.hh"
 #include "replica/database.hh"
 #include "db/config.hh"
+#include "db/object_storage_endpoint_param.hh"
 #include "utils/UUID_gen.hh"
 #include "raft/raft.hh"
 #include "service/raft/group0_fwd.hh"
@@ -38,7 +42,10 @@
 #include "service/strong_consistency/groups_manager.hh"
 #include "service/strong_consistency/raft_groups_storage.hh"
 #include "service/strong_consistency/raft_resize_tracker.hh"
+#include "service/strong_consistency/snapshot_transfer.hh"
 #include "service/strong_consistency/state_machine.hh"
+#include "service/topology_state_machine.hh"
+#include "idl/strong_consistency/groups_manager.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.hh"
 #include "idl/strong_consistency/state_machine.dist.impl.hh"
 #include "service/migration_manager.hh"
@@ -47,6 +54,8 @@
 #include "locator/tablets.hh"
 #include "locator/token_metadata.hh"
 #include "service/storage_service.hh"
+#include "cql3/query_processor.hh"
+#include "cql3/untyped_result_set.hh"
 #include "dht/token.hh"
 #include "idl/raft_storage.dist.hh"
 #include "idl/raft_storage.dist.impl.hh"
@@ -2540,6 +2549,53 @@ SEASTAR_TEST_CASE(test_replay_takes_the_commit_term_from_the_entry_at_the_floor)
     }, sc_replay_config());
 }
 
+namespace {
+
+// A snapshot sender for state machine tests. prepare() answers with `replies` in order and
+// repeats the last one; stream() runs `copy`, which writes into the local tablet directly.
+class fake_transfer_source : public service::strong_consistency::snapshot_transfer_source {
+public:
+    std::deque<service::strong_consistency::snapshot_transfer_metadata> replies;
+    std::function<future<>()> copy = [] { return make_ready_future<>(); };
+    // When set, stream() waits until its abort source fires.
+    bool block_stream = false;
+    size_t streams = 0;
+    size_t failures = 0;
+    semaphore slots{1};
+    // The free units of `slots` when the last stream() started.
+    std::optional<ssize_t> free_slots_during_stream;
+    // Called by prepare() before it replies.
+    std::function<void()> on_prepare = [] {};
+
+    void check_can_transfer() override {
+    }
+    future<service::strong_consistency::snapshot_transfer_metadata> prepare(raft::server_id, raft::index_t, abort_source&) override {
+        BOOST_REQUIRE(!replies.empty());
+        on_prepare();
+        auto reply = replies.front();
+        if (replies.size() > 1) {
+            replies.pop_front();
+        }
+        co_return reply;
+    }
+    future<> stream(raft::server_id, abort_source& as) override {
+        ++streams;
+        free_slots_during_stream = slots.available_units();
+        if (block_stream) {
+            co_await sleep_abortable(std::chrono::hours(1), as);
+        }
+        co_await copy();
+    }
+    std::optional<semaphore_units<>> try_acquire_transfer_slot() override {
+        return try_get_units(slots, 1);
+    }
+    void transfer_failed(std::exception_ptr) noexcept override {
+        ++failures;
+    }
+};
+
+} // anonymous namespace
+
 // Test that state_machine::apply() doesn't let the commitlog reclaim
 // the segment of an entry it failed to apply.
 //
@@ -2595,10 +2651,11 @@ SEASTAR_TEST_CASE(test_apply_keeps_segments_of_unapplied_entries) {
                 BOOST_REQUIRE(!segments_before.empty());
 
                 service::strong_consistency::raft_resize_tracker resize_tracker;
+                fake_transfer_source transfer_source;
                 auto state_machine = service::strong_consistency::make_state_machine(
                         locator::global_tablet_id{schema->id(), locator::tablet_id(0)}, gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
-                        make_lw_shared<service::strong_consistency::state_machine_stats>());
+                        transfer_source, make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
 
                 // Abort the apply after the pin is taken and before the entry reaches a memtable.
@@ -2765,10 +2822,11 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
 
                 // The tablet's state machine, with no raft server around it.
                 service::strong_consistency::raft_resize_tracker resize_tracker;
+                fake_transfer_source transfer_source;
                 auto state_machine = service::strong_consistency::make_state_machine(
                         locator::global_tablet_id{table, locator::tablet_id(0)}, gid, db,
                         env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
-                        make_lw_shared<service::strong_consistency::state_machine_stats>());
+                        transfer_source, make_lw_shared<service::strong_consistency::state_machine_stats>());
                 auto stop_sm = defer([&] noexcept { state_machine->abort().get(); });
 
                 const auto writes_before = db.get_stats().total_writes;
@@ -2777,6 +2835,1281 @@ SEASTAR_TEST_CASE(test_apply_counts_database_writes) {
             });
         });
     }, std::move(db_cfg_ptr));
+}
+
+namespace {
+
+// Hands every raft batch of `gid` in `log`'s segments to `buffer`, oldest segment first and
+// tagged with the segment it was read from, as commitlog_replayer does. The truncation records
+// a storage persists name real segments, so the batches have to come from disk.
+void replay_from_segments(cql_test_env& env, db::raft_commitlog_replay_buffer& buffer,
+        raft::group_id gid, commitlog& log) {
+    log.sync_all_segments().get();
+    auto segments = log.get_active_segment_names();
+    std::ranges::sort(segments, std::less<>{}, [] (const sstring& name) {
+        return commitlog::descriptor(name).id;
+    });
+    for (const auto& segment : segments) {
+        commitlog::read_log_file(segment, commitlog::descriptor::FILENAME_PREFIX,
+                [&] (commitlog::buffer_and_replay_position buf_rp) -> future<> {
+            commitlog_entry_reader reader(buf_rp.buffer, detail::commitlog_entry_serialization_format::variant);
+            const auto* batch = std::get_if<raft_commitlog_batch>(&reader.entry().item);
+            if (!batch || batch->group_id != gid) {
+                co_return;
+            }
+            const auto* hosted = buffer.find_hosted_group(env.local_db(), gid);
+            BOOST_REQUIRE(hosted);
+            co_await buffer.add_batch(env.local_db(), env.local_qp(), env.get_system_keyspace().local(),
+                    gid, *hosted, buf_rp.position.id, batch->commit_idx, batch->entries);
+        }).get();
+    }
+}
+
+// One replay pass over `log`, as a restart runs it, returning what the starting group gets.
+service::strong_consistency::replayed_data_per_group replay_group(cql_test_env& env, raft::group_id gid, commitlog& log) {
+    db::raft_commitlog_replay_buffer buffer;
+    auto stop_buffer = defer([&] noexcept { buffer.stop().get(); });
+    replay_from_segments(env, buffer, gid, log);
+    buffer.finish_replay(env.local_db(), env.local_qp()).get();
+    return buffer.take_replayed_group_entries(gid);
+}
+
+raft::configuration make_single_member_config() {
+    return raft::configuration{{raft::config_member{
+            raft::server_address{raft::server_id::create_random_id(), {}}, raft::is_voter::yes}}};
+}
+
+std::vector<raft::log_entry_ptr> dummy_range(raft::term_t term, int from, int last) {
+    std::vector<raft::log_entry_ptr> entries;
+    for (int i = from; i <= last; ++i) {
+        entries.push_back(make_dummy_entry(term, raft::index_t(i)));
+    }
+    return entries;
+}
+
+// Writes of row pk = v = i for every index i from `from` to `last`.
+std::vector<raft::log_entry_ptr> mutation_range(const schema_ptr& schema, raft::term_t term, int from, int last) {
+    constexpr api::timestamp_type timestamp = 1000;
+    std::vector<raft::log_entry_ptr> entries;
+    for (int i = from; i <= last; ++i) {
+        entries.push_back(make_mutation_entry(schema, term, raft::index_t(i), i, i, timestamp));
+    }
+    return entries;
+}
+
+using service::strong_consistency::truncate_record;
+
+// The sender's record of a truncate committed at `idx`, as the state machine announces it:
+// written_at is the receiver's own record's, left at the default because these tests store none.
+truncate_record sender_truncate(raft::index_t idx) {
+    return truncate_record{.truncated_at = 1500, .last_truncate_request_id = utils::make_random_uuid(), .truncate_index = idx};
+}
+
+// A storage over the node's own commitlog: a release hands a segment reference to the
+// system.raft_groups memtable, which must come from the commitlog that memtable flushes to.
+struct received_snapshot_fixture {
+    cql_test_env& env;
+    raft::group_id gid = make_group_id();
+    service::strong_consistency::raft_groups_storage storage;
+
+    received_snapshot_fixture(cql_test_env& env, table_id target_table, table_id group_table)
+        : env(env)
+        , storage(env.local_qp(), env.local_db(), gid, raft::server_id::create_random_id(),
+                this_shard_id(), *env.local_db().commitlog(), target_table,
+                service::strong_consistency::replayed_data_per_group{}) {
+        set_sc_tablet_metadata(env, group_table, gid, locator::tablet_replica_set{
+                {env.local_db().get_token_metadata().get_my_id(), this_shard_id()}}).get();
+        storage.bootstrap(raft::configuration{}, false).get();
+    }
+
+    ~received_snapshot_fixture() {
+        storage.abort().get();
+    }
+
+    void store(std::vector<raft::log_entry_ptr> entries) {
+        storage.store_log_entries(entries).get();
+    }
+
+    // What raft's io_fiber does with a snapshot the leader sent.
+    void receive_snapshot(raft::index_t idx, raft::term_t term, const raft::configuration& config) {
+        const auto id = raft::snapshot_id(utils::make_random_uuid());
+        storage.note_transferred_snapshot(id, std::nullopt);
+        storage.store_snapshot_descriptor(raft::snapshot_descriptor{
+                .idx = idx, .term = term, .config = config, .id = id}, 0).get();
+    }
+
+    // What the applier fiber does next, through state_machine::load_snapshot(). These
+    // snapshots carry no truncate record.
+    void load_snapshot() {
+        BOOST_REQUIRE(!storage.on_snapshot_loaded());
+    }
+
+    service::strong_consistency::raft_groups_storage::persisted_descriptor persisted() {
+        return service::strong_consistency::raft_groups_storage::load_descriptor(
+                env.local_qp(), gid, this_shard_id()).get();
+    }
+
+    service::strong_consistency::replayed_data_per_group replay() {
+        return replay_group(env, gid, *env.local_db().commitlog());
+    }
+};
+
+} // anonymous namespace
+
+// Test: a node boots after it stored a snapshot received from the leader and wrote the
+// entries above it (SCYLLADB-2565).
+//
+// The follower holds 1..3, the leader's snapshot is at 10, and the leader then sends
+// 11.. and commits 12. Nothing was ever written for 4..10, so replay's contiguity run
+// must start at the snapshot. Without the received descriptor the row's floor stays at
+// 0 and replay refuses the boot with "committed entries are missing".
+SEASTAR_TEST_CASE(test_replay_boots_after_a_snapshot_received_from_the_leader) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create table ks.cf (pk int primary key)").get();
+        const auto table = env.local_db().find_schema("ks", "cf")->id();
+        received_snapshot_fixture fixture(env, table, table);
+        const auto term1 = raft::term_t{1};
+        const auto term2 = raft::term_t{2};
+        const auto snapshot_idx = raft::index_t{10};
+        const auto snapshot_config = make_single_member_config();
+
+        fixture.store(dummy_range(term1, 1, 3));
+        fixture.storage.store_commit_idx(raft::index_t{3}).get();
+        fixture.receive_snapshot(snapshot_idx, term2, snapshot_config);
+        fixture.load_snapshot();
+
+        const auto stored = fixture.persisted();
+        BOOST_REQUIRE_EQUAL(stored.idx, snapshot_idx);
+        BOOST_REQUIRE_EQUAL(stored.term, term2);
+        BOOST_REQUIRE(stored.config.current == snapshot_config.current);
+
+        fixture.store(dummy_range(term2, 11, 12));
+        fixture.storage.store_commit_idx(raft::index_t{12}).get();
+        // The batch of 13 carries commit index 12 in its header, above everything replay can read below 11.
+        fixture.store(dummy_range(term2, 13, 13));
+
+        const auto replayed = fixture.replay();
+        BOOST_REQUIRE_EQUAL(log_shape(replayed.entries), "2:13");
+        BOOST_REQUIRE_EQUAL(fixture.persisted().idx, raft::index_t{12});
+        BOOST_REQUIRE_EQUAL(fixture.persisted().term, term2);
+    }, sc_replay_config());
+}
+
+// Test: an unapplied copy below a received snapshot is not applied by replay.
+//
+// The follower appended 3..5 in term 1, and they never committed: the term-2 leader's
+// snapshot at 6 replaced them. Raft drops them from its log without truncate_log(), and
+// with the floor at 6 replay would apply them as committed. The truncation record that
+// store_snapshot_descriptor() adds is what drops them.
+SEASTAR_TEST_CASE(test_replay_drops_the_unapplied_copies_below_a_received_snapshot) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // `d` first: only the first tablet table created here is sure of a replica on
+        // this shard, and replay applies the mutations to this shard's memtable.
+        env.execute_cql("create table ks.d (pk int primary key, v int)").get();
+        env.execute_cql("create table ks.g (pk int primary key)").get();
+        const auto schema = env.local_db().find_schema("ks", "d");
+        received_snapshot_fixture fixture(env, schema->id(), env.local_db().find_schema("ks", "g")->id());
+        const auto term1 = raft::term_t{1};
+        const auto term2 = raft::term_t{2};
+
+        fixture.store(mutation_range(schema, term1, 1, 2));
+        fixture.storage.store_commit_idx(raft::index_t{2}).get();
+        fixture.storage.note_applied(raft::index_t{2});
+        fixture.store(mutation_range(schema, term1, 3, 5));
+        fixture.receive_snapshot(raft::index_t{6}, term2, make_single_member_config());
+        fixture.load_snapshot();
+        fixture.store(mutation_range(schema, term2, 7, 8));
+        fixture.storage.store_commit_idx(raft::index_t{8}).get();
+        fixture.store(mutation_range(schema, term2, 9, 9));
+
+        const auto replayed = fixture.replay();
+        BOOST_REQUIRE_EQUAL(log_shape(replayed.entries), "2:9");
+        // 1, 2 are committed copies, 7, 8 committed above the snapshot. 3..5 must not come
+        // back; the snapshot's own data for 3..6 is not part of this test.
+        assert_that(env.execute_cql("select pk, v from ks.d").get()).is_rows().with_rows_ignore_order({
+                {int32_type->decompose(1), int32_type->decompose(1)},
+                {int32_type->decompose(2), int32_type->decompose(2)},
+                {int32_type->decompose(7), int32_type->decompose(7)},
+                {int32_type->decompose(8), int32_type->decompose(8)}});
+    }, sc_replay_config());
+}
+
+// Test: releasing a record from before a received snapshot does not move the row back.
+//
+// Record A (1..3) and the term-1 copies of record B (4..5) are below the snapshot at 8,
+// and both carry a configuration. A's release must not write snapshot_idx 3 over 8, and
+// B's release, after B also holds 9..10, must not persist B's configuration at 5 over the
+// snapshot's.
+SEASTAR_TEST_CASE(test_release_after_a_received_snapshot_keeps_its_descriptor) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create table ks.cf (pk int primary key)").get();
+        const auto table = env.local_db().find_schema("ks", "cf")->id();
+        received_snapshot_fixture fixture(env, table, table);
+        auto& log = *env.local_db().commitlog();
+        const auto term1 = raft::term_t{1};
+        const auto term2 = raft::term_t{2};
+        const auto snapshot_idx = raft::index_t{8};
+        const auto snapshot_config = make_single_member_config();
+
+        fixture.store({make_dummy_entry(term1, raft::index_t{1}), make_config_entry(term1, raft::index_t{2}),
+                make_dummy_entry(term1, raft::index_t{3})});
+        // A record is final once a later one exists, so each segment switch lets the
+        // older record go.
+        log.force_new_active_segment().get();
+        fixture.store({make_dummy_entry(term1, raft::index_t{4}), make_config_entry(term1, raft::index_t{5})});
+
+        // The snapshot commits 8, which releases A. B's range now has a hole at 6..8, which
+        // B's release counts as commands until the loaded snapshot marks them applied.
+        fixture.receive_snapshot(snapshot_idx, term2, snapshot_config);
+        fixture.load_snapshot();
+        BOOST_REQUIRE_EQUAL(fixture.persisted().idx, snapshot_idx);
+        BOOST_REQUIRE_EQUAL(fixture.persisted().term, term2);
+        BOOST_REQUIRE(fixture.persisted().config.current == snapshot_config.current);
+
+        fixture.store(dummy_range(term2, 9, 10));
+        log.force_new_active_segment().get();
+        fixture.store(dummy_range(term2, 11, 11));
+        fixture.storage.store_commit_idx(raft::index_t{10}).get();
+
+        BOOST_REQUIRE_EQUAL(fixture.persisted().idx, raft::index_t{10});
+        BOOST_REQUIRE_EQUAL(fixture.persisted().term, term2);
+        BOOST_REQUIRE(fixture.persisted().config.current == snapshot_config.current);
+    }, sc_replay_config());
+}
+
+// Test: a local snapshot writes nothing to the group's system.raft_groups row, also at a
+// dummy entry above the last applied command. Raft can take a local snapshot after any
+// applied batch, and the io fiber stores its descriptor between log writes, so
+// store_snapshot_descriptor() must do no IO for a local snapshot.
+SEASTAR_TEST_CASE(test_local_snapshot_writes_no_descriptor) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create table ks.cf (pk int primary key)").get();
+        const auto table = env.local_db().find_schema("ks", "cf")->id();
+        received_snapshot_fixture fixture(env, table, table);
+        const auto term = raft::term_t{1};
+        const auto row_write_time = [&] {
+            const auto result = env.local_qp().execute_internal(
+                    "select writetime(snapshot_idx) as written_at from system.raft_groups where shard = ? and group_id = ?",
+                    {int16_t(this_shard_id()), fixture.gid.id}, cql3::query_processor::cache_internal::no).get();
+            return result->one().get_as<int64_t>("written_at");
+        };
+
+        // Commands at 1, 2, applied; a new leader's dummy at 3, which apply() never sees.
+        fixture.store({make_command_entry(term, raft::index_t{1}), make_command_entry(term, raft::index_t{2}),
+                make_dummy_entry(term, raft::index_t{3})});
+        fixture.storage.store_commit_idx(raft::index_t{3}).get();
+        fixture.storage.note_applied(raft::index_t{2});
+        const auto before = fixture.persisted();
+        const auto write_time_before = row_write_time();
+
+        const auto at_command = raft::snapshot_id(utils::make_random_uuid());
+        fixture.storage.store_snapshot_descriptor(raft::snapshot_descriptor{
+                .idx = raft::index_t{2}, .term = term, .config = make_single_member_config(), .id = at_command}, 0).get();
+        const auto at_dummy = raft::snapshot_id(utils::make_random_uuid());
+        fixture.storage.store_snapshot_descriptor(raft::snapshot_descriptor{
+                .idx = raft::index_t{3}, .term = term, .config = make_single_member_config(), .id = at_dummy}, 0).get();
+
+        const auto after = fixture.persisted();
+        BOOST_REQUIRE_EQUAL(after.idx, before.idx);
+        BOOST_REQUIRE(after.truncations == before.truncations);
+        BOOST_REQUIRE_EQUAL(after.truncate.truncate_index, before.truncate.truncate_index);
+        BOOST_REQUIRE_EQUAL(row_write_time(), write_time_before);
+    }, sc_replay_config());
+}
+
+// Test: the sender's truncate record goes into the received descriptor's mutation only when
+// it is at or below the snapshot, and only for the snapshot it was announced with. Above
+// the snapshot, the row's truncate_index would pass the locally stored log and the next
+// replay would refuse to boot.
+SEASTAR_TEST_CASE(test_received_snapshot_stores_the_truncate_record) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create table ks.cf (pk int primary key)").get();
+        const auto table = env.local_db().find_schema("ks", "cf")->id();
+        received_snapshot_fixture fixture(env, table, table);
+        auto& storage = fixture.storage;
+        const auto term = raft::term_t{2};
+        const auto store_descriptor = [&] (raft::snapshot_id id, raft::index_t idx) {
+            storage.store_snapshot_descriptor(raft::snapshot_descriptor{
+                    .idx = idx, .term = term, .config = make_single_member_config(), .id = id}, 0).get();
+        };
+        fixture.store(dummy_range(raft::term_t{1}, 1, 3));
+
+        // At or below the snapshot: stored with it, handed over once by the load.
+        const auto stored_id = raft::snapshot_id(utils::make_random_uuid());
+        const auto stored_record = sender_truncate(raft::index_t{4});
+        storage.note_transferred_snapshot(stored_id, stored_record);
+        store_descriptor(stored_id, raft::index_t{5});
+        const auto on_disk = fixture.persisted().truncate;
+        BOOST_REQUIRE_EQUAL(on_disk.truncate_index, stored_record.truncate_index);
+        BOOST_REQUIRE_EQUAL(on_disk.truncated_at, stored_record.truncated_at);
+        BOOST_REQUIRE_EQUAL(on_disk.last_truncate_request_id, stored_record.last_truncate_request_id);
+        BOOST_REQUIRE(on_disk.written_at > stored_record.written_at);
+        const auto loaded = storage.on_snapshot_loaded();
+        BOOST_REQUIRE(loaded);
+        BOOST_REQUIRE_EQUAL(loaded->truncate_index, stored_record.truncate_index);
+        BOOST_REQUIRE_EQUAL(loaded->written_at, on_disk.written_at);
+        BOOST_REQUIRE(!storage.on_snapshot_loaded());
+
+        const auto require_truncate_unchanged = [&] {
+            const auto now = fixture.persisted().truncate;
+            BOOST_REQUIRE_EQUAL(now.truncate_index, on_disk.truncate_index);
+            BOOST_REQUIRE_EQUAL(now.written_at, on_disk.written_at);
+        };
+
+        // Above the snapshot: the descriptor is stored without it.
+        const auto above_id = raft::snapshot_id(utils::make_random_uuid());
+        storage.note_transferred_snapshot(above_id, sender_truncate(raft::index_t{9}));
+        store_descriptor(above_id, raft::index_t{7});
+        BOOST_REQUIRE_EQUAL(fixture.persisted().idx, raft::index_t{7});
+        require_truncate_unchanged();
+        BOOST_REQUIRE(!storage.on_snapshot_loaded());
+
+        // Announced, then dropped by raft: a later store under that id carries no record.
+        const auto dropped_id = raft::snapshot_id(utils::make_random_uuid());
+        storage.note_transferred_snapshot(dropped_id, sender_truncate(raft::index_t{8}));
+        storage.forget_transferred_snapshot(dropped_id);
+        store_descriptor(dropped_id, raft::index_t{10});
+        BOOST_REQUIRE_EQUAL(fixture.persisted().idx, raft::index_t{10});
+        require_truncate_unchanged();
+        BOOST_REQUIRE(!storage.on_snapshot_loaded());
+    }, sc_replay_config());
+}
+
+// Test: a truncate record stored with a received snapshot stays the newest until the applier
+// loads a snapshot. A later received snapshot without a record keeps it, and one with a record
+// stamps its cells above it.
+//
+// The first record is stamped an hour ahead of the clock, as after the clock stepped back. The
+// state machine announces the newer record with its own older written_at, so only the stored
+// record's written_at can put the newer record's cells above the first's.
+SEASTAR_TEST_CASE(test_received_snapshot_stamps_its_truncate_record_above_an_unloaded_one) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create table ks.cf (pk int primary key)").get();
+        const auto table = env.local_db().find_schema("ks", "cf")->id();
+        received_snapshot_fixture fixture(env, table, table);
+        auto& storage = fixture.storage;
+        const auto term = raft::term_t{2};
+        const auto store_descriptor = [&] (raft::index_t idx, std::optional<truncate_record> truncate) {
+            const auto id = raft::snapshot_id(utils::make_random_uuid());
+            storage.note_transferred_snapshot(id, std::move(truncate));
+            storage.store_snapshot_descriptor(raft::snapshot_descriptor{
+                    .idx = idx, .term = term, .config = make_single_member_config(), .id = id}, 0).get();
+        };
+        fixture.store(dummy_range(raft::term_t{1}, 1, 3));
+
+        auto stored_record = sender_truncate(raft::index_t{4});
+        stored_record.written_at = api::new_timestamp() + std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::hours(1)).count();
+        store_descriptor(raft::index_t{5}, stored_record);
+        const auto stored_written_at = fixture.persisted().truncate.written_at;
+        BOOST_REQUIRE(stored_written_at > stored_record.written_at);
+
+        store_descriptor(raft::index_t{7}, std::nullopt);
+        const auto newer_record = sender_truncate(raft::index_t{8});
+        store_descriptor(raft::index_t{9}, newer_record);
+
+        const auto on_disk = fixture.persisted().truncate;
+        BOOST_REQUIRE_EQUAL(on_disk.truncate_index, newer_record.truncate_index);
+        BOOST_REQUIRE_EQUAL(on_disk.last_truncate_request_id, newer_record.last_truncate_request_id);
+        BOOST_REQUIRE(on_disk.written_at > stored_written_at);
+        const auto loaded = storage.on_snapshot_loaded();
+        BOOST_REQUIRE(loaded);
+        BOOST_REQUIRE_EQUAL(loaded->truncate_index, newer_record.truncate_index);
+        BOOST_REQUIRE_EQUAL(loaded->written_at, on_disk.written_at);
+    }, sc_replay_config());
+}
+
+// Test: a received snapshot's descriptor prunes the truncation records of segments the
+// commitlog has removed. A release that the snapshot covers writes nothing, so without the
+// pruning the descriptor would persist those records forever.
+SEASTAR_TEST_CASE(test_received_snapshot_prunes_the_records_of_removed_segments) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create table ks.cf (pk int primary key)").get();
+        const auto table = env.local_db().find_schema("ks", "cf")->id();
+        received_snapshot_fixture fixture(env, table, table);
+        const auto removed_segment = env.local_db().commitlog()->min_position().id - 1;
+        env.local_qp().execute_internal(
+                format("UPDATE system.{} SET truncations = [({}, 1, 2)] WHERE shard = ? AND group_id = ?",
+                        db::system_keyspace::RAFT_GROUPS, removed_segment),
+                {int16_t(this_shard_id()), fixture.gid.id}, cql3::query_processor::cache_internal::no).get();
+        // Seeds the record, as at a restart.
+        fixture.storage.load_snapshot_descriptor().get();
+        BOOST_REQUIRE_EQUAL(fixture.persisted().truncations.size(), 1);
+
+        fixture.store(dummy_range(raft::term_t{1}, 1, 3));
+        fixture.receive_snapshot(raft::index_t{5}, raft::term_t{2}, make_single_member_config());
+
+        // The snapshot adds a record for the copies of 1..3; the seeded one must be gone.
+        const auto truncations = fixture.persisted().truncations;
+        BOOST_REQUIRE(!truncations.empty());
+        for (const auto& truncation : truncations) {
+            BOOST_REQUIRE_NE(truncation.segment, removed_segment);
+        }
+    }, sc_replay_config());
+}
+
+// Test: a second received snapshot, stored before the applier loaded the first, drops the
+// copies written between them.
+//
+// After the snapshot at 5 the term-2 leader sent 6..7, which never committed: the term-3
+// leader's snapshot at 9 replaced them. The first snapshot's truncation record already
+// claims 1..2 in that segment, and replay's cursors claim copies in order, so a second
+// record starting at 1 would wait there and never reach 6.
+SEASTAR_TEST_CASE(test_second_received_snapshot_drops_the_copies_above_the_first) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create table ks.d (pk int primary key, v int)").get();
+        env.execute_cql("create table ks.g (pk int primary key)").get();
+        const auto schema = env.local_db().find_schema("ks", "d");
+        received_snapshot_fixture fixture(env, schema->id(), env.local_db().find_schema("ks", "g")->id());
+
+        fixture.store(mutation_range(schema, raft::term_t{1}, 1, 2));
+        fixture.receive_snapshot(raft::index_t{5}, raft::term_t{2}, make_single_member_config());
+        fixture.store(mutation_range(schema, raft::term_t{2}, 6, 7));
+        fixture.receive_snapshot(raft::index_t{9}, raft::term_t{3}, make_single_member_config());
+        fixture.load_snapshot();
+        fixture.store(mutation_range(schema, raft::term_t{3}, 10, 11));
+        fixture.storage.store_commit_idx(raft::index_t{11}).get();
+        fixture.store(mutation_range(schema, raft::term_t{3}, 12, 12));
+
+        const auto replayed = fixture.replay();
+        BOOST_REQUIRE_EQUAL(log_shape(replayed.entries), "3:12");
+        assert_that(env.execute_cql("select pk, v from ks.d").get()).is_rows().with_rows_ignore_order({
+                {int32_type->decompose(10), int32_type->decompose(10)},
+                {int32_type->decompose(11), int32_type->decompose(11)}});
+    }, sc_replay_config());
+}
+
+namespace {
+
+raft::log_entry_ptr make_truncate_entry(raft::term_t term, raft::index_t idx, const truncate_record& truncate) {
+    raft::command cmd;
+    ser::serialize(cmd, service::strong_consistency::raft_command{
+            .change = service::strong_consistency::truncate_command{
+                    .truncated_at = truncate.truncated_at, .request_id = truncate.last_truncate_request_id}});
+    return make_lw_shared<raft::log_entry>(raft::log_entry{.term = term, .idx = idx, .data = std::move(cmd)});
+}
+
+// Write timestamps below and above sender_truncate()'s truncated_at (1500).
+constexpr api::timestamp_type before_truncate_timestamp = 1000;
+constexpr api::timestamp_type after_truncate_timestamp = 2000;
+
+// The tablet's state machine over received_snapshot_fixture's storage, receiving snapshots
+// from a fake sender. Data goes to table `d`, as in the received snapshot tests above.
+struct snapshot_transfer_fixture : received_snapshot_fixture {
+    schema_ptr schema;
+    fake_transfer_source source;
+    service::strong_consistency::raft_resize_tracker resize_tracker;
+    lw_shared_ptr<service::strong_consistency::state_machine_stats> stats =
+            make_lw_shared<service::strong_consistency::state_machine_stats>();
+    std::unique_ptr<service::raft_state_machine> state_machine;
+    const raft::server_id sender = raft::server_id::create_random_id();
+    const raft::term_t term{1};
+    service::strong_consistency::raft_group_incarnation_id sender_incarnation =
+            service::strong_consistency::raft_group_incarnation_id::create_random_id();
+
+    snapshot_transfer_fixture(cql_test_env& env, schema_ptr data_schema, table_id group_table)
+        : received_snapshot_fixture(env, data_schema->id(), group_table)
+        , schema(std::move(data_schema))
+        , state_machine(service::strong_consistency::make_state_machine(
+                locator::global_tablet_id{schema->id(), locator::tablet_id(0)}, gid, env.local_db(),
+                env.migration_manager().local(), env.get_system_keyspace().local(), storage, resize_tracker,
+                source, stats)) {
+    }
+
+    ~snapshot_transfer_fixture() {
+        state_machine->abort().get();
+    }
+
+    raft::log_entry_ptr write(int idx) {
+        return make_mutation_entry(schema, term, raft::index_t(idx), idx, idx, before_truncate_timestamp);
+    }
+
+    // What raft does with committed entries: store, commit, apply.
+    void apply(std::vector<raft::log_entry_ptr> entries) {
+        store(entries);
+        storage.store_commit_idx(entries.back()->idx).get();
+        state_machine->apply(entries).get();
+    }
+
+    service::strong_consistency::snapshot_transfer_metadata reply(raft::index_t applied_idx, truncate_record truncate) {
+        return {.incarnation = sender_incarnation, .applied_idx = applied_idx, .truncate = std::move(truncate),
+                .schema_version = schema->version()};
+    }
+
+    // The sender's copy holds the rows `pks`, written after every truncate.
+    void copy_rows(std::vector<int> pks) {
+        source.copy = [this, pks = std::move(pks)] () -> future<> {
+            for (const auto pk : pks) {
+                mutation row(schema, partition_key::from_single_value(*schema, int32_type->decompose(pk)));
+                const auto ckey = clustering_key::make_empty();
+                row.set_clustered_cell(ckey, to_bytes("v"), data_value(pk), after_truncate_timestamp);
+                row.partition().clustered_row(*schema, ckey).apply(row_marker(after_truncate_timestamp));
+                co_await env.local_db().apply(schema, freeze(row), tracing::trace_state_ptr(), db::commitlog_force_sync::no, db::no_timeout);
+            }
+        };
+    }
+
+    // What raft_rpc does with a snapshot the leader sent: transfer it, then hand it to the fsm.
+    raft::snapshot_descriptor transfer(raft::index_t idx) {
+        auto snapshot = raft::snapshot_descriptor{.idx = idx, .term = term, .config = make_single_member_config(),
+                .id = raft::snapshot_id(utils::make_random_uuid())};
+        state_machine->transfer_snapshot(sender, snapshot).get();
+        return snapshot;
+    }
+
+    // The fsm accepted the snapshot: io_fiber stores it, the applier loads it.
+    void accept(const raft::snapshot_descriptor& snapshot) {
+        storage.store_snapshot_descriptor(snapshot, 0).get();
+        state_machine->load_snapshot(snapshot.id).get();
+    }
+
+    void reject(const raft::snapshot_descriptor& snapshot) {
+        state_machine->drop_snapshot(snapshot.id);
+    }
+
+    std::vector<int32_t> rows() {
+        const auto result = dynamic_pointer_cast<cql_transport::messages::result_message::rows>(
+                env.execute_cql("select pk from ks.d").get());
+        BOOST_REQUIRE(result);
+        std::vector<int32_t> pks;
+        for (const auto& row : result->rs().result_set().rows()) {
+            pks.push_back(value_cast<int32_t>(int32_type->deserialize(*row[0])));
+        }
+        std::ranges::sort(pks);
+        return pks;
+    }
+};
+
+future<> with_transfer_fixture(std::function<void(snapshot_transfer_fixture&)> body) {
+    return do_with_cql_env_thread([body = std::move(body)] (cql_test_env& env) {
+        // `d` first: only the first tablet table created here is sure of a replica on
+        // this shard, and the tests read it back.
+        env.execute_cql("create table ks.d (pk int primary key, v int)").get();
+        env.execute_cql("create table ks.g (pk int primary key)").get();
+        snapshot_transfer_fixture fixture(env, env.local_db().find_schema("ks", "d"),
+                env.local_db().find_schema("ks", "g")->id());
+        body(fixture);
+    }, sc_replay_config());
+}
+
+} // anonymous namespace
+
+using row_keys = std::vector<int32_t>;
+
+// Test: a sender that applied a truncate the receiver has not, at or below the snapshot,
+// makes the receiver drop its rows, and the truncate record is stored with the snapshot
+// (SCYLLADB-2565). Without the drop, rows 1..3 survive the merge. Without the record on
+// disk, replay applies their copies again.
+SEASTAR_TEST_CASE(test_transfer_adopts_a_sender_truncate_below_the_snapshot) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1), fixture.write(2), fixture.write(3)});
+        BOOST_REQUIRE(fixture.rows() == row_keys({1, 2, 3}));
+
+        const auto truncate = sender_truncate(raft::index_t{5});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate)};
+        fixture.copy_rows({10, 11});
+        const auto snapshot = fixture.transfer(raft::index_t{6});
+        BOOST_REQUIRE(fixture.rows() == row_keys({10, 11}));
+
+        fixture.accept(snapshot);
+        const auto on_disk = fixture.persisted().truncate;
+        BOOST_REQUIRE_EQUAL(on_disk.truncate_index, truncate.truncate_index);
+        BOOST_REQUIRE_EQUAL(on_disk.last_truncate_request_id, truncate.last_truncate_request_id);
+
+        // Raft writes the entries above the snapshot, then the node restarts.
+        fixture.store({fixture.write(7), fixture.write(8)});
+        fixture.storage.store_commit_idx(raft::index_t{8}).get();
+        fixture.store({fixture.write(9)});
+        fixture.replay();
+        BOOST_REQUIRE(fixture.rows() == row_keys({7, 8, 10, 11}));
+    });
+}
+
+// Test: an adopted truncate stays in memory when raft rejects the snapshot, so a restart
+// with a log that ends below the truncate still boots. A record written at the drop would
+// put truncate_index above the local log, and replay would refuse the boot.
+SEASTAR_TEST_CASE(test_rejected_snapshot_leaves_the_adopted_truncate_unpersisted) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1), fixture.write(2), fixture.write(3)});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, sender_truncate(raft::index_t{5}))};
+        fixture.copy_rows({10, 11});
+        const auto snapshot = fixture.transfer(raft::index_t{6});
+        BOOST_REQUIRE(fixture.rows() == row_keys({10, 11}));
+        fixture.reject(snapshot);
+
+        // The log ends at 4, below the sender's truncate at 5.
+        fixture.store({fixture.write(4)});
+        fixture.replay();
+        BOOST_REQUIRE_EQUAL(fixture.persisted().truncate.truncate_index, raft::index_t{0});
+    });
+}
+
+// Test: a retry after raft rejected the snapshot skips the copy, and still stores the
+// adopted truncate with the next snapshot it covers.
+SEASTAR_TEST_CASE(test_retry_after_a_rejected_snapshot_carries_the_adopted_truncate) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1), fixture.write(2), fixture.write(3)});
+        const auto truncate = sender_truncate(raft::index_t{5});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate)};
+        fixture.copy_rows({10, 11});
+        fixture.reject(fixture.transfer(raft::index_t{6}));
+
+        const auto retried = fixture.transfer(raft::index_t{6});
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_copies, 1);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_skipped_copies, 1);
+        fixture.accept(retried);
+        BOOST_REQUIRE_EQUAL(fixture.persisted().truncate.truncate_index, truncate.truncate_index);
+        BOOST_REQUIRE(fixture.rows() == row_keys({10, 11}));
+    });
+}
+
+// Test: with the sender's truncate above the snapshot, apply() skips the writes up to it and
+// stores the record at the truncate entry without dropping the copied rows.
+SEASTAR_TEST_CASE(test_apply_skips_the_entries_up_to_an_adopted_truncate) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1), fixture.write(2)});
+        const auto truncate = sender_truncate(raft::index_t{6});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate)};
+        fixture.copy_rows({10});
+        const auto snapshot = fixture.transfer(raft::index_t{4});
+        fixture.accept(snapshot);
+        BOOST_REQUIRE_EQUAL(fixture.persisted().truncate.truncate_index, raft::index_t{0});
+
+        // 5 is a write the truncate at 6 removed on the sender. 7 is stamped after it.
+        auto after_truncate = make_mutation_entry(fixture.schema, fixture.term, raft::index_t{7}, 7, 7,
+                after_truncate_timestamp);
+        fixture.apply({fixture.write(5), make_truncate_entry(fixture.term, raft::index_t{6}, truncate),
+                std::move(after_truncate)});
+        BOOST_REQUIRE(fixture.rows() == row_keys({7, 10}));
+        const auto on_disk = fixture.persisted().truncate;
+        BOOST_REQUIRE_EQUAL(on_disk.truncate_index, truncate.truncate_index);
+        BOOST_REQUIRE_EQUAL(on_disk.last_truncate_request_id, truncate.last_truncate_request_id);
+    });
+}
+
+// Test: a sender behind the receiver's truncate is refused before anything is copied.
+// Its sstables would bring back the rows the receiver's truncate dropped.
+SEASTAR_TEST_CASE(test_transfer_refuses_a_sender_behind_the_local_truncate) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        auto after_truncate = make_mutation_entry(fixture.schema, fixture.term, raft::index_t{4}, 4, 4,
+                after_truncate_timestamp);
+        fixture.apply({fixture.write(1), fixture.write(2),
+                make_truncate_entry(fixture.term, raft::index_t{3}, sender_truncate(raft::index_t{3})),
+                std::move(after_truncate)});
+        BOOST_REQUIRE(fixture.rows() == row_keys({4}));
+
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate_record{})};
+        fixture.copy_rows({1, 2});
+        BOOST_REQUIRE_THROW(fixture.transfer(raft::index_t{6}), std::runtime_error);
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 0);
+        BOOST_REQUIRE_EQUAL(fixture.source.failures, 1);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_failures, 1);
+        BOOST_REQUIRE(fixture.rows() == row_keys({4}));
+    });
+}
+
+// Test: a request the last copy covers skips the copy, until a truncate applied from the log
+// drops the copied data.
+//
+// The fake sender's replies are not consistent: a real sender would have reported the truncate
+// applied from the log, since that truncate is below every copy's applied index. The test
+// covers the reset of _transferred_up_to on a local drop, a safety net that a consistent
+// sender never triggers.
+SEASTAR_TEST_CASE(test_truncate_from_the_log_makes_the_next_transfer_copy) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1)});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate_record{})};
+        fixture.reject(fixture.transfer(raft::index_t{5}));
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+        fixture.reject(fixture.transfer(raft::index_t{6}));
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+
+        const auto truncate = sender_truncate(raft::index_t{2});
+        fixture.apply({make_truncate_entry(fixture.term, raft::index_t{2}, truncate)});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate)};
+        fixture.reject(fixture.transfer(raft::index_t{6}));
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 2);
+    });
+}
+
+// Test: the transfer fails when the sender's group restarted or applied a truncate during
+// the copy. The copy then may lack data below the sender's applied index.
+SEASTAR_TEST_CASE(test_transfer_fails_when_the_sender_changed_during_the_copy) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1)});
+        const auto before = fixture.reply(raft::index_t{8}, truncate_record{});
+
+        auto truncated = fixture.reply(raft::index_t{8}, sender_truncate(raft::index_t{7}));
+        fixture.source.replies = {before, truncated};
+        BOOST_REQUIRE_THROW(fixture.transfer(raft::index_t{5}), std::runtime_error);
+        BOOST_REQUIRE_EQUAL(fixture.source.failures, 1);
+
+        auto restarted = before;
+        restarted.incarnation = service::strong_consistency::raft_group_incarnation_id::create_random_id();
+        fixture.source.replies = {before, restarted};
+        BOOST_REQUIRE_THROW(fixture.transfer(raft::index_t{5}), std::runtime_error);
+        BOOST_REQUIRE_EQUAL(fixture.source.failures, 2);
+
+        // A failed copy covers nothing, so the next request copies again.
+        fixture.source.replies = {before};
+        fixture.transfer(raft::index_t{5});
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 3);
+    });
+}
+
+// Test: a copy holds one of the shard's transfer slots, which cap the concurrent copies.
+SEASTAR_TEST_CASE(test_transfer_holds_a_slot_during_the_copy) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate_record{})};
+        fixture.transfer(raft::index_t{5});
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+        BOOST_REQUIRE(fixture.source.free_slots_during_stream == 0);
+        BOOST_REQUIRE_EQUAL(fixture.source.slots.available_units(), 1);
+    });
+}
+
+// Test: a transfer that finds every transfer slot of the shard taken is refused at once with
+// snapshot_transfer_busy, before the prepare. The leader picked the snapshot when it sent it,
+// so a wait would use up the leader's log above the snapshot. The refusal reaches neither
+// snapshot_transfer_failures nor transfer_failed(). A later request copies the tablet once the
+// slot is free.
+SEASTAR_TEST_CASE(test_transfer_refuses_at_once_when_every_slot_is_taken) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate_record{})};
+        size_t prepares = 0;
+        fixture.source.on_prepare = [&] {
+            ++prepares;
+        };
+        auto other_copy_slot = get_units(fixture.source.slots, 1).get();
+        auto transfer = fixture.state_machine->transfer_snapshot(fixture.sender, raft::snapshot_descriptor{
+                .idx = raft::index_t{5}, .term = fixture.term, .id = raft::snapshot_id(utils::make_random_uuid())});
+        for (int i = 0; i < 1000 && !transfer.available(); ++i) {
+            seastar::sleep(std::chrono::milliseconds(10)).get();
+        }
+        if (!transfer.available()) {
+            // The transfer waits for the slot. End it before the test fails.
+            fixture.state_machine->abort().get();
+            transfer.wait();
+            transfer.ignore_ready_future();
+            BOOST_FAIL("the transfer waited for a transfer slot");
+        }
+        BOOST_REQUIRE_THROW(transfer.get(), service::snapshot_transfer_busy);
+        BOOST_REQUIRE_EQUAL(prepares, 0);
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 0);
+        BOOST_REQUIRE(!fixture.source.tablet_rewrite_running());
+        BOOST_REQUIRE_EQUAL(fixture.source.failures, 0);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_failures, 0);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_busy_refusals, 1);
+
+        // A later request, once the other copy ended, copies the tablet.
+        other_copy_slot.return_all();
+        fixture.transfer(raft::index_t{5});
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+    });
+}
+
+// Test: a transfer that an earlier copy covers takes no slot, so a shard with every slot taken
+// does not refuse it. Raft sends such a request after its fsm rejected the copied snapshot.
+SEASTAR_TEST_CASE(test_transfer_covered_by_an_earlier_copy_takes_no_slot) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate_record{})};
+        fixture.reject(fixture.transfer(raft::index_t{5}));
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+
+        const auto other_copy_slot = get_units(fixture.source.slots, 1).get();
+        fixture.transfer(raft::index_t{6});
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_skipped_copies, 1);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_busy_refusals, 0);
+    });
+}
+
+// Test: an adoption over an earlier copy that covers the snapshot takes its slot after the
+// prepare, the first step that shows the sender's truncate. A shard with every slot taken
+// refuses the transfer before the drop, and a later request holds a slot while it copies.
+SEASTAR_TEST_CASE(test_adoption_over_an_earlier_copy_takes_a_slot_after_the_prepare) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1)});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate_record{})};
+        fixture.reject(fixture.transfer(raft::index_t{5}));
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, sender_truncate(raft::index_t{4}))};
+        size_t prepares = 0;
+        fixture.source.on_prepare = [&] {
+            ++prepares;
+        };
+        {
+            const auto other_copy_slot = get_units(fixture.source.slots, 1).get();
+            BOOST_REQUIRE_THROW(fixture.transfer(raft::index_t{6}), service::snapshot_transfer_busy);
+        }
+        BOOST_REQUIRE_EQUAL(prepares, 1);
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+        BOOST_REQUIRE_EQUAL(fixture.source.tablet_rewrites_started(), 1);
+        BOOST_REQUIRE(fixture.rows() == row_keys({1}));
+        BOOST_REQUIRE_EQUAL(fixture.source.failures, 0);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_busy_refusals, 1);
+
+        fixture.source.free_slots_during_stream.reset();
+        fixture.transfer(raft::index_t{6});
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 2);
+        BOOST_REQUIRE(fixture.source.free_slots_during_stream == 0);
+        BOOST_REQUIRE_EQUAL(fixture.source.slots.available_units(), 1);
+        BOOST_REQUIRE(fixture.rows().empty());
+    });
+}
+
+// Test: a sender whose schema changed during the copy makes the receiver run a group0 read
+// barrier before the transfer completes. The sender may have streamed cells of a column added
+// by the ALTER, and a compaction on a receiver that does not know the column drops them.
+SEASTAR_TEST_CASE(test_transfer_runs_a_schema_barrier_when_the_sender_altered_during_the_copy) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        const auto before = fixture.reply(raft::index_t{8}, truncate_record{});
+        auto altered = before;
+        altered.schema_version = table_schema_version(utils::make_random_uuid());
+        fixture.source.replies = {before, altered};
+        fixture.transfer(raft::index_t{5});
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_schema_barrier_waits, 1);
+        BOOST_REQUIRE_EQUAL(fixture.stats->schema_barrier_waits, 0);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_copies, 1);
+    });
+}
+
+// Test: aborting the state machine ends a transfer with raft::request_aborted, and the
+// abort is not reported as a failed transfer.
+SEASTAR_TEST_CASE(test_transfer_ends_on_abort) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate_record{})};
+        fixture.source.block_stream = true;
+        auto transfer = fixture.state_machine->transfer_snapshot(fixture.sender, raft::snapshot_descriptor{
+                .idx = raft::index_t{5}, .term = fixture.term, .id = raft::snapshot_id(utils::make_random_uuid())});
+        // A transfer that ends before the copy must fail the test, not spin here forever.
+        while (fixture.source.streams == 0 && !transfer.available()) {
+            seastar::thread::yield();
+        }
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+        fixture.state_machine->abort().get();
+        BOOST_REQUIRE_THROW(transfer.get(), raft::request_aborted);
+        BOOST_REQUIRE_EQUAL(fixture.source.failures, 0);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_failures, 0);
+    });
+}
+
+// Test: a transfer aborted while its first prepare is in flight stops before the copy and
+// frees its slot. The fake prepare still replies, as a real one whose reply raced the abort.
+SEASTAR_TEST_CASE(test_transfer_aborted_during_prepare_does_not_copy) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate_record{})};
+        fixture.source.on_prepare = [&] {
+            fixture.state_machine->abort().get();
+        };
+        BOOST_REQUIRE_THROW(fixture.state_machine->transfer_snapshot(fixture.sender, raft::snapshot_descriptor{
+                .idx = raft::index_t{5}, .term = fixture.term, .id = raft::snapshot_id(utils::make_random_uuid())}).get(),
+                raft::request_aborted);
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 0);
+        BOOST_REQUIRE_EQUAL(fixture.source.slots.available_units(), 1);
+        BOOST_REQUIRE_EQUAL(fixture.source.failures, 0);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_failures, 0);
+    });
+}
+
+// Test: a receiver marks its tablet as rewritten from before its copy starts until the copy
+// ends or fails, so the receiver serves no copy of a torn tablet as a sender meanwhile.
+SEASTAR_TEST_CASE(test_transfer_marks_the_tablet_rewritten_during_the_copy) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate_record{})};
+        std::vector<bool> running_at_prepare;
+        fixture.source.on_prepare = [&] {
+            running_at_prepare.push_back(fixture.source.tablet_rewrite_running());
+        };
+        std::optional<bool> running_during_stream;
+        fixture.source.copy = [&] {
+            running_during_stream = fixture.source.tablet_rewrite_running();
+            return make_ready_future<>();
+        };
+        fixture.transfer(raft::index_t{5});
+        BOOST_REQUIRE(running_at_prepare == std::vector<bool>({false, true}));
+        BOOST_REQUIRE(running_during_stream == true);
+        BOOST_REQUIRE(!fixture.source.tablet_rewrite_running());
+        BOOST_REQUIRE_EQUAL(fixture.source.tablet_rewrites_started(), 1);
+
+        fixture.source.copy = [] () -> future<> {
+            return make_exception_future<>(std::runtime_error("stream failed"));
+        };
+        BOOST_REQUIRE_THROW(fixture.transfer(raft::index_t{9}), std::runtime_error);
+        BOOST_REQUIRE(!fixture.source.tablet_rewrite_running());
+        BOOST_REQUIRE_EQUAL(fixture.source.tablet_rewrites_started(), 2);
+    });
+}
+
+// Test: an adopted truncate above the snapshot keeps the tablet marked as rewritten after the
+// copy, until apply() reaches the truncate entry and stores its record. Until then the
+// tablet lacks rows that the stored record and the applied index say it holds.
+SEASTAR_TEST_CASE(test_adopted_truncate_marks_the_tablet_rewritten_until_its_entry_applies) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1), fixture.write(2)});
+        const auto truncate = sender_truncate(raft::index_t{6});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate)};
+        fixture.copy_rows({10});
+        fixture.accept(fixture.transfer(raft::index_t{4}));
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+
+        fixture.apply({fixture.write(5)});
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+        fixture.apply({make_truncate_entry(fixture.term, raft::index_t{6}, truncate)});
+        BOOST_REQUIRE(!fixture.source.tablet_rewrite_running());
+        BOOST_REQUIRE_EQUAL(fixture.persisted().truncate.truncate_index, truncate.truncate_index);
+    });
+}
+
+// Test: an adopted truncate at or below the snapshot keeps the tablet marked as rewritten
+// until load_snapshot() takes over the record stored with the snapshot.
+SEASTAR_TEST_CASE(test_adopted_truncate_marks_the_tablet_rewritten_until_the_snapshot_loads) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1), fixture.write(2), fixture.write(3)});
+        const auto truncate = sender_truncate(raft::index_t{5});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate)};
+        fixture.copy_rows({10, 11});
+        const auto snapshot = fixture.transfer(raft::index_t{6});
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+
+        fixture.accept(snapshot);
+        BOOST_REQUIRE(!fixture.source.tablet_rewrite_running());
+        BOOST_REQUIRE_EQUAL(fixture.persisted().truncate.truncate_index, truncate.truncate_index);
+    });
+}
+
+// Test: a truncate applied from the log marks the tablet as rewritten between its drop and
+// the store of its record. The tablet then lacks rows the stored record does not explain.
+SEASTAR_TEST_CASE(test_truncate_from_the_log_marks_the_tablet_rewritten_until_its_record_is_stored) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future<>();
+#else
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1)});
+        scoped_error_injection injection{"truncate_apply_before_record"};
+        std::vector<raft::log_entry_ptr> entries{make_truncate_entry(fixture.term, raft::index_t{2},
+                sender_truncate(raft::index_t{2}))};
+        fixture.store(entries);
+        fixture.storage.store_commit_idx(raft::index_t{2}).get();
+        auto applying = fixture.state_machine->apply(entries);
+        // An apply that ends before the pause must fail the test, not spin here forever.
+        while (utils::get_local_injector().waiters("truncate_apply_before_record") == 0 && !applying.available()) {
+            seastar::thread::yield();
+        }
+        BOOST_REQUIRE(!applying.available());
+        BOOST_REQUIRE(fixture.rows().empty());
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+
+        utils::get_local_injector().receive_message("truncate_apply_before_record");
+        applying.get();
+        BOOST_REQUIRE(!fixture.source.tablet_rewrite_running());
+        BOOST_REQUIRE_EQUAL(fixture.source.tablet_rewrites_started(), 1);
+    });
+#endif
+}
+
+// Test: the transfer fails when the sender started to drop or copy its tablet after the first
+// prepare, and the failed copy covers nothing. Such a copy can hold a torn sender tablet.
+SEASTAR_TEST_CASE(test_transfer_fails_when_the_sender_rewrote_its_tablet_during_the_copy) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        const auto before = fixture.reply(raft::index_t{8}, truncate_record{});
+        auto rewritten = before;
+        ++rewritten.tablet_rewrites_started;
+        fixture.source.replies = {before, rewritten};
+        BOOST_REQUIRE_THROW(fixture.transfer(raft::index_t{5}), std::runtime_error);
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 1);
+        BOOST_REQUIRE_EQUAL(fixture.source.failures, 1);
+        BOOST_REQUIRE_EQUAL(fixture.stats->snapshot_transfer_copies, 0);
+
+        // A failed copy covers nothing, so the next request copies again.
+        fixture.source.replies = {before};
+        fixture.transfer(raft::index_t{5});
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 2);
+    });
+}
+
+// Test: an adoption drop that fails keeps the tablet marked as rewritten after the transfer
+// failed. The tablet is partly dropped then, and no adopted truncate says so. The next copy
+// drops the tablet again, and the mark ends when its truncate is stored.
+SEASTAR_TEST_CASE(test_failed_adoption_drop_keeps_the_tablet_marked_rewritten) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future<>();
+#else
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1), fixture.write(2), fixture.write(3)});
+        const auto truncate = sender_truncate(raft::index_t{5});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate)};
+        fixture.copy_rows({10, 11});
+        {
+            scoped_error_injection injection{"sc_snapshot_transfer_adoption_drop_fail"};
+            BOOST_REQUIRE_THROW(fixture.transfer(raft::index_t{6}), std::runtime_error);
+        }
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 0);
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+
+        // Row 4 stands for a row the failed drop left behind. The failed drop adopted
+        // nothing, so the retry drops again before it copies.
+        fixture.apply({fixture.write(4)});
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+        const auto snapshot = fixture.transfer(raft::index_t{6});
+        BOOST_REQUIRE(fixture.rows() == row_keys({10, 11}));
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+        fixture.accept(snapshot);
+        BOOST_REQUIRE(!fixture.source.tablet_rewrite_running());
+        BOOST_REQUIRE_EQUAL(fixture.persisted().truncate.truncate_index, truncate.truncate_index);
+    });
+#endif
+}
+
+// Test: after a failed adoption drop, the truncate entry applied from the log drops the
+// tablet again and stores its record, which ends the mark. A replica that catches up from
+// the log, without another copy, must not refuse to be a snapshot sender for good.
+SEASTAR_TEST_CASE(test_truncate_from_the_log_ends_the_mark_of_a_failed_adoption_drop) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future<>();
+#else
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1), fixture.write(2)});
+        const auto truncate = sender_truncate(raft::index_t{4});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate)};
+        {
+            scoped_error_injection injection{"sc_snapshot_transfer_adoption_drop_fail"};
+            BOOST_REQUIRE_THROW(fixture.transfer(raft::index_t{6}), std::runtime_error);
+        }
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+
+        // A write below the truncate leaves the mark set. The drop at the truncate entry ends it.
+        fixture.apply({fixture.write(3)});
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+        fixture.apply({make_truncate_entry(fixture.term, raft::index_t{4}, truncate)});
+        BOOST_REQUIRE(!fixture.source.tablet_rewrite_running());
+        BOOST_REQUIRE(fixture.rows().empty());
+        BOOST_REQUIRE_EQUAL(fixture.persisted().truncate.truncate_index, truncate.truncate_index);
+    });
+#endif
+}
+
+// Test: a copy that fails after its adoption drop leaves the tablet marked as rewritten. The
+// adopted truncate holds the mark until its record is stored, and the tablet holds at most a
+// part of the copy meanwhile. The next transfer copies again.
+SEASTAR_TEST_CASE(test_failed_copy_after_an_adoption_drop_keeps_the_tablet_marked_rewritten) {
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1), fixture.write(2), fixture.write(3)});
+        const auto truncate = sender_truncate(raft::index_t{5});
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, truncate)};
+        fixture.source.copy = [] () -> future<> {
+            return make_exception_future<>(std::runtime_error("stream failed"));
+        };
+        BOOST_REQUIRE_THROW(fixture.transfer(raft::index_t{6}), std::runtime_error);
+        BOOST_REQUIRE(fixture.rows().empty());
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+
+        fixture.copy_rows({10, 11});
+        const auto snapshot = fixture.transfer(raft::index_t{6});
+        BOOST_REQUIRE_EQUAL(fixture.source.streams, 2);
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+        fixture.accept(snapshot);
+        BOOST_REQUIRE(!fixture.source.tablet_rewrite_running());
+        BOOST_REQUIRE(fixture.rows() == row_keys({10, 11}));
+    });
+}
+
+// Test: a truncate from the log that fails after its drop keeps the tablet marked as
+// rewritten, also across a later copy. Raft's applier stops on the failure, so nothing stores
+// a record, and the tablet lacks rows that the applied index and the stored record say it holds.
+SEASTAR_TEST_CASE(test_failed_truncate_apply_keeps_the_tablet_marked_rewritten) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future<>();
+#else
+    return with_transfer_fixture([] (snapshot_transfer_fixture& fixture) {
+        fixture.apply({fixture.write(1)});
+        std::vector<raft::log_entry_ptr> entries{make_truncate_entry(fixture.term, raft::index_t{2},
+                sender_truncate(raft::index_t{2}))};
+        fixture.store(entries);
+        fixture.storage.store_commit_idx(raft::index_t{2}).get();
+        {
+            scoped_error_injection injection{"truncate_apply_fail_after_drop"};
+            BOOST_REQUIRE_THROW(fixture.state_machine->apply(entries).get(), std::runtime_error);
+        }
+        BOOST_REQUIRE(fixture.rows().empty());
+        BOOST_REQUIRE_EQUAL(fixture.persisted().truncate.truncate_index, raft::index_t{0});
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+
+        // A later copy adopts a truncate. Only the applier ends an adopted truncate's mark,
+        // in apply() or load_snapshot(), and the applier stopped, so the mark stays.
+        fixture.source.replies = {fixture.reply(raft::index_t{8}, sender_truncate(raft::index_t{5}))};
+        fixture.transfer(raft::index_t{6});
+        BOOST_REQUIRE(fixture.source.tablet_rewrite_running());
+    });
+#endif
+}
+
+// Test: the prepare handler refuses to serve as a snapshot sender while its state machine
+// applies a truncate between the drop and the store of the record, and the truncate counts
+// as one more rewrite. A copy taken then would lack rows that the stored truncate record says still exist.
+SEASTAR_TEST_CASE(test_prepare_refuses_while_the_sender_applies_a_truncate) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future<>();
+#else
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create keyspace ks_sc with replication = {'class': 'NetworkTopologyStrategy', "
+                "'replication_factor': 1} and tablets = {'initial': 1} and consistency = 'global'").get();
+        env.execute_cql("create table ks_sc.t (pk int primary key, v int)").get();
+        const auto table = env.local_db().find_schema("ks_sc", "t")->id();
+        const auto tablet = locator::global_tablet_id{table, locator::tablet_id(0)};
+        const auto [gid, shard] = std::invoke([&] {
+            const auto& tablet_map = env.local_db().get_token_metadata().tablets().get_tablet_map(table);
+            return std::make_pair(tablet_map.get_tablet_raft_info(tablet.tablet).group_id,
+                    tablet_map.get_tablet_info(tablet.tablet).replicas.front().shard);
+        });
+        const auto my_host = env.local_db().get_token_metadata().get_my_id();
+        abort_source as;
+        const auto prepare = [&] {
+            return ser::groups_manager_rpc_verbs::send_prepare_snapshot_transfer(&env.get_messaging_service().local(),
+                    my_host, netw::messaging_service::clock_type::now() + std::chrono::seconds(60), as,
+                    raft::server_id(my_host.uuid()), tablet, gid, raft::index_t{1}).get();
+        };
+        const auto before = prepare();
+
+        scoped_error_injection injection{"truncate_apply_before_record"};
+        const auto waiters = [shard] {
+            return smp::submit_to(shard, [] {
+                return utils::get_local_injector().waiters("truncate_apply_before_record");
+            }).get();
+        };
+        auto truncating = env.execute_cql("truncate ks_sc.t");
+        // A truncate that ends before the pause must fail the test, not spin here forever.
+        while (waiters() == 0 && !truncating.available()) {
+            seastar::thread::yield();
+        }
+        BOOST_REQUIRE(!truncating.available());
+        BOOST_REQUIRE_EXCEPTION(prepare(), std::exception,
+                exception_predicate::message_contains("the tablet is being dropped or copied here"));
+
+        smp::submit_to(shard, [] {
+            utils::get_local_injector().receive_message("truncate_apply_before_record");
+        }).get();
+        truncating.get();
+        BOOST_REQUIRE_EQUAL(prepare().tablet_rewrites_started, before.tablet_rewrites_started + 1);
+    }, std::invoke([] {
+        auto cfg = sc_replay_config();
+        // The prepare RPC goes to this node's own messaging service, and TRUNCATE needs the
+        // remote part of storage_proxy.
+        cfg.ms_listen = true;
+        cfg.need_remote_proxy = true;
+        return cfg;
+    }));
+#endif
+}
+
+namespace {
+
+// The services a real tablet_snapshot_transfer checks before a copy. check_can_transfer() is
+// called directly: through the state machine, a check that passes goes on to a prepare RPC.
+struct transfer_check_fixture {
+    service::strong_consistency::raft_resize_tracker resize_tracker;
+    service::strong_consistency::snapshot_transfer_context context;
+
+    explicit transfer_check_fixture(cql_test_env& env)
+        : context{.ms = env.get_messaging_service().local(), .db = env.local_db(),
+                .features = env.get_feature_service().local(), .resize_tracker = resize_tracker,
+                .streaming_sg = default_scheduling_group()} {
+    }
+
+    void check(table_id table, raft::group_id gid) {
+        service::strong_consistency::tablet_snapshot_transfer transfer(context,
+                locator::global_tablet_id{table, locator::tablet_id(0)}, gid);
+        transfer.check_can_transfer();
+    }
+};
+
+} // anonymous namespace
+
+// Test: a transfer to the parent or a child of a resize is refused, and allowed again once
+// the resize state is gone (SCYLLADB-2565). The copy does not carry the resize markers that
+// system.raft_groups holds, see the FIXME at state_machine::transfer_snapshot().
+SEASTAR_TEST_CASE(test_transfer_refuses_a_group_in_a_resize) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        env.execute_cql("create table ks.d (pk int primary key, v int)").get();
+        const auto table = env.local_db().find_schema("ks", "d")->id();
+        transfer_check_fixture fixture(env);
+        const auto parent = make_group_id();
+        const auto left_child = make_group_id();
+        const auto right_child = make_group_id();
+        // Also shows that the env has every feature the check needs.
+        fixture.check(table, parent);
+
+        fixture.resize_tracker.set_children(parent, {left_child, right_child});
+        for (const auto gid : {parent, left_child, right_child}) {
+            BOOST_REQUIRE_EXCEPTION(fixture.check(table, gid), std::runtime_error,
+                    exception_predicate::message_contains(
+                            fmt::format("group {}: a snapshot transfer to a group in a resize is not supported", gid)));
+        }
+
+        fixture.resize_tracker.erase_group(parent);
+        fixture.resize_tracker.erase_group(left_child);
+        fixture.resize_tracker.erase_group(right_child);
+        for (const auto gid : {parent, left_child, right_child}) {
+            fixture.check(table, gid);
+        }
+    }, sc_replay_config());
+}
+
+// Test: a transfer is refused while the FILE_STREAM cluster feature is off (SCYLLADB-2565). The
+// copy uses tablet file streaming and has no fallback to mutation-based streaming.
+// test_transfer_refused_without_file_streaming in test/cluster covers enable_file_stream.
+SEASTAR_TEST_CASE(test_transfer_refuses_without_the_file_stream_feature) {
+    auto cfg = sc_replay_config();
+    cfg.disabled_features = {"FILE_STREAM"};
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        BOOST_REQUIRE(!env.get_feature_service().local().file_stream);
+        env.execute_cql("create table ks.d (pk int primary key, v int)").get();
+        transfer_check_fixture fixture(env);
+        const auto gid = make_group_id();
+        BOOST_REQUIRE_EXCEPTION(fixture.check(env.local_db().find_schema("ks", "d")->id(), gid), std::runtime_error,
+                exception_predicate::message_contains(fmt::format("group {}: snapshot transfer copies the tablet "
+                        "with file streaming, which needs the FILE_STREAM cluster feature", gid)));
+    }, cfg);
+}
+
+// Test: a transfer of a tablet of a strongly consistent table on object storage is refused
+// (SCYLLADB-2565). Its copy would use CLONE_SSTABLE, whose handlers the end of the stream does
+// not wait for, so a clone could land after the transfer ended.
+//
+// The endpoint is never contacted: nothing is written to the table, so nothing is flushed.
+SEASTAR_TEST_CASE(test_transfer_refuses_a_table_on_object_storage) {
+    auto cfg = sc_replay_config();
+    const db::object_storage_endpoint_param endpoint("127.0.0.1",
+            s3::endpoint_config{.port = 9, .use_https = false, .region = "local"});
+    cfg.db_config->object_storage_endpoints({endpoint});
+    // Allows on_s3 next to the env's ks on local storage, which restrict_mixed_storage_clusters
+    // refuses by default.
+    cfg.db_config->restrict_mixed_storage_clusters(db::tri_mode_restriction_t::mode::FALSE);
+    return do_with_cql_env_thread([endpoint] (cql_test_env& env) {
+        env.execute_cql(fmt::format("create keyspace on_s3 with replication = "
+                "{{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} and consistency = 'global' "
+                "and storage = {{'type': 'S3', 'endpoint': '{}', 'bucket': 'unused'}}", endpoint.key())).get();
+        env.execute_cql("create table on_s3.d (pk int primary key, v int)").get();
+        env.execute_cql("create keyspace on_disk with replication = "
+                "{'class': 'NetworkTopologyStrategy', 'replication_factor': 1} and consistency = 'global'").get();
+        env.execute_cql("create table on_disk.d (pk int primary key, v int)").get();
+        transfer_check_fixture fixture(env);
+        const auto gid = make_group_id();
+
+        // The same check passes for a table on local storage.
+        fixture.check(env.local_db().find_schema("on_disk", "d")->id(), gid);
+        BOOST_REQUIRE_EXCEPTION(fixture.check(env.local_db().find_schema("on_s3", "d")->id(), gid), std::runtime_error,
+                exception_predicate::message_contains(
+                        fmt::format("group {}: snapshot transfer of a table on object storage is not supported", gid)));
+    }, cfg);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

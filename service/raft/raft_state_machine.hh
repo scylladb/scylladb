@@ -7,9 +7,18 @@
  */
 #pragma once
 
+#include <stdexcept>
 #include "raft/raft.hh"
 
 namespace service {
+
+// Thrown by transfer_snapshot() when every transfer slot of the shard is taken. raft_rpc
+// answers the leader with a failed reply rather than an error. The leader then retries on a
+// later heartbeat with its latest snapshot, without the backoff of a failed transfer.
+class snapshot_transfer_busy : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 // Scylla specific extension for raft state machine
 // Snapshot transfer is delegated to a state machine implementation

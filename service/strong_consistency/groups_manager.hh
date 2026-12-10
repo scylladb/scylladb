@@ -15,6 +15,7 @@
 #include "service/raft/raft_group_registry.hh"
 #include "raft/bounded_clock.hh"
 #include "service/strong_consistency/table_metrics.hh"
+#include "service/strong_consistency/snapshot_transfer.hh"
 #include "service/topology_guard.hh"
 #include "db/commitlog/raft_commitlog_replay_buffer.hh"
 #include "utils/hash.hh"
@@ -192,6 +193,11 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         // coordinator retries a failed attempt on every replica, and the retry supersedes
         // the calls of the previous attempt that are still running.
         lw_shared_ptr<abort_source> migration_rpc_as;
+
+        // Both are replaced by every start, once the previous server is destroyed. A snapshot
+        // sender reports the incarnation, so that its receiver sees a restart during the copy.
+        raft_group_incarnation_id incarnation;
+        std::unique_ptr<tablet_snapshot_transfer> snapshot_transfer;
     };
 
     netw::messaging_service& _ms;
@@ -204,6 +210,7 @@ class groups_manager : public peering_sharded_service<groups_manager> {
     gms::gossiper& _gossiper;
     db::raft_commitlog_replay_buffer& _raft_replay_buffer;
     raft_resize_tracker& _resize_tracker;
+    snapshot_transfer_context _snapshot_transfer_ctx;
     std::unordered_map<raft::group_id, raft_group_state> _raft_groups = {};
     // Keyed by keyspace and table name, which is what the series are labelled
     // with, so that two entries can never register colliding series.
@@ -245,7 +252,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
         lw_shared_ptr<raft::server_stats> server_stats,
         lw_shared_ptr<raft_rpc::stats> rpc_stats,
         lw_shared_ptr<state_machine_stats> apply_stats,
-        std::vector<raft::server_id> priority_members);
+        std::vector<raft::server_id> priority_members,
+        snapshot_transfer_source& transfer_source);
 
     // Creates them if the table does not have any yet.
     table_metrics& get_table_metrics(const schema& s);
@@ -325,7 +333,8 @@ class groups_manager : public peering_sharded_service<groups_manager> {
 
     // Makes the pending replica of a tablet at sc_snapshot_transfer catch up with the
     // group's leader, with a read barrier. Called through the wait_for_snapshot_transfer
-    // RPC, on the pending replica.
+    // RPC, on the pending replica. Fails as soon as a snapshot transfer to this replica
+    // fails, unless the barrier has succeeded.
     //
     // This and sync_raft_group_config() run on behalf of handle_migration_rpc(), with the
     // group's raft server, the guard of the tablet's metadata, and an abort source the
@@ -361,11 +370,18 @@ class groups_manager : public peering_sharded_service<groups_manager> {
             locator::global_tablet_id tablet, raft::group_id group_id, unsigned shard,
             service::session_id session, sstring stage_name, migration_rpc_method method);
 
+    // The sender's side of a snapshot transfer, run through the prepare_snapshot_transfer RPC
+    // on the shard hosting the group: waits until this replica applied `snapshot_idx`, and
+    // reports what the receiver needs to know about the data it is about to copy. Refuses
+    // while the state machine runs a tablet rewrite.
+    future<snapshot_transfer_metadata> prepare_snapshot_transfer(locator::global_tablet_id tablet, raft::group_id group_id,
+            raft::index_t snapshot_idx);
+
 public:
     groups_manager(netw::messaging_service& ms, raft_group_registry& raft_gr,
         cql3::query_processor& qp, replica::database& _db, service::migration_manager& mm, db::system_keyspace& sys_ks,
         gms::feature_service& features, gms::gossiper& gossiper, db::raft_commitlog_replay_buffer& raft_replay_buffer,
-        sharded<raft_resize_tracker>& resize_tracker);
+        sharded<raft_resize_tracker>& resize_tracker, seastar::scheduling_group streaming_sg);
 
     // Called whenever a new token_metadata is published on this shard.
     // Starts raft::server instances for all strongly consistent tablets now

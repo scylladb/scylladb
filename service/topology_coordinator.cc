@@ -78,6 +78,7 @@
 #include "sstables_loader.hh"
 
 #include "idl/join_node.dist.hh"
+#include "service/strong_consistency/snapshot_transfer_metadata.hh"
 #include "idl/strong_consistency/groups_manager.dist.hh"
 #include "service/strong_consistency/serving_set.hh"
 #include "idl/storage_service.dist.hh"
@@ -112,9 +113,11 @@ static constexpr auto tablet_config_sync_timeout = std::chrono::seconds(60);
 
 // How long one attempt at a strongly consistent tablet's snapshot transfer may take: the
 // RPC timeout and, on the pending replica, the deadline of the transfer's read barrier.
-// An attempt that runs out of it fails the tablet's streaming action, which the stage
-// logic either retries or turns into a rollback.
-static constexpr auto tablet_snapshot_transfer_timeout = std::chrono::minutes(5);
+// A failed transfer ends the attempt at once (see groups_manager::wait_for_snapshot_transfer()),
+// so a long deadline costs nothing on failure. It has to outlast the copy of a large tablet,
+// and it ends the wait for a group without a leader. A failed or expired attempt fails the
+// tablet's streaming action, which the stage logic retries or turns into a rollback.
+static constexpr auto tablet_snapshot_transfer_timeout = std::chrono::hours(1);
 
 locator::host_id to_host_id(raft::server_id id) {
     return locator::host_id{id.uuid()};
@@ -3077,8 +3080,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                         // of the next stage drains those in flight. A strongly consistent
                         // migration keeps its session to the end, as it identifies the
                         // migration to its syncs (see do_config_sync). So a stale snapshot
-                        // transfer isn't fenced, but it is only a read barrier on the
-                        // pending replica, harmless beside its promotion.
+                        // transfer isn't fenced, but it only waits for the pending replica
+                        // to catch up, harmless beside its promotion.
                         if (is_strong_consistency) {
                             transition_to(locator::tablet_transition_stage::sc_become_voter);
                         } else {

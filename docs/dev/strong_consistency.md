@@ -47,7 +47,8 @@ snapshot descriptor: `snapshot_idx`, `snapshot_term`, `snapshot_config` and the
 `snapshot_idx` is committed by definition,
 since a segment's record is released only once every index it holds is committed, so it is
 what a restart resumes from, even though the group had usually committed further than
-its last release.
+its last release. A snapshot received from the leader also writes `snapshot_idx`, at an
+index the leader has applied (see Snapshot transfer below).
 
 The row also holds the resize markers (`start_resize`, `end_resize`) of a parent group
 being replaced by a tablet split or merge.
@@ -226,12 +227,16 @@ in-memory mutation applied straight to that table's memtable, moving
 memtable flush that makes the descriptor durable. A segment holding a group's
 entries is reclaimed only once a durable descriptor covers them.
 
+A record at or below the descriptor of a snapshot received from the leader is popped
+without a write, so `snapshot_idx` never decreases (see Snapshot transfer below).
+
 A leader change that discards an uncommitted tail cannot be expressed by the
 descriptor alone, so it appends a `truncation_record {segment, from, to}` to the
-`truncations` column. Replay needs it to tell a discarded copy from a live one. Records
-are dropped from the column once the commitlog no longer lists their segment. The
-segment file is removed a moment later, in the background, so a crash in between
-leaves copies on disk with no record covering them. SCYLLADB-4094 tracks closing
+`truncations` column. A snapshot received from the leader appends such records too, for
+the copies of the entries it covers. Replay needs them to tell a discarded copy from a
+live one. Records are dropped from the column once the commitlog no longer lists their
+segment. The segment file is removed a moment later, in the background, so a crash in
+between leaves copies on disk with no record covering them. SCYLLADB-4094 tracks closing
 that window.
 
 ### Asking for the flush a release missed
@@ -291,7 +296,7 @@ applies to the emptied tablet in log order like any other entry of the batch.
 
 `apply()` handles the command with `apply_truncate_command()`:
 
-1. If the group's record in `system.raft_groups` already carries the command's
+1. If the group's truncate record already carries the command's
    `request_id`, the entry is a retry of a truncate this replica has applied and is a no-op.
    The topology coordinator retries a `TRUNCATE` until every tablet has committed its entry,
    and a retry can land a second entry in the same log. Dropping the tablet twice is not the
@@ -333,9 +338,9 @@ the operation still has to reach every node which is not ignored (see the FIXME 
 at the barrier until it is back or ignored, as it holds every topology operation.
 
 Success means that every tablet's group has committed its `truncate_command`. A replica
-which missed the entry still holds the data until it catches up on the log, and a read
-which is not linearizable may return pre-truncate data from it meanwhile; a linearizable
-read runs a read barrier first and never does.
+which missed the entry still holds the data until it catches up, on the log or by a
+snapshot transfer. Until then, a read which is not linearizable may return pre-truncate
+data from it. A linearizable read runs a read barrier first and never does.
 
 There is no single cut across the tablets: each tablet's group commits its entry at its own
 moment, so a write running concurrently with the `TRUNCATE` may land before the entry on one
@@ -345,18 +350,15 @@ The same holds for a batch across tablets.
 The commitlog replay (`apply_committed()`) honours the record: a committed entry at or
 below `truncate_index` is dropped, since the record is durable only if the drop it stands
 for happened, and a committed `truncate_command` above it is applied with
-`apply_truncate_command()`, which drops the entries replayed before it.
+`apply_truncate_command()`, which drops the entries replayed before it. `apply()` skips
+the entries at or below the record in the same way. The skip fires only after a snapshot
+transfer adopted a sender's truncate (see Snapshot transfer below).
 
 Not implemented yet, planned as a follow-up:
 
 - A snapshot at the truncate index, which is what would let the commitlog reclaim the
-  segments holding the tablet's pre-truncate entries. Snapshots are not implemented for
-  these groups.
-- Snapshot transfer has to carry the truncate record, and a replica installing a snapshot
-  whose `truncate_index` is above its applied index has to drop all its local data for the
-  tablet first: the truncate entry is below the snapshot, so the replica never applies it,
-  and without the drop the data it holds from before the truncate would survive. The
-  snapshot-transfer tickets do not mention this; it is written down only here.
+  segments holding the tablet's pre-truncate entries. Raft snapshots these groups only by
+  the size of the log.
 
 ### Crash recovery (commitlog replay)
 
@@ -482,6 +484,424 @@ tablet migrated away or its table dropped, will never be replayed. `release_all(
 destroys the handles instead of detaching them, so the use counts drop and the
 segments can be reclaimed (SCYLLADB-3827). The same deletion then erases the
 group's row in `system.raft_groups`.
+
+# Snapshot transfer
+
+## When raft needs one
+
+Raft sends a follower a snapshot when the follower needs an entry that the leader no longer
+has in its log. For a strongly consistent tablet this happens in two ways:
+
+- The leader takes a snapshot once its in-memory log grows past 10 MB
+  (`snapshot_threshold_log_size`), and keeps a tail of up to 200 entries or 1 MB. A
+  follower whose log ends below that tail needs the snapshot.
+- After a restart the raft log starts at the replayed commit index. Replay applies every
+  committed entry to the memtables, `finish_replay()` writes the commit index as the new
+  `snapshot_idx`, and only the uncommitted tail goes back into the log (see Crash recovery
+  above). A restarted leader has no entries at or below its commit index to send.
+
+The pending replica of a tablet migration starts with an empty log, so it needs a snapshot
+whenever the leader's log no longer starts at the group's first entry.
+
+`take_snapshot()` does nothing, because the tablet's data is the snapshot. The record
+releases persist the descriptor of a local snapshot (see Releasing a segment).
+To install a snapshot, the receiver copies the whole tablet from the leader with tablet file
+streaming and merges it into its local tablet.
+
+## Protocol
+
+The receiver pulls the data. Raft's `raft_send_snapshot` handler on the receiver
+(`raft_rpc::apply_snapshot()`) calls `state_machine::transfer_snapshot()` before it hands
+the descriptor to the raft fsm.
+
+```
+RECEIVER (lagging follower)                       SENDER (leader that sent the snapshot)
+
+                       <~~~~~~~~~~~~~~~~~~~~~~~~  raft_send_snapshot(descriptor at S)
+state_machine::transfer_snapshot()
+ 1. file streaming, resize and object-storage checks
+    S <= storage commit index: return
+ 2. take the apply mutex, and a transfer slot of the shard unless the
+    tablet already holds S; no free slot: refuse at once
+ 3. prepare_snapshot_transfer(S)  ------------->  wait until applied >= S (60 s),
+                                                  refuse while the tablet is rewritten
+                                  <-------------  {incarnation, A, T0, R, schema version}
+ 4. T0 < E: fail
+    T0 == E and the tablet already holds S: go to 9
+ 5. no slot taken in 2: take one, or refuse at once
+ 6. T0 > E: drop the local tablet, adopt T0
+ 7. schema versions differ: group0 read barrier
+ 8. tablet_stream_files()  =================>  flush the tablet's memtables,
+                           <=================  stream its sstables (STREAM_BLOB)
+    each sstable is added to the local tablet
+    prepare_snapshot_transfer(S)  ------------->  same checks
+                                  <-------------  {incarnation, A', T0', R', ...}
+    incarnation, truncate record or R changed: fail
+    schema versions differ: group0 read barrier
+ 9. tell the storage which truncate record the
+    descriptor carries: the adopted one, if its
+    index is at or below S
+ return
+raft fsm accepts or rejects the descriptor
+io fiber: store_snapshot_descriptor(): the descriptor
+          is synced before any entry above S is written
+                       ~~~~~~~~~~~~~~~~~~~~~~~~>  snapshot_reply
+applier:  load_snapshot(): the records the snapshot
+          covers are released
+```
+
+Legend:
+
+- `~~~>` raft's own `raft_send_snapshot` verb and its reply.
+- `--->` the `prepare_snapshot_transfer` verb and its reply.
+- `===>` the existing tablet file streaming verbs (`TABLET_STREAM_FILES`, `STREAM_BLOB`).
+- `S` the snapshot's index.
+- `A` the sender's applied index when it answered the first prepare. `A >= S`.
+- `T0` the index of the last truncate the sender applied (its `truncate_index`).
+- `R` the number of windows the sender's state machine opened, described below
+  (`tablet_rewrites_started`).
+- `A'`, `T0'`, `R'` the same values in the reply to the second prepare.
+- `E` the receiver's effective truncate index: the index of the adopted truncate record if
+  there is one, else of its persisted record (see Truncate during a transfer below).
+- The incarnation is a random id that the sender's group gets on every start.
+
+The prepare handler runs on the shard that hosts the group. The handler refuses a group
+that is not running there, a tablet that no longer maps to the group, and a group in a
+resize. The handler waits up to 60 s (`snapshot_sender_apply_timeout`) for the sender to
+apply `S`: a leader that restarted may be behind its own snapshot. Then the handler reads
+the truncate record from `system.raft_groups` and the table's schema version. The
+receiver's RPC timeout is 70 s, so the receiver gets the handler's error.
+
+The second prepare checks that the copy holds the sender's state at `A`. With the same
+incarnation, the sender's group did not restart, so the tablet was not cleaned up and
+reloaded. With the same truncate record, the sender did not store a truncate during the
+copy. The sender's tablet can also disagree with its applied index and stored truncate
+record, in three windows that the sender's state machine opens:
+
+- The sender receives a copy itself. It holds some copied sstables and not others, or an
+  adoption dropped its tablet.
+- The sender holds an adopted truncate whose record is not stored yet (see Truncate during
+  a transfer).
+- The sender applies a truncate from its log, between the drop and the store of the record.
+
+The prepare handler refuses while any of these windows is open. The state machine marks each
+window with a `snapshot_transfer_source::tablet_rewrite`, and the handler reports `R`, the
+number of windows opened so far. A window that opens and closes between the two
+prepares changes `R`, so the receiver fails the transfer. The sender flushes its memtables
+before it takes the list of sstables, so the copy holds everything applied before the
+stream started.
+
+A drop that fails keeps its window open, because the tablet may be partly dropped:
+
+- A failed adoption drop adopts nothing. The window stays open until the next drop
+  completes: the retried copy drops again, because the sender's truncate is still above the
+  receiver's, or `apply()` reaches the truncate entry and drops from the log.
+- A truncate from the log that fails at its drop or at the store of its record stops
+  raft's applier. The window then stays open until the group restarts: a later copy can
+  adopt a truncate, but only the applier closes an adopted truncate's window, in `apply()`
+  or `load_snapshot()`.
+
+A copy that adopts no truncate and fails after a partial merge closes the copy's window. The
+tablet then holds its state at the applied index plus committed data from above it, as it
+does after a successful copy. After an adoption, the adopted truncate keeps its own window
+open until its record is stored, while the tablet holds at most a part of the copy.
+
+The windows are tracked in memory only (`snapshot_transfer_source::tablet_rewrite`). A node
+that restarts with a partly dropped tablet does not refuse a prepare. Truncate during a
+transfer explains why such a node serves a copy only below the unfinished truncate's index.
+
+A reader maps an sstable's columns by name and treats a column the local schema lacks as
+dropped. A compaction on a receiver that has not applied an ALTER yet would therefore drop
+the copied cells of the new column. So when either prepare reports a schema version other
+than the receiver's, the receiver runs a group0 read barrier: before the stream, and again
+before the transfer completes, for an ALTER the sender applied during the copy.
+
+After a successful copy the state machine remembers `A` as the index up to which the local
+tablet holds data. A later transfer at or below that index, with no new truncate on the
+sender, skips the copy and costs one prepare. The skip matters because raft retries a
+rejected snapshot, and a sender can send the same snapshot twice after a dropped connection.
+
+The descriptor is persisted only when raft stores it, after the fsm accepted it. A failed or
+rejected transfer leaves the receiver's row in `system.raft_groups` as it was.
+
+## Why a merge is correct
+
+The copied sstables are added next to the receiver's own data. Nothing of the receiver's data
+is removed, except by a truncate (see below). A merge gives the right result because:
+
+- Every write is one mutation stamped by the leader, and timestamps grow in log order: a new
+  leader seeds its generator from the largest timestamp in the tablet and from `truncated_at`.
+  Applying a set of committed writes therefore gives the same result in any order, and
+  applying a write twice changes nothing. Commitlog replay relies on the same property.
+- A replica applies only committed entries. The sender's tablet holds a committed prefix of
+  the log, even when the sender is a leader that was deposed meanwhile.
+- The copy can hold writes of entries above `S`. These entries are committed, and the
+  receiver applies them again from the log, which changes nothing. A linearizable read
+  waits until the replica applied them, so no such read sees the state in between.
+- When the fsm rejects the descriptor after the copy, the receiver holds its old state plus
+  committed data, and it continues from its own log.
+
+A merge cannot remove data that one side removed physically:
+
+- TRUNCATE: handled by the rules in Truncate during a transfer.
+- Tombstone purge. With the default `tombstone_gc` mode `repair` and RF > 1, a tombstone is
+  purged only after a repair, and repair of a strongly consistent table is rejected, so
+  nothing is purged. With RF = 1 the mode acts as `immediate`, but the only receiver is the
+  pending replica of a migration, which starts empty. For the modes `timeout` and
+  `immediate`, see Known limits.
+
+## Truncate during a transfer
+
+A truncate entry drops the tablet's data physically. A merge is wrong when the two sides
+differ in the truncates they applied:
+
+- The sender applied a truncate and the receiver did not: the receiver's old rows survive the
+  merge.
+- The receiver applied a truncate and the sender did not: the copy brings the dropped rows
+  back.
+
+The state machine keeps the persisted truncate record in memory and, after an adoption, a
+second record in memory only: the adopted one. `E` is the adopted record's index if there is
+one, else the persisted record's. The rules:
+
+- `T0 < E`: the transfer fails before any data moves. The sender is behind the receiver, and
+  a retry succeeds once the sender has applied the receiver's truncate.
+- `T0 > E`: the receiver drops its local tablet data with `table::truncate_tablet_locally()`
+  and adopts the sender's record, in memory only. Everything the receiver holds is ordered
+  before the sender's truncate, so the drop is correct. The copy then fills the empty tablet.
+- `T0 == E`: a plain merge.
+
+`apply()` skips every write at or below `E`, and every truncate at or below `E` except the
+one at the adopted index. That entry stores the adopted record without a drop, because the
+tablet already holds copied data from above that entry. Without an adopted record the skip
+never fires in normal operation: the persisted record's index is below every entry that
+`apply()` sees. Replay applies the same rule to the persisted record.
+
+The adopted record becomes durable only in one of two ways:
+
+- with the snapshot descriptor, in the same mutation, when `T0 <= S`;
+- when the receiver's applier reaches the truncate entry at `T0` in its own log. With
+  `T0 > S` this is the only way. With `T0 <= S` the applier stores the record this way
+  when it reaches the entry while the record is still only adopted, before
+  `load_snapshot()` takes over the record stored with the descriptor.
+
+Both ways keep `truncate_index` within the committed log that the replica stores. Replay
+refuses to boot a group whose `truncate_index` is above the recovered log, so the adopted
+record is not written at the drop: the receiver's log can still end below `T0`.
+
+A crash can lose the adopted record. The persisted record is then still the old one, and the
+receiver's applied index is below `T0`, so the receiver passes `T0` again. Replay or `apply()`
+reaches the truncate entry and drops everything, the copied sstables included. Or the next
+transfer sees `T0 > E` and drops and copies again. Until then the replica can hold a mix of
+copied data from after the truncate and re-applied data from before it. A read that is not
+linearizable may see that mix; a linearizable read waits until the replica applied an index
+above `T0`.
+
+The restarted node also does not refuse a prepare while it holds the mix: the rewrite
+windows described in Protocol are kept in memory only. The same holds for a node that
+crashed with a partly dropped tablet, after a failed drop. The node can serve a copy of the
+mix, or of the partly dropped tablet, only below `T0`:
+
+- A node's snapshot is at an index the node applied. After a restart the log starts at the
+  replayed commit index (`raft_commitlog_replay_buffer::finish_replay()`), and a later
+  snapshot is taken at the applied index (`take_snapshot` in `server_impl::applier_fiber()`).
+- The node reaches `T0` only by a drop: replay or `apply()` drops at the truncate entry, and
+  a transfer drops for `T0 > E`. The drops of `apply()` and of a transfer are rewrite
+  windows. When they close, the tablet matches the applied index and the stored record again.
+
+So a receiver of the mix got a snapshot below `T0`. The receiver reaches `T0` by a drop as
+well, which removes the copied mix: it applies the truncate entry from its log, or a later
+transfer adopts a truncate at or above `T0`. A linearizable read on the receiver waits for
+an applied index above `T0`.
+
+## Persisting a received snapshot
+
+Raft calls `store_snapshot_descriptor()` from the io fiber, before it writes any entry above
+`S`. The storage tells a received snapshot from a local one by its index: a local snapshot is
+taken at an applied index, at or below the storage's commit index, and the fsm accepts a
+received one only above its commit index. A local snapshot is a no-op.
+
+For a received snapshot, `raft_groups_storage::store_received_snapshot_descriptor()`:
+
+1. Drops the truncation records of segments the commitlog has removed, as a record release
+   does. A release that the snapshot covers writes nothing, so it would never prune them.
+2. Adds truncation records for the copies of entries in the group's queued segments, above
+   the applied index (or above the previous received snapshot's index, if higher) and up to
+   `S`. Raft dropped these entries from its log without `truncate_log()`. Some of them may
+   be an uncommitted tail of an old term, and replay would apply them as committed under the
+   new floor.
+3. Writes one mutation to `system.raft_groups`: `snapshot_idx`, `snapshot_term`,
+   `snapshot_config`, `truncations`, and the adopted truncate record when `T0 <= S`. The
+   mutation goes through the commitlog with a forced sync, like the truncate record, so the
+   floor is durable before the entries above it. If the write fails, the truncation records
+   of step 2 are removed again.
+4. Raises the storage's commit index to `S`. The applied index waits for `load_snapshot()`.
+
+The persisted `snapshot_idx` never decreases. Releases do not run while the descriptor
+mutation is written. Afterwards a released record at or below `S` is popped without a
+descriptor write, and only a configuration entry above `S` replaces the snapshot's
+configuration.
+
+`load_snapshot()` runs on the applier fiber, so no `apply()` runs at the same time.
+`load_snapshot()` raises the storage's applied index to `S` and releases the records the
+snapshot covers. The records are not released in `store_snapshot_descriptor()`, because a
+batch below `S` that is still being applied may need its record to pin the segment. The
+state machine also takes over the truncate record stored with the descriptor as its
+persisted record, and drops the adopted record if it is not newer.
+
+The descriptor mutation lands in the commitlog after the group's older batches. Replay still
+reads it at the group's first batch: startup first replays the segments restricted to the
+system tables (see Crash recovery).
+
+Crash behaviour:
+
+| Crash point | On disk | After restart |
+| --- | --- | --- |
+| During the copy, or after it and before the descriptor | Old floor, old log, old truncate record. Data: the old data plus some committed sstables, or only copied sstables after an adoption drop | Replays as before. The replica is still behind, and the leader sends the snapshot again. An adoption is lost as described in Truncate during a transfer. |
+| After the descriptor, before any entry above `S` | Floor `S`, the new truncation records, a truncate record at or below `S`. The data holds at least the state at `S` | Raft starts at the snapshot `S`. Replay drops the unapplied old copies by the truncation records, and the entries at or below `truncate_index` by the truncate record. |
+| After entries above `S` were written | Floor `S`, entries from `S + 1` | Boots normally. |
+
+## Concurrency
+
+- The apply mutex, a semaphore of one unit in the state machine. `apply()` holds it per
+  batch, and `transfer_snapshot()` for the whole transfer. An adoption drop cannot
+  interleave with an `apply()`. A truncate applied from the log cannot delete the sstables of
+  a copy in progress. Two transfers of one group, from an old and a new leader or a retry
+  after a dropped connection, run one after another. The applier of the receiving group
+  waits for the whole copy.
+- The mutex is released when `transfer_snapshot()` returns, not held until
+  `load_snapshot()`. The applier fiber calls `load_snapshot()`, so an `apply()` parked on
+  the mutex would never let the fiber reach it. `load_snapshot()` does not take the mutex.
+- A request at or below the storage's commit index returns at once, checked before and
+  again after the mutex is taken: the fsm would reject the snapshot anyway. So a request
+  of a deposed leader, parked behind another transfer, does not copy the tablet again.
+- Two transfer slots per shard (`snapshot_transfer_context::transfer_slots`). A node back
+  from downtime can need a copy for every group at once. A transfer takes a slot while it
+  holds the group's mutex, before the first prepare when a copy is certain, else just before
+  the copy. A transfer that finds no free slot does not wait: the leader picked `S` when it
+  sent the request, and keeps taking snapshots. Time spent waiting would use up the log
+  entries above `S` that the follower needs after the copy. `transfer_snapshot()` throws
+  `service::snapshot_transfer_busy`, and `raft_rpc::apply_snapshot()` turns it into a failed
+  `snapshot_reply`, not an error. The leader's fsm goes back to probing, and on a later
+  heartbeat sends its latest snapshot again, with no backoff. A busy refusal is not counted
+  in `snapshot_transfer_failures` and does not end
+  `groups_manager::wait_for_snapshot_transfer()`. Refused groups get no queue: a freed slot
+  goes to the next request that arrives, from any group.
+- The copy runs in the streaming scheduling group: the receiver runs the file stream in it,
+  and `prepare_snapshot_transfer` and the file streaming verbs use the streaming connection.
+- A file stream ends only after every `STREAM_BLOB` handler of the stream on the receiver
+  has stored its file or given up (`drain_stream_handlers::yes`). An eventually consistent
+  migration fences a late handler with its topology guard. A snapshot transfer has none, so
+  without the drain a late sstable could land after an adoption drop or after the tablet's
+  cleanup. The drain does not cover `CLONE_SSTABLE`, which copies object-storage sstables,
+  so `check_can_transfer()` refuses a table on object storage.
+
+## Failure handling
+
+| Failure | Handling |
+| --- | --- |
+| File streaming off, group in a resize, table on object storage | `transfer_snapshot()` or the prepare handler throws. The leader retries with a backoff. |
+| The sender does not apply `S` within 60 s | The prepare handler fails. Retried. |
+| The sender's group restarted, or it applied a truncate, during the copy | The second prepare fails. The merged data is committed data, so keeping it is safe. |
+| The sender drops or copies its tablet, or holds an adopted truncate that is not stored yet | The prepare handler refuses, or the receiver sees a changed `R` after the copy and fails. Retried. |
+| A drop of the tablet fails on the receiver (adoption) or in `apply()` (truncate from the log) | The transfer fails, or raft's applier stops. The node refuses prepares until a later drop completes; after a failed `apply()`, until the group restarts. |
+| Every transfer slot of the receiver's shard is taken | The transfer is refused before the first prepare when a copy is certain, else before the copy. The leader sends its latest snapshot again on a later heartbeat, without a backoff. Not counted as a failure. |
+| The sender is behind the receiver's truncate | The transfer fails before any data moves. Retried. |
+| The stream fails (network, disk) | `tablet_stream_files()` throws. Retried. |
+| The receiver's group stops (shutdown, tablet migrated away, table dropped) | The state machine's abort source ends every wait and the stream. The stream handlers are drained. `transfer_snapshot()` throws `raft::request_aborted`. Raft waits for it before the group is destroyed. |
+| The sender's group stops during the copy | Raft aborts its snapshot transfers. `raft_send_snapshot` is `cancellable`, so the leader stops waiting for the reply, and its group teardown is not held by the copy. The receiver's handler keeps running and fails, at the latest at its second prepare. |
+| The fsm rejects the descriptor after the copy | Raft calls `drop_snapshot()`, which forgets the truncate record noted for it. The retry skips the copy. |
+
+Raft retries a failed transfer on its next tick and logs every failure as an error.
+`groups_manager::rpc_impl::send_snapshot()` waits before it reports a failure, with an
+exponential backoff from 1 s to 60 s per destination, reset by a reply. A transfer that keeps
+failing is attempted and logged once per backoff period, not on every tick. There is no
+backoff when the destination is down (`raft::destination_not_alive_error`) or the transfer
+was aborted, so a returning node gets its first attempt at once. A busy refusal arrives as
+a reply, so it gets no backoff either, and it resets the backoff of earlier failures.
+`groups_manager::rpc_impl::send_snapshot()` returns a failed reply to raft one tick late,
+unless the reply carries a newer term. Meanwhile the fsm keeps the follower in snapshot
+state. Without the delay, while writes flow, every new entry would make the fsm probe the
+follower and send the snapshot again: about one refusal per write.
+
+## Tablet migration
+
+The pending replica of a migration catches up at the `sc_snapshot_transfer` stage. The
+coordinator sends `wait_for_snapshot_transfer` to the pending replica, which runs a raft read
+barrier: the barrier passes once the replica applied the leader's commit index, which takes a
+snapshot transfer when the leader dropped the entries the replica needs.
+
+- The RPC fails as soon as a `transfer_snapshot()` on that group fails after the wait
+  started, unless the barrier has already passed. An abort is not a failure. The
+  coordinator sees a failed streaming action at once. The coordinator retries the stage,
+  or rolls the migration back in the same cases as after a failed stream of an eventually
+  consistent tablet: a decommission of the leaving replica, critical disk use, an excluded
+  replica.
+- One attempt is capped at 1 hour (`tablet_snapshot_transfer_timeout`). The cap must outlast
+  the copy of a large tablet, and it ends the wait for a group without a leader.
+
+A migration of a tablet whose replica is receiving a copy waits at its config sync until the
+copy ends. The leader sends nothing else to a follower in the snapshot state, so the
+replica cannot confirm the new configuration. Each sync attempt fails after 60 s
+(`tablet_config_sync_timeout`) and is retried.
+
+## Compatibility
+
+- A new verb, `prepare_snapshot_transfer`, with the new IDL structs
+  `snapshot_transfer_metadata`, `truncate_record` and `raft_group_incarnation_id`.
+- No cluster feature guards the verb. Strongly consistent tables are available only behind
+  the experimental feature `strongly-consistent-tables`, so no supported cluster mixes nodes
+  with and without the transfer.
+- The copy needs tablet file streaming: the `FILE_STREAM` feature and `enable_file_stream`.
+  If either is off, the transfer fails with an error that says so. There is no fallback to
+  mutation-based streaming.
+- `raft_send_snapshot` is now `cancellable`. The attribute changes only the generated
+  sender, not the wire format. The verb is shared with group 0.
+- No change to the `system.raft_groups` schema. The `truncations` column gets records from a
+  new source, with the same meaning. A node that received a snapshot has an ordinary row with
+  a higher floor.
+
+## Known limits
+
+- Any lag below the leader's snapshot costs a copy of the whole tablet, even a lag of one
+  entry. The sender flushes the tablet's memtables for every copy.
+- Each copied sstable joins the receiver's tablet as soon as it is stored. Until the copy
+  ends, a read which is not linearizable on the receiver can see some copied sstables and
+  not others, a state no prefix of the log produced. A linearizable read runs a read
+  barrier, which waits for the snapshot's load.
+- The receiver keeps its old sstables next to the copied ones until compaction merges them,
+  so the tablet can take up to twice its size on disk for a while.
+- With `tombstone_gc` mode `timeout` or `immediate`, a tombstone can be purged on the sender
+  while the receiver still holds the data it deleted. The merge then brings that data back on
+  the receiver.
+- Intra-node migration of a strongly consistent tablet is not supported (SCYLLADB-2497). The
+  load balancer does not plan one, and raft never sends a snapshot to its own host.
+- A sender that stalls with its connection open holds the receiver's apply mutex and a
+  transfer slot until the connection drops or the receiver's group stops. A first prepare
+  that waits for the sender holds the slot too, for up to 70 s.
+- If the leader takes another snapshot during a copy and drops the entries right above `S`,
+  the follower needs a second copy.
+- A table on object storage gets no snapshot transfer: `check_can_transfer()` refuses it
+  (see Concurrency). A replica that needs a transfer stays behind, and a migration that needs
+  one keeps failing its `sc_snapshot_transfer` stage.
+- A sender that applies an ALTER during the copy can stream cells of the new column before
+  the receiver knows it. The barrier after the copy (see Protocol) teaches the receiver the
+  column, but a compaction of the copied sstables that runs before the barrier completes
+  can still drop those cells.
+
+SCYLLADB-2573 (Optimized snapshot transfer using two-sstable-set approach) will replace the
+whole-tablet copy.
+
+## Interaction with the commitlog persistence rework
+
+PR #33858 (strong_consistency: second step in aligning raft persistence implementation with
+the spec) removes the `truncations` column, and replay rebuilds a group's log from its
+batches. Steps 1 and 2 of Persisting a received snapshot then have nothing to write. Replay
+needs another way to discard the old copies. After a received snapshot at `S`, replay must
+skip the group's older batches for the entries at or below `S`, and keep the entries above
+`S` that the node logged. Otherwise replay sees the missing entries at or below `S` as a hole
+and refuses the boot, and it applies an old truncate again over the copied tablet. Whichever
+change lands second adds that replay rule.
 
 # Failed writes and driver retries
 
@@ -678,6 +1098,14 @@ the times that resolution waited for a group 0 read barrier because the node did
 the schema yet. Every replica applies every entry, so `apply_latency` counts each write on
 every replica, except the committed entries a node applies from its commitlog when it
 starts.
+
+The same prefix counts the snapshot transfers to a node. `snapshot_transfer_copies` counts
+the copies of a whole tablet, `snapshot_transfer_skipped_copies` the transfers that an
+earlier copy already covered, and `snapshot_transfer_failures` the failed transfers, not
+counting the aborted ones. `snapshot_transfer_busy_refusals` counts the transfers refused
+because every transfer slot of the shard was taken. `snapshot_transfer_schema_barrier_waits`
+counts the group 0 read barriers of a transfer whose sender has a different schema version
+than the node.
 
 # Tablet split
 
