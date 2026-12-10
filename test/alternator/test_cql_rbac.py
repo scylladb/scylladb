@@ -520,6 +520,26 @@ def test_rbac_deletetable_autorevoke(dynamodb, cql):
                         Select='ALL_PROJECTED_ATTRIBUTES',
                         KeyConditions={'x': {'AttributeValueList': ['hi'], 'ComparisonOperator': 'EQ'}}))
 
+# An administrator can also give a role permissions on the keyspace of an
+# Alternator table - alternator_<table> - for example with GRANT SELECT ON
+# KEYSPACE. DeleteTable drops this keyspace together with the table, so it
+# should also remove all permissions on the keyspace - as CQL's DROP KEYSPACE
+# does - otherwise they would apply to a table re-created later with the
+# same name.
+def test_rbac_deletetable_autorevoke_keyspace(dynamodb, cql):
+    schema = {
+        'KeySchema': [{'AttributeName': 'p', 'KeyType': 'HASH'}],
+        'AttributeDefinitions': [{'AttributeName': 'p', 'AttributeType': 'S'}],
+    }
+    table_name = unique_table_name()
+    with new_role(cql) as (role, key):
+        with new_dynamodb(dynamodb, role, key) as d:
+            with new_named_table(dynamodb, table_name, **schema) as table:
+                cql.execute(f'GRANT SELECT ON KEYSPACE {cql_keyspace_name(table)} TO {maybe_quote(role)}')
+                authorized(lambda: d.Table(table_name).get_item(Key={'p': 'dog'}))
+            with new_named_table(dynamodb, table_name, **schema) as table:
+                unauthorized(lambda: d.Table(table_name).get_item(Key={'p': 'dog'}))
+
 # Test CreateTable's support for permissions. Because a CreateTable operation
 # creates a keyspace and a table, it requires the "CREATE" permission on
 # "ALL KEYSPACES" - nothing less is enough.
