@@ -127,6 +127,10 @@ using is_cancellable = bool_class<struct cancellable_tag>;
 
 using storage_proxy_clock_type = lowres_clock;
 
+// Whether the caller needs storage_proxy_coordinator_query_result::last_replicas.
+// Only a pager does, to prefer the same replicas for the next page.
+using want_last_replicas = bool_class<struct want_last_replicas_tag>;
+
 class storage_proxy_coordinator_query_options {
     storage_proxy_clock_type::time_point _timeout;
 
@@ -136,19 +140,23 @@ public:
     tracing::trace_state_ptr trace_state = nullptr;
     replicas_per_token_range preferred_replicas;
     node_local_only node_local_only;
+    // If no, the result's last_replicas may be left empty.
+    want_last_replicas want_last_replicas;
 
     storage_proxy_coordinator_query_options(storage_proxy_clock_type::time_point timeout,
             service_permit permit_,
             client_state& client_state_,
             tracing::trace_state_ptr trace_state = nullptr,
             replicas_per_token_range preferred_replicas = { },
-            service::node_local_only node_local_only_ = service::node_local_only::no)
+            service::node_local_only node_local_only_ = service::node_local_only::no,
+            service::want_last_replicas want_last_replicas_ = service::want_last_replicas::no)
         : _timeout(timeout)
         , permit(std::move(permit_))
         , cstate(client_state_)
         , trace_state(std::move(trace_state))
         , preferred_replicas(std::move(preferred_replicas))
-        , node_local_only(node_local_only_) {
+        , node_local_only(node_local_only_)
+        , want_last_replicas(want_last_replicas_) {
     }
 
     storage_proxy_clock_type::time_point timeout(storage_proxy& sp) const {
