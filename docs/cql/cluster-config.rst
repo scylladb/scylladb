@@ -194,7 +194,7 @@ clients with a default that was meant to be replaced. Write the statements to a 
 
 .. code-block:: cql
 
-   -- initial.cql
+   -- initial-cluster-config.cql
    ALTER CLUSTER WITH tablets_per_shard_goal = 200;
    ALTER CLUSTER WITH auto_repair_enabled = true;
 
@@ -202,11 +202,17 @@ and name the file on every node, in ``scylla.yaml`` or on the command line:
 
 .. code-block:: yaml
 
-   initial_cluster_config_file: /etc/scylla/initial.cql
+   initial_cluster_config_file: /etc/scylla/initial-cluster-config.cql
 
 .. code-block:: console
 
-   scylla --initial-cluster-config-file /etc/scylla/initial.cql
+   scylla --initial-cluster-config-file /etc/scylla/initial-cluster-config.cql
+
+The ``scylla.yaml`` installed with ScyllaDB already names
+``/etc/scylla/initial-cluster-config.cql``, which is installed with it and holds the configuration
+ScyllaDB creates a new cluster with. Edit the file before creating the cluster to change its
+initial configuration. An upgrade keeps a ``scylla.yaml`` that was edited, so an existing cluster
+keeps its configuration.
 
 The file accepts ``ALTER CLUSTER``, ``ALTER DATACENTER`` and ``ALTER RACK`` statements that set a
 value. ``ALTER NODE``, ``= NULL``, any other statement, and setting the same option twice at the

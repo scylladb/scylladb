@@ -198,6 +198,7 @@ This package contains the main scylla configuration file.
 %attr(0755,root,root) %dir %{_sysconfdir}/scylla
 %config(noreplace) %{_sysconfdir}/scylla/scylla.yaml
 %config(noreplace) %{_sysconfdir}/scylla/cassandra-rackdc.properties
+%config(noreplace) %{_sysconfdir}/scylla/initial-cluster-config.cql
 
 
 %package kernel-conf

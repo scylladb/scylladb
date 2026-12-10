@@ -1,3 +1,4 @@
 etc/scylla/scylla.yaml
 etc/scylla/cassandra-rackdc.properties
+etc/scylla/initial-cluster-config.cql
 

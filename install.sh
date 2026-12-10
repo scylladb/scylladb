@@ -351,10 +351,16 @@ scylla_yaml=$scylla_yaml_dir/scylla.yaml
 grep -v api_ui_dir conf/scylla.yaml | grep -v api_doc_dir > $scylla_yaml
 echo "api_ui_dir: $prefix/swagger-ui/dist/" >> $scylla_yaml
 echo "api_doc_dir: $prefix/api/api-doc/" >> $scylla_yaml
+if $nonroot; then
+    echo "initial_cluster_config_file: $prefix/etc/scylla/initial-cluster-config.cql" >> $scylla_yaml
+else
+    echo "initial_cluster_config_file: /etc/scylla/initial-cluster-config.cql" >> $scylla_yaml
+fi
 installconfig 644 $scylla_yaml "$retc"/scylla
 rm -rf $scylla_yaml_dir
 
 installconfig 644 conf/cassandra-rackdc.properties "$retc"/scylla
+installconfig 644 conf/initial-cluster-config.cql "$retc"/scylla
 # scylla-perf-collector
 if ! $nonroot; then
     install -d -m755 "$root"/var/log/scylla-perf
