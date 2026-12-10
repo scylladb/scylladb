@@ -1,5 +1,3 @@
-find_package(jsoncpp REQUIRED)
-
 add_subdirectory(lib)
 add_subdirectory(perf)
 

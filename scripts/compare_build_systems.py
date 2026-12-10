@@ -129,7 +129,6 @@ _KNOWN_LIB_ASYMMETRIES = {
     "sctp": "conf",
     "udev": "conf",
     "protobuf": "conf",
-    "jsoncpp": "conf",
     # NOTE: fmt is not listed here.  It is now built from the bundled submodule
     # by both build systems (see configure_fmt() / add_subdirectory(fmt)), so
     # it is auto-detected as an internal library and filtered symmetrically.

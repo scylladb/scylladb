@@ -2850,8 +2850,7 @@ def query_seastar_flags(pc_file, use_shared_libs, link_static_cxx=False):
             'seastar_libs': libs,
             'seastar_testing_libs': testing_libs}
 
-pkgs = ['libsystemd',
-        'jsoncpp']
+pkgs = ['libsystemd']
 # Lua can be provided by lua53 package on Debian-like
 # systems and by Lua on others.
 pkgs.append('lua53' if have_pkg('lua53') else 'lua')
