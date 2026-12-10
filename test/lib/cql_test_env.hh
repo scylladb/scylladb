@@ -37,9 +37,12 @@ class database;
 namespace db {
 class batchlog_manager;
 class system_keyspace;
-class raft_commitlog_replay_buffer;
 class cluster_config_manager;
 class system_distributed_keyspace;
+}
+
+namespace service::strong_consistency {
+class raft_commitlog_replay_buffer;
 }
 
 namespace db::view {
@@ -277,7 +280,7 @@ public:
 
     virtual sharded<auth::cache>& auth_cache() = 0;
 
-    virtual sharded<db::raft_commitlog_replay_buffer>& raft_replay_buffer() = 0;
+    virtual sharded<service::strong_consistency::raft_commitlog_replay_buffer>& raft_replay_buffer() = 0;
 };
 
 future<> do_with_cql_env(std::function<future<>(cql_test_env&)> func, cql_test_config = {}, std::optional<cql_test_init_configurables> = {});
