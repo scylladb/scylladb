@@ -2458,9 +2458,9 @@ public:
     // Verify that all tablet keyspaces have a rack list configured.
     //
     // Result:
-    // * If `enforce_rack_list`, throws an exception with a relevant message
-    //   if there is a tablet keyspace that uses numeric replication factors.
-    // * If not `enforce_rack_list`, a warning will be printed for all keyspaces
+    // * If `enforce_rack_list` and not ignore_rack_list_violations_at_startup, throws an exception
+    //   with a relevant message if there is a tablet keyspace that uses numeric replication factors.
+    // * Otherwise, a warning will be printed for all keyspaces
     //   that use numeric replication factors, but no exception should be thrown.
     void check_rack_list_everywhere(const bool enforce_rack_list) const;
 
