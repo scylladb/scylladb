@@ -59,7 +59,7 @@ using operation_type = httpd::operation_type;
 using port_number = vector_search::vector_store_client::port_number;
 using primary_key = vector_search::primary_key;
 using primary_keys = vector_search::vector_store_client::primary_keys;
-using reply_content = std::vector<seastar::temporary_buffer<char>>;
+using reply_content = rjson::chunked_content;
 using documents = vector_search::vector_store_client::documents;
 using highlights = vector_search::vector_store_client::highlights;
 using service_reply_format_error = vector_search::vector_store_client::service_reply_format_error;
@@ -94,7 +94,7 @@ auto parse_service_uri(std::string_view uri_) -> std::optional<uri> {
     return {{schema, host, *port}};
 }
 
-auto decode_error_message(const std::vector<seastar::temporary_buffer<char>>& content) -> sstring {
+auto decode_error_message(const reply_content& content) -> sstring {
     auto body = vector_search::response_content_to_sstring(content);
     auto json = rjson::try_parse(body);
     if (json) {

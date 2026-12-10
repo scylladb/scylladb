@@ -313,7 +313,9 @@ seastar::future<std::optional<snapshot_times>> read_snapshot_times(std::filesyst
     auto manifest_path = snapshot_dir / manifest_filename;
     rjson::chunked_content content;
     try {
-        content = co_await seastar::util::read_entire_file(manifest_path);
+        content = co_await seastar::util::with_file_input_stream(manifest_path, [] (input_stream<char>& in) {
+            return rjson::read_entire_stream(in);
+        });
     } catch (const std::system_error& e) {
         // The manifest is optional: snapshots taken by older versions,
         // or by an external tool, may not have one at all.

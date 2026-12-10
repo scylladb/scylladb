@@ -11,6 +11,7 @@
 #include "error.hh"
 #include "utils/log.hh"
 #include "utils/updateable_value.hh"
+#include "utils/chunked_vector.hh"
 #include <chrono>
 #include <seastar/core/future.hh>
 #include <seastar/core/sstring.hh>
@@ -28,7 +29,7 @@ class client {
 public:
     struct response {
         seastar::http::reply::status_type status;
-        std::vector<seastar::temporary_buffer<char>> content;
+        utils::chunked_vector<seastar::temporary_buffer<char>> content;
     };
 
     struct endpoint_type {
