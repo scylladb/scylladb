@@ -254,7 +254,7 @@ source_path = os.path.realpath(os.path.join(__file__, '../../..'))
 if source_path not in sys.path:
     sys.path.append(source_path)
 from test import asan_options, ubsan_options
-from test.pylib.driver_utils import safe_driver_shutdown
+from test.pylib.driver_utils import cql_literal, safe_driver_shutdown
 
 scylla = None
 def find_scylla():
@@ -278,6 +278,12 @@ def find_scylla():
         exit(1)
     return scylla
 
+# Cluster config options for the Scylla started by test/cqlpy/run and
+# test/alternator/run. A native cluster config option has no command-line or
+# scylla.yaml form, so they go to an initial cluster config file, which the
+# new cluster applies when it is created. A str value is quoted.
+cluster_config_options = {}
+
 def run_scylla_cmd(pid, dir):
     ip = pid_to_ip(pid)
     print('Booting Scylla on ' + ip + ' in ' + dir + '...')
@@ -298,7 +304,7 @@ def run_scylla_cmd(pid, dir):
         'UBSAN_OPTIONS': ubsan_options(),
         'ASAN_OPTIONS': asan_options(),
     }
-    return ([scylla_link,
+    cmd = [scylla_link,
         '--options-file',  source_path + '/conf/scylla.yaml',
         # api_doc_dir defaults to a path relative to the current directory,
         # which is wherever this script happened to be started from, so spell
@@ -378,7 +384,13 @@ def run_scylla_cmd(pid, dir):
         '--logstor-file-size-in-mb=4',
         # Don't waste disk space and I/O on formatting logstor files
         '--logstor-sparse-files=true',
-        ], env)
+        ]
+    if cluster_config_options:
+        path = os.path.join(dir, 'initial.cql')
+        with open(path, 'w') as f:
+            f.writelines(f'ALTER CLUSTER WITH {name} = {cql_literal(value)};\n' for name, value in cluster_config_options.items())
+        cmd += ['--initial-cluster-config-file', path]
+    return (cmd, env)
 
 # Same as run_scylla_cmd, just use SSL encryption for the CQL port (same
 # port number as default - replacing the unencrypted server)
@@ -453,6 +465,10 @@ def run_precompiled_scylla_cmd(exe, pid, dir):
         cmd.remove('--logstor-sparse-files=true')
         # Before 2026.4 the feature turns tablet balancing off in the whole cluster.
         cmd.remove('--experimental-features=strongly-consistent-tables')
+    # No release knows initial_cluster_config_file yet, nor the options in it.
+    if '--initial-cluster-config-file' in cmd:
+        i = cmd.index('--initial-cluster-config-file')
+        del cmd[i:i+2]
     return (cmd, env)
 
 # Get a Cluster object to connect to CQL at the given IP address (and with
