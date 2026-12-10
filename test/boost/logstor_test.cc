@@ -1480,6 +1480,56 @@ SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_mixed_chunk_lower_se
     assert_that(to_mutation(seen_records[1], schema, test_registry())).is_equal_to(expected1);
 }
 
+// Checks that the scan of a full segment stops at a chunk of an earlier use of the segment, and
+// that the scan reads all the chunks of the same use.
+SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_full_segment_lower_sequence_number) {
+    auto schema = make_kv_schema();
+
+    auto make_chunk = [&] (segment_kind kind, api::timestamp_type ts, segment_sequence seq) {
+        chunk_builder wb(64 * 1024, kind);
+        wb.append(make_writer(make_log_record(schema, sstring(fmt::format("pk{}", ts)), "value", ts)));
+        return copy_chunk(kind == segment_kind::full ? wb.seal(seq, schema->id()) : wb.seal(seq));
+    };
+
+    struct scan_result {
+        std::vector<segment_sequence> segment_seqs;
+        std::vector<api::timestamp_type> timestamps;
+    };
+    auto scan = [] (std::initializer_list<const temporary_buffer<char>*> chunks) {
+        scan_result result;
+        auto segment = concat_chunks(chunks);
+        const auto segment_size = segment.size();
+        auto in = seastar::util::as_input_stream(std::move(segment));
+        segment_scanner scanner(in, log_segment_id{11}, segment_size);
+        while (auto* chunk = scanner.next_chunk().get()) {
+            result.segment_seqs.push_back(chunk->info().segment_seq);
+            for (const auto& record : chunk->records()) {
+                result.timestamps.push_back(record.header.timestamp);
+            }
+        }
+        in.close().get();
+        return result;
+    };
+
+    const auto seq = segment_sequence{71};
+    const auto earlier_seq = segment_sequence{70};
+    const auto full0 = make_chunk(segment_kind::full, api::timestamp_type(1), seq);
+    const auto full1 = make_chunk(segment_kind::full, api::timestamp_type(2), seq);
+    const auto earlier_full = make_chunk(segment_kind::full, api::timestamp_type(3), earlier_seq);
+    const auto earlier_mixed = make_chunk(segment_kind::mixed, api::timestamp_type(4), earlier_seq);
+
+    // A full chunk or a mixed chunk of an earlier use of the segment ends the scan.
+    for (const auto* earlier : {&earlier_full, &earlier_mixed}) {
+        auto result = scan({&full0, earlier});
+        BOOST_REQUIRE(result.segment_seqs == std::vector<segment_sequence>{seq});
+        BOOST_REQUIRE(result.timestamps == std::vector<api::timestamp_type>{api::timestamp_type(1)});
+    }
+
+    auto result = scan({&full0, &full1, &earlier_mixed});
+    BOOST_REQUIRE(result.segment_seqs == std::vector<segment_sequence>(2, seq));
+    BOOST_REQUIRE(result.timestamps == (std::vector<api::timestamp_type>{api::timestamp_type(1), api::timestamp_type(2)}));
+}
+
 // Checks that the segment scan stops after a later mixed chunk with a corrupted header crc.
 SEASTAR_THREAD_TEST_CASE(test_logstor_segment_scan_stops_on_corrupted_later_mixed_chunk_header) {
     auto schema = make_kv_schema();
