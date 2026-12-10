@@ -26,6 +26,8 @@ from cassandra.query import PreparedStatement, SimpleStatement, UNSET_VALUE
 from cassandra.util import Date, Duration, Time
 import pytest
 
+from test.pylib.driver_utils import cql_literal
+
 from . import nodetool
 from .nodetool import flush, no_autocompaction_context
 from .util import (
@@ -85,19 +87,26 @@ def test_create_table_with_id_statement(cql, test_keyspace, scylla_only):
         cql.execute(f"DROP TABLE {tbl}")
 
 
-# The cluster-scope config overrides (ALTER CLUSTER) are global state of the
-# shared test server, so tests that set them must remove them when done.
-@contextmanager
-def cluster_config_cleanup(cql):
-    try:
-        yield
-    finally:
-        cql.execute("ALTER CLUSTER WITH auto_repair_enabled = null")
-
-
 # The key of the single row in system_schema.scylla_clusters
 # (schema_tables::CLUSTER_CONFIG_SINGLETON_KEY).
 cluster_configs_query = "SELECT configs FROM system_schema.scylla_clusters WHERE cluster_name = 'cluster'"
+
+
+# The cluster-scope config overrides (ALTER CLUSTER) are global state of the
+# shared test server. Runs the test with none stored, such as those of the
+# cluster's initial config, and restores the ones stored before when done.
+@contextmanager
+def cluster_config_cleanup(cql):
+    row = cql.execute(cluster_configs_query).one()
+    saved = dict(row.configs or {}) if row else {}
+    try:
+        for name in saved:
+            cql.execute(f"ALTER CLUSTER WITH {name} = null")
+        yield
+    finally:
+        cql.execute("ALTER CLUSTER WITH auto_repair_enabled = null")
+        for name, value in saved.items():
+            cql.execute(f"ALTER CLUSTER WITH {name} = {cql_literal(value)}")
 
 
 # Returns the configs column of each row returned by the query, as dicts
