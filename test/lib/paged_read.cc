@@ -411,6 +411,199 @@ Reply through_the_wire(const query::read_command& cmd, const Reply& reply) {
     return copy;
 }
 
+// The trace of a run's current page, and the properties which the run
+// violated.
+class run_log {
+    std::vector<std::string> _trace;
+    std::vector<std::string> _violations;
+public:
+    template <typename... Args>
+    void trace(fmt::format_string<Args...> format, Args&&... args) {
+        _trace.push_back(fmt::format(format, std::forward<Args>(args)...));
+    }
+
+    // Records a violated property. Each property appears once, so that the
+    // kind of a failure does not depend on how often it occurred.
+    void violation(std::string what) {
+        trace("  violation: {}", what);
+        if (std::ranges::find(_violations, what) == _violations.end()) {
+            _violations.push_back(std::move(what));
+        }
+    }
+
+    std::vector<std::string> take_trace() {
+        return std::exchange(_trace, {});
+    }
+
+    std::vector<std::string> take_violations() {
+        return std::exchange(_violations, {});
+    }
+};
+
+// Checks the frontiers of the replies of a replica, see query::read_frontier.
+// A new querier which reads only the replica's contents that the frontier of
+// a reply covers, without the row and partition limits, must return the same
+// page. The checks report to a run_log.
+class frontier_oracle {
+    // The table's schema.
+    const schema& _schema;
+    // The mutations of the replica, sorted in ring order.
+    const utils::chunked_vector<mutation>& _contents;
+    // The number of the replica, for the trace.
+    size_t _replica;
+    tests::reader_concurrency_semaphore_wrapper& _semaphore;
+    run_log& _log;
+
+    // The contents of the replica which `frontier` and `skips` cover. See
+    // query::read_frontier and reconcilable_result::skips().
+    //
+    // With `enter_stop_partition`, the covered contents of the stop's
+    // partition get a partition tombstone older than every write. It makes a
+    // read enter the partition without changing its rows. See
+    // check_data().
+    mutation_source covered_contents(const schema& query_schema, const query::read_frontier& frontier,
+            const std::vector<full_position>& skips, bool enter_stop_partition = false) const {
+        auto covered = make_lw_shared<utils::chunked_vector<mutation>>();
+        for (const auto& m : _contents) {
+            const auto after = [&] (const full_position& pos) {
+                return m.key().ring_order_tri_compare(_schema, pos.partition);
+            };
+            if (frontier.stop && after(*frontier.stop) > 0) {
+                break;
+            }
+            const auto skip = std::ranges::find_if(skips, [&] (const full_position& pos) { return after(pos) == 0; });
+            if (frontier.stop && after(*frontier.stop) == 0) {
+                covered->push_back(cut_before(query_schema, m, frontier.stop->position));
+                if (enter_stop_partition) {
+                    covered->back().partition().apply(tombstone(api::min_timestamp, gc_clock::time_point()));
+                }
+            } else if (skip != skips.end()) {
+                covered->push_back(cut_before(query_schema, m, skip->position));
+            } else {
+                covered->push_back(m);
+            }
+        }
+        return make_source(std::move(covered));
+    }
+
+    // Checks the properties of the frontier of a reply to a read of `range`
+    // with `cmd` which a new querier cannot check: the reply has a
+    // frontier if and only if the command asked for one, a short reply
+    // stopped, the skips are in order before the stop, and the stop is after
+    // the page's start. Returns whether the reply has a frontier.
+    bool check_frontier_shape(const schema& query_schema, const query::read_command& cmd, const dht::partition_range& range,
+            const std::optional<query::read_frontier>& frontier, const std::vector<full_position>& skips, query::short_read short_read) {
+        if (!cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
+            if (frontier || !skips.empty()) {
+                _log.violation("A reply has a frontier which its command did not ask for");
+            }
+            return false;
+        }
+        if (!frontier) {
+            _log.violation("A reply has no frontier");
+            return false;
+        }
+        const auto ring_cmp = [&] (const full_position& a, const full_position& b) {
+            return a.partition.ring_order_tri_compare(query_schema, b.partition);
+        };
+        if (short_read && frontier->reached_end()) {
+            _log.trace("  replica {} returns a short reply which reached the end of its range", _replica);
+            _log.violation("A short reply has a frontier at the end of its range");
+        }
+        for (size_t i = 0; i < skips.size(); ++i) {
+            const auto& skip = skips[i];
+            if ((i > 0 && ring_cmp(skips[i - 1], skip) >= 0) || (frontier->stop && ring_cmp(skip, *frontier->stop) >= 0)
+                    || skip.position.region() != partition_region::clustered) {
+                _log.trace("  replica {} returns the frontier {} with a skip at {}", _replica, describe(query_schema, frontier),
+                        describe(query_schema, std::optional<full_position>(skip)));
+                _log.violation("A frontier has a skip out of order or outside the clustering rows");
+            }
+        }
+        // The page starts inside the first partition of the range if the
+        // range includes it. Its fragments before the start of its first
+        // clustering range are the partition's state, which an earlier page
+        // already read.
+        if (auto pk = query_result_builder::start_partition_of(range); pk && frontier->stop) {
+            const auto& ranges = cmd.slice.row_ranges(query_schema, *pk);
+            const full_position start(*pk, ranges.empty() ? position_in_partition::after_all_clustered_rows()
+                    : position_in_partition::for_range_start(ranges.front()));
+            if (full_position::cmp(query_schema, *frontier->stop, start) <= 0) {
+                _log.trace("  replica {} returns the frontier {}, which does not move past the page's start {}", _replica, describe(query_schema, frontier),
+                        describe(query_schema, std::optional<full_position>(start)));
+                _log.violation("A frontier does not move past the start of its page");
+            }
+        }
+        return true;
+    }
+
+public:
+    frontier_oracle(const schema& s, const utils::chunked_vector<mutation>& contents, size_t replica,
+            tests::reader_concurrency_semaphore_wrapper& semaphore, run_log& log)
+        : _schema(s)
+        , _contents(contents)
+        , _replica(replica)
+        , _semaphore(semaphore)
+        , _log(log)
+    { }
+
+    // Checks the frontier of `reply`, which the replica returned for a read
+    // of `range` with `cmd` and `opts`: a new querier which reads only what the
+    // frontier covers, without the row and partition limits, returns the same
+    // page and digest. A data reply does not say where the read left
+    // partitions at the per-partition limit, so that read keeps the
+    // per-partition limit.
+    void check_data(const schema_ptr& query_schema, const query::read_command& cmd, query::result_options opts,
+            const dht::partition_range& range, const query::result& reply) {
+        if (!check_frontier_shape(*query_schema, cmd, range, reply.frontier(), {}, reply.is_short_read())) {
+            return;
+        }
+        auto read_covered = [&] (bool enter_stop_partition) {
+            auto permit = _semaphore.make_permit();
+            permit.set_max_result_size(query::max_result_size(query::result_memory_limiter::unlimited_result_size));
+            return tests::read_data_page(covered_contents(*query_schema, *reply.frontier(), {}, enter_stop_partition), query_schema,
+                    std::move(permit), without_page_limits(cmd), opts, {range}, {},
+                    query::result_memory_accounter{query::result_memory_limiter::unlimited_result_size}, tombstone_gc_state::no_gc(), {}, nullptr).get();
+        };
+        auto covered = read_covered(false);
+        // A page enters the partition which it stops in, because it stops
+        // after a fragment of the partition which reached its consumer. The
+        // digest covers the key of each partition which the page enters, also
+        // when the page has no row of it. The fragment can be a range
+        // tombstone change at the stop, which the covered contents lack. The
+        // read then enters the partition only with a tombstone which makes it
+        // enter.
+        if (reply.buf() == covered->buf() && reply.digest() != covered->digest() && reply.frontier()->stop) {
+            covered = read_covered(true);
+        }
+        if (!(reply.buf() == covered->buf()) || reply.digest() != covered->digest()) {
+            _log.trace("  replica {} returns {}, with the frontier {}", _replica, reply.pretty_printer(query_schema, cmd.slice),
+                    describe(*query_schema, reply.frontier()));
+            _log.trace("  replica {} holds {} within the frontier", _replica, covered->pretty_printer(query_schema, cmd.slice));
+            _log.violation("A reply differs from a read of what its frontier covers");
+        }
+    }
+
+    // Like check_data(), for a mutation page. The covered contents
+    // end at the reply's skips, so the read has no limits.
+    void check_mutations(const schema_ptr& query_schema, const query::read_command& cmd, const dht::partition_range& range,
+            const reconcilable_result& reply) {
+        const auto skips = skips_of(reply);
+        if (!check_frontier_shape(*query_schema, cmd, range, reply.frontier(), skips, reply.is_short_read())) {
+            return;
+        }
+        auto permit = _semaphore.make_permit();
+        permit.set_max_result_size(query::max_result_size(query::result_memory_limiter::unlimited_result_size));
+        auto covered = tests::read_mutation_page(covered_contents(*query_schema, *reply.frontier(), skips), query_schema, std::move(permit),
+                without_limits(cmd), range, {}, query::result_memory_accounter{query::result_memory_limiter::unlimited_result_size},
+                tombstone_gc_state::no_gc(), {}, nullptr).get();
+        if (!(reply == covered)) {
+            _log.trace("  replica {} returns {}", _replica, reply.pretty_printer(query_schema));
+            _log.trace("  replica {} holds {} within the frontier", _replica, covered.pretty_printer(query_schema));
+            _log.violation("A reply differs from a read of what its frontier covers");
+        }
+    }
+};
+
 // The coordinator of the simulated reads. Its query() replaces
 // storage_proxy::query_result().
 class coordinator {
@@ -430,12 +623,11 @@ class coordinator {
     // Replies and results hold memory units of this limiter, so it must
     // outlive them.
     query::result_memory_limiter _limiter{query::result_memory_limiter::maximum_result_size * 100};
-    std::vector<std::string> _trace;
+    run_log _log;
     size_t _repair_mutations = 0;
     // The lookups of cached queriers, and the ones which found a querier.
     size_t _querier_lookups = 0;
     size_t _reused_queriers = 0;
-    std::vector<std::string> _violations;
     // The random choices of the reads. Without a schedule seed, every choice
     // is the canonical one.
     std::optional<std::mt19937> _schedule;
@@ -484,7 +676,7 @@ class coordinator {
 
     template <typename... Args>
     void trace(fmt::format_string<Args...> format, Args&&... args) {
-        _trace.push_back(fmt::format(format, std::forward<Args>(args)...));
+        _log.trace(format, std::forward<Args>(args)...);
     }
 
     // A choice of 0 to `count` - 1 from `gen`.
@@ -548,13 +740,13 @@ class coordinator {
         }
     }
 
-    // Records a violated property. Each property appears once, so that the
-    // kind of a failure does not depend on how often it occurred.
+    // Records a violated property, see run_log::violation().
     void violation(std::string what) {
-        trace("  violation: {}", what);
-        if (std::ranges::find(_violations, what) == _violations.end()) {
-            _violations.push_back(std::move(what));
-        }
+        _log.violation(std::move(what));
+    }
+
+    frontier_oracle oracle(size_t replica) {
+        return frontier_oracle(*_schema, *_contents[replica], replica, _semaphore, _log);
     }
 
     // Checks that `result`, which the coordinator returns for a read of one
@@ -623,145 +815,6 @@ class coordinator {
                 contents.push_back(diff);
                 std::sort(contents.begin(), contents.end(), mutation_decorated_key_less_comparator());
             }
-        }
-    }
-
-    // The contents of `replica` which `frontier` and `skips` cover. See
-    // query::read_frontier and reconcilable_result::skips().
-    //
-    // With `enter_stop_partition`, the covered contents of the stop's
-    // partition get a partition tombstone older than every write. It makes a
-    // read enter the partition without changing its rows. See
-    // check_data_frontier().
-    mutation_source covered_contents(size_t replica, const schema& query_schema, const query::read_frontier& frontier,
-            const std::vector<full_position>& skips, bool enter_stop_partition = false) const {
-        auto covered = make_lw_shared<utils::chunked_vector<mutation>>();
-        for (const auto& m : *_contents[replica]) {
-            const auto after = [&] (const full_position& pos) {
-                return m.key().ring_order_tri_compare(*_schema, pos.partition);
-            };
-            if (frontier.stop && after(*frontier.stop) > 0) {
-                break;
-            }
-            const auto skip = std::ranges::find_if(skips, [&] (const full_position& pos) { return after(pos) == 0; });
-            if (frontier.stop && after(*frontier.stop) == 0) {
-                covered->push_back(cut_before(query_schema, m, frontier.stop->position));
-                if (enter_stop_partition) {
-                    covered->back().partition().apply(tombstone(api::min_timestamp, gc_clock::time_point()));
-                }
-            } else if (skip != skips.end()) {
-                covered->push_back(cut_before(query_schema, m, skip->position));
-            } else {
-                covered->push_back(m);
-            }
-        }
-        return make_source(std::move(covered));
-    }
-
-    // Checks the properties of the frontier of a reply of `replica` to a read
-    // of `range` with `cmd` which a new querier cannot check: the reply has a
-    // frontier if and only if the command asked for one, a short reply
-    // stopped, the skips are in order before the stop, and the stop is after
-    // the page's start. Returns whether the reply has a frontier.
-    bool check_frontier_shape(size_t replica, const schema& query_schema, const query::read_command& cmd, const dht::partition_range& range,
-            const std::optional<query::read_frontier>& frontier, const std::vector<full_position>& skips, query::short_read short_read) {
-        if (!cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
-            if (frontier || !skips.empty()) {
-                violation("A reply has a frontier which its command did not ask for");
-            }
-            return false;
-        }
-        if (!frontier) {
-            violation("A reply has no frontier");
-            return false;
-        }
-        const auto ring_cmp = [&] (const full_position& a, const full_position& b) {
-            return a.partition.ring_order_tri_compare(query_schema, b.partition);
-        };
-        if (short_read && frontier->reached_end()) {
-            trace("  replica {} returns a short reply which reached the end of its range", replica);
-            violation("A short reply has a frontier at the end of its range");
-        }
-        for (size_t i = 0; i < skips.size(); ++i) {
-            const auto& skip = skips[i];
-            if ((i > 0 && ring_cmp(skips[i - 1], skip) >= 0) || (frontier->stop && ring_cmp(skip, *frontier->stop) >= 0)
-                    || skip.position.region() != partition_region::clustered) {
-                trace("  replica {} returns the frontier {} with a skip at {}", replica, describe(query_schema, frontier),
-                        describe(query_schema, std::optional<full_position>(skip)));
-                violation("A frontier has a skip out of order or outside the clustering rows");
-            }
-        }
-        // The page starts inside the first partition of the range if the
-        // range includes it. Its fragments before the start of its first
-        // clustering range are the partition's state, which an earlier page
-        // already read.
-        if (auto pk = query_result_builder::start_partition_of(range); pk && frontier->stop) {
-            const auto& ranges = cmd.slice.row_ranges(query_schema, *pk);
-            const full_position start(*pk, ranges.empty() ? position_in_partition::after_all_clustered_rows()
-                    : position_in_partition::for_range_start(ranges.front()));
-            if (full_position::cmp(query_schema, *frontier->stop, start) <= 0) {
-                trace("  replica {} returns the frontier {}, which does not move past the page's start {}", replica, describe(query_schema, frontier),
-                        describe(query_schema, std::optional<full_position>(start)));
-                violation("A frontier does not move past the start of its page");
-            }
-        }
-        return true;
-    }
-
-    // Checks the frontier of `reply`, which `replica` returned for a read of
-    // `range` with `cmd` and `opts`: a new querier which reads only what the
-    // frontier covers, without the row and partition limits, returns the same
-    // page and digest. A data reply does not say where the read left
-    // partitions at the per-partition limit, so that read keeps the
-    // per-partition limit.
-    void check_data_frontier(size_t replica, const schema_ptr& query_schema, const query::read_command& cmd, query::result_options opts,
-            const dht::partition_range& range, const query::result& reply) {
-        if (!check_frontier_shape(replica, *query_schema, cmd, range, reply.frontier(), {}, reply.is_short_read())) {
-            return;
-        }
-        auto read_covered = [&] (bool enter_stop_partition) {
-            auto permit = _semaphore.make_permit();
-            permit.set_max_result_size(query::max_result_size(query::result_memory_limiter::unlimited_result_size));
-            return tests::read_data_page(covered_contents(replica, *query_schema, *reply.frontier(), {}, enter_stop_partition), query_schema,
-                    std::move(permit), without_page_limits(cmd), opts, {range}, {},
-                    query::result_memory_accounter{query::result_memory_limiter::unlimited_result_size}, tombstone_gc_state::no_gc(), {}, nullptr).get();
-        };
-        auto covered = read_covered(false);
-        // A page enters the partition which it stops in, because it stops
-        // after a fragment of the partition which reached its consumer. The
-        // digest covers the key of each partition which the page enters, also
-        // when the page has no row of it. The fragment can be a range
-        // tombstone change at the stop, which the covered contents lack. The
-        // read then enters the partition only with a tombstone which makes it
-        // enter.
-        if (reply.buf() == covered->buf() && reply.digest() != covered->digest() && reply.frontier()->stop) {
-            covered = read_covered(true);
-        }
-        if (!(reply.buf() == covered->buf()) || reply.digest() != covered->digest()) {
-            trace("  replica {} returns {}, with the frontier {}", replica, reply.pretty_printer(query_schema, cmd.slice),
-                    describe(*query_schema, reply.frontier()));
-            trace("  replica {} holds {} within the frontier", replica, covered->pretty_printer(query_schema, cmd.slice));
-            violation("A reply differs from a read of what its frontier covers");
-        }
-    }
-
-    // Like check_data_frontier(), for a mutation page. The covered contents
-    // end at the reply's skips, so the read has no limits.
-    void check_mutation_frontier(size_t replica, const schema_ptr& query_schema, const query::read_command& cmd, const dht::partition_range& range,
-            const reconcilable_result& reply) {
-        const auto skips = skips_of(reply);
-        if (!check_frontier_shape(replica, *query_schema, cmd, range, reply.frontier(), skips, reply.is_short_read())) {
-            return;
-        }
-        auto permit = _semaphore.make_permit();
-        permit.set_max_result_size(query::max_result_size(query::result_memory_limiter::unlimited_result_size));
-        auto covered = tests::read_mutation_page(covered_contents(replica, *query_schema, *reply.frontier(), skips), query_schema, std::move(permit),
-                without_limits(cmd), range, {}, query::result_memory_accounter{query::result_memory_limiter::unlimited_result_size},
-                tombstone_gc_state::no_gc(), {}, nullptr).get();
-        if (!(reply == covered)) {
-            trace("  replica {} returns {}", replica, reply.pretty_printer(query_schema));
-            trace("  replica {} holds {} within the frontier", replica, covered.pretty_printer(query_schema));
-            violation("A reply differs from a read of what its frontier covers");
         }
     }
 
@@ -898,7 +951,7 @@ class coordinator {
                 violation("A page read with a cached querier differs from the page read with a new querier");
             }
         }
-        check_data_frontier(replica, query_schema, cmd, opts, range, *result);
+        oracle(replica).check_data(query_schema, cmd, opts, range, *result);
         if (opts.request != query::result_request::only_digest) {
             partition_rows_visitor visitor;
             query::result_view::consume(*result, cmd.slice, visitor);
@@ -954,7 +1007,7 @@ class coordinator {
                 violation("A page read with a cached querier differs from the page read with a new querier");
             }
         }
-        check_mutation_frontier(replica, query_schema, cmd, range, reply);
+        oracle(replica).check_mutations(query_schema, cmd, range, reply);
         uint64_t max_rows = 0;
         for (const auto& p : reply.partitions()) {
             max_rows = std::max<uint64_t>(max_rows, p.row_count());
@@ -1603,7 +1656,7 @@ public:
     }
 
     std::vector<std::string> take_trace() {
-        return std::exchange(_trace, {});
+        return _log.take_trace();
     }
 
     // Sets whether the reads of the next attempt of a page may fail it. See
@@ -1647,7 +1700,7 @@ public:
     }
 
     std::vector<std::string> take_violations() {
-        return std::exchange(_violations, {});
+        return _log.take_violations();
     }
 };
 
