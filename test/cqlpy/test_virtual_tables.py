@@ -447,6 +447,13 @@ def test_runtime_info_default_content(scylla_only, cql):
     assert info['generic']['gossip_active'] == 'true'
     assert info['generic']['incremental_backup_enabled'] == 'false'
     assert re.fullmatch(r'\d+ seconds', info['generic']['uptime'])
+    # The uptime is in whole seconds, so it is 0 during the node's first
+    # second, and this test may run on a node that was just started
+    # (SCYLLADB-7104). Wait until the uptime becomes positive.
+    deadline = time.time() + 10
+    while info['generic']['uptime'] == '0 seconds' and time.time() < deadline:
+        time.sleep(0.1)
+        info = _runtime_info(cql)
     assert int(info['generic']['uptime'].split()[0]) > 0
     assert int(info['memory']['total']) > 0
     for group, items in info.items():
