@@ -2773,7 +2773,11 @@ sstable::write_scylla_metadata(shard_id shard, struct run_identifier identifier,
     // Note: data.set() wants an rvalue, so we have to make a copy. It's a uint64 anyway.
     _components->scylla_metadata->data.set<scylla_metadata_type::Features>(sstable_enabled_features(_features));
     if (supports_incompatible_features(_version)) {
-        _components->scylla_metadata->data.set<scylla_metadata_type::IncompatibleFeatures>(sstable_incompatible_features{});
+        sstable_incompatible_features f;
+        if (_components->compression.raw_chunks()) {
+            f.set(sstable_incompatible_feature::RawChunks);
+        }
+        _components->scylla_metadata->data.set<scylla_metadata_type::IncompatibleFeatures>(std::move(f));
     }
     _components->scylla_metadata->data.set<scylla_metadata_type::RunIdentifier>(std::move(identifier));
     if (ld_stats) {
@@ -3158,7 +3162,16 @@ bool sstable::uses_physical_positions() const {
 }
 
 framed_chunk_codec sstable::get_chunk_codec() const {
-    return framed_chunk_codec(_version, get_compression().uncompressed_chunk_length());
+    const auto& c = get_compression();
+    const uint64_t ucl = c.uncompressed_chunk_length();
+    framed_chunk_codec codec(_version, ucl);
+    const auto* f = _components->scylla_metadata ? _components->scylla_metadata->get_incompatible_features() : nullptr;
+    if (!f || !f->has(sstable_incompatible_feature::RawChunks)) {
+        return codec;
+    }
+    const uint64_t len = c.uncompressed_file_length();
+    // Every chunk but the last is full.
+    return codec.with_raw_chunks(len ? (len - 1) % ucl + 1 : 0);
 }
 
 trie::bti_position_encoding sstable::get_bti_position_encoding() const {
