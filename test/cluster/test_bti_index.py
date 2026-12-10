@@ -106,8 +106,8 @@ async def wait_for_sstable_format_features(manager: ScyllaClusterManager, server
 # Matrix of expected output sstable formats.
 #
 # `chosen` is the value passed to the `sstable_format` config. `None` means
-# "don't set it"; in our test setup this is equivalent to the default `mt`,
-# since test/pylib/scylla_server.py sets sstable_format=mt.
+# "don't set it"; in our test setup this is equivalent to the default `mu`,
+# since test/pylib/scylla_server.py sets sstable_format=mu.
 #
 # Rows are ordered so that `ms_unsuppressed`, `mt_unsuppressed` and `mu_unsuppressed`
 # only ever go from False to True as we move down the table: suppressions can be
