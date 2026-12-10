@@ -906,7 +906,7 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
     }
     co_await verify_permission(_enforce_authorization, _warn_authorization, client_state, schema, auth::permission::DROP, _stats);
     // The lambda runs on shard 0, so it does not capture `this`, the executor of the request's shard.
-    co_await _mm.container().invoke_on(0, [&p, &keyspace_name, &table_name, &schema, &e = container(),
+    co_await _mm.container().invoke_on(0, [&p, &keyspace_name, &table_name, &e = container(),
             cs = client_state.move_to_other_shard()] (service::migration_manager& mm) -> future<> {
         auto* stop_as = &e.local()._stop_as;
         size_t retries = mm.get_concurrent_ddl_retries();
@@ -926,13 +926,16 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
 
             std::move(m2.begin(), m2.end(), std::back_inserter(m));
 
-            // When deleting a table and its views, we need to remove this role's
-            // special permissions in those tables (undoing the "auto-grant" done
-            // by CreateTable). If we didn't do this, if a second role later
-            // recreates a table with the same name, the first role would still
-            // have permissions over the new table.
-            // To make things more robust we just remove *all* permissions for
-            // the deleted table (CQL's drop_table_statement also does this).
+            // We need to remove the permissions which roles have on the deleted
+            // table, its views and its keyspace - both those that CreateTable
+            // gave to the role which created the table ("auto-grant"), and
+            // those an administrator gave with CQL. Otherwise, if a second
+            // role later re-creates a table with the same name, the first
+            // role would still have permissions over the new table.
+            // We dropped the table's entire keyspace above, so like CQL's
+            // DROP KEYSPACE we remove all permissions on the keyspace and on
+            // the functions in it. revoke_all() on a keyspace also covers
+            // everything inside it: the table, its views and its CDC log.
             // Unfortunately, there is an API mismatch between this code (which
             // uses separate group0_guard and vector<mutation>) and the function
             // revoke_all() which uses a combined "group0_batch" structure - so
@@ -940,12 +943,9 @@ future<executor::request_return_type> executor::delete_table(client_state& clien
             // to the group0_batch and back to the pair :-(
             service::group0_batch mc(std::move(group0_guard));
             mc.add_mutations(std::move(m));
-            auto resource = auth::make_data_resource(schema->ks_name(), schema->cf_name());
-            co_await auth::revoke_all(*cs.get().get_auth_service(), resource, mc);
-            for (const view_ptr& v : tbl->views()) {
-                resource = auth::make_data_resource(v->ks_name(), v->cf_name());
-                co_await auth::revoke_all(*cs.get().get_auth_service(), resource, mc);
-            }
+            const auto& auth_service = *cs.get().get_auth_service();
+            co_await auth::revoke_all(auth_service, auth::make_data_resource(keyspace_name), mc);
+            co_await auth::revoke_all(auth_service, auth::make_functions_resource(keyspace_name), mc);
             std::tie(m, group0_guard) = co_await std::move(mc).extract();
 
             try {
