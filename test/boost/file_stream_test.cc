@@ -34,6 +34,7 @@
 #include <seastar/core/future.hh>
 #include <seastar/core/file.hh>
 #include <seastar/core/fstream.hh>
+#include <seastar/core/with_timeout.hh>
 #include <cstdio>
 #include <sstream>
 #include <unordered_set>
@@ -455,6 +456,122 @@ SEASTAR_THREAD_TEST_CASE(test_file_stream_inject_error) {
 
 SEASTAR_THREAD_TEST_CASE(test_unsupported_file_ops) {
     do_test_unsupported_file_ops();
+}
+
+// Streams one file to this node and blocks its handler in the store step, which adds the
+// file to the table. Then marks the stream done and checks that marking it done waits for
+// the blocked store exactly when `drain` asks for it.
+static void test_stream_done_with_held_store(drain_stream_handlers drain) {
+    cql_test_config cfg;
+    cfg.ms_listen = true;
+    const auto filename = generate_random_filename();
+    write_random_content_to_file(filename).get();
+    bool waited = false;
+    bool completed_while_held = false;
+
+    do_with_cql_env_thread([&] (cql_test_env& env) {
+        auto& global_db = env.db();
+        auto& global_ms = env.get_messaging_service();
+        // Used only on shard 0. The handler reaches them with submit_to(0).
+        promise<> store_started;
+        promise<> store_released;
+        auto released = store_released.get_future();
+
+        smp::invoke_on_all([&] {
+            return global_ms.local().register_stream_blob([&] (const rpc::client_info& cinfo, streaming::stream_blob_meta meta,
+                    rpc::source<streaming::stream_blob_cmd_data> source) {
+                const auto& from = cinfo.retrieve_auxiliary<locator::host_id>("host_id");
+                auto sink = global_ms.local().make_sink_for_stream_blob(source);
+                (void)stream_blob_handler(global_db.local(), global_ms.local(), from, meta, sink, source,
+                        [&] (auto&, const streaming::stream_blob_meta& meta) -> future<output_result> {
+                    auto path = meta.filename + ".rx";
+                    auto out = co_await make_file_output_stream(co_await open_file_dma(path, open_flags::wo | open_flags::create));
+                    co_return output_result{
+                        [&, path = std::move(path)] (store_result res) -> future<> {
+                            if (res == store_result::ok) {
+                                co_await smp::submit_to(0, [&] {
+                                    store_started.set_value();
+                                    return std::move(released);
+                                });
+                            }
+                            co_await remove_file(path);
+                        },
+                        std::move(out)
+                    };
+                }).handle_exception([sink, source, ms = global_ms.local().shared_from_this()] (std::exception_ptr error) {
+                    testlog.warn("Failed to run stream blob handler: {}", error);
+                });
+                return make_ready_future<rpc::sink<streaming::stream_blob_cmd_data>>(sink);
+            });
+        }).get();
+
+        const auto ops_id = file_stream_id::create_random_id();
+        mark_tablet_stream_start(ops_id).get();
+        auto files = std::list<stream_blob_info>();
+        auto& info = files.emplace_back();
+        info.filename = filename;
+        info.fops = file_ops::stream_sstables;
+        info.source = [file = open_file_dma(filename, open_flags::ro).get()] (const file_input_stream_options& options) mutable
+                -> future<input_stream<char>> {
+            co_return make_file_input_stream(std::move(file), options);
+        };
+        const auto targets = std::vector<node_and_shard>{node_and_shard{env.local_db().get_token_metadata().get_my_id(), 0}};
+        auto sent = tablet_stream_files(global_ms.local(), std::move(files), targets, table_id::create_random_id(), ops_id,
+                service::null_topology_guard, stream_reason::tablet_migration);
+
+        // A send that fails before the store starts must fail the test, not hang it.
+        auto started = store_started.get_future();
+        while (!started.available() && !sent.available()) {
+            seastar::thread::yield();
+        }
+        if (!started.available()) {
+            sent.get();
+            BOOST_FAIL("the stream ended before its handler reached the store");
+        }
+        started.get();
+        auto done = mark_tablet_stream_done(ops_id, drain);
+        if (drain) {
+            // Unless it waits for the store, marking the stream done on every shard takes far less than 100 ms.
+            seastar::sleep(std::chrono::milliseconds(100)).get();
+            waited = !done.available();
+        } else {
+            // Bounded, so that a mark that waits for the held store fails the check instead of
+            // hanging the test.
+            done = with_timeout(lowres_clock::now() + std::chrono::minutes(1), std::move(done));
+            completed_while_held = done.then_wrapped([] (future<> marked) {
+                const bool succeeded = !marked.failed();
+                marked.ignore_ready_future();
+                return succeeded;
+            }).get();
+            done = make_ready_future<>();
+        }
+        store_released.set_value();
+        done.get();
+        sent.get();
+
+        smp::invoke_on_all([&] {
+            return global_ms.local().unregister_stream_blob();
+        }).get();
+    }, cfg).get();
+
+    seastar::remove_file(filename).get();
+    if (drain) {
+        BOOST_REQUIRE(waited);
+    } else {
+        BOOST_REQUIRE(completed_while_held);
+    }
+}
+
+// A caller without a topology guard needs the end of a stream to wait for the handlers
+// that may still add a file to the table.
+SEASTAR_THREAD_TEST_CASE(test_stream_done_drains_storing_handler) {
+    test_stream_done_with_held_store(drain_stream_handlers::yes);
+}
+
+// Tablet migration fences late handlers with its topology guard, so the end of its stream
+// does not wait for them.
+SEASTAR_THREAD_TEST_CASE(test_stream_done_without_drain_does_not_wait) {
+    test_stream_done_with_held_store(drain_stream_handlers::no);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_sink_wrapper) {

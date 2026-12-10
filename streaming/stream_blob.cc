@@ -32,6 +32,7 @@
 #include <seastar/core/sstring.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/fstream.hh>
+#include <seastar/core/gate.hh>
 #include <seastar/core/metrics.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
 #include <seastar/coroutine/all.hh>
@@ -142,6 +143,9 @@ static utils::pretty_printed_throughput get_bw(size_t total_size, std::chrono::s
 class tablet_stream_status {
 public:
     bool finished = false;
+    // Held by a handler from just before its last check_valid_stream() until its file is
+    // stored. Only that part of a handler can add data to the table after the stream finished.
+    gate store_gate;
     void check_valid_stream();
 };
 
@@ -160,17 +164,22 @@ future<> mark_tablet_stream_start(file_stream_id ops_id) {
     });
 }
 
-future<> mark_tablet_stream_done(file_stream_id ops_id) {
-    return seastar::smp::invoke_on_all([ops_id] {
+future<> mark_tablet_stream_done(file_stream_id ops_id, drain_stream_handlers drain) {
+    return seastar::smp::invoke_on_all([ops_id, drain] {
         auto it = tablet_streams.find(ops_id);
         if (it == tablet_streams.end()) {
-            return;
+            return make_ready_future<>();
         }
         auto status = it->second;
         if (status) {
             status->finished = true;
         }
         tablet_streams.erase(ops_id);
+        if (!status || !drain) {
+            return make_ready_future<>();
+        }
+        // Keeps the status, already erased from tablet_streams, alive until the gate closes.
+        return status->store_gate.close().finally([status] {});
     });
 }
 
@@ -390,6 +399,8 @@ future<> stream_blob_handler(replica::database& db,
             throw std::runtime_error(format("fstream[{}] Follower failed to get end_of_stream", meta.ops_id));
         }
 
+        // Held before the check, so a drain either waits for this store or makes the check fail.
+        auto store_holder = status->store_gate.hold();
         status->check_valid_stream();
         co_await fstream->flush();
         co_await fstream->close();
@@ -398,6 +409,8 @@ future<> stream_blob_handler(replica::database& db,
         may_inject_error(meta, inject_errors, "flush_and_close");
 
         co_await finish(store_result::ok);
+        // The status reply below waits for the peer, which a drain must not wait for.
+        store_holder.release();
 
         // Send status code and close the sink
         co_await sink(streaming::stream_blob_cmd_data(streaming::stream_blob_cmd::ok));
@@ -1020,7 +1033,8 @@ future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id,
         netw::messaging_service& ms,
         abort_source& as,
         service::frozen_topology_guard topo_guard,
-        stream_reason reason) {
+        stream_reason reason,
+        drain_stream_handlers drain) {
     stream_files_response resp;
     std::exception_ptr error;
     try {
@@ -1044,7 +1058,7 @@ future<stream_files_response> tablet_stream_files(const file_stream_id& ops_id,
             error = std::current_exception();
         }
     }
-    co_await mark_tablet_stream_done(ops_id);
+    co_await mark_tablet_stream_done(ops_id, drain);
     if (error) {
         std::rethrow_exception(error);
     }
