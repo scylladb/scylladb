@@ -300,7 +300,7 @@ future<> view_building_worker::create_staging_sstable_tasks() {
 
         view_building_task task {
             builder.new_id(), view_building_task::task_type::process_staging, false,
-            sst_info.table_id, ::table_id{}, {my_host_id, sst_info.shard}, sst_info.last_token
+            sst_info.table_id, std::nullopt, {my_host_id, sst_info.shard}, sst_info.last_token
         };
         builder.set_task(task);
         vbw_logger.debug("Creating process staging task: {} with ID: {} for replica: {}", task, task.id, task.replica);
@@ -884,7 +884,7 @@ future<std::vector<utils::UUID>> view_building_worker::work_on_tasks(raft::term_
 
         // If any view was added after we did the initial flush, we need to do it again
         if (std::ranges::any_of(tasks | std::views::values, [&] (const view_building_task& t) {
-            return t.view_id && !_state.flushed_views.contains(*t.view_id);
+            return t.type == view_building_task::task_type::build_range && !_state.flushed_views.contains(*t.view_id);
         })) {
             co_await _state.flush_base_table(_db, *_state.processing_base_table, _as);
         }
