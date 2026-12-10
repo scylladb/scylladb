@@ -47,6 +47,7 @@ namespace sstables { class test_env_compaction_manager; }
 
 namespace compaction {
 using throw_if_stopping = bool_class<struct throw_if_stopping_tag>;
+using retry_on_failure = bool_class<struct retry_on_failure_tag>;
 
 class compaction_task_executor;
 class sstables_task_executor;
@@ -399,7 +400,10 @@ public:
 
     // Submit a table to be off-strategy compacted.
     // Returns true iff off-strategy compaction was required and performed.
-    future<bool> perform_offstrategy(compaction::compaction_group_view& t, tasks::task_info info);
+    // A failed off-strategy compaction is retried, with a backoff, until it succeeds or is
+    // stopped. With retry_on_failure::no it fails with the error instead.
+    future<bool> perform_offstrategy(compaction::compaction_group_view& t, tasks::task_info info,
+            compaction::retry_on_failure retry = compaction::retry_on_failure::yes);
 
     // Submit a table to be cleaned up and wait for its termination.
     //

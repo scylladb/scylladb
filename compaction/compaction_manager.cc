@@ -2036,10 +2036,12 @@ future<> compaction_manager::maybe_wait_for_sstable_count_reduction(compaction_g
 
 class offstrategy_compaction_task_executor : public compaction_task_executor {
     bool& _performed;
+    retry_on_failure _retry;
 public:
-    offstrategy_compaction_task_executor(compaction_manager& mgr, throw_if_stopping do_throw_if_stopping, compaction_group_view* t, bool& performed)
+    offstrategy_compaction_task_executor(compaction_manager& mgr, throw_if_stopping do_throw_if_stopping, compaction_group_view* t, bool& performed, retry_on_failure retry)
         : compaction_task_executor(mgr, do_throw_if_stopping, t, compaction_type::Reshape, "Offstrategy compaction")
         , _performed(performed)
+        , _retry(retry)
     {
         _performed = false;
     }
@@ -2163,6 +2165,9 @@ protected:
             }
 
             finish_compaction(state::failed);
+            if (!_retry) {
+                co_await coroutine::return_exception_ptr(std::move(ex));
+            }
             if ((co_await maybe_retry(std::move(ex))) == stop_iteration::yes) {
                 co_return std::nullopt;
             }
@@ -2172,14 +2177,14 @@ protected:
     }
 };
 
-future<bool> compaction_manager::perform_offstrategy(compaction_group_view& t, tasks::task_info info) {
+future<bool> compaction_manager::perform_offstrategy(compaction_group_view& t, tasks::task_info info, retry_on_failure retry) {
     auto gh = start_compaction(t);
     if (!gh) {
         co_return false;
     }
 
     bool performed;
-    co_await perform_compaction<offstrategy_compaction_task_executor>({.type = offstrategy_compaction_task_type}, throw_if_stopping::no, info, &t, performed);
+    co_await perform_compaction<offstrategy_compaction_task_executor>({.type = offstrategy_compaction_task_type}, throw_if_stopping::no, info, &t, performed, retry);
     co_return performed;
 }
 
