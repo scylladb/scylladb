@@ -886,6 +886,19 @@ future<executor::request_return_type> executor::describe_table(client_state& cli
     co_return rjson::print(std::move(response));
 }
 
+// "Auto-grant": give the role which sent the request all applicable
+// permissions on a table or index which the request created. CQL does the
+// same for a table created with CREATE TABLE. AllowAllAuthorizer, which
+// doesn't need permissions, refuses to grant them, so like CQL we ignore its
+// refusal - otherwise, with this authorizer, a request of a role which
+// creates a table or index would fail.
+static future<> auto_grant(const service::client_state& cs, const auth::resource& resource, service::group0_batch& mc) {
+    try {
+        co_await auth::grant_applicable_permissions(*cs.get_auth_service(), *cs.user(), resource, mc);
+    } catch (const auth::unsupported_authorization_operation&) {
+    }
+}
+
 future<executor::request_return_type> executor::delete_table(client_state& client_state, tracing::trace_state_ptr trace_state, service_permit permit, rjson::value request, std::unique_ptr<audit::audit_info_alternator>& audit_info) {
     _stats.api_operations.delete_table++;
     elogger.trace("Deleting table {}", request);
@@ -2681,13 +2694,9 @@ future<executor::request_return_type> executor::commit_table_creation(
         service::group0_batch mc(std::move(group0_guard));
         mc.add_mutations(std::move(schema_mutations));
         if (client_state.user()) {
-            auto resource = auth::make_data_resource(schema->ks_name(), schema->cf_name());
-            co_await auth::grant_applicable_permissions(
-                *client_state.get_auth_service(), *client_state.user(), resource, mc);
+            co_await auto_grant(client_state, auth::make_data_resource(schema->ks_name(), schema->cf_name()), mc);
             for (const schema_builder& view_builder : view_builders) {
-                resource = auth::make_data_resource(view_builder.ks_name(), view_builder.cf_name());
-                co_await auth::grant_applicable_permissions(
-                    *client_state.get_auth_service(), *client_state.user(), resource, mc);
+                co_await auto_grant(client_state, auth::make_data_resource(view_builder.ks_name(), view_builder.cf_name()), mc);
             }
         }
         std::tie(schema_mutations, group0_guard) = co_await std::move(mc).extract();
@@ -3425,9 +3434,7 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                 service::group0_batch mc(std::move(group0_guard));
                 mc.add_mutations(std::move(m));
                 for (view_ptr view : new_views) {
-                    auto resource = auth::make_data_resource(view->ks_name(), view->cf_name());
-                    co_await auth::grant_applicable_permissions(
-                        *local_client_state.get_auth_service(), *local_client_state.user(), resource, mc);
+                    co_await auto_grant(local_client_state, auth::make_data_resource(view->ks_name(), view->cf_name()), mc);
                 }
                 for (const auto& view_name : dropped_views) {
                     auto resource = auth::make_data_resource(schema->ks_name(), view_name);
