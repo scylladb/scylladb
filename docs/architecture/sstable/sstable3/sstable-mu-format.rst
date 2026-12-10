@@ -419,8 +419,8 @@ Rows.db: NaNs and varints in keys
 ---------------------------------
 
 The keys of the row index are clustering keys in a byte-comparable encoding.
-The encoded keys must be ordered like the keys are in the partition. In ``mt``,
-two kinds of values break this rule:
+The encoded keys must be ordered like the keys are in the partition. In ``ms``
+and ``mt``, two kinds of values break this rule:
 
 * A NaN of a ``float`` or a ``double`` is encoded from its bits. All NaNs are
   equal to each other and greater than any other value. But a NaN with its

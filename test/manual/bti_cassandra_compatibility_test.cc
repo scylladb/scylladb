@@ -260,7 +260,7 @@ void test_index_files(
         sstable_position::from_logical(0),
         sstable_position::from_logical(data_db_size),
         bti_ver,
-        canonical_nans_and_varints::yes,
+        canonical_nans_and_varints(index_keys_have_canonical_nans_and_varints(bti_ver)),
         s,
         sstables::trie::bti_position_encoding::logical(),
         env.make_reader_permit(),
@@ -510,9 +510,12 @@ void do_test(const test_config& cfg) {
             // Construct BTI index writers on top of the `file_writer`s.
             // This test uses the `mt` (logical) format, so the payloads use the legacy
             // (non-physical) serialization.
-            auto bti_partition_index_writer = sstables::trie::bti_partition_index_writer(bti_version, canonical_nans_and_varints::yes, partitions_db_writer,
+            // The keys are encoded like in a real sstable of this format. For `mt`,
+            // that's the old encoding of NaNs and varints, which Cassandra uses too.
+            const auto canonical = canonical_nans_and_varints(index_keys_have_canonical_nans_and_varints(bti_version));
+            auto bti_partition_index_writer = sstables::trie::bti_partition_index_writer(bti_version, canonical, partitions_db_writer,
                     sstables::trie::bti_position_encoding::logical());
-            auto bti_row_index_writer = sstables::trie::bti_row_index_writer(bti_version, canonical_nans_and_varints::yes, rows_db_writer,
+            auto bti_row_index_writer = sstables::trie::bti_row_index_writer(bti_version, canonical, rows_db_writer,
                     sstables::trie::bti_position_encoding::logical());
 
             struct current_partition_data {
