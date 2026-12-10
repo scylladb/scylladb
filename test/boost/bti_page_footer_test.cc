@@ -169,8 +169,8 @@ index_files write_index(
         sstables::file_writer rows_db_writer(data_sink(std::make_unique<memory_data_sink>(rows_bufs)));
         auto close_partitions_db = defer([&] noexcept { partitions_db_writer.close(); });
         auto close_rows_db = defer([&] noexcept { rows_db_writer.close(); });
-        auto partition_index_writer = bti_partition_index_writer(sst_ver, partitions_db_writer, encoding);
-        auto row_index_writer = bti_row_index_writer(sst_ver, rows_db_writer, encoding);
+        auto partition_index_writer = bti_partition_index_writer(sst_ver, canonical_nans_and_varints::yes, partitions_db_writer, encoding);
+        auto row_index_writer = bti_row_index_writer(sst_ver, canonical_nans_and_varints::yes, rows_db_writer, encoding);
         for (const auto& p : partitions) {
             for (const auto& b : p.blocks) {
                 row_index_writer.add(s, make_ck(s, b.first_ck), make_ck(s, b.last_ck), p.start, b.start, b.range_tombstone);
@@ -224,7 +224,8 @@ public:
         rows = nullptr;
     }
     std::unique_ptr<sstables::abstract_index_reader> make_reader(reader_permit permit, sstable_position start, sstable_position end) {
-        return make_bti_index_reader(partitions, rows, footer().trie_root_position, start, end, _sst_ver, _schema, _encoding, std::move(permit), {});
+        return make_bti_index_reader(partitions, rows, footer().trie_root_position, start, end, _sst_ver, canonical_nans_and_varints::yes, _schema, _encoding,
+                std::move(permit), {});
     }
 };
 
@@ -1070,8 +1071,8 @@ SEASTAR_THREAD_TEST_CASE(test_mu_abandoned_index_writers) {
     sstables::file_writer rows_db_writer(data_sink(std::make_unique<memory_data_sink>(rows_bufs)));
     auto close_partitions_db = defer([&] noexcept { partitions_db_writer.close(); });
     auto close_rows_db = defer([&] noexcept { rows_db_writer.close(); });
-    auto partition_index_writer = bti_partition_index_writer(sstable_version_types::mu, partitions_db_writer, encoding);
-    auto row_index_writer = bti_row_index_writer(sstable_version_types::mu, rows_db_writer, encoding);
+    auto partition_index_writer = bti_partition_index_writer(sstable_version_types::mu, canonical_nans_and_varints::yes, partitions_db_writer, encoding);
+    auto row_index_writer = bti_row_index_writer(sstable_version_types::mu, canonical_nans_and_varints::yes, rows_db_writer, encoding);
     for (const auto& p : partitions) {
         for (const auto& b : p.blocks) {
             row_index_writer.add(*s, make_ck(*s, b.first_ck), make_ck(*s, b.last_ck), p.start, b.start, b.range_tombstone);

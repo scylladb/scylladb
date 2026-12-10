@@ -45,7 +45,7 @@ namespace sstables::trie {
 // which guarantees that only leaf nodes carry a payload.
 class bti_partition_index_writer_impl {
 public:
-    bti_partition_index_writer_impl(sstable_version_types, bti_node_sink&, bti_position_encoding);
+    bti_partition_index_writer_impl(sstable_version_types, canonical_nans_and_varints, bti_node_sink&, bti_position_encoding);
     bti_partition_index_writer_impl(bti_partition_index_writer_impl&&) = delete;
     // `pos` points either to the partition's row index header in Rows.db (if the
     // partition has an intra-partition index) or to the partition itself in Data.db.
@@ -61,6 +61,8 @@ private:
     // The lower trie-writing layer, oblivious to the semantics of the partition index.
     trie_writer<bti_node_sink> _wr;
     sstable_version_types _sst_ver;
+    // The encoding of the keys in the index.
+    canonical_nans_and_varints _canonical;
     // Counter of added keys.
     size_t _added_keys = 0;
 
@@ -108,9 +110,11 @@ private:
     bti_position_encoding _encoding;
 };
 
-bti_partition_index_writer_impl::bti_partition_index_writer_impl(sstable_version_types sst_ver, bti_node_sink& out, bti_position_encoding encoding)
+bti_partition_index_writer_impl::bti_partition_index_writer_impl(sstable_version_types sst_ver, canonical_nans_and_varints canonical, bti_node_sink& out,
+        bti_position_encoding encoding)
     : _wr(out)
     , _sst_ver(sst_ver)
+    , _canonical(canonical)
     , _encoding(std::move(encoding))
 {}
 
@@ -311,7 +315,7 @@ void bti_partition_index_writer_impl::add(const schema& s, dht::decorated_key dk
     }
     expensive_log("partition_index_writer_impl::add: this={} key={}, pos_payload={}",
         fmt::ptr(this), dk, pos_payload);
-    (*_tmp_key).emplace(_sst_ver, s, dk);
+    (*_tmp_key).emplace(_sst_ver, s, dk, _canonical);
     if (_added_keys > 0) {
         // First position where the new key differs from the last key.
         size_t mismatch = lcb_mismatch((**_tmp_key).begin(), (**_last_key).begin()).first;
@@ -380,9 +384,9 @@ struct bti_partition_index_writer::impl
     : bti_node_sink
     , bti_partition_index_writer_impl
 {
-    impl(sstable_version_types sst_ver, sstables::file_writer& fw, bti_position_encoding encoding)
+    impl(sstable_version_types sst_ver, canonical_nans_and_varints canonical, sstables::file_writer& fw, bti_position_encoding encoding)
         : bti_node_sink(fw, BTI_PAGE_SIZE, bti_index_has_page_footers(sst_ver))
-        , bti_partition_index_writer_impl(sst_ver, static_cast<bti_node_sink&>(*this), std::move(encoding))
+        , bti_partition_index_writer_impl(sst_ver, canonical, static_cast<bti_node_sink&>(*this), std::move(encoding))
     {}
     impl(impl&&) = delete;
 };
@@ -391,8 +395,9 @@ bti_partition_index_writer::bti_partition_index_writer() noexcept = default;
 
 bti_partition_index_writer::~bti_partition_index_writer() noexcept = default;
 
-bti_partition_index_writer::bti_partition_index_writer(sstable_version_types sst_ver, sstables::file_writer& fw, bti_position_encoding encoding)
-    : _impl(std::make_unique<impl>(sst_ver, fw, std::move(encoding)))
+bti_partition_index_writer::bti_partition_index_writer(sstable_version_types sst_ver, canonical_nans_and_varints canonical, sstables::file_writer& fw,
+        bti_position_encoding encoding)
+    : _impl(std::make_unique<impl>(sst_ver, canonical, fw, std::move(encoding)))
 {}
 void bti_partition_index_writer::add(const schema& s, dht::decorated_key dk, const utils::hashed_key& murmur_hash, bti_partition_index_target pos) {
     _impl->add(s, std::move(dk), murmur_hash, pos);

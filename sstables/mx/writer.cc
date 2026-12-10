@@ -1156,12 +1156,14 @@ void writer::init_file_writers() {
         // component above, so the sstable can build the encoding now, the same
         // way as a reader does.
         auto position_encoding = _sst.get_bti_position_encoding();
+        // The encoding of the keys depends on the format, like the one of the positions.
+        const auto canonical = canonical_nans_and_varints(index_keys_have_canonical_nans_and_varints(_sst.get_version()));
         out = _sst._storage->make_data_or_index_sink(_sst, component_type::Rows).get();
         _rows_writer = std::make_unique<crc32_digest_file_writer>(std::move(out), _sst.sstable_buffer_size, component_name(_sst, component_type::Rows));
-        _bti_row_index_writer = trie::bti_row_index_writer(_sst.get_version(), *_rows_writer, position_encoding);
+        _bti_row_index_writer = trie::bti_row_index_writer(_sst.get_version(), canonical, *_rows_writer, position_encoding);
         out = _sst._storage->make_data_or_index_sink(_sst, component_type::Partitions).get();
         _partitions_writer = std::make_unique<crc32_digest_file_writer>(std::move(out), _sst.sstable_buffer_size, component_name(_sst, component_type::Partitions));
-        _bti_partition_index_writer = trie::bti_partition_index_writer(_sst.get_version(), *_partitions_writer, position_encoding);
+        _bti_partition_index_writer = trie::bti_partition_index_writer(_sst.get_version(), canonical, *_partitions_writer, position_encoding);
     }
     if (_delayed_filter) {
         file_output_stream_options options;

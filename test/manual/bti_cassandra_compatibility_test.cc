@@ -260,6 +260,7 @@ void test_index_files(
         sstable_position::from_logical(0),
         sstable_position::from_logical(data_db_size),
         bti_ver,
+        canonical_nans_and_varints::yes,
         s,
         sstables::trie::bti_position_encoding::logical(),
         env.make_reader_permit(),
@@ -509,8 +510,10 @@ void do_test(const test_config& cfg) {
             // Construct BTI index writers on top of the `file_writer`s.
             // This test uses the `mt` (logical) format, so the payloads use the legacy
             // (non-physical) serialization.
-            auto bti_partition_index_writer = sstables::trie::bti_partition_index_writer(bti_version, partitions_db_writer, sstables::trie::bti_position_encoding::logical());
-            auto bti_row_index_writer = sstables::trie::bti_row_index_writer(bti_version, rows_db_writer, sstables::trie::bti_position_encoding::logical());
+            auto bti_partition_index_writer = sstables::trie::bti_partition_index_writer(bti_version, canonical_nans_and_varints::yes, partitions_db_writer,
+                    sstables::trie::bti_position_encoding::logical());
+            auto bti_row_index_writer = sstables::trie::bti_row_index_writer(bti_version, canonical_nans_and_varints::yes, rows_db_writer,
+                    sstables::trie::bti_position_encoding::logical());
 
             struct current_partition_data {
                 uint64_t data_file_offset;

@@ -48,6 +48,7 @@ sstable_format_types format_from_string(std::string_view s);
 
 bool has_summary_and_index(sstable_version_types v);
 bool uses_legacy_dk_order(sstable_version_types v);
+bool index_keys_have_canonical_nans_and_varints(sstable_version_types v);
 bool index_holds_physical_positions(sstable_version_types v);
 bool chunk_has_length_framing(sstable_version_types v);
 bool supports_incompatible_features(sstable_version_types v);
