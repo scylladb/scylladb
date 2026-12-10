@@ -12,9 +12,12 @@
 #   version: Conan package version. Always quoted: an unquoted 1.10 is the
 #            number 1.1 in YAML.
 #   library: pkg-config name of the system library that replaces the package
-#            when building with --no-conan.
+#            when building with --no-conan. A header-only package, and only
+#            such a package, has none: its headers are found in the system's
+#            include directories.
 #   options: Conan options of the package. "shared" is mandatory, any other
-#            option of the package is optional.
+#            option of the package is optional. A header-only package has no
+#            "shared" option, so for it "options" is optional as well.
 #   seastar_dependency: Optional, false when absent. True for a package that
 #            Seastar consumes and Scylla does not. Scylla picks it up through
 #            seastar.pc, so it is kept out of Scylla's own compile and link
@@ -38,6 +41,8 @@ requirements:
     library: libdeflate
     options:
       shared: true
+  - name: rapidjson
+    version: "cci.20250205"
   - name: xxhash
     version: "0.8.4"
     library: libxxhash
