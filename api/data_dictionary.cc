@@ -40,6 +40,16 @@ table_id validate_table(data_dictionary::database db, sstring ks_name, sstring t
     }
 }
 
+void reject_logstor_tables(data_dictionary::database db, const sstring& ks_name, const std::vector<table_info>& table_infos, std::string_view operation) {
+    for (const auto& ti : table_infos) {
+        auto t = db.try_find_table(ti.id);
+        if (t && t->schema()->logstor_enabled()) {
+            throw httpd::bad_param_exception(fmt::format("{} is not supported for table {}.{}, which uses the logstor storage engine. "
+                    "Use /storage_service/logstor_compaction to compact logstor.", operation, ks_name, ti.name));
+        }
+    }
+}
+
 void ensure_tablets_disabled(const http_context& ctx, const sstring& ks_name, const sstring& api_endpoint_path) {
     if (ctx.data_dict().find_keyspace(ks_name).uses_tablets()) {
         throw httpd::bad_param_exception{fmt::format("{} is per-table in keyspace '{}'. Please provide table name using 'cf' parameter.", api_endpoint_path, ks_name)};

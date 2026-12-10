@@ -44,6 +44,12 @@ static auto wrap_ks_cf(http_context &ctx, ks_cf_func f) {
 
 static future<tasks::task_manager::task_ptr> force_keyspace_compaction(http_context& ctx, sharded<replica::database>& db, std::unique_ptr<http::request> req) {
     auto [ keyspace, table_infos ] = parse_table_infos(ctx, *req, "cf");
+    // Major compaction does nothing for a logstor table, so reject one which is asked for by
+    // name, rather than report it as compacted. The logstor tables of a keyspace which is
+    // compacted as a whole are skipped.
+    if (!req->get_query_param("cf").empty()) {
+        reject_logstor_tables(ctx.data_dict(), keyspace, table_infos, "Major compaction");
+    }
     auto flush = get_query_param<bool>(*req, "flush_memtables", true);
     auto consider_only_existing_data = get_query_param<bool>(*req, "consider_only_existing_data");
     apilog.info("force_keyspace_compaction: keyspace={} tables={}, flush={} consider_only_existing_data={}", keyspace, table_infos, flush, consider_only_existing_data);

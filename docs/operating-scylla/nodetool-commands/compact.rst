@@ -17,6 +17,10 @@ Syntax
 
    nodetool [options] compact [<keyspace> [<cfnames>]...]
 
+Major compaction doesn't apply to tables which use the ``logstor`` storage engine, as they have no
+SSTables. Naming such a table is rejected, and such tables are skipped when a whole keyspace, or all
+keyspaces, are compacted.
+
 Options
 --------
 

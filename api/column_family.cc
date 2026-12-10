@@ -1336,6 +1336,8 @@ void set_column_family(http_context& ctx, routes& r, sharded<replica::database>&
             .name = cf,
             .id = db.local().find_uuid(ks, cf)
         }};
+        // Major compaction does nothing for a logstor table.
+        reject_logstor_tables(ctx.data_dict(), keyspace, table_infos, "Major compaction");
 
         auto& compaction_module = db.local().get_compaction_manager().get_task_manager_module();
         std::optional<compaction::flush_mode> fmopt;
