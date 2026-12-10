@@ -273,6 +273,64 @@ SEASTAR_TEST_CASE(split_compaction_after_stopped_compaction_test) {
     });
 }
 
+// A scrub stops a split compaction that holds an sstable. The scrub lists all
+// sstables, so it holds that sstable too. While it does, regular compaction must
+// not be able to pick the sstable and unlink it under the scrub.
+// Reproduces SCYLLADB-6895.
+SEASTAR_TEST_CASE(scrub_after_stopped_compaction_test) {
+#ifndef SCYLLA_ENABLE_ERROR_INJECTION
+    fmt::print("Skipping test as it depends on error injection. Please run in mode where it's enabled (debug,dev).\n");
+    return make_ready_future();
+#endif
+    return test_env::do_with_async([] (test_env& env) {
+        auto builder = schema_builder(this_smp_shard_count(), "tests", "scrub_after_stopped_compaction")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("cl", int32_type, column_kind::clustering_key)
+                .with_column("value", int32_type);
+        auto s = builder.build();
+
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+
+        auto sst_factory = env.make_sst_factory(s);
+        auto classifier = [] (dht::token t) -> mutation_writer::token_group_id {
+            return dht::compaction_group_of(1, t);
+        };
+
+        auto compaction_group = std::make_unique<single_compaction_group>(t, env.manager(), sst_factory);
+        auto stop_compaction_group = defer([&] () noexcept { compaction_group->stop(t).get(); });
+        auto input = sstable_that_needs_split(s, sst_factory);
+        compaction_group->rebuild_main_set({ input }, {});
+        auto& cm = t->get_compaction_manager();
+        auto& sem = env.test_compaction_manager().maintenance_ops_semaphore();
+
+        // The split compaction holds the input sstable and the maintenance semaphore,
+        // and waits in the injection until it is stopped.
+        utils::get_local_injector().enable("split_sstable_rewrite", true /* one_shot */);
+        auto stopped = cm.perform_split_compaction(*compaction_group, compaction::compaction_type_options::split{classifier}, tasks::make_empty_task_info());
+        BOOST_REQUIRE(eventually_true([] {
+            return utils::get_local_injector().enter_count("split_sstable_rewrite") == 1;
+        }));
+
+        // Wait for the semaphore before the scrub does, so the scrub waits for it while it holds the sstable.
+        auto units_fut = get_units(sem, 1);
+        compaction::compaction_type_options::scrub opts;
+        opts.operation_mode = compaction::compaction_type_options::scrub::mode::skip;
+        auto scrub = cm.perform_sstable_scrub(*compaction_group, opts, tasks::make_empty_task_info());
+        BOOST_REQUIRE_THROW(stopped.get(), compaction::compaction_stopped_exception);
+        auto units = units_fut.get();
+        BOOST_REQUIRE(eventually_true([&] { return sem.waiters() == 1; }));
+
+        // Check that regular compaction can't pick the sstable that the scrub holds.
+        auto candidates = env.test_compaction_manager().get_candidates(*compaction_group).get();
+        BOOST_REQUIRE(!std::ranges::contains(candidates, input));
+
+        units.return_all();
+        scrub.get();
+    });
+}
+
 static mutation_reader sstable_reader(shared_sstable sst, schema_ptr s, reader_permit permit) {
     return sst->as_mutation_source().make_mutation_reader(s, std::move(permit), query::full_partition_range, s->full_slice());
 }
