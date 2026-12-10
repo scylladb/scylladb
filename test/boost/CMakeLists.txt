@@ -413,6 +413,7 @@ add_scylla_test(combined_tests
     logstor_compaction_driver_test.cc
     logstor_compaction_policy_test.cc
     logstor_index_test.cc
+    logstor_index_tree_test.cc
     logstor_record_stream_test.cc
     logstor_segment_pool_test.cc
     logstor_write_buffer_test.cc
