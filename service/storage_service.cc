@@ -759,6 +759,12 @@ future<> storage_service::topology_state_load(state_change_hint hint) {
 
         auto nodes_to_notify = co_await sync_raft_topology_nodes(tmptr, std::move(prev_normal), std::move(prev_released));
 
+        if (!nodes_to_notify.joined.empty()) {
+            // Lets a test change the gossip state of a new member before it is published.
+            co_await utils::get_local_injector().inject("topology_state_load_before_replicate_joined",
+                    utils::wait_for_message(std::chrono::minutes(5)));
+        }
+
         rtlogger.debug("topology_state_load: replicating token metadata to all cores");
         co_await replicate_to_all_cores(std::move(tmptr));
         rtlogger.debug("topology_state_load: notifying nodes after token metadata replication");
