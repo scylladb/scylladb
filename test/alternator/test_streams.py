@@ -2640,12 +2640,14 @@ def _wait_for_stream_records(dynamodbstreams, arn, timeout=15):
         time.sleep(0.1)
     pytest.fail(f"Timed out waiting for stream records on {arn}")
 
-# Test that after disabling and re-enabling a stream on a table, the old
-# stream data remains readable through the old ARN. In DynamoDB, it
-# remains readable for 24 hours. In Scylla, it is currently purged upon
-# re-enabling.
-@pytest.mark.xfail(reason="Scylla purges old stream data on re-enable "
-        "instead of keeping it readable for 24h - SCYLLADB-1873")
+# Test that after disabling and re-enabling a stream on a table, the new
+# stream has a new ARN, and the old stream data remains readable through
+# the old ARN. In DynamoDB, it remains readable for 24 hours. In Scylla,
+# the re-enabled stream currently keeps the old ARN, and the old data is
+# purged upon re-enabling.
+@pytest.mark.xfail(reason="Scylla keeps the StreamArn on re-enable, and "
+        "purges old stream data instead of keeping it readable for 24h - "
+        "SCYLLADB-1873")
 def test_streams_reenable(dynamodb, dynamodbstreams):
     with create_stream_test_table(dynamodb, StreamViewType='KEYS_ONLY') as table:
         (arn1, label1) = wait_for_active_stream(dynamodbstreams, table)

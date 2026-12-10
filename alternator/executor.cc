@@ -2983,14 +2983,14 @@ future<executor::request_return_type> executor::update_table(client_state& clien
                         }
                         // When re-enabling streams on an Alternator table, drop the old
                         // CDC log table first as a separate schema change, so the
-                        // subsequent UpdateTable creates a fresh one with a new UUID
-                        // (= new StreamArn). See #7239.
+                        // subsequent UpdateTable creates a fresh, empty one. See #7239.
+                        // The new stream has the same StreamArn as the old one,
+                        // because the StreamArn doesn't include the log's UUID.
                         // But when the table has a vector index, this CDC log is
                         // that index's data feed - dropping it would silently lose
                         // whatever changes the vector store hasn't read yet. So we
-                        // keep the log, at the cost of the new stream reusing the
-                        // old StreamArn and being able to see events from before it
-                        // was enabled (see
+                        // keep the log, at the cost of the new stream being able
+                        // to see events from before it was enabled (see
                         // test_vectorindex_newly_enabled_stream_should_be_empty).
                         auto logname = cdc::log_name(tab->cf_name());
                         auto& local_db = p.local().local_db();

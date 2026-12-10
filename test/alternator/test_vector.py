@@ -6997,9 +6997,9 @@ def test_vectorindex_disabled_stream_gets_no_new_records(dynamodb, dynamodbstrea
 # In Alternator, a vector index needs CDC, so a table with a vector index has
 # a CDC log even if it never had a stream. Enabling a stream on such a table
 # must not drop that log: Alternator normally drops the old CDC log when
-# enabling a stream, so that the new stream gets a fresh StreamArn (see #7239)
-# and doesn't retain spurious old data. But here the log is the vector index's
-# data feed, and dropping it loses whatever the vector store hasn't read yet.
+# enabling a stream, so that the new stream doesn't retain spurious old data
+# (see #7239). But here the log is the vector index's data feed, and dropping
+# it loses whatever the vector store hasn't read yet.
 # This is an Alternator-specific test that checks an implementation detail
 # that the log that the vector store uses wasn't deleted. It is much harder
 # to test this case with just public APIs because if the vector store happens
