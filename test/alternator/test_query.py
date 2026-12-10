@@ -424,15 +424,16 @@ def test_query_exclusivestartkey_spurious_column(test_table_sn):
 # the sort key should be a number (not a string).
 def test_query_exclusivestartkey_wrong_types(test_table_sn):
     p = random_string()
-    # DynamoDB gives the error message "The provided key element does not match
-    # the schema", while Alternator gives "Type mismatch: expected type S for
+    # DynamoDB gives the error message "The provided starting key is invalid"
+    # (older versions said "The provided key element does not match the
+    # schema"), while Alternator gives "Type mismatch: expected type S for
     # key column p, got type "N"".
-    with pytest.raises(ClientError, match='ValidationException.*match'):
+    with pytest.raises(ClientError, match='ValidationException.*(match|starting key)'):
         test_table_sn.query(
             KeyConditions={'p': { 'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}},
             # 'p' should be a string, not a number.
             ExclusiveStartKey= { 'p': 7, 'c': 42 })
-    with pytest.raises(ClientError, match='ValidationException.*match'):
+    with pytest.raises(ClientError, match='ValidationException.*(match|starting key)'):
         test_table_sn.query(
             KeyConditions={'p': { 'AttributeValueList': [p], 'ComparisonOperator': 'EQ'}},
             # 'c' should be a number, not a string.
