@@ -7,9 +7,12 @@
 # Tests for configuration of compressed sstables
 #############################################################################
 
+import glob
+import os
+import random
 import pytest
 from . import nodetool
-from .util import new_test_table, new_materialized_view, is_scylla
+from .util import new_test_table, new_materialized_view, is_scylla, config_value_context
 from cassandra.protocol import ConfigurationException, SyntaxException
 
 # In older Cassandra and Scylla, the name of the compression algorithm was
@@ -169,3 +172,34 @@ def test_empty_compression_disables_compression(cql, test_keyspace, table_lz4):
     with new_test_table(cql, test_keyspace, "p int primary key, v int", "with compression = {}") as table:
         # Check that a table created with compression = {} isn't compressed.
         assert not is_compressed(cql, table)
+
+# A chunk that doesn't compress to at most 1/min_compress_ratio of its size is stored raw.
+# Only `mu` sstables have raw chunks; bit 0 of Scylla.db's incompatible features marks them.
+def test_min_compress_ratio(cql, test_keyspace, scylla_only, scylla_data_dir):
+    with config_value_context(cql, 'sstable_format', 'mu'), \
+            new_test_table(cql, test_keyspace, "p int primary key, v blob",
+                           f"with compression = {{ '{sstable_compression(cql)}': 'LZ4Compressor', 'min_compress_ratio': 1.1 }}") as table:
+        assert "'min_compress_ratio': '1.1'" in cql.execute(f"DESC TABLE {table}").one().create_statement
+        blob = random.Random(0).randbytes(64 * 1024)
+        cql.execute(f"INSERT INTO {table} (p, v) VALUES (1, 0x{blob.hex()})")
+        nodetool.flush(cql, table)
+        ks, cf = table.split('.')
+        assert glob.glob(os.path.join(scylla_data_dir, ks, f"{cf}-*", "mu-*-Data.db"))
+        assert cql.execute(f"SELECT v FROM {table} WHERE p = 1 BYPASS CACHE").one().v == blob
+        # 0 is off and leaves the schema, so nodes that don't know the option can still load it.
+        cql.execute(f"ALTER TABLE {table} WITH compression = {{ '{sstable_compression(cql)}': 'LZ4Compressor', 'min_compress_ratio': 0 }}")
+        assert 'min_compress_ratio' not in cql.execute(f"DESC TABLE {table}").one().create_statement
+
+# Like Cassandra: 0 (off) or at least 1.0, and only with a compressor.
+@pytest.mark.parametrize("bad", ["0.5", "-1", "'abc'"])
+def test_min_compress_ratio_invalid(cql, test_keyspace, scylla_only, bad):
+    with pytest.raises((ConfigurationException, SyntaxException), match='min_compress_ratio'):
+        with new_test_table(cql, test_keyspace, "p int primary key",
+                            f"with compression = {{ '{sstable_compression(cql)}': 'LZ4Compressor', 'min_compress_ratio': {bad} }}"):
+            pass
+
+def test_min_compress_ratio_needs_compression(cql, test_keyspace, scylla_only):
+    with pytest.raises(ConfigurationException, match='min_compress_ratio'):
+        with new_test_table(cql, test_keyspace, "p int primary key",
+                            f"with compression = {{ '{sstable_compression(cql)}': '', 'min_compress_ratio': 1.1 }}"):
+            pass
