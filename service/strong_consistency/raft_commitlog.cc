@@ -138,16 +138,16 @@ raft_commitlog::raft_commitlog(raft::group_id group_id, db::commitlog& commit_lo
     , _raft_groups_table_id(raft_groups_table_id)
     , _commit_log(commit_log)
     , _replayed_entries(std::move(recovered.entries)) {
-    account_batch(_commitlog_segment_queue, std::move(recovered.ref).take(), _replayed_entries);
+    account_batch(_segment_queue, std::move(recovered.ref).take(), _replayed_entries);
     logger.debug("raft_commitlog group_id={}: replayed_entries={}", _group_id, _replayed_entries.size());
 }
 
 raft_commitlog::~raft_commitlog() {
-    for (auto& record : _commitlog_segment_queue) {
+    for (auto& record : _segment_queue) {
         record.detach();
     }
     logger.debug("detached the references of {} records for group_id={}",
-            _commitlog_segment_queue.size(), _group_id);
+            _segment_queue.size(), _group_id);
 }
 
 future<> raft_commitlog::store_log_entries(const std::vector<raft::log_entry_ptr>& entries,
@@ -158,22 +158,22 @@ future<> raft_commitlog::store_log_entries(const std::vector<raft::log_entry_ptr
     auto handle = co_await write_raft_batch(_commit_log, _raft_groups_table_id, _group_id, commit_idx, entries);
     // No preemption from here on: a release between the write and the accounting
     // would see a queue that does not hold the batch yet.
-    account_batch(_commitlog_segment_queue, std::move(handle), entries);
+    account_batch(_segment_queue, std::move(handle), entries);
     logger.trace("store_log_entries: group_id={}, entries=[{}, {}], segments={}",
             _group_id, entries.front()->idx, entries.back()->idx,
-            _commitlog_segment_queue.size());
+            _segment_queue.size());
 }
 
 const db::rp_handle& raft_commitlog::front_ref(raft::index_t idx) const {
-    if (_commitlog_segment_queue.empty()) {
+    if (_segment_queue.empty()) {
         on_internal_error(logger, fmt::format("no record holds idx={} for group_id={}: the queue is empty",
                 idx, _group_id));
     }
-    const auto& front = _commitlog_segment_queue.front();
+    const auto& front = _segment_queue.front();
     if (idx < front.first_index || idx > front.max_index) {
         on_internal_error(logger, fmt::format(
                 "idx={} is outside the front record [{}, {}] for group_id={} (segments={})",
-                idx, front.first_index, front.max_index, _group_id, _commitlog_segment_queue.size()));
+                idx, front.first_index, front.max_index, _group_id, _segment_queue.size()));
     }
     return front.ref;
 }
@@ -191,15 +191,15 @@ void raft_commitlog::mark_segment_closed(db::replay_position pos) {
 }
 
 segment_record* raft_commitlog::front_releasable(raft::index_t commit_idx, raft::index_t apply_idx) {
-    if (_commitlog_segment_queue.empty()) {
+    if (_segment_queue.empty()) {
         return nullptr;
     }
-    auto& record = _commitlog_segment_queue.front();
+    auto& record = _segment_queue.front();
     // A segment is closed once no more entries can land in it. A later record in
     // the queue means a newer segment was allocated, and segments never reopen.
     // The last record has no successor and relies on the flush rounds, which name
     // only closed segments.
-    const bool is_closed = _commitlog_segment_queue.size() > 1
+    const bool is_closed = _segment_queue.size() > 1
             || record.segment() <= _closed_up_to.id;
     if (!is_closed || record.max_index > commit_idx) {
         return nullptr;
@@ -211,14 +211,14 @@ segment_record* raft_commitlog::front_releasable(raft::index_t commit_idx, raft:
 }
 
 void raft_commitlog::pop_released() {
-    _commitlog_segment_queue.pop_front();
+    _segment_queue.pop_front();
 }
 
 void raft_commitlog::release_all() {
     // Destroying the handles decrements the segments' use counts, and the emptied
     // queue leaves the destructor nothing to detach.
-    const auto released = _commitlog_segment_queue.size();
-    _commitlog_segment_queue.clear();
+    const auto released = _segment_queue.size();
+    _segment_queue.clear();
     logger.debug("released the references of {} records for group_id={}", released, _group_id);
 }
 
