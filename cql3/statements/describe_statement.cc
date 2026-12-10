@@ -1363,13 +1363,13 @@ future<std::vector<std::vector<managed_bytes_opt>>> generic_describe_statement::
         if (ks) {
             co_return serialize_descriptions(co_await describe_all_keyspace_elements(snapshot, db, ks->metadata()->name(), _with_internals));
         } else if (raw_ks.empty()) {
-            throw object_not_found(format("'{}' not found in keyspaces", _name));
+            co_return coroutine::exception(std::make_exception_ptr(object_not_found(format("'{}' not found in keyspaces", _name))));
         }
     }
     
     auto ks = db.try_find_keyspace(ks_name);
     if (!ks) {
-        throw object_not_found(format("'{}' not found in keyspaces", _name));
+        co_return coroutine::exception(std::make_exception_ptr(object_not_found(format("'{}' not found in keyspaces", _name))));
     }
     auto ks_meta = ks->metadata();
 
@@ -1425,7 +1425,7 @@ future<std::vector<std::vector<managed_bytes_opt>>> generic_describe_statement::
         }
     }
 
-    throw object_not_found(format("'{}' not found in keyspace '{}'", _name, ks_name));
+    co_return coroutine::exception(std::make_exception_ptr(object_not_found(format("'{}' not found in keyspace '{}'", _name, ks_name))));
 }
 
 namespace raw {

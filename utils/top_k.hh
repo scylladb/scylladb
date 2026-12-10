@@ -53,6 +53,7 @@
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/shared_ptr.hh>
+#include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include "utils/assert.hh"
 #include "utils/chunked_vector.hh"
@@ -258,7 +259,7 @@ public:
     // Like top(), but yields between entries, so *this must not change until it resolves.
     future<results> top_gently(unsigned k) const {
         if (!_valid) {
-            throw std::runtime_error("space_saving_top_k state is invalid");
+            co_return seastar::coroutine::exception(std::make_exception_ptr(std::runtime_error("space_saving_top_k state is invalid")));
         }
         results list;
         for (auto b_it = _buckets.rbegin(); b_it != _buckets.rend(); ++b_it) {

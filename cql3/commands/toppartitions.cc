@@ -18,6 +18,7 @@
 #include <seastar/coroutine/maybe_yield.hh>
 
 #include "audit/audit.hh"
+#include "auth/authenticated_user.hh"
 #include "cql3/column_specification.hh"
 #include "cql3/query_processor.hh"
 #include "cql3/result_set.hh"
@@ -28,6 +29,7 @@
 #include "replica/database.hh"
 #include "service/client_state.hh"
 #include "service/storage_proxy.hh"
+#include "utils/exceptions.hh"
 #include "utils/log.hh"
 #include "view_info.hh"
 
@@ -45,6 +47,15 @@ constexpr auto max_non_superuser_duration = std::chrono::milliseconds(1min);
 // Each run logs and scatters listeners to every shard, so short runs in a loop would flood the log.
 constexpr auto min_non_superuser_duration = std::chrono::milliseconds(1s);
 constexpr int32_t default_capacity = 256;
+
+// Errors are returned through coroutine::return_exception_ptr() rather than thrown, which saves the unwinding.
+std::exception_ptr invalid(sstring msg) {
+    return std::make_exception_ptr(exceptions::invalid_request_exception(std::move(msg)));
+}
+
+std::exception_ptr unauthorized(sstring msg) {
+    return std::make_exception_ptr(exceptions::unauthorized_exception(std::move(msg)));
+}
 
 // EXECUTE COMMAND toppartitions: samples this node's reads/writes for `duration` ms, like
 // nodetool toppartitions, and returns the hottest partitions.
@@ -75,11 +86,13 @@ class toppartitions_impl : public command {
             s.ignore_ready_future();
             co_return coroutine::exception(g.get_exception());
         }
-        try {
-            f.get();
-        } catch (const seastar::abort_requested_exception&) {
-            // Not server_exception: drivers retry it on the next host, which would run a local sample elsewhere.
-            throw exceptions::invalid_request_exception("toppartitions aborted: the node is shutting down or the connection closed");
+        if (f.failed()) {
+            auto ep = f.get_exception();
+            if (try_catch<seastar::abort_requested_exception>(ep)) {
+                // Not server_exception: drivers retry it on the next host, which would run a local sample elsewhere.
+                co_return coroutine::exception(invalid("toppartitions aborted: the node is shutting down or the connection closed"));
+            }
+            co_return coroutine::exception(std::move(ep));
         }
         co_return g.get();
     }
@@ -120,10 +133,13 @@ public:
         }
         auto& cfg = qp.proxy().get_db().local().get_config();
         if (!ks || !cf || ks->empty() || cf->empty() || replica::is_always_local_keyspace(*ks, audit::table_sink_configured(cfg))) {
-            throw exceptions::unauthorized_exception("EXECUTE COMMAND toppartitions can only be run by a superuser, "
-                    "unless keyspace_name and table_name name a user table you have SELECT on.");
+            co_await coroutine::return_exception_ptr(unauthorized("EXECUTE COMMAND toppartitions can only be run by a superuser, "
+                    "unless keyspace_name and table_name name a user table you have SELECT on."));
         }
-        state.ensure_not_anonymous();
+        // Like client_state::ensure_not_anonymous(), without throwing.
+        if (!state.user() || auth::is_anonymous(*state.user())) {
+            co_await coroutine::return_exception_ptr(unauthorized("You have to be logged in and not anonymous to perform this request"));
+        }
         // Resolve before the permission lookup yields, so a drop and recreate meanwhile is not authorized.
         auto& db = qp.proxy().get_db().local();
         auto s = db.has_schema(*ks, *cf) ? db.find_schema(*ks, *cf) : nullptr;
@@ -135,14 +151,16 @@ public:
         co_await state.has_column_family_access(*ks, auth_cf, auth::permission::SELECT);
         auto duration = args.get<int32_t>(param::duration).value_or(default_duration_ms);
         if (duration > max_non_superuser_duration.count()) {
-            throw exceptions::unauthorized_exception(format("Only a superuser can sample for more than {} ms", max_non_superuser_duration.count()));
+            co_await coroutine::return_exception_ptr(unauthorized(
+                    format("Only a superuser can sample for more than {} ms", max_non_superuser_duration.count())));
         }
         if (duration < min_non_superuser_duration.count()) {
-            throw exceptions::unauthorized_exception(format("Only a superuser can sample for less than {} ms", min_non_superuser_duration.count()));
+            co_await coroutine::return_exception_ptr(unauthorized(
+                    format("Only a superuser can sample for less than {} ms", min_non_superuser_duration.count())));
         }
         // Capacity sizes two samplers on every shard for the whole window.
         if (args.get<int32_t>(param::capacity).value_or(default_capacity) > default_capacity) {
-            throw exceptions::unauthorized_exception(format("Only a superuser can use a capacity above {}", default_capacity));
+            co_await coroutine::return_exception_ptr(unauthorized(format("Only a superuser can use a capacity above {}", default_capacity)));
         }
     }
 
@@ -156,25 +174,25 @@ public:
         auto kind = args.get<sstring>(param::kind);
 
         if (!args.get<bool>(param::local).value_or(false)) {
-            throw exceptions::invalid_request_exception("Cluster-wide toppartitions is not supported yet, use local = true");
+            co_await coroutine::return_exception_ptr(invalid("Cluster-wide toppartitions is not supported yet, use local = true"));
         }
         if (cf && !ks) {
-            throw exceptions::invalid_request_exception("table_name requires keyspace_name");
+            co_await coroutine::return_exception_ptr(invalid("table_name requires keyspace_name"));
         }
         if (duration <= 0ms || duration > db::toppartitions_query::max_duration) {
-            throw exceptions::invalid_request_exception(format("duration must be in [1, {}] ms", db::toppartitions_query::max_duration.count()));
+            co_await coroutine::return_exception_ptr(invalid(format("duration must be in [1, {}] ms", db::toppartitions_query::max_duration.count())));
         }
         if (capacity <= 0 || size_t(capacity) > db::toppartitions_query::max_capacity) {
-            throw exceptions::invalid_request_exception(format("capacity must be in [1, {}]", db::toppartitions_query::max_capacity));
+            co_await coroutine::return_exception_ptr(invalid(format("capacity must be in [1, {}]", db::toppartitions_query::max_capacity)));
         }
         if (list_size <= 0) {
-            throw exceptions::invalid_request_exception("list_size must be positive");
+            co_await coroutine::return_exception_ptr(invalid("list_size must be positive"));
         }
         if (list_size > capacity) {
-            throw exceptions::invalid_request_exception(format("list_size ({}) must not exceed capacity ({})", list_size, capacity));
+            co_await coroutine::return_exception_ptr(invalid(format("list_size ({}) must not exceed capacity ({})", list_size, capacity)));
         }
         if (kind && *kind != "read" && *kind != "write") {
-            throw exceptions::invalid_request_exception(format("kind must be 'read' or 'write', not '{}'", *kind));
+            co_await coroutine::return_exception_ptr(invalid(format("kind must be 'read' or 'write', not '{}'", *kind)));
         }
 
         auto& db = qp.proxy().get_db();
@@ -184,16 +202,16 @@ public:
         auto& authorized_id = args.authorized_table;
         if (cf) {
             if (!db.local().has_schema(*ks, *cf)) {
-                throw exceptions::invalid_request_exception(format("Unknown table {}.{}", *ks, *cf));
+                co_await coroutine::return_exception_ptr(invalid(format("Unknown table {}.{}", *ks, *cf)));
             }
             // The listeners resolve the name again; fail rather than sample a table recreated since check_access().
             if (authorized_id && db.local().find_uuid(*ks, *cf) != *authorized_id) {
-                throw exceptions::invalid_request_exception(format("Table {}.{} was created or recreated during the access check, try again", *ks, *cf));
+                co_await coroutine::return_exception_ptr(invalid(format("Table {}.{} was created or recreated during the access check, try again", *ks, *cf)));
             }
             table_filters.emplace(*ks, *cf);
         } else if (ks) {
             if (!db.local().has_keyspace(*ks)) {
-                throw exceptions::invalid_request_exception(format("Unknown keyspace {}", *ks));
+                co_await coroutine::return_exception_ptr(invalid(format("Unknown keyspace {}", *ks)));
             }
             keyspace_filters.emplace(*ks);
         }
@@ -204,8 +222,8 @@ public:
         auto slot = co_await db::toppartitions_query::try_reserve_run(priority);
         if (!slot) {
             // Not overloaded_exception: drivers retry that on the next host, which would run a local sample elsewhere.
-            throw exceptions::invalid_request_exception(format("Too many concurrent toppartitions runs on this node (max {}), try again later",
-                    db::toppartitions_query::run_limit(priority)));
+            co_await coroutine::return_exception_ptr(invalid(format("Too many concurrent toppartitions runs on this node (max {}), try again later",
+                    db::toppartitions_query::run_limit(priority))));
         }
         // A run holds one of the node's few run slots for its whole window, so say who holds them.
         tplog.info("starting: keyspace={} table={} duration={} capacity={} list_size={} ({})", ks.value_or("*"), cf.value_or("*"),

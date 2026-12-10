@@ -10,6 +10,7 @@
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/thread.hh>
+#include <seastar/coroutine/exception.hh>
 
 #include "auth/resource.hh"
 #include "cql3/column_specification.hh"
@@ -160,8 +161,13 @@ future<::shared_ptr<cql_transport::messages::result_message>> execute_command_st
     auto args = _requires_thread ? co_await seastar::async(evaluate_args) : evaluate_args();
     co_await _command.check_access(qp, state.get_client_state(), args);
     for (size_t i = 0; i < args.params.size(); ++i) {
-        if (args.params[i].mandatory && args.values[i].is_null()) {
-            throw exceptions::invalid_request_exception(format("Argument '{}' must not be null", args.params[i].name));
+        auto& p = args.params[i];
+        if (p.mandatory && args.values[i].is_null()) {
+            co_await coroutine::return_exception(exceptions::invalid_request_exception(format("Argument '{}' must not be null", p.name)));
+        }
+        // An empty value (e.g. blobasint(0x)) is not null, but has nothing to deserialize.
+        if (!args.values[i].is_null() && p.type->has_artificial_empty_value() && args.values[i].is_empty_value()) {
+            co_await coroutine::return_exception(exceptions::invalid_request_exception(format("Argument '{}' must not be empty", p.name)));
         }
     }
     // Abort on node shutdown, CQL server shutdown, or the client closing its connection

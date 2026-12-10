@@ -19,7 +19,6 @@
 #include <seastar/core/shared_ptr.hh>
 
 #include "cql3/values.hh"
-#include "exceptions/exceptions.hh"
 #include "schema/schema_fwd.hh"
 #include "types/types.hh"
 #include "utils/on_internal_error.hh"
@@ -55,12 +54,10 @@ struct command_args {
         if (params[idx].type != data_type_for<T>()) {
             utils::on_internal_error(fmt::format("command parameter '{}' is {}, not the requested type", params[idx].name, params[idx].type->name()));
         }
-        if (values[idx].is_null()) {
+        // An empty value (e.g. blobasint(0x)) has nothing to deserialize. check_access() sees it as
+        // absent; execute() rejects it before run().
+        if (values[idx].is_null() || (params[idx].type->has_artificial_empty_value() && values[idx].is_empty_value())) {
             return std::nullopt;
-        }
-        // An empty value (e.g. blobasint(0x)) is not null, but has nothing to deserialize.
-        if (params[idx].type->has_artificial_empty_value() && values[idx].is_empty_value()) {
-            throw exceptions::invalid_request_exception(fmt::format("Argument '{}' must not be empty", params[idx].name));
         }
         return values[idx].view().deserialize<T>(*params[idx].type);
     }
