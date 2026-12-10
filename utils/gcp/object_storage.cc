@@ -1462,7 +1462,7 @@ future<utils::chunked_vector<utils::gcp::storage::object_info>> utils::gcp::stor
             }
 
             // ensure these are on our coroutine frame.
-            auto bufs = co_await util::read_entire_stream(in);
+            auto bufs = co_await rjson::read_entire_stream(in);
             auto root = rjson::parse(std::move(bufs));
 
             if (rjson::get<std::string>(root, "kind") != "storage#objects"s) {

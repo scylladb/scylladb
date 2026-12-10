@@ -1132,7 +1132,7 @@ static future<manifest_summary> process_manifest(input_stream<char>& is, sstring
                                  const sstring& manifest_prefix, db::system_distributed_keyspace& sys_dist_ks,
                                  db::consistency_level cl) {
     // Read the entire JSON content
-    rjson::chunked_content content = co_await util::read_entire_stream(is);
+    rjson::chunked_content content = co_await rjson::read_entire_stream(is);
 
     rjson::value parsed = rjson::parse(std::move(content));
 
