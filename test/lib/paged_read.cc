@@ -28,13 +28,17 @@
 #include "cql3/statements/select_statement.hh"
 #include "cql3/untyped_result_set.hh"
 #include "locator/token_range_splitter.hh"
+#include "mutation_query.hh"
 #include "query/query-result-writer.hh"
 #include "query/query_result_merger.hh"
 #include "query_ranges_to_vnodes.hh"
 #include "readers/from_mutations.hh"
 #include "readers/mutation_source.hh"
 #include "replica/database.hh"
+#include "replica/memtable.hh"
+#include "replica/multishard_query.hh"
 #include "replica/querier.hh"
+#include "schema/schema_registry.hh"
 #include "test/lib/read_page.hh"
 #include "service/query_state.hh"
 #include "service/read_page_resolution.hh"
@@ -191,6 +195,20 @@ mutation cut_before(const schema& query_schema, const mutation& m, position_in_p
         return m;
     }
     std::abort();
+}
+
+// `m` without what lies before clustering position `pos` in the order of
+// `query_schema`, which is reversed for a reversed query. `m` uses the
+// table's schema. It keeps the partition tombstone and the static row.
+mutation cut_from(const schema& query_schema, const mutation& m, position_in_partition_view pos) {
+    const auto& s = *m.schema();
+    const bool reversed = query_schema.version() != s.version();
+    // The positions at or after `pos` in the query's order.
+    auto from = reversed
+            ? position_range(position_in_partition::before_all_clustered_rows(), position_in_partition(pos.reversed()))
+            : position_range(position_in_partition(pos), position_in_partition::after_all_clustered_rows());
+    auto range = position_range_to_clustering_range(from, s);
+    return m.sliced(range ? query::clustering_row_ranges{*range} : query::clustering_row_ranges{});
 }
 
 // `cmd` without the row, partition and tombstone limits. It keeps the
@@ -451,6 +469,16 @@ class frontier_oracle {
     const utils::chunked_vector<mutation>& _contents;
     // The number of the replica, for the trace.
     size_t _replica;
+    // Whether a reply may also equal a read of the covered contents from a
+    // memtable, instead of a read from the mutations. Readers differ in how
+    // they slice range tombstones. A memtable's reader emits a range
+    // tombstone which the slice leaves empty, as a change of the tombstone
+    // and a change back at the start of a clustering range. A read of the
+    // mutations emits none. The empty range tombstone makes a read enter its
+    // partition, which a digest and a mutation page show. A table emits such
+    // range tombstones depending on whether it reads a memtable or sstables,
+    // and on the direction of the read.
+    bool _memtable_too;
     tests::reader_concurrency_semaphore_wrapper& _semaphore;
     run_log& _log;
 
@@ -461,8 +489,13 @@ class frontier_oracle {
     // partition get a partition tombstone older than every write. It makes a
     // read enter the partition without changing its rows. See
     // check_data().
+    // With `memtable`, the contents come from a memtable. With
+    // `enter_partition`, the covered contents of that partition get the
+    // same tombstone as with `enter_stop_partition`. With `cut_start`, the
+    // covered contents of its partition lack what lies before its position.
     mutation_source covered_contents(const schema& query_schema, const query::read_frontier& frontier,
-            const std::vector<full_position>& skips, bool enter_stop_partition = false) const {
+            const std::vector<full_position>& skips, bool memtable, bool enter_stop_partition = false,
+            const partition_key* enter_partition = nullptr, const full_position* cut_start = nullptr) const {
         auto covered = make_lw_shared<utils::chunked_vector<mutation>>();
         for (const auto& m : _contents) {
             const auto after = [&] (const full_position& pos) {
@@ -482,8 +515,21 @@ class frontier_oracle {
             } else {
                 covered->push_back(m);
             }
+            if (enter_partition && m.key().equal(_schema, *enter_partition)) {
+                covered->back().partition().apply(tombstone(api::min_timestamp, gc_clock::time_point()));
+            }
+            if (cut_start && m.key().equal(_schema, cut_start->partition)) {
+                covered->back() = cut_from(query_schema, covered->back(), cut_start->position);
+            }
         }
-        return make_source(std::move(covered));
+        if (!memtable) {
+            return make_source(std::move(covered));
+        }
+        auto mt = make_lw_shared<replica::memtable>(_schema.shared_from_this());
+        for (const auto& m : *covered) {
+            mt->apply(m);
+        }
+        return mt->as_data_source();
     }
 
     // Checks the properties of the frontier of a reply to a read of `range`
@@ -536,12 +582,52 @@ class frontier_oracle {
         return true;
     }
 
+    // How a read of the covered contents treats the partition which the page
+    // starts inside, see database_table:
+    // - as_held: like the other partitions;
+    // - entered: the read enters the partition, like a page which a
+    //   reused querier reads on several shards;
+    // - cut: the partition lacks what lies before the page's start. A
+    //   memtable's reader then emits no empty range tombstone at the start,
+    //   like a reused querier which emitted it during the previous page.
+    enum class start_variant { as_held, entered, cut };
+
+    // The variants of a read of the covered contents, from a memtable or
+    // not, if the page starts inside a partition, and the replica reused a
+    // querier for it on several shards or not.
+    static std::vector<start_variant> start_variants(bool memtable, bool starts_inside_partition, bool on_several_shards) {
+        std::vector<start_variant> variants{start_variant::as_held};
+        if (starts_inside_partition && on_several_shards) {
+            variants.push_back(start_variant::entered);
+        }
+        if (starts_inside_partition && memtable) {
+            variants.push_back(start_variant::cut);
+        }
+        return variants;
+    }
+
+    // The partition which a page of `range` with `cmd` starts inside, and
+    // the position in it at which the page starts, if the page starts
+    // inside a partition. The position is the start of the partition's first
+    // clustering range.
+    static std::optional<full_position> page_start_of(const schema& query_schema, const query::read_command& cmd,
+            const dht::partition_range& range) {
+        const auto* pk = query_result_builder::start_partition_of(range);
+        if (!pk) {
+            return std::nullopt;
+        }
+        const auto& ranges = cmd.slice.row_ranges(query_schema, *pk);
+        return full_position(*pk, ranges.empty() ? position_in_partition::before_all_clustered_rows()
+                : position_in_partition::for_range_start(ranges.front()));
+    }
+
 public:
-    frontier_oracle(const schema& s, const utils::chunked_vector<mutation>& contents, size_t replica,
+    frontier_oracle(const schema& s, const utils::chunked_vector<mutation>& contents, size_t replica, bool memtable_too,
             tests::reader_concurrency_semaphore_wrapper& semaphore, run_log& log)
         : _schema(s)
         , _contents(contents)
         , _replica(replica)
+        , _memtable_too(memtable_too)
         , _semaphore(semaphore)
         , _log(log)
     { }
@@ -552,55 +638,105 @@ public:
     // page and digest. A data reply does not say where the read left
     // partitions at the per-partition limit, so that read keeps the
     // per-partition limit.
+    //
+    // With `reused_querier`, the replica reused a cached querier for the
+    // page. A page which a reused querier reads from a memtable may then not
+    // enter the partition which it starts inside, see database_table. With
+    // `on_several_shards` too, the replica read the page on several shards,
+    // so the page may also enter that partition.
     void check_data(const schema_ptr& query_schema, const query::read_command& cmd, query::result_options opts,
-            const dht::partition_range& range, const query::result& reply) {
+            const dht::partition_range& range, const query::result& reply, bool reused_querier = false, bool on_several_shards = false) {
         if (!check_frontier_shape(*query_schema, cmd, range, reply.frontier(), {}, reply.is_short_read())) {
             return;
         }
-        auto read_covered = [&] (bool enter_stop_partition) {
+        const auto page_start = reused_querier ? page_start_of(*query_schema, cmd, range) : std::nullopt;
+        auto read_covered = [&] (bool memtable, bool enter_stop_partition, start_variant start) {
             auto permit = _semaphore.make_permit();
             permit.set_max_result_size(query::max_result_size(query::result_memory_limiter::unlimited_result_size));
-            return tests::read_data_page(covered_contents(*query_schema, *reply.frontier(), {}, enter_stop_partition), query_schema,
-                    std::move(permit), without_page_limits(cmd), opts, {range}, {},
+            return tests::read_data_page(covered_contents(*query_schema, *reply.frontier(), {}, memtable, enter_stop_partition,
+                    start == start_variant::entered ? &page_start->partition : nullptr, start == start_variant::cut ? &*page_start : nullptr),
+                    query_schema, std::move(permit), without_page_limits(cmd), opts, {range}, {},
                     query::result_memory_accounter{query::result_memory_limiter::unlimited_result_size}, tombstone_gc_state::no_gc(), {}, nullptr).get();
         };
-        auto covered = read_covered(false);
-        // A page enters the partition which it stops in, because it stops
-        // after a fragment of the partition which reached its consumer. The
-        // digest covers the key of each partition which the page enters, also
-        // when the page has no row of it. The fragment can be a range
-        // tombstone change at the stop, which the covered contents lack. The
-        // read then enters the partition only with a tombstone which makes it
-        // enter.
-        if (reply.buf() == covered->buf() && reply.digest() != covered->digest() && reply.frontier()->stop) {
-            covered = read_covered(true);
+        decltype(read_covered(false, false, start_variant::as_held)) covered;
+        for (const bool memtable : {false, true}) {
+            if (memtable && !_memtable_too) {
+                break;
+            }
+            for (const auto start : start_variants(memtable, page_start.has_value(), on_several_shards)) {
+                covered = read_covered(memtable, false, start);
+                // A page enters the partition which it stops in, because it
+                // stops after a fragment of the partition which reached its
+                // consumer. The digest covers the key of each partition which
+                // the page enters, also when the page has no row of it. The
+                // fragment can be a range tombstone change at the stop, which
+                // the covered contents lack. The read then enters the
+                // partition only with a tombstone which makes it enter.
+                if (reply.buf() == covered->buf() && reply.digest() != covered->digest() && reply.frontier()->stop) {
+                    covered = read_covered(memtable, true, start);
+                }
+                if (reply.buf() == covered->buf() && reply.digest() == covered->digest()) {
+                    return;
+                }
+            }
         }
-        if (!(reply.buf() == covered->buf()) || reply.digest() != covered->digest()) {
-            _log.trace("  replica {} returns {}, with the frontier {}", _replica, reply.pretty_printer(query_schema, cmd.slice),
-                    describe(*query_schema, reply.frontier()));
-            _log.trace("  replica {} holds {} within the frontier", _replica, covered->pretty_printer(query_schema, cmd.slice));
-            _log.violation("A reply differs from a read of what its frontier covers");
-        }
+        _log.trace("  replica {} returns {}, with the frontier {}", _replica, reply.pretty_printer(query_schema, cmd.slice),
+                describe(*query_schema, reply.frontier()));
+        _log.trace("  replica {} holds {} within the frontier", _replica, covered->pretty_printer(query_schema, cmd.slice));
+        _log.violation("A reply differs from a read of what its frontier covers");
     }
 
     // Like check_data(), for a mutation page. The covered contents
-    // end at the reply's skips, so the read has no limits.
+    // end at the reply's skips, so the read has no limits. With
+    // `reused_querier`, the reply may also equal a read from a memtable of
+    // the covered contents without what lies before the page's start, see
+    // check_data(). With `on_several_shards` too, the reply may also have
+    // the partition which it starts inside, empty, first.
     void check_mutations(const schema_ptr& query_schema, const query::read_command& cmd, const dht::partition_range& range,
-            const reconcilable_result& reply) {
+            const reconcilable_result& reply, bool reused_querier = false, bool on_several_shards = false) {
         const auto skips = skips_of(reply);
         if (!check_frontier_shape(*query_schema, cmd, range, reply.frontier(), skips, reply.is_short_read())) {
             return;
         }
-        auto permit = _semaphore.make_permit();
-        permit.set_max_result_size(query::max_result_size(query::result_memory_limiter::unlimited_result_size));
-        auto covered = tests::read_mutation_page(covered_contents(*query_schema, *reply.frontier(), skips), query_schema, std::move(permit),
-                without_limits(cmd), range, {}, query::result_memory_accounter{query::result_memory_limiter::unlimited_result_size},
-                tombstone_gc_state::no_gc(), {}, nullptr).get();
-        if (!(reply == covered)) {
-            _log.trace("  replica {} returns {}", _replica, reply.pretty_printer(query_schema));
-            _log.trace("  replica {} holds {} within the frontier", _replica, covered.pretty_printer(query_schema));
-            _log.violation("A reply differs from a read of what its frontier covers");
+        const auto page_start = reused_querier ? page_start_of(*query_schema, cmd, range) : std::nullopt;
+        auto read_covered = [&] (bool memtable, bool cut_start = false) {
+            auto permit = _semaphore.make_permit();
+            permit.set_max_result_size(query::max_result_size(query::result_memory_limiter::unlimited_result_size));
+            return tests::read_mutation_page(covered_contents(*query_schema, *reply.frontier(), skips, memtable, false, nullptr,
+                    cut_start ? &*page_start : nullptr), query_schema, std::move(permit),
+                    without_limits(cmd), range, {}, query::result_memory_accounter{query::result_memory_limiter::unlimited_result_size},
+                    tombstone_gc_state::no_gc(), {}, nullptr).get();
+        };
+        const auto* start_partition = page_start && on_several_shards ? &page_start->partition : nullptr;
+        const auto matches = [&] (const reconcilable_result& covered) {
+            if (reply == covered) {
+                return true;
+            }
+            const auto& partitions = reply.partitions();
+            return start_partition && !partitions.empty() && partitions.front().row_count() == 0
+                    && partitions.front().mut().key().equal(*query_schema, *start_partition)
+                    && partitions.front().mut().unfreeze(query_schema).partition().empty()
+                    && std::ranges::equal(partitions | std::views::drop(1), covered.partitions());
+        };
+        auto covered = read_covered(false);
+        if (matches(covered)) {
+            return;
         }
+        if (_memtable_too) {
+            covered = read_covered(true);
+            if (matches(covered)) {
+                return;
+            }
+            if (page_start) {
+                covered = read_covered(true, true);
+                if (matches(covered)) {
+                    return;
+                }
+            }
+        }
+        _log.trace("  replica {} returns {}", _replica, reply.pretty_printer(query_schema));
+        _log.trace("  replica {} holds {} within the frontier", _replica, covered.pretty_printer(query_schema));
+        _log.violation("A reply differs from a read of what its frontier covers");
     }
 };
 
@@ -746,7 +882,7 @@ class coordinator {
     }
 
     frontier_oracle oracle(size_t replica) {
-        return frontier_oracle(*_schema, *_contents[replica], replica, _semaphore, _log);
+        return frontier_oracle(*_schema, *_contents[replica], replica, false, _semaphore, _log);
     }
 
     // Checks that `result`, which the coordinator returns for a read of one
@@ -1711,6 +1847,364 @@ std::string statement_of(read_model::select_query q, std::string_view ks, std::s
     return read_model::to_cql(q, ks, cf);
 }
 
+// A bound on the number of pages of a query of `h`. Each page returns a row
+// or moves past a fragment of the replicas' mutations, so the number of
+// fragments bounds the number of pages. The bound is a generous upper bound
+// on the number of fragments: each write adds at most two, and each
+// partition at most three.
+size_t max_pages_of(const read_model::history& h) {
+    std::set<int32_t> pks;
+    for (const auto& op : h) {
+        pks.insert(pk_of(op));
+    }
+    return 2 * (2 * h.size() + 3 * pks.size()) + 10;
+}
+
+// `inner` with the option always_return_static_content set on its read
+// command. CQL cannot ask for static content, so the option is set on the
+// read command, as by a caller of storage_proxy which asks for it.
+service::pager::query_function asking_for_static_content(service::pager::query_function inner) {
+    return [inner = std::move(inner)] (service::storage_proxy& proxy, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, auto&&... args) {
+        cmd->slice.options.set<query::partition_slice::option::always_return_static_content>();
+        return inner(proxy, std::move(query_schema), std::move(cmd), std::forward<decltype(args)>(args)...);
+    };
+}
+
+// A prepared statement of a query, and the names of its bound values.
+struct prepared_select {
+    ::shared_ptr<cql3::statements::select_statement> statement;
+    std::vector<lw_shared_ptr<cql3::column_specification>> bound_names;
+};
+
+// Prepares the statement of statement_of() for `q`.
+prepared_select prepare_select(cql_test_env& env, const read_model::select_query& q, std::string_view ks, std::string_view cf) {
+    auto id = env.prepare(statement_of(q, ks, cf)).get();
+    auto prepared = env.local_qp().get_prepared(id);
+    if (!prepared) {
+        throw std::runtime_error(fmt::format("The statement of {} is not prepared", q));
+    }
+    return {dynamic_pointer_cast<cql3::statements::select_statement>(prepared->statement), prepared->bound_names};
+}
+
+// The message of `ex`, a failure of page `page`, and whether it is an
+// internal error. An internal error carries a backtrace, whose addresses
+// depend on the build. The kind of a failure must not, so the message omits
+// the backtrace.
+std::pair<std::string, bool> describe_page_failure(std::exception_ptr ex, size_t page) {
+    auto what = fmt::format("{}", ex);
+    const auto backtrace = what.find(" Backtrace:");
+    if (backtrace != std::string::npos) {
+        what.replace(backtrace, std::string::npos, ")");
+    }
+    return {fmt::format("Page {} failed: {}", page, what), backtrace != std::string::npos};
+}
+
+// The pages of `o`, with their traces, for a report.
+std::string describe_pages(const outcome& o) {
+    std::string out;
+    for (size_t i = 0; i < o.pages.size(); ++i) {
+        out += fmt::format("Page {}: {}\n", i, o.pages[i].rows);
+        for (const auto& line : o.pages[i].trace) {
+            out += fmt::format("  {}\n", line);
+        }
+    }
+    return out;
+}
+
+// The querier lookups of all shards' querier caches so far, and the ones
+// which reused a querier.
+std::pair<uint64_t, uint64_t> querier_lookups_of(sharded<replica::database>& db) {
+    return map_reduce(std::views::iota(0u, smp::count), [&db] (unsigned shard) {
+        return db.invoke_on(shard, [] (replica::database& local_db) {
+            const auto& stats = local_db.get_querier_cache_stats();
+            return std::pair<uint64_t, uint64_t>(stats.lookups, stats.lookups - stats.misses - stats.drops);
+        });
+    }, std::pair<uint64_t, uint64_t>(), [] (std::pair<uint64_t, uint64_t> a, std::pair<uint64_t, uint64_t> b) {
+        return std::pair(a.first + b.first, a.second + b.second);
+    }).get();
+}
+
+// The shard of the node of `env` which owns `token` of table `s`, with vnodes
+// or with tablets.
+unsigned shard_of_token(cql_test_env& env, const schema& s, dht::token token) {
+    return env.local_db().find_column_family(s.id()).get_effective_replication_map()->get_sharder(s).shard_for_reads(token);
+}
+
+// The coordinator of the reads of a database_table. Its only replica is the
+// node of the cql_test_env, which it reads from like
+// storage_proxy::query_result_local() and
+// storage_proxy::query_mutations_locally(). Its query() replaces
+// storage_proxy::query_result().
+class database_coordinator {
+    cql_test_env& _env;
+    schema_ptr _schema;
+    const utils::chunked_vector<mutation>& _contents;
+    const database_read_options& _opts;
+    tests::reader_concurrency_semaphore_wrapper _semaphore;
+    run_log _log;
+    // The exponents of the limits of the reconciliations of the current read,
+    // the largest row limit of their rounds, and the largest exponents which
+    // they suggest, like storage_proxy::query_singular().
+    service::reconciliation_limit_exponents _limit_exponents;
+    uint64_t _row_limit_cap = query::max_rows;
+    service::suggested_reconciliation_limit_exponents _suggested_limit_exponents;
+
+    // More rounds than a reconciliation of one replica needs.
+    static constexpr size_t max_reconciliation_rounds = 100;
+
+    frontier_oracle oracle() {
+        return frontier_oracle(*_schema, _contents, 0, true, _semaphore, _log);
+    }
+
+    // The shard which owns all of `range`, if one does. Like
+    // storage_proxy::query_result_local() and query_mutations_locally(),
+    // the replica reads such a range on that shard, and other ranges on all
+    // shards. With tablets, every range which a scan reads lies in one
+    // tablet, so one shard owns it.
+    std::optional<shard_id> single_shard_of(const schema& s, const dht::partition_range& range) const {
+        const auto erm = _env.local_db().find_column_family(s.id()).get_effective_replication_map();
+        return dht::is_single_shard(erm->get_sharder(s), s, range);
+    }
+
+    // `cmd` as the replica executes it for a read with `opts`, like
+    // storage_proxy::query_result_local().
+    static query::read_command with_options(const query::read_command& cmd, query::result_options opts) {
+        auto with_opts = cmd;
+        with_opts.slice.options.set_if<query::partition_slice::option::with_digest>(opts.request != query::result_request::only_result);
+        return with_opts;
+    }
+
+    // Reads a mutation page of `range`, and checks it.
+    foreign_ptr<lw_shared_ptr<reconcilable_result>> read_mutations(const schema_ptr& query_schema, const query::read_command& cmd,
+            const dht::partition_range& range) {
+        const auto reused_before = querier_lookups_of(_env.db()).second;
+        const auto shard = single_shard_of(*query_schema, range);
+        foreign_ptr<lw_shared_ptr<reconcilable_result>> reply;
+        if (shard) {
+            reply = _env.db().invoke_on(*shard, [gs = global_schema_ptr(query_schema), &cmd, &range] (replica::database& db)
+                    -> future<foreign_ptr<lw_shared_ptr<reconcilable_result>>> {
+                auto [result, hit_rate] = co_await db.query_mutations(co_await gs.get(db::no_timeout), cmd, range, nullptr, db::no_timeout);
+                co_return make_foreign(make_lw_shared<reconcilable_result>(std::move(result)));
+            }).get();
+        } else {
+            reply = std::get<0>(replica::query_mutations_on_all_shards(_env.db(), query_schema, cmd, {range}, nullptr, db::no_timeout).get());
+        }
+        _log.trace("  mutations: {} partitions, {} rows, {}, frontier {}", reply->partitions().size(), reply->row_count(), describe(reply->is_short_read()),
+                describe(*query_schema, *reply));
+        oracle().check_mutations(query_schema, cmd, range, *reply, querier_lookups_of(_env.db()).second > reused_before, !shard);
+        return reply;
+    }
+
+    // Reads a data or digest page of `range` with `opts`, and checks it.
+    foreign_ptr<lw_shared_ptr<query::result>> read_data(const schema_ptr& query_schema, const query::read_command& coordinator_cmd,
+            query::result_options opts, const dht::partition_range& range) {
+        const auto cmd = with_options(coordinator_cmd, opts);
+        const auto reused_before = querier_lookups_of(_env.db()).second;
+        const auto shard = single_shard_of(*query_schema, range);
+        foreign_ptr<lw_shared_ptr<query::result>> reply;
+        if (shard) {
+            reply = _env.db().invoke_on(*shard, [gs = global_schema_ptr(query_schema), &cmd, &range, opts] (replica::database& db)
+                    -> future<foreign_ptr<lw_shared_ptr<query::result>>> {
+                auto [result, hit_rate] = co_await db.query(co_await gs.get(db::no_timeout), cmd, opts, {range}, nullptr, db::no_timeout);
+                co_return make_foreign(std::move(result));
+            }).get();
+        } else if (!_opts.scan_mutations) {
+            reply = std::get<0>(replica::query_data_on_all_shards(_env.db(), query_schema, cmd, {range}, opts, nullptr, db::no_timeout).get());
+        } else {
+            // Like storage_proxy::query_nonsingular_data_locally().
+            auto mutations = read_mutations(query_schema, cmd, range);
+            auto data = to_data_query_result(*mutations, query_schema, cmd.slice, cmd.get_row_limit(), cmd.partition_limit, opts).get();
+            if (auto frontier = mutations->frontier()) {
+                data.set_frontier(std::move(frontier));
+            }
+            reply = make_foreign(make_lw_shared<query::result>(std::move(data)));
+        }
+        if (opts.request == query::result_request::only_digest) {
+            _log.trace("  digest: {}, {}", describe(reply->is_short_read()), describe_position(*query_schema, *reply));
+        } else {
+            _log.trace("  data: {} rows, {}, {}", reply->row_count().value_or(0), describe(reply->is_short_read()),
+                    describe_position(*query_schema, *reply));
+        }
+        oracle().check_data(query_schema, cmd, opts, range, *reply, querier_lookups_of(_env.db()).second > reused_before, !shard);
+        return reply;
+    }
+
+    // Reconciles the mutation pages of `range` from the replica, like
+    // abstract_read_executor::reconcile_by_frontiers(). A reconciliation of
+    // one replica ends after its first round, unless the replica's reply
+    // leaves the page undecided.
+    foreign_ptr<lw_shared_ptr<query::result>> reconcile(const schema_ptr& query_schema, lw_shared_ptr<query::read_command> cmd,
+            const dht::partition_range& range) {
+        const auto& s = *query_schema;
+        _log.trace("  reconciling, limit exponents {}/{}, row limit cap {}", _limit_exponents.partition_row_limit, _limit_exponents.row_limit,
+                _row_limit_cap);
+        service::frontier_reconciliation reconciliation(query_schema, cmd, range, _limit_exponents, _row_limit_cap);
+        for (size_t round = 1; round <= max_reconciliation_rounds; ++round) {
+            const auto& round_cmd = *reconciliation.round_command();
+            const auto& round_range = reconciliation.round_range();
+            _log.trace("  round {}: range {}, row limit {}, slice {}", round, describe(s, round_range), round_cmd.get_row_limit(), round_cmd.slice);
+            auto reply = read_mutations(query_schema, round_cmd, round_range);
+            std::vector<service::mutation_page_reply> replies;
+            replies.push_back({replica_id(0), make_foreign(make_lw_shared<reconcilable_result>(through_the_wire(round_cmd, *reply)))});
+            auto page = reconciliation.add_round(std::move(replies)).get();
+            if (page) {
+                if (std::ranges::any_of(page->repair_diffs | std::views::values, [] (const auto& diffs) {
+                    return std::ranges::any_of(diffs | std::views::values, [] (const auto& diff) { return bool(diff); });
+                })) {
+                    _log.violation("A reconciliation of one replica repairs it");
+                }
+                _log.trace("  round {}: accepted {} rows, {}, cursor {}", round, page->result.row_count().value_or(0),
+                        describe(page->result.is_short_read()), describe(s, page->result.last_position()));
+                _suggested_limit_exponents.merge(reconciliation.suggested_limit_exponents());
+                return make_foreign(make_lw_shared<query::result>(std::move(page->result)));
+            }
+        }
+        throw std::runtime_error(fmt::format("The reconciliation did not end after {} rounds", max_reconciliation_rounds));
+    }
+
+    // Reads `range` from the replica, like abstract_read_executor::execute()
+    // with one replica.
+    foreign_ptr<lw_shared_ptr<query::result>> read_range(const schema_ptr& query_schema, lw_shared_ptr<query::read_command> cmd,
+            const dht::partition_range& range) {
+        const auto& s = *query_schema;
+        _log.trace("range {}", describe(s, range));
+        const auto opts = _opts.with_digest
+                ? query::result_options{query::result_request::result_and_digest, query::digest_algorithm::xxHash_v2}
+                : query::result_options::only_result();
+        auto reply = read_data(query_schema, *cmd, opts, range);
+        if (_opts.extra_reads) {
+            auto stateless = *cmd;
+            stateless.query_uuid = query_id::create_null_id();
+            read_data(query_schema, stateless, query::result_options::only_digest(query::digest_algorithm::xxHash_v2), range);
+            read_mutations(query_schema, stateless, range);
+        }
+        service::foreground_reply_collector replies(query_schema, 1);
+        replies.add_wait_targets(1);
+        auto decision = replies.has_cl().then([&] (exceptions::coordinator_result<service::digest_read_result> cl_result) {
+            return service::decide_digest_page(s, *cmd, std::move(cl_result).value(), replies, true, true);
+        });
+        // The coordinator receives the reply from another node.
+        replies.add_data(make_foreign(make_lw_shared<query::result>(through_the_wire(*cmd, *reply))));
+        auto page = decision.get();
+        if (auto* accepted = std::get_if<service::accepted_digest_page>(&page)) {
+            _log.trace("  accepted, cursor {}", describe(s, accepted->result->last_position()));
+            return std::move(accepted->result);
+        }
+        _log.trace("  the data reply is not enough");
+        return reconcile(query_schema, std::move(cmd), range);
+    }
+
+    service::storage_proxy_coordinator_query_result finish(const schema& s, const query::read_command& cmd, foreign_ptr<lw_shared_ptr<query::result>> result) {
+        result->ensure_counts();
+        _log.trace("result: {} partitions, {} rows, {}, cursor {}", *result->partition_count(), *result->row_count(), describe(result->is_short_read()),
+                describe(s, result->last_position()));
+        return service::make_non_serial_read_result(std::move(result), cmd, _suggested_limit_exponents);
+    }
+
+    // Like storage_proxy::do_query(), query_singular() and
+    // query_partition_key_range() with one replica.
+    query_result do_query(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, dht::partition_range_vector ranges) {
+        const auto& slice = cmd->slice;
+        if (ranges.empty() || (slice.default_row_ranges().empty() && !slice.get_specific_ranges())) {
+            _log.trace("nothing to read");
+            return service::storage_proxy_coordinator_query_result(make_foreign(make_lw_shared<query::result>()));
+        }
+        if (_opts.page_size_in_bytes) {
+            const auto configured = cmd->max_result_size.value();
+            cmd->max_result_size = query::max_result_size(configured.soft_limit, configured.hard_limit, *_opts.page_size_in_bytes);
+        }
+        if (_opts.tombstone_limit) {
+            cmd->tombstone_limit = *_opts.tombstone_limit;
+        }
+        service::prepare_non_serial_read(*cmd, true);
+        _log.trace("command: row limit {}, partition limit {}, {}, slice {}", cmd->get_row_limit(), cmd->partition_limit,
+                slice.options.contains<query::partition_slice::option::allow_short_read>() ? "short reads allowed" : "no short reads", slice);
+        if (query::is_single_partition(ranges.front())) {
+            query::result_merger merger(cmd->get_row_limit(), cmd->partition_limit);
+            for (const auto& range : ranges) {
+                merger(read_range(query_schema, cmd, range));
+            }
+            return finish(*query_schema, *cmd, merger.get());
+        }
+        // Like query_partition_key_range(), split the ranges at the
+        // boundaries of the vnodes or tablets, and read them in rounds of
+        // growing concurrency, with the remaining limits, like
+        // query_partition_key_range_concurrent(). With vnodes, a round
+        // merges its contiguous ranges, because the node owns all of them.
+        const auto erm = _env.local_db().find_column_family(_schema->id()).get_effective_replication_map();
+        const auto& strategy = erm->get_replication_strategy();
+        query_ranges_to_vnodes_generator ranges_to_vnodes(erm->make_splitter(), query_schema, std::move(ranges),
+                !strategy.natural_endpoints_depend_on_token());
+        const auto row_limit = cmd->get_row_limit();
+        const auto partition_limit = cmd->partition_limit;
+        auto remaining_rows = row_limit;
+        auto remaining_partitions = partition_limit;
+        std::vector<foreign_ptr<lw_shared_ptr<query::result>>> results;
+        size_t concurrency = 1;
+        for (;;) {
+            auto round = ranges_to_vnodes(concurrency);
+            concurrency = std::max(size_t(1), round.size());
+            if (!strategy.uses_tablets()) {
+                round = merge_contiguous(*query_schema, std::move(round));
+            }
+            query::result_merger round_merger(cmd->get_row_limit(), cmd->partition_limit);
+            for (const auto& range : round) {
+                round_merger(read_range(query_schema, cmd, range));
+            }
+            auto result = round_merger.get();
+            result->ensure_counts();
+            remaining_rows -= result->row_count().value();
+            _row_limit_cap -= std::min(_row_limit_cap, result->row_count().value());
+            remaining_partitions -= result->partition_count().value();
+            // Like storage_proxy, stop after a short round: the merger drops
+            // the results after a short one.
+            const bool short_read = bool(result->is_short_read());
+            results.push_back(std::move(result));
+            if (ranges_to_vnodes.empty() || !remaining_rows || !remaining_partitions || short_read) {
+                break;
+            }
+            cmd->set_row_limit(remaining_rows);
+            cmd->partition_limit = remaining_partitions;
+            concurrency *= 2;
+        }
+        query::result_merger merger(row_limit, partition_limit);
+        for (auto& r : results) {
+            merger(std::move(r));
+        }
+        return finish(*query_schema, *cmd, merger.get());
+    }
+
+public:
+    database_coordinator(cql_test_env& env, schema_ptr s, const utils::chunked_vector<mutation>& contents, const database_read_options& opts)
+        : _env(env)
+        , _schema(std::move(s))
+        , _contents(contents)
+        , _opts(opts)
+    { }
+
+    // `limit_exponents` and `row_limit_cap` are the exponents of the limits
+    // of the reconciliations and the largest row limit of their rounds, from
+    // storage_proxy_coordinator_query_options.
+    future<query_result> query(schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, dht::partition_range_vector ranges,
+            service::reconciliation_limit_exponents limit_exponents, uint64_t row_limit_cap) {
+        return seastar::async([this, query_schema = std::move(query_schema), cmd = std::move(cmd), ranges = std::move(ranges), limit_exponents,
+                row_limit_cap] () mutable {
+            _limit_exponents = limit_exponents;
+            _row_limit_cap = row_limit_cap;
+            _suggested_limit_exponents = {};
+            return do_query(std::move(query_schema), std::move(cmd), std::move(ranges));
+        });
+    }
+
+    std::vector<std::string> take_trace() {
+        return _log.take_trace();
+    }
+
+    std::vector<std::string> take_violations() {
+        return _log.take_violations();
+    }
+};
+
 } // anonymous namespace
 
 read_model::history complete_history(const placed_history& h) {
@@ -1854,12 +2348,7 @@ std::string report(const read_case& c, const outcome& o, const std::vector<answe
         out += fmt::format("The cluster upgraded at page {}, which got the paging state: {}\n", *o.upgraded_page,
                 o.upgrade_state ? describe(*read_model::make_schema(), *o.upgrade_state) : "none");
     }
-    for (size_t i = 0; i < o.pages.size(); ++i) {
-        out += fmt::format("Page {}: {}\n", i, o.pages[i].rows);
-        for (const auto& line : o.pages[i].trace) {
-            out += fmt::format("  {}\n", line);
-        }
-    }
+    out += describe_pages(o);
     out += fmt::format("Repair mutations: {}", o.repair_mutations);
     return out;
 }
@@ -1941,15 +2430,7 @@ outcome harness::run(const read_case& c) {
         }
         contents.push_back(make_lw_shared(read_model::to_mutations(s, part, query_time)));
     }
-    // Each page returns a row or moves past a fragment of the replicas'
-    // mutations, so the number of fragments bounds the number of pages.
-    // max_pages is a generous upper bound on the number of fragments: each
-    // write adds at most two, and each partition at most three.
-    std::set<int32_t> pks;
-    for (const auto& w : h) {
-        pks.insert(pk_of(w.op));
-    }
-    const size_t max_pages = 2 * (2 * h.size() + 3 * pks.size()) + 10;
+    const size_t max_pages = max_pages_of(complete_history(h));
 
     coordinator coord(s, std::move(contents), read_model::to_mutations(s, complete_history(h), query_time), query_time, opts,
             bounds_of(h), !q.filter.empty());
@@ -1971,23 +2452,10 @@ outcome harness::run(const read_case& c) {
         return coord.query(std::move(query_schema), std::move(cmd), std::move(ranges), query_options.reconciliation_exponents,
                 query_options.reconciliation_row_limit_cap);
     };
-    // The statement cannot ask for static content, so the option is set on
-    // its read command, as by a caller of storage_proxy which asks for it.
     if (q.static_content) {
-        query_function = [inner = std::move(query_function)] (service::storage_proxy& proxy, schema_ptr query_schema,
-                lw_shared_ptr<query::read_command> cmd, auto&&... args) {
-            cmd->slice.options.set<query::partition_slice::option::always_return_static_content>();
-            return inner(proxy, std::move(query_schema), std::move(cmd), std::forward<decltype(args)>(args)...);
-        };
+        query_function = asking_for_static_content(std::move(query_function));
     }
-
-    auto id = _env.prepare(statement_of(q, _ks, _cf)).get();
-    auto prepared = _env.local_qp().get_prepared(id);
-    if (!prepared) {
-        throw std::runtime_error(fmt::format("The statement of {} is not prepared", q));
-    }
-    auto stmt = dynamic_pointer_cast<cql3::statements::select_statement>(prepared->statement);
-    auto bound_names = prepared->bound_names;
+    auto [stmt, bound_names] = prepare_select(_env, q, _ks, _cf);
 
     // An internal error of the production code fails the page, like in a
     // node which does not abort on internal errors. cql_test_env aborts on
@@ -2059,19 +2527,12 @@ outcome harness::run(const read_case& c) {
             }
             p.trace = take_trace();
             o.pages.push_back(std::move(p));
-            // An internal error carries a backtrace, whose addresses depend
-            // on the build. The kind of a failure must not.
-            auto what = fmt::format("{}", std::current_exception());
-            const auto backtrace = what.find(" Backtrace:");
-            if (backtrace != std::string::npos) {
-                what.replace(backtrace, std::string::npos, ")");
-            }
-            auto error = fmt::format("Page {} failed: {}", o.pages.size() - 1, what);
-            if (!read_frontiers && what.find(page_without_partition_or_cursor) != std::string::npos) {
+            auto [error, internal_error] = describe_page_failure(std::current_exception(), o.pages.size() - 1);
+            if (!read_frontiers && error.find(page_without_partition_or_cursor) != std::string::npos) {
                 o.allowed_error = std::move(error);
             } else {
                 o.error = std::move(error);
-                o.internal_error = backtrace != std::string::npos;
+                o.internal_error = internal_error;
             }
             break;
         }
@@ -2292,6 +2753,135 @@ read_case harness::shrink(read_case c) {
     return c;
 }
 
+database_table::database_table(cql_test_env& env, std::string_view ks, std::string_view cf, read_model::history h, bool flush)
+    : _env(env)
+    , _ks(ks)
+    , _cf(cf)
+    , _history(std::move(h))
+    , _flushed(flush)
+{
+    read_model::validate(_history);
+    _env.execute_cql(read_model::create_table_statement(ks, cf)).get();
+    auto s = schema();
+    // Values with a TTL expire relative to this time. The queries read a
+    // little later.
+    const auto query_time = gc_clock::now();
+    _contents = read_model::to_mutations(s, _history, query_time);
+    // The table holds the expired values as dead cells. A read with a digest
+    // makes the memtables and the row cache keep the hash of each cell. A
+    // read which expires the cell then keeps the cell's old hash, see
+    // row::compact_and_expire(). Its digest then differs from the digest of
+    // a read of a new copy of the cell. This makes the digests of replicas
+    // differ spuriously, and only replicas whose reads expire cells.
+    auto can_gc = never_gc;
+    for (auto& m : _contents) {
+        m.partition().static_row().maybe_create().compact_and_expire(*s, column_kind::static_column, row_tombstone(), query_time, can_gc,
+                gc_clock::time_point::min());
+        for (auto& r : m.partition().clustered_rows()) {
+            r.row().cells().compact_and_expire(*s, column_kind::regular_column, row_tombstone(), query_time, can_gc, gc_clock::time_point::min());
+        }
+    }
+    for (const auto& m : _contents) {
+        smp::submit_to(shard_of_token(_env, *s, m.decorated_key().token()), [&env, gs = global_schema_ptr(s), fm = freeze(m)] () -> future<> {
+            co_await env.local_db().apply(co_await gs.get(db::no_timeout), fm, {}, db::commitlog_force_sync::no, db::no_timeout);
+        }).get();
+    }
+    if (flush) {
+        replica::database::flush_table_on_all_shards(_env.db(), s->id()).get();
+    }
+}
+
+schema_ptr database_table::schema() const {
+    return _env.local_db().find_schema(sstring(_ks), sstring(_cf));
+}
+
+outcome database_table::run(const read_model::select_query& q, const database_read_options& opts) {
+    if (q.static_content && opts.page_size != 0) {
+        throw std::invalid_argument("A read which asks for static content must be unpaged");
+    }
+    auto s = schema();
+    const size_t max_pages = max_pages_of(_history);
+    database_coordinator coord(_env, s, _contents, opts);
+    // The number of reads for the current page, see harness::run().
+    size_t reads = 0;
+    service::pager::query_function query_function = [&coord, &reads, max_pages] (service::storage_proxy&, schema_ptr query_schema,
+            lw_shared_ptr<query::read_command> cmd, dht::partition_range_vector&& ranges, db::consistency_level,
+            service::storage_proxy_coordinator_query_options query_options, std::optional<service::cas_shard>) {
+        if (++reads > max_pages) {
+            return make_exception_future<query_result>(std::runtime_error(fmt::format("The statement read more than {} pages internally", max_pages)));
+        }
+        return coord.query(std::move(query_schema), std::move(cmd), std::move(ranges), query_options.reconciliation_exponents,
+                query_options.reconciliation_row_limit_cap);
+    };
+    if (q.static_content) {
+        query_function = asking_for_static_content(std::move(query_function));
+    }
+    auto [stmt, bound_names] = prepare_select(_env, q, _ks, _cf);
+
+    // See harness::run().
+    const bool abort_on_internal_error = set_abort_on_internal_error(false);
+    auto restore_abort_on_internal_error = defer([abort_on_internal_error] () noexcept {
+        set_abort_on_internal_error(abort_on_internal_error);
+    });
+
+    const auto lookups_before = querier_lookups_of(_env.db());
+    outcome o;
+    // The serialized paging states of the pages so far, see harness::run().
+    std::set<bytes> seen_states;
+    lw_shared_ptr<const service::pager::paging_state> state;
+    for (;;) {
+        if (o.pages.size() == max_pages) {
+            o.error = fmt::format("The client stopped after {} pages", max_pages);
+            break;
+        }
+        auto options = std::make_unique<cql3::query_options>(db::consistency_level::ONE, cql3::raw_value_vector_with_unset(),
+                cql3::query_options::specific_options{opts.page_size, state, db::consistency_level::SERIAL, api::new_timestamp(),
+                        service::node_local_only::no});
+        options->prepare(bound_names);
+        service::query_state query_state(_env.local_client_state(), empty_service_permit());
+        page p;
+        reads = 0;
+        try {
+            auto msg = stmt->execute_with_query_function(_env.local_qp(), query_state, *options, &query_function).get();
+            msg = cql_transport::messages::propagate_exception_as_future(std::move(msg)).get();
+            p.rows = rows_of(msg);
+            if (auto next = paging_state_of(msg)) {
+                // A client receives the paging state serialized.
+                p.state = service::pager::paging_state::deserialize(next->serialize());
+            }
+        } catch (...) {
+            p.trace = coord.take_trace();
+            o.pages.push_back(std::move(p));
+            std::tie(o.error, o.internal_error) = describe_page_failure(std::current_exception(), o.pages.size() - 1);
+            break;
+        }
+        p.trace = coord.take_trace();
+        p.trace.push_back(p.state ? fmt::format("paging state: {}", describe(*s, *p.state)) : "exhausted");
+        o.rows.insert(o.rows.end(), p.rows.begin(), p.rows.end());
+        state = p.state;
+        o.pages.push_back(std::move(p));
+        if (!state) {
+            break;
+        }
+        if (!seen_states.insert(*state->serialize()).second) {
+            o.error = fmt::format("Page {} repeats the paging state of an earlier page: {}", o.pages.size() - 1, describe(*s, *state));
+            break;
+        }
+    }
+    const auto lookups_after = querier_lookups_of(_env.db());
+    o.querier_lookups = lookups_after.first - lookups_before.first;
+    o.reused_queriers = lookups_after.second - lookups_before.second;
+    o.coordinator_violations = coord.take_violations();
+    return o;
+}
+
+std::string database_table::report(const read_model::select_query& q, const database_read_options& opts, const outcome& o,
+        const std::vector<answer_row>& expected, const std::vector<std::string>& violations) const {
+    return fmt::format("{}\n{}\nFlushed: {}\n{},\n{}\n{}\nExpected: {}\nActual:   {}\n{}Querier lookups: {}, reused: {}",
+            fmt::join(violations, "\n"), read_model::describe(_history), _flushed, q, opts, statement_of(q, "ks", "cf"), expected, o.rows,
+            describe_pages(o), o.querier_lookups, o.reused_queriers);
+}
+
 } // namespace tests::paged_read
 
 auto fmt::formatter<tests::paged_read::read_options>::format(const tests::paged_read::read_options& o, fmt::format_context& ctx) const
@@ -2354,4 +2944,25 @@ auto fmt::formatter<tests::paged_read::read_options>::format(const tests::paged_
         fields.push_back(fmt::format(".upgrade_at_page = {}", *o.upgrade_at_page));
     }
     return fmt::format_to(ctx.out(), "read_options{{{}}}", fmt::join(fields, ", "));
+}
+
+auto fmt::formatter<tests::paged_read::database_read_options>::format(const tests::paged_read::database_read_options& o, fmt::format_context& ctx) const
+        -> decltype(ctx.out()) {
+    std::vector<std::string> fields{fmt::format(".page_size = {}", o.page_size)};
+    if (o.page_size_in_bytes) {
+        fields.push_back(fmt::format(".page_size_in_bytes = {}", *o.page_size_in_bytes));
+    }
+    if (o.tombstone_limit) {
+        fields.push_back(fmt::format(".tombstone_limit = {}", *o.tombstone_limit));
+    }
+    if (o.scan_mutations) {
+        fields.push_back(".scan_mutations = true");
+    }
+    if (o.with_digest) {
+        fields.push_back(".with_digest = true");
+    }
+    if (o.extra_reads) {
+        fields.push_back(".extra_reads = true");
+    }
+    return fmt::format_to(ctx.out(), "database_read_options{{{}}}", fmt::join(fields, ", "));
 }

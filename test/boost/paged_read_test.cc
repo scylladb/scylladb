@@ -20,6 +20,7 @@
 #include <fmt/ranges.h>
 #include <seastar/testing/thread_test_case.hh>
 
+#include "build_mode.hh"
 #include "db/config.hh"
 #include "db/extensions.hh"
 #include "service/read_page_resolution.hh"
@@ -46,15 +47,22 @@ cql_test_config config_with_tombstone_gc_extension() {
     return cql_test_config(seastar::make_shared<db::config>(ext));
 }
 
-// Creates a keyspace and a table of the read model, and runs `f` with a
-// harness of the table.
-void with_harness(std::function<void(harness&)> f) {
+// Creates a keyspace, and runs `f` with the environment.
+void with_keyspace(std::function<void(cql_test_env&)> f) {
     do_with_cql_env_thread([f = std::move(f)] (cql_test_env& env) {
         env.execute_cql(fmt::format("CREATE KEYSPACE {} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}"
                 " AND tablets = {{'enabled': 'false'}}", keyspace)).get();
+        f(env);
+    }, config_with_tombstone_gc_extension()).get();
+}
+
+// Creates a keyspace and a table of the read model, and runs `f` with a
+// harness of the table.
+void with_harness(std::function<void(harness&)> f) {
+    with_keyspace([f = std::move(f)] (cql_test_env& env) {
         harness h(env, keyspace, "cf");
         f(h);
-    }, config_with_tombstone_gc_extension()).get();
+    });
 }
 
 // Runs `c`, and reports a test error for the properties which the run
@@ -1584,6 +1592,100 @@ SEASTAR_THREAD_TEST_CASE(test_general) {
         testlog.info("The runs with a querier cache reused {} cached queriers", reused_queriers);
         // A hundred runs make many reads with a querier cache, and some of
         // them must reuse a querier.
+        if (runs >= 100) {
+            BOOST_REQUIRE_GT(reused_queriers, 0);
+        }
+    });
+}
+
+namespace {
+
+// Random options of a read from a database_table: the page size, the byte
+// and tombstone limits like random_options(), and the kinds of reads.
+database_read_options random_database_options() {
+    database_read_options opts;
+    opts.page_size = std::array{0, 1, 2, 3, 5, 100}[tests::random::get_int(0, 5)];
+    if (tests::random::get_bool()) {
+        const auto magnitude = tests::random::get_int(0, 12);
+        opts.page_size_in_bytes = tests::random::get_int<uint64_t>(uint64_t(1) << magnitude, (uint64_t(2) << magnitude) - 1);
+    }
+    if (tests::random::get_int(0, 3) == 0) {
+        opts.tombstone_limit = tests::random::get_int<uint64_t>(1, 8);
+    }
+    opts.scan_mutations = tests::random::get_bool();
+    opts.with_digest = tests::random::get_bool();
+    opts.extra_reads = tests::random::get_bool();
+    return opts;
+}
+
+} // anonymous namespace
+
+// A differential test of the replica code which the harness does not run:
+// the reads of a node with several shards, with the database's querier
+// caches, see database_table. Scans which several shards own run
+// replica::query_data_on_all_shards() and
+// replica::query_mutations_on_all_shards(), with their shard queriers, and
+// the conversion of a mutation page to data. The test writes random histories
+// of random shapes into tables with vnodes or tablets, in memtables or
+// sstables. It reads each history with ten random queries and random
+// options, see random_database_options(). It requires the complete answer,
+// and checks the frontier of every reply. It also requires that the runs
+// reuse some of the shards' queriers.
+//
+// The test draws default_history_count histories, or the number in the
+// environment variable SCYLLA_PAGED_READ_MULTISHARD_CAMPAIGN. Each history
+// has its own table.
+SEASTAR_THREAD_TEST_CASE(test_multishard_replica) {
+#ifdef SCYLLA_BUILD_MODE_DEBUG
+    constexpr int default_history_count = 10;
+#else
+    constexpr int default_history_count = 20;
+#endif
+    const char* histories = std::getenv("SCYLLA_PAGED_READ_MULTISHARD_CAMPAIGN");
+    const int history_count = histories ? std::stoi(histories) : default_history_count;
+    with_keyspace([history_count] (cql_test_env& env) {
+        if (smp::count < 2) {
+            testlog.warn("The node has one shard, so the test does not read across shards");
+        }
+        // Scans of a table with tablets read the tablets one after the
+        // other, each on its shard.
+        const std::string_view tablets_keyspace = "paged_read_tablets";
+        env.execute_cql(fmt::format("CREATE KEYSPACE {} WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}}"
+                " AND tablets = {{'initial': 8}}", tablets_keyspace)).get();
+        size_t runs = 0;
+        size_t failures = 0;
+        size_t querier_lookups = 0;
+        size_t reused_queriers = 0;
+        for (int i = 0; i < history_count; ++i) {
+            const auto shape = random_shape();
+            const auto max_groups = shape.max_partition_run > 1 ? std::array{12, 24, 48} : std::array{6, 12, 24};
+            database_table table(env, tests::random::get_bool() ? tablets_keyspace : keyspace, fmt::format("multishard_{}", i),
+                    random_history(max_groups[tests::random::get_int(0, 2)], shape), tests::random::get_bool());
+            for (int j = 0; j < 10; ++j) {
+                auto q = random_query(shape);
+                auto opts = random_database_options();
+                // Like test_general.
+                if (q.partitions && (q.ck_start || q.ck_end || q.clustering_keys) && q.filter.empty() && !q.distinct && tests::random::get_int(0, 3) == 0) {
+                    q.static_content = true;
+                    opts.page_size = 0;
+                    if (tests::random::get_bool()) {
+                        (tests::random::get_bool() ? q.limit : q.per_partition_limit) = 1;
+                    }
+                }
+                ++runs;
+                const auto o = table.run(q, opts);
+                querier_lookups += o.querier_lookups;
+                reused_queriers += o.reused_queriers;
+                const auto expected = evaluate(*table.schema(), table.history(), q);
+                const auto violations = check(o, expected);
+                if (!violations.empty()) {
+                    ++failures;
+                    BOOST_ERROR(table.report(q, opts, o, expected, violations));
+                }
+            }
+        }
+        testlog.info("{} of {} runs failed", failures, runs);
+        testlog.info("The runs looked up {} cached queriers, and reused {} of them", querier_lookups, reused_queriers);
         if (runs >= 100) {
             BOOST_REQUIRE_GT(reused_queriers, 0);
         }

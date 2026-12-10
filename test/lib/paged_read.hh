@@ -88,6 +88,11 @@ class cql_test_env;
 // - sends the data and mutation replies of the replicas other than the
 //   coordinator's own through the IDL, like the replies of the read verbs. A
 //   digest reply carries only what the digest verb carries;
+// - reads every page of a replica on one shard, with read_data_page() or
+//   read_mutation_page(). It does not run the code of a node with several
+//   shards: replica::query_data_on_all_shards(),
+//   replica::query_mutations_on_all_shards(), and their shard queriers.
+//   database_table runs them;
 // - reads with fresh readers, or keeps queriers in a querier cache for each
 //   replica, with random evictions;
 // - checks the frontier of every data, digest and mutation reply, see
@@ -457,10 +462,120 @@ public:
     read_case shrink(read_case c);
 };
 
+// The options of a run of database_table.
+struct database_read_options {
+    // The page size of the CQL query, in rows. A query with a page size of 0
+    // is unpaged.
+    int32_t page_size = 100;
+    // The page size in bytes, and the tombstone limit, of each read command.
+    // See read_options.
+    std::optional<uint64_t> page_size_in_bytes;
+    std::optional<uint64_t> tombstone_limit;
+    // Whether a read of a range which several shards own reads mutations
+    // and converts them to data, like
+    // storage_proxy::query_nonsingular_data_locally() for a command which
+    // lacks the option range_scan_data_variant. Otherwise it reads data.
+    bool scan_mutations = false;
+    // Whether each read of data also asks for a digest, like a read from
+    // several replicas.
+    bool with_digest = false;
+    // Whether each read of a range also reads a digest page and a mutation
+    // page with the command of the read, like a replica which gets a digest
+    // request, and a reconciliation round. The coordinator only checks
+    // these replies. Their reads do not use the querier cache, so they do
+    // not change the queriers which the reads of data save.
+    bool extra_reads = false;
+};
+
+// A table of the read model in the database of a cql_test_env, which holds
+// a history. Its queries read through the production replica code of a node
+// with several shards, like storage_proxy::query_result_local() and
+// storage_proxy::query_mutations_locally(): a range which one shard owns
+// with replica::database::query() or replica::database::query_mutations() on
+// that shard, and another range with replica::query_data_on_all_shards() or
+// replica::query_mutations_on_all_shards(). The shards keep their queriers in
+// the database's querier caches. The table is in a keyspace with vnodes or
+// with tablets. With tablets, one shard owns every range which a scan reads.
+//
+// The CQL layer is the production one, as in harness. The query function
+// plays a coordinator whose only replica is the node, with read_frontiers.
+// Like storage_proxy::query_partition_key_range(), it splits scans at the
+// boundaries of the vnodes or tablets, and reads them in rounds. It decides
+// each range with decide_digest_page(), and reconciles the range if the data
+// reply is not enough. It checks every reply like harness checks a reply of
+// a simulated replica, see query::read_frontier, and then sends it through
+// the IDL, like a replica on another node.
+//
+// The checks allow three differences from a read of the history, which make
+// only the digests of replicas differ:
+// - A table's readers emit range tombstones which the slice leaves empty,
+//   depending on whether they read a memtable or sstables. Such a range
+//   tombstone makes a read enter its partition. So a reply must equal a read
+//   of what its frontier covers from the mutations or from a memtable.
+// - A reader emits such a range tombstone as a change of the tombstone and a
+//   change back, at the same position. A page can stop after the first
+//   change. The next page of the cached querier then gets only the second
+//   change, which does not enter the partition, but a page which a new
+//   reader reads gets both. So a reply of a read which reused a cached
+//   querier may also not enter the partition which it starts inside, if the
+//   slice leaves nothing of it before the frontier.
+// - A shard which resumes a cached querier inside a partition replays the
+//   range tombstone which is open there, see
+//   read_context::dismantle_compaction_state(). A page which a new reader
+//   reads does not enter the partition if the slice leaves nothing of it,
+//   but such a page does. So a reply of a read on several shards which
+//   reused a cached querier may also enter the partition which it starts
+//   inside. Pages which one shard reads do not replay the range tombstone,
+//   see replica::querier.
+// Also, the table holds the history's expired values as dead cells, see
+// the constructor.
+//
+// There is one replica, so a run must return the complete answer, under
+// contract::full.
+//
+// All functions run in a seastar thread.
+class database_table {
+    cql_test_env& _env;
+    std::string _ks;
+    std::string _cf;
+    read_model::history _history;
+    bool _flushed;
+    // The mutations of the history, in ring order.
+    utils::chunked_vector<mutation> _contents;
+public:
+    // Creates table `ks.cf` of the read model, and writes `h` into it.
+    // Keyspace `ks` must exist, and the tombstone_gc extension must be
+    // registered. With `flush`, the table then flushes its memtables, so
+    // that queries read sstables.
+    database_table(cql_test_env& env, std::string_view ks, std::string_view cf, read_model::history h, bool flush);
+
+    schema_ptr schema() const;
+
+    const read_model::history& history() const {
+        return _history;
+    }
+
+    // Runs `q` page by page, until the query is exhausted or the client
+    // stops. Its outcome has no trace of failed attempts, nor repairs. Its
+    // querier lookups are the lookups of all shards' querier caches during
+    // the run.
+    outcome run(const read_model::select_query& q, const database_read_options& opts);
+
+    // A report of a run of `q` with `opts`, like paged_read::report().
+    std::string report(const read_model::select_query& q, const database_read_options& opts, const outcome& o,
+            const std::vector<read_model::answer_row>& expected, const std::vector<std::string>& violations) const;
+};
+
 } // namespace tests::paged_read
 
 // Formats the options as C++ code, which a test can use to replay them.
 template <>
 struct fmt::formatter<tests::paged_read::read_options> : fmt::formatter<string_view> {
     auto format(const tests::paged_read::read_options& o, fmt::format_context& ctx) const -> decltype(ctx.out());
+};
+
+// Formats the options as C++ code, which a test can use to replay them.
+template <>
+struct fmt::formatter<tests::paged_read::database_read_options> : fmt::formatter<string_view> {
+    auto format(const tests::paged_read::database_read_options& o, fmt::format_context& ctx) const -> decltype(ctx.out());
 };
