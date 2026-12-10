@@ -191,7 +191,7 @@ future<> db::snapshot::collect_snapshot_residue(replica::database& db, const std
     co_await sth.delete_snapshot_nodes_rows(name, api::new_timestamp());
 }
 
-static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string& snapshot_name, const std::unordered_multimap<sstring, sstring>& ks_tables, const std::set<std::pair<sstring, sstring>>& named_tables, std::unordered_map<sstring, db::snapshot_dc_location>& dc_locations, bool remove_on_uploaded, tasks::task_manager::task::progress& total_progress, abort_source& as) {
+static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string& snapshot_name, const std::unordered_multimap<sstring, sstring>& ks_tables, const std::set<std::pair<sstring, sstring>>& named_tables, std::unordered_map<sstring, db::snapshot_dc_location>& dc_locations, bool remove_on_uploaded, tasks::task_manager::task::progress& total_progress, abort_source& as, bool take_snapshot = true) {
     using namespace db::snapshot;
 
     snap_log.info("Begin processing {} {}", snapshot_name, ks_tables);
@@ -199,6 +199,9 @@ static future<> do_cluster_backup(db::snapshot_ctl& snap_ctl, const std::string&
     db::snapshot_table_helper sth(snap_ctl.qp().local());
     auto snapshot = co_await sth.get_snapshot(snapshot_name);
     if (!snapshot) {
+        if (!take_snapshot) {
+            throw std::runtime_error(fmt::format("Snapshot {} is not in the snapshot catalog", snapshot_name));
+        }
         snap_log.info("No snapshot named {} in snapshot table. Creating...", snapshot_name);
         co_await snap_ctl.sp().local().snapshot_keyspace(ks_tables, snapshot_name, {});
         snapshot = co_await sth.get_snapshot(snapshot_name);
@@ -622,6 +625,40 @@ static future<> check_snapshot_not_in_progress(db::snapshot_ctl& snap_ctl, const
     }
 }
 
+// Uncommits the committed attempts of the tag: a backup then does not use the snapshot.
+// FIXME: not necessary once backup and clearsnapshot become topology operations (SCYLLADB-3428, SCYLLADB-7150)
+static future<> uncommit_snapshot(db::snapshot_table_helper& sth, const clear_snapshot_state& state, const std::string& tag) {
+    for (const auto& n : state.names) {
+        if (n.committed) {
+            co_await sth.insert_snapshot_attempt(tag, n.attempt, db::snapshot_attempt_committed::no);
+        }
+    }
+}
+
+// For each attempt name, deletes the snapshot attempt (catalog rows, refs, components if last ref),
+// then deletes the commit row from snapshots table. The rows of the tablets are deleted in `datacenters`.
+static future<> clear_snapshot_attempts(replica::database& db, db::snapshot_table_helper& sth, const clear_snapshot_state& state,
+        const std::string& tag, const std::unordered_set<sstring>& datacenters, tasks::task_manager::task::progress& total_progress,
+        abort_source& as) {
+    // Clean up the references and rows of every attempt through the
+    // collector function, then its schema rows and its attempt row.
+    for (const auto& n : state.names) {
+        as.check();
+
+        utils::get_local_injector().inject("cluster_clear_snapshot_collect", [] {
+            throw std::runtime_error("cluster_clear_snapshot_collect: injected error");
+        });
+        co_await db::snapshot::collect_snapshot_residue(db, datacenters, n.name, n.tables, sth);
+        co_await sth.delete_snapshot_schema_rows(n.name, api::new_timestamp());
+        co_await sth.delete_snapshot_attempt(tag, n.attempt);
+        total_progress.completed += 1;
+    }
+
+    // Delete the snapshots row marker last
+    co_await sth.delete_snapshot_entry(tag);
+    total_progress.completed += 1;
+}
+
 static future<> do_cluster_clear_snapshot(db::snapshot_ctl& snap_ctl, const tasks::task_manager::module& module, const std::string& tag,
         tasks::task_manager::task::progress& total_progress, abort_source& as) {
     using namespace db::snapshot;
@@ -648,12 +685,7 @@ static future<> do_cluster_clear_snapshot(db::snapshot_ctl& snap_ctl, const task
     total_progress.total = 2 + state.names.size() + 1;
 
     // Uncommit the tag, blocks backups from being taken
-    // FIXME: not necessary once backup and clearsnapshot become topology operations (SCYLLADB-3428, SCYLLADB-7150)
-    for (const auto& n : state.names) {
-        if (n.committed) {
-            co_await sth.insert_snapshot_attempt(tag, n.attempt, db::snapshot_attempt_committed::no);
-        }
-    }
+    co_await uncommit_snapshot(sth, state, tag);
     total_progress.completed += 1;
 
     // Clean up the snapshot directories of the tag on every member of the cluster.
@@ -679,24 +711,8 @@ static future<> do_cluster_clear_snapshot(db::snapshot_ctl& snap_ctl, const task
     }
     total_progress.completed += 1;
 
-    // Clean up the references and rows of every attempt through the
-    // collector function, then its schema rows and its attempt row.
-    for (const auto& n : state.names) {
-        as.check();
-
-        utils::get_local_injector().inject("cluster_clear_snapshot_collect", [] {
-            throw std::runtime_error("cluster_clear_snapshot_collect: injected error");
-        });
-        const auto datacenters = stm.get()->get_topology().get_datacenters();
-        co_await collect_snapshot_residue(db, datacenters, n.name, n.tables, sth);
-        co_await sth.delete_snapshot_schema_rows(n.name, api::new_timestamp());
-        co_await sth.delete_snapshot_attempt(tag, n.attempt);
-        total_progress.completed += 1;
-    }
-
-    // Delete the snapshots row marker last
-    co_await sth.delete_snapshot_entry(tag);
-    total_progress.completed += 1;
+    const auto datacenters = stm.get()->get_topology().get_datacenters();
+    co_await clear_snapshot_attempts(db, sth, state, tag, datacenters, total_progress, as);
     snap_log.info("Cleared snapshot '{}'", tag);
 }
 
@@ -725,6 +741,34 @@ db::snapshot::start_cluster_clear_snapshot(db::snapshot_ctl& ctl, tasks::task_ma
         });
     });
     co_return task->id();
+}
+
+future<>
+db::snapshot::clear_cluster_snapshot_catalog(db::snapshot_ctl& ctl, std::string tag, std::unordered_set<sstring> datacenters, abort_source& as) {
+    db::snapshot_table_helper sth(ctl.qp().local());
+    auto state = co_await read_clear_snapshot_state(sth, tag);
+    // A clear that ran before deleted the snapshot row last.
+    if (state.empty()) {
+        co_return;
+    }
+    co_await uncommit_snapshot(sth, state, tag);
+    tasks::task_manager::task::progress progress;
+    co_await clear_snapshot_attempts(ctl.db().local(), sth, state, tag, datacenters, progress, as);
+}
+
+future<>
+db::snapshot::backup_cluster_snapshot(db::snapshot_ctl& ctl, std::string snapshot_name, std::unordered_multimap<sstring, sstring> ks_tables,
+        std::unordered_map<sstring, snapshot_dc_location> locations, bool move_files, abort_source& as) {
+    if (ks_tables.empty()) {
+        throw std::invalid_argument("No tables provided for backup");
+    }
+    check_in_place_backup_destinations(ctl.db().local(), ks_tables, locations);
+    tasks::task_manager::task::progress progress;
+    // do_cluster_backup() keeps a reference to it while it runs.
+    const std::set<std::pair<sstring, sstring>> named_tables;
+    co_await ctl.run_snapshot_gate_operation([&] {
+        return do_cluster_backup(ctl, snapshot_name, ks_tables, named_tables, locations, move_files, progress, as, false);
+    });
 }
 
 // Marks an sstable as backedup in the snapshot_sstables catalog table.
