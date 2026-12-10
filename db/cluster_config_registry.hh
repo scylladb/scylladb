@@ -140,6 +140,10 @@ struct option {
     constexpr const floating_point_range* valid_floating_point_range() const {
         return std::get_if<floating_point_range>(&valid_range);
     }
+    // A schema statement can fail without the stored value, so DESCRIBE SCHEMA WITH INTERNALS
+    // emits the option ahead of the schema and not with the config rows, which a restore may
+    // apply late or skip.
+    bool schema_prerequisite = false;
 
     constexpr value_type type() const {
         return static_cast<value_type>(default_value.index());
