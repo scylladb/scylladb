@@ -530,7 +530,7 @@ class DTestSetup:
             "cas_contention_timeout_in_ms": timeout,
             "request_timeout_in_ms": timeout,
             "num_tokens": None,
-            "sstable_format": "mt",
+            "sstable_format": "mu",
         }
 
         if self.setup_overrides is not None and self.setup_overrides.cluster_options:

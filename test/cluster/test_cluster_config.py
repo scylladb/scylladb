@@ -344,8 +344,8 @@ async def test_mixed_version_downgrade_with_old_binary_is_rejected_after_feature
 
     # Use a sstable format that the old binary can still read: node 1 is going to be
     # downgraded below while carrying data (e.g. system_schema) written by the current
-    # binary, and the current binary's default sstable_format ('mt', see
-    # test/pylib/scylla_cluster.py) is newer than what 2026.1 understands.
+    # binary, and the current binary's default sstable_format ('mu', see
+    # test/pylib/scylla_server.py) is newer than what 2026.1 understands.
     servers = await manager.servers_add(2, config={"sstable_format": "me"})
     cql, hosts = await manager.get_ready_cql(servers)
 

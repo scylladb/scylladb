@@ -401,7 +401,7 @@ auto_snapshot_ttl: 864000
 
 # sstable format version for newly written sstables.
 # Currently allowed values are `me`, `mt` and `mu`.
-# If not specified in the config, this defaults to `me`.
+# If not specified in the config, this defaults to `mt`.
 #
 # The difference between `me` and `mt` are the data structures used
 # in the primary index.
@@ -409,9 +409,14 @@ auto_snapshot_ttl: 864000
 # but should behave better during reads,
 # although it might behave worse for very long clustering keys.
 #
-# `mt` sstable format works even better with `column_index_size_in_kb` set to 1,
-# so keep those two settings in sync (either both set, or both unset).
-sstable_format: mt
+# `mu` is `mt` with the index pointing to positions in the compressed
+# data file, so readers don't have to keep the chunk offsets of compressed
+# sstables in memory. Until all nodes in the cluster support `mu`
+# (e.g. during a rolling upgrade), `mt` sstables are written instead.
+#
+# `mt` and `mu` sstable formats work even better with `column_index_size_in_kb`
+# set to 1, so keep those two settings in sync (either both set, or both unset).
+sstable_format: mu
 column_index_size_in_kb: 1
 
 # Auto-scaling of the promoted index prevents running out of memory

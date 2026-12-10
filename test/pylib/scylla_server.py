@@ -147,7 +147,7 @@ def make_scylla_conf(mode: str, host_addr: str, seed_addrs: List[str], cluster_n
 
         'alternator_allow_system_table_write': True,
         'alternator_ttl_period_in_seconds': 0.5,
-        'sstable_format': 'mt',
+        'sstable_format': 'mu',
 
         # Tests create many small clusters; preallocating and zero-filling
         # logstor files wastes disk space and I/O.
