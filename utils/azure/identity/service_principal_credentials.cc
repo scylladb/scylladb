@@ -187,7 +187,7 @@ future<sstring> service_principal_credentials::post(const sstring& body) {
         }
         throw creds_auth_error::make_error(res.result(), res.body());
     }
-    co_return res.body();
+    co_return sstring(res.body());
 }
 
 access_token service_principal_credentials::make_token(const rjson::value& json, const resource_type& resource_uri) {

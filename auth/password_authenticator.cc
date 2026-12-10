@@ -202,7 +202,7 @@ future<authenticated_user> password_authenticator::authenticate(
         if (!password_match) {
             throw exceptions::authentication_exception("Username and/or password are incorrect");
         }
-        co_return username;
+        co_return authenticated_user(username);
     } catch (const std::system_error &) {
         std::throw_with_nested(exceptions::authentication_exception("Could not verify password"));
     } catch (const exceptions::request_execution_exception& e) {

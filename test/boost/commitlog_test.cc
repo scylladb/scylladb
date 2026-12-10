@@ -3100,7 +3100,7 @@ SEASTAR_TEST_CASE(test_oversized_with_terminate_in_buffer_wait) {
             , _signal(s)
         {}
         seastar::future<seastar::file> wrap_file(const seastar::sstring&, seastar::file f, seastar::open_flags) override {
-            co_return make_shared<my_file_impl>(std::move(f), _promise, _signal);
+            co_return seastar::file(make_shared<my_file_impl>(std::move(f), _promise, _signal));
         }
         seastar::future<> before_delete(const seastar::sstring& filename) override {
             return make_ready_future<>();

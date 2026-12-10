@@ -287,7 +287,7 @@ utils::gcp::google_credentials::get_default_credentials() {
         };
 
         if (co_await is_on_gce()) {
-            co_return compute_engine_credentials{};
+            co_return google_credentials(compute_engine_credentials{});
         }
     }
 
