@@ -373,7 +373,8 @@ Commitlog replayer (startup)
 
 Raft replay is a single pass. Nothing is collected and sorted afterwards; each batch is
 processed as it is read, which is what bounds how much is buffered: at most a group's
-uncommitted window, rather than everything the surviving segments hold.
+uncommitted window, rather than everything the surviving segments hold. The children of a
+resize are the exception, and the end of this section describes them.
 
 Startup first replays the same segments restricted to the system tables, so
 `system.raft_groups` holds its final row when `resolve_group()` reads it: the floor and
@@ -469,6 +470,27 @@ shard now, and skips the batch otherwise:
 A batch that passes both checks belongs to the group as it runs on this shard now, and
 that group has a row: the row is written before the group's first batch. A missing row
 is an internal error.
+
+A child of a resize must not apply anything on a replica before its parent has applied
+`end_resize` there (see "Tablet split"), and replay follows the same rule. The shard which
+hosts the parent hosts its children too, and checks their batches against the parent's
+cleanup record.
+
+The parent's `end_resize` may be in a later segment than the child's batches, so replay
+decides only in `finish_replay()`, once every segment is read. Until then, a header raises
+the child's `pending_commit_idx` rather than its floor, and every entry above the floor is
+buffered. `finish_replay()` then reads `end_resize` from the parent's row:
+
+- If the row records `end_resize`, the child's floor rises to `pending_commit_idx`, and
+  the entries under it are applied before any descriptor is written.
+- Otherwise the child's floor stays where its row had it, and its committed entries are
+  rewritten together with its tail. Raft gets them back as part of the log, and the child
+  applies them once its parent applies `end_resize`.
+
+Replay can also hold back a child whose parent applied `end_resize` shortly before the
+restart, because the marker's cell may have been only in a memtable, and the parent usually
+writes no later batch whose header declares `end_resize` committed. That is safe, because
+the parent applies `end_resize` again after the restart, and that lets the child apply.
 
 ### Shutdown behavior
 
