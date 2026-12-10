@@ -17,7 +17,7 @@ from botocore.exceptions import ClientError
 from test.pylib.skip_types import skip_env
 from packaging.version import Version
 
-from test.alternator.util import multiset, create_test_table, get_table_arn, unique_table_name, random_string
+from test.alternator.util import multiset, create_test_table, get_table_arn, unique_table_name, random_string, retry_while_tags_updated
 
 # Until August 2024, TagResource was a synchronous operation in DynamoDB -
 # when it returned, the new tags were readable by ListTagsOfResource.
@@ -51,13 +51,13 @@ def wait_for_tags_dict(table, arn, expected, timeout=30):
 def tag_resource(table, arn, tags):
     expected = tags_array_to_dict(table.meta.client.list_tags_of_resource(ResourceArn=arn)['Tags'])
     expected.update(tags_array_to_dict(tags))
-    table.meta.client.tag_resource(ResourceArn=arn, Tags=tags)
+    retry_while_tags_updated(table.meta.client.tag_resource, ResourceArn=arn, Tags=tags)
     wait_for_tags_dict(table, arn, expected)
 
 def untag_resource(table, arn, tagkeys):
     expected = tags_array_to_dict(table.meta.client.list_tags_of_resource(ResourceArn=arn)['Tags'])
     expected = {k: v for k, v in expected.items() if k not in tagkeys}
-    table.meta.client.untag_resource(ResourceArn=arn, TagKeys=tagkeys)
+    retry_while_tags_updated(table.meta.client.untag_resource, ResourceArn=arn, TagKeys=tagkeys)
     wait_for_tags_dict(table, arn, expected)
 
 def delete_tags(table, arn):
@@ -169,7 +169,7 @@ def test_tag_resource_incorrect(test_table):
     tag_resource(test_table, arn, [{'Key': str(i), 'Value': str(i)} for i in range(30)])
     tag_resource(test_table, arn, [{'Key': str(i), 'Value': str(i)} for i in range(20, 40)])
     with pytest.raises(ClientError, match='ValidationException'):
-        test_table.meta.client.tag_resource(ResourceArn=arn, Tags=[{'Key': str(i), 'Value': str(i)} for i in range(40, 60)])
+        retry_while_tags_updated(test_table.meta.client.tag_resource, ResourceArn=arn, Tags=[{'Key': str(i), 'Value': str(i)} for i in range(40, 60)])
     for incorrect_arn in ['arn:not/a/good/format', 'x'*125, 'arn:'+'scylla/'*15, ':/'*30, ' ', 'незаконные буквы']:
         with pytest.raises(ClientError, match='.*Exception'):
             test_table.meta.client.tag_resource(ResourceArn=incorrect_arn, Tags=[{'Key':'x', 'Value':'y'}])
@@ -326,7 +326,7 @@ def table_lsi_gsi(dynamodb):
             }
         ])
     yield table
-    table.delete()
+    retry_while_tags_updated(table.delete)
 
 # Although GSIs and LSIs have their own ARN (listed by DescribeTable), it
 # turns out that they cannot be used to retrieve or set tags on the GSI or

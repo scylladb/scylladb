@@ -15,7 +15,7 @@ import requests
 import re
 from botocore import UNSIGNED
 
-from test.alternator.util import create_test_table, is_aws, scylla_log
+from test.alternator.util import create_test_table, is_aws, scylla_log, retry_while_tags_updated
 from test.conftest import dynamic_scope
 from test.cqlpy.conftest import host  # add required fixtures
 from test.pylib.driver_utils import safe_driver_shutdown
@@ -327,8 +327,9 @@ def test_table(dynamodb):
     # We get back here when this fixture is torn down. We ask Dynamo to delete
     # this table, but not wait for the deletion to complete. The next time
     # we create a test_table fixture, we'll choose a different table name
-    # anyway.
-    table.delete()
+    # anyway. test_tag.py changes this table's tags, after which DynamoDB
+    # refuses DeleteTable for a short while, so we retry it.
+    retry_while_tags_updated(table.delete)
 
 # The following fixtures test_table_* are similar to test_table but create
 # tables with different key schemas.
