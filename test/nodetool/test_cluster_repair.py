@@ -293,6 +293,44 @@ def test_repair_failed_tablets(nodetool):
         },
         [f"Repair with task_id={id1} failed"])
 
+def test_repair_failures_reported_on_stderr_tablets(nodetool):
+    """Check that cluster repair goes on after a failed table, logs each
+    failure to stdout, lists all failures on stderr and exits with 1.
+
+    table1: the repair request is rejected; table2: the repair task fails;
+    table3: the repair succeeds.
+    """
+    id2 = "ef1b7a61-66c8-494c-bb03-6f65724e6eef"
+    id3 = "ef1b7a61-66c8-494c-bb03-6f65724e6ef0"
+    reject = "Tablet 5f0b2410-e81c-11f1-af4f-404fd50c0d41:0 is already in repair by tablet_task_id=0affa580-e82b-11f1-af4f-404fd50c0d41"
+    def post(table, **kwargs):
+        return expected_request("POST", "/storage_service/tablets/repair",
+                                params={"ks": "ks", "table": table, "tokens": "all"}, **kwargs)
+    res = nodetool("cluster", "repair", "ks", check_return_code=False, expected_requests=[
+        expected_request("GET", "/storage_service/keyspaces", response=["ks"]),
+        expected_request("GET", "/storage_service/keyspaces", params={"replication": "tablets"}, response=["ks"]),
+        expected_request("GET", "/storage_service/keyspaces", params={"consistency": "eventual"}, response=["ks"]),
+        expected_request("GET", "/column_family", response=[
+            {"ks": "ks", "cf": "table1"}, {"ks": "ks", "cf": "table2"}, {"ks": "ks", "cf": "table3"}]),
+        post("table1", response={"message": reject, "code": 500}, response_status=500),
+        post("table2", response={"tablet_task_id": id2}),
+        expected_request("GET", f"/task_manager/wait_task/{id2}", response={"state": "failed"}),
+        post("table3", response={"tablet_task_id": id3}),
+        expected_request("GET", f"/task_manager/wait_task/{id3}", response={"state": "done"}),
+        ])
+
+    # The API error message contains a newline, so match substrings.
+    assert res.returncode == 1
+    assert "ERROR: Repair request for keyspace=ks table=table1 failed with" in res.stdout
+    assert f"ERROR: Repair with task_id={id2} failed" in res.stdout
+    assert f"Repair with task_id={id3} finished" in res.stdout
+    # stderr also has the tool's own logging; keep only the error lines.
+    errors = [l for l in res.stderr.split("\n") if l.startswith("error: ")]
+    assert len(errors) == 2, res.stderr
+    assert errors[0].startswith("error: Repair request for keyspace=ks table=table1 failed with"), errors
+    assert reject in res.stderr
+    assert errors[1] == f"error: Repair with task_id={id2} keyspace=ks table=table2 failed", errors
+
 def _do_test_repair_options_tablets(
         nodetool,
         datacenter=None,
