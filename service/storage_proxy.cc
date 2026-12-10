@@ -5772,7 +5772,8 @@ public:
 class abstract_read_executor : public enable_shared_from_this<abstract_read_executor> {
 protected:
     using targets_iterator = host_id_vector_replica_set::iterator;
-    using digest_resolver_ptr = ::shared_ptr<digest_read_resolver>;
+    // The executor owns its digest resolver; a request's callback keeps both alive through shared_from_this().
+    using digest_resolver_ptr = digest_read_resolver*;
     using data_resolver_ptr = ::shared_ptr<data_read_resolver>;
     // Clock type for measuring timeouts.
     using clock_type = storage_proxy::clock_type;
@@ -5794,6 +5795,7 @@ protected:
     lw_shared_ptr<replica::column_family> _cf;
     service_permit _permit; // holds admission permit until operation completes
     db::per_partition_rate_limit::info _rate_limit_info;
+    std::optional<digest_read_resolver> _digest_resolver; // set by execute()
 
 private:
     void on_read_resolved() noexcept {
@@ -6153,13 +6155,18 @@ protected:
     }
 
 public:
+    // Call once. The caller must keep the executor until the returned future resolves:
+    // the executor owns the resolver, whose timer times the read out.
     future<result<foreign_ptr<lw_shared_ptr<query::result>>>> execute(storage_proxy::clock_type::time_point timeout) {
         if (_targets.empty()) {
             // We may have no targets to read from if a DC with zero replication is queried with LOCACL_QUORUM.
             // Return an empty result in this case
             return make_ready_future<result<foreign_ptr<lw_shared_ptr<query::result>>>>(make_foreign(make_lw_shared(query::result())));
         }
-        digest_resolver_ptr digest_resolver = ::make_shared<digest_read_resolver>(_schema, _cl, _block_for, _targets.size(), timeout);
+        if (_digest_resolver) {
+            on_internal_error(slogger, "abstract_read_executor::execute() called twice");
+        }
+        digest_resolver_ptr digest_resolver = &_digest_resolver.emplace(_schema, _cl, _block_for, _targets.size(), timeout);
         auto exec = shared_from_this();
 
         make_requests(digest_resolver, timeout);
