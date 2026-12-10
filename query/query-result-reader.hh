@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <seastar/coroutine/maybe_yield.hh>
+
 #include "utils/assert.hh"
 
 #include "query-result.hh"
@@ -130,6 +132,26 @@ concept ResultVisitor = requires(Visitor visitor, const partition_key& pkey,
 class result_view {
     ser::query_result_view _v;
     friend class result_merger;
+
+    template <typename Visitor>
+    static void visit_partition_start(const partition_slice& slice, Visitor& visitor, const ser::qr_partition_view& p, uint64_t row_count) {
+        if (slice.options.contains<partition_slice::option::send_partition_key>()) {
+            auto key = *p.key();
+            visitor.accept_new_partition(key, row_count);
+        } else {
+            visitor.accept_new_partition(row_count);
+        }
+    }
+
+    template <typename Visitor>
+    static void visit_row(const partition_slice& slice, Visitor& visitor, const result_row_view& static_row, const ser::qr_clustered_row_view& row) {
+        result_row_view view(row.cells());
+        if (slice.options.contains<partition_slice::option::send_clustering_key>()) {
+            visitor.accept_new_row(*row.key(), static_row, view);
+        } else {
+            visitor.accept_new_row(static_row, view);
+        }
+    }
 public:
     result_view(const bytes_ostream& v) : _v(ser::query_result_view{ser::as_input_stream(v)}) {}
     result_view(ser::query_result_view v) : _v(v) {}
@@ -151,26 +173,32 @@ public:
     void consume(const partition_slice& slice, Visitor&& visitor) const {
         for (auto&& p : _v.partitions()) {
             auto rows = p.rows();
-            auto row_count = rows.size();
-            if (slice.options.contains<partition_slice::option::send_partition_key>()) {
-                auto key = *p.key();
-                visitor.accept_new_partition(key, row_count);
-            } else {
-                visitor.accept_new_partition(row_count);
-            }
-
+            visit_partition_start(slice, visitor, p, rows.size());
             result_row_view static_row(p.static_row());
-
             for (auto&& row : rows) {
-                result_row_view view(row.cells());
-                if (slice.options.contains<partition_slice::option::send_clustering_key>()) {
-                    visitor.accept_new_row(*row.key(), static_row, view);
-                } else {
-                    visitor.accept_new_row(static_row, view);
-                }
+                visit_row(slice, visitor, static_row, row);
             }
-
             visitor.accept_partition_end(static_row);
+        }
+    }
+
+    // Like consume(), but yields between rows, so a large result doesn't stall.
+    // The visitor must not need a seastar::thread: after a yield, the loop
+    // resumes outside of it.
+    template <typename Visitor>
+    requires ResultVisitor<Visitor>
+    static future<> consume_gently(const query::result& res, const partition_slice& slice, Visitor& visitor) {
+        const result_view res_view(res);
+        for (auto&& p : res_view._v.partitions()) {
+            auto rows = p.rows();
+            visit_partition_start(slice, visitor, p, rows.size());
+            result_row_view static_row(p.static_row());
+            for (auto&& row : rows) {
+                visit_row(slice, visitor, static_row, row);
+                co_await coroutine::maybe_yield();
+            }
+            visitor.accept_partition_end(static_row);
+            co_await coroutine::maybe_yield();
         }
     }
 

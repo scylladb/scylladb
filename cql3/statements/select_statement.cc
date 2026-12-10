@@ -1070,18 +1070,7 @@ select_statement::process_results_complex(foreign_ptr<lw_shared_ptr<query::resul
                                   gc_clock::time_point now,
                                   const cql3::selection::external_values_provider* external_values_provider) const {
     cql3::selection::result_set_builder builder(*_selection, now, &options);
-    co_return co_await builder.with_thread_if_needed([&] {
-        if (needs_post_filtering()) {
-            results->ensure_counts();
-            _stats.filtered_rows_read_total += *results->row_count();
-            query::result_view::consume(*results, cmd->slice,
-                    cql3::selection::result_set_builder::visitor(builder, *_query_schema,
-                            *_selection, cql3::selection::result_set_builder::restrictions_filter(_restrictions, options, cmd->get_row_limit(), _query_schema, cmd->slice.partition_row_limit()), external_values_provider));
-        } else {
-            query::result_view::consume(*results, cmd->slice,
-                    cql3::selection::result_set_builder::visitor(builder, *_query_schema,
-                            *_selection, cql3::selection::result_set_builder::nop_filter(), external_values_provider));
-        }
+    auto build_message = [&] {
         auto rs = builder.build();
 
         if (needs_post_query_ordering()) {
@@ -1094,6 +1083,31 @@ select_statement::process_results_complex(foreign_ptr<lw_shared_ptr<query::resul
         update_stats_rows_read(rs->size());
         _stats.filtered_rows_matched_total += needs_post_filtering() ? rs->size() : 0;
         return shared_ptr<cql_transport::messages::result_message>(::make_shared<cql_transport::messages::result_message::rows>(result(std::move(rs))));
+    };
+    // A strongly consistent read isn't paged, so the filter can get a whole
+    // slice. Lua and WASM functions need the seastar::thread that
+    // with_thread_if_needed() starts, so their selections filter in one pass.
+    if (needs_post_filtering() && !builder.requires_thread()) {
+        results->ensure_counts();
+        _stats.filtered_rows_read_total += *results->row_count();
+        cql3::selection::result_set_builder::visitor visitor(builder, *_query_schema,
+                *_selection, cql3::selection::result_set_builder::restrictions_filter(_restrictions, options, cmd->get_row_limit(), _query_schema, cmd->slice.partition_row_limit()), external_values_provider);
+        co_await query::result_view::consume_gently(*results, cmd->slice, visitor);
+        co_return build_message();
+    }
+    co_return co_await builder.with_thread_if_needed([&] {
+        if (needs_post_filtering()) {
+            results->ensure_counts();
+            _stats.filtered_rows_read_total += *results->row_count();
+            query::result_view::consume(*results, cmd->slice,
+                    cql3::selection::result_set_builder::visitor(builder, *_query_schema,
+                            *_selection, cql3::selection::result_set_builder::restrictions_filter(_restrictions, options, cmd->get_row_limit(), _query_schema, cmd->slice.partition_row_limit()), external_values_provider));
+        } else {
+            query::result_view::consume(*results, cmd->slice,
+                    cql3::selection::result_set_builder::visitor(builder, *_query_schema,
+                            *_selection, cql3::selection::result_set_builder::nop_filter(), external_values_provider));
+        }
+        return build_message();
     });
 }
 

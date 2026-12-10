@@ -253,6 +253,10 @@ public:
 private:
     const gc_clock::time_point _now;
 public:
+    bool requires_thread() const {
+        return _selectors->requires_thread();
+    }
+
     template<typename Func>
     auto with_thread_if_needed(Func&& func) {
         if (_selectors->requires_thread()) {
