@@ -5103,7 +5103,8 @@ class digest_read_resolver : public abstract_read_resolver {
 private:
     size_t _block_for;
     size_t _cl_responses = 0;
-    promise<result<digest_read_result>> _cl_promise; // cl is reached
+    // Called once, when the read reaches its consistency level or fails.
+    noncopyable_function<void(result<digest_read_result>&&) noexcept> _on_cl;
     bool _cl_reported = false;
     foreign_ptr<lw_shared_ptr<query::result>> _data_result;
     utils::small_vector<digest_and_last_pos, 3> _digest_results;
@@ -5117,7 +5118,7 @@ private:
     }
     void on_failure(exceptions::coordinator_exception_container&& ex) override {
         if (!_cl_reported) {
-            _cl_promise.set_value(std::move(ex));
+            _on_cl(std::move(ex));
         }
         // we will not need them any more
         _data_result = foreign_ptr<lw_shared_ptr<query::result>>();
@@ -5125,9 +5126,11 @@ private:
         _on_disconnect = {};
     }
 public:
-    digest_read_resolver(schema_ptr schema, db::consistency_level cl, size_t block_for, size_t target_count_for_cl, storage_proxy::clock_type::time_point timeout)
+    digest_read_resolver(schema_ptr schema, db::consistency_level cl, size_t block_for, size_t target_count_for_cl,
+            storage_proxy::clock_type::time_point timeout, noncopyable_function<void(result<digest_read_result>&&) noexcept> on_cl)
         : abstract_read_resolver(std::move(schema), cl, 0, timeout)
         , _block_for(block_for)
+        , _on_cl(std::move(on_cl))
         , _target_count_for_cl(target_count_for_cl)
     {}
     virtual size_t response_count() const override {
@@ -5178,8 +5181,10 @@ private:
             _cl_responses++;
             if (_cl_responses >= _block_for && _data_result) {
                 _cl_reported = true;
-                _cl_promise.set_value(digest_read_result{std::move(_data_result), digests_match()});
-                // The remaining responses are not needed.
+                _on_cl(digest_read_result{std::move(_data_result), digests_match()});
+                // The remaining responses are not needed, and neither are the digests:
+                // the executor, which owns the resolver, may outlive the read.
+                _digest_results.clear();
                 _on_disconnect = {};
                 cancel_requests();
             }
@@ -5217,9 +5222,6 @@ private:
 public:
     bool cl_reported() const noexcept {
         return _cl_reported;
-    }
-    future<result<digest_read_result>> has_cl() {
-        return _cl_promise.get_future();
     }
     void set_on_disconnect(noncopyable_function<void()> cb) {
         _on_disconnect = std::move(cb);
@@ -6168,18 +6170,22 @@ public:
             on_internal_error(slogger, "abstract_read_executor::execute() called twice");
         }
 #endif
-        digest_resolver_ptr digest_resolver = &_digest_resolver.emplace(_schema, _cl, _block_for, _targets.size(), timeout);
-        auto exec = shared_from_this();
+        auto& digest_resolver = _digest_resolver.emplace(_schema, _cl, _block_for, _targets.size(), timeout,
+                [this, timeout] (result<digest_read_result>&& res) noexcept { on_digest_read_done(std::move(res), timeout); });
+        make_requests(&digest_resolver, timeout);
+        return _result_promise.get_future();
+    }
 
-        make_requests(digest_resolver, timeout);
-
-        // Waited on indirectly.
-        (void)digest_resolver->has_cl().then_wrapped([exec, digest_resolver, timeout] (future<result<digest_read_result>> f) mutable {
+private:
+    // Runs when the digest resolver reached CL or failed: from a request's callback, which may run
+    // within make_requests() if the request completed at once, or from the resolver's timer.
+    void on_digest_read_done(result<digest_read_result>&& res, storage_proxy::clock_type::time_point timeout) noexcept {
+        auto exec = this;
+        auto digest_resolver = &*_digest_resolver;
             // All errors are handled, it's OK to discard the result.
             (void)utils::result_try([&] () -> result<> {
                 exec->got_cl();
 
-                auto&& res = f.get(); // can throw
                 if (!res) {
                     return std::move(res).as_failure();
                 }
@@ -6196,6 +6202,12 @@ public:
                     exec->_result_promise.set_value(std::move(result));
                     exec->on_read_resolved();
                 } else { // digest mismatch
+                    // Not inline, for two reasons. A reply ready at once completes the read from within
+                    // the request loops, which iterate over _targets, and the repair changes _targets.
+                    // And the repair reads _used_targets, which the reply that brought CL joins only
+                    // after the resolver returns.
+                    // Waited on indirectly, through _result_promise.
+                    (void)yield().then([exec = exec->shared_from_this(), digest_resolver, timeout] {
                     // Skip cross-DC repair optimization in the following cases:
                     // 1. When read_timestamp is missing or negative
                     // 2. When the latest non-matching replica's timestamp is missing or negative
@@ -6218,6 +6230,10 @@ public:
                     tracing::trace(exec->_trace_state, "digest mismatch, starting read repair");
                     exec->reconcile(exec->_cl, timeout);
                     exec->_proxy->get_stats().read_repair_repaired_blocking++;
+                    }).handle_exception([exec = exec->shared_from_this()] (std::exception_ptr ep) {
+                        exec->_result_promise.set_exception(std::move(ep));
+                        exec->on_read_resolved();
+                    });
                 }
                 return bo::success();
             },  utils::result_catch_dots([&] (auto&& handle) {
@@ -6225,11 +6241,9 @@ public:
                 exec->on_read_resolved();
                 return bo::success();
             }));
-        });
-
-        return _result_promise.get_future();
     }
 
+public:
     lw_shared_ptr<replica::column_family>& get_cf() {
         return _cf;
     }
