@@ -392,12 +392,16 @@ future<> cluster_config_manager::run_config_callbacks() {
         // single target.
         utils::chunked_vector<lookup_context> contexts;
         if (table_oriented) {
-            _db.get_tables_metadata().for_each_table([&] (table_id, lw_shared_ptr<replica::table> t) {
+            // Gently: with thousands of tables, a synchronous walk stalls the reactor once per
+            // table-oriented callback. The walk holds the tables-metadata read lock, so nothing
+            // in it may wait for a schema change or a config refresh.
+            co_await _db.get_tables_metadata().for_each_table_gently([&] (table_id, lw_shared_ptr<replica::table> t) {
                 const auto& s = t->schema();
                 lookup_context ctx;
                 ctx.keyspace_name = s->ks_name();
                 ctx.table_name = s->cf_name();
                 contexts.push_back(std::move(ctx));
+                return make_ready_future<>();
             });
         } else {
             contexts.push_back(node_ctx);
