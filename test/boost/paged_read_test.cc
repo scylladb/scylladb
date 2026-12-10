@@ -314,6 +314,100 @@ SEASTAR_THREAD_TEST_CASE(test_identical_replicas_with_querier_cache) {
     });
 }
 
+namespace {
+
+// mixed_partitions() on two replicas. Replica 1 also holds a newer value of a
+// cell of every live row, and of every live static row. So the replicas hold
+// the same rows and tombstones, and their digests differ on most pages, which
+// are then reconciled.
+placed_history mixed_partitions_with_newer_values() {
+    auto h = on_replicas(mixed_partitions(), 0b11);
+    for (const auto& op : history{
+            static_cell_write{1, 50, 20},
+            regular_cell_write{1, 1, regular_column::v1, 110, 21},
+            regular_cell_write{1, 2, regular_column::v1, 120, 22},
+            regular_cell_write{1, 4, regular_column::v2, 140, 23},
+            static_cell_write{2, 60, 24},
+            regular_cell_write{3, 1, regular_column::v2, 310, 25},
+            regular_cell_write{3, 3, regular_column::v2, 330, 26},
+        }) {
+        h.push_back({op, 0b10});
+    }
+    return h;
+}
+
+} // anonymous namespace
+
+// Without a schedule, no replica evicts queriers. A replica which stopped its
+// read where the page stopped must then reuse its querier on the next page.
+// Replicas which hold the same rows and tombstones stop where the page stops.
+// The test requires that every lookup of a cached querier finds one, on one
+// replica, on two identical replicas, and on two replicas whose pages are
+// reconciled, which also look up mutation queriers. It leaves out queries
+// whose queriers are not reused by design:
+// - a reversed query: querier_cache::insert_querier() does not save a
+//   reversed querier, see #3159;
+// - a query of several listed partitions: every page reads all the listed
+//   partitions which remain, like storage_proxy::query_singular(). The
+//   querier which a page saves in a later partition stops inside it, and the
+//   next page reads that partition from its start.
+// Then it requires the misses of cases which drop their queriers by design,
+// because the next page's slice differs from the querier's slice.
+SEASTAR_THREAD_TEST_CASE(test_cached_queriers_are_reused) {
+    with_harness([] (harness& hs) {
+        size_t lookups = 0;
+        size_t reconciliations = 0;
+        for (const auto& [h, replica_count] : {
+                std::pair(on_replicas(mixed_partitions(), 0b1), size_t(1)),
+                std::pair(on_replicas(mixed_partitions(), 0b11), size_t(2)),
+                std::pair(mixed_partitions_with_newer_values(), size_t(2))}) {
+            for (const auto& q : paging_queries()) {
+                if (q.reversed || (q.partitions && q.partitions->size() > 1)) {
+                    continue;
+                }
+                for (auto page_size : {1, 2, 3}) {
+                    const read_case c{h, q, read_options{.replica_count = replica_count, .page_size = page_size, .querier_cache = true}};
+                    const auto o = run_and_check(hs, c);
+                    BOOST_TEST_INFO(describe(c));
+                    BOOST_CHECK_EQUAL(o.reused_queriers, o.querier_lookups);
+                    lookups += o.querier_lookups;
+                    reconciliations += count_trace_lines(o, "reconciling");
+                }
+            }
+        }
+        BOOST_REQUIRE_GT(lookups, 0);
+        BOOST_REQUIRE_GT(reconciliations, 0);
+
+        const std::vector<std::pair<read_case, size_t>> with_misses{
+            // Page 0 stops on the tombstone limit after the deleted row 1, so
+            // the static-only row of partition 1 is pending. Page 1 asks for
+            // static content, so its slice has one more option than the
+            // querier's.
+            {read_case{
+                on_replicas({static_cell_write{1, 5, 1}, row_deletion{1, 1, 2}, row_marker_write{1, 2, 3}}, 0b1),
+                select_query{},
+                read_options{.replica_count = 1, .tombstone_limit = 1, .querier_cache = true},
+            }, 1},
+            // A range tombstone covers rows 2 and 4, each of which is a
+            // clustering range of the query. Pages 0 and 1 stop at the last
+            // row of a clustering range, inside the tombstone. A cached
+            // querier reopens the tombstone right after its stop, and a new
+            // reader at the start of the next page's first clustering range,
+            // which lies elsewhere. So the next page drops the querier.
+            {read_case{
+                on_replicas({range_deletion{1, bound{1, true}, bound{5, true}, 1}, row_marker_write{1, 2, 2}, row_marker_write{1, 4, 3}}, 0b1),
+                select_query{.clustering_keys = std::vector<int32_t>{2, 4}},
+                read_options{.replica_count = 1, .page_size = 1, .querier_cache = true},
+            }, 2},
+        };
+        for (const auto& [c, misses] : with_misses) {
+            const auto o = run_and_check(hs, c);
+            BOOST_TEST_INFO(describe(c));
+            BOOST_CHECK_EQUAL(o.querier_lookups - o.reused_queriers, misses);
+        }
+    });
+}
+
 // A page size in bytes of 1 stops a replica's page after its first live row.
 SEASTAR_THREAD_TEST_CASE(test_single_replica_with_a_small_page_size_in_bytes) {
     with_harness([] (harness& hs) {
@@ -1409,7 +1503,8 @@ read_options random_options(read_options opts) {
 // coordinator which changes too. It uses every feature of the harness. It
 // checks each run under the contract of its options, see contract_of():
 // without read_frontiers, the coordinator runs the pre-READ_FRONTIERS code,
-// whose defects stay.
+// whose defects stay. It also requires that the runs with a querier cache
+// reuse some cached queriers.
 //
 // The test draws default_history_count histories. A useful campaign takes
 // longer, so the environment variable SCYLLA_PAGED_READ_CAMPAIGN can set
@@ -1428,6 +1523,8 @@ SEASTAR_THREAD_TEST_CASE(test_general) {
     const char* violation_filter = std::getenv("SCYLLA_PAGED_READ_VIOLATION");
     with_harness([history_count, stop_at_failure, violation_filter] (harness& hs) {
         size_t runs = 0;
+        // The cached queriers which the runs with a querier cache reused.
+        size_t reused_queriers = 0;
         std::map<std::string, size_t> failures;
         auto stopped = [&] { return stop_at_failure && !failures.empty(); };
         for (int i = 0; i < history_count && !stopped(); ++i) {
@@ -1462,7 +1559,11 @@ SEASTAR_THREAD_TEST_CASE(test_general) {
                 }
                 testlog.debug("Running {}", describe(c));
                 ++runs;
-                const auto violations = hs.violations(c);
+                const auto o = hs.run(c);
+                if (c.options.querier_cache) {
+                    reused_queriers += o.reused_queriers;
+                }
+                const auto violations = check(o, expected_answer(*hs.schema(), c, o), contract_of(c.options));
                 if (violations.empty() || (violation_filter && std::ranges::none_of(violations, [&] (const std::string& v) {
                         return v.contains(violation_filter);
                     }))) {
@@ -1470,15 +1571,22 @@ SEASTAR_THREAD_TEST_CASE(test_general) {
                 }
                 ++failures[violation_kind(violations)];
                 const auto shrunk = hs.shrink(c);
-                const auto o = hs.run(shrunk);
-                const auto expected = expected_answer(*hs.schema(), shrunk, o);
-                BOOST_ERROR(fmt::format("Shrunk from:\n{}\n{}", describe(c), report(shrunk, o, expected, check(o, expected, contract_of(shrunk.options)))));
+                const auto shrunk_outcome = hs.run(shrunk);
+                const auto expected = expected_answer(*hs.schema(), shrunk, shrunk_outcome);
+                BOOST_ERROR(fmt::format("Shrunk from:\n{}\n{}", describe(c), report(shrunk, shrunk_outcome, expected,
+                        check(shrunk_outcome, expected, contract_of(shrunk.options)))));
             }
         }
         for (const auto& [kind, count] : failures) {
             testlog.info("{} failures: {}", count, kind);
         }
         testlog.info("{} of {} runs failed", std::ranges::fold_left(failures | std::views::values, size_t(0), std::plus<>()), runs);
+        testlog.info("The runs with a querier cache reused {} cached queriers", reused_queriers);
+        // A hundred runs make many reads with a querier cache, and some of
+        // them must reuse a querier.
+        if (runs >= 100) {
+            BOOST_REQUIRE_GT(reused_queriers, 0);
+        }
     });
 }
 

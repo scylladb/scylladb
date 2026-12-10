@@ -345,6 +345,11 @@ struct outcome {
     // first one.
     std::optional<size_t> upgraded_page;
     lw_shared_ptr<const service::pager::paging_state> upgrade_state;
+    // With read_options::querier_cache, the number of reads which looked up
+    // a cached querier, and the number of them which found one and reused
+    // it. A replica looks one up for every read of a page after the first.
+    size_t querier_lookups = 0;
+    size_t reused_queriers = 0;
     // The properties which the coordinator's reads violated: a repair
     // mutation adds data which no replica has, the result of a range
     // exceeds the limits of its command, a reply has more rows of a partition

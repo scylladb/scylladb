@@ -432,6 +432,9 @@ class coordinator {
     query::result_memory_limiter _limiter{query::result_memory_limiter::maximum_result_size * 100};
     std::vector<std::string> _trace;
     size_t _repair_mutations = 0;
+    // The lookups of cached queriers, and the ones which found a querier.
+    size_t _querier_lookups = 0;
+    size_t _reused_queriers = 0;
     std::vector<std::string> _violations;
     // The random choices of the reads. Without a schedule seed, every choice
     // is the canonical one.
@@ -817,6 +820,8 @@ class coordinator {
     }
 
     void trace_lookup(size_t replica, const std::optional<replica::querier>& saved) {
+        ++_querier_lookups;
+        _reused_queriers += bool(saved);
         trace("  replica {} {}", replica, saved ? "reuses its cached querier" : "has no usable cached querier");
     }
 
@@ -1633,6 +1638,14 @@ public:
         return _repair_mutations;
     }
 
+    size_t querier_lookups() const {
+        return _querier_lookups;
+    }
+
+    size_t reused_queriers() const {
+        return _reused_queriers;
+    }
+
     std::vector<std::string> take_violations() {
         return std::exchange(_violations, {});
     }
@@ -2024,6 +2037,8 @@ outcome harness::run(const read_case& c) {
         }
     }
     o.repair_mutations = coord.repair_mutations();
+    o.querier_lookups = coord.querier_lookups();
+    o.reused_queriers = coord.reused_queriers();
     o.coordinator_violations = coord.take_violations();
     stop_coordinator.cancel();
     coord.stop();
