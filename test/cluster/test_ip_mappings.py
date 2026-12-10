@@ -172,7 +172,6 @@ async def get_gossip_schema_versions(manager: ScyllaClusterManager, node_ip: str
 
 
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-@pytest.mark.xfail(reason="SCYLLADB-4037", raises=StalePeersSchemaVersion)
 async def test_peers_schema_version_of_joining_node(manager: ScyllaClusterManager):
     """
     Reproduces SCYLLADB-4037. An existing node writes the gossip state of a node that becomes normal
