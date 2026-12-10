@@ -68,12 +68,17 @@ struct sm_events_container {
     seastar::condition_variable sm_events;
 };
 
-class fsm_debug : public sm_events_container, public raft::fsm {
+struct server_stats_container {
+    raft::server_stats stats;
+};
+
+class fsm_debug : public sm_events_container, public server_stats_container, public raft::fsm {
 public:
     explicit fsm_debug(raft::server_id id, raft::term_t current_term, raft::server_id voted_for, raft::log log,
             raft::failure_detector& failure_detector, raft::fsm_config conf, raft::index_t commit_idx = raft::index_t{0})
         : sm_events_container()
-        , fsm(id, format("{}", id), current_term, voted_for, std::move(log), commit_idx, failure_detector, conf, sm_events) {
+        , server_stats_container()
+        , fsm(id, format("{}", id), current_term, voted_for, std::move(log), commit_idx, failure_detector, conf, sm_events, stats) {
     }
 
     void become_follower(raft::server_id leader) {

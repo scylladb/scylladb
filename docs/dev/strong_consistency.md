@@ -659,6 +659,22 @@ away, stay on a shard after its last tablet has left it, and are dropped with th
 Gauges such as `leaders`, `uncommitted_entries` or `blocked_followers` are summed over the
 running servers of the table instead.
 
+The leader leases of a table's groups are reported under the same prefix and labels.
+A leader whose lease confirms a read barrier sends no `read_quorum` message, so the
+`read_quorum` series of `messages_sent` grows only when a leader confirms a read barrier
+with a quorum round. It counts messages, not read barriers: a round sends one to each of
+the other voters, is re-sent on every tick until a quorum replies, and can serve several
+read barriers at once.
+`lease_waits` counts the leader changes after which the new leader waited for the lease of
+the deposed leader to expire before committing. It counts each change once, however many
+commits were deferred. `lease_wait_time_ms` is the time spent waiting. With leases enabled,
+`lease_clock_unusable_ticks` counts the raft ticks at which the bounded clock was unusable,
+summed over the groups. Ticks are nominally 100 ms apart, so while the clock is unusable the
+counter grows by about 10 a second for each of the table's groups on the node. A leader holds
+no lease while its clock is unusable. Followers are counted too, so the counter keeps growing
+after such a leader has handed its leadership to a replica whose clock works. Group 0 has no
+leases and exports none of these counters.
+
 The requests to a table are counted under the `scylla_strong_consistency_table_` prefix,
 with the same labels and flags: latency histograms of writes and of reads (with a
 `read_type` label) and error counters (with a `reason` label: `timeout`, `status_unknown`

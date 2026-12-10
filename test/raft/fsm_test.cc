@@ -3182,6 +3182,8 @@ BOOST_AUTO_TEST_CASE(test_leaseguard_commits_after_delta_without_clock) {
     BOOST_CHECK(!fsm1.get_output().committed.ids.empty());
     BOOST_CHECK(fsm1.is_leader());
     BOOST_CHECK(!clock.interval_now());
+    BOOST_CHECK_EQUAL(fsm1.stats.lease_waits, 1);
+    BOOST_CHECK_EQUAL(fsm1.stats.lease_wait_time.count(), raft::mono_clock::duration(lease_mono_wait + 1ms).count());
 }
 
 // A leader with leases disabled still waits out a lease the deposed leader left
@@ -3241,6 +3243,7 @@ BOOST_AUTO_TEST_CASE(test_leaseguard_disabled_leader_commits_after_unstamped_ent
     const auto first = fsm.get_output();
     const auto second = fsm.get_output();
     BOOST_CHECK(!first.committed.ids.empty() || !second.committed.ids.empty());
+    BOOST_CHECK_EQUAL(fsm.stats.lease_waits, 0);
 }
 
 namespace {
@@ -3447,6 +3450,38 @@ BOOST_AUTO_TEST_CASE(test_leaseguard_clock_recovery_cancels_transfer) {
         clock.advance_monotonic(lease_stepdown_wait);
     }
     BOOST_CHECK(f.fsm.is_leader());
+}
+
+// Every tick at which the clock is unusable counts, so an outage counts once per
+// tick it lasts. Nothing counts while leases are disabled.
+BOOST_AUTO_TEST_CASE(test_leaseguard_counts_ticks_with_unusable_clock) {
+    raft::bounded_clock_mock clock;
+    clock.set(lease_t0, lease_err);
+    auto make_fsm = [&] (bool leases_enabled) {
+        server_id my_id = id();
+        raft::log log{raft::snapshot_descriptor{.config = config_from_ids({my_id})}};
+        return fsm_debug(my_id, term_t{}, server_id{}, std::move(log), trivial_failure_detector,
+                make_lease_cfg(clock, leases_enabled));
+    };
+    auto enabled = make_fsm(true);
+    auto disabled = make_fsm(false);
+    auto tick = [&] (int ticks) {
+        for (int i = 0; i < ticks; i++) {
+            enabled.tick();
+            disabled.tick();
+        }
+    };
+
+    tick(2);
+    clock.set_unsynchronized();
+    tick(3);
+    clock.set(lease_t0, lease_err);
+    tick(2);
+    clock.set_unsynchronized();
+    tick(1);
+
+    BOOST_CHECK_EQUAL(enabled.stats.lease_clock_unusable_ticks, 4);
+    BOOST_CHECK_EQUAL(disabled.stats.lease_clock_unusable_ticks, 0);
 }
 
 // LeaseGuard automatic lease extension (arXiv:2512.15659, Section 5.1). Under a

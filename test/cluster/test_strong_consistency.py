@@ -5097,6 +5097,10 @@ async def test_leader_leases_write_read_and_leader_change(
     # or the quorum read-barrier path (see the locality check below).
     cmdline = DEFAULT_CMDLINE + ['--logger-log-level', 'raft=trace']
     config = leaseguard_config
+    if leases_on:
+        # The leader elected after the kill below must find the killed leader's lease still running. The election
+        # takes about 3 s, more after a split vote, so use the longest lease that startup does not warn about.
+        config = config | {'strong_consistency_lease_duration_in_ms': 8000}
     servers = await manager.servers_add(3, config=config, cmdline=cmdline, auto_rack_dc='my_dc')
     (cql, hosts) = await manager.get_ready_cql(servers)
     host_ids = await gather_safely(*[manager.get_host_id(s.server_id) for s in servers])
@@ -5205,10 +5209,22 @@ async def test_leader_leases_write_read_and_leader_change(
                 assert len(lease_reads) == 0, "no local lease reads expected with leases off"
                 assert len(quorum_reads) > 0, "leader reads must take the quorum read barrier with leases off"
 
+            labels = {'ks': ks, 'cf': table_name}
+            metrics = await manager.metrics.query(leader_server.ip_addr)
+            clock_unusable_ticks = metrics.get(f'{SC_RAFT_METRICS_PREFIX}lease_clock_unusable_ticks', labels)
+            assert not clock_unusable_ticks
+
+            followers = [s for i, s in enumerate(servers) if i != leader_idx]
+            follower_metrics = {s.server_id: await manager.metrics.query(s.ip_addr) for s in followers}
+
+            logger.info("Writing through the leader right before stopping it, so that its lease is fresh")
+            await cql.run_async(f"INSERT INTO {table} (pk, c) VALUES (5, 500)", host=leader_host)
+
             # Kill the leader. A new leader must be elected and resume committing.
             # With leases on this exercises the deferred-commit path (the new
             # leader waits for the deposed leader's lease to expire first).
             logger.info(f"Stopping leader {leader_host_id}")
+            stopped_at = time.monotonic()
             await manager.server_stop(leader_server.server_id, convict=True)
             await manager.others_not_see_server(leader_server.ip_addr)
 
@@ -5230,6 +5246,24 @@ async def test_leader_leases_write_read_and_leader_change(
                 SimpleStatement(f"SELECT * FROM {table} WHERE pk = 3", consistency_level=ConsistencyLevel.QUORUM),
                 host=new_leader_host)
             assert len(rows) == 1 and rows[0].c == 300
+
+            elapsed_ms = (time.monotonic() - stopped_at) * 1000
+            new_leader_server = servers[next(i for i in range(3) if str(host_ids[i]) == str(new_leader_host_id))]
+            def lease_waits(metrics):
+                return (int(metrics.get(f'{SC_RAFT_METRICS_PREFIX}lease_waits', labels) or 0),
+                        int(metrics.get(f'{SC_RAFT_METRICS_PREFIX}lease_wait_time_ms', labels) or 0))
+            waits_before, wait_ms_before = lease_waits(follower_metrics[new_leader_server.server_id])
+            waits_after, wait_ms_after = lease_waits(await manager.metrics.query(new_leader_server.ip_addr))
+            waits = waits_after - waits_before
+            wait_ms = wait_ms_after - wait_ms_before
+            logger.info(f"New leader committed, so its lease wait is over: {waits} lease waits, "
+                        f"{wait_ms} ms of {elapsed_ms:.0f} ms since the stop")
+            if leases_on:
+                assert waits >= 1
+                assert 0 < wait_ms <= elapsed_ms
+            else:
+                assert waits == 0
+                assert wait_ms == 0
 
             # Earlier data is still readable under the new leader.
             rows = await cql.run_async(

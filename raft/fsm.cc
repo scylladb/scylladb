@@ -22,10 +22,11 @@ leader::~leader() {
 
 fsm::fsm(server_id id, sstring tag, term_t current_term, server_id voted_for, log log,
         index_t commit_idx, failure_detector& failure_detector, fsm_config config,
-        seastar::condition_variable& sm_events) :
+        seastar::condition_variable& sm_events, server_stats& stats) :
         _my_id(id), _tag(std::move(tag)),
         _current_term(current_term), _voted_for(voted_for),
-        _log(std::move(log)), _failure_detector(failure_detector), _config(config), _sm_events(sm_events) {
+        _log(std::move(log)), _failure_detector(failure_detector), _config(config), _sm_events(sm_events),
+        _stats(stats) {
     if (id == raft::server_id{}) {
         throw std::invalid_argument("raft::fsm: raft instance cannot have id zero");
     }
@@ -95,8 +96,7 @@ fsm::fsm(server_id id, sstring tag, term_t current_term, server_id voted_for, lo
     }
 }
 
-future<fsm::memory_permit> fsm::wait_for_memory_permit(seastar::abort_source* as, size_t size,
-        server_stats& stats) {
+future<fsm::memory_permit> fsm::wait_for_memory_permit(seastar::abort_source* as, size_t size) {
     check_is_leader();
 
     auto sm = leader_state().log_limiter_semaphore;
@@ -106,7 +106,7 @@ future<fsm::memory_permit> fsm::wait_for_memory_permit(seastar::abort_source* as
     // A leadership transfer takes all the log memory to stop admitting
     // entries, so waiting through one is not a shortage of log memory.
     if (!is_stepping_down()) {
-        stats.log_limiter_waits++;
+        _stats.log_limiter_waits++;
     }
     auto f_units = as ? get_units(*sm, size, *as) : get_units(*sm, size);
     return f_units.then([sm = std::move(sm)] (auto&& units) mutable {
@@ -651,9 +651,18 @@ void fsm::maybe_commit() {
     // stale data. The writes stay replicated and durable meanwhile; a later
     // tick retries this commit once the lease expires.
     if (defers_for_prev_term_lease() && !leader_state().lease_wait_done) {
+        auto& counted_until = leader_state().lease_wait_counted_until;
+        const auto now = _config.leaseguard->clock.monotonic_now();
+        if (counted_until) {
+            _stats.lease_wait_time += now - *counted_until;
+        }
         if (prev_term_lease_expired()) {
             leader_state().lease_wait_done = true;
         } else {
+            if (!counted_until) {
+                _stats.lease_waits++;
+            }
+            counted_until = now;
             logger.trace("maybe_commit[{}]: deferring commit to {}, deposed leader's lease "
                 "not yet expired", _tag, new_commit_idx);
             return;
@@ -1120,6 +1129,9 @@ void fsm::tick() {
     // Refresh the clock-health bit we report to the leader. Here rather than in
     // the reply path so that append_entries costs no clock read; see _clock_ok.
     sample_clock();
+    if (leaseguard_enabled() && !_clock_ok) {
+        _stats.lease_clock_unusable_ticks++;
+    }
 
     auto has_stable_leader = [this]() {
         // A leader that is not voting member of a current configuration
