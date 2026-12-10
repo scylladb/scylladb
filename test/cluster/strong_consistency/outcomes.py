@@ -119,6 +119,11 @@ def is_table_absence_error(exc: BaseException) -> bool:
     return False
 
 
+# What the coordinator says when the table of a write it has handed to raft is
+# dropped (coordinator.cc, SCYLLADB-6492).
+DROPPED_AFTER_SUBMIT = "the table was dropped after the write was submitted to Raft"
+
+
 # The node that executes the request found too few live replicas and refused it
 # before doing anything, so nothing can have been applied -- whatever the
 # operation was.  That node is not necessarily the one the client sent it to:
@@ -158,13 +163,22 @@ def tolerate_resets(
     The operation definitely did not happen —
     there was no table to apply it to — so it is a clean ``fail``.
 
-    The same error *outside* a reset window is not tolerated: that is the bug
+    A write handed to raft before the table was dropped gets a WriteFailure
+    instead (SCYLLADB-6492): it may have been applied before the drop, so it
+    is ``unknown``. This weakens the check: the checker may order such a
+    write after the reset's write(0), so it cannot catch a write that
+    survives the drop.
+
+    The same errors *outside* a reset window are not tolerated: that is the bug
     this kind of test is looking for.
     """
     if is_table_absence_error(exc) and ctx.workload.overlaps_reset(
         ctx.t_call_ns, ctx.t_return_ns
     ):
         return Outcome.FAIL
+    if (ctx.is_write and isinstance(exc, WriteFailure) and DROPPED_AFTER_SUBMIT in str(exc)
+            and ctx.workload.overlaps_reset(ctx.t_call_ns, ctx.t_return_ns)):
+        return Outcome.UNKNOWN
     return None
 
 
