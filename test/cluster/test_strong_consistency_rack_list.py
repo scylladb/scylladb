@@ -17,7 +17,7 @@ async def test_strongly_consistent_keyspace_uses_rack_lists(manager: ScyllaClust
     Strongly consistent keyspaces always use rack lists, even when neither rf_rack_valid_keyspaces
     nor enforce_rack_list is enabled.
     """
-    config = {'rf_rack_valid_keyspaces': False, 'enforce_rack_list': False}
+    config = {'rf_rack_valid_keyspaces': False}
     servers = await manager.servers_add(4, config=config, property_file=[
         {'dc': 'dc1', 'rack': 'r1'}, {'dc': 'dc1', 'rack': 'r2'}, {'dc': 'dc1', 'rack': 'r2'},
         {'dc': 'dc2', 'rack': 'r1'}])

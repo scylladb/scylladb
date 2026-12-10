@@ -683,16 +683,15 @@ SEASTAR_TEST_CASE(test_prepare_rejects_rf_larger_than_node_count) {
 // replication factors of the vnode keyspace, so it must reject it, even if the
 // keyspace is RF-rack-valid.
 SEASTAR_TEST_CASE(test_prepare_rejects_keyspace_when_rack_list_enforced) {
-    cql_test_config cfg;
-    cfg.db_config->enforce_rack_list.set(true);
     return do_with_cql_env_thread([] (cql_test_env& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = true").get();
         create_vnode_keyspace_with_table(e, "test_migration_ks", {{local_dc(e), 1}});
 
         BOOST_REQUIRE_EXCEPTION(
                 e.get_storage_service().local().prepare_for_tablets_migration("test_migration_ks").get(),
                 std::runtime_error,
                 exception_predicate::message_contains("the enforce_rack_list option is enabled"));
-    }, cfg);
+    });
 }
 
 // Tablet keyspaces with views must be RF-rack-valid, even if

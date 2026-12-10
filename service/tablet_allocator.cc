@@ -5433,8 +5433,9 @@ rf_rack_valid validate_rf_for_tablets_migration(const replica::database& db,
     if (enforce_rack_list) {
         throw std::runtime_error(fmt::format(
                 "Cannot migrate keyspace {} to tablets: the enforce_rack_list option is enabled, but the migrated"
-                " keyspace would keep its numeric replication factors. Disable enforce_rack_list, migrate, convert"
-                " the replication factors to rack lists with ALTER KEYSPACE, then enable it again.", ks_name));
+                " keyspace would keep its numeric replication factors. Run ALTER CLUSTER WITH enforce_rack_list = false,"
+                " migrate, convert the replication factors to rack lists with ALTER KEYSPACE, then run"
+                " ALTER CLUSTER WITH enforce_rack_list = true.", ks_name));
     }
 
     // Check that RF <= #nodes.

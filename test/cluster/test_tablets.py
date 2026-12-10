@@ -751,7 +751,7 @@ async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager:
     await manager.server_stop_gracefully(servers[-1].server_id)
     failed = False
     try:
-        await manager.server_start(server_id=servers[-1].server_id, wait_others=3, connect_driver=True, cmdline_options_override=["--enforce-rack-list", "true"])
+        await manager.server_start(server_id=servers[-1].server_id, wait_others=3, connect_driver=True)
     except Exception:
         failed = True
         await manager.server_stop_gracefully(servers[-1].server_id)
@@ -765,7 +765,7 @@ async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager:
     assert repl['dc1'] == ['rack1b']
 
     logging.info("Rolling restart")
-    await manager.rolling_restart(servers, wait_for_cql=True, cmdline_options_override=["--enforce-rack-list", "true", "--error-injections-at-startup", "[]"])
+    await manager.rolling_restart(servers, wait_for_cql=True, cmdline_options_override=["--error-injections-at-startup", "[]"])
 
     await cql.run_async(f"create keyspace ks2 with replication = {{'class': 'NetworkTopologyStrategy', 'dc1': 2}} and tablets = {{'initial': 4}};")
     repl = await get_replication_options("ks2", host, servers[0].ip_addr)
@@ -798,7 +798,7 @@ async def test_enforce_rack_list_option(request: pytest.FixtureRequest, manager:
     # dc1 - removed; dc2 - the same value
     await cql.run_async("alter keyspace ks1 with replication = {'class': 'NetworkTopologyStrategy', 'dc1': 0, 'dc2': 1};")
 
-    await manager.server_add(config=config, cmdline=["--enforce-rack-list", "true", "--smp", "2"], property_file={'dc': 'dc2', 'rack': 'rack2b'})
+    await manager.server_add(config=config, cmdline=["--smp", "2"], property_file={'dc': 'dc2', 'rack': 'rack2b'})
 
     await cql.run_async("alter keyspace ksv with replication = {'class': 'NetworkTopologyStrategy', 'dc1': 2, 'dc2': 1};")
 
@@ -834,7 +834,7 @@ async def check_system_schema_keyspaces(manager, keyspace, replication, next_rep
 async def test_multi_rf_change_multi_dc_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> None:
     """Test RF changes where each DC transitions only between 0 and N replicas."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
-    cmdline = ["--enforce-rack-list", "true", "--smp", "2", '--logger-log-level', 'load_balancer=debug', '--logger-log-level', 'raft_topology=debug']
+    cmdline = ["--smp", "2", '--logger-log-level', 'load_balancer=debug', '--logger-log-level', 'raft_topology=debug']
 
     servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
                 await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
@@ -894,7 +894,7 @@ async def test_multi_rf_change_multi_dc_0_N(request: pytest.FixtureRequest, mana
 async def test_multi_rf_change_colocated_tables_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager) -> None:
     """Test RF changes with colocated tables where each DC transitions only between 0 and N replicas."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
-    cmdline = ["--enforce-rack-list", "true", "--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+    cmdline = ["--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
 
     servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
                 await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1b'}),
@@ -970,7 +970,7 @@ async def test_multi_rf_change_0_N(request: pytest.FixtureRequest, manager: Scyl
 async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test aborting a 0->N RF increase (adding a new DC)."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
-    cmdline = ["--enforce-rack-list", "true", "--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+    cmdline = ["--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
     injection = "determine_rf_change_actions_per_rack_throw"
 
     servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
@@ -1045,7 +1045,7 @@ async def test_multi_rf_increase_abort_0_N(request: pytest.FixtureRequest, manag
 async def test_multi_rf_decrease_abort_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test aborting an N->0 RF decrease (removing a DC). Abort should not be allowed."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
-    cmdline = ["--enforce-rack-list", "true", "--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+    cmdline = ["--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
     injection = "determine_rf_change_actions_per_rack_throw"
 
     servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
@@ -1114,7 +1114,7 @@ async def test_multi_rf_decrease_abort_0_N(request: pytest.FixtureRequest, manag
 async def test_multi_rf_of_many_keyspaces_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test concurrent 0->N RF changes across multiple keyspaces."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
-    cmdline = ["--enforce-rack-list", "true", "--smp", "4", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+    cmdline = ["--smp", "4", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
     injection = "determine_rf_change_actions_per_rack_throw"
 
     servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
@@ -1186,7 +1186,7 @@ async def test_multi_rf_of_many_keyspaces_0_N(request: pytest.FixtureRequest, ma
 async def test_multi_rf_increase_before_decrease_0_N(request: pytest.FixtureRequest, manager: ScyllaClusterManager, scale_timeout) -> None:
     """Test aborting an RF change that involves both 0->N increase and N->0 decrease across DCs."""
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
-    cmdline = ["--enforce-rack-list", "true", "--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+    cmdline = ["--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
     injection = "determine_rf_change_actions_per_rack_throw"
 
     servers = [await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
@@ -2795,7 +2795,7 @@ async def test_multi_rf_increase_auto_abort_excluded_node(request: pytest.Fixtur
     4. Verify that the RF change is rolled back automatically by the load balancer.
     """
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
-    cmdline = ["--enforce-rack-list", "true", "--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+    cmdline = ["--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
 
     dc1_server = await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1'})
     dc2_rack1_server = await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc2', 'rack': 'rack1'})
@@ -2856,7 +2856,7 @@ async def test_rf_extend_abort_with_down_node(request: pytest.FixtureRequest, ma
     4. Verify that the RF change is aborted because of the down node.
     """
     config = {"tablets_mode_for_new_keyspaces": "enabled", "rf_rack_valid_keyspaces": "false", "tablet_load_stats_refresh_interval_in_seconds": 1}
-    cmdline = ["--enforce-rack-list", "true", "--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
+    cmdline = ["--smp", "2", '--logger-log-level', 'raft_topology=debug', '--logger-log-level', 'load_balancer=debug']
 
     dc1_server = await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc1', 'rack': 'rack1'})
     dc2_rack1_server = await manager.server_add(config=config, cmdline=cmdline, property_file={'dc': 'dc2', 'rack': 'rack1'})

@@ -16,7 +16,6 @@
 #include "cql3/statements/cluster_config_read.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
-#include "db/config.hh"
 #include "db/schema_tables.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "locator/tablets.hh"
@@ -58,9 +57,10 @@ future<std::optional<bool>> stored_value(cql3::query_processor& qp) {
 }
 
 future<bool> committed_value(cql3::query_processor& qp) {
-    // Nothing can be stored before every node knows the option.
+    // Nothing can be stored before every node knows the option. Until then, the old default
+    // applies.
     if (!cluster_config_registry::is_supported(registry_option(), qp.proxy().features())) {
-        co_return qp.db().get_config().enforce_rack_list();
+        co_return false;
     }
     // An existing cluster gets a value together with the option's feature, so a cluster with
     // the feature and no value is a new one, which the topology coordinator has not stored
@@ -70,7 +70,7 @@ future<bool> committed_value(cql3::query_processor& qp) {
 
 bool applied_value(const replica::database& db, const cluster_config_manager& manager) {
     if (!cluster_config_registry::is_supported(registry_option(), db.features())) {
-        return db.get_config().enforce_rack_list();
+        return false;
     }
     const auto value = manager.resolve_config(registry_option().name, {});
     return value ? cluster_config_registry::to_boolean(registry_option(), value) : true;

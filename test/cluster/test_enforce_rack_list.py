@@ -5,14 +5,16 @@
 # The enforce_rack_list cluster config option requires every tablet keyspace to use rack lists.
 
 import time
+from pathlib import Path
 
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest  # type: ignore # pylint: disable=no-name-in-module
 
-from test.cluster.util import CLUSTER_CONFIGS_QUERY, get_replication, get_topology_coordinator, wait_for_config_map_value_on_hosts
+from test.cluster.util import CLUSTER_CONFIGS_QUERY, get_replication, get_topology_coordinator, reconnect_driver, wait_for_config_map_value_on_hosts
 from test.pylib.rest_client import HTTPError, inject_error_one_shot
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
-from test.pylib.util import wait_for, wait_for_feature
+from test.pylib.scylla_server import ScyllaVersionDescription, get_current_version_description
+from test.pylib.util import wait_for, wait_for_cql_and_get_hosts, wait_for_feature
 
 
 # test.py enables rf_rack_valid_keyspaces, which also turns a numeric replication factor into a
@@ -249,14 +251,16 @@ async def test_upgraded_cluster_gets_false(manager: ScyllaClusterManager, suppre
 @pytest.mark.parametrize("suppressed_features", [FEATURE, f"CLUSTER_CONFIG;{FEATURE}"],
                          ids=["without_option", "without_cluster_config"])
 async def test_upgrade_ignores_yaml_enforce_rack_list(manager: ScyllaClusterManager, suppressed_features: str) -> None:
-    """A cluster that enforced rack lists through scylla.yaml gets false like any other existing
-    cluster. Its nodes then start, and new nodes join, while a numeric keyspace exists.
-    No numeric keyspace exists at the upgrade, so only the upgrade can store false: a new
-    cluster would get true."""
+    """Nodes ignore enforce_rack_list in scylla.yaml, also while the cluster lacks the option,
+    and a cluster whose scylla.yaml enables it gets false like any other existing cluster.
+    Its nodes then start, and new nodes join, while a numeric keyspace exists."""
     servers = await manager.servers_add(3, config=YAML_TRUE | old_version(suppressed_features), property_file=THREE_RACKS)
     cql, hosts = await manager.get_ready_cql(servers)
     await cql.run_async(create_keyspace("ks_before", 2))
-    assert len(get_replication(cql, "ks_before")["dc1"]) == 2
+    assert get_replication(cql, "ks_before")["dc1"] == "2"
+    # Without a numeric keyspace at the upgrade, only the upgrade can store false: a new
+    # cluster would get true.
+    await cql.run_async("DROP KEYSPACE ks_before")
 
     cql, hosts = await finish_upgrade(manager, servers)
     await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "false")
@@ -265,3 +269,66 @@ async def test_upgrade_ignores_yaml_enforce_rack_list(manager: ScyllaClusterMana
 
     await manager.server_restart(servers[0].server_id)
     await manager.server_add(config=YAML_TRUE, property_file=RACK1)
+
+
+async def test_upgrade_from_old_binary_stores_false(manager: ScyllaClusterManager, scylla_binary: Path,
+                                                    scylla_2026_1: ScyllaVersionDescription) -> None:
+    """A cluster of a released version, which reads enforce_rack_list from scylla.yaml, gets
+    enforce_rack_list = false when its last node is upgraded, and enforces rack lists again once
+    its keyspaces are converted and ALTER CLUSTER turns the option on."""
+    new_version = get_current_version_description(str(scylla_binary))
+    servers = await manager.servers_add(3, version=scylla_2026_1, config=YAML_TRUE, property_file=THREE_RACKS)
+    cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async(create_keyspace("ks_old", 2))
+    assert len(get_replication(cql, "ks_old")["dc1"]) == 2
+
+    for server in servers:
+        await manager.server_change_version(server.server_id, str(scylla_binary), new_version)
+    cql = await reconnect_driver(manager)
+    cql, hosts = await manager.get_ready_cql(servers)
+    deadline = time.time() + 60
+    for host in hosts:
+        await wait_for_feature(FEATURE, cql, host, deadline)
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "false")
+
+    await cql.run_async(create_keyspace("ks_new", 2))
+    assert get_replication(cql, "ks_new")["dc1"] == "2"
+    with pytest.raises(InvalidRequest, match="keyspaces ks_new use numeric replication factors"):
+        await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+    await cql.run_async(to_rack_list("ks_new", ["rack1", "rack2"]))
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+    await cql.run_async(create_keyspace("ks_enforced", 2))
+    assert len(get_replication(cql, "ks_enforced")["dc1"]) == 2
+
+
+async def test_rollback_to_old_binary_after_numeric_keyspace(manager: ScyllaClusterManager, scylla_binary: Path,
+                                                             scylla_2026_1: ScyllaVersionDescription) -> None:
+    """An upgraded node ignores enforce_rack_list in scylla.yaml, so a tablet keyspace created
+    through it during the upgrade can have a numeric replication factor. A node rolled back to the
+    released version, which reads scylla.yaml, then refuses to start until that keyspace is
+    converted to rack lists, as the rollback steps in docs/architecture/tablets.rst say."""
+    new_version = get_current_version_description(str(scylla_binary))
+    # The rolled-back node reads the sstables that the new version wrote, in a format the released
+    # version knows.
+    servers = await manager.servers_add(3, version=scylla_2026_1, config=YAML_TRUE | {"sstable_format": "me"},
+                                        property_file=THREE_RACKS)
+    upgraded = servers[0]
+    await manager.server_change_version(upgraded.server_id, str(scylla_binary), new_version)
+    cql = await reconnect_driver(manager)
+    upgraded_host = (await wait_for_cql_and_get_hosts(cql, [upgraded], time.time() + 60))[0]
+    await cql.run_async(create_keyspace("ks", 2), host=upgraded_host)
+    assert get_replication(cql, "ks")["dc1"] == "2"
+
+    await manager.server_stop_gracefully(upgraded.server_id)
+    await manager.server_switch_executable(upgraded.server_id, scylla_2026_1.path, scylla_2026_1)
+    with pytest.raises(RuntimeError, match="failed to start the node"):
+        await manager.server_start(upgraded.server_id)
+    await manager.server_stop_gracefully(upgraded.server_id)
+
+    # Upgrade it again, convert the keyspace with every node up, and roll back.
+    await manager.server_switch_executable(upgraded.server_id, str(scylla_binary), new_version)
+    await manager.server_start(upgraded.server_id)
+    cql = await reconnect_driver(manager)
+    await manager.get_ready_cql(servers)
+    await cql.run_async(to_rack_list("ks", ["rack1", "rack2"]))
+    await manager.server_change_version(upgraded.server_id, scylla_2026_1.path, scylla_2026_1)

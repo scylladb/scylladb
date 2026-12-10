@@ -44,10 +44,10 @@ std::vector<sstring> keyspaces_without_rack_lists(const replica::database& db);
 // The value stored with ALTER CLUSTER, if any, as this node's group0 state has it.
 future<std::optional<bool>> stored_value(cql3::query_processor& qp);
 
-// The value that decides how a keyspace's replication is built: the node's scylla.yaml value
-// until every node knows the option, then the stored value (true in a new cluster before the
-// topology coordinator stores it). Code that writes a keyspace's replication reads this under
-// its group0 guard, which sees every committed change.
+// The value that decides how a keyspace's replication is built: false until every node knows
+// the option, then the stored value (true in a new cluster before the topology coordinator
+// stores it). Code that writes a keyspace's replication reads this under its group0 guard,
+// which sees every committed change.
 future<bool> committed_value(cql3::query_processor& qp);
 
 // The same value as this node's cluster config manager has it, for code that holds no group0
