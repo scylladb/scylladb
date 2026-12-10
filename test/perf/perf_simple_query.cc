@@ -10,7 +10,6 @@
 #include "utils/assert.hh"
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/classification.hpp>
-#include <json/json.h>
 #include <fmt/ranges.h>
 
 #include "test/lib/cql_test_env.hh"
@@ -459,20 +458,20 @@ static std::vector<query_perf_result> do_cql_test(cql_test_env& env, test_config
 }
 
 void write_json_result(std::string result_file, const test_config& cfg, const aggregated_perf_results& agg, const query_perf_result& median) {
-    Json::Value params;
-    params["concurrency"] = cfg.concurrency;
-    params["partitions"] = cfg.partitions;
-    params["cpus"] = this_smp_shard_count();
-    params["duration"] = cfg.duration_in_seconds;
-    params["concurrency,partitions,cpus,duration"] = fmt::format("{},{},{},{}", cfg.concurrency, cfg.partitions, this_smp_shard_count(), cfg.duration_in_seconds);
+    rjson::value params = rjson::empty_object();
+    rjson::add(params, "concurrency", cfg.concurrency);
+    rjson::add(params, "partitions", cfg.partitions);
+    rjson::add(params, "cpus", this_smp_shard_count());
+    rjson::add(params, "duration", cfg.duration_in_seconds);
+    rjson::add(params, "concurrency,partitions,cpus,duration", fmt::format("{},{},{},{}", cfg.concurrency, cfg.partitions, this_smp_shard_count(), cfg.duration_in_seconds));
     if (cfg.initial_tablets) {
-        params["initial_tablets"] = cfg.initial_tablets.value();
+        rjson::add(params, "initial_tablets", cfg.initial_tablets.value());
     }
     if (cfg.collection > 0) {
-        params["collection"] = cfg.collection;
+        rjson::add(params, "collection", cfg.collection);
     }
-    params["logstor"] = cfg.logstor;
-    params["auto_compaction"] = cfg.auto_compaction;
+    rjson::add(params, "logstor", cfg.logstor);
+    rjson::add(params, "auto_compaction", cfg.auto_compaction);
 
     std::string test_type;
     switch (cfg.mode) {
@@ -487,13 +486,13 @@ void write_json_result(std::string result_file, const test_config& cfg, const ag
         test_type += "_logstor";
     }
 
-    Json::Value extra_stats;
-    extra_stats["reads_per_op"] = median.reads;
-    extra_stats["read_bytes_per_op"] = median.read_bytes;
-    extra_stats["writes_per_op"] = median.writes;
-    extra_stats["write_bytes_per_op"] = median.write_bytes;
-    extra_stats["cache_hits_per_op"] = median.cache_hits;
-    extra_stats["cache_misses_per_op"] = median.cache_misses;
+    rjson::value extra_stats = rjson::empty_object();
+    rjson::add(extra_stats, "reads_per_op", median.reads);
+    rjson::add(extra_stats, "read_bytes_per_op", median.read_bytes);
+    rjson::add(extra_stats, "writes_per_op", median.writes);
+    rjson::add(extra_stats, "write_bytes_per_op", median.write_bytes);
+    rjson::add(extra_stats, "cache_hits_per_op", median.cache_hits);
+    rjson::add(extra_stats, "cache_misses_per_op", median.cache_misses);
 
     perf::write_json_result(result_file, agg, params, test_type, extra_stats);
 }
