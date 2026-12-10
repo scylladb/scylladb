@@ -329,7 +329,8 @@ Available options
      - Which controller sets the shares of regular compaction: ``backlog_proportional`` sets
        them from the compaction backlog, ``rate_matching`` so that compaction keeps up with
        the work ingestion creates. Every node switches as soon as the value changes.
-       Default: ``backlog_proportional``.
+       Default: ``backlog_proportional``. A new cluster created with the installed
+       ``initial-cluster-config.cql`` starts with ``rate_matching``, see :ref:`cql-cluster-config-initial`.
    * - ``compaction_rate_matching_controller_shadow_mode``
      - boolean
      - ``CLUSTER``

@@ -7,7 +7,10 @@ when it competes with reads and writes. Scylla has two controllers:
 - `rate_matching`, described here.
 
 The `compaction_controller` cluster config option selects one, for the whole cluster. It
-can be changed at runtime, either way.
+can be changed at runtime, either way. The default is `backlog_proportional`, but
+`conf/initial-cluster-config.cql`, installed as `/etc/scylla/initial-cluster-config.cql`
+and named by the installed `scylla.yaml` as the initial cluster config, sets
+`rate_matching`, so a new cluster starts with it while an existing one keeps its controller.
 
 ## Why another controller
 
