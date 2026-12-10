@@ -310,6 +310,11 @@ All tests in pytest suites consist of test-cases -- top-level functions
 starting with test_ -- and thus support the `path/to/test_file.py::casename`
 selection described in the Usage section.
 
+A `conftest.py` can set `pytestmark` for every test under its directory.
+pytest itself ignores a `pytestmark` there; `test.py` applies it. A mark
+closer to the test wins: one on the test, its class, its module, or a
+`conftest.py` deeper in the tree.
+
 ## Sharing servers
 
 Since there can be many pytests in a single directory (e.g. cqlpy)
