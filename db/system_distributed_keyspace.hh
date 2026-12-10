@@ -22,6 +22,7 @@
 #include <seastar/util/bool_class.hh>
 
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 namespace cql3 {
@@ -286,6 +287,10 @@ public:
             db::consistency_level cl = db::consistency_level::QUORUM);
     future<> delete_snapshot_attempt(std::string_view tag, utils::UUID attempt,
             db::consistency_level cl = db::consistency_level::QUORUM);
+    /* Deletes the backup locations of the snapshot `snapshot_name` (an attempt name). The cluster
+     * clear snapshot keeps them with the backup, so a caller that deletes the backup deletes them. */
+    future<> delete_snapshot_remote_locations(std::string_view snapshot_name,
+            db::consistency_level cl = db::consistency_level::QUORUM);
     /* Returns the name of the snapshot attempt as written in the catalog tables, i.e. "{tag}/{attempt}"
        or nullopt when none is committed.*/
     future<std::optional<sstring>> find_committed_snapshot_name(std::string_view tag,
@@ -355,6 +360,10 @@ public:
         , std::span<const snapshot_node_entry> nodes
         , db::consistency_level cl = db::consistency_level::QUORUM
     );
+
+    // The racks of the nodes in `datacenter` that hold rows of the snapshot attempt `snapshot_name`.
+    future<std::set<sstring>> get_snapshot_racks(std::string_view snapshot_name, std::string_view datacenter,
+            db::consistency_level cl = db::consistency_level::QUORUM);
 
     /**
      * Get all nodes in snapshot for a given datacenter and optionally rack

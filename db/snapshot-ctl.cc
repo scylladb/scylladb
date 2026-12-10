@@ -20,6 +20,7 @@
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
 #include <seastar/coroutine/parallel_for_each.hh>
+#include <seastar/util/defer.hh>
 #include "db/snapshot-ctl.hh"
 #include "db/snapshot/backup_task.hh"
 #include "db/snapshot/cluster_backup.hh"
@@ -496,7 +497,8 @@ snapshot_ctl::backup_sstables(table_id table_id, std::string tag, snapshot_dc_lo
 
     // The stop of the backup follows this request on the same connection. So add the backup to the
     // list before the first suspension on shard 0: then the stop finds it.
-    auto backup = _sstables_backups.emplace(run_id);
+    const auto ended = defer([this] () noexcept { _sstables_backup_ended.broadcast(); });
+    auto backup = _sstables_backups.emplace(run_id, tag);
     co_await coroutine::switch_to(_config.backup_sched_group);
     co_await snapshot::backup_sstables(*this, table_id, std::move(tag), std::move(location), first_token, last_token, std::move(sstable_ids), use_move, backup.get().as);
 }
@@ -510,6 +512,29 @@ future<> snapshot_ctl::stop_sstables_backups(backup_run_id run_id) {
                 backup.as.request_abort();
             }
         });
+    });
+}
+
+future<> snapshot_ctl::stop_backups_of_snapshot(sstring tag) {
+    return container().invoke_on(0, [prefix = tag + "/"] (snapshot_ctl& snap) -> future<> {
+        while (true) {
+            bool running = false;
+            for (auto& handle : snap._sstables_backups._list) {
+                auto& backup = handle.get();
+                if (!backup.snapshot_name.starts_with(prefix)) {
+                    continue;
+                }
+                running = true;
+                if (!backup.as.abort_requested()) {
+                    snap_log.info("Stopping the uploads of the snapshot {}", backup.snapshot_name);
+                    backup.as.request_abort();
+                }
+            }
+            if (!running) {
+                co_return;
+            }
+            co_await snap._sstables_backup_ended.wait();
+        }
     });
 }
 

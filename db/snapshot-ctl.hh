@@ -162,6 +162,10 @@ public:
     // rows. A backup of the tag stays.
     future<tasks::task_id> clear_cluster_snapshot(sstring tag);
 
+    // Stops the uploads of all backups of the snapshot `tag` on this node, and waits until they end. Unlike
+    // the abort of a backup, it also reaches the uploads whose coordinator is gone.
+    future<> stop_backups_of_snapshot(sstring tag);
+
     future<> disable_all_operations();
 
     // Must be called on shard 0
@@ -203,9 +207,13 @@ private:
     struct sstables_backup {
         // Null if a coordinator of an older version sent the request.
         backup_run_id run_id;
+        // The name of the snapshot attempt, "{tag}/{attempt}".
+        std::string snapshot_name;
         abort_source as;
     };
     utils::scoped_item_list<sstables_backup> _sstables_backups;
+    // Broadcast when a call of backup_sstables() ends.
+    condition_variable _sstables_backup_ended;
 
     future<> check_snapshot_not_exist(sstring ks_name, sstring name, std::optional<std::vector<sstring>> filter = {});
 

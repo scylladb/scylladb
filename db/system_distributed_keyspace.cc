@@ -6,6 +6,8 @@
  * SPDX-License-Identifier: LicenseRef-ScyllaDB-Source-Available-1.1
  */
 
+#include <set>
+
 #include "utils/assert.hh"
 #include "db/system_distributed_keyspace.hh"
 
@@ -1011,6 +1013,13 @@ future<> snapshot_table_helper::delete_snapshot_attempt(std::string_view tag, ut
             { sstring(tag), attempt }, cql3::query_processor::cache_internal::yes).discard_result();
 }
 
+future<> snapshot_table_helper::delete_snapshot_remote_locations(std::string_view snapshot_name, db::consistency_level cl) {
+    static const sstring query = format("DELETE FROM {}.{} WHERE snapshot_name = ?",
+            system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_REMOTE_LOCATIONS);
+    co_await _qp.execute_internal(query, effective_cl(cl), internal_distributed_query_state(),
+            { sstring(snapshot_name) }, cql3::query_processor::cache_internal::yes).discard_result();
+}
+
 future<std::optional<sstring>> snapshot_table_helper::find_committed_snapshot_name(std::string_view tag, db::consistency_level cl) {
     const auto attempts = co_await get_snapshot_attempts(tag, cl);
     const auto committed = std::ranges::find_if(attempts, &snapshot_attempt_entry::committed);
@@ -1303,6 +1312,15 @@ future<> snapshot_table_helper::insert_snapshot_nodes(std::string_view snapshot_
                         cql3::query_processor::cache_internal::yes).discard_result();
         });
     }
+}
+
+future<std::set<sstring>> snapshot_table_helper::get_snapshot_racks(std::string_view snapshot_name, std::string_view datacenter,
+        db::consistency_level cl) {
+    std::set<sstring> racks;
+    for (const auto& node : co_await get_snapshot_nodes(snapshot_name, datacenter, {}, cl)) {
+        racks.insert(sstring(node.rack));
+    }
+    co_return racks;
 }
 
 /**
