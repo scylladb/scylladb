@@ -89,10 +89,12 @@ public:
     static const sstring CHUNK_LENGTH_KB;
     static const sstring CHUNK_LENGTH_KB_ERR;
     static const sstring CRC_CHECK_CHANCE;
+    static const sstring MIN_COMPRESS_RATIO;
 private:
     algorithm _algorithm;
     std::optional<int> _chunk_length;
     std::optional<double> _crc_check_chance;
+    std::optional<double> _min_compress_ratio;
     std::optional<int> _zstd_compression_level;
 public:
     compression_parameters();
@@ -102,11 +104,14 @@ public:
 
     int32_t chunk_length() const { return _chunk_length.value_or(int(DEFAULT_CHUNK_LENGTH)); }
     double crc_check_chance() const { return _crc_check_chance.value_or(double(DEFAULT_CRC_CHECK_CHANCE)); }
+    // A chunk that doesn't compress to less than 1/ratio of its size is stored raw; 0 means never.
+    double min_compress_ratio() const { return _min_compress_ratio.value_or(0.0); }
     algorithm get_algorithm() const { return _algorithm; }
     std::optional<int> zstd_compression_level() const { return _zstd_compression_level; }
 
     using dicts_feature_enabled = bool_class<struct dicts_feature_enabled_tag>;
-    void validate(dicts_feature_enabled) const;
+    using min_compress_ratio_feature_enabled = bool_class<struct min_compress_ratio_feature_enabled_tag>;
+    void validate(dicts_feature_enabled, min_compress_ratio_feature_enabled) const;
 
     std::map<sstring, sstring> get_options() const;
 

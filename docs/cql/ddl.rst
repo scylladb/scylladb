@@ -1105,6 +1105,12 @@ available:
                                            compression rate, but increases the minimum size of data to be read from disk
                                            for a read. Allowed values are powers of two between 1 and 128.
  ``crc_check_chance``      1.0             Not implemented (option value is ignored).
+ ``min_compress_ratio``    0               A block that doesn't compress to less than ``1 / min_compress_ratio`` of its
+                                           size is stored uncompressed, which saves CPU on encrypted or already
+                                           compressed data. ``0`` disables it; other values must be at least ``1.0``,
+                                           e.g. ``1.1`` keeps a block compressed only if it shrinks by about 9%.
+                                           Requires a compressor, and applies only to SSTables in the ``mu`` format
+                                           written after it is set.
 ========================= =============== =============================================================================
 
 .. crc_check_chance was promoted to a top-level table option since Cassandra 3.0, but we didn't do this.

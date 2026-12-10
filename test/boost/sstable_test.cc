@@ -1075,6 +1075,22 @@ std::vector<bytes> make_chunks(const std::vector<bool>& incompressible, unsigned
     }) | std::ranges::to<std::vector>();
 }
 
+uint64_t count_raw_chunks(const sstables::compression& c, sstables::sstable_version_types version, const sstring& path) {
+    const auto lens = read_stored_chunk_lens(c, version, path);
+    const auto ucl = c.uncompressed_chunk_length();
+    const auto last = last_chunk_len(c.uncompressed_file_length(), ucl);
+    uint64_t n = 0;
+    for (size_t i = 0; i < lens.size(); ++i) {
+        n += lens[i] == (i + 1 == lens.size() ? last : ucl);
+    }
+    return n;
+}
+
+bool has_raw_chunks_bit(const shared_sstable& sst) {
+    const auto* f = sstables::test(sst)._scylla_metadata()->get_incompatible_features();
+    return f && f->has(sstables::sstable_incompatible_feature::RawChunks);
+}
+
 }
 
 // Every incompressible chunk is stored raw, compressible ones aren't, and the data reads back intact.
@@ -1239,6 +1255,90 @@ SEASTAR_THREAD_TEST_CASE(test_raw_chunks_strict_reader) {
         BOOST_REQUIRE_EXCEPTION(read_raw_chunks_file(rf, semaphore.make_permit()), malformed_sstable_exception,
                 exception_predicate::message_contains("failed checksum"));
     }
+}
+
+// min_compress_ratio follows Cassandra: 0 (off) or at least 1.0, and only with a compressor.
+SEASTAR_THREAD_TEST_CASE(test_min_compress_ratio_option) {
+    using cp = compression_parameters;
+    const auto dicts = cp::dicts_feature_enabled::yes;
+    const auto ratio_on = cp::min_compress_ratio_feature_enabled::yes;
+    auto make = [] (sstring v, sstring algo = "LZ4Compressor") {
+        return cp({{cp::SSTABLE_COMPRESSION, algo}, {cp::MIN_COMPRESS_RATIO, v}});
+    };
+    for (sstring v : {"0", "1", "1.1", "8"}) {
+        auto p = make(v);
+        p.validate(dicts, ratio_on);
+        BOOST_REQUIRE_EQUAL(p.min_compress_ratio(), std::stod(v));
+        // The option survives the schema's round trip through its options map.
+        BOOST_REQUIRE(cp(p.get_options()) == p);
+    }
+    for (sstring v : {"0.5", "-1", "nan", "inf"}) {
+        BOOST_REQUIRE_THROW(make(v).validate(dicts, ratio_on), exceptions::configuration_exception);
+    }
+    BOOST_REQUIRE_THROW(make("abc"), exceptions::syntax_exception);
+    BOOST_REQUIRE_EXCEPTION(make("1.1", "").validate(dicts, ratio_on), exceptions::configuration_exception,
+            exception_predicate::message_contains("requires compression"));
+    BOOST_REQUIRE_EXCEPTION(make("1.1").validate(dicts, cp::min_compress_ratio_feature_enabled::no), exceptions::configuration_exception,
+            exception_predicate::message_contains("all nodes are upgraded"));
+    // 0 needs no cluster feature.
+    make("0").validate(dicts, cp::min_compress_ratio_feature_enabled::no);
+    // ...and stays out of the schema, which older nodes must still be able to load.
+    BOOST_REQUIRE(!make("0").get_options().contains(cp::MIN_COMPRESS_RATIO));
+    BOOST_REQUIRE_EQUAL(cp().min_compress_ratio(), 0);
+}
+
+// Full sstables with blob cells: `mu` stores raw chunks, marks them in Scylla.db and reads back; other formats ignore the option.
+SEASTAR_TEST_CASE(test_raw_chunks_sstable) {
+    return test_env::do_with_async([] (test_env& env) {
+        for (auto version : writable_sstable_versions) {
+            for (double ratio : {0.0, 1.1}) {
+                testlog.info("version={} ratio={}", version, ratio);
+                auto s = schema_builder(this_smp_shard_count(), "ks", "raw_chunks")
+                        .with_column("pk", int32_type, column_kind::partition_key)
+                        .with_column("ck", int32_type, column_kind::clustering_key)
+                        .with_column("v", bytes_type)
+                        .set_compressor_params(compression_parameters({
+                            {compression_parameters::SSTABLE_COMPRESSION, "LZ4Compressor"},
+                            {compression_parameters::MIN_COMPRESS_RATIO, std::to_string(ratio)}}))
+                        .build();
+                utils::chunked_vector<mutation> muts;
+                for (int pk = 0; pk < 3; ++pk) {
+                    mutation m(s, partition_key::from_single_value(*s, int32_type->decompose(pk)));
+                    for (int ck = 0; ck < 4; ++ck) {
+                        // Alternate a random 64 KiB blob and a compressible one.
+                        auto v = ck % 2 ? incompressible_bytes(64 * 1024) : bytes(64 * 1024, int8_t(ck));
+                        m.set_clustered_cell(clustering_key::from_single_value(*s, int32_type->decompose(ck)), "v", data_value(v), 1);
+                    }
+                    muts.push_back(std::move(m));
+                }
+                auto sst = make_sstable_containing(env.make_sstable(s, version), muts).get();
+                const bool raw = ratio && supports_incompatible_features(version);
+                if (supports_incompatible_features(version)) {
+                    BOOST_REQUIRE_EQUAL(has_raw_chunks_bit(sst), raw);
+                }
+                if (raw) {
+                    BOOST_REQUIRE_GT(count_raw_chunks(sstables::test(sst)._compression(), version, sst->get_filename().format()), 0);
+                }
+                BOOST_REQUIRE(sstables::validate_checksums_and_digests(sst, env.make_reader_permit()).get().status == validate_checksums_status::valid);
+                // Reload from disk: raw chunks are recognized from Scylla.db alone.
+                auto reloaded = env.reusable_sst(sst).get();
+                if (supports_incompatible_features(version)) {
+                    BOOST_REQUIRE_EQUAL(has_raw_chunks_bit(reloaded), raw);
+                }
+                for (const auto& x : {sst, reloaded}) {
+                    // CompressionInfo.db doesn't carry the option.
+                    BOOST_REQUIRE(!options_from_compression(x->get_compression()).contains(compression_parameters::MIN_COMPRESS_RATIO));
+                }
+                auto rd = assert_that(reloaded->as_mutation_source().make_mutation_reader(s, env.make_reader_permit()));
+                std::vector<mutation> sorted(muts.begin(), muts.end());
+                std::ranges::sort(sorted, mutation_decorated_key_less_comparator());
+                for (const auto& m : sorted) {
+                    rd.produces(m);
+                }
+                rd.produces_end_of_stream();
+            }
+        }
+    });
 }
 
 // Test that sstables::key_view::tri_compare(const schema& s, partition_key_view other)
