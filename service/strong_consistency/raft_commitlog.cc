@@ -138,7 +138,7 @@ raft_commitlog::raft_commitlog(raft::group_id group_id, db::commitlog& commit_lo
     , _raft_groups_table_id(raft_groups_table_id)
     , _commit_log(commit_log)
     , _replayed_entries(std::move(recovered.entries)) {
-    account_batch(_commitlog_segment_queue, std::move(recovered.ref), _replayed_entries);
+    account_batch(_commitlog_segment_queue, std::move(recovered.ref).take(), _replayed_entries);
     logger.debug("raft_commitlog group_id={}: replayed_entries={}", _group_id, _replayed_entries.size());
 }
 
@@ -344,6 +344,8 @@ raft_replay_consumer::raft_replay_consumer(replica::database& db, cql3::query_pr
     , _schemas(db, sys_ks)
 {}
 
+raft_replay_consumer::~raft_replay_consumer() = default;
+
 const raft_replay_consumer::hosted_group* raft_replay_consumer::find_hosted_group(raft::group_id group_id) {
     if (!_hosted_groups) {
         _hosted_groups = build_hosted_groups_map(_db);
@@ -422,7 +424,7 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
         // first batch is written, and afterwards releases write the descriptor and
         // applies write the truncate record straight to the memtable, so the commitlog
         // holds no copy of those. The one descriptor that does go through the
-        // commitlog is finish_replay()'s own. A replay that meets it only later in the
+        // commitlog is finalize()'s own. A replay that meets it only later in the
         // log computes the same index from the same batches.
         auto row = co_await raft_groups_storage::load_descriptor(_qp, group_id, this_shard_id());
         if (!row) {
@@ -459,7 +461,7 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
     // replay rewrote before the node crashed while deleting the old segments. The
     // rewritten copy comes later in the commitlog. Whether anything is missing in
     // front of the first batch shows when an entry is applied, see
-    // apply_committed(), and at the end, see finish_replay().
+    // apply_committed(), and at the end, see finalize().
     if (group.top != raft::index_t{0} && first > group.top + raft::index_t{1}) {
         on_missing_entries(group_id, group.top + raft::index_t{1}, first - raft::index_t{1});
     }
@@ -486,9 +488,10 @@ future<> raft_replay_consumer::add_batch(::raft_commitlog_batch batch, const hos
     group.buf.insert(group.buf.end(), std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.end()));
 }
 
-future<> raft_replay_consumer::finish_replay() {
+future<recovered_raft_logs> raft_replay_consumer::finalize() {
+    recovered_raft_logs logs;
     if (_groups.empty()) {
-        co_return;
+        co_return logs;
     }
     auto* new_commitlog_ptr = _db.commitlog();
     SCYLLA_ASSERT(new_commitlog_ptr);
@@ -537,13 +540,14 @@ future<> raft_replay_consumer::finish_replay() {
         raft::log_entry_ptr_list tail(std::make_move_iterator(group.buf.begin()),
                 std::make_move_iterator(group.buf.end()));
         auto ref = co_await write_raft_batch(*new_commitlog_ptr, raft_groups_id, group_id, floor, tail);
-        _per_group_data.emplace(group_id, recovered_raft_log {
-            .ref = std::move(ref),
-            .entries = std::move(tail)
+        logs.emplace(group_id, recovered_raft_log{
+            .ref = rp_holder(std::move(ref)),
+            .entries = std::move(tail),
         });
     }
     _groups.clear();
     replay_logger.info("Raft groups commit log replayed data processing complete");
+    co_return logs;
 }
 
 void raft_replay_consumer::on_unreadable_segment(db::segment_id_type segment) {
@@ -574,31 +578,6 @@ void raft_replay_consumer::on_unreadable_segment(db::segment_id_type segment) {
             "rebuilding this replica once it is gone for good. Setting "
             "strongly_consistent_tables_start_on_damaged_commitlog starts the node "
             "on what replay could read", segment, _hosted_groups->size()));
-}
-
-size_t raft_replay_consumer::detach_unclaimed() {
-    const auto groups = _per_group_data.size();
-    for (auto& [group_id, data] : _per_group_data) {
-        data.ref.release();
-    }
-    _per_group_data.clear();
-    return groups;
-}
-
-raft_replay_consumer::~raft_replay_consumer() {
-    if (const auto groups = detach_unclaimed()) {
-        replay_logger.error("destroyed with the replayed entries of {} groups unclaimed: stop() did not run. "
-                "Their references are detached, so the segments survive for the next replay, "
-                "but this should not happen.", groups);
-    }
-}
-
-future<> raft_replay_consumer::stop() {
-    if (const auto groups = detach_unclaimed()) {
-        replay_logger.info("{} groups never started; detached the references of their replayed entries "
-                "so the entries can be recovered again", groups);
-    }
-    return make_ready_future<>();
 }
 
 } // namespace service::strong_consistency
