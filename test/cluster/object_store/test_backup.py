@@ -28,6 +28,7 @@ from test.pylib.object_storage import keyspace_options
 from test.pylib.rest_client import read_barrier, HTTPError
 from test.pylib.util import unique_name, wait_all, wait_for_view
 from test.pylib.tablets import get_tablet_replica, get_all_tablet_replicas, get_tablet_count
+from test.pylib.repair import load_tablet_repair_time
 from cassandra import ReadFailure
 from cassandra.cluster import ConsistencyLevel
 from cassandra.query import SimpleStatement
@@ -1611,6 +1612,210 @@ async def test_restore_tablets_leaves_a_hintless_table_resizable(build_mode: str
         desc = (await cql.run_async(f"DESC TABLE {ks}.test"))[0].create_statement
         assert 'min_tablet_count' not in desc, f"Expected no min_tablet_count in: {desc}"
         assert 'max_tablet_count' not in desc, f"Expected no max_tablet_count in: {desc}"
+
+
+def layout_tombstones(scylla_path: str, workdir: str, table_dir: str) -> tuple[int, int]:
+    """The tombstones in the table's sstables and how many of them `scylla sstable layout` reports as
+    expired, which it decides from the repair history in system.tablets the way compaction does."""
+    res = subprocess.run(
+        [scylla_path, "sstable", "layout", "--scylla-yaml-file", os.path.join(workdir, "conf", "scylla.yaml"),
+         "--output-format", "json", "--columns", "tombstones,expired", table_dir],
+        text=True, capture_output=True, check=True)
+    sstables = [sst for group in json.loads(res.stdout)["compaction_groups"]
+                for bucket in group["buckets"] for sst in bucket["sstables"]]
+    return sum(sst["tombstones"] for sst in sstables), sum(sst["expired"] for sst in sstables)
+
+
+@pytest.mark.parametrize("target", ["truncated", "populated"])
+async def test_restore_tablets_clears_repair_time(manager: ScyllaClusterManager, object_storage, target):
+    """The restore clears each tablet's repair_time, in system.tablets and in the in-memory repair
+    history, so that tombstone GC does not purge a restored tombstone before a repair has compared
+    the replicas. The restored data was never seen by the target's last repair, which is what
+    repair_time stands for, yet a truncate leaves the column in place and the restore transition
+    loads it back; a target that was never truncated keeps the in-memory history as well.
+    Refs https://scylladb.atlassian.net/browse/SCYLLADB-6550
+
+    The truncated target is the documented procedure: the backed up table itself, repaired, then
+    truncated. The populated target is a second repaired table holding data of its own, which
+    keeps the in-memory history the truncate would have dropped. Both are repaired after the
+    tombstones were written, under tombstone_gc = repair with no propagation delay, so the old
+    repair_time alone lets a major compaction purge every restored tombstone. The compaction runs
+    after the restore, when both the column and the in-memory history must be gone.
+
+    Two nodes are needed: a tablet repair with no peer to repair with is skipped and records no
+    repair time."""
+    topology = topo(rf=2, nodes=2, racks=2, dcs=1)
+    # A repair records the time of its hints and batchlog flush as the repair time, and reuses one
+    # flush for a minute by default, so repeating a repair would not move the repair time past the
+    # tombstones' deletion time. Every repair gets its own flush instead.
+    servers, _ = await create_cluster(topology, manager, logger, object_storage,
+                                      extra_config={'repair_hints_batchlog_flush_cache_time_in_ms': 0})
+    cql = manager.get_cql()
+    hosts = await wait_for_cql_and_get_hosts(cql, servers[:1], time.time() + 60)
+
+    num_keys = 32
+    deleted_keys = 8
+    tablet_count = 4
+    table_opts = ("WITH tombstone_gc = {'mode': 'repair', 'propagation_delay_in_seconds': '0'}"
+                  f" AND tablets = {{'min_tablet_count': {tablet_count}}}")
+    dst_cf = 'test' if target == 'truncated' else 'test_target'
+
+    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}") as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test ( pk text primary key, value int ) {table_opts};")
+        insert_stmt = cql.prepare(f"INSERT INTO {ks}.test (pk, value) VALUES (?, ?)")
+        insert_stmt.consistency_level = ConsistencyLevel.ALL
+        delete_stmt = cql.prepare(f"DELETE FROM {ks}.test WHERE pk = ?")
+        delete_stmt.consistency_level = ConsistencyLevel.ALL
+        await asyncio.gather(*(cql.run_async(insert_stmt, (str(i), i)) for i in range(num_keys)))
+        await asyncio.gather(*(cql.run_async(delete_stmt, (str(i),)) for i in range(deleted_keys)))
+        expected = {str(i) for i in range(deleted_keys, num_keys)}
+
+        if target == 'populated':
+            await cql.run_async(f"CREATE TABLE {ks}.{dst_cf} ( pk text primary key, value int ) {table_opts};")
+            own_stmt = cql.prepare(f"INSERT INTO {ks}.{dst_cf} (pk, value) VALUES (?, ?)")
+            own_stmt.consistency_level = ConsistencyLevel.ALL
+            await asyncio.gather(*(cql.run_async(own_stmt, (f'own{i}', i)) for i in range(num_keys)))
+            expected |= {f'own{i}' for i in range(num_keys)}
+
+        snap_name, _ = await take_snapshot(ks, servers, manager, logger)
+        await asyncio.gather(*(do_backup(s, snap_name, f'{s.server_id}/{snap_name}', ks, 'test', object_storage, manager, logger) for s in servers))
+        manifests = [f'{s.server_id}/{snap_name}/manifest.json' for s in servers]
+
+        # The layout tool reads the repair history from system.tablets on disk, so the system tables
+        # are flushed before each run and nothing may compact them, or the test tables, from under it.
+        for s in servers:
+            for keyspace in (ks, "system", "system_schema"):
+                await manager.api.disable_autocompaction(s.ip_addr, keyspace)
+
+        async def layout(s, cf):
+            await manager.api.flush_keyspace(s.ip_addr, "system")
+            scylla_path = await manager.server_get_exe(s.server_id)
+            workdir = await manager.server_get_workdir(s.server_id)
+            table_dir = glob.glob(os.path.join(workdir, "data", ks, f"{cf}-*"))[0]
+            return layout_tombstones(scylla_path, workdir, table_dir)
+
+        # The repair time and a tombstone's deletion time are compared in whole seconds, so a repair
+        # started in the second the deletes were written in does not cover them. Repair until every
+        # tombstone counts as expired under the repair time: that is the premise of the test, the
+        # old repair time alone purging all of them. The target is repaired after the backed up
+        # table, so its repair time is no earlier.
+        async def repair_covers_tombstones():
+            await manager.api.tablet_repair(servers[0].ip_addr, ks, 'test', 'all')
+            if dst_cf != 'test':
+                await manager.api.tablet_repair(servers[0].ip_addr, ks, dst_cf, 'all')
+            tombstones, expired = await layout(servers[0], 'test')
+            assert tombstones == deleted_keys, f'{servers[0].ip_addr} lost tombstones before the backup was restored: {tombstones} of {deleted_keys}'
+            return expired == deleted_keys or None
+        await wait_for(repair_covers_tombstones, time.time() + 60)
+
+        table_id = (await cql.run_async(f"SELECT id FROM system_schema.tables WHERE keyspace_name = '{ks}' AND table_name = '{dst_cf}'"))[0].id
+        before = await load_tablet_repair_time(cql, hosts, table_id)
+        assert before and all(v is not None for v in before.values()), f'The repair left a tablet without repair_time: {before}'
+
+        if target == 'truncated':
+            await cql.run_async(f"TRUNCATE {ks}.{dst_cf}")
+            assert await load_tablet_repair_time(cql, hosts, table_id) == before, 'The truncate changed repair_time'
+
+        tid = await manager.api.restore_tablets(servers[0].ip_addr, ks, dst_cf, snap_name, servers[0].datacenter,
+                                                object_storage.address, object_storage.bucket_name, manifests)
+        status = await manager.api.wait_task(servers[0].ip_addr, tid)
+        assert status is not None and status['state'] == 'done', f'Restore failed: {status}'
+
+        after = await load_tablet_repair_time(cql, hosts, table_id)
+        assert after.keys() == before.keys() and all(v is None for v in after.values()), f'The restore left repair_time set: {after}'
+        restored = {x.pk for x in await cql.run_async(f"SELECT pk FROM {ks}.{dst_cf};")}
+        assert restored == expected, f'Unexpected contents of {ks}.{dst_cf} after restore: {sorted(restored)}'
+
+        # With the old repair_time every restored tombstone is older than the last repair and a
+        # major compaction purges it.
+        for s in servers:
+            await manager.api.keyspace_compaction(s.ip_addr, ks, dst_cf)
+            tombstones, _ = await layout(s, dst_cf)
+            assert tombstones == deleted_keys, f'{s.ip_addr} purged restored tombstones before a repair: {tombstones} of {deleted_keys} left'
+
+
+async def test_restore_tablets_drops_repair_history_of_former_replica(manager: ScyllaClusterManager, object_storage):
+    """A node that held tablets of the target when it was repaired, and holds none when it is
+    restored, keeps the old repair time in its in-memory history: the restore reaches only the
+    current replicas, and moving a tablet away does not drop its range. Every node must drop the
+    history when it loads the restore transition, or a tablet that moves back to that node before
+    the next repair has its restored tombstones purged there by a major compaction.
+    Refs https://scylladb.atlassian.net/browse/SCYLLADB-6550
+
+    The two nodes of rack0 trade the target's tablets: the former replica holds all of them when
+    they are repaired, gives them up before the restore and takes them back after it, so it then
+    holds every restored tombstone."""
+    topology = topo(rf=2, nodes=3, racks=2, dcs=1)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage,
+                                      extra_config={'repair_hints_batchlog_flush_cache_time_in_ms': 0})
+    await manager.api.disable_tablet_balancing(servers[0].ip_addr)
+    cql = manager.get_cql()
+    await wait_for_cql_and_get_hosts(cql, servers, time.time() + 60)
+    # create_cluster puts nodes 0 and 2 in rack0 and node 1 in rack1, which holds a replica of every tablet.
+    former, other, full = servers[0], servers[2], servers[1]
+    former_id = await manager.get_host_id(former.server_id)
+    other_id = await manager.get_host_id(other.server_id)
+
+    num_keys = 32
+    deleted_keys = 8
+    table_opts = ("WITH tombstone_gc = {'mode': 'repair', 'propagation_delay_in_seconds': '0'}"
+                  " AND tablets = {'min_tablet_count': 4}")
+
+    async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {topology.rf}}}") as ks:
+        for cf, prefix in (('test', ''), ('test_target', 'own')):
+            await cql.run_async(f"CREATE TABLE {ks}.{cf} ( pk text primary key, value int ) {table_opts};")
+            insert_stmt = cql.prepare(f"INSERT INTO {ks}.{cf} (pk, value) VALUES (?, ?)")
+            insert_stmt.consistency_level = ConsistencyLevel.ALL
+            await asyncio.gather(*(cql.run_async(insert_stmt, (f'{prefix}{i}', i)) for i in range(num_keys)))
+        delete_stmt = cql.prepare(f"DELETE FROM {ks}.test WHERE pk = ?")
+        delete_stmt.consistency_level = ConsistencyLevel.ALL
+        await asyncio.gather(*(cql.run_async(delete_stmt, (str(i),)) for i in range(deleted_keys)))
+
+        snap_name, _ = await take_snapshot(ks, servers, manager, logger)
+        await asyncio.gather(*(do_backup(s, snap_name, f'{s.server_id}/{snap_name}', ks, 'test', object_storage, manager, logger) for s in servers))
+        manifests = [f'{s.server_id}/{snap_name}/manifest.json' for s in servers]
+
+        for s in servers:
+            for keyspace in (ks, "system", "system_schema"):
+                await manager.api.disable_autocompaction(s.ip_addr, keyspace)
+
+        async def layout(s, cf):
+            await manager.api.flush_keyspace(s.ip_addr, "system")
+            scylla_path = await manager.server_get_exe(s.server_id)
+            workdir = await manager.server_get_workdir(s.server_id)
+            table_dir = glob.glob(os.path.join(workdir, "data", ks, f"{cf}-*"))[0]
+            return layout_tombstones(scylla_path, workdir, table_dir)
+
+        async def move_rack0_replicas(src_id, dst_id):
+            for tablet in await get_all_tablet_replicas(manager, full, ks, 'test_target'):
+                for host, shard in tablet.replicas:
+                    if host == src_id:
+                        await manager.api.move_tablet(full.ip_addr, ks, 'test_target', host, shard, dst_id, 0, tablet.last_token)
+
+        await move_rack0_replicas(other_id, former_id)
+
+        # As in test_restore_tablets_clears_repair_time: repair until the repair time covers every tombstone.
+        async def repair_covers_tombstones():
+            await manager.api.tablet_repair(full.ip_addr, ks, 'test', 'all')
+            await manager.api.tablet_repair(full.ip_addr, ks, 'test_target', 'all')
+            tombstones, expired = await layout(full, 'test')
+            assert tombstones == deleted_keys, f'{full.ip_addr} lost tombstones before the backup was restored: {tombstones} of {deleted_keys}'
+            return expired == deleted_keys or None
+        await wait_for(repair_covers_tombstones, time.time() + 60)
+
+        await move_rack0_replicas(former_id, other_id)
+        assert all(host != former_id for t in await get_all_tablet_replicas(manager, full, ks, 'test_target') for host, _ in t.replicas)
+
+        tid = await manager.api.restore_tablets(full.ip_addr, ks, 'test_target', snap_name, full.datacenter,
+                                                object_storage.address, object_storage.bucket_name, manifests)
+        status = await manager.api.wait_task(full.ip_addr, tid)
+        assert status is not None and status['state'] == 'done', f'Restore failed: {status}'
+
+        await move_rack0_replicas(other_id, former_id)
+        await manager.api.keyspace_compaction(former.ip_addr, ks, 'test_target')
+        tombstones, _ = await layout(former, 'test_target')
+        assert tombstones == deleted_keys, f'{former.ip_addr} purged restored tombstones before a repair: {tombstones} of {deleted_keys} left'
+
 
 # The keyspace and table parameters of both restore APIs name the destination, while the source is
 # addressed by the bucket prefix together with the sstable list (plain restore) or by the manifests
