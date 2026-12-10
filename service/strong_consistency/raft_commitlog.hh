@@ -223,7 +223,7 @@ class raft_commitlog {
     db::commitlog& _commit_log;
 
     // One record per segment this group has entries in, oldest first.
-    std::deque<segment_record> _commitlog_segment_queue;
+    std::deque<segment_record> _segment_queue;
     // Furthest flush-round position reported through mark_segment_closed(). A
     // round is the commitlog asking the dirty tables of its closed segments to
     // flush, so every segment at or below this position's is closed. Empty until
