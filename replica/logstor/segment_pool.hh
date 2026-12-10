@@ -194,12 +194,12 @@ public:
         return _allocator.free_count() + _allocator.new_count() + _segments.size();
     }
 
-    // Returns the count of available segments that a consumer of this source can use, which does
-    // not include the reserve of the source.
+    // Returns the count of available segments that a consumer of this source can use, which is the
+    // count of all the available segments less the reserve of the source.
+    // The refill moves the free and the new segments into the pool, where the source must leave its
+    // reserve, so the reserve comes out of the total and not only out of the segments in the pool.
     uint64_t available_segment_count(write_source src) const noexcept {
-        const size_t reserve = reserve_for(src);
-        const size_t above_reserve = std::saturating_sub(_segments.size(), reserve);
-        return _allocator.free_count() + _allocator.new_count() + above_reserve;
+        return std::saturating_sub(available_segment_count(), reserve_for(src));
     }
 
     // Returns the count of segments in the pool, including the reserves.
