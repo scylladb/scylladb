@@ -54,8 +54,8 @@ public:
         if (_pending.valid()) {
             return as ? _pending.get_future(*as) : _pending.get_future();
         }
-        seastar::shared_promise<> pr;
-        _pending = pr.get_shared_future();
+        seastar::promise<> pr;
+        _pending = seastar::shared_future<>(pr.get_future());
         future<> ret = _pending;
         std::optional<future<>> abortable;
 
@@ -64,19 +64,22 @@ public:
         }
 
         // run in background, synchronize using `ret`
-        (void)with_semaphore(_sem, 1, [this, later] () mutable {
-            if (later) {
-                return seastar::yield().then([this] () mutable {
-                    return do_trigger();
-                });
+        (void)seastar::get_units(_sem, 1).then_wrapped([this, later, pr = std::move(pr)] (auto units) mutable {
+            if (units.failed()) {
+                _pending = {};
+                pr.set_exception(units.get_exception());
+                return seastar::make_ready_future<>();
             }
-            return do_trigger();
-        }).then_wrapped([pr = std::move(pr)] (auto&& f) mutable {
-            if (f.failed()) {
-                pr.set_exception(f.get_exception());
-            } else {
-                pr.set_value();
-            }
+            auto action = later ? seastar::yield().then([this] { return do_trigger(); }) : do_trigger();
+            return action.then_wrapped([pr = std::move(pr), units = units.get()] (future<> f) mutable {
+                // The semaphore is free before the triggers that wait for `pr` continue.
+                units.return_all();
+                if (f.failed()) {
+                    pr.set_exception(f.get_exception());
+                } else {
+                    pr.set_value();
+                }
+            });
         });
 
         if (abortable) {
