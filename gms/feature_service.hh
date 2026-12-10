@@ -215,6 +215,9 @@ public:
     // Gates repairing each tablet after a tablet-aware restore: the restore_repair transition stage and
     // the restore_repair column of system.topology_requests, which nodes without this feature cannot parse.
     gms::feature tablet_restore_repair { *this, "TABLET_RESTORE_REPAIR"sv };
+    // A snapshot_tables topology request of one datacenter (db::snapshot_options::dc) has a
+    // column in system.topology_requests that older nodes do not know.
+    gms::feature snapshot_of_one_dc { *this, "SNAPSHOT_OF_ONE_DC"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

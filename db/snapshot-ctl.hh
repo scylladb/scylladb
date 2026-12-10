@@ -61,6 +61,10 @@ struct snapshot_options {
     bool skip_flush = false;
     gc_clock::time_point created_at = gc_clock::now();
     std::optional<gc_clock::time_point> expires_at;
+    // The datacenter of a cluster snapshot (a snapshot_tables topology request). If set,
+    // only the nodes of this datacenter with a replica of a tablet of the tables take the
+    // snapshot. If not set, such nodes of all datacenters take it.
+    std::optional<sstring> dc;
 };
 
 class snapshot_ctl : public peering_sharded_service<snapshot_ctl> {
