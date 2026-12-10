@@ -15,7 +15,8 @@
 #include <unordered_map>
 #include <variant>
 #include "locator/tablets.hh"
-#include "service/strong_consistency/raft_groups_storage.hh"
+#include "db/commitlog/replay_position.hh"
+#include "mutation/mutation.hh"
 #include "utils/loading_cache.hh"
 #include "utils/estimated_histogram.hh"
 #include "utils/UUID.hh"
@@ -31,6 +32,8 @@ class migration_manager;
 namespace service::strong_consistency {
 
 class raft_resize_tracker;
+class raft_groups_storage;
+struct truncate_record;
 
 struct state_machine_stats {
     utils::time_estimated_histogram apply_latency;
