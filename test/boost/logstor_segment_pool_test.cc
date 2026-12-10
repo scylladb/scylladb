@@ -296,6 +296,23 @@ SEASTAR_THREAD_TEST_CASE(test_segment_pool_counts_the_free_and_the_new_segments)
     BOOST_REQUIRE_EQUAL(tp.p.available_segment_count(write_source::compaction), 5);
 }
 
+// Checks that the count of a source leaves out its reserve also when the pool holds fewer segments
+// than the reserve. Here the refill fails, so the pool stays empty and the new segments stay with the
+// allocator.
+SEASTAR_THREAD_TEST_CASE(test_segment_pool_count_of_a_source_leaves_out_the_reserve_of_an_empty_pool) {
+    test_allocator ta(4);
+    ta.opener.fail_open = true;
+    segment_pool p({.capacity = 4, .compaction_reserve = 2, .refill_retry_delay = std::chrono::hours(1)}, ta.alloc);
+    p.start();
+    auto stop_pool = defer([&p] noexcept { p.stop().get(); });
+    BOOST_REQUIRE(eventually_true([&] { return p.get_stats().refill_failures >= 1; }));
+    BOOST_REQUIRE_EQUAL(p.size(), 0);
+    BOOST_REQUIRE_EQUAL(ta.alloc.new_count(), 4);
+    BOOST_REQUIRE_EQUAL(p.available_segment_count(), 4);
+    BOOST_REQUIRE_EQUAL(p.available_segment_count(write_source::normal), 2);
+    BOOST_REQUIRE_EQUAL(p.available_segment_count(write_source::compaction), 4);
+}
+
 // Checks that normal writes leave the compaction reserve in the pool, and that compaction takes it.
 SEASTAR_THREAD_TEST_CASE(test_segment_pool_keeps_the_compaction_reserve) {
     test_pool tp(4, {.capacity = 4, .compaction_reserve = 2});
