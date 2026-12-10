@@ -65,6 +65,10 @@ struct snapshot_options {
     // only the nodes of this datacenter with a replica of a tablet of the tables take the
     // snapshot. If not set, such nodes of all datacenters take it.
     std::optional<sstring> dc;
+    // If true, each node that takes a cluster snapshot first checks that it has the free disk
+    // space for it, see db::snapshot_disk_space_error. If a node does not have it, the
+    // snapshot request fails, and no node takes the snapshot.
+    bool check_disk_space = false;
 };
 
 class snapshot_ctl : public peering_sharded_service<snapshot_ctl> {

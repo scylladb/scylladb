@@ -228,8 +228,9 @@ enum class messaging_verb : int32_t {
     CLEAR_SNAPSHOT_DIRECTORY = 97,
     ALTERNATOR_EXPORT_CONVERT_TABLET = 98,
     ALTERNATOR_EXPORT_STOP_CONVERSIONS = 99,
+    CHECK_SNAPSHOT_DISK_SPACE = 100,
 
-    LAST = 100,
+    LAST = 101,
 };
 
 } // namespace netw
