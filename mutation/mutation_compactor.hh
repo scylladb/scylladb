@@ -14,6 +14,7 @@
 #include "mutation_tombstone_stats.hh"
 #include "tombstone_gc.hh"
 #include "keys/full_position.hh"
+#include "query/query-result.hh"
 #include <type_traits>
 #include "utils/log.hh"
 
@@ -46,6 +47,25 @@ concept CompactedFragmentsConsumer = requires(T obj, tombstone t, const dht::dec
     { obj.consume(std::move(rtc)) } -> std::same_as<stop_iteration>;
     { obj.consume_end_of_partition() } -> std::same_as<stop_iteration>;
     obj.consume_end_of_stream();
+};
+
+// A consumer which is told of each skip of a page: a partition which the page
+// left at the per-partition row limit before its end, and then went past.
+//
+// A query compactor calls consume_partition_skip() right after the consumer's
+// consume_end_of_partition() of that partition returns. The position is the
+// one right after the last row which the page took from the partition. It is
+// an exclusive upper bound: the page read everything of the partition before
+// it, and nothing at or after it. The skips come in ring order. A partition
+// which the page stops in gets no call, see compact_mutation_state::frontier()
+// for the stop.
+//
+// The method is optional, because only the builder of a mutation reply needs
+// the skips, see reconcilable_result::skips(). A consumer which wraps such a
+// builder must forward the call.
+template<typename T>
+concept PartitionSkipConsumer = CompactedFragmentsConsumer<T> && requires(T obj, position_in_partition pos) {
+    obj.consume_partition_skip(std::move(pos));
 };
 
 struct detached_compaction_state {
@@ -225,7 +245,27 @@ class compact_mutation_state {
 
     // Remember if we requested to stop mid-partition.
     stop_iteration _stop = stop_iteration::no;
+    // Where the current page stopped, if it did. See frontier(). The
+    // position is an exclusive upper bound: the page read everything before
+    // it, and nothing at or after it.
+    std::optional<full_position> _page_stop;
 private:
+    // The position right after the last fragment which the compactor
+    // consumed. See query::read_frontier::stop.
+    position_in_partition position_after_last_fragment() const {
+        switch (_last_pos.region()) {
+        case partition_region::partition_start:
+            return position_in_partition::for_static_row();
+        case partition_region::static_row:
+            return position_in_partition::before_all_clustered_rows();
+        case partition_region::clustered:
+            return position_in_partition::after_key(_schema, _last_pos);
+        case partition_region::partition_end:
+            return _last_pos;
+        }
+        std::abort();
+    }
+
     template <typename Consumer, typename GCConsumer>
     requires CompactedFragmentsConsumer<Consumer> && CompactedFragmentsConsumer<GCConsumer>
     stop_iteration do_consume(range_tombstone_change&& rtc, Consumer& consumer, GCConsumer& gc_consumer) {
@@ -612,6 +652,15 @@ public:
             if (!sstable_compaction()) {
                 stop = _row_limit && _partition_limit && stop != stop_iteration::yes
                        ? stop_iteration::no : stop_iteration::yes;
+                if (stop) {
+                    _page_stop.emplace(_dk->key(), _stop ? position_after_last_fragment() : position_in_partition::for_partition_end());
+                } else if (_stop) {
+                    // Only the per-partition row limit stops a partition
+                    // without stopping the page. See PartitionSkipConsumer.
+                    if constexpr (PartitionSkipConsumer<Consumer>) {
+                        consumer.consume_partition_skip(position_after_last_fragment());
+                    }
+                }
                 // If we decided to stop earlier but decide to continue now, we
                 // are in effect skipping the partition. Do not leave `_stop` at
                 // `stop_iteration::yes` in this case, reset it back to
@@ -694,7 +743,16 @@ public:
         _query_time = query_time;
         _stats = {};
         _stop = stop_iteration::no;
+        _page_stop.reset();
         return state;
+    }
+
+    /// How far the read of the current page got, once its consumption ended.
+    /// The read stopped where the compactor asked the reader to stop, or else
+    /// it read its input to the end. Only updated when SSTableCompaction ==
+    /// compact_for_sstables::no. See query::read_frontier.
+    query::read_frontier frontier() const {
+        return query::read_frontier{_page_stop};
     }
 
     /// Whether the last page stopped inside the current partition, so that

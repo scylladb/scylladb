@@ -5792,6 +5792,10 @@ table::query(schema_ptr query_schema,
         db::timeout_clock::time_point timeout,
         std::optional<querier>* saved_querier) {
     if (cmd.get_row_limit() == 0 || cmd.slice.partition_row_limit() == 0 || cmd.partition_limit == 0) {
+        // A frontier would have to point before the start of the ranges.
+        if (cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
+            on_internal_error(tlogger, "A read which asks for a frontier has a zero limit");
+        }
         return make_ready_future<lw_shared_ptr<query::result>>(make_lw_shared<query::result>());
     }
 
@@ -5812,6 +5816,10 @@ table::mutation_query(schema_ptr query_schema,
         bool tombstone_gc_enabled,
         std::optional<querier>* saved_querier) {
     if (cmd.get_row_limit() == 0 || cmd.slice.partition_row_limit() == 0 || cmd.partition_limit == 0) {
+        // A frontier would have to point before the start of the ranges.
+        if (cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
+            on_internal_error(tlogger, "A read which asks for a frontier has a zero limit");
+        }
         return make_ready_future<reconcilable_result>();
     }
 

@@ -2299,10 +2299,17 @@ stop_iteration reconcilable_result_builder::consume_end_of_partition() {
     return _stop;
 }
 
+void reconcilable_result_builder::consume_partition_skip(position_in_partition pos) {
+    if (_slice.options.contains<query::partition_slice::option::send_read_frontier>()) {
+        _skips.push_back(partition_skip{static_cast<uint32_t>(_result.size() - 1), std::move(pos)});
+    }
+}
+
 reconcilable_result reconcilable_result_builder::consume_end_of_stream() {
     return reconcilable_result(_total_live_rows, std::move(_result),
                                query::short_read(bool(_stop)),
-                               std::move(_memory_accounter).done());
+                               std::move(_memory_accounter).done(),
+                               std::move(_skips));
 }
 
 future<query::result>

@@ -1197,4 +1197,50 @@ SEASTAR_THREAD_TEST_CASE(fuzzy_test) {
     }, cql_cfg).get();
 }
 
+// A digest-only read of a range which spans several tablets must stop where
+// a data read of the range stops, and return the same digest and frontier.
+//
+// The read of a tablet stops at the row limit. A digest-only result has no
+// row count, so only its frontier tells that the read stopped. A read which
+// went on to the next tablet would cover rows after the stop, and its merged
+// result would have no frontier.
+SEASTAR_THREAD_TEST_CASE(test_digest_read_of_several_tablets_stops_like_a_data_read) {
+    do_with_cql_env_thread([] (cql_test_env& env) -> future<> {
+        auto& db = env.db();
+        env.execute_cql("CREATE KEYSPACE ks_tablets"
+                " WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
+                " AND tablets = {'initial': 8};").get();
+        env.execute_cql("CREATE TABLE ks_tablets.tbl (pk int, ck int, v int, PRIMARY KEY (pk, ck))").get();
+        const auto s = env.local_db().find_schema("ks_tablets", "tbl");
+        for (int pk = 0; pk < 200; ++pk) {
+            env.execute_cql(fmt::format("INSERT INTO ks_tablets.tbl (pk, ck, v) VALUES ({}, 0, 0)", pk)).get();
+        }
+        const dht::partition_range_vector ranges{dht::partition_range::make_open_ended_both_sides()};
+
+        // The row limit is lower than the number of rows of any tablet, so
+        // the read stops in the first tablet.
+        auto slice = partition_slice_builder(*s).build();
+        slice.options.set<query::partition_slice::option::send_read_frontier>();
+        const auto cmd = query::read_command(s->id(), s->version(), std::move(slice),
+                query::max_result_size(std::numeric_limits<uint64_t>::max()), query::tombstone_limit::max, query::row_limit(3),
+                query::partition_limit::max, gc_clock::now(), std::nullopt, query_id::create_null_id(), query::is_first_page::yes);
+        const auto da = query::digest_algorithm::xxHash_v2;
+        const auto read = [&] (query::result_options opts) {
+            return std::get<0>(query_data_on_all_shards(db, s, cmd, ranges, opts, nullptr, db::no_timeout).get());
+        };
+
+        const auto data = read(query::result_options{query::result_request::result_and_digest, da});
+        const auto data_frontier = data->frontier();
+        BOOST_REQUIRE(data_frontier);
+        BOOST_REQUIRE(!data_frontier->reached_end());
+
+        const auto digest = read(query::result_options::only_digest(da));
+        const auto digest_frontier = digest->frontier();
+        BOOST_REQUIRE(digest_frontier);
+        BOOST_REQUIRE(digest_frontier->equal(*s, *data_frontier));
+        BOOST_REQUIRE(*digest->digest() == *data->digest());
+        return make_ready_future<>();
+    }).get();
+}
+
 BOOST_AUTO_TEST_SUITE_END()

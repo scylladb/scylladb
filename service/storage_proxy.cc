@@ -427,9 +427,15 @@ public:
             locator::host_id addr, storage_proxy::clock_type::time_point timeout, abort_source& as, tracing::trace_state_ptr tr_state,
             const query::read_command& cmd, const dht::partition_range& pr,
             fencing_token fence) {
+        // The caller can free `cmd` before the reply arrives, for example when
+        // another request of the same round fails.
+        const bool asked_for_frontier = cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>();
         auto&& [result, hit_rate, opt_exception] = co_await ser::storage_proxy_rpc_verbs::send_read_mutation_data(&_ms, addr, timeout, as, cmd, pr, fence);
         if (opt_exception.has_value() && *opt_exception) {
             co_await coroutine::return_exception_ptr((*opt_exception).into_exception_ptr());
+        }
+        if (asked_for_frontier) {
+            result.reinterpret_position_as_frontier();
         }
 
         co_return rpc::tuple{make_foreign(::make_lw_shared<reconcilable_result>(std::move(result))), hit_rate.value_or(cache_temperature::invalid())};
@@ -441,10 +447,15 @@ public:
             const query::read_command& cmd, const dht::partition_range& pr,
             query::digest_algorithm digest_algo, db::per_partition_rate_limit::info rate_limit_info,
             fencing_token fence) {
+        // See send_read_mutation_data().
+        const bool asked_for_frontier = cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>();
         auto&& [result, hit_rate, opt_exception] =
             co_await ser::storage_proxy_rpc_verbs::send_read_data(&_ms, addr, timeout, as, cmd, pr, digest_algo, rate_limit_info, fence);
         if (opt_exception.has_value() && *opt_exception) {
             co_await coroutine::return_exception_ptr((*opt_exception).into_exception_ptr());
+        }
+        if (asked_for_frontier) {
+            result.reinterpret_position_as_frontier();
         }
 
         co_return rpc::tuple{make_foreign(::make_lw_shared<query::result>(std::move(result))), hit_rate.value_or(cache_temperature::invalid())};
@@ -1361,6 +1372,18 @@ using namespace exceptions;
 static inline
 query::digest_algorithm digest_algorithm(service::storage_proxy& proxy) {
     return proxy.features().read_frontiers ? query::digest_algorithm::xxHash_v2 : query::digest_algorithm::xxHash;
+}
+
+// Fails a replica's read whose command asks for a frontier and whose reply
+// has none. The wire does not tell a missing frontier from one which reached
+// the end of the ranges, see query::result::reinterpret_position_as_frontier().
+// So the coordinator would take such a reply for a complete read.
+template <typename Result>
+static inline
+void check_reply_has_frontier(const query::read_command& cmd, const Result& reply) {
+    if (cmd.slice.options.contains<query::partition_slice::option::send_read_frontier>() && !reply.has_frontier()) [[unlikely]] {
+        on_internal_error(slogger, "A reply to a read which asks for a frontier has none");
+    }
 }
 
 static inline
@@ -5804,7 +5827,7 @@ future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, 
 storage_proxy::query_result_local_digest(locator::effective_replication_map_ptr erm, schema_ptr query_schema, lw_shared_ptr<query::read_command> cmd, const dht::partition_range& pr, tracing::trace_state_ptr trace_state, storage_proxy::clock_type::time_point timeout, query::digest_algorithm da, db::per_partition_rate_limit::info rate_limit_info) {
     return query_result_local(std::move(erm), std::move(query_schema), std::move(cmd), pr, query::result_options::only_digest(da), std::move(trace_state), timeout, rate_limit_info).then([] (rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature> result_and_hit_rate) {
         auto&& [result, hit_rate] = result_and_hit_rate;
-        return make_ready_future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>(rpc::tuple(*result->digest(), result->last_modified(), hit_rate, result->last_position()));
+        return make_ready_future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>>(rpc::tuple(*result->digest(), result->last_modified(), hit_rate, result->wire_position()));
     });
 }
 
@@ -5821,6 +5844,7 @@ storage_proxy::query_result_local(locator::effective_replication_map_ptr erm, sc
             tracing::trace(trace_state, "Start querying singular range {}", prv.front());
             auto s = co_await coroutine::try_future(gs.get(timeout));
             auto [f, ht] = co_await coroutine::try_future(db.query(std::move(s), *cmd, opts, prv, trace_state, timeout, rate_limit_info));
+            check_reply_has_frontier(*cmd, *f);
             tracing::trace(trace_state, "Querying is done");
             co_return rpc::tuple(make_foreign(std::move(f)), ht);
         });
@@ -6926,6 +6950,7 @@ storage_proxy::query_mutations_locally(schema_ptr query_schema, lw_shared_ptr<qu
                 -> future<rpc::tuple<foreign_ptr<lw_shared_ptr<reconcilable_result>>, cache_temperature>> {
             auto s = co_await coroutine::try_future(gs.get(timeout));
             auto [result, ht] = co_await coroutine::try_future(db.query_mutations(std::move(s), *cmd, pr, gt, timeout));
+            check_reply_has_frontier(*cmd, result);
             co_return rpc::tuple(make_foreign(make_lw_shared<reconcilable_result>(std::move(result))), std::move(ht));
         });
     } else {
@@ -6952,7 +6977,9 @@ storage_proxy::query_nonsingular_mutations_locally(schema_ptr s,
                                                    storage_proxy::clock_type::time_point timeout) {
     // This is a coroutine so that `cmd` and `prs` survive the call to query_muatations_on_all_shards().
     auto prs = std::move(prs_in);
-    co_return co_await query_mutations_on_all_shards(_db, std::move(s), *cmd, prs, std::move(trace_state), timeout);
+    auto res = co_await query_mutations_on_all_shards(_db, std::move(s), *cmd, prs, std::move(trace_state), timeout);
+    check_reply_has_frontier(*cmd, *std::get<0>(res));
+    co_return res;
 }
 
 future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>>
@@ -6965,9 +6992,15 @@ storage_proxy::query_nonsingular_data_locally(schema_ptr s, lw_shared_ptr<query:
         ret = co_await coroutine::try_future(query_data_on_all_shards(_db, std::move(s), *local_cmd, ranges, opts, std::move(trace_state), timeout));
     } else {
         auto res = co_await coroutine::try_future(query_mutations_on_all_shards(_db, s, *local_cmd, ranges, std::move(trace_state), timeout));
-        ret = rpc::tuple(make_foreign(make_lw_shared<query::result>(co_await to_data_query_result(std::move(*std::get<0>(res)), std::move(s), local_cmd->slice,
-                local_cmd->get_row_limit(), local_cmd->partition_limit, opts))), std::get<1>(res));
+        auto data = co_await to_data_query_result(*std::get<0>(res), std::move(s), local_cmd->slice, local_cmd->get_row_limit(), local_cmd->partition_limit, opts);
+        // The reply's frontier tells how far the replica read, not how far the
+        // conversion read.
+        if (auto frontier = std::get<0>(res)->frontier()) {
+            data.set_frontier(std::move(frontier));
+        }
+        ret = rpc::tuple(make_foreign(make_lw_shared<query::result>(std::move(data))), std::get<1>(res));
     }
+    check_reply_has_frontier(*local_cmd, *std::get<0>(ret));
     co_return ret;
 }
 
