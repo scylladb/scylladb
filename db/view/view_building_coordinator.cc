@@ -177,15 +177,19 @@ future<> view_building_coordinator::finished_task_gc_fiber() {
 }
 
 future<> view_building_coordinator::clean_finished_tasks() {
-    // Avoid acquiring a group0 operation if there are no tasks.
-    if (_finished_tasks.empty()) {
+    // Avoid acquiring a group0 operation if there are no finished tasks.
+    // Entries of `_finished_tasks` are never erased, only their sets are cleared.
+    if (std::ranges::all_of(_finished_tasks, [] (auto& e) { return e.second.empty(); })) {
         co_return;
     }
 
     auto guard = co_await start_operation();
     auto lock = co_await get_unique_lock(_mutex);
 
-    if (!_vb_sm.building_state.currently_processed_base_table || std::ranges::all_of(_finished_tasks, [] (auto& e) { return e.second.empty(); })) {
+    if (!_vb_sm.building_state.currently_processed_base_table) {
+        for (auto& [_, tasks_set]: _finished_tasks) {
+            tasks_set.clear();
+        }
         co_return;
     }
 
@@ -258,9 +262,9 @@ future<> view_building_coordinator::clean_finished_tasks() {
         }
 
         co_await commit_mutations(std::move(guard), {builder.build()}, "remove finished view building tasks");
-        for (auto& [_, tasks_set]: _finished_tasks) {
-            tasks_set.clear();
-        }
+    }
+    for (auto& [_, tasks_set]: _finished_tasks) {
+        tasks_set.clear();
     }
 }
 
