@@ -106,6 +106,12 @@ private:
         lw_shared_ptr<query::read_command> cmd, const query_options& options, gc_clock::time_point now,
         const cql3::selection::external_values_provider* external_values_provider = nullptr) const;
     void detect_range_scan();
+    // Adds routing information to the result of the read `f` once it's done, if the
+    // driver needs it. `routing_token` is the token of the partition, if the read is
+    // for a single one and may get routing information.
+    future<shared_ptr<cql_transport::messages::result_message>> with_tablet_routing_info(
+            future<shared_ptr<cql_transport::messages::result_message>> f, std::optional<dht::token> routing_token,
+            const service::query_state& state, const query_options& options) const;
 protected :
     virtual future<::shared_ptr<cql_transport::messages::result_message>> do_execute(query_processor& qp,
         service::query_state& state, const query_options& options) const;
