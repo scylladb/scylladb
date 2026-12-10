@@ -218,6 +218,10 @@ public:
     // A snapshot_tables topology request of one datacenter (db::snapshot_options::dc) has a
     // column in system.topology_requests that older nodes do not know.
     gms::feature snapshot_of_one_dc { *this, "SNAPSHOT_OF_ONE_DC"sv };
+    // The check of the free disk space before a cluster snapshot
+    // (db::snapshot_options::check_disk_space) has a column in system.topology_requests and a
+    // verb that older nodes do not know.
+    gms::feature snapshot_disk_space_check { *this, "SNAPSHOT_DISK_SPACE_CHECK"sv };
 
     // Features created at run time rather than declared above: one per cluster config
     // option, from the registry at construction, plus any a test adds. Node-based, so a

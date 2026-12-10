@@ -438,6 +438,8 @@ public:
         std::optional<utils::UUID> snapshot_attempt;
         // The datacenter of the snapshot, see db::snapshot_options::dc.
         std::optional<sstring> snapshot_dc;
+        // See db::snapshot_options::check_disk_space.
+        bool snapshot_check_disk_space = false;
         std::optional<sstring> finalize_migration_ks_name;
         std::optional<sstring> prepare_migration_ks_name;
         // The tables which had no tablet map when the request was made, each with the

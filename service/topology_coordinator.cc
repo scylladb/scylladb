@@ -4545,6 +4545,23 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         co_await sth.delete_snapshot_nodes_rows(name, api::new_timestamp());
     }
 
+    // Asks each of `hosts` whether it has the free disk space for its part of the snapshot `tag`
+    // of `tables`. Returns the reasons of the hosts that do not have it, or nothing if all have it.
+    future<std::optional<sstring>> check_snapshot_disk_space(const std::unordered_set<locator::host_id>& hosts,
+            const std::unordered_set<table_id>& tables, const sstring& tag) {
+        const utils::chunked_vector<table_id> ids(tables.begin(), tables.end());
+        std::vector<sstring> failures;
+        co_await coroutine::parallel_for_each(hosts, [&] (const locator::host_id& host) -> future<> {
+            if (auto failure = co_await ser::storage_proxy_rpc_verbs::send_check_snapshot_disk_space(&_messaging, host, ids, tag)) {
+                failures.push_back(std::move(*failure));
+            }
+        });
+        if (failures.empty()) {
+            co_return std::nullopt;
+        }
+        co_return fmt::to_string(fmt::join(failures, "; "));
+    }
+
     // Called from handle_snapshot_tables before the RPCs are sent out, once
     // the attempt is in the request entry. Records the round in the snapshot_attempts
     // table and writes its schema rows under the attempt name, so a failed
@@ -4683,6 +4700,19 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                 // the coordinator retries it every second, check here first.
                 const auto replica_hosts = co_await tablet_replica_hosts(*topo_entry.snapshot_table_ids, topo_entry.snapshot_dc);
                 check_hosts_alive(replica_hosts, fmt::format("SNAPSHOT '{}'", *topo_entry.snapshot_tag));
+                // A node without the disk space fails the request before any node takes the snapshot.
+                // A failed RPC of the check fails the request too, as a failed snapshot RPC fails its
+                // attempt: else the coordinator would repeat the request without a limit.
+                if (topo_entry.snapshot_check_disk_space) {
+                    auto checked = co_await coroutine::as_future(check_snapshot_disk_space(replica_hosts, *topo_entry.snapshot_table_ids, *topo_entry.snapshot_tag));
+                    if (checked.failed()) {
+                        prepare_error = fmt::format("{}", checked.get_exception());
+                    } else {
+                        prepare_error = checked.get();
+                    }
+                }
+            }
+            if (!prepare_error) {
                 const auto attempt = utils::UUID_gen::get_time_UUID();
                 while (true) {
                     guard = co_await start_operation();
