@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import pytest
-from cassandra.protocol import InvalidRequest  # type: ignore # pylint: disable=no-name-in-module
+from cassandra.protocol import ConfigurationException, InvalidRequest  # type: ignore # pylint: disable=no-name-in-module
 
 from test.cluster.util import CLUSTER_CONFIGS_QUERY, get_replication, get_topology_coordinator, reconnect_driver, wait_for_config_map_value_on_hosts
 from test.pylib.rest_client import HTTPError, inject_error_one_shot
@@ -169,6 +169,81 @@ async def test_describe_schema_lists_enforce_rack_list_before_keyspaces(manager:
     await cql.run_async(enforce_row[2])
     await cql.run_async(keyspace_row[2])
     assert get_replication(cql, "ks")["dc1"] == "1"
+
+
+async def create_numeric_keyspace_while_enforced(manager: ScyllaClusterManager, servers, rf: int) -> None:
+    """Enforce rack lists, then create the tablet keyspace ks with a numeric replication factor,
+    which only an error injection allows."""
+    cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+    for server in servers:
+        await manager.api.enable_injection(server.ip_addr, "create_with_numeric", one_shot=False)
+    await cql.run_async(create_keyspace("ks", rf))
+    for server in servers:
+        await manager.api.disable_injection(server.ip_addr, "create_with_numeric")
+    assert get_replication(cql, "ks")["dc1"] == str(rf)
+
+
+async def restart_ignoring_rack_list_violations(manager: ScyllaClusterManager, server) -> None:
+    """Restart a node that refuses to start, with ignore_rack_list_violations_at_startup."""
+    await manager.server_stop_gracefully(server.server_id)
+    with pytest.raises(RuntimeError, match="failed to start the node"):
+        await manager.server_start(server.server_id)
+    log = await manager.server_open_log(server.server_id)
+    assert await log.grep("set ignore_rack_list_violations_at_startup and follow the steps in "
+                          "https://docs.scylladb.com/manual/.*/architecture/tablets.html#enforce-rack-list-startup-recovery")
+    await manager.server_stop_gracefully(server.server_id)
+
+    await manager.server_start(server.server_id,
+                               cmdline_options_override=["--ignore-rack-list-violations-at-startup", "true"])
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_ignore_rack_list_violations_at_startup(manager: ScyllaClusterManager) -> None:
+    """A node refuses to start while the cluster enforces rack lists and a tablet keyspace has a
+    numeric replication factor. The recovery steps in docs/architecture/tablets.rst bring the
+    cluster back to enforcing rack lists, and the node starts without the option."""
+    servers = await manager.servers_add(3, config=YAML_FALSE, property_file=RACK1)
+    cql, _ = await manager.get_ready_cql(servers)
+    await create_numeric_keyspace_while_enforced(manager, servers, rf=1)
+    await restart_ignoring_rack_list_violations(manager, servers[2])
+
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
+    await cql.run_async(to_rack_list("ks", ["rack1"]))
+    assert get_replication(cql, "ks")["dc1"] == ["rack1"]
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+
+    await manager.server_restart(servers[2].server_id)
+
+
+@pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
+async def test_recover_keyspace_with_rf_above_racks(manager: ScyllaClusterManager) -> None:
+    """The keyspace that keeps a node from starting has RF=3 in a datacenter with 2 racks, so no
+    rack list fits its replication factor. The recovery steps in docs/architecture/tablets.rst
+    lower the replication factor first, which needs enforce_rack_list turned off."""
+    servers = await manager.servers_add(3, config=YAML_FALSE, property_file=[
+        {"dc": "dc1", "rack": "rack1"}, {"dc": "dc1", "rack": "rack1"}, {"dc": "dc1", "rack": "rack2"}])
+    cql, _ = await manager.get_ready_cql(servers)
+    await create_numeric_keyspace_while_enforced(manager, servers, rf=3)
+    await cql.run_async("CREATE TABLE ks.t (pk int PRIMARY KEY)")
+    await restart_ignoring_rack_list_violations(manager, servers[2])
+
+    # While rack lists are enforced, the keyspace cannot be fixed.
+    lower_rf = "ALTER KEYSPACE ks WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 2}"
+    with pytest.raises(ConfigurationException, match="Cannot change replication factor for 'dc1' from '3' to 2, only rack list is allowed"):
+        await cql.run_async(lower_rf)
+    with pytest.raises(ConfigurationException, match="Cannot change replication factor from numeric to rack list and rf value at the same time"):
+        await cql.run_async(to_rack_list("ks", ["rack1", "rack2"]))
+
+    # Lower the replication factor to the number of racks, then convert it.
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
+    await cql.run_async(lower_rf)
+    assert get_replication(cql, "ks")["dc1"] == "2"
+    await cql.run_async(to_rack_list("ks", ["rack1", "rack2"]))
+    assert get_replication(cql, "ks")["dc1"] == ["rack1", "rack2"]
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = true")
+
+    await manager.server_restart(servers[2].server_id)
 
 
 @pytest.mark.skip_mode(mode="release", reason="error injections are not supported in release mode")
