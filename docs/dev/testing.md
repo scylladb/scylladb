@@ -391,6 +391,16 @@ extend the options of a used server, you can do it by adding
 `extra_scylla_cmdline_options` or `extra_scylla_config_options`
 to your test_config.yaml.
 
+A native cluster config option (see [cluster_config.md](cluster_config.md))
+has no command-line or scylla.yaml form. Set it with
+`extra_scylla_cluster_config_options`, a map of option name to value, which
+the framework writes to each server's initial cluster config file
+(`initial_cluster_config_file`). Only the server that creates the cluster
+applies the file; the other servers get the values from the cluster. A test
+adds to or overrides these options with the `cluster_config` argument of
+`server_add()` and `servers_add()`, which takes effect only on a server that
+creates a new cluster. A `None` value drops an option.
+
 ## Topology pytests
 
 Some pytest suites run against Scylla clusters

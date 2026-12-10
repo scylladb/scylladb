@@ -6,11 +6,12 @@
 
 import logging
 import pathlib
+from typing import Any
 
 from test.pylib.scylla_cluster import ScyllaCluster
 
 
-def make_cluster(vardir: pathlib.Path) -> ScyllaCluster:
+def make_cluster(vardir: pathlib.Path, cluster_config_options: dict[str, Any] | None = None) -> ScyllaCluster:
     """Create a cluster for tests that never start Scylla."""
 
     return ScyllaCluster(
@@ -23,4 +24,5 @@ def make_cluster(vardir: pathlib.Path) -> ScyllaCluster:
         config_options={},
         append_env={},
         scylla_exe="/nonexistent/scylla",
+        cluster_config_options=cluster_config_options,
     )
