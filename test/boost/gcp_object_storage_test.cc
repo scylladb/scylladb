@@ -39,6 +39,8 @@
 #include "test/lib/tmpdir.hh"
 #include "test/lib/gcs_fixture.hh"
 #include "db/object_storage_endpoint_param.hh"
+#include "utils/http_idle_streams.hh"
+#include <seastar/core/abort_on_expiry.hh>
 #include "sstables/object_storage_client.hh"
 #include "test/lib/test_utils.hh"
 #include "utils/assert.hh"
@@ -664,6 +666,58 @@ SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_download_source_aborted_before
     BOOST_REQUIRE_EXCEPTION(std::rethrow_exception(ex), storage_io_error, [] (const storage_io_error& e) {
         return e.code().value() == EIO;
     });
+}
+
+// A ranged download holds its connection while its reader doesn't read it, so
+// two downloads which are read in turns, with one connection for both, must
+// end each other's replies, rather than wait forever for the connection which
+// the other one holds.
+SEASTAR_FIXTURE_TEST_CASE(test_gcp_storage_ranged_downloads_share_one_connection, local_gcs_wrapper, *check_gcp_storage_test_enabled()) {
+    auto& c = client();
+    auto name = make_name();
+    std::vector<temporary_buffer<char>> written;
+    constexpr size_t object_size = 1024 * 1024;
+    objects_to_delete.emplace_back(name);
+    co_await create_object_of_size(c, bucket, name, object_size, &written);
+    std::string content;
+    for (auto& buf : written) {
+        content.append(buf.get(), buf.size());
+    }
+
+    co_await c.set_stream_connections(1);
+    std::exception_ptr ex;
+    std::array<std::string, 2> read;
+    // Fails the downloads, rather than let them wait forever, if one of them
+    // waits for a connection which the other holds.
+    abort_on_expiry<lowres_clock> deadline(lowres_clock::now() + std::chrono::seconds(30));
+    std::array<seastar::input_stream<char>, 2> ins = {
+        seastar::input_stream<char>(c.create_ranged_download_source(bucket, name, 0, object_size, &deadline.abort_source())),
+        seastar::input_stream<char>(c.create_ranged_download_source(bucket, name, 0, object_size, &deadline.abort_source())),
+    };
+    try {
+        std::array<bool, 2> done = {false, false};
+        while (!done[0] || !done[1]) {
+            for (size_t i = 0; i < 2; i++) {
+                if (done[i]) {
+                    continue;
+                }
+                auto buf = co_await ins[i].read();
+                done[i] = buf.empty();
+                read[i].append(buf.get(), buf.size());
+            }
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await ins[0].close();
+    co_await ins[1].close();
+    co_await c.set_stream_connections(utils::http::default_stream_connections);
+    if (ex) {
+        std::rethrow_exception(ex);
+    }
+    // Check that both read all the data.
+    BOOST_REQUIRE(read[0] == content);
+    BOOST_REQUIRE(read[1] == content);
 }
 
 // A reply that carried the whole object instead of the range delivers the right

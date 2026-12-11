@@ -288,7 +288,10 @@ Tuning options
        the download idle longest, which later requests the rest of its range
        again. Live-updateable; removing an entry restores its built-in value,
        if it has one, and otherwise keeps the cap of a pool that already
-       exists. The GCS backend ignores this option.
+       exists. The GCS backend has a single pool for all requests but its
+       streaming downloads, and a single pool for these, which all the
+       scheduling groups share: it honors only the ``streams`` entry, which
+       caps that one pool.
    * - ``object_storage_connections_per_shard``
      - 128
      - Deprecated, superseded by ``object_storage_connections``. This set one

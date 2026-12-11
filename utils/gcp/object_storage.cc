@@ -31,6 +31,7 @@
 #include "utils/error_injection.hh"
 #include "utils/exceptions.hh"
 #include "utils/http.hh"
+#include "utils/http_idle_streams.hh"
 #include "utils/http_client_error_processing.hh"
 #include "utils/object_storage_metrics.hh"
 #include "utils/overloaded_functor.hh"
@@ -340,9 +341,18 @@ class utils::gcp::storage::client::impl {
     seastar::semaphore _unlimited;
     seastar::semaphore& _limits;
     seastar::http::client _client;
+    // The pool of the ranged downloads (ranged_download_source), whose replies
+    // hold their connections while their readers don't read them, so many
+    // more of them can be open than requests are in flight, and in a shared
+    // pool they would starve the other requests. Its cap bounds only the
+    // number of sockets (see utils::http::idle_streams).
+    seastar::http::client _stream_client;
+    unsigned _max_stream_connections = utils::http::default_stream_connections;
+    utils::http::idle_streams _idle_downloads{_stream_client};
     uint64_t _read_bytes = 0;
     uint64_t _write_bytes = 0;
     std::optional<utils::http_client_metrics> _metrics;
+    std::optional<utils::http_client_metrics> _stream_metrics;
     shared_ptr<seastar::tls::certificate_credentials> _certs;
     seastar::gate _gate;
     future<> authorize(request_wrapper& req, const std::string& scope);
@@ -350,10 +360,14 @@ public:
     impl(const utils::http::url_info&, std::optional<google_credentials>, seastar::semaphore*, shared_ptr<seastar::tls::certificate_credentials> creds);
     impl(std::string_view endpoint, std::optional<google_credentials>, seastar::semaphore*, shared_ptr<seastar::tls::certificate_credentials> creds);
 
+    using for_streams = bool_class<struct for_streams_tag>;
+
     future<> send_with_retry(const std::string& path, const std::string& scope, body_variant, std::string_view content_type, handler_func_ex, httpclient::method_type op, key_values headers = {}, seastar::abort_source* = nullptr);
     // Sends a request as send_with_retry() does, but retries it only as the
     // given strategy says, and fails with the request's failure as it is.
-    future<> send(const std::string& path, const std::string& scope, body_variant, std::string_view content_type, handler_func_ex, httpclient::method_type op, key_values headers, const seastar::http::retry_strategy&, seastar::abort_source* = nullptr);
+    // A request of a ranged download is sent with for_streams::yes, on the
+    // connections of the ranged downloads.
+    future<> send(const std::string& path, const std::string& scope, body_variant, std::string_view content_type, handler_func_ex, httpclient::method_type op, key_values headers, const seastar::http::retry_strategy&, seastar::abort_source* = nullptr, for_streams = for_streams::no);
     // Rethrows a request's failure as the storage_io_error which
     // send_with_retry() fails with.
     [[noreturn]] static void rethrow_as_storage_error(std::exception_ptr);
@@ -365,6 +379,13 @@ public:
     }
     auto try_get_units(size_t s) const {
         return seastar::try_get_units(_limits, s);
+    }
+    utils::http::idle_streams& idle_downloads() noexcept {
+        return _idle_downloads;
+    }
+    future<> set_stream_connections(unsigned n) {
+        _max_stream_connections = n;
+        return _stream_client.set_maximum_connections(n);
     }
     void count_read_bytes(uint64_t bytes) {
         _read_bytes += bytes;
@@ -573,6 +594,7 @@ utils::gcp::storage::client::impl::impl(const utils::http::url_info& url, std::o
     , _unlimited(std::numeric_limits<ssize_t>::max())
     , _limits(memory ? *memory : _unlimited)
     , _client(std::make_unique<utils::http::dns_connection_factory>(url.host, url.port, url.is_https(), gcp_storage, certs), 100, seastar::http::client::retry_requests::yes)
+    , _stream_client(std::make_unique<utils::http::dns_connection_factory>(url.host, url.port, url.is_https(), gcp_storage, certs), utils::http::default_stream_connections, seastar::http::client::retry_requests::yes)
 {}
 
 utils::gcp::storage::client::impl::impl(std::string_view endpoint, std::optional<google_credentials> c, seastar::semaphore* memory, shared_ptr<seastar::tls::certificate_credentials> certs)
@@ -620,9 +642,9 @@ using namespace std::chrono_literals;
  * rethrow_as_storage_error()).
  */
 future<>
-utils::gcp::storage::client::impl::send(const std::string& path, const std::string& scope, body_variant body, std::string_view content_type, handler_func_ex handler, httpclient::method_type op, key_values headers, const seastar::http::retry_strategy& retry_strategy, seastar::abort_source* as) {
+utils::gcp::storage::client::impl::send(const std::string& path, const std::string& scope, body_variant body, std::string_view content_type, handler_func_ex handler, httpclient::method_type op, key_values headers, const seastar::http::retry_strategy& retry_strategy, seastar::abort_source* as, for_streams streams) {
     // Held for the whole request. close() waits for the gate before closing
-    // _client, so no http connection can outlive it.
+    // the http clients, so no http connection can outlive them.
     auto holder = _gate.hold();
     rest::request_wrapper req(_endpoint);
     req.target(path);
@@ -687,7 +709,13 @@ utils::gcp::storage::client::impl::send(const std::string& path, const std::stri
 
     co_await utils::get_local_injector().inject("gcp_storage_stall_requests", std::chrono::milliseconds(150));
 
-    co_await rest::simple_send(_client, req, wrapped_handler, &retry_strategy, as);
+    if (streams) {
+        // A connection may be held by a ranged download whose reader doesn't
+        // read it. If no connection is free, end such a download, rather than
+        // wait for its reader, which may itself wait for a connection.
+        _idle_downloads.make_room(_max_stream_connections);
+    }
+    co_await rest::simple_send(streams ? _stream_client : _client, req, wrapped_handler, &retry_strategy, as);
 }
 
 void utils::gcp::storage::client::impl::rethrow_as_storage_error(std::exception_ptr ex) {
@@ -750,16 +778,21 @@ utils::gcp::storage::client::impl::send_with_retry(const std::string& path, cons
 }
 
 void utils::gcp::storage::client::impl::register_metrics(utils::object_storage_metrics_labels labels) {
+    auto stream_labels = labels;
+    stream_labels.class_name += ":streams";
     _metrics.emplace(_client, std::move(labels));
+    _stream_metrics.emplace(_stream_client, std::move(stream_labels));
 }
 
 void utils::gcp::storage::client::impl::unregister_metrics() {
     _metrics.reset();
+    _stream_metrics.reset();
 }
 
 future<> utils::gcp::storage::client::impl::close() {
     co_await _gate.close();
     co_await _client.close();
+    co_await _stream_client.close();
 }
 
 // Get an upload session for the given object
@@ -1706,7 +1739,7 @@ seekable_data_source utils::gcp::storage::client::create_download_source(std::st
 // get() retries them itself - both a request which fails
 // before its body is handed out, and a body which fails to read, after which
 // the next request asks for the rest of the range.
-class utils::gcp::storage::client::ranged_download_source final : public data_source_impl {
+class utils::gcp::storage::client::ranged_download_source final : public data_source_impl, public utils::http::idle_streams::stream {
     shared_ptr<impl> _impl;
     std::string _bucket;
     std::string _object_name;
@@ -1724,6 +1757,12 @@ class utils::gcp::storage::client::ranged_download_source final : public data_so
     seastar::gate _bg;
 
     future<body> request_body();
+    void end_body() noexcept {
+        if (_body) {
+            _body->done.set_value();
+            _body.reset();
+        }
+    }
 public:
     ranged_download_source(shared_ptr<impl> i, std::string_view bucket, std::string_view object_name, uint64_t offset, uint64_t length,
             seastar::abort_source* as)
@@ -1737,11 +1776,15 @@ public:
 
     future<temporary_buffer<char>> get() override;
     future<> close() override {
-        if (_body) {
-            _body->done.set_value();
-            _body.reset();
-        }
+        stop_idling();
+        end_body();
         return _bg.close();
+    }
+    // Ends the reply, which frees its connection: get() requests the rest of
+    // the range again.
+    void evict() noexcept override {
+        gcp_storage.debug("Read of {}:{} ended at offset {} while idle, to free its connection", _bucket, _object_name, _pos);
+        end_body();
     }
 };
 
@@ -1776,7 +1819,7 @@ auto utils::gcp::storage::client::ranged_download_source::request_body() -> futu
     auto send = [] (shared_ptr<impl> i, std::string path, std::string range, handler_func_ex handler,
             const seastar::http::retry_strategy& no_retry, seastar::abort_source* as) -> future<> {
         co_await i->send(path, GCP_OBJECT_SCOPE_READ_ONLY, ""s, ""s, std::move(handler), httpclient::method_type::GET,
-                range.empty() ? rest::key_values() : rest::key_values({ { RANGE, range } }), no_retry, as);
+                range.empty() ? rest::key_values() : rest::key_values({ { RANGE, range } }), no_retry, as, impl::for_streams::yes);
     };
     (void)send(_impl, std::move(path), std::move(range),
             [this, &p, pos = _pos] (const seastar::http::reply& rep, input_stream<char>& in_) -> future<> {
@@ -1812,6 +1855,7 @@ future<temporary_buffer<char>> utils::gcp::storage::client::ranged_download_sour
     // rest of the range. Like them, the backoff starts anew in each get().
     unsigned retries = 0;
     object_storage_retry_strategy retry_strategy(10, 10ms, 10000ms, _as);
+    stop_idling();
     while (_pos < _end) {
         std::exception_ptr failure;
         if (!_body) {
@@ -1830,16 +1874,16 @@ future<temporary_buffer<char>> utils::gcp::storage::client::ranged_download_sour
                 });
                 auto buf = co_await _body->in.read_up_to(_end - _pos);
                 if (buf.empty()) {
-                    _body->done.set_value();
-                    _body.reset();
+                    end_body();
                     throw storage_io_error(EIO, fmt::format("Read of {}:{} answered fewer bytes than asked for, ending at offset {} rather than {}",
                             _bucket, _object_name, _pos, _end));
                 }
                 _pos += buf.size();
                 _impl->count_read_bytes(buf.size());
                 if (_pos == _end) {
-                    _body->done.set_value();
-                    _body.reset();
+                    end_body();
+                } else {
+                    _impl->idle_downloads().start_idling(*this);
                 }
                 co_return buf;
             } catch (const storage_io_error&) {
@@ -1864,6 +1908,10 @@ future<temporary_buffer<char>> utils::gcp::storage::client::ranged_download_sour
         }
     }
     co_return temporary_buffer<char>();
+}
+
+future<> utils::gcp::storage::client::set_stream_connections(unsigned n) {
+    return _impl->set_stream_connections(n);
 }
 
 seastar::data_source utils::gcp::storage::client::create_ranged_download_source(std::string_view bucket, std::string_view object_name,

@@ -176,6 +176,13 @@ namespace utils::gcp::storage {
          * create_download_source(), it sends no request for the object's
          * metadata, so it doesn't check that the object doesn't change while
          * it is read: it is for objects which never change.
+         *
+         * The reply holds a connection until it is read to its end, or the
+         * source is closed - also while the caller doesn't read it. So these
+         * sources have a pool of connections of their own (see
+         * set_stream_connections()), and past its cap, the one idle longest is
+         * ended, and reads the rest of its range with a new request when its
+         * caller reads it again (see utils::http::idle_streams).
          */
         seastar::data_source create_ranged_download_source(std::string_view bucket, std::string_view object_name, uint64_t offset, uint64_t length,
                 seastar::abort_source* = nullptr) const;
@@ -211,6 +218,14 @@ namespace utils::gcp::storage {
          * labels while this one is still closing.
          */
         void unregister_metrics();
+        /**
+         * Sets the cap of the pool of connections of the ranged downloads
+         * (create_ranged_download_source()), apart from the pool of all the
+         * other requests. By default utils::http::default_stream_connections.
+         * Lowering it waits for the busy connections over the new cap to be
+         * returned.
+         */
+        future<> set_stream_connections(unsigned);
         /**
          * Destroys resources. Must be called before releasing object
          */
