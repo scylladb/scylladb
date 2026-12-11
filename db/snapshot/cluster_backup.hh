@@ -51,9 +51,9 @@ future<> check_snapshot_has_tables(db::snapshot_table_helper&, std::string_view 
 // tables dropped since. A reference may be a compacted-away sstable's last
 // claim, so it is released, not deleted, and its components go with it. Local
 // tables have no references, their residue is the rows alone. The schema rows
-// and the attempt row of `name` are left to the caller.
+// and the attempt row of `name` are left to the caller. An abort of `as` stops the release of a reference.
 future<> collect_snapshot_residue(replica::database& db, const std::unordered_set<sstring>& datacenters, const sstring& name,
-        const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth);
+        const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth, abort_source* as = nullptr);
 
 // named_tables are the tables the request named explicitly, which the snapshot must hold.
 future<tasks::task_id> 

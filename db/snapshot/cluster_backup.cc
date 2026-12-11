@@ -114,7 +114,7 @@ static std::optional<data_dictionary::storage_options> snapshot_storage_options(
 }
 
 future<> db::snapshot::collect_snapshot_residue(replica::database& db, const std::unordered_set<sstring>& datacenters, const sstring& name,
-        const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth) {
+        const utils::chunked_vector<std::pair<sstring, sstring>>& tables, db::snapshot_table_helper& sth, abort_source* as) {
     auto nodes = co_await sth.get_snapshot_nodes(name, {}, {}, db::consistency_level::QUORUM);
     std::set<std::pair<std::string, std::string>> partitions;
     for (const auto& n : nodes) {
@@ -159,7 +159,7 @@ future<> db::snapshot::collect_snapshot_residue(replica::database& db, const std
                         auto desc = sstables::parse_path(std::filesystem::path(std::string_view(e.toc_name)), ks_name, cf_name);
                         if (desc) {
                             desc->sid = e.sstable_id;
-                            co_await sstables::release_object_storage_snapshot_ref(*client, *os, name, *desc);
+                            co_await sstables::release_object_storage_snapshot_ref(*client, *os, name, *desc, as);
                             released = true;
                         } else {
                             snap_log.warn("Snapshot '{}' of {}.{}: cannot derive the snapshot reference of {} from toc_name '{}': {}",
@@ -671,7 +671,7 @@ static future<> clear_snapshot_attempts(replica::database& db, db::snapshot_tabl
         utils::get_local_injector().inject("cluster_clear_snapshot_collect", [] {
             throw std::runtime_error("cluster_clear_snapshot_collect: injected error");
         });
-        co_await db::snapshot::collect_snapshot_residue(db, datacenters, n.name, n.tables, sth);
+        co_await db::snapshot::collect_snapshot_residue(db, datacenters, n.name, n.tables, sth, &as);
         co_await sth.delete_snapshot_schema_rows(n.name, api::new_timestamp());
         co_await sth.delete_snapshot_attempt(tag, n.attempt);
         total_progress.completed += 1;
