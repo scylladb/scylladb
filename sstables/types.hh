@@ -549,7 +549,11 @@ struct sstable_enabled_features {
 // these bits. Older Scylla versions skip the IncompatibleFeatures entry, so
 // they would misread the sstable instead of refusing it.
 enum class sstable_incompatible_feature : uint32_t {
-    End = 0,
+    // The sstable is a part of another sstable, created by splitting it without
+    // rewriting it. Scylla.db holds a DataSubrange entry, which tells which part
+    // of the data the sstable owns, and how Data.db was trimmed.
+    DataSubrange = 0,
+    End = 1,
 };
 
 // Scylla-specific incompatible features used by a particular sstable.
@@ -569,6 +573,19 @@ struct sstable_incompatible_features {
             }
         }
         return result;
+    }
+
+    bool is_set(sstable_incompatible_feature f) const {
+        auto bit = uint64_t(f);
+        return bit / 64 < words.elements.size() && (words.elements[bit / 64] & (uint64_t(1) << (bit % 64)));
+    }
+
+    void set(sstable_incompatible_feature f) {
+        auto bit = uint64_t(f);
+        if (words.elements.size() <= bit / 64) {
+            words.elements.resize(bit / 64 + 1);
+        }
+        words.elements[bit / 64] |= uint64_t(1) << (bit % 64);
     }
 
     template <typename Describer>
@@ -602,6 +619,7 @@ enum class scylla_metadata_type : uint32_t {
     LargeDataRecords = 13,
     ScrubTime = 14,
     IncompatibleFeatures = 15,
+    DataSubrange = 16,
 };
 
 // UUID is used for uniqueness across nodes, such that an imported sstable
@@ -727,6 +745,52 @@ struct scrub_time_type {
     auto describe_type(sstable_version_types v, Describer f) { return f(timestamp); }
 };
 
+// A position in Data.db, in the position type of the sstable (see
+// sstable_position). A logical position is stored as chunk_position, with
+// offset_within_chunk 0.
+struct disk_sstable_position {
+    uint64_t chunk_position;
+    uint32_t offset_within_chunk;
+
+    template <typename Describer>
+    auto describe_type(sstable_version_types v, Describer f) { return f(chunk_position, offset_within_chunk); }
+};
+
+// Describes an sstable which owns only a part of the data of its components,
+// because it was split off a larger sstable without rewriting it. Only the
+// part of Data.db that holds this data, rounded out to whole chunks, is kept.
+// The other components are those of the original sstable, so they describe
+// partitions that this sstable doesn't own. Readers must stay within
+// [start, end) and [first_key, last_key].
+//
+// Requires sstable_incompatible_feature::DataSubrange.
+struct data_subrange_type {
+    // The first and last partition keys of the sstable (sstables::key format).
+    // They override the keys of the Partitions.db footer.
+    disk_string<uint32_t> first_key;
+    disk_string<uint32_t> last_key;
+    // The position of the first partition, and the position after the last
+    // partition, in the positions of the original Data.db.
+    disk_sstable_position start;
+    disk_sstable_position end;
+    // The number of bytes that were removed from the beginning of Data.db.
+    // Position p of the original Data.db is at offset p - data_file_base
+    // of this Data.db.
+    uint64_t data_file_base;
+    // The uncompressed size of the data that the sstable owns. Exact for an
+    // uncompressed sstable, estimated for a compressed one. Replaces the
+    // uncompressed size of the original Data.db.
+    uint64_t data_size;
+    // An estimate of the number of partitions that the sstable owns. Replaces
+    // the count of the partition size histogram of Statistics.db.
+    uint64_t estimated_partition_count;
+
+    template <typename Describer>
+    auto describe_type(sstable_version_types v, Describer f) {
+        return f(first_key, last_key, start, end, data_file_base, data_size, estimated_partition_count);
+    }
+};
+
 struct scylla_metadata {
     using extension_attributes = disk_hash<uint32_t, disk_string<uint32_t>, disk_string<uint32_t>>;
     using large_data_stats = disk_hash<uint32_t, large_data_type, large_data_stats_entry>;
@@ -754,7 +818,8 @@ struct scylla_metadata {
             disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::ComponentsDigests, components_digests>,
             disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::LargeDataRecords, large_data_records>,
             disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::ScrubTime, scrub_time_type>,
-            disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::IncompatibleFeatures, sstable_incompatible_features>
+            disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::IncompatibleFeatures, sstable_incompatible_features>,
+            disk_tagged_union_member<scylla_metadata_type, scylla_metadata_type::DataSubrange, data_subrange_type>
             > data;
     std::optional<uint32_t> digest;
 
@@ -817,6 +882,19 @@ struct scylla_metadata {
     }
     const sstable_incompatible_features* get_incompatible_features() const {
         return data.get<scylla_metadata_type::IncompatibleFeatures, sstable_incompatible_features>();
+    }
+    const data_subrange_type* get_data_subrange() const {
+        return data.get<scylla_metadata_type::DataSubrange, data_subrange_type>();
+    }
+    // Sets the DataSubrange entry, and the incompatible feature that guards it.
+    void set_data_subrange(data_subrange_type subrange) {
+        auto* f = data.get<scylla_metadata_type::IncompatibleFeatures, sstable_incompatible_features>();
+        if (!f) {
+            data.set<scylla_metadata_type::IncompatibleFeatures>(sstable_incompatible_features{});
+            f = data.get<scylla_metadata_type::IncompatibleFeatures, sstable_incompatible_features>();
+        }
+        f->set(sstable_incompatible_feature::DataSubrange);
+        data.set<scylla_metadata_type::DataSubrange>(std::move(subrange));
     }
 };
 

@@ -17,6 +17,8 @@
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/key_utils.hh"
+#include "test/lib/eventually.hh"
+#include "test/lib/error_injection.hh"
 
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
@@ -29,7 +31,8 @@
 
 using namespace sstables;
 
-static sstables::shared_sstable generate_sstable(schema_ptr s, std::function<shared_sstable()> sst_gen, noncopyable_function<bool(dht::token)> token_filter) {
+static sstables::shared_sstable generate_sstable(schema_ptr s, std::function<shared_sstable()> sst_gen, noncopyable_function<bool(dht::token)> token_filter,
+        size_t partition_count = 100) {
     auto make_insert = [&] (const dht::decorated_key& key) {
         static thread_local int32_t value = 1;
 
@@ -39,7 +42,7 @@ static sstables::shared_sstable generate_sstable(schema_ptr s, std::function<sha
         return m;
     };
 
-    auto keys = tests::generate_partition_keys(100, s);
+    auto keys = tests::generate_partition_keys(partition_count, s);
     utils::chunked_vector<mutation> muts;
 
     muts.reserve(keys.size());
@@ -140,7 +143,13 @@ public:
     virtual compaction::compaction_backlog_tracker& get_backlog_tracker() override { return _backlog_tracker; }
     virtual const std::string get_group_id() const noexcept override { return "0"; }
     virtual seastar::condition_variable& get_staging_done_condition() noexcept override { return _staging_done_condition; }
-    dht::token_range get_token_range_after_split(const dht::token& t) const noexcept override { return dht::token_range(); }
+    // The halves of the token ring, like dht::compaction_group_of(1, t).
+    dht::token_range get_token_range_after_split(const dht::token& t) const noexcept override {
+        if (dht::compaction_group_of(1, t) == 0) {
+            return dht::token_range::make(dht::first_token(), dht::token(int64_t(-1)));
+        }
+        return dht::token_range::make(dht::token(int64_t(0)), dht::last_token());
+    }
     int64_t get_sstables_repaired_at() const noexcept override { return 0; }
 };
 
@@ -219,6 +228,110 @@ SEASTAR_TEST_CASE(basic_compaction_group_splitting_test) {
 
 static mutation_reader sstable_reader(shared_sstable sst, schema_ptr s, reader_permit permit) {
     return sst->as_mutation_source().make_mutation_reader(s, std::move(permit), query::full_partition_range, s->full_slice());
+}
+
+// The mutations of all sstables of `ssts`, in partition key order.
+static std::vector<mutation> read_all(test_env& env, schema_ptr s,
+        const std::vector<shared_sstable>& ssts) {
+    std::map<dht::decorated_key, mutation, dht::decorated_key::less_comparator> res{dht::decorated_key::less_comparator(s)};
+    for (auto& sst : ssts) {
+        auto rd = sstable_reader(sst, s, env.make_reader_permit());
+        auto close_rd = deferred_close(rd);
+        while (auto m = read_mutation_from_mutation_reader(rd).get()) {
+            auto [it, inserted] = res.try_emplace(m->decorated_key(), *m);
+            if (!inserted) {
+                it->second.apply(*m);
+            }
+        }
+    }
+    return res | std::views::values | std::ranges::to<std::vector<mutation>>();
+}
+
+// Tablet split splits mu sstables in place: the halves share the index and the
+// other components but Data.db with the sstable they were split off. Those which
+// would shrink much by a rewrite are rewritten later, in the background. Both
+// the split and the rewrite must keep the run identifier, or the sstables would
+// leave their run, and e.g. ICS would compact them.
+SEASTAR_TEST_CASE(split_in_place_and_rewrite_keep_run_identifier_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = schema_builder(this_smp_shard_count(), "tests", "split_in_place_and_rewrite")
+                .with_column("id", utf8_type, column_kind::partition_key)
+                .with_column("cl", int32_type, column_kind::clustering_key)
+                .with_column("value", int32_type)
+                .build();
+
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+
+        auto sst_factory = env.make_sst_factory(s, sstable_version_types::mu);
+        auto classifier = [] (dht::token t) -> mutation_writer::token_group_id {
+            return dht::compaction_group_of(1, t);
+        };
+        auto& cm = t->get_compaction_manager();
+
+        auto check = [&] (std::vector<shared_sstable> ssts, bool migrate_one) {
+            auto compaction_group = std::make_unique<single_compaction_group>(t, env.manager(), sst_factory);
+            compaction_group->rebuild_main_set(ssts, {});
+            auto expected = read_all(env, s, ssts);
+            auto set_sstables = [&] {
+                return *compaction_group->main_sstable_set().get()->all() | std::ranges::to<std::vector<shared_sstable>>();
+            };
+
+            cm.perform_split_compaction(*compaction_group, compaction::compaction_type_options::split{classifier}, tasks::make_empty_task_info()).get();
+            auto split = set_sstables();
+            BOOST_REQUIRE_EQUAL(split.size(), 2 * ssts.size());
+            for (auto& sst : split) {
+                BOOST_REQUIRE(sst->has_data_subrange());
+                BOOST_REQUIRE(std::ranges::contains(ssts, sst->run_identifier(), std::mem_fn(&sstable::run_identifier)));
+                // Too small to be worth rewriting, unless the tests lower the minimum.
+                BOOST_REQUIRE(!compaction::compaction_manager::should_rewrite_split_sstable(sst));
+            }
+            BOOST_REQUIRE(read_all(env, s, split) == expected);
+
+            // A half migrated away before the rewrite runs must not be rewritten.
+            std::vector<shared_sstable> migrated_away;
+            if (migrate_one) {
+                migrated_away.push_back(split.back());
+                split.pop_back();
+                compaction_group->rebuild_main_set({}, migrated_away);
+            }
+
+            scoped_error_injection lower_min_savings("split_sstable_rewrite_min_savings", {{"value", "0"}});
+            for (auto& sst : split) {
+                // Small partitions: the index is a large part of the sstable.
+                BOOST_REQUIRE(compaction::compaction_manager::should_rewrite_split_sstable(sst));
+            }
+            cm.schedule_split_sstable_rewrite(*compaction_group);
+            BOOST_REQUIRE(eventually_true([&] {
+                return std::ranges::none_of(set_sstables(), std::mem_fn(&sstable::has_data_subrange));
+            }));
+            auto rewritten = set_sstables();
+            BOOST_REQUIRE_EQUAL(rewritten.size(), split.size());
+            // The halves of an sstable share its run identifier, so compare them as multisets.
+            auto run_identifiers = [] (const std::vector<shared_sstable>& ssts) {
+                auto ids = ssts | std::views::transform(std::mem_fn(&sstable::run_identifier)) | std::ranges::to<std::vector<sstables::run_id>>();
+                std::ranges::sort(ids);
+                return ids;
+            };
+            BOOST_REQUIRE(run_identifiers(rewritten) == run_identifiers(split));
+            for (auto& sst : migrated_away) {
+                BOOST_REQUIRE(sst->has_data_subrange());
+            }
+            auto all_after = rewritten;
+            std::ranges::copy(migrated_away, std::back_inserter(all_after));
+            BOOST_REQUIRE(read_all(env, s, all_after) == expected);
+            compaction_group->stop(t).get();
+        };
+
+        auto make_input = [&] {
+            // Many small partitions.
+            return generate_sstable(s, sst_factory, [] (dht::token) { return true; }, 2000);
+        };
+        check({make_input()}, false);
+        check({make_input(), make_input()}, false);
+        check({make_input()}, true);
+    });
 }
 
 SEASTAR_TEST_CASE(compactions_dont_cross_group_boundary_test) {

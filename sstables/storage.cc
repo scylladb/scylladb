@@ -9,7 +9,11 @@
 #include "storage.hh"
 
 #include <cerrno>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <unistd.h>
 #include <algorithm>
+#include <numeric>
 #include <cctype>
 #include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/erase.hpp>
@@ -26,6 +30,7 @@
 
 #include "db/config.hh"
 #include "db/extensions.hh"
+#include "sstables/checksum_utils.hh"
 #include "sstables/exceptions.hh"
 #include "sstables/object_storage_client.hh"
 #include "sstables/sstable_directory.hh"
@@ -95,6 +100,8 @@ public:
     virtual future<> finalize_snapshot(const sstable& sst, sstring tag) const override;
     virtual future<entry_descriptor> clone(sstable& sst, generation_type gen, clone_cfg cfg) const override;
     virtual future<entry_descriptor> clone_from(sstable& remote, generation_type gen, clone_from_cfg cfg) const override;
+    virtual future<clone_data_range_result> clone_data_range(const sstable& src, sstable& dst, uint64_t start, uint64_t end, uint64_t alignment, seastar::abort_source& as) const override;
+    virtual void rewrite_unsealed_toc(sstable& sst) override;
     virtual future<> change_state(const sstable& sst, sstable_state state, generation_type generation, delayed_commit_changes* delay) override;
     // runs in async context
     virtual void open(sstable& sst) override;
@@ -182,6 +189,15 @@ future<> filesystem_storage::rename_new_file(const sstable& sst, sstring from_na
 }
 
 static future<file> maybe_wrap_file(const sstable& sst, component_type type, open_flags flags, future<file> f) {
+    if (type == component_type::Data) {
+        if (auto base = sst.data_file_base()) {
+            // Below the extensions, which see the positions of the data component
+            // this one was split off (see make_shifted_data_file()).
+            f = f.then([base] (file f) {
+                return make_shifted_data_file(std::move(f), base);
+            });
+        }
+    }
     if (type != component_type::TOC && type != component_type::TemporaryTOC) {
         for (auto * ext : sst.manager().file_io_extensions()) {
             f = with_file_close_on_failure(std::move(f), [ext, &sst, type, flags] (file f) {
@@ -400,7 +416,13 @@ future<> filesystem_storage::create_links_common(const sstable& sst, sstring dst
     co_await check_create_links_replay(sst, dst_dir, generation, comps);
     // TemporaryTOC is always first, TOC is always last
     auto dst = filename(sst, dst_dir, generation, component_type::TemporaryTOC);
-    co_await sst.sstable_write_io_check(idempotent_link_file, fmt::to_string(sst.filename(component_type::TOC)), std::move(dst));
+    auto src_toc = fmt::to_string(sst.filename(component_type::TOC));
+    if (leave_unsealed && !co_await file_exists(src_toc)) {
+        // The source isn't sealed yet either (e.g. it was just streamed in, and is
+        // split before it's added to the table), so it only has a TemporaryTOC.
+        src_toc = fmt::to_string(sst.filename(component_type::TemporaryTOC));
+    }
+    co_await sst.sstable_write_io_check(idempotent_link_file, std::move(src_toc), std::move(dst));
     auto dir = opened_directory(dst_dir);
     co_await dir.sync(sst._write_error_handler);
     co_await parallel_for_each(comps, [this, &sst, &dst_dir, generation, leave_unsealed] (auto p) {
@@ -453,6 +475,162 @@ future<entry_descriptor> filesystem_storage::clone(sstable& sst, generation_type
     desc.generation = gen;
     desc.state = sst.state();
     co_return desc;
+}
+
+// Whether the files of the sstable may be transformed by an extension (e.g.
+// encrypted), so the bytes in the storage aren't those that the sstable reads.
+static bool may_have_file_extensions(const sstable& sst) {
+    const auto* sm = sst.get_scylla_metadata();
+    const auto* attrs = sm ? sm->get_extension_attributes() : nullptr;
+    return attrs && !attrs->map.empty();
+}
+
+// The parts of the data component of `src` to clone into the data component of a
+// new sstable, for clone_data_range(): the position of `src` where it begins, and
+// the bytes of the file of `src` in the storage. The bytes are those of the file
+// in the storage, so the layers of the file_io_extensions (e.g. encryption, whose
+// 4096-byte blocks depend on their position) are cloned along. The new sstable
+// keeps the positions of `src` (see make_shifted_data_file()), so they read them
+// back.
+struct data_range_to_clone {
+    uint64_t base;
+    uint64_t file_start;
+    uint64_t file_end;
+};
+
+static data_range_to_clone data_range_to_clone_for(const sstable& src, uint64_t start, uint64_t end, uint64_t alignment, uint64_t block_size, uint64_t file_size) {
+    auto src_base = src.data_file_base();
+    auto file_start = align_down(start - src_base, std::lcm(alignment, block_size));
+    // Whole blocks, so the layers see whole blocks too, or up to the end of the
+    // file, which keeps the layers' view of its end (e.g. the encrypted length).
+    auto file_end = std::min(align_up(end - src_base, block_size), file_size);
+    return {src_base + file_start, file_start, file_end};
+}
+
+// Copies `len` bytes from `in` to `out`, through this node, and closes them. If
+// `digest_range` is set, returns the digest of the bytes in it, relative to the
+// start of `in`.
+static future<std::optional<uint32_t>> copy_data_through_node(input_stream<char> in, output_stream<char> out, uint64_t len,
+        std::optional<std::pair<uint64_t, uint64_t>> digest_range, abort_source& as) {
+    std::exception_ptr ex;
+    uint32_t digest = crc32_utils::init_checksum();
+    try {
+        uint64_t copied = 0;
+        while (copied < len) {
+            as.check();
+            auto buf = co_await in.read_up_to(len - copied);
+            if (buf.empty()) {
+                throw std::runtime_error(format("Data.db ended after {} of {} bytes", copied, len));
+            }
+            if (digest_range) {
+                auto from = std::max(copied, digest_range->first);
+                auto to = std::min(copied + buf.size(), digest_range->second);
+                if (from < to) {
+                    digest = crc32_utils::checksum(digest, buf.get() + (from - copied), to - from);
+                }
+            }
+            copied += buf.size();
+            co_await out.write(std::move(buf));
+        }
+        co_await out.flush();
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await in.close();
+    co_await out.close();
+    if (ex) {
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
+    co_return digest_range ? std::optional(digest) : std::nullopt;
+}
+
+static file_input_stream_options data_copy_input_options() {
+    file_input_stream_options options;
+    options.buffer_size = 128 * 1024;
+    options.read_ahead = 4;
+    return options;
+}
+
+// For clone_data_range(): the range of the digest of the new data component,
+// relative to the data that is copied, if the copy is the data that the sstable
+// reads (and not, e.g., encrypted).
+static std::optional<std::pair<uint64_t, uint64_t>> digest_range_for(const sstable& src, const data_range_to_clone& r, uint64_t start, uint64_t end) {
+    if (may_have_file_extensions(src)) {
+        return std::nullopt;
+    }
+    return std::pair(start - r.base, end - r.base);
+}
+
+void filesystem_storage::rewrite_unsealed_toc(sstable& sst) {
+    // The new TemporaryTOC is written in the temporary directory, and renamed over
+    // the old one (see open_component()), so there's always a TemporaryTOC, like
+    // when open() writes it.
+    touch_temp_dir(sst).get();
+    file_output_stream_options options;
+    options.buffer_size = 4096;
+    auto sink = make_component_sink(sst, component_type::TemporaryTOC, open_flags::wo | open_flags::create | open_flags::exclusive, options).get();
+    auto w = std::make_unique<crc32_digest_file_writer>(std::move(sink), sst.sstable_buffer_size, component_name(sst, component_type::TemporaryTOC));
+    sst.write_toc(std::move(w));
+    _dir.sync(sst._write_error_handler).get();
+}
+
+future<clone_data_range_result> filesystem_storage::clone_data_range(const sstable& src, sstable& dst, uint64_t start, uint64_t end,
+        uint64_t alignment, seastar::abort_source& as) const {
+    auto src_name = fmt::to_string(src.filename(component_type::Data));
+    auto dst_name = fmt::to_string(dst.filename(component_type::Data));
+    auto src_file = co_await open_file_dma(src_name, open_flags::ro);
+    std::exception_ptr ex;
+    std::optional<clone_data_range_result> result;
+    try {
+        auto st = co_await src_file.stat();
+        uint64_t file_size = st.st_size;
+
+        // Try to share the extents of Data.db. FICLONERANGE needs offsets that are
+        // aligned to the block size of the filesystem, and so does the length,
+        // unless it reaches the end of the source.
+        auto r = data_range_to_clone_for(src, start, end, alignment, std::max<uint64_t>(4096, st.st_blksize), file_size);
+        auto dst_file = co_await open_file_dma(dst_name, open_flags::wo | open_flags::create | open_flags::exclusive);
+        // Tests copy the data also on filesystems that can share it.
+        if (!utils::get_local_injector().is_enabled("clone_data_range_copy")) {
+            try {
+                // The ioctl takes a file descriptor of the source.
+                int src_fd = co_await src_file.fcntl_short(F_DUPFD_CLOEXEC, 0);
+                auto close_src_fd = defer([src_fd] () noexcept { ::close(src_fd); });
+                file_clone_range range{
+                    .src_fd = src_fd,
+                    .src_offset = r.file_start,
+                    .src_length = r.file_end == file_size ? 0 : r.file_end - r.file_start,
+                    .dest_offset = 0,
+                };
+                co_await dst_file.ioctl(FICLONERANGE, &range);
+                co_await dst_file.flush();
+                result.emplace(r.base, std::nullopt);
+            } catch (const std::system_error& e) {
+                sstlog.debug("Cannot share the data of {} with {}, will copy it: {}", src_name, dst_name, e.what());
+            }
+        }
+        co_await dst_file.close();
+
+        if (!result) {
+            // Copy it with DMA reads and writes, which the I/O scheduler sees, unlike
+            // copy_file_range().
+            co_await remove_file(dst_name);
+            r = data_range_to_clone_for(src, start, end, alignment, 4096, file_size);
+            dst_file = co_await open_file_dma(dst_name, open_flags::wo | open_flags::create | open_flags::exclusive);
+            auto out = co_await make_file_output_stream(std::move(dst_file), file_output_stream_options{.buffer_size = 128 * 1024, .write_behind = 4});
+            auto in = make_file_input_stream(src_file, r.file_start, r.file_end - r.file_start, data_copy_input_options());
+            auto digest = co_await copy_data_through_node(std::move(in), std::move(out), r.file_end - r.file_start,
+                    digest_range_for(src, r, start, end), as);
+            result.emplace(r.base, digest);
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await src_file.close();
+    if (ex) {
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
+    co_return *result;
 }
 
 future<entry_descriptor> filesystem_storage::clone_from(sstable& remote, generation_type gen, clone_from_cfg cfg) const {
@@ -809,6 +987,8 @@ public:
     future<> finalize_snapshot(const sstable& sst, sstring tag) const override;
     future<entry_descriptor> clone(sstable& sst, generation_type gen, clone_cfg cfg) const override;
     future<entry_descriptor> clone_from(sstable& src, generation_type gen, clone_from_cfg cfg) const override;
+    future<clone_data_range_result> clone_data_range(const sstable& src, sstable& dst, uint64_t start, uint64_t end, uint64_t alignment, seastar::abort_source& as) const override;
+    void rewrite_unsealed_toc(sstable& sst) override;
     future<> change_state(const sstable& sst, sstable_state state, generation_type generation, delayed_commit_changes* delay) override;
     // runs in async context
     void open(sstable& sst) override;
@@ -1444,6 +1624,49 @@ future<entry_descriptor> object_storage_base::clone(sstable& sst, generation_typ
 
     sstlog.debug("clone sst: {} generation={}: done", sst.get_filename(), gen);
     co_return desc;
+}
+
+void object_storage_base::rewrite_unsealed_toc(sstable& sst) {
+    // The registry tracks whether the sstable is sealed, and the object is replaced
+    // atomically.
+    memory_data_sink_buffers bufs;
+    auto out = data_sink(std::make_unique<memory_data_sink>(bufs));
+    auto w = std::make_unique<crc32_digest_file_writer>(std::move(out), sst.sstable_buffer_size, component_name(sst, component_type::TOC));
+    sst.write_toc(std::move(w));
+    put_object(make_object_name(sst, component_type::TOC), std::move(bufs), make_sstable_object_attributes(component_type::TOC, sst)).get();
+}
+
+future<clone_data_range_result> object_storage_base::clone_data_range(const sstable& src, sstable& dst, uint64_t start, uint64_t end,
+        uint64_t alignment, seastar::abort_source& as) const {
+    auto src_name = make_object_name(src, component_type::Data);
+    auto dst_name = make_object_name(dst, component_type::Data);
+    // The object, without the layers of the file_io_extensions.
+    auto src_file = _client->make_readable_file(src_name, &as);
+    std::exception_ptr ex;
+    std::optional<clone_data_range_result> result;
+    try {
+        auto r = data_range_to_clone_for(src, start, end, alignment, 4096, co_await src_file.size());
+        // Tests copy the data also on backends that can copy it on the server.
+        if (_client->can_copy_object_range() && !utils::get_local_injector().is_enabled("clone_data_range_copy")) {
+            co_await _client->copy_object_range(std::move(src_name), std::move(dst_name),
+                    r.file_start, r.file_end - r.file_start, object_storage_attributes{}, &as);
+            result.emplace(r.base, std::nullopt);
+        } else {
+            auto sink = const_cast<object_storage_base*>(this)->make_data_upload_sink(std::move(dst_name), object_storage_attributes{}, std::nullopt);
+            auto out = output_stream<char>(std::move(sink), 128 * 1024);
+            auto in = make_file_input_stream(src_file, r.file_start, r.file_end - r.file_start, data_copy_input_options());
+            auto digest = co_await copy_data_through_node(std::move(in), std::move(out), r.file_end - r.file_start,
+                    digest_range_for(src, r, start, end), as);
+            result.emplace(r.base, digest);
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    co_await src_file.close();
+    if (ex) {
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
+    co_return *result;
 }
 
 future<entry_descriptor> object_storage_base::clone_from(sstable& src, generation_type gen, clone_from_cfg cfg) const {

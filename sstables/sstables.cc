@@ -67,6 +67,7 @@
 #include "utils/cached_file.hh"
 #include "utils/stall_free.hh"
 #include "utils/checked-file-impl.hh"
+#include <seastar/core/layered_file.hh>
 #include "utils/memory_data_sink.hh"
 #include "db/extensions.hh"
 #include "sstables/partition_index_cache.hh"
@@ -250,17 +251,19 @@ read_monitor_generator& default_read_monitor_generator() {
 
 read_progress_estimator::read_progress_estimator(const sstable& sst)
     : _data_size(sst.data_size())
-    , _ondisk_data_size(sst.ondisk_data_size())
+    , _start(sst.start_position().is_physical() ? sst.start_position().as_physical().chunk_position : sst.start_position().to_logical())
+    , _end(sst.start_position().is_physical() ? sst.data_file_end() : sst.end_position().to_logical())
 {}
 
 uint64_t read_progress_estimator::operator()(sstable_position pos) const {
     if (!pos.is_physical()) {
-        return pos.to_logical();
+        return std::clamp(pos.to_logical(), _start, _end) - _start;
     }
-    if (_ondisk_data_size == 0) {
+    if (_end <= _start) {
         return 0;
     }
-    auto fraction = double(pos.as_physical().chunk_position) / _ondisk_data_size;
+    auto chunk_position = std::clamp(pos.as_physical().chunk_position, _start, _end);
+    auto fraction = double(chunk_position - _start) / (_end - _start);
     return std::min(uint64_t(fraction * _data_size), _data_size);
 }
 
@@ -1937,6 +1940,8 @@ future<shared_sstable> sstable::link_with_rewritten_component(std::function<shar
         if (ex) {
             std::rethrow_exception(ex);
         }
+        // The storage shifts the data file when opening it (see make_shifted_data_file()).
+        new_sst->load_data_subrange();
 
         when_all_succeed(
             [&] { return new_sst->read_compression(); },
@@ -1963,6 +1968,281 @@ future<shared_sstable> sstable::link_with_rewritten_component(std::function<shar
         _cloned_to_sstable_filename = new_sst->component_basename(component_type::Data);
         return new_sst;
     });
+}
+
+std::pair<uint64_t, uint64_t> sstable::checksummed_data_window() const {
+    uint64_t chunk_size = _components->checksum->chunk_size;
+    auto start = align_down(start_position().to_logical(), chunk_size);
+    auto end = std::min(data_file_end(), align_up(end_position().to_logical(), chunk_size));
+    return {start, end};
+}
+
+static sharding_metadata
+create_sharding_metadata(schema_ptr schema, const dht::decorated_key& first_key, const dht::decorated_key& last_key, shard_id shard);
+
+bool sstable::can_split_in_place() const noexcept {
+    // The new sstables must be refused by versions that can't read them, using an
+    // incompatible feature. Compressed sstables must have framed chunks, so the
+    // new sstables can be read from their first chunk.
+    return supports_incompatible_features(_version)
+            && has_scylla_component()
+            && (!_components->compression || get_chunk_codec().framed())
+            && (_components->compression || has_component(component_type::CRC));
+}
+
+future<dht::decorated_key> sstable::read_partition_key_at(sstable_position pos, reader_permit permit) {
+    auto range = disk_read_range(pos, end_position());
+    auto len_buf = co_await data_read(range, sizeof(uint16_t), permit);
+    if (len_buf.size() < sizeof(uint16_t)) {
+        throw_malformed_sstable_exception(format("{}: no partition key at position {}", get_filename(), pos));
+    }
+    auto key_len = read_be<uint16_t>(len_buf.get());
+    auto buf = co_await data_read(range, sizeof(uint16_t) + key_len, permit);
+    if (buf.size() < sizeof(uint16_t) + key_len) {
+        throw_malformed_sstable_exception(format("{}: truncated partition key at position {}", get_filename(), pos));
+    }
+    auto key = key_view(bytes_view(reinterpret_cast<const int8_t*>(buf.get() + sizeof(uint16_t)), key_len));
+    co_return dht::decorate_key(*_schema, key.to_partition_key(*_schema));
+}
+
+future<uint64_t> sstable::data_file_end_of_partitions_before(sstable_position pos) {
+    // The data file of an sstable split off a larger one has data past its end
+    // position (see data_subrange_type).
+    if (pos == end_position() && !_data_subrange) {
+        co_return data_file_end();
+    }
+    if (!pos.is_physical()) {
+        co_return pos.to_logical();
+    }
+    const auto& p = pos.as_physical();
+    if (p.offset_within_chunk == 0) {
+        co_return p.chunk_position;
+    }
+    // The partition starts within a chunk, so the chunk also holds the end of the
+    // previous partition. Get the end of the chunk from its header.
+    auto codec = get_chunk_codec();
+    auto len = std::min<uint64_t>(codec.max_frame_len(), data_file_end() - p.chunk_position);
+    auto header = co_await _data_file.dma_read_exactly<char>(p.chunk_position, len);
+    auto frame = codec.decode_header(std::string_view(header.get(), header.size()));
+    co_return p.chunk_position + codec.extent(frame.compressed_len);
+}
+
+future<std::vector<shared_sstable>> sstable::split_in_place(std::function<shared_sstable(shared_sstable)> sstable_creator,
+        std::function<dht::token_range(dht::token)> token_range_of,
+        reader_permit permit,
+        seastar::abort_source& as) {
+    if (!can_split_in_place()) {
+        on_internal_error(sstlog, format("{}: cannot split sstable of format {} in place", get_filename(), _version));
+    }
+    if (_storage->is_object_storage() && !sstable_identifier()) {
+        on_internal_error(sstlog, format("{}: cannot split object-storage sstable without an sstable identifier", get_filename()));
+    }
+
+    // CRC.db is cached by a weak pointer, so hold it.
+    lw_shared_ptr<checksum> checksum;
+    if (!_components->compression) {
+        // The checksummed chunks of CRC.db decide the parts of Data.db to clone.
+        checksum = co_await read_checksum();
+        if (!checksum || !checksum->chunk_size) {
+            throw_malformed_sstable_exception(format("{}: no checksum chunk size", get_filename()));
+        }
+    }
+
+    // The parts of Data.db of the new sstables, in this sstable's positions.
+    struct part {
+        dht::decorated_key first;
+        dht::decorated_key last;
+        sstable_position start;
+        sstable_position end;
+    };
+    std::vector<part> parts;
+    {
+        std::optional<dht::decorated_key> next = get_first_decorated_key();
+        while (next) {
+            as.check();
+            auto range = token_range_of(next->token());
+            auto first = std::move(*next);
+            next.reset();
+            auto index = make_index_reader(permit);
+            std::exception_ptr ex;
+            try {
+                co_await index->advance_to(dht::to_partition_range(range));
+                auto positions = index->sstable_positions();
+                auto start = positions.start;
+                auto end = positions.end.value_or(end_position());
+                std::optional<dht::decorated_key> last;
+                if (end != end_position()) {
+                    next = co_await read_partition_key_at(end, permit);
+                    if (range.contains(next->token(), dht::token_comparator())) {
+                        on_internal_error(sstlog, format("{}: partition {} at the end of token range {} is in it", get_filename(), *next, range));
+                    }
+                    co_await index->advance_to(dht::partition_range::make_starting_with(dht::ring_position(*next)));
+                    if (!co_await index->advance_lower_to_previous_partition()) {
+                        on_internal_error(sstlog, format("{}: no partition before {}", get_filename(), *next));
+                    }
+                    last = co_await read_partition_key_at(index->sstable_positions().start, permit);
+                } else {
+                    last = get_last_decorated_key();
+                }
+                if (start >= end || !range.contains(first.token(), dht::token_comparator())
+                        || !range.contains(last->token(), dht::token_comparator())) {
+                    on_internal_error(sstlog, format("{}: bad part [{}, {}) for token range {}: first={} last={}",
+                            get_filename(), start, end, range, first, *last));
+                }
+                parts.push_back(part{std::move(first), std::move(*last), start, end});
+            } catch (...) {
+                ex = std::current_exception();
+            }
+            co_await index->close();
+            if (ex) {
+                std::rethrow_exception(std::move(ex));
+            }
+        }
+    }
+    if (parts.size() < 2) {
+        co_return std::vector<shared_sstable>{};
+    }
+
+    // Serialize with the other on-disk mutations of this sstable, as in
+    // link_with_rewritten_component().
+    auto lock = co_await get_units(_mutate_sem, 1);
+
+    // The ratio of uncompressed to compressed data, to estimate the uncompressed
+    // size of the new sstables.
+    double compression_ratio = ondisk_data_size() ? double(data_size()) / ondisk_data_size() : 1.0;
+    // The alignment of data_file_base, so the new sstables have whole checksummed
+    // chunks of uncompressed data (see CRC.db).
+    uint64_t alignment = _components->compression ? 4096 : std::lcm(uint64_t(4096), uint64_t(checksum->chunk_size));
+
+    std::vector<shared_sstable> children;
+    std::exception_ptr ex;
+    try {
+        for (auto& part : parts) {
+            as.check();
+            // The chunks with the data of the part: compressed chunks, or the
+            // checksummed chunks of CRC.db.
+            uint64_t file_start;
+            uint64_t file_end;
+            if (part.start.is_physical()) {
+                file_start = part.start.as_physical().chunk_position;
+                file_end = co_await data_file_end_of_partitions_before(part.end);
+            } else {
+                uint64_t chunk_size = checksum->chunk_size;
+                file_start = align_down(part.start.to_logical(), chunk_size);
+                file_end = std::min(data_file_end(), align_up(part.end.to_logical(), chunk_size));
+            }
+            auto child = co_await split_off_part(sstable_creator, part.first, part.last, part.start, part.end,
+                    file_start, file_end, alignment, compression_ratio, as);
+            children.push_back(std::move(child));
+        }
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    if (ex) {
+        for (auto& child : children) {
+            child->mark_for_deletion();
+        }
+        std::rethrow_exception(std::move(ex));
+    }
+    co_return children;
+}
+
+future<shared_sstable> sstable::split_off_part(std::function<shared_sstable(shared_sstable)>& sstable_creator,
+        const dht::decorated_key& first, const dht::decorated_key& last, sstable_position start, sstable_position end,
+        uint64_t file_start, uint64_t file_end, uint64_t alignment, double compression_ratio, seastar::abort_source& as) {
+    auto new_sst = sstable_creator(shared_from_this());
+    auto generation = new_sst->generation();
+    auto sid = new_sst->ensure_sstable_identifier();
+
+    // Components are written with the encoding of this sstable (e.g. encryption),
+    // recorded in its scylla_metadata, as in link_with_rewritten_component().
+    new_sst->mark_created_by_component_rewrite();
+    new_sst->_recognized_components = _recognized_components;
+    new_sst->_features = _components->scylla_metadata->get_features();
+    if (new_sst->_marked_for_deletion == mark_for_deletion::none) {
+        new_sst->_marked_for_deletion = mark_for_deletion::implicit;
+    }
+    new_sst->_components->statistics = _components->statistics;
+    new_sst->_components->checksum = _components->checksum;
+
+    // Digest.db is that of the new Data.db, if there's one. The TOC changes with it.
+    co_await _storage->clone(*this, generation, {
+        .leave_unsealed = true,
+        .excluded_components = {component_type::Data, component_type::Scylla, component_type::Digest},
+        .sid = sid,
+    });
+
+    new_sst->_components->scylla_metadata.emplace();
+    auto metadata_size = _metadata_size_on_disk;
+    co_await read_simple<component_type::Scylla>(*new_sst->_components->scylla_metadata);
+    _metadata_size_on_disk = metadata_size;
+
+    // The digest covers the data of the new sstable: its chunks.
+    auto cloned = co_await _storage->clone_data_range(*this, *new_sst, file_start, file_end, alignment, as);
+
+    co_await when_all_succeed(
+        [&] { return new_sst->read_compression(); },
+        [&] { return new_sst->read_filter(); },
+        [&] { return new_sst->read_summary(); }
+    );
+    new_sst->_metadata_size_on_disk = _metadata_size_on_disk - co_await component_filesize(component_type::Scylla);
+
+    auto to_disk_position = [] (sstable_position p) {
+        if (p.is_physical()) {
+            return disk_sstable_position{p.as_physical().chunk_position, p.as_physical().offset_within_chunk};
+        }
+        return disk_sstable_position{p.to_logical(), 0};
+    };
+    data_subrange_type subrange;
+    subrange.first_key.value = key::from_partition_key(*_schema, first.key()).get_bytes();
+    subrange.last_key.value = key::from_partition_key(*_schema, last.key()).get_bytes();
+    subrange.start = to_disk_position(start);
+    subrange.end = to_disk_position(end);
+    subrange.data_file_base = cloned.data_file_base;
+    uint64_t part_size = file_end - file_start;
+    subrange.data_size = start.is_physical() ? uint64_t(part_size * compression_ratio) : end.to_logical() - start.to_logical();
+    auto total = ondisk_data_size();
+    subrange.estimated_partition_count = std::max<uint64_t>(1, total ? get_estimated_key_count() * part_size / total : 1);
+
+    co_await seastar::async([&] {
+        if (cloned.digest) {
+            new_sst->_recognized_components.insert(component_type::Digest);
+            new_sst->write_digest(*cloned.digest);
+            new_sst->_components->digest = *cloned.digest;
+        } else {
+            new_sst->_recognized_components.erase(component_type::Digest);
+        }
+        new_sst->_storage->rewrite_unsealed_toc(*new_sst);
+
+        auto sharding = create_sharding_metadata(_schema, first, last, this_shard_id());
+        new_sst->write_component_with_metadata_and_modifier(component_type::Scylla, [&] (sstable& sst) {
+            auto& metadata = *sst._components->scylla_metadata;
+            metadata.set_data_subrange(std::move(subrange));
+            metadata.data.set<scylla_metadata_type::Sharding>(std::move(sharding));
+            auto& digests = metadata.get_or_create_components_digests();
+            digests.map[component_type::TOC] = sst._components_digests.map.at(component_type::TOC);
+            if (cloned.digest) {
+                digests.map[component_type::Data] = *cloned.digest;
+            } else {
+                digests.map.erase(component_type::Data);
+            }
+            if (auto* records = metadata.data.get<scylla_metadata_type::LargeDataRecords, scylla_metadata::large_data_records>()) {
+                auto token_range = dht::token_range::make(first.token(), last.token());
+                auto& elements = records->elements;
+                elements.erase(std::remove_if(elements.begin(), elements.end(), [&] (const large_data_record& r) {
+                    auto pk = key_view(bytes_view(r.partition_key.value)).to_partition_key(*_schema);
+                    return !token_range.contains(dht::get_token(*_schema, pk), dht::token_comparator());
+                }), elements.end());
+            }
+        });
+    });
+    // The storage shifts the data file when opening it (see make_shifted_data_file()).
+    new_sst->load_data_subrange();
+
+    new_sst->_shards = _shards;
+    co_await new_sst->seal_sstable(false);
+    co_await new_sst->open_data();
+    co_return new_sst;
 }
 
 // Rewrites a single SSTable component along with updated Scylla metadata.
@@ -2103,12 +2383,122 @@ future<> sstable::open_data(sstable_open_config cfg) noexcept {
     _manager.increment_total_reclaimable_memory(this);
 }
 
+// The data component of an sstable which was split off a larger sstable, and lost
+// the first `base` bytes of its data component (see data_subrange_type). Presents
+// the file at the positions of the original data component. The sstable never
+// reads the removed part.
+//
+// It is the lowest layer, right above the file in the storage, so the layers above
+// it (e.g. encryption, whose blocks depend on their position) see the positions of
+// the original data component. dup() keeps the layer.
+class shifted_data_file_impl : public layered_file_impl {
+    class handle_impl : public file_handle_impl {
+        seastar::file_handle _underlying;
+        uint64_t _base;
+    public:
+        handle_impl(seastar::file_handle underlying, uint64_t base) : _underlying(std::move(underlying)), _base(base) {}
+        virtual std::unique_ptr<file_handle_impl> clone() const override {
+            return std::make_unique<handle_impl>(_underlying, _base);
+        }
+        virtual shared_ptr<file_impl> to_file() && override {
+            return make_shared<shifted_data_file_impl>(std::move(_underlying).to_file(), _base);
+        }
+    };
+
+    uint64_t _base;
+
+    std::exception_ptr check(uint64_t pos, size_t len) const {
+        if (pos < _base) [[unlikely]] {
+            return std::make_exception_ptr(std::runtime_error(fmt::format(
+                    "Read of [{}, {}) in a data file which begins at {}", pos, pos + len, _base)));
+        }
+        return nullptr;
+    }
+    static std::exception_ptr read_only() {
+        return std::make_exception_ptr(std::logic_error("A shifted data file is read-only"));
+    }
+public:
+    shifted_data_file_impl(file underlying, uint64_t base)
+        : layered_file_impl(std::move(underlying))
+        , _base(base)
+    {}
+
+    virtual future<size_t> write_dma(uint64_t pos, const void* buffer, size_t len, io_intent*) override {
+        return make_exception_future<size_t>(read_only());
+    }
+    virtual future<size_t> write_dma(uint64_t pos, std::vector<iovec> iov, io_intent*) override {
+        return make_exception_future<size_t>(read_only());
+    }
+    virtual future<size_t> read_dma(uint64_t pos, void* buffer, size_t len, io_intent* intent) override {
+        if (auto ex = check(pos, len)) {
+            return make_exception_future<size_t>(std::move(ex));
+        }
+        return get_file_impl(_underlying_file)->read_dma(pos - _base, buffer, len, intent);
+    }
+    virtual future<size_t> read_dma(uint64_t pos, std::vector<iovec> iov, io_intent* intent) override {
+        size_t len = 0;
+        for (const auto& v : iov) {
+            len += v.iov_len;
+        }
+        if (auto ex = check(pos, len)) {
+            return make_exception_future<size_t>(std::move(ex));
+        }
+        return get_file_impl(_underlying_file)->read_dma(pos - _base, std::move(iov), intent);
+    }
+    virtual future<temporary_buffer<uint8_t>> dma_read_bulk(uint64_t offset, size_t range_size, io_intent* intent) override {
+        if (auto ex = check(offset, range_size)) {
+            return make_exception_future<temporary_buffer<uint8_t>>(std::move(ex));
+        }
+        return get_file_impl(_underlying_file)->dma_read_bulk(offset - _base, range_size, intent);
+    }
+    virtual future<> flush() override {
+        return _underlying_file.flush();
+    }
+    virtual future<struct stat> stat() override {
+        struct stat st = co_await _underlying_file.stat();
+        st.st_size += _base;
+        co_return st;
+    }
+    virtual future<> truncate(uint64_t length) override {
+        return make_exception_future<>(read_only());
+    }
+    virtual future<> discard(uint64_t offset, uint64_t length) override {
+        return make_exception_future<>(read_only());
+    }
+    virtual future<> allocate(uint64_t position, uint64_t length) override {
+        return make_exception_future<>(read_only());
+    }
+    virtual future<uint64_t> size() override {
+        co_return co_await _underlying_file.size() + _base;
+    }
+    virtual future<> close() override {
+        return _underlying_file.close();
+    }
+    virtual std::unique_ptr<file_handle_impl> dup() override {
+        return std::make_unique<handle_impl>(_underlying_file.dup(), _base);
+    }
+    virtual subscription<directory_entry> list_directory(std::function<future<> (directory_entry de)> next) override {
+        return _underlying_file.list_directory(std::move(next));
+    }
+};
+
+file make_shifted_data_file(file underlying, uint64_t base) {
+    return file(make_shared<shifted_data_file_impl>(std::move(underlying), base));
+}
+
 future<> sstable::update_info_for_opened_data(sstable_open_config cfg) {
+    // The components may come from another sstable object (see load(foreign_sstable_open_info)),
+    // which didn't read Scylla.db through this one. The storage already shifted the
+    // data file (see make_shifted_data_file()).
+    if (_components->scylla_metadata) {
+        load_data_subrange();
+    }
     struct stat st = co_await _data_file.stat();
 
     if (this->has_component(component_type::CompressionInfo)) {
         _components->compression.update(st.st_size);
     }
+    // For a shifted data file, this is the end position, not the size.
     _data_file_size = st.st_size;
     _data_file_write_time = db_clock::from_time_t(st.st_mtime);
 
@@ -2717,6 +3107,7 @@ sstable::read_scylla_metadata() noexcept {
                             get_filename(), fmt::join(unknown, ", ")));
                 }
             }
+            load_data_subrange();
 
             // If we already know which identifier this sstable is, the metadata
             // we just read must say the same.  On object storage the identifier
@@ -3143,6 +3534,13 @@ bool sstable::is_shared() const {
 }
 
 uint64_t sstable::data_size() const {
+    if (_data_subrange) {
+        return _data_subrange->data_size;
+    }
+    return logical_data_end();
+}
+
+uint64_t sstable::logical_data_end() const {
     if (has_component(component_type::CompressionInfo)) {
         return _components->compression.uncompressed_file_length();
     }
@@ -3150,7 +3548,15 @@ uint64_t sstable::data_size() const {
 }
 
 uint64_t sstable::ondisk_data_size() const {
+    return _data_file_size - data_file_base();
+}
+
+uint64_t sstable::data_file_end() const {
     return _data_file_size;
+}
+
+uint64_t sstable::data_file_base() const {
+    return _data_subrange ? _data_subrange->data_file_base : 0;
 }
 
 bool sstable::uses_physical_positions() const {
@@ -3169,6 +3575,9 @@ trie::bti_position_encoding sstable::get_bti_position_encoding() const {
 }
 
 sstable_position sstable::start_position() const {
+    if (_data_subrange) {
+        return _data_subrange->start;
+    }
     if (uses_physical_positions()) {
         // `mu` is read by the physical cursor, which navigates by chunk
         // coordinates, so the start position must carry the real coordinates of
@@ -3186,20 +3595,23 @@ sstable_position sstable::start_position() const {
 }
 
 sstable_position sstable::end_position() const {
+    if (_data_subrange) {
+        return _data_subrange->end;
+    }
     if (uses_physical_positions()) {
         // For `mu`, the end-of-data sentinel is the start of a chunk that would
         // follow the last chunk: the on-disk data size, with offset 0. It orders
         // after every real position. A cursor doesn't load a chunk that starts at
         // or after the end of its range, so a read that ends at the sentinel
         // stops after the last chunk.
-        auto physical_end = ondisk_data_size();
+        auto physical_end = data_file_end();
         return sstable_position::from_physical(physical_end, 0, 0);
     }
-    return sstable_position::from_logical(data_size());
+    return sstable_position::from_logical(logical_data_end());
 }
 
 disk_read_range sstable::disk_read_range_from_logical_range(uint64_t begin, uint64_t end) const {
-    SCYLLA_ASSERT(begin < end && end <= data_size());
+    SCYLLA_ASSERT(begin < end && end <= logical_data_end());
     if (uses_physical_positions()) {
         // CompressionInfo.db of `mu` stores only a sample of the chunk offsets,
         // so a logical position can't be translated to a physical one.
@@ -3216,7 +3628,11 @@ double sstable::approximate_file_fraction(sstable_positions_range range) const {
         return 0;
     }
     if (!start.is_physical()) {
-        return static_cast<double>(end.to_logical() - start.to_logical()) / data_size();
+        auto extent = end_position().to_logical() - start_position().to_logical();
+        if (!extent) {
+            return 0;
+        }
+        return std::clamp<double>(static_cast<double>(end.to_logical() - start.to_logical()) / extent, 0.0, 1.0);
     }
     const auto& physical_start = start.as_physical();
     const auto& physical_end = end.as_physical();
@@ -3235,13 +3651,16 @@ double sstable::approximate_file_fraction(sstable_positions_range range) const {
     // added as is. Note that `extent_hint` deliberately plays no part here:
     // the index stores it rounded up to whole 512-byte blocks, which for the small
     // chunks of a small table is a bias of a factor of two or more.
-    auto ondisk_size = ondisk_data_size();
-    if (!ondisk_size) {
+    // An sstable split off a larger one owns only the chunks from the one
+    // holding its start position (see data_subrange_type).
+    auto origin = start_position().as_physical().chunk_position;
+    auto ondisk_size = data_file_end() - origin;
+    if (!ondisk_size || !data_size()) {
         return 0;
     }
     auto compression_ratio = static_cast<double>(data_size()) / ondisk_size;
-    auto approximate_logical_position = [compression_ratio] (const auto& pos) {
-        return pos.chunk_position * compression_ratio + pos.offset_within_chunk;
+    auto approximate_logical_position = [compression_ratio, origin] (const auto& pos) {
+        return (pos.chunk_position - origin) * compression_ratio + pos.offset_within_chunk;
     };
     auto logical_end = approximate_logical_position(physical_end);
     // Chunks vary in size, so the scaled bounds can cross over for a range covering
@@ -3266,7 +3685,7 @@ utils::file_size_stats sstable::get_file_size_stats() const {
     uint64_t size_without_data = _metadata_size_on_disk + _index_file_size + _partitions_file_size + _rows_file_size;
 
     utils::file_size_stats stats;
-    stats.on_disk = size_without_data + _data_file_size;
+    stats.on_disk = size_without_data + ondisk_data_size();
     stats.before_compression = size_without_data + data_size();
     return stats;
 }
@@ -3729,7 +4148,7 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
 
     if (_components->checksum && integrity == integrity_check::yes) {
         auto checksum = get_checksum();
-        auto file_len = data_size();
+        auto file_len = logical_data_end();
         if (_version >= sstable_version_types::mc) {
              co_return std::make_unique<data_consumer::continuous_data_consumer_seastar_input_stream>(
                 make_checksummed_file_m_format_input_stream(stream_creator, file_len,
@@ -3745,7 +4164,8 @@ future<std::unique_ptr<data_consumer::continuous_data_consumer_input_stream>> ss
 }
 
 future<input_stream<char>> sstable::data_stream_raw(
-        reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history) {
+        reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
+        std::optional<uint64_t> start) {
     file_input_stream_options options;
     options.buffer_size = sstable_buffer_size;
     options.read_ahead = 4;
@@ -3755,8 +4175,8 @@ future<input_stream<char>> sstable::data_stream_raw(
     if (trace_state) {
         f = tracing::make_traced_file(std::move(f), std::move(trace_state), format("{}:", get_filename()));
     }
-    uint64_t pos = 0;
-    size_t len = ondisk_data_size();
+    uint64_t pos = start.value_or(data_file_base());
+    size_t len = data_file_end() - pos;
     co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
 }
 
@@ -3778,14 +4198,30 @@ future<input_stream<char>> sstable::data_stream_compressed_chunks(
         co_return input_stream<char>(co_await _storage->make_data_or_index_source(*this, component_type::Data, std::move(f), pos, len, std::move(options)));
     };
     if (_components->compression && _version >= sstable_version_types::mc) {
+        if (_data_subrange) {
+            // The chunks before the one that holds the first partition were removed,
+            // see data_subrange_type. Only framed chunks can be found without the
+            // chunk offsets, so only `mu` can be split. Without the whole file,
+            // there's no digest to check.
+            co_return make_compressed_raw_file_input_stream(stream_creator, &_components->compression, _version, std::move(options), permit,
+                    data_file_base(), _data_subrange->start.as_physical().chunk_position);
+        }
         co_return make_compressed_raw_file_input_stream(stream_creator, &_components->compression, _version, std::move(options), permit, digest);
     }
 
-    uint64_t pos = 0;
+    uint64_t pos = data_file_base();
     size_t len = ondisk_data_size();
+    auto file_len = logical_data_end();
+    if (_data_subrange && _components->checksum) {
+        // The whole checksummed chunks with the data of this sstable, which the
+        // digest covers.
+        auto [start, end] = checksummed_data_window();
+        pos = start;
+        len = end - start;
+        file_len = end;
+    }
     if (_components->checksum && integrity == integrity_check::yes) {
         auto checksum = get_checksum();
-        auto file_len = data_size();
 
         if (_version >= sstable_version_types::mc) {
              co_return make_checksummed_file_m_format_input_stream(stream_creator, file_len,
@@ -3900,10 +4336,10 @@ future<temporary_buffer<char>> sstable::data_read(uint64_t pos, size_t len, read
     // this. An empty range returns an empty buffer, because
     // disk_read_range_from_logical_range() requires a nonempty range. Clamp
     // `len` before adding it to `pos`, so that the sum can't overflow.
-    if (pos >= data_size() || len == 0) {
+    if (pos >= logical_data_end() || len == 0) {
         co_return temporary_buffer<char>();
     }
-    auto end = pos + std::min<uint64_t>(len, data_size() - pos);
+    auto end = pos + std::min<uint64_t>(len, logical_data_end() - pos);
     auto disk_range = disk_read_range_from_logical_range(pos, end);
     co_return co_await data_read(disk_range, end - pos, std::move(permit));
 }
@@ -3955,17 +4391,32 @@ future<temporary_buffer<char>> sstable::data_read(disk_read_range range, size_t 
 }
 
 template <typename ChecksumType>
-static future<bool> do_validate_compressed(input_stream<char>& stream, const sstables::compression& c, bool checksum_all, std::optional<uint32_t> expected_digest, const framed_chunk_codec& codec) {
+// `subrange` is set for an sstable split off a larger one (see data_subrange_type).
+// Its first chunk is the one at the start position, and its last is the one which
+// holds the end of the data before the end position. The chunks are framed, so
+// they are found without the chunk offsets. The data file holds other data around
+// them, which isn't checked.
+static future<bool> do_validate_compressed(input_stream<char>& stream, const sstables::compression& c, bool checksum_all, std::optional<uint32_t> expected_digest, const framed_chunk_codec& codec,
+        std::optional<std::pair<sstable_position, sstable_position>> subrange = std::nullopt) {
     bool valid = true;
-    uint64_t offset = 0;
+    std::optional<uint64_t> first_chunk_position;
+    // Chunks start before this position.
+    uint64_t chunks_end = c.compressed_file_length();
+    if (subrange) {
+        first_chunk_position = subrange->first.as_physical().chunk_position;
+        const auto& end = subrange->second.as_physical();
+        chunks_end = end.chunk_position + (end.offset_within_chunk ? 1 : 0);
+    }
+    uint64_t offset = first_chunk_position.value_or(0);
     uint32_t actual_full_checksum = ChecksumType::init_checksum();
 
     auto accessor = c.offsets.get_accessor();
     framed_chunk_stream_reader chunk_reader(codec);
     // Without framing, the chunk boundaries come from the offsets, so there is
     // one chunk per offset.
-    const uint64_t n_chunks = codec.framed() ? c.chunk_count() : c.offsets.size();
-    for (uint64_t i = 0; i < n_chunks; ++i) {
+    const uint64_t n_chunks = first_chunk_position ? std::numeric_limits<uint64_t>::max()
+            : codec.framed() ? c.chunk_count() : c.offsets.size();
+    for (uint64_t i = 0; i < n_chunks && (!first_chunk_position || offset < chunks_end); ++i) {
         uint64_t chunk_len;
         temporary_buffer<char> buf;
 
@@ -4022,7 +4473,7 @@ static future<bool> do_validate_compressed(input_stream<char>& stream, const sst
     // framing this can't happen, because the last chunk is *defined* to extend to
     // the end of the file; but a framed ("mu") chunk carries its own length, so
     // trailing junk has to be caught explicitly.
-    if (valid && offset != c.compressed_file_length()) {
+    if (valid && !subrange && offset != c.compressed_file_length()) {
         sstlog.error("Data.db has {} bytes of trailing data past the last chunk, at offset {}",
                 c.compressed_file_length() - offset, offset);
         valid = false;
@@ -4257,13 +4708,21 @@ future<validate_checksums_result> validate_checksums_and_digests(shared_sstable 
     }
 
     if (sst->get_compression()) {
+        // A split sstable holds the chunks with its data, and other data around
+        // them (see data_subrange_type). Check from the first of them, which is framed.
+        std::optional<std::pair<sstable_position, sstable_position>> subrange;
+        std::optional<uint64_t> first_chunk_position;
+        if (sst->has_data_subrange()) {
+            subrange.emplace(sst->start_position(), sst->end_position());
+            first_chunk_position = sst->start_position().as_physical().chunk_position;
+        }
         auto raw_stream = co_await sst->data_stream_raw(
-                permit, nullptr, nullptr);
+                permit, nullptr, nullptr, first_chunk_position);
         const auto& compression = sst->get_compression();
         const auto codec = sst->get_chunk_codec();
         try {
             if (sst->get_version() >= sstable_version_types::mc) {
-                valid = co_await do_validate_compressed<crc32_utils>(raw_stream, compression, true, digest, codec);
+                valid = co_await do_validate_compressed<crc32_utils>(raw_stream, compression, true, digest, codec, subrange);
             } else {
                 valid = co_await do_validate_compressed<adler32_utils>(raw_stream, compression, false, digest, codec);
             }
@@ -4284,8 +4743,15 @@ future<validate_checksums_result> validate_checksums_and_digests(shared_sstable 
                     sstlog.error("{}", msg);
                     ret.status = validate_checksums_status::invalid;
                 });
+        // The chunks of a split sstable (see data_subrange_type) are a part of those
+        // of CRC.db.
+        size_t expected_chunks = checksum->checksums.size();
+        if (sst->has_data_subrange()) {
+            auto [start, end] = sst->checksummed_data_window();
+            expected_chunks = (end - start + checksum->chunk_size - 1) / checksum->chunk_size;
+        }
         try {
-            valid = co_await do_validate_uncompressed(checked_stream, checksum->checksums.size(), checksum->chunk_size);
+            valid = co_await do_validate_uncompressed(checked_stream, expected_chunks, checksum->chunk_size);
         } catch (malformed_sstable_exception& e) {
             valid = false;
             sstlog.error("{}", e.what());
@@ -4303,6 +4769,40 @@ future<validate_checksums_result> validate_checksums_and_digests(shared_sstable 
     co_return ret;
 }
 
+void sstable::load_data_subrange() {
+    const auto* features = _components->scylla_metadata->get_incompatible_features();
+    const auto* subrange = _components->scylla_metadata->get_data_subrange();
+    bool has_feature = features && features->is_set(sstable_incompatible_feature::DataSubrange);
+    if (has_feature != bool(subrange)) {
+        throw_malformed_sstable_exception(format("{}: the data_subrange incompatible feature is {}, but Scylla.db {} a data_subrange entry",
+                get_filename(), has_feature ? "set" : "not set", subrange ? "has" : "doesn't have"));
+    }
+    if (!subrange) {
+        _data_subrange.reset();
+        return;
+    }
+    if (!supports_incompatible_features(_version)) {
+        throw_malformed_sstable_exception(format("{}: format {} doesn't support data_subrange", get_filename(), _version));
+    }
+    if (subrange->data_file_base % 4096) {
+        throw_malformed_sstable_exception(format("{}: data_subrange data_file_base {} is not a multiple of 4096",
+                get_filename(), subrange->data_file_base));
+    }
+    auto to_position = [this] (const disk_sstable_position& p) {
+        if (uses_physical_positions()) {
+            return sstable_position::from_physical(p.chunk_position, 0, p.offset_within_chunk);
+        }
+        return sstable_position::from_logical(p.chunk_position);
+    };
+    auto start = to_position(subrange->start);
+    auto end = to_position(subrange->end);
+    if (end <= start || subrange->start.chunk_position < subrange->data_file_base) {
+        throw_malformed_sstable_exception(format("{}: invalid data_subrange [{}, {}) with data_file_base {}",
+                get_filename(), start, end, subrange->data_file_base));
+    }
+    _data_subrange.emplace(start, end, subrange->data_file_base, subrange->data_size, subrange->estimated_partition_count);
+}
+
 void sstable::set_first_and_last_keys() {
     if (_first && _last) {
         return;
@@ -4313,7 +4813,11 @@ void sstable::set_first_and_last_keys() {
     };
     std::optional<dht::decorated_key> first;
     std::optional<dht::decorated_key> last;
-    if (_components->summary) {
+    const auto* subrange = _components->scylla_metadata ? _components->scylla_metadata->get_data_subrange() : nullptr;
+    if (subrange) {
+        first = decorate_key("first", subrange->first_key.value);
+        last = decorate_key("last", subrange->last_key.value);
+    } else if (_components->summary) {
         first = decorate_key("first", _components->summary.first_key.value);
         last = decorate_key("last", _components->summary.last_key.value);
     } else if (_partitions_db_footer) {
@@ -5008,7 +5512,174 @@ gc_clock::time_point sstable::get_gc_before_for_fully_expire(const gc_clock::tim
     return res.knows_entire_range ? res.min_gc_before : gc_clock::time_point::min();
 }
 
+// The index of an sstable which was split off a larger sstable without rewriting
+// it (see data_subrange_type) is the index of the larger sstable. Its entries
+// for the partitions that the sstable doesn't own point outside the part of
+// Data.db that the sstable kept.
+//
+// This reader keeps the underlying reader away from these partitions. It
+// clamps the ranges it advances to to [first, last], and steps over the
+// partitions before `first` that an inexact index may return. It reports
+// positions within [start_position(), end_position()]. A lower bound at or
+// after end_position() is at EOF.
+class data_subrange_index_reader final : public abstract_index_reader {
+    std::unique_ptr<abstract_index_reader> _underlying;
+    schema_ptr _schema;
+    dht::partition_range _owned_range;
+    dht::ring_position _first;
+    dht::ring_position _last;
+    sstable_position _start;
+    sstable_position _end;
+    // The range that the underlying reader was last advanced to. It must live
+    // as long as the underlying reader uses it.
+    std::optional<dht::partition_range> _clamped_range;
+    // Set when the last range doesn't overlap the owned partitions.
+    enum class outside { no, before, after };
+    outside _outside = outside::no;
+
+    bool owns(dht::ring_position_view key) const {
+        dht::ring_position_comparator cmp(*_schema);
+        return cmp(key, _first) >= 0 && cmp(key, _last) <= 0;
+    }
+    sstable_position clamp(sstable_position pos) const {
+        return std::clamp(pos, _start, _end);
+    }
+    future<> skip_partitions_before_start() {
+        while (!_underlying->eof() && _underlying->sstable_positions().start < _start) {
+            co_await _underlying->advance_to_next_partition();
+        }
+    }
+public:
+    data_subrange_index_reader(std::unique_ptr<abstract_index_reader> underlying, const sstable& sst)
+        : _underlying(std::move(underlying))
+        , _schema(sst.get_schema())
+        , _owned_range(dht::partition_range::make(
+                dht::ring_position(sst.get_first_decorated_key()),
+                dht::ring_position(sst.get_last_decorated_key())))
+        , _first(sst.get_first_decorated_key())
+        , _last(sst.get_last_decorated_key())
+        , _start(sst.start_position())
+        , _end(sst.end_position())
+    {}
+
+    virtual future<> close() noexcept override {
+        return _underlying->close();
+    }
+    virtual bool eof() const override {
+        return _outside == outside::after
+                || (_outside == outside::no && (_underlying->eof() || _underlying->sstable_positions().start >= _end));
+    }
+    virtual future<bool> advance_lower_and_check_if_present(dht::ring_position_view key) override {
+        if (!owns(key)) {
+            co_return false;
+        }
+        co_return co_await _underlying->advance_lower_and_check_if_present(key);
+    }
+    virtual future<bool> advance_lower_and_check_if_present(dht::ring_position_view key, const utils::hashed_key& hash) override {
+        if (!owns(key)) {
+            co_return false;
+        }
+        co_return co_await _underlying->advance_lower_and_check_if_present(key, hash);
+    }
+    virtual future<> advance_past_definitely_present_partition(const dht::decorated_key& dk) override {
+        return _underlying->advance_past_definitely_present_partition(dk);
+    }
+    virtual future<> advance_to_definitely_present_partition(const dht::decorated_key& dk) override {
+        return _underlying->advance_to_definitely_present_partition(dk);
+    }
+    virtual future<> advance_to(const dht::partition_range& range) override {
+        auto cmp = dht::ring_position_comparator(*_schema);
+        auto clamped = range.intersection(_owned_range, cmp);
+        if (!clamped) {
+            _outside = _owned_range.other_is_before(range, cmp) ? outside::before : outside::after;
+            co_return;
+        }
+        _outside = outside::no;
+        _clamped_range = std::move(*clamped);
+        co_await _underlying->advance_to(*_clamped_range);
+        co_await skip_partitions_before_start();
+    }
+    virtual future<> advance_to_next_partition() override {
+        return _underlying->advance_to_next_partition();
+    }
+    virtual future<> advance_reverse_to_next_partition() override {
+        return _underlying->advance_reverse_to_next_partition();
+    }
+    virtual future<bool> advance_lower_to_previous_partition() override {
+        if (_outside != outside::no) {
+            co_return false;
+        }
+        co_return co_await _underlying->advance_lower_to_previous_partition()
+                && _underlying->sstable_positions().start >= _start;
+    }
+    virtual future<> prefetch_lower_bound(position_in_partition_view pos) override {
+        return _underlying->prefetch_lower_bound(pos);
+    }
+    virtual future<> advance_to(position_in_partition_view pos) override {
+        return _underlying->advance_to(pos);
+    }
+    virtual future<> advance_upper_past(position_in_partition_view pos) override {
+        return _underlying->advance_upper_past(pos);
+    }
+    virtual future<> advance_reverse(position_in_partition_view pos) override {
+        return _underlying->advance_reverse(pos);
+    }
+    virtual bool partition_data_ready() const override {
+        return _underlying->partition_data_ready();
+    }
+    virtual future<> read_partition_data() override {
+        return _underlying->read_partition_data();
+    }
+    virtual std::optional<sstables::deletion_time> partition_tombstone() override {
+        return _underlying->partition_tombstone();
+    }
+    virtual std::optional<partition_key> get_partition_key() override {
+        return _underlying->get_partition_key();
+    }
+    virtual sstable_positions_range sstable_positions() const override {
+        switch (_outside) {
+        case outside::before:
+            return {_start, _start};
+        case outside::after:
+            return {_end, _end};
+        case outside::no:
+            break;
+        }
+        auto positions = _underlying->sstable_positions();
+        positions.start = clamp(positions.start);
+        if (positions.end) {
+            positions.end = clamp(*positions.end);
+        }
+        return positions;
+    }
+    virtual future<std::optional<sstable_position_offset>> last_block_offset() override {
+        return _underlying->last_block_offset();
+    }
+    virtual indexable_element element_kind() const override {
+        return _underlying->element_kind();
+    }
+    virtual std::optional<open_rt_marker> end_open_marker() const override {
+        return _underlying->end_open_marker();
+    }
+    virtual std::optional<open_rt_marker> reverse_end_open_marker() const override {
+        return _underlying->reverse_end_open_marker();
+    }
+};
+
 std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
+    reader_permit permit,
+    tracing::trace_state_ptr trace_state,
+    use_caching caching,
+    bool single_partition_read
+) {
+    auto reader = make_unrestricted_index_reader(std::move(permit), std::move(trace_state), caching, single_partition_read);
+    if (_data_subrange) {
+        return std::make_unique<data_subrange_index_reader>(std::move(reader), *this);
+    }
+    return reader;
+}
+
+std::unique_ptr<abstract_index_reader> sstable::make_unrestricted_index_reader(
     reader_permit permit,
     tracing::trace_state_ptr trace_state,
     use_caching caching,
@@ -5064,6 +5735,7 @@ std::unique_ptr<abstract_index_reader> sstable::make_index_reader(
     }
     return std::make_unique<index_reader>(shared_from_this(), std::move(permit), std::move(trace_state), caching, single_partition_read);
 }
+
 
 // Returns error code, 0 is success
 static future<int> remove_dir(fs::path dir, bool recursive) {

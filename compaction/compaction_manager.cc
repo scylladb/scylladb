@@ -351,6 +351,14 @@ compaction_task_executor::compaction_task_executor(compaction_manager& mgr, thro
 future<compaction_manager::compaction_stats_opt> compaction_manager::perform_task(shared_ptr<compaction_task_executor> task, throw_if_stopping do_throw_if_stopping) {
     cmlog.debug("{}: started", *task);
 
+    // A rewrite of split sstables may wait for this task to release the maintenance
+    // semaphore.
+    auto reevaluate_split_sstable_rewrite = defer([this, &task] () noexcept {
+        if (task->wakes_split_sstable_rewrite()) {
+            this->reevaluate_split_sstable_rewrite();
+        }
+    });
+
     try {
         auto&& res = co_await task->run_compaction();
         cmlog.debug("{}: done", *task);
@@ -886,6 +894,13 @@ compaction_reenabler::~compaction_reenabler() {
         } catch (...) {
             cmlog.warn("compaction_reenabler could not reenable automatic scrub for {}: {}", *_table, std::current_exception());
         }
+        try {
+            if (std::exchange(_compaction_state->split_sstable_rewrite_blocked, false)) {
+                _cm.schedule_split_sstable_rewrite(*_table);
+            }
+        } catch (...) {
+            cmlog.warn("compaction_reenabler could not reenable the rewrite of split sstables for {}: {}", *_table, std::current_exception());
+        }
     }
 }
 
@@ -1329,6 +1344,10 @@ void compaction_manager::enable() {
     _waiting_reevaluation.emplace(postponed_compactions_reevaluation());
     throwing_assert(!_waiting_automatic_scrub_reevaluation);
     _waiting_automatic_scrub_reevaluation.emplace(automatic_scrub_reevaluation());
+    throwing_assert(!_waiting_split_sstable_rewrite_reevaluation);
+    _waiting_split_sstable_rewrite_reevaluation.emplace(split_sstable_rewrite_reevaluation());
+    // Tables may have been queued while disabled, e.g. by loading sstables at boot.
+    reevaluate_split_sstable_rewrite();
     cmlog.info("Enabled");
 }
 
@@ -1398,6 +1417,31 @@ future<> compaction_manager::automatic_scrub_reevaluation() {
     }
 }
 
+future<> compaction_manager::do_one_split_sstable_rewrite_reevaluation() {
+    auto candidates = std::exchange(_awaiting_split_sstable_rewrite, {});
+    for (auto t : candidates) {
+        try {
+            if (is_disabled() || !_compaction_state.contains(t)) {
+                co_await coroutine::maybe_yield();
+                continue;
+            }
+            co_await submit_split_sstable_rewrite(*t);
+        } catch (...) {
+            cmlog.warn("Rewrite of split sstables failed: {}", std::current_exception());
+        }
+    }
+}
+
+future<> compaction_manager::split_sstable_rewrite_reevaluation() {
+    while (true) {
+        co_await _split_sstable_rewrite_reevaluation.when();
+        if (is_disabled()) {
+            co_return;
+        }
+        co_await do_one_split_sstable_rewrite_reevaluation();
+    }
+}
+
 future<> compaction_manager::postponed_compactions_reevaluation() {
      while (true) {
         co_await _postponed_reevaluation.when();
@@ -1432,6 +1476,43 @@ void compaction_manager::reevaluate_postponed_compactions() noexcept {
 
 void compaction_manager::reevaluate_automatic_scrub() noexcept {
     _automatic_scrub_reevaluation.signal();
+}
+
+void compaction_manager::reevaluate_split_sstable_rewrite() noexcept {
+    _split_sstable_rewrite_reevaluation.signal();
+}
+
+future<> compaction_manager::stop_split_sstable_rewrite() noexcept {
+    auto waiting_reevaluation = std::exchange(_waiting_split_sstable_rewrite_reevaluation, std::nullopt);
+    if (!waiting_reevaluation) {
+        return make_ready_future();
+    }
+    reevaluate_split_sstable_rewrite();
+    return std::move(*waiting_reevaluation);
+}
+
+void compaction_manager::schedule_split_sstable_rewrite(compaction_group_view& t) {
+    if (!_compaction_state.contains(&t)) {
+        return;
+    }
+    _awaiting_split_sstable_rewrite.insert(&t);
+    reevaluate_split_sstable_rewrite();
+}
+
+bool compaction_manager::should_rewrite_split_sstable(const sstables::shared_sstable& sst) {
+    if (!sst->has_data_subrange()) {
+        return false;
+    }
+    // All components but Data.db are those of the sstable it was split off. The
+    // sstable needs about the part of them which describes its partitions; a
+    // rewrite would drop the rest.
+    uint64_t on_disk = sst->get_file_size_stats().on_disk;
+    auto shared_bytes = on_disk - sst->ondisk_data_size();
+    auto all_partitions = sst->get_stats_metadata().estimated_partition_size.count();
+    auto own_fraction = all_partitions ? std::min(1.0, double(sst->get_estimated_key_count()) / all_partitions) : 1.0;
+    auto savings = uint64_t(shared_bytes * (1 - own_fraction));
+    auto min_savings = utils::get_local_injector().inject_parameter<uint64_t>("split_sstable_rewrite_min_savings").value_or(uint64_t(2) << 20);
+    return savings > on_disk / 10 && savings > min_savings;
 }
 
 future<> compaction_manager::stop_postponed_compactions() noexcept {
@@ -1582,7 +1663,8 @@ future<> compaction_manager::drain() {
     co_await stop_ongoing_compactions("drain");
     co_await coroutine::all(
         [this] { return stop_postponed_compactions(); },
-        [this] { return stop_automatic_scrub(); }
+        [this] { return stop_automatic_scrub(); },
+        [this] { return stop_split_sstable_rewrite(); }
     );
     cmlog.info("Drained");
 }
@@ -1631,7 +1713,8 @@ future<> compaction_manager::really_do_stop() noexcept {
     }
     co_await coroutine::all(
         [this] { return stop_postponed_compactions(); },
-        [this] { return stop_automatic_scrub(); }
+        [this] { return stop_automatic_scrub(); },
+        [this] { return stop_split_sstable_rewrite(); }
     );
     co_await _sys_ks.close();
     _weight_tracker.clear();
@@ -2537,6 +2620,122 @@ public:
     }
 };
 
+// Rewrites, one at a time, the sstables which were split off larger sstables
+// without rewriting them, and which would shrink much by a rewrite (see
+// compaction_manager::should_rewrite_split_sstable()). It has a lower priority
+// than other maintenance operations: it starts on an sstable only when no other
+// maintenance operation runs or waits. The rewrite keeps the run identifier.
+class split_sstable_rewrite_task_executor final : public compaction_task_executor {
+    std::unordered_set<sstables::generation_type> _excluded_sstables;
+public:
+    split_sstable_rewrite_task_executor(compaction_manager& mgr, throw_if_stopping do_throw_if_stopping, compaction_group_view& t)
+        : compaction_task_executor(mgr, do_throw_if_stopping, &t, compaction_type::Upgrade, "Rewrite of split sstables")
+    {}
+
+    // Otherwise, a rewrite which found the maintenance semaphore taken would
+    // immediately rerun, and spin until it's released.
+    virtual bool wakes_split_sstable_rewrite() const noexcept override { return false; }
+private:
+    future<std::optional<sstables::shared_sstable>> select_sstable() {
+        auto main_set = co_await _compacting_table->main_sstable_set();
+        std::optional<sstables::shared_sstable> res;
+        co_await main_set->for_each_sstable_gently_until([&] (const sstables::shared_sstable& sst) -> future<stop_iteration> {
+            if (_cm.eligible_for_compaction(sst) && !_compaction_state.requires_cleanup(sst)
+                    && !_excluded_sstables.contains(sst->generation()) && compaction_manager::should_rewrite_split_sstable(sst)) {
+                res = sst;
+                co_return stop_iteration::yes;
+            }
+            co_return stop_iteration::no;
+        });
+        co_return res;
+    }
+
+    // Takes the maintenance semaphore if no other maintenance operation holds it or
+    // waits for it. Otherwise, the table is left queued, to be reconsidered when a
+    // compaction task completes.
+    std::optional<semaphore_units<named_semaphore_exception_factory>> try_acquire_maintenance_permit_with_low_priority() {
+        auto& sem = _cm._maintenance_ops_sem;
+        std::optional<semaphore_units<named_semaphore_exception_factory>> units;
+        if (!sem.waiters()) {
+            units = try_get_units(sem, 1);
+        }
+        if (!units) {
+            _cm._awaiting_split_sstable_rewrite.insert(_compacting_table);
+        }
+        return units;
+    }
+public:
+    virtual future<compaction_manager::compaction_stats_opt> do_run() override {
+        co_await coroutine::switch_to(_cm.maintenance_sg());
+
+        // If compaction is disabled for the view, leave it to the reenabler to
+        // reschedule the rewrite.
+        auto mark_blocked = defer([this] () noexcept {
+            if (_compaction_state.compaction_disabled()) {
+                _compaction_state.split_sstable_rewrite_blocked = true;
+            }
+        });
+
+        for (;;) {
+            if (!can_proceed()) {
+                co_return std::nullopt;
+            }
+            switch_state(state::pending);
+            auto maintenance_permit = try_acquire_maintenance_permit_with_low_priority();
+            if (!maintenance_permit) {
+                co_return std::nullopt;
+            }
+            auto lock_holder = co_await _compaction_state.lock.hold_read_lock();
+            if (!can_proceed()) {
+                co_return std::nullopt;
+            }
+            auto sstable_set_units = co_await get_units(_compaction_state.sstable_set_lock, 1);
+            if (!can_proceed()) {
+                co_return std::nullopt;
+            }
+
+            auto selected = co_await select_sstable();
+            if (!selected) {
+                co_return std::nullopt;
+            }
+            auto sst = std::move(*selected);
+            // Not picked again by this task, even if the rewrite fails.
+            _excluded_sstables.emplace(sst->generation());
+
+            compaction_descriptor descriptor({sst}, sst->get_sstable_level(), compaction_descriptor::default_max_sstable_bytes,
+                    sst->run_identifier(), compaction_type_options::make_upgrade(), owned_ranges_ptr{});
+            // Like automatic scrub, no weight registration: the rewrite doesn't
+            // compete with regular compaction for the sstable.
+            auto registration = compacting_sstable_registration(_cm, _compaction_state, descriptor.sstables);
+            sstable_set_units.return_all();
+
+            setup_new_compaction(descriptor.run_identifier);
+            cmlog.info("Rewriting split sstable {}, which shares much of the components of the sstable it was split off", sst->get_filename());
+            std::exception_ptr ex;
+            try {
+                auto on_replace = registration.update_on_sstable_replacement();
+                compaction_result res = co_await compact_sstables(std::move(descriptor), _compaction_data, on_replace);
+                for (const auto& new_sst : res.new_sstables) {
+                    _excluded_sstables.emplace(new_sst->generation());
+                }
+                finish_compaction();
+                maintenance_permit->return_all();
+                co_await update_history(*_compacting_table, std::move(res), _compaction_data);
+                _cm.reevaluate_postponed_compactions();
+                continue;
+            } catch (...) {
+                ex = std::current_exception();
+            }
+
+            finish_compaction(state::failed);
+            maintenance_permit->return_all();
+            if ((co_await maybe_retry(std::move(ex))) == stop_iteration::yes) {
+                co_return std::nullopt;
+            }
+        }
+    }
+};
+
 class rewrite_sstables_component_compaction_task_executor final : public rewrite_sstables_compaction_task_executor {
     std::unordered_map<sstables::shared_sstable, sstables::shared_sstable>& _rewritten_sstables;
 public:
@@ -2570,6 +2769,60 @@ protected:
         co_return stats;
     }
 };
+
+// Splits `sst` without rewriting it (see sstable::split_in_place()), into sstables
+// which don't need to be split according to `opt`. Returns nothing if the sstable
+// can't be split in place (see sstable::can_split_in_place()), so the caller
+// rewrites it. The result's new_sstables are the children.
+static future<std::optional<compaction_result>>
+try_split_in_place(const sstables::shared_sstable& sst, compaction_group_view& t, const compaction_type_options::split& opt, abort_source& as) {
+    if (!sst->can_split_in_place()) {
+        co_return std::nullopt;
+    }
+    auto started_at = db_clock::now();
+    // A failure here would fail a rewrite too (I/O errors, a damaged sstable), or is a
+    // bug, which a rewrite would hide. So it isn't retried by rewriting.
+    auto children = co_await sst->split_in_place(
+            [&t, &sst] (sstables::shared_sstable) { return t.make_sstable(sst->state(), sst->get_version()); },
+            [&t] (dht::token token) { return t.get_token_range_after_split(token); },
+            t.make_compaction_reader_permit(),
+            as);
+    if (children.empty()) {
+        co_return std::nullopt;
+    }
+    for (const auto& child : children) {
+        if (opt.classifier(child->get_first_decorated_key().token()) != opt.classifier(child->get_last_decorated_key().token())) {
+            for (const auto& c : children) {
+                c->mark_for_deletion();
+            }
+            on_internal_error(cmlog, fmt::format("Splitting {} in place produced {} with partitions of more than one group",
+                    sst->get_filename(), child->get_filename()));
+        }
+    }
+    cmlog.info("Split {} in place into {}", sst->get_filename(),
+            fmt::join(children | std::views::transform([] (const auto& c) { return c->get_filename(); }), ", "));
+    // Record the split in compaction history like a split compaction, so it can be seen
+    // in nodetool compactionhistory.
+    auto basic_info = [] (const sstables::shared_sstable& s) {
+        return sstables::basic_info{.generation = s->generation(), .origin = s->get_origin(), .size = s->bytes_on_disk()};
+    };
+    compaction_result res {
+        .shard_id = this_shard_id(),
+        .type = compaction_type::Split,
+        .sstables_in = {basic_info(sst)},
+        .sstables_out = children | std::views::transform(basic_info) | std::ranges::to<std::vector>(),
+        .stats {
+            .started_at = started_at,
+            .ended_at = db_clock::now(),
+            .start_size = sst->bytes_on_disk(),
+        },
+    };
+    for (const auto& child : children) {
+        res.stats.end_size += child->bytes_on_disk();
+    }
+    res.new_sstables = std::move(children);
+    co_return res;
+}
 
 class split_compaction_task_executor final : public rewrite_sstables_compaction_task_executor {
     compaction_type_options::split _opt;
@@ -2610,7 +2863,43 @@ protected:
 
     future<compaction_result> do_rewrite_sstable(const sstables::shared_sstable sst) {
         if (sstable_needs_split(sst)) {
-            co_return co_await rewrite_sstables_compaction_task_executor::rewrite_sstable(std::move(sst));
+            if (!sst->can_split_in_place()) {
+                co_return co_await rewrite_sstables_compaction_task_executor::rewrite_sstable(std::move(sst));
+            }
+            co_await coroutine::switch_to(_cm.maintenance_sg());
+            // Retried like a rewrite (see rewrite_sstable()).
+            for (;;) {
+                setup_new_compaction(sst->run_identifier());
+                std::exception_ptr ex;
+                try {
+                    std::optional<compaction_result> res;
+                    try {
+                        res = co_await try_split_in_place(sst, *_compacting_table, _opt, _compaction_data.abort);
+                    } catch (const abort_requested_exception&) {
+                        throw make_compaction_stopped_exception();
+                    }
+                    if (!res) {
+                        // Nothing to split; can't happen, since the sstable needs a split.
+                        on_internal_error(cmlog, fmt::format("Splitting {} in place produced nothing", sst->get_filename()));
+                    }
+                    // Like the bypass below.
+                    compaction_completion_desc desc { .old_sstables = {sst}, .new_sstables = res->new_sstables };
+                    {
+                        auto& cs = _cm.get_compaction_state(_compacting_table);
+                        auto units = co_await get_units(cs.sstable_set_lock, 1);
+                        co_await _compacting_table->on_compaction_completion(std::move(desc), sstables::offstrategy::no);
+                    }
+                    co_await _cm.update_history(*_compacting_table, compaction_result(*res), _compaction_data);
+                    finish_compaction();
+                    co_return std::move(*res);
+                } catch (...) {
+                    ex = std::current_exception();
+                }
+                finish_compaction(state::failed);
+                if ((co_await maybe_retry(std::move(ex), true)) == stop_iteration::yes) {
+                    co_return compaction_result{};
+                }
+            }
         }
         // SSTable that doesn't require split can bypass compaction and the table will be able to place
         // it into the correct compaction group. Similar approach is done in off-strategy compaction for
@@ -3168,6 +3457,11 @@ compaction_manager::maybe_split_new_sstable(sstables::shared_sstable sst, compac
     auto gate = hold_compaction_state_gate(get_compaction_state(&t));
     compaction_progress_monitor monitor;
     compaction_data info = create_compaction_data();
+    if (auto res = co_await try_split_in_place(sst, t, opt, info.abort)) {
+        co_await update_history(t, compaction_result(*res), info);
+        co_await sst->unlink();
+        co_return std::move(res->new_sstables);
+    }
     compaction_descriptor desc = split_compaction_task_executor::make_descriptor(sst, opt);
     desc.creator = [&t, sst] (shard_id _) {
         // NOTE: preserves the sstable state, since we want the output to be on the same state as the original.
@@ -3258,6 +3552,7 @@ future<> compaction_manager::remove(compaction_group_view& t, sstring reason) no
     // The requirement above is provided by stop_ongoing_compactions().
     _postponed.erase(&t);
     _awaiting_automatic_scrub.erase(&t);
+    _awaiting_split_sstable_rewrite.erase(&t);
 
     // Wait for all compaction tasks running under gate to terminate
     // and prevent new tasks from entering the gate.
@@ -3507,6 +3802,20 @@ future<> compaction_manager::submit_automatic_scrub(compaction_group_view& t) {
 
     co_await perform_compaction<automatic_scrub_task_executor>(
         {.type = "automatic scrub", .internal = tasks::is_internal::yes, .reports_progress = false},
+        throw_if_stopping::no,
+        tasks::make_empty_task_info(),
+        t
+    );
+}
+
+future<> compaction_manager::submit_split_sstable_rewrite(compaction_group_view& t) {
+    auto gh = start_compaction(t);
+    if (!gh) {
+        co_return;
+    }
+
+    co_await perform_compaction<split_sstable_rewrite_task_executor>(
+        {.type = "rewrite of split sstables", .internal = tasks::is_internal::yes, .reports_progress = false},
         throw_if_stopping::no,
         tasks::make_empty_task_info(),
         t

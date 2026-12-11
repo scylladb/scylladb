@@ -4697,6 +4697,21 @@ future<utils::chunked_vector<temporary_buffer<char>>> database::sample_data_file
                 auto permit = co_await local_db._system_read_concurrency_sem.obtain_permit(
                     local_state.schema, "sample_data_files", chunk_size, no_timeout, nullptr);
                 temporary_buffer<char> sample;
+                // An sstable split off a larger one without rewriting it has the
+                // metadata of the larger one, so a sample can be outside of the data
+                // that the sstable kept (see sstables::data_subrange_type). Drop it.
+                auto outside_of_data = [&] (sstables::sstable_position pos) {
+                    return sst->has_data_subrange() && (pos < sst->start_position() || pos >= sst->end_position());
+                };
+                if (sst->uses_physical_positions()
+                        && outside_of_data(sstables::sstable_position::from_physical(ch.chunk_start, 0, ch.offset_in_chunk))) {
+                    past_end[ch.slot] = true;
+                    co_return;
+                }
+                if (!sst->uses_physical_positions() && outside_of_data(sstables::sstable_position::from_logical(ch.unit * chunk_size))) {
+                    past_end[ch.slot] = true;
+                    co_return;
+                }
                 if (sst->uses_physical_positions()) {
                     // A sample larger than a chunk continues into the next
                     // chunks. A smaller one ends in its chunk. The writer

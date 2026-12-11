@@ -506,6 +506,14 @@ input_stream<char> make_compressed_file_m_format_input_stream(stream_creator_fn 
 input_stream<char> make_compressed_raw_file_input_stream(sstables::stream_creator_fn stream_creator, sstables::compression *cm,
         sstable_version_types version, file_input_stream_options options, reader_permit permit, std::optional<uint32_t> digest);
 
+// Like make_compressed_raw_file_input_stream(), for a data file whose chunks start at
+// `first_chunk_position`, rather than at 0, and which begins at `file_start`. The bytes
+// in [file_start, first_chunk_position) are returned unchecked. Only for framed chunks,
+// whose lengths are known without the chunk offsets.
+input_stream<char> make_compressed_raw_file_input_stream(sstables::stream_creator_fn stream_creator, sstables::compression *cm,
+        sstable_version_types version, file_input_stream_options options, reader_permit permit,
+        uint64_t file_start, uint64_t first_chunk_position);
+
 // Observer invoked after each compressed chunk is written, with the chunk's
 // post-compression position, its pre-compression position (the sum of the
 // lengths of all prior buffers), its post-compression size and its

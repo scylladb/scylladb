@@ -1364,8 +1364,15 @@ public:
         if (source_size <= _max_copy_part_size) {
             co_await copy_put();
         } else {
-            co_await copy_multipart(source_size);
+            co_await copy_multipart(0, source_size);
         }
+    }
+
+    // Copies the bytes [offset, offset + len) of the source object. A plain PUT
+    // copies only whole objects, so always use a multipart upload. All parts but
+    // the last are of the maximum size, so they're above the minimum part size.
+    future<> copy_range(uint64_t offset, uint64_t len) {
+        co_await copy_multipart(offset, len);
     }
 
 private:
@@ -1388,7 +1395,7 @@ private:
         }, http::reply::status_type::ok, _as);
     }
 
-    future<> copy_multipart(size_t source_size) {
+    future<> copy_multipart(uint64_t source_offset, size_t source_size) {
         co_await start_upload();
         auto part_size = _max_copy_part_size;
         std::exception_ptr ex;
@@ -1398,10 +1405,10 @@ private:
             _part_etags.resize(parts.size());
             co_await max_concurrent_for_each(parts,
                                              max_client_mpu_in_flight,
-                                             [part_size, source_size, this](auto part_num) -> future<> {
+                                             [part_size, source_offset, source_size, this](auto part_num) -> future<> {
                                                  auto part_offset = part_num * part_size;
                                                  auto actual_part_size = std::min(source_size - part_offset, part_size);
-                                                 co_await copy_part(_source_object, s3::range(part_offset, actual_part_size), part_num);
+                                                 co_await copy_part(_source_object, s3::range(source_offset + part_offset, actual_part_size), part_num);
                                              });
             // Here we are going to finalize the upload and close the _bg_flushes, in case an exception is thrown the
             // gate will be closed and the upload will be aborted. See below.
@@ -1428,6 +1435,13 @@ future<> client::copy_object(sstring source_object, sstring target_object, objec
     if (!part_size)
         co_return co_await copy_s3_object(shared_from_this(), std::move(source_object), std::move(target_object), std::move(metadata), tag, as).copy();
     co_return co_await copy_s3_object(shared_from_this(), std::move(source_object), std::move(target_object), std::move(metadata), part_size.value(), tag, as).copy();
+}
+
+future<> client::copy_object_range(sstring source_object, sstring target_object, uint64_t offset, uint64_t len, object_metadata metadata, std::optional<tag> tag, seastar::abort_source* as) {
+    if (!len) {
+        on_internal_error(s3l, "copy_object_range(): empty range");
+    }
+    co_return co_await copy_s3_object(shared_from_this(), std::move(source_object), std::move(target_object), std::move(metadata), tag, as).copy_range(offset, len);
 }
 
 class client::upload_sink_base : public multipart_upload, public data_sink_impl {

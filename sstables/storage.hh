@@ -133,6 +133,12 @@ struct clone_cfg {
     std::optional<sstable_id> sid = {};
 };
 
+struct clone_data_range_result {
+    // See data_subrange_type::data_file_base.
+    uint64_t data_file_base;
+    std::optional<uint32_t> digest;
+};
+
 class storage {
     friend class test;
 
@@ -169,6 +175,30 @@ public:
     // The clone is not sealed, so the next boot removes the clone of an interrupted
     // restore. The caller seals the clone.
     virtual future<entry_descriptor> clone_from(sstable& src, generation_type gen, clone_from_cfg cfg) const = 0;
+    // Creates the Data.db of `dst` from the part of the Data.db of `src` that holds
+    // the positions [start, end) of `src`. Both sstables are in this storage. Shares
+    // the data with `src` if the storage can, otherwise copies it through this node.
+    // The part may be extended to suit the storage. Returns the position of `src`
+    // where the Data.db of `dst` begins (see data_subrange_type::data_file_base): at
+    // most `start`, at least src.data_file_base(), and a multiple of 4096 and of
+    // `alignment` away from src.data_file_base(). `alignment` must be a multiple of
+    // 4096.
+    //
+    // `start` and `end` are file positions of `src` (see sstable::data_file_base()),
+    // not sstable_positions.
+    //
+    // The bytes are those in the storage, below the layers of the file_io_extensions
+    // (e.g. encryption), and `dst` reads them at the positions of `src`.
+    //
+    // Also returns the digest of the data of `dst` at [start, end), if it's
+    // available without reading the data again (when it's copied through this node,
+    // and isn't transformed by extensions).
+    // Replaces the TOC of the unsealed sstable `sst` (see clone_cfg::leave_unsealed)
+    // with one listing its _recognized_components. The sstable stays unsealed.
+    // Runs in a seastar thread.
+    virtual void rewrite_unsealed_toc(sstable& sst) = 0;
+    virtual future<clone_data_range_result> clone_data_range(const sstable& src, sstable& dst, uint64_t start, uint64_t end, uint64_t alignment,
+            seastar::abort_source& as) const = 0;
     virtual future<> change_state(const sstable& sst, sstable_state to, generation_type generation, delayed_commit_changes* delay) = 0;
     // runs in async context
     virtual void open(sstable& sst) = 0;

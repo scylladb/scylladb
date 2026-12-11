@@ -350,6 +350,9 @@ public:
     }
 
     uint64_t get_estimated_key_count() const {
+        if (_data_subrange) {
+            return _data_subrange->estimated_partition_count;
+        }
         return get_stats_metadata().estimated_partition_size.count();
     }
 
@@ -390,10 +393,28 @@ public:
         return _data_file;
     }
 
-    // Returns uncompressed size of data component.
+    // Returns uncompressed size of data component. For an sstable which was
+    // split off a larger one, the size of the data that it owns.
     uint64_t data_size() const;
+    // The logical position (see sstable_position) after the end of the data
+    // component. Equals data_size(), unless the sstable was split off a larger one.
+    uint64_t logical_data_end() const;
     // Returns on-disk size of data component.
     uint64_t ondisk_data_size() const;
+    // The end of the data component, in the positions of the data component.
+    // It differs from ondisk_data_size() when the sstable was split off a larger
+    // one, and its data component lost its beginning (see data_subrange_type).
+    uint64_t data_file_end() const;
+    // The number of bytes that were removed from the beginning of the data
+    // component. Position p of the data component is at offset
+    // p - data_file_base() of the file. 0, unless the sstable was split off
+    // a larger one.
+    uint64_t data_file_base() const;
+    // Whether this sstable owns only a part of the data of its components,
+    // because it was split off a larger sstable without rewriting it.
+    bool has_data_subrange() const {
+        return _data_subrange.has_value();
+    }
     // Whether positions in this sstable's data component are physical, i.e.
     // chunk coordinates in the compressed file. Only compressed `mu` sstables
     // use physical positions. All other sstables, including uncompressed `mu`
@@ -420,6 +441,8 @@ public:
     // so pass them sorted.
     future<std::vector<uint64_t>> read_sampled_offsets(std::vector<uint64_t> indices) const;
     // Start/end positions of the data component, expressed as sstable_positions.
+    // For an sstable which was split off a larger one, the positions of its
+    // first partition and after its last partition.
     sstable_position start_position() const;
     sstable_position end_position() const;
 
@@ -624,6 +647,16 @@ private:
     std::vector<unsigned> _shards;
     std::optional<dht::decorated_key> _first;
     std::optional<dht::decorated_key> _last;
+    // Set if the sstable was split off a larger sstable without rewriting it.
+    // See data_subrange_type.
+    struct data_subrange {
+        sstable_position start;
+        sstable_position end;
+        uint64_t data_file_base;
+        uint64_t data_size;
+        uint64_t estimated_partition_count;
+    };
+    std::optional<data_subrange> _data_subrange;
     run_id _run_identifier;
     utils::observable<sstable&> _on_closed;
     utils::observable<sstable&> _on_delete;
@@ -849,6 +882,8 @@ private:
 
     // Loads first and last partition keys from appropriate components into `_first` and `_last`.
     void set_first_and_last_keys();
+    // Loads _data_subrange from Scylla.db.
+    void load_data_subrange();
 
     // Create a position range based on the min/max_column_names metadata of this sstable.
     // It does nothing if schema defines no clustering key, and it's supposed
@@ -913,9 +948,11 @@ public:
         integrity_error_handler error_handler = throwing_integrity_error_handler);
 
     // Returns the sstable data file streamed as-is, without decompressing
-    // (if compressed) and without integrity checking.
+    // (if compressed) and without integrity checking. Starts at `start`, by
+    // default at the beginning of the file (see data_file_base()).
     future<input_stream<char>> data_stream_raw(
-            reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history);
+            reader_permit permit, tracing::trace_state_ptr trace_state, lw_shared_ptr<file_input_stream_history> history,
+            std::optional<uint64_t> start = std::nullopt);
 
     // Returns the sstable data file as a stream of raw compressed chunks
     // (without decompression) with checksum verification and digest
@@ -1304,11 +1341,23 @@ public:
         }
     };
 
+    // For an sstable which was split off a larger sstable without rewriting it
+    // (see has_data_subrange()), the reader stays within the partitions that the
+    // sstable owns.
     std::unique_ptr<abstract_index_reader> make_index_reader(
         reader_permit permit,
         tracing::trace_state_ptr trace_state = {},
         use_caching caching = use_caching::yes,
         bool single_partition_read = false);
+private:
+    // Like make_index_reader(), but the reader may return partitions which the sstable
+    // doesn't own.
+    std::unique_ptr<abstract_index_reader> make_unrestricted_index_reader(
+        reader_permit permit,
+        tracing::trace_state_ptr trace_state,
+        use_caching caching,
+        bool single_partition_read);
+public:
 
     // Allow the test cases from sstable_test.cc to test private methods. We use
     // a placeholder to avoid cluttering this class too much. The sstable_test class
@@ -1362,7 +1411,41 @@ public:
             update_sstable_id);
     // Must be called in a seastar thread
     void write_component_with_metadata_and_modifier(component_type type, std::function<void(sstable&)> modifier);
+
+    // For an uncompressed sstable split off a larger one (see has_data_subrange()),
+    // the positions of the whole checksummed chunks (see CRC.db) with its data.
+    // Its digest covers them.
+    std::pair<uint64_t, uint64_t> checksummed_data_window() const;
+    // Whether split_in_place() can split this sstable.
+    bool can_split_in_place() const noexcept;
+    // Splits this sstable without rewriting it. Each new sstable holds the partitions
+    // of this sstable whose tokens are in one range, as returned by `token_range_of`
+    // for the tokens of the partitions. It shares the components of this sstable,
+    // except for Data.db, which holds the part of the Data.db of this sstable with
+    // its partitions, and Scylla.db, which describes the part (see data_subrange_type).
+    // The new sstables are created by `sstable_creator`, and returned sealed and open.
+    //
+    // Returns no sstables if all the partitions are in one range.
+    //
+    // Tombstones aren't garbage-collected, and the Statistics.db of the new sstables
+    // is that of this sstable, so it describes a superset of their data.
+    //
+    // Only if can_split_in_place().
+    future<std::vector<shared_sstable>> split_in_place(std::function<shared_sstable(shared_sstable)> sstable_creator,
+            std::function<dht::token_range(dht::token)> token_range_of,
+            reader_permit permit,
+            seastar::abort_source& as);
 private:
+    // Reads the key of the partition that starts at `pos` in Data.db.
+    future<dht::decorated_key> read_partition_key_at(sstable_position pos, reader_permit permit);
+    // The end, in Data.db, of the part of the Data.db with the partitions before `pos`
+    // (a position of the start of a partition, or end_position()).
+    future<uint64_t> data_file_end_of_partitions_before(sstable_position pos);
+    // Creates the new sstable of split_in_place() with the part [start, end) of
+    // this sstable, at the file positions [file_start, file_end).
+    future<shared_sstable> split_off_part(std::function<shared_sstable(shared_sstable)>& sstable_creator,
+            const dht::decorated_key& first, const dht::decorated_key& last, sstable_position start, sstable_position end,
+            uint64_t file_start, uint64_t file_end, uint64_t alignment, double compression_ratio, seastar::abort_source& as);
     future<uint64_t> component_filesize(component_type type) const noexcept;
 };
 
@@ -1428,6 +1511,12 @@ struct index_sampling_state {
 };
 
 future<> init_metrics();
+
+// Presents the data component of an sstable split off a larger one, which begins
+// at the position `base` of the data component of the larger one (see
+// data_subrange_type), at the positions of the larger one. The storage puts it
+// right above the file, below the layers of the file_io_extensions.
+file make_shifted_data_file(file underlying, uint64_t base);
 
 class file_io_extension {
 public:

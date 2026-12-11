@@ -545,7 +545,7 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
         reader_permit permit, tracing::trace_state_ptr trace_state,
         file_input_stream_options options, std::optional<uint32_t> digest) {
     SCYLLA_ASSERT(range.start.is_physical());
-    const uint64_t file_size = sst->ondisk_data_size();
+    const uint64_t file_size = sst->data_file_end();
     const uint64_t source_start = align_down<uint64_t>(range.start.as_physical().chunk_position, disk_block_size);
     // Bounding the source keeps read-ahead inside the range. For a
     // single-partition read, it also makes the first read cover the whole
@@ -569,7 +569,7 @@ make_decompressing_cursor(shared_sstable sst, disk_read_range range,
 std::unique_ptr<decompressing_cursor>
 make_bidirectional_decompressing_cursor(shared_sstable sst, disk_read_range range, reader_permit permit,
         tracing::trace_state_ptr trace_state) {
-    const uint64_t file_size = sst->ondisk_data_size();
+    const uint64_t file_size = sst->data_file_end();
     // The range comes from the index, which has no checksum.
     const uint64_t range_start = range.start.as_physical().chunk_position;
     if (range.end < range.start || range_start > source_end(range.end, file_size)) {

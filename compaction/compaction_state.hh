@@ -109,6 +109,10 @@ public:
     // of the periodic timer.
     bool automatic_scrub_blocked = false;
 
+    // Set by the rewrite of split sstables if compactions are disabled.
+    // If set, the compaction reenabler will retrigger it.
+    bool split_sstable_rewrite_blocked = false;
+
     // Signaled whenever a compaction task completes.
     condition_variable compaction_done;
 
