@@ -146,6 +146,19 @@ std::pair<bool, term_t> log::match_term(index_t idx, term_t term) const {
     return my_term == term ? std::make_pair(true, term_t(0)) : std::make_pair(false, my_term);
 }
 
+size_t log::drop_trailing(index_t idx) {
+    SCYLLA_ASSERT(idx <= _snapshot.idx);
+    if (idx < _first_idx) {
+        return 0;
+    }
+    const auto entries_to_remove = (idx - _first_idx).value() + 1;
+    const auto released_memory = range_memory_usage(_log.begin(), _log.begin() + entries_to_remove);
+    _log.erase(_log.begin(), _log.begin() + entries_to_remove);
+    _memory_usage -= released_memory;
+    _first_idx = idx + index_t{1};
+    return released_memory;
+}
+
 std::optional<term_t> log::term_for(index_t idx) const {
     if (!_log.empty() && idx >= _first_idx) {
         return _log[(idx - _first_idx).value()]->term;
