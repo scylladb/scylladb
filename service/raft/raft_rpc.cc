@@ -161,9 +161,16 @@ future<raft::add_entry_reply> raft_rpc::send_modify_config(raft::server_id id,
     return two_way_rpc(sloc::current(), id, std::move(l), add, del);
 }
 
-future<raft::read_barrier_reply> raft_rpc::execute_read_barrier_on_leader(raft::server_id id) {
-    auto l = [] (auto&&...args) -> decltype(auto) { return ser::raft_rpc_verbs::send_raft_execute_read_barrier_on_leader(std::forward<decltype(args)>(args)...); };
-    return two_way_rpc(sloc::current(), id, std::move(l));
+future<raft::read_barrier_reply> raft_rpc::execute_read_barrier_on_leader(raft::server_id id, seastar::abort_source* as) {
+    auto l = [as = as ? as : &_never_aborted] (auto* ms, auto dst, auto timeout, auto&&... args) {
+        return ser::raft_rpc_verbs::send_raft_execute_read_barrier_on_leader(ms, dst, timeout, *as,
+                std::forward<decltype(args)>(args)...);
+    };
+    return two_way_rpc(sloc::current(), id, std::move(l))
+            .handle_exception_type([id] (const abort_requested_exception&) {
+        return make_exception_future<raft::read_barrier_reply>(raft::request_aborted(
+                fmt::format("Aborted while waiting for the read barrier on leader {}", id)));
+    });
 }
 
 future<> raft_rpc::abort() {

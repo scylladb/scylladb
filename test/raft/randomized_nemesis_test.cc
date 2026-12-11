@@ -817,7 +817,7 @@ public:
             }
         });
     }
-    virtual future<raft::read_barrier_reply> execute_read_barrier_on_leader(raft::server_id dst) override {
+    virtual future<raft::read_barrier_reply> execute_read_barrier_on_leader(raft::server_id dst, abort_source*) override {
         co_return co_await with_gate([&] () -> future<raft::read_barrier_reply> {
             auto id = new_reply_id();
             promise<raft::read_barrier_reply> p;
