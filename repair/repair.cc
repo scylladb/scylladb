@@ -2594,11 +2594,12 @@ future<gc_clock::time_point> repair_service::repair_tablet(gms::gossip_address_m
     std::vector<shard_id> shards;
     std::optional<shard_id> master_shard_id;
     auto& topology = guard.get_token_metadata()->get_topology();
-    // The repair request in repair_task_info applies only to the repair stage, not to rebuild_repair.
+    // The repair request in repair_task_info applies only to the repair stage, not to rebuild_repair or restore_repair.
     auto* repair_request = stage == locator::tablet_transition_stage::repair ? info.repair_task_info.get() : nullptr;
     auto hosts_filter = repair_request ? repair_request->repair_hosts_filter : std::unordered_set<locator::host_id>{};
     auto dcs_filter = repair_request ? repair_request->repair_dcs_filter : std::unordered_set<sstring>{};
     auto incremental_mode = repair_request ? repair_request->repair_incremental_mode : locator::tablet_repair_incremental_mode::disabled;
+    bool restore_repair = stage == locator::tablet_transition_stage::restore_repair;
     // Read now: the tablet map is not guaranteed to stay alive across the repair.
     bool is_user_request = repair_request && repair_request->is_user_repair_request();
     auto current_repair_time = gc_clock::from_time_t(db_clock::to_time_t(info.repair_time));
@@ -2652,8 +2653,8 @@ future<gc_clock::time_point> repair_service::repair_tablet(gms::gossip_address_m
                 .set_keyspace(keyspace_name)
                 .set_parent_info(global_tablet_repair_task_info)
                 .set_is_abortable(tasks::is_abortable::yes)
-                .set_is_internal(tasks::is_internal(auto_repair))
-                .set_is_user_task(tasks::is_user_task(!auto_repair))
+                .set_is_internal(tasks::is_internal(auto_repair || restore_repair))
+                .set_is_user_task(tasks::is_user_task(!auto_repair && !restore_repair))
                 .set_workload_fn([metas_size = task_metas.size()] () { return make_ready_future<std::optional<double>>(metas_size); });
     auto task = co_await std::move(task_builder).build([module = _repair_module, id, keyspace_name, table_names, metas = std::move(task_metas), ranges_parallelism, &flush_time, &should_flush_and_flush_failed, &topo_guard, sched_info = std::move(sched_info), flush] (tasks::task_manager::task::impl& self) mutable -> future<> {
         auto& rs = module->get_repair_service();

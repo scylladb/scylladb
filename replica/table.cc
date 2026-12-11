@@ -1003,8 +1003,16 @@ private:
         };
     }
 
+    // Until a restored tablet is repaired, a tombstone may shadow data held by another replica.
+    static bool is_being_restored(const locator::tablet_map& tmap, locator::tablet_id tid) {
+        const auto* trinfo = tmap.get_tablet_transition_info(tid);
+        return trinfo && trinfo->transition == locator::tablet_transition_kind::restore;
+    }
+
     storage_group_ptr allocate_storage_group(const locator::tablet_map& tmap, locator::tablet_id tid, dht::token_range range) const {
         auto cg = make_lw_shared<compaction_group>(_t, tid.value(), std::move(range), make_repair_sstable_classifier_func());
+        // Also on a restart, before any update_effective_replication_map() sweep.
+        cg->set_tombstone_gc_enabled(!is_being_restored(tmap, tid));
         auto sg = make_lw_shared<storage_group>(std::move(cg));
         if (tmap.needs_split()) {
             sg->set_split_mode();
@@ -3986,7 +3994,8 @@ bool has_size_on_leaving (locator::tablet_transition_stage stage) {
         case locator::tablet_transition_stage::rebuild_repair:                          [[fallthrough]];
         case locator::tablet_transition_stage::repair:                                  [[fallthrough]];
         case locator::tablet_transition_stage::end_repair:                              [[fallthrough]];
-        case locator::tablet_transition_stage::restore:
+        case locator::tablet_transition_stage::restore:                                 [[fallthrough]];
+        case locator::tablet_transition_stage::restore_repair:
             return true;
         case locator::tablet_transition_stage::cleanup:                                 [[fallthrough]];
         case locator::tablet_transition_stage::end_migration:
@@ -4012,7 +4021,8 @@ bool has_size_on_pending (locator::tablet_transition_stage stage) {
         case locator::tablet_transition_stage::end_migration:                           [[fallthrough]];
         case locator::tablet_transition_stage::repair:                                  [[fallthrough]];
         case locator::tablet_transition_stage::end_repair:                              [[fallthrough]];
-        case locator::tablet_transition_stage::restore:
+        case locator::tablet_transition_stage::restore:                                 [[fallthrough]];
+        case locator::tablet_transition_stage::restore_repair:
             return true;
     }
 }
@@ -4360,7 +4370,7 @@ void tablet_storage_group_manager::update_effective_replication_map(
         const locator::tablet_id tid = static_cast<locator::tablet_id>(group_id);
         const locator::tablet_info& tinfo = new_tablet_map->get_tablet_info(tid);
         const bool is_pending_replica = !std::ranges::contains(tinfo.replicas, this_replica);
-        const bool tombstone_gc_enabled = !is_pending_replica;
+        const bool tombstone_gc_enabled = !is_pending_replica && !is_being_restored(*new_tablet_map, tid);
 
         // construct a counter id for use in local counter updates.
         // there is a single replica in a rack, so we can reuse a single counter id for all replicas
