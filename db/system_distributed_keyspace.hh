@@ -22,6 +22,7 @@
 #include <seastar/util/bool_class.hh>
 
 #include <optional>
+#include <set>
 #include <unordered_map>
 
 namespace cql3 {
@@ -90,16 +91,16 @@ public:
      * considered garbage which will get cleaned up. */
     static constexpr auto SNAPSHOT_ATTEMPTS = "snapshot_attempts";
 
-    /* This table is used by the Alternator export to S3 code to store the metadata of each
-     * export, keyed by its ARN. The node driving an export writes its progress here, and
-     * DescribeExport/ListExports read from it. */
+    /* No longer used and no longer created: Alternator exports to S3 keep their state in group0
+     * (system.alternator_exports and system.alternator_export_client_tokens). 2026.4 created these
+     * tables, but never wrote them. */
     static constexpr auto ALTERNATOR_EXPORT_TO_S3_EXPORTS = "alternator_export_to_s3_exports";
-
-    /* This table is used by the Alternator export to S3 code to make ExportTableToPointInTime
-     * idempotent: it maps the client token of a request to the export which that request
-     * created. The node accepting a request writes the token here and later looks it up to
-     * detect a repeated request. */
     static constexpr auto ALTERNATOR_EXPORT_TO_S3_CLIENT_TOKENS = "alternator_export_to_s3_client_tokens";
+
+    /* The data files of the Alternator exports to S3 in progress: one row for each data file that
+     * a conversion of a tablet uploaded. The finalization of the export writes the manifests from
+     * these rows, and deletes them. */
+    static constexpr auto ALTERNATOR_EXPORT_FILES = "alternator_export_files";
 
     /* This table is used by the Alternator import from S3 code to store the metadata of each
      * import, keyed by its ARN. The node driving an import writes its progress here, and
@@ -160,12 +161,19 @@ private:
     future<> create_tables(std::vector<schema_ptr> tables);
 };
 
+// The system_distributed keyspace has RF=3, so a cluster of one node cannot reach QUORUM there. In a
+// cluster with one token owner, QUORUM and LOCAL_QUORUM become ONE. Other levels stay as they are.
+db::consistency_level effective_cl(cql3::query_processor& qp, db::consistency_level cl);
+
 // Restore uses a TTL to expire rows, cluster snapshots/backups don't anymore, they rely on specific
 // cleanup mechanisms and/or the operator issued cluster clearsnapshot operation, they pass a TTL of 0.
 inline constexpr int32_t snapshot_table_ttl_seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days(3)).count();
 
 class snapshot_table_helper {
     cql3::query_processor& _qp;
+    db::consistency_level effective_cl(db::consistency_level cl) const {
+        return db::effective_cl(_qp, cl);
+    }
 public:
     snapshot_table_helper(cql3::query_processor&);
 
@@ -276,6 +284,12 @@ public:
             db::consistency_level cl = db::consistency_level::QUORUM);
     future<> delete_snapshot_attempt(std::string_view tag, utils::UUID attempt,
             db::consistency_level cl = db::consistency_level::QUORUM);
+    /* Deletes all catalog rows of the cluster snapshot `tag` of one table in one datacenter: the
+     * SSTables, tablets, nodes, schema and remote locations of each attempt of the tag, the
+     * attempts and the snapshot row. Only for a snapshot that holds no other table and no other
+     * datacenter, such as the snapshot of an Alternator export to S3. */
+    future<> delete_snapshot(std::string_view tag, std::string_view ks, std::string_view table, std::string_view dc,
+            db::consistency_level cl = db::consistency_level::QUORUM);
     /* Returns the name of the snapshot attempt as written in the catalog tables, i.e. "{tag}/{attempt}"
        or nullopt when none is committed.*/
     future<std::optional<sstring>> find_committed_snapshot_name(std::string_view tag,
@@ -338,6 +352,10 @@ public:
         , std::span<const snapshot_node_entry> nodes
         , db::consistency_level cl = db::consistency_level::QUORUM
     );
+
+    // The racks of the nodes in `datacenter` that hold rows of the snapshot attempt `snapshot_name`.
+    future<std::set<sstring>> get_snapshot_racks(std::string_view snapshot_name, std::string_view datacenter,
+            db::consistency_level cl = db::consistency_level::QUORUM);
 
     /**
      * Get all nodes in snapshot for a given datacenter and optionally rack

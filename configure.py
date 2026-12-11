@@ -1561,6 +1561,7 @@ alternator = [
        'alternator/ttl.cc',
        'alternator/http_compression.cc',
        'alternator/export.cc',
+       'alternator/export_service.cc',
        'alternator/import.cc'
 ]
 
@@ -1576,6 +1577,7 @@ idls = ['idl/gossip_digest.idl.hh',
         'idl/reconcilable_result.idl.hh',
         'idl/streaming.idl.hh',
         'idl/sstables_loader.idl.hh',
+        'idl/alternator_export.idl.hh',
         'idl/paging_state.idl.hh',
         'idl/frozen_schema.idl.hh',
         'idl/repair.idl.hh',

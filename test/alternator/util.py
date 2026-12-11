@@ -4,6 +4,8 @@
 
 # Various utility functions which are useful for multiple tests
 
+import base64
+import gzip
 import string
 import random
 import collections
@@ -646,3 +648,40 @@ def new_dynamodb(dynamodb, role, key):
         yield ret
     finally:
         ret.meta.client.close()
+
+
+# The id of an export, the last part of its ARN.
+def export_id_of(export_arn):
+    return export_arn.split('/export/')[1]
+
+
+# Reads the items of a COMPLETED export through its manifests, and returns them as Python values.
+# Also checks that data/ holds exactly the data files that manifest-files.json lists.
+def read_exported_items(s3, bucket, desc):
+    summary = json.loads(s3.get_object(Bucket=bucket, Key=desc['ExportManifest'])['Body'].read())
+    manifest_files = s3.get_object(Bucket=bucket, Key=summary['manifestFilesS3Key'])['Body'].read()
+    files = [json.loads(line) for line in manifest_files.decode().splitlines()]
+    data_prefix = desc['ExportManifest'].rsplit('/', 1)[0] + '/data/'
+    listed = [o['Key'] for o in s3.list_objects_v2(Bucket=bucket, Prefix=data_prefix).get('Contents', [])]
+    assert sorted(listed) == sorted(f['dataFileS3Key'] for f in files)
+    deserializer = boto3.dynamodb.types.TypeDeserializer()
+    # The data files have binary values in base64, as the DynamoDB API does. The deserializer
+    # expects them decoded.
+    def decode_binary(value):
+        if 'B' in value:
+            return {'B': base64.b64decode(value['B'])}
+        if 'BS' in value:
+            return {'BS': [base64.b64decode(b) for b in value['BS']]}
+        if 'L' in value:
+            return {'L': [decode_binary(v) for v in value['L']]}
+        if 'M' in value:
+            return {'M': {k: decode_binary(v) for k, v in value['M'].items()}}
+        return value
+    items = []
+    for f in files:
+        data = gzip.decompress(s3.get_object(Bucket=bucket, Key=f['dataFileS3Key'])['Body'].read())
+        lines = data.decode().splitlines()
+        assert len(lines) == f['itemCount']
+        items += [{k: deserializer.deserialize(decode_binary(v)) for k, v in json.loads(line)['Item'].items()} for line in lines]
+    assert len(items) == desc['ItemCount']
+    return items

@@ -70,6 +70,10 @@ inline constexpr std::string_view repair_hints_batchlog_flush_timeout_in_seconds
 inline constexpr std::string_view max_type_nesting = "max_type_nesting";
 inline constexpr std::string_view lsa_background_reclaim_goal_in_mb = "lsa_background_reclaim_goal_in_mb";
 inline constexpr std::string_view tablet_repair_max_shards_percent = "tablet_repair_max_shards_percent";
+inline constexpr std::string_view alternator_export_backup_bucket = "alternator_export_backup_bucket";
+inline constexpr std::string_view alternator_export_backup_prefix = "alternator_export_backup_prefix";
+inline constexpr std::string_view alternator_export_keep_backup = "alternator_export_keep_backup";
+inline constexpr std::string_view alternator_max_concurrent_exports = "alternator_max_concurrent_exports";
 
 }
 

@@ -243,6 +243,12 @@ future<> release_object_storage_snapshot_ref(object_storage_client& client,
         const data_dictionary::storage_options::object_storage& os,
         std::string_view tag, const entry_descriptor& desc);
 
+// Releases the backup reference of an sstable, as release_object_storage_snapshot_ref() releases a
+// snapshot reference.
+future<> release_object_storage_backup_ref(object_storage_client& client,
+        const data_dictionary::storage_options::object_storage& os,
+        std::string_view backup_id, const entry_descriptor& desc);
+
 // Deletes the component objects of one sstable, forgiving missing objects.
 // TOC goes last, so a crash mid-way leaves the sstable discoverable.
 // `components` must not contain the TOC.

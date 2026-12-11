@@ -339,8 +339,8 @@ future<> client::authorize(http::request& req) {
     req._headers["Authorization"] = seastar::format("AWS4-HMAC-SHA256 Credential={}/{}/{}/s3/aws4_request,SignedHeaders={},Signature={}", _credentials.access_key_id, time_point_st, _cfg->region, signed_headers_list, sig);
 }
 
-static future<semaphore_units<>> claim_unit(semaphore& sem, seastar::abort_source* as) {
-    return as ? get_units(sem, 1, *as) : get_units(sem, 1);
+static future<semaphore_units<>> claim_unit(semaphore& sem, seastar::abort_source* as, size_t units = 1) {
+    return as ? get_units(sem, units, *as) : get_units(sem, units);
 }
 
 client::group_client::group_client(std::unique_ptr<http::connection_factory> f, unsigned max_conn) : http(std::move(f), max_conn), max_connections(max_conn) {
@@ -533,7 +533,7 @@ client::group_client& client::find_or_create_client_slow() {
         default:
             error_code = EIO;
         }
-        throw storage_io_error{error_code, format("S3 request failed. Code: {}. Reason: {}", e.error().get_error_type(), e.what())};
+        throw storage_io_error{error_code, format("S3 request failed. Code: {}. Reason: {}", e.error().get_error_type(), e.what()), std::current_exception()};
     } catch (const httpd::unexpected_status_error& e) {
         auto status = e.status();
 
@@ -1555,7 +1555,10 @@ future<> client::multipart_upload::upload_part(memory_data_sink_buffers bufs) {
         co_await start_upload();
     }
 
-    auto mpu = co_await claim_unit(_client->_mpus_sem, _as);
+    // A part in flight keeps its data in memory. It takes one unit for each minimum_part_size that it
+    // holds, so a larger part size does not let more data wait in memory.
+    const auto units = std::clamp<size_t>(bufs.size() / minimum_part_size, 1, max_client_mpu_in_flight);
+    auto mpu = co_await claim_unit(_client->_mpus_sem, _as, units);
 
     unsigned part_number = _part_etags.size();
     _part_etags.emplace_back();
@@ -1789,16 +1792,20 @@ future<> client::upload_sink_base::close() {
 class client::upload_sink final : public client::upload_sink_base {
     memory_data_sink_buffers _bufs;
     uint64_t _size_flushed = 0;
+    // The sink uploads a part when it holds at least this many bytes.
+    size_t _part_size = minimum_part_size;
     future<> maybe_flush() {
-        if (_bufs.size() >= minimum_part_size) {
+        if (_bufs.size() >= _part_size) {
             _size_flushed += _bufs.size();
             co_await upload_part(std::move(_bufs));
         }
     }
 
 public:
-    upload_sink(shared_ptr<client> cln, sstring object_name, object_metadata metadata = {}, std::optional<tag> tag = {}, seastar::abort_source* as = nullptr)
+    upload_sink(shared_ptr<client> cln, sstring object_name, object_metadata metadata = {}, std::optional<tag> tag = {}, seastar::abort_source* as = nullptr,
+            size_t part_size = minimum_part_size)
         : upload_sink_base(std::move(cln), std::move(object_name), std::move(metadata), std::move(tag), as)
+        , _part_size(std::clamp(part_size, minimum_part_size, maximum_part_size))
     {}
 
     // True while nothing has been written into the sink, so it has no object to
@@ -2008,8 +2015,10 @@ data_sink client::make_upload_sink(sstring object_name, object_metadata metadata
     return data_sink(std::make_unique<upload_sink>(shared_from_this(), std::move(object_name), std::move(metadata), std::nullopt, as));
 }
 
-std::pair<data_sink, future<sstring>> client::make_upload_sink_and_get_etag(sstring object_name, object_metadata metadata, seastar::abort_source* as) {
-    auto sink = std::make_unique<upload_sink>(shared_from_this(), std::move(object_name), std::move(metadata), std::nullopt, as);
+std::pair<data_sink, future<sstring>> client::make_upload_sink_and_get_etag(sstring object_name, object_metadata metadata, seastar::abort_source* as,
+        std::optional<size_t> part_size) {
+    auto sink = std::make_unique<upload_sink>(shared_from_this(), std::move(object_name), std::move(metadata), std::nullopt, as,
+            part_size.value_or(minimum_part_size));
     auto etag = sink->get_etag();
     return {data_sink(std::move(sink)), std::move(etag)};
 }

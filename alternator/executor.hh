@@ -83,6 +83,7 @@ namespace alternator {
 
 enum class table_status;
 class rmw_operation;
+class export_service;
 class put_or_delete_item;
 
 namespace parsed {
@@ -105,6 +106,7 @@ class executor : public peering_sharded_service<executor> {
     service::migration_manager& _mm;
     db::system_distributed_keyspace& _sdks;
     db::system_keyspace& _system_keyspace;
+    export_service& _export_service;
     cdc::metadata& _cdc_metadata;
     vector_search::vector_store_client& _vsc;
     utils::updateable_value<bool> _enforce_authorization;
@@ -155,6 +157,7 @@ public:
              service::migration_manager& mm,
              db::system_distributed_keyspace& sdks,
              db::system_keyspace& system_keyspace,
+             export_service& export_service,
              cdc::metadata& cdc_metadata,
              vector_search::vector_store_client& vsc,
              smp_service_group ssg,

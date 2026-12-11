@@ -33,6 +33,7 @@
 #include "mutation/async_utils.hh"
 #include "query/query_result_merger.hh"
 #include <seastar/core/do_with.hh>
+#include <seastar/core/seastar.hh>
 #include "message/messaging_service.hh"
 #include "gms/gossiper.hh"
 #include <seastar/core/future-util.hh>
@@ -42,6 +43,7 @@
 #include "db/hints/manager.hh"
 #include "db/system_keyspace.hh"
 #include "db/system_distributed_keyspace.hh"
+#include "db/snapshot_types.hh"
 #include "exceptions/exceptions.hh"
 #include <boost/intrusive/list.hpp>
 #include "utils/assert.hh"
@@ -308,6 +310,7 @@ public:
         ser::storage_proxy_rpc_verbs::register_truncate(&_ms, std::bind_front(&remote::handle_truncate, this));
         ser::storage_proxy_rpc_verbs::register_truncate_with_tablets(&_ms, std::bind_front(&remote::handle_truncate_with_tablets, this));
         ser::storage_proxy_rpc_verbs::register_snapshot_with_tablets(&_ms, std::bind_front(&remote::handle_snapshot_with_tablets, this));
+        ser::storage_proxy_rpc_verbs::register_check_snapshot_disk_space(&_ms, std::bind_front(&remote::handle_check_snapshot_disk_space, this));
         // Register PAXOS verb handlers
         ser::storage_proxy_rpc_verbs::register_paxos_prepare(&_ms, std::bind_front(&remote::handle_paxos_prepare, this));
         ser::storage_proxy_rpc_verbs::register_paxos_accept(&_ms, std::bind_front(&remote::handle_paxos_accept, this));
@@ -1069,6 +1072,51 @@ private:
         });
     }
 
+    // Checks that this node has the free disk space for its part of the snapshot `tag` of the
+    // tables `ids`. While compaction replaces SSTables, the snapshot can hold all SSTables of
+    // these tables on this node, also the SSTables that the flush of the snapshot writes. Thus
+    // the used space of the disk, plus the size of these SSTables and of the memtables of these
+    // tables, must stay below critical_disk_utilization_level. Returns why the check failed, or
+    // nothing if it passed.
+    future<std::optional<sstring>> handle_check_snapshot_disk_space(utils::chunked_vector<table_id> ids, sstring tag) {
+        // The size of the SSTables and of the memtables of the tables on all shards of this node,
+        // in bytes. A memtable uses more memory than its SSTable uses disk space, so the estimate
+        // has a margin. A table in object storage keeps its SSTables there, also those that the
+        // flush of the snapshot writes, so it needs no local disk space.
+        const uint64_t needed = co_await _sp._db.map_reduce0([&ids] (replica::database& db) {
+            uint64_t size = 0;
+            for (const auto& id : ids) {
+                if (auto table = db.get_tables_metadata().get_table_if_exists(id); table && !table->get_storage_options().is_object_storage_type()) {
+                    size += table->live_disk_space_used().on_disk + table->occupancy().used_space();
+                }
+            }
+            return size;
+        }, uint64_t(0), std::plus<uint64_t>());
+        const auto& cfg = _sp.local_db().get_config();
+        const auto& dirs = cfg.data_file_directories();
+        if (dirs.empty()) {
+            co_return std::nullopt;
+        }
+        // The same disk as utils::disk_space_monitor measures, with the same capacity override.
+        auto space = co_await seastar::file_system_space(dirs.front());
+        if (const uint64_t capacity_override = cfg.data_file_capacity()) {
+            const uint64_t not_available = space.capacity - space.available;
+            space.capacity = capacity_override;
+            space.available = capacity_override - std::min(not_available, capacity_override);
+        }
+        const float level = std::clamp(cfg.critical_disk_utilization_level(), 0.0f, 1.0f);
+        // The bytes that this node can use before it reaches critical_disk_utilization_level.
+        const uint64_t used = space.capacity - space.available;
+        const uint64_t limit = uint64_t(double(space.capacity) * level);
+        const uint64_t room = limit > used ? limit - used : 0;
+        if (needed < room) {
+            co_return std::nullopt;
+        }
+        const auto me = _sp.get_token_metadata_ptr()->get_topology().my_host_id();
+        co_return fmt::format("{} for snapshot '{}' on node {}: the snapshot needs up to {} bytes, and the node has {} bytes "
+                "below critical_disk_utilization_level ({})", db::snapshot_disk_space_error, tag, me, needed, room, level);
+    }
+
     future<foreign_ptr<std::unique_ptr<service::paxos::prepare_response>>>
     handle_paxos_prepare(
             const rpc::client_info& cinfo, rpc::opt_time_point timeout,
@@ -1334,7 +1382,8 @@ private:
                 if (global_request == global_topology_request::snapshot_tables) {
                     const std::optional<topology::transition_state>& tstate = _topology_state_machine._topology.tstate;
                     if (!tstate || *tstate != topology::transition_state::snapshot_tables) {
-                        return entry.snapshot_table_ids == ids && entry.snapshot_tag == tag;
+                        return entry.snapshot_table_ids == ids && entry.snapshot_tag == tag && entry.snapshot_dc == opts.dc
+                                && entry.snapshot_check_disk_space == opts.check_disk_space;
                     }
                 }
                 return false;
@@ -1345,6 +1394,12 @@ private:
                          .set("start_time", db_clock::now());
                 if (opts.expires_at) {
                     trbuilder.set("snapshot_expiry", db_clock::from_time_t(gc_clock::to_time_t(*opts.expires_at)));
+                }
+                if (opts.dc) {
+                    trbuilder.set("snapshot_dc", *opts.dc);
+                }
+                if (opts.check_disk_space) {
+                    trbuilder.set("snapshot_check_disk_space", true);
                 }
                 slogger.info("Creating SNAPSHOT global topology request for tables {}", ks_cf_names);
                 return global_topology_request::snapshot_tables;
@@ -7477,6 +7532,12 @@ future<> storage_proxy::truncate_blocking(sstring keyspace, sstring cfname, std:
 future<> storage_proxy::snapshot_keyspace(std::unordered_multimap<sstring, sstring> ks_tables, sstring tag, const db::snapshot_options& opts) {
     if (!features().snapshot_as_topology_operation) {
         throw std::runtime_error("Cannot do cluster wide snapshot. Feature 'snapshot_as_topology_operation' is not available in cluster");
+    }
+    if (opts.dc && !features().snapshot_of_one_dc) {
+        throw std::runtime_error("Cannot take a cluster snapshot of one datacenter. Feature 'SNAPSHOT_OF_ONE_DC' is not available in cluster");
+    }
+    if (opts.check_disk_space && !features().snapshot_disk_space_check) {
+        throw std::runtime_error("Cannot check the disk space before a cluster snapshot. Feature 'SNAPSHOT_DISK_SPACE_CHECK' is not available in cluster");
     }
 
     for (auto& [ksname, _] : ks_tables) {

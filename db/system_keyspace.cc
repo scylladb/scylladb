@@ -141,6 +141,8 @@ namespace {
                 system_keyspace::VIEW_BUILDING_TASKS,
                 system_keyspace::CLIENT_ROUTES,
                 system_keyspace::REPAIR_TASKS,
+                system_keyspace::ALTERNATOR_EXPORTS,
+                system_keyspace::ALTERNATOR_EXPORT_CLIENT_TOKENS,
             };
             if (builder.ks_name() == system_keyspace::NAME && tables.contains(builder.cf_name())) {
                 builder.set_is_group0_table();
@@ -346,6 +348,8 @@ schema_ptr system_keyspace::topology_requests() {
             .with_column("snapshot_expiry", timestamp_type)
             .with_column("snapshot_skip_flush", boolean_type)
             .with_column("snapshot_attempt", uuid_type)
+            .with_column("snapshot_dc", utf8_type)
+            .with_column("snapshot_check_disk_space", boolean_type)
             .with_column("finalize_migration_ks_name", utf8_type)
             .with_column("prepare_migration_ks_name", utf8_type)
             .with_column("prepare_migration_tables", map_type_impl::get_instance(uuid_type, long_type, false))
@@ -470,6 +474,54 @@ schema_ptr system_keyspace::repair_history() {
             .with_column("keyspace_name", utf8_type, column_kind::static_column)
             .with_column("table_name", utf8_type, column_kind::static_column)
             .set_comment("Record repair history")
+            .with_hash_version()
+            .build();
+    }();
+    return schema;
+}
+
+schema_ptr system_keyspace::alternator_exports() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, ALTERNATOR_EXPORTS);
+        // The columns are described by system_keyspace::alternator_export_entry.
+        return schema_builder(this_smp_shard_count(), NAME, ALTERNATOR_EXPORTS, std::optional(id))
+            .with_column("export_id", timeuuid_type, column_kind::partition_key)
+            .with_column("export_arn", utf8_type)
+            .with_column("client_token", utf8_type)
+            .with_column("request", utf8_type)
+            .with_column("table_id", uuid_type)
+            .with_column("dc", utf8_type)
+            .with_column("export_status", utf8_type)
+            .with_column("phase", utf8_type)
+            .with_column("coordinator", uuid_type)
+            .with_column("coordinator_generation", int32_type)
+            .with_column("backup_bucket", utf8_type)
+            .with_column("backup_prefix", utf8_type)
+            .with_column("backup_endpoint", utf8_type)
+            .with_column("tablet_count", int32_type)
+            .with_column("export_time", timestamp_type)
+            .with_column("accepted_at", timestamp_type)
+            .with_column("completed_at", timestamp_type)
+            .with_column("export_manifest", utf8_type)
+            .with_column("item_count", long_type)
+            .with_column("billed_size_bytes", long_type)
+            .with_column("failure_code", utf8_type)
+            .with_column("failure_message", utf8_type)
+            .set_comment("Alternator exports to S3")
+            .with_hash_version()
+            .build();
+    }();
+    return schema;
+}
+
+schema_ptr system_keyspace::alternator_export_client_tokens() {
+    static thread_local auto schema = [] {
+        auto id = generate_legacy_id(NAME, ALTERNATOR_EXPORT_CLIENT_TOKENS);
+        return schema_builder(this_smp_shard_count(), NAME, ALTERNATOR_EXPORT_CLIENT_TOKENS, std::optional(id))
+            .with_column("client_token", utf8_type, column_kind::partition_key)
+            .with_column("export_id", timeuuid_type)
+            .with_column("request", utf8_type)
+            .set_comment("ClientTokens of Alternator exports to S3")
             .with_hash_version()
             .build();
     }();
@@ -2334,7 +2386,8 @@ std::vector<schema_ptr> system_keyspace::all_tables(const db::config& cfg) {
                     cdc_local(),
                     raft(), raft_snapshots(), raft_snapshot_config(), group0_history(), discovery(),
                     topology(), cdc_generations_v3(), topology_requests(), service_levels_v2(), view_build_status_v2(),
-                    dicts(), view_building_tasks(), client_routes(), cdc_streams_state(), cdc_streams_history()
+                    dicts(), view_building_tasks(), client_routes(), cdc_streams_state(), cdc_streams_history(),
+                    alternator_exports(), alternator_export_client_tokens()
     });
 
     r.insert(r.end(), {tablets()});
@@ -2583,6 +2636,117 @@ future<mutation> system_keyspace::get_update_repair_task_mutation(const repair_t
         on_internal_error(slogger, fmt::format("expected 1 mutation got {}", muts.size()));
     }
     co_return std::move(muts[0]);
+}
+
+// The TTL of a group0 row of an Alternator export which expires at `expiry`. A TTL of 0 means
+// no expiry, so the shortest TTL is 1 second.
+static int32_t alternator_export_ttl_until(db_clock::time_point expiry) {
+    auto left = std::chrono::duration_cast<std::chrono::seconds>(expiry - db_clock::now()).count();
+    return int32_t(std::clamp<int64_t>(left, 1, max_ttl.count()));
+}
+
+// How long an export is described after it was accepted. DynamoDB keeps exports for 90 days.
+static constexpr auto alternator_export_retention = std::chrono::days(90);
+
+future<mutation> system_keyspace::make_alternator_export_mutation(const alternator_export_entry& e, api::timestamp_type ts) {
+    static const sstring req = format("INSERT INTO system.{} (export_id, export_arn, client_token, request, table_id, dc, export_status, phase, "
+            "coordinator, coordinator_generation, backup_bucket, backup_prefix, backup_endpoint, tablet_count, export_time, accepted_at, "
+            "completed_at, export_manifest, item_count, billed_size_bytes, failure_code, failure_message) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) USING TTL ?", ALTERNATOR_EXPORTS);
+    const auto coordinator = e.coordinator.transform([] (locator::host_id id) { return id.uuid(); });
+    auto muts = co_await _qp.get_mutations_internal(req, internal_system_query_state(), ts, {
+            e.export_id, e.export_arn, e.client_token, e.request, e.table_id.uuid(), e.dc, e.export_status, e.phase,
+            data_value(coordinator), e.coordinator_generation, e.backup_bucket, e.backup_prefix, e.backup_endpoint, data_value(e.tablet_count),
+            e.export_time, e.accepted_at, data_value(e.completed_at), data_value(e.export_manifest), data_value(e.item_count),
+            data_value(e.billed_size_bytes), data_value(e.failure_code), data_value(e.failure_message),
+            alternator_export_ttl_until(e.accepted_at + alternator_export_retention)});
+    if (muts.size() != 1) {
+        on_internal_error(slogger, fmt::format("expected 1 mutation got {}", muts.size()));
+    }
+    co_return std::move(muts[0]);
+}
+
+// The statement that writes an export row writes all of its columns, so a row without one of the
+// columns below is only the rest of an expired row.
+static bool is_complete_alternator_export_row(const cql3::untyped_result_set_row& row) {
+    return std::ranges::all_of(std::array{"export_arn", "client_token", "request", "table_id", "dc", "export_status", "phase",
+            "coordinator_generation", "backup_bucket", "backup_prefix", "backup_endpoint", "export_time", "accepted_at"},
+            [&] (const char* column) { return row.has(column); });
+}
+
+static system_keyspace::alternator_export_entry alternator_export_entry_from_row(const cql3::untyped_result_set_row& row) {
+    return system_keyspace::alternator_export_entry{
+        .export_id = row.get_as<utils::UUID>("export_id"),
+        .export_arn = row.get_as<sstring>("export_arn"),
+        .client_token = row.get_as<sstring>("client_token"),
+        .request = row.get_as<sstring>("request"),
+        .table_id = ::table_id(row.get_as<utils::UUID>("table_id")),
+        .dc = row.get_as<sstring>("dc"),
+        .export_status = row.get_as<sstring>("export_status"),
+        .phase = row.get_as<sstring>("phase"),
+        .coordinator = row.get_opt<utils::UUID>("coordinator").transform([] (utils::UUID id) { return locator::host_id(id); }),
+        .coordinator_generation = row.get_as<int32_t>("coordinator_generation"),
+        .backup_bucket = row.get_as<sstring>("backup_bucket"),
+        .backup_prefix = row.get_as<sstring>("backup_prefix"),
+        .backup_endpoint = row.get_as<sstring>("backup_endpoint"),
+        .tablet_count = row.get_opt<int32_t>("tablet_count"),
+        .export_time = row.get_as<db_clock::time_point>("export_time"),
+        .accepted_at = row.get_as<db_clock::time_point>("accepted_at"),
+        .completed_at = row.get_opt<db_clock::time_point>("completed_at"),
+        .export_manifest = row.get_opt<sstring>("export_manifest"),
+        .item_count = row.get_opt<int64_t>("item_count"),
+        .billed_size_bytes = row.get_opt<int64_t>("billed_size_bytes"),
+        .failure_code = row.get_opt<sstring>("failure_code"),
+        .failure_message = row.get_opt<sstring>("failure_message"),
+    };
+}
+
+future<std::optional<system_keyspace::alternator_export_entry>> system_keyspace::get_alternator_export(utils::UUID export_id) {
+    static const sstring req = format("SELECT * FROM system.{} WHERE export_id = ?", ALTERNATOR_EXPORTS);
+    auto rs = co_await execute_cql(req, export_id);
+    if (rs->empty() || !is_complete_alternator_export_row(rs->one())) {
+        co_return std::nullopt;
+    }
+    co_return alternator_export_entry_from_row(rs->one());
+}
+
+future<utils::chunked_vector<system_keyspace::alternator_export_entry>> system_keyspace::get_alternator_exports() {
+    static const sstring req = format("SELECT * FROM system.{}", ALTERNATOR_EXPORTS);
+    utils::chunked_vector<alternator_export_entry> ret;
+    co_await _qp.query_internal(req, db::consistency_level::ONE, {}, cql3::query_processor::default_internal_page_size,
+            [&ret] (const cql3::untyped_result_set::row& row) -> future<stop_iteration> {
+        if (is_complete_alternator_export_row(row)) {
+            ret.push_back(alternator_export_entry_from_row(row));
+        }
+        co_return stop_iteration::no;
+    });
+    co_return ret;
+}
+
+future<mutation> system_keyspace::make_alternator_export_client_token_mutation(const alternator_export_entry& e,
+        db_clock::time_point expiry, api::timestamp_type ts) {
+    static const sstring req = format("INSERT INTO system.{} (client_token, export_id, request) VALUES (?, ?, ?) USING TTL ?",
+            ALTERNATOR_EXPORT_CLIENT_TOKENS);
+    auto muts = co_await _qp.get_mutations_internal(req, internal_system_query_state(), ts,
+            {e.client_token, e.export_id, e.request, alternator_export_ttl_until(expiry)});
+    if (muts.size() != 1) {
+        on_internal_error(slogger, fmt::format("expected 1 mutation got {}", muts.size()));
+    }
+    co_return std::move(muts[0]);
+}
+
+future<std::optional<system_keyspace::alternator_export_client_token_entry>> system_keyspace::get_alternator_export_client_token(const sstring& client_token) {
+    static const sstring req = format("SELECT * FROM system.{} WHERE client_token = ?", ALTERNATOR_EXPORT_CLIENT_TOKENS);
+    auto rs = co_await execute_cql(req, client_token);
+    if (rs->empty() || !rs->one().has("export_id") || !rs->one().has("request")) {
+        co_return std::nullopt;
+    }
+    auto& row = rs->one();
+    co_return alternator_export_client_token_entry{
+        .client_token = row.get_as<sstring>("client_token"),
+        .export_id = row.get_as<utils::UUID>("export_id"),
+        .request = row.get_as<sstring>("request"),
+    };
 }
 
 future<> system_keyspace::get_repair_task(tasks::task_id task_uuid, repair_task_consumer f) {
@@ -3796,6 +3960,10 @@ system_keyspace::topology_requests_entry system_keyspace::topology_request_row_t
         if (row.has("snapshot_attempt")) {
             entry.snapshot_attempt = row.get_as<utils::UUID>("snapshot_attempt");
         }
+        if (row.has("snapshot_dc")) {
+            entry.snapshot_dc = row.get_as<sstring>("snapshot_dc");
+        }
+        entry.snapshot_check_disk_space = row.has("snapshot_check_disk_space") && row.get_as<bool>("snapshot_check_disk_space");
     }
     if (row.has("finalize_migration_ks_name")) {
         entry.finalize_migration_ks_name = row.get_as<sstring>("finalize_migration_ks_name");

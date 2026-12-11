@@ -811,13 +811,14 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_jumbo_sink_piece_failure_s3) {
 
 // Uploads object_size bytes through a plain sink and requires the entity tag the
 // sink reports to be non-empty and equal to the one get_object_info() returns.
-void do_test_client_upload_sink_etag(const client_maker_function& client_maker, size_t object_size) {
+// With `part_size`, the sink uses it as its part size.
+void do_test_client_upload_sink_etag(const client_maker_function& client_maker, size_t object_size, std::optional<size_t> part_size = {}) {
     s3_test_fixture guard(client_maker);
     auto cln = guard.client();
     const auto name = guard.object_path(fmt::format("testetag{}object", object_size));
 
     testlog.info("Upload object of {} bytes\n", object_size);
-    auto [sink, etag_f] = cln->make_upload_sink_and_get_etag(name);
+    auto [sink, etag_f] = cln->make_upload_sink_and_get_etag(name, s3::object_metadata{}, nullptr, part_size);
     auto out = output_stream<char>(std::move(sink));
     auto close = seastar::deferred_close(out);
 
@@ -832,6 +833,11 @@ void do_test_client_upload_sink_etag(const client_maker_function& client_maker, 
     testlog.info("Reported etag {}\n", etag);
     BOOST_REQUIRE(!etag.empty());
     BOOST_REQUIRE_EQUAL(etag, cln->get_object_info(name).get().etag);
+    if (part_size) {
+        // The entity tag of a multipart upload ends with the number of its parts.
+        const auto parts = (object_size + *part_size - 1) / *part_size;
+        BOOST_REQUIRE(etag.ends_with(fmt::format("-{}\"", parts)));
+    }
 }
 
 // 1000 bytes fit in a single part, so the sink creates the object with a plain PUT.
@@ -847,6 +853,12 @@ SEASTAR_THREAD_TEST_CASE(test_client_upload_sink_etag_empty_object_s3) {
 // More than one part's worth of data makes the sink complete a multipart upload.
 SEASTAR_THREAD_TEST_CASE(test_client_upload_sink_etag_multipart_s3) {
     do_test_client_upload_sink_etag(make_s3_client, s3::minimum_part_size + 1000);
+}
+
+// A sink with a part size above minimum_part_size uploads parts of that size: 2 parts,
+// where the default part size makes 4.
+SEASTAR_THREAD_TEST_CASE(test_client_upload_sink_part_size_s3) {
+    do_test_client_upload_sink_etag(make_s3_client, 3 * s3::minimum_part_size + 1000, 2 * s3::minimum_part_size);
 }
 
 // A sink closed without ever being flushed produces no object, so there is no tag
