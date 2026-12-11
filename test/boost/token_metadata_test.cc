@@ -17,7 +17,11 @@
 #include "test/lib/test_utils.hh"
 #include "locator/token_metadata.hh"
 #include "locator/simple_strategy.hh"
+#include "locator/abstract_replication_strategy.hh"
+#include <seastar/core/sharded.hh>
 #include "locator/everywhere_replication_strategy.hh"
+#include "locator/network_topology_strategy.hh"
+#include "locator/local_strategy.hh"
 #include <fmt/std.h>
 #include "service/topology_state_machine.hh"
 
@@ -474,4 +478,78 @@ SEASTAR_THREAD_TEST_CASE(test_clone_keeps_pending_replicas) {
             BOOST_REQUIRE_EQUAL(reading, erm->get_replicas_for_reading(token));
         }
     }
+}
+
+// The factory clones the replicas of the map offered for reuse, if it has the same
+// replication strategy, and they are the ones that would be calculated.
+SEASTAR_THREAD_TEST_CASE(test_vnode_replicas_reused_for_the_same_strategy) {
+    const auto e1_id = gen_id(1);
+    const auto e2_id = gen_id(2);
+    const auto e3_id = gen_id(3);
+    const auto e4_id = gen_id(4);
+    const auto e5_id = gen_id(5);
+    const std::unordered_map<host_id, endpoint_dc_rack> location = {
+        {e1_id, {"dc1", "r1"}}, {e2_id, {"dc1", "r2"}}, {e3_id, {"dc1", "r1"}}, {e4_id, {"dc2", "r1"}}, {e5_id, {"dc1", "r2"}},
+    };
+
+    semaphore sem(1);
+    shared_token_metadata stm([&] () noexcept { return get_units(sem, 1); },
+            token_metadata::config{topology::config{.this_host_id = e1_id, .local_dc_rack = location.at(e1_id)}});
+    auto stop_stm = deferred_stop(stm);
+    sharded<effective_replication_map_factory> ermf;
+    ermf.start().get();
+    auto stop_ermf = deferred_stop(ermf);
+    auto& factory = ermf.local();
+
+    // The same ring, with e5 bootstrapping, under a new ring version on each call.
+    auto make_tm = [&] {
+        auto tm = stm.make_token_metadata_ptr();
+        tm->invalidate_cached_rings();
+        for (auto [id, token] : {std::pair(e1_id, 1), std::pair(e2_id, 10), std::pair(e3_id, 100), std::pair(e4_id, 1000)}) {
+            tm->update_topology(id, location.at(id), node::state::normal);
+            tm->update_normal_tokens({dht::token::from_int64(token)}, id).get();
+        }
+        tm->update_topology(e5_id, location.at(e5_id), node::state::bootstrapping);
+        tm->add_bootstrap_token(dht::token::from_int64(500), e5_id);
+        tm->set_read_new(token_metadata::read_new_t::yes);
+        dc_rack_fn get_dc_rack_fn = [&] (host_id id) -> std::optional<endpoint_dc_rack> { return location.at(id); };
+        tm->update_topology_change_info(get_dc_rack_fn).get();
+        return tm;
+    };
+
+    const auto tm = make_tm();
+    auto make_rs = [&]<typename Strategy>(std::type_identity<Strategy>, replication_strategy_config_options opts) -> replication_strategy_ptr {
+        return seastar::make_shared<Strategy>(replication_strategy_params(opts, std::nullopt, std::nullopt), &tm->get_topology());
+    };
+    const auto simple = make_rs(std::type_identity<simple_strategy>(), {{"replication_factor", "2"}});
+    const auto nts = make_rs(std::type_identity<network_topology_strategy>(), {{"dc1", "2"}, {"dc2", "1"}});
+    const auto everywhere = make_rs(std::type_identity<everywhere_replication_strategy>(), {});
+
+    auto reuses = [&] (replication_strategy_ptr old_rs, replication_strategy_ptr new_rs) {
+        auto old_erm = factory.create_static_effective_replication_map(old_rs, make_tm()).get();
+        auto new_tm = make_tm();
+        auto before = factory.get_stats().vnode_maps_reused;
+        auto new_erm = factory.create_static_effective_replication_map(new_rs, new_tm, old_erm).get();
+        BOOST_REQUIRE_EQUAL(&new_erm->get_token_metadata(), new_tm.get());
+        if (auto* vnode_erm = new_erm->maybe_as_vnode_effective_replication_map()) {
+            auto calculated = calculate_vnode_effective_replication_map(new_rs, new_tm).get();
+            BOOST_REQUIRE(vnode_erm->get_dirty_endpoints() == calculated->maybe_as_vnode_effective_replication_map()->get_dirty_endpoints());
+            BOOST_REQUIRE_EQUAL(new_erm->get_replication_factor(), calculated->get_replication_factor());
+            // One token in each range of the current and of the target ring.
+            for (int64_t t : {1, 10, 100, 500, 1000, 1001}) {
+                auto token = dht::token::from_int64(t);
+                BOOST_REQUIRE_EQUAL(new_erm->get_natural_replicas(token), calculated->get_natural_replicas(token));
+                BOOST_REQUIRE_EQUAL(new_erm->get_pending_replicas(token), calculated->get_pending_replicas(token));
+                BOOST_REQUIRE_EQUAL(new_erm->get_replicas_for_reading(token), calculated->get_replicas_for_reading(token));
+            }
+        }
+        return factory.get_stats().vnode_maps_reused > before;
+    };
+
+    for (const auto& rs : {simple, nts, everywhere}) {
+        BOOST_REQUIRE(reuses(rs, rs));
+    }
+    BOOST_REQUIRE(!reuses(simple, make_rs(std::type_identity<simple_strategy>(), {{"replication_factor", "3"}})));
+    BOOST_REQUIRE(!reuses(simple, everywhere));
+    BOOST_REQUIRE(!reuses(simple, make_rs(std::type_identity<local_strategy>(), {})));
 }
