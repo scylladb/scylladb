@@ -54,6 +54,7 @@
 #include "db/batchlog_manager.hh"
 #include "db/cluster_config_db_config_bridge.hh"
 #include "db/cluster_config_manager.hh"
+#include "db/cluster_config_registry.hh"
 #include "schema/schema_builder.hh"
 #include "schema/compression_initializer.hh"
 #include "schema/speculative_retry_initializer.hh"
@@ -178,6 +179,7 @@ private:
     sharded<db::batchlog_manager> _batchlog_manager;
     sharded<db::cluster_config_manager> _cluster_config_manager;
     sharded<db::cluster_config_db_config_bridge> _cluster_config_db_config_bridge;
+    sharded<db::cluster_config_manager::config_callback_registration> _aggregated_metrics_callbacks;
     sharded<gms::gossiper> _gossiper;
     sharded<service::raft_group_registry> _group0_registry;
     sharded<db::system_keyspace> _sys_ks;
@@ -190,6 +192,7 @@ private:
     sharded<db::raft_commitlog_replay_buffer> _raft_replay_buffer;
     sharded<service::strong_consistency::raft_resize_tracker> _raft_resize_tracker;
     sharded<service::strong_consistency::groups_manager> _groups_manager;
+    sharded<db::cluster_config_manager::config_callback_registration> _sc_aggregated_metrics_callbacks;
     sharded<service::strong_consistency::coordinator> _sc_coordinator;
     sharded<service::storage_service> _ss;
     sharded<locator::shared_token_metadata> _token_metadata;
@@ -850,6 +853,11 @@ private:
                 _cluster_config_db_config_bridge.stop().get();
             });
 
+            db::plug_aggregated_metrics(_db, _cluster_config_manager, _aggregated_metrics_callbacks).get();
+            auto unplug_aggregated_metrics = defer_verbose_shutdown("aggregated_metrics", [this] {
+                db::unplug_aggregated_metrics(_db, _aggregated_metrics_callbacks).get();
+            });
+
             _elc_notif.start().get();
             auto stop_elc_notif = defer_verbose_shutdown("lifecycle notifier", [this] { _elc_notif.stop().get(); });
 
@@ -1065,6 +1073,20 @@ private:
             auto early_stop_sc_groups = defer_verbose_shutdown("strongly consistent groups", [this] {
                 _groups_manager.local().stop_all_shards().get();
             });
+
+            _sc_aggregated_metrics_callbacks.start().get();
+            auto stop_sc_aggregated_metrics_callbacks = defer_verbose_shutdown("strongly consistent aggregated_metrics callbacks", [this] {
+                _sc_aggregated_metrics_callbacks.stop().get();
+            });
+            _sc_aggregated_metrics_callbacks.invoke_on_all([this] (db::cluster_config_manager::config_callback_registration& registration) {
+                registration = _cluster_config_manager.local().register_config_callback(sstring(db::cluster_config_registry::option_name::aggregated_metrics),
+                        [&gm = _groups_manager.local()] (const db::cluster_config_registry::option&, const db::cluster_config_manager::lookup_context& ctx, std::optional<sstring>) {
+                    if (ctx.keyspace_name && ctx.table_name) {
+                        gm.update_table_metrics_reporting(*ctx.keyspace_name, *ctx.table_name);
+                    }
+                    return make_ready_future<>();
+                });
+            }).get();
 
             _sc_coordinator.start(std::ref(_groups_manager), std::ref(_db), std::ref(_gossiper), sc_coordinator_stats_key).get();
             auto stop_sc_coordinator = defer_verbose_shutdown("strongly consistent coordinator", [this] {

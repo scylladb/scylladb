@@ -13,6 +13,7 @@
 
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/sleep.hh>
+#include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/core/when_all.hh>
 
@@ -26,7 +27,10 @@
 #include "db/schema_tables.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
+#include "utils/chunked_vector.hh"
 #include "utils/on_internal_error.hh"
+#include "service/paxos/paxos_state.hh"
+#include "view_info.hh"
 
 namespace db {
 
@@ -389,7 +393,7 @@ future<> cluster_config_manager::run_config_callbacks() {
         // A table-oriented option resolves per table (table -> keyspace -> cluster), so
         // there is one target per table; a node-oriented one has the local node as its
         // single target.
-        std::vector<lookup_context> contexts;
+        utils::chunked_vector<lookup_context> contexts;
         if (table_oriented) {
             _db.get_tables_metadata().for_each_table([&] (table_id, lw_shared_ptr<replica::table> t) {
                 const auto& s = t->schema();
@@ -719,6 +723,91 @@ double cluster_config_manager::resolve_floating_point_config(const cluster_confi
 sstring cluster_config_manager::resolve_text_config(const cluster_config_registry::option& opt, const lookup_context& ctx) const {
     check_not_db_config(opt);
     return cluster_config_registry::to_text(opt, resolve_config(opt.name, ctx));
+}
+
+static future<> do_plug_aggregated_metrics(sharded<replica::database>& db, sharded<cluster_config_manager>& ccm,
+        sharded<cluster_config_manager::config_callback_registration>& callbacks) {
+    co_await db.invoke_on_all([&ccm] (replica::database& db) {
+        db.plug_aggregated_metrics([&ccm = ccm.local()] (const schema& s) -> std::optional<bool> {
+            const auto* opt = cluster_config_registry::find(cluster_config_registry::option_name::aggregated_metrics);
+            if (!opt) {
+                return std::nullopt;
+            }
+            // Views and Paxos state tables can't hold an override, so they follow their base table.
+            // Resolved by name: a table being created isn't in the database's table list yet.
+            sstring table_name = s.cf_name();
+            if (s.is_view()) {
+                table_name = s.view_info()->base_name();
+            } else if (auto base = service::paxos::paxos_store::try_get_base_table(s.cf_name())) {
+                table_name = sstring(*base);
+            }
+            auto value = ccm.resolve_config(opt->name, {.keyspace_name = s.ks_name(), .table_name = std::move(table_name)});
+            return value ? std::optional(cluster_config_registry::to_boolean(*opt, value)) : std::nullopt;
+        });
+    });
+    co_await callbacks.start();
+    co_await callbacks.invoke_on_all([&db, &ccm] (cluster_config_manager::config_callback_registration& registration) {
+        auto& local_db = db.local();
+        registration = ccm.local().register_config_callback(sstring(cluster_config_registry::option_name::aggregated_metrics),
+                [&local_db] (const cluster_config_registry::option&, const cluster_config_manager::lookup_context& ctx, std::optional<sstring>) {
+            if (!ctx.keyspace_name || !ctx.table_name || !local_db.has_schema(*ctx.keyspace_name, *ctx.table_name)) {
+                return make_ready_future<>();
+            }
+            // A failed switch leaves the table without per-table metrics until the option changes
+            // again. Not rethrown: it would fail the whole pass, holding back every other option on
+            // this shard.
+            auto apply = [&local_db] (replica::table& t) {
+                try {
+                    t.set_aggregated_metrics(local_db.aggregated_metrics(*t.schema()));
+                } catch (...) {
+                    cluster_config_logger.warn("Failed to apply aggregated_metrics to {}.{}: {}",
+                            t.schema()->ks_name(), t.schema()->cf_name(), std::current_exception());
+                }
+            };
+            // The delivered value is this target's own chain; views and the Paxos state table follow
+            // their base instead, and a base table's override reaches them only through this.
+            try {
+                auto& t = local_db.find_column_family(*ctx.keyspace_name, *ctx.table_name);
+                apply(t);
+                for (const auto& v : t.views()) {
+                    if (local_db.column_family_exists(v->id())) {
+                        apply(local_db.find_column_family(v->id()));
+                    }
+                }
+                const auto paxos_table = service::paxos::paxos_store::state_table_name(*ctx.table_name);
+                if (local_db.has_schema(*ctx.keyspace_name, paxos_table)) {
+                    apply(local_db.find_column_family(*ctx.keyspace_name, paxos_table));
+                }
+            } catch (...) {
+                cluster_config_logger.warn("Failed to apply aggregated_metrics to {}.{}: {}",
+                        *ctx.keyspace_name, *ctx.table_name, std::current_exception());
+            }
+            return make_ready_future<>();
+        });
+    });
+}
+
+future<> plug_aggregated_metrics(sharded<replica::database>& db, sharded<cluster_config_manager>& ccm,
+        sharded<cluster_config_manager::config_callback_registration>& callbacks) {
+    std::exception_ptr ex;
+    try {
+        co_await do_plug_aggregated_metrics(db, ccm, callbacks);
+    } catch (...) {
+        ex = std::current_exception();
+    }
+    if (ex) {
+        // Callers install the unplug defer only on success, so undo a partial plug here.
+        co_await unplug_aggregated_metrics(db, callbacks);
+        co_await coroutine::return_exception_ptr(std::move(ex));
+    }
+}
+
+future<> unplug_aggregated_metrics(sharded<replica::database>& db,
+        sharded<cluster_config_manager::config_callback_registration>& callbacks) {
+    co_await callbacks.stop();
+    co_await db.invoke_on_all([] (replica::database& db) {
+        db.unplug_aggregated_metrics();
+    });
 }
 
 }

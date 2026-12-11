@@ -2645,6 +2645,27 @@ void table::deregister_metrics() {
     _view_stats._metrics.clear();
 }
 
+void table::set_aggregated_metrics(bool enabled) {
+    if (_config.enable_node_aggregated_table_metrics == enabled && !_aggregated_metrics_incomplete) {
+        return;
+    }
+    _config.enable_node_aggregated_table_metrics = enabled;
+    // With per-table reporting on, the aggregation setting isn't used.
+    if (!_config.enable_metrics_reporting) {
+        deregister_metrics();
+        _aggregated_metrics_incomplete = true;
+        try {
+            set_metrics();
+        } catch (...) {
+            // Drop the partial set rather than export it. The table has no per-table metrics
+            // until the next switch, which re-registers them.
+            deregister_metrics();
+            throw;
+        }
+        _aggregated_metrics_incomplete = false;
+    }
+}
+
 size_t compaction_group::live_sstable_count() const noexcept {
     return _main_sstables->size() + _maintenance_sstables->size();
 }

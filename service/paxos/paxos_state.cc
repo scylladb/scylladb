@@ -336,7 +336,7 @@ static sstring paxos_state_cf_filter(const schema& s, const schema& state_schema
 
 static const sstring paxos_state_table_suffix = "$paxos";
 
-static sstring paxos_state_table_name(std::string_view table_name) {
+sstring paxos_store::state_table_name(std::string_view table_name) {
     sstring result(sstring::initialized_later(), table_name.size() + paxos_state_table_suffix.size());
     auto it = result.begin();
     it = std::copy(table_name.begin(), table_name.end(), it);
@@ -385,7 +385,7 @@ void paxos_store::set_prepared_statements_prune_period(seastar::lowres_clock::du
 }
 
 schema_ptr paxos_store::create_paxos_state_schema(const schema& s) {
-    schema_builder builder(this_smp_shard_count(), std::nullopt, s.ks_name(), paxos_state_table_name(s.cf_name()),
+    schema_builder builder(this_smp_shard_count(), std::nullopt, s.ks_name(), state_table_name(s.cf_name()),
         // partition key
         {{"row_key", bytes_type}}, // byte representation of a row key that hashes to the same token as original
         // clustering key
@@ -417,7 +417,7 @@ schema_ptr paxos_store::try_get_paxos_state_schema(const schema& s) const {
     _db.find_column_family(s.id());
 
     const auto& tables = _db.get_tables_metadata();
-    const auto state_table_id = tables.get_table_id_if_exists({s.ks_name(), paxos_state_table_name(s.cf_name())});
+    const auto state_table_id = tables.get_table_id_if_exists({s.ks_name(), state_table_name(s.cf_name())});
     return state_table_id ? tables.get_table(state_table_id).schema() : nullptr;
 }
 
