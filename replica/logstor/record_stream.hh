@@ -69,8 +69,9 @@ struct record_stream_stats {
 //   migration applies such a write on the new replica.
 // - The stream can carry more than one record of a key, and the receiver keeps the newest.
 // - Compaction, a split and a merge of the group can run during the stream. The source holds each
-//   listed segment until it reads the segment, so compaction cannot free the segment before the
-//   read.
+//   listed segment until it reads the segment, and compaction does not select a held segment, so
+//   that the segment and its copies do not both use space. A split compaction still rewrites a
+//   held segment that straddles the split.
 // - Each chunk of the stream lists the column mapping of each schema version of its records in its
 //   schema table, as a chunk on disk does, so that the receiver can read the records with no other
 //   copy of the mappings.

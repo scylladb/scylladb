@@ -99,6 +99,14 @@ struct segment_descriptor : public log_heap_hook<segment_descriptor_hist_options
         return record_count > 0;
     }
 
+    // Returns true if a reference other than the one of the segment set holds the segment, for
+    // example the reference of a record stream source. The removal of such a segment from its set
+    // does not free the segment, so compaction of it frees no space until the reference is released.
+    // The segment must be in a segment set, because the set holds one reference.
+    bool is_held() const noexcept {
+        return ref_count > 1;
+    }
+
     void on_write(size_t record_bytes, size_t cnt = 1) noexcept {
         free_space -= record_bytes;
         record_count += cnt;
@@ -236,6 +244,14 @@ public:
 
     const segment_stats& stats() const noexcept {
         return _stats;
+    }
+
+    // Counts the release of the last reference to a segment of the set other than the reference of
+    // the set, because compaction can select the segment again, see segment_descriptor::is_held().
+    void on_hold_released() noexcept {
+        if (_shard_stats) {
+            _shard_stats->on_hold_released();
+        }
     }
 
     // Calculates the statistics again from the segments. A test compares the result with the

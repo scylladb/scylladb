@@ -255,11 +255,13 @@ public:
 // The free-space histogram of the set gives the segments in ascending utilization, which is close
 // to the best order in which to compact them, so the function only decides where to stop. The
 // candidates are the segments under the utilization threshold at the start of the histogram, at
-// most `batch_cap` of them, and select_compaction_prefix() selects a prefix of the candidates.
+// most `batch_cap` of them, and select_compaction_prefix() selects a prefix of the candidates. A
+// held segment, for example a segment that a record stream source holds, is not a candidate, see
+// segment_descriptor::is_held().
 //
-// With fewer candidates than `min_batch`, the batch is the dead candidates. In the bucket of the
-// histogram that the threshold cuts, the scan skips at most `batch_cap` segments over the
-// threshold, so that its cost does not grow with the group.
+// With fewer candidates than `min_batch`, the batch is the dead candidates. The scan skips at most
+// `batch_cap` segments, so that its cost does not grow with the group. It skips the segments over
+// the threshold in the bucket of the histogram that the threshold cuts, and the held segments.
 //
 // Returns nothing when there is no such batch or no prefix reclaims a segment. This answer holds
 // for the whole group and not only for this batch, because a longer prefix would only add fuller
