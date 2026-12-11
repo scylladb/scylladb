@@ -253,7 +253,7 @@ static s3::group_connections make_group_connections(const db::config& cfg, std::
         // Any name is accepted, because a scheduling group may be named after something not in
         // the table. A misspelled built-in pool is therefore silent: it caps nothing and leaves
         // the pool it was meant for at its default, so say so rather than let it pass.
-        if (!default_group_connections.contains(group)) {
+        if (!default_group_connections.contains(group) && group != s3::stream_pool_name) {
             smlogger.warn("object_storage_connections names '{}', which is not a built-in pool. It caps a pool only if "
                     "a scheduling group of that name sends S3 requests; check the spelling if a built-in pool was meant.",
                     group);
