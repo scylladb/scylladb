@@ -820,6 +820,9 @@ private:
     // Returns the ids of all the segments of the group.
     // The caller must keep compaction of the group disabled, as for the form with a filter.
     future<utils::chunked_vector<log_segment_id>> collect_segment_ids(logstor_group&);
+    // Returns `segment_ids` in the order of the buckets of the free space histogram, the bucket of
+    // the least utilized segments first.
+    future<utils::chunked_vector<log_segment_id>> order_least_utilized_first(utils::chunked_vector<log_segment_id> segment_ids);
 
     listed_segment make_listed_segment(log_segment_id segment_id) {
         const auto& desc = get_segment_descriptor(segment_id);
@@ -2773,10 +2776,13 @@ future<> segment_manager_impl::read_chunks(log_segment_id segment_id, noncopyabl
 
 future<std::unique_ptr<record_stream_source>> segment_manager_impl::make_record_stream_source(logstor_group& group) {
     auto compaction_guard = co_await _compaction_mgr.disable_compaction(group);
-    const auto segment_ids = co_await collect_segment_ids(group, &segment_descriptor::has_live_records);
+    auto segment_ids = co_await collect_segment_ids(group, &segment_descriptor::has_live_records);
     if (segment_ids.empty()) {
         co_return nullptr;
     }
+    // The source reads the segments in the order in which compaction selects them, so that the
+    // segments that compaction selects first are the first that the source releases.
+    segment_ids = co_await order_least_utilized_first(std::move(segment_ids));
     utils::chunked_vector<listed_segment> segments;
     segments.reserve(segment_ids.size());
     for (auto segment_id : segment_ids) {
@@ -2789,6 +2795,24 @@ future<std::unique_ptr<record_stream_source>> segment_manager_impl::make_record_
                 return read_chunks(segment_id, std::move(fn));
             },
             max_stream_chunk_size, _stream_stats);
+}
+
+future<utils::chunked_vector<log_segment_id>> segment_manager_impl::order_least_utilized_first(utils::chunked_vector<log_segment_id> segment_ids) {
+    std::vector<utils::chunked_vector<log_segment_id>> buckets(segment_descriptor_hist_options.number_of_buckets());
+    for (const auto segment_id : segment_ids) {
+        buckets[segment_descriptor_hist_options.bucket_of(get_segment_descriptor(segment_id).free_space)].push_back(segment_id);
+        co_await coroutine::maybe_yield();
+    }
+    utils::chunked_vector<log_segment_id> ordered;
+    ordered.reserve(segment_ids.size());
+    // A higher bucket holds more free space.
+    for (const auto& bucket : buckets | std::views::reverse) {
+        for (const auto segment_id : bucket) {
+            ordered.push_back(segment_id);
+            co_await coroutine::maybe_yield();
+        }
+    }
+    co_return ordered;
 }
 
 future<std::unique_ptr<record_stream_sink>> segment_manager_impl::make_record_stream_sink(table_id table,
