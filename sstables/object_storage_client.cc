@@ -29,6 +29,7 @@
 #include "utils/memory_data_sink.hh"
 #include "utils/lister.hh"
 #include "utils/http.hh"
+#include "utils/http_idle_streams.hh"
 #include "utils/object_storage_metrics.hh"
 
 #include <seastar/core/metrics.hh>
@@ -235,13 +236,29 @@ static shared_ptr<gcp::storage::client> make_gcs_client(const db::object_storage
     return seastar::make_shared<gcp::storage::client>(host, make_gcs_credentials(ep), memory);
 }
 
+// The cap of the pool of a GCS client's ranged downloads. The GCS client has a
+// single pool for all its other requests, so of the caps of the pools, only the
+// one of the pools of streaming downloads applies to it.
+static unsigned stream_connections(const s3::group_connections& connections) {
+    auto it = connections.find(std::string(s3::stream_pool_name));
+    return it != connections.end() ? it->second : utils::http::default_stream_connections;
+}
+
 class gs_client_wrapper : public sstables::object_storage_client {
     shared_ptr<gcp::storage::client> _client;
     std::function<shared_ptr<gcp::storage::client>()> _shard_client;
     utils::object_storage_metrics_labels _metrics_labels;
     object_storage_byte_metrics _byte_metrics;
+
+    // Not awaited: lowering the cap waits for the busy connections over it to
+    // be returned. The client's close() waits for it.
+    void set_stream_connections(const s3::group_connections& connections) {
+        (void)_client->set_stream_connections(stream_connections(connections)).handle_exception([client = _client] (auto ex) {
+            osclog.warn("Failed to update the GCS client's connections of ranged downloads: {}", ex);
+        });
+    }
 public:
-    gs_client_wrapper(const db::object_storage_endpoint_param& ep, semaphore& memory, shard_client_factory cf)
+    gs_client_wrapper(const db::object_storage_endpoint_param& ep, semaphore& memory, shard_client_factory cf, const s3::group_connections& connections)
         : _client(make_gcs_client(ep, memory))
         , _shard_client([cf = std::move(cf), endpoint = ep.key()] {
             auto lc = cf();
@@ -256,6 +273,7 @@ public:
         // One http client serves every scheduling group on this shard, hence the
         // fixed class label.
         _client->register_metrics(_metrics_labels);
+        set_stream_connections(connections);
     }
 
     future<> put_object(object_name name, ::memory_data_sink_buffers bufs, object_storage_attributes attributes, abort_source* as) override {
@@ -460,8 +478,9 @@ public:
         osclog.info("Updating GCS client credentials");
         _client->update_credentials(make_gcs_credentials(ep));
     }
-    void update_group_connections(const s3::group_connections&) override {
-        // GCS client does not support per-scheduling-group connection budgeting
+    void update_group_connections(const s3::group_connections& connections) override {
+        // The GCS client has no per-scheduling-group pools (see stream_connections()).
+        set_stream_connections(connections);
     }
     future<> close() override {
         osclog.info("Closing GCS client...");
@@ -475,7 +494,7 @@ shared_ptr<object_storage_client> sstables::make_object_storage_client(const db:
         return seastar::make_shared<s3_client_wrapper>(ep, std::move(cf), std::move(connections));
     }
     if (ep.is_gs_storage()) {
-        return seastar::make_shared<gs_client_wrapper>(ep, memory, std::move(cf));
+        return seastar::make_shared<gs_client_wrapper>(ep, memory, std::move(cf), connections);
     }
     throw std::invalid_argument(fmt::format("Not implemented: {}", ep));
 }
