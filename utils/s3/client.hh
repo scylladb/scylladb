@@ -126,6 +126,9 @@ struct stats {
 };
 
 future<> ignore_reply(const http::reply& rep, input_stream<char>&& in_);
+// Throws a storage_io_error. For an error of S3, its cause() is the aws::aws_exception, which keeps
+// the type of the S3 error: the errno does not tell some types apart, for example NO_SUCH_BUCKET and
+// NO_SUCH_KEY.
 [[noreturn]] void map_s3_client_exception(std::exception_ptr ex);
 
 // The reply statuses a request accepts; the rest go to the error-and-retry path. A
