@@ -194,7 +194,7 @@ clients with a default that was meant to be replaced. Write the statements to a 
 
 .. code-block:: cql
 
-   -- initial.cql
+   -- initial-cluster-config.cql
    ALTER CLUSTER WITH tablets_per_shard_goal = 200;
    ALTER CLUSTER WITH auto_repair_enabled = true;
 
@@ -202,11 +202,17 @@ and name the file on every node, in ``scylla.yaml`` or on the command line:
 
 .. code-block:: yaml
 
-   initial_cluster_config_file: /etc/scylla/initial.cql
+   initial_cluster_config_file: /etc/scylla/initial-cluster-config.cql
 
 .. code-block:: console
 
-   scylla --initial-cluster-config-file /etc/scylla/initial.cql
+   scylla --initial-cluster-config-file /etc/scylla/initial-cluster-config.cql
+
+The ``scylla.yaml`` installed with ScyllaDB already names
+``/etc/scylla/initial-cluster-config.cql``, which is installed with it and holds the configuration
+ScyllaDB creates a new cluster with. Edit the file before creating the cluster to change its
+initial configuration. An upgrade keeps a ``scylla.yaml`` that was edited, so an existing cluster
+keeps its configuration.
 
 The file accepts ``ALTER CLUSTER``, ``ALTER DATACENTER`` and ``ALTER RACK`` statements that set a
 value. ``ALTER NODE``, ``= NULL``, any other statement, and setting the same option twice at the
@@ -317,6 +323,48 @@ Available options
        maintain, so that allocations do not have to reclaim memory synchronously. Must be ``0`` or
        greater; a value above the shard's memory is capped at it. ``0`` disables background
        reclaiming. Default: ``60``.
+   * - ``compaction_controller``
+     - text
+     - ``CLUSTER``
+     - Which controller sets the shares of regular compaction: ``backlog_proportional`` sets
+       them from the compaction backlog, ``rate_matching`` so that compaction keeps up with
+       the work ingestion creates. Every node switches as soon as the value changes.
+       Default: ``backlog_proportional``. A new cluster created with the installed
+       ``initial-cluster-config.cql`` starts with ``rate_matching``, see :ref:`cql-cluster-config-initial`.
+   * - ``compaction_rate_matching_controller_shadow_mode``
+     - boolean
+     - ``CLUSTER``
+     - For testing the ``rate_matching`` compaction controller only. While the
+       ``backlog_proportional`` controller sets the shares of regular compaction, also run the
+       ``rate_matching`` one, without setting them, and log the shares it would set and what led
+       to them. Default: ``false``.
+   * - ``compaction_rate_matching_controller_rate_window_in_seconds``
+     - integer
+     - ``CLUSTER``
+     - The window, in seconds, over which the rate-matching compaction controller averages the
+       flushes and compactions its target is based on. A longer window smooths out bursts of
+       flushes, but follows a change in the workload more slowly. Applies to the compaction
+       groups created after it changes. Range: at least 60. Default: ``1800``.
+   * - ``compaction_rate_matching_controller_achieved_window_in_seconds``
+     - integer
+     - ``CLUSTER``
+     - The window, in seconds, over which the rate-matching compaction controller averages the
+       rate regular compaction runs at, which it compares with its target. Shorter than the
+       rate window, so the comparison uses what compaction does now. Applies to the compaction
+       groups created after it changes. Range: at least 60. Default: ``300``.
+   * - ``compaction_rate_matching_controller_responsiveness``
+     - float
+     - ``CLUSTER``
+     - How strongly each update of the rate-matching compaction controller moves the shares of
+       regular compaction toward its target: it scales them by
+       (target rate / achieved rate)^responsiveness. Lower values move the shares more
+       gradually. Range: greater than 0, at most 1. Default: ``0.3``.
+   * - ``compaction_rate_matching_controller_max_step``
+     - float
+     - ``CLUSTER``
+     - The most the rate-matching compaction controller can change the shares of regular
+       compaction by in one update, as a factor, either way. Range: greater than 1.
+       Default: ``2``.
 
 .. _cql-cluster-config-yaml-options:
 

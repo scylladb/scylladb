@@ -1069,6 +1069,7 @@ class scylla_sstable_compaction_group_view : public compaction::compaction_group
     struct dummy_compaction_backlog_tracker : public compaction::compaction_backlog_tracker::impl {
         virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) override { }
         virtual double backlog(const compaction::compaction_backlog_source& src, const compaction::compaction_backlog_tracker::ongoing_writes& ow, const compaction::compaction_backlog_tracker::ongoing_compactions& oc) const override { return 0.0; }
+        virtual compaction::compaction_rates rates(const compaction::compaction_backlog_source& src) const override { return compaction::achieved_compaction_rates(src); }
     };
 
 private:
@@ -1122,7 +1123,7 @@ public:
     virtual const schema_ptr& schema() const noexcept override { return _schema; }
     virtual unsigned min_compaction_threshold() const noexcept override { return _schema->min_compaction_threshold(); }
     virtual std::optional<std::chrono::seconds> scrub_period() const noexcept override { return std::nullopt; }
-    virtual bool compaction_enforce_min_threshold() const noexcept override { return false; }
+    virtual unsigned effective_compaction_min_threshold() const noexcept override { return compaction::effective_min_threshold(min_compaction_threshold(), false); }
     virtual future<lw_shared_ptr<const sstables::sstable_set>> main_sstable_set() const override { co_return make_lw_shared<const sstables::sstable_set>(_main_set); }
     virtual future<lw_shared_ptr<const sstables::sstable_set>> maintenance_sstable_set() const override { co_return make_lw_shared<const sstables::sstable_set>(_maintenance_set); }
     lw_shared_ptr<const sstables::sstable_set> sstable_set_for_tombstone_gc(const ::schema&) const override { return make_lw_shared<const sstables::sstable_set>(_main_set); }
@@ -1153,6 +1154,7 @@ public:
     virtual tombstone_gc_state get_tombstone_gc_state() const noexcept override { return _tombstone_gc_state; }
     virtual compaction::compaction_backlog_tracker& get_backlog_tracker() override { return _backlog_tracker; }
     virtual const std::string get_group_id() const noexcept override { return _group_id; }
+    void add_compacted_bytes(uint64_t) noexcept override {}
     virtual seastar::condition_variable& get_staging_done_condition() noexcept override { return _staging_done_condition; }
     dht::token_range get_token_range_after_split(const dht::token& t) const noexcept override { return dht::token_range(); }
     int64_t get_sstables_repaired_at() const noexcept override { return 0; }

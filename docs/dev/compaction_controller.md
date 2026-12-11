@@ -1,5 +1,8 @@
 # The Compaction Controller
 
+This document describes the backlog controller, `backlog_proportional`, the default. For the
+other one, see [The Rate-Matching Compaction Controller](rate_matching_compaction_controller.md).
+
 ### Motivation
 
 The Schedulers present in Scylla--namely the I/O Scheduler and the CPU scheduler are fully capable

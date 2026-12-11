@@ -121,11 +121,17 @@ struct compaction_result {
 class compaction_progress_monitor {
     std::unique_ptr<sstables::read_monitor_generator> _generator = nullptr;
     uint64_t _progress = 0;
+    // Bytes of the progress already counted in the compaction group's rate.
+    uint64_t _credited = 0;
 public:
     void set_generator(std::unique_ptr<sstables::read_monitor_generator> generator);
     void reset_generator();
     // Returns number of bytes processed with _generator.
     uint64_t get_progress() const;
+    // Returns the bytes up to `bytes` that weren't counted yet, and marks them counted.
+    // Called with the progress while the compaction runs, and with the input size when
+    // it ends.
+    uint64_t credit_up_to(uint64_t bytes) noexcept;
 
     friend class compaction;
     friend future<compaction_result> scrub_sstables_validate_mode(compaction_descriptor, compaction_data&, compaction_group_view&, compaction_progress_monitor&);

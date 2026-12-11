@@ -38,6 +38,7 @@
 #include "utils/labels.hh"
 
 static logging::logger cmlog("compaction_manager");
+logging::logger compaction::compaction_rates_logger("compaction_rates");
 using namespace std::chrono_literals;
 
 namespace compaction {
@@ -327,6 +328,9 @@ private:
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         return _added_backlog * _available_memory;
     }
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return achieved_compaction_rates(src);
+    }
     virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) override {}
 };
 
@@ -468,6 +472,11 @@ tombstone_gc_state compaction_task_executor::make_gc_state(const compaction_desc
     return t.get_tombstone_gc_state();
 }
 
+// Whether the task runs regular compaction, the one the compaction controller drives.
+static bool compaction_driven_by_controller(const compaction_task_executor& task) noexcept {
+    return task.compaction_type() == compaction_type::Compaction;
+}
+
 future<compaction_result> compaction_task_executor::compact_sstables(compaction_descriptor descriptor, ::compaction::compaction_data& cdata, on_replacement& on_replace, compaction_manager::can_purge_tombstones can_purge,
                                                                                sstables::offstrategy offstrategy) {
     compaction_group_view& t = *_compacting_table;
@@ -567,7 +576,32 @@ future<compaction_result> compaction_task_executor::compact_sstables(compaction_
         }
     }
 
-    co_return co_await ::compaction::compact_sstables(std::move(descriptor), cdata, t, _progress_monitor);
+    auto input_data_size = std::ranges::fold_left(descriptor.sstables | std::views::transform(&sstables::sstable::data_size), uint64_t(0), std::plus());
+    auto res = co_await ::compaction::compact_sstables(std::move(descriptor), cdata, t, _progress_monitor);
+    if (compaction_driven_by_controller(*this)) {
+        // Count the part of the input the progress didn't count yet, so the whole input counts.
+        t.add_compacted_bytes(_progress_monitor.credit_up_to(input_data_size));
+    }
+    co_return res;
+}
+
+uint64_t compaction_task_executor::credit_compaction_progress() noexcept {
+    if (!_compacting_table) {
+        return 0;
+    }
+    auto credited = _progress_monitor.credit_up_to(_progress_monitor.get_progress());
+    _compacting_table->add_compacted_bytes(credited);
+    return credited;
+}
+
+uint64_t compaction_manager::credit_compaction_progress() noexcept {
+    uint64_t credited = 0;
+    for (auto& task : _tasks) {
+        if (compaction_driven_by_controller(task)) {
+            credited += task.credit_compaction_progress();
+        }
+    }
+    return credited;
 }
 future<> compaction_manager::update_history(compaction_group_view& t, compaction_result&& res, const ::compaction::compaction_data& cdata) {
     auto started_at = std::chrono::duration_cast<std::chrono::milliseconds>(res.stats.started_at.time_since_epoch());
@@ -837,7 +871,10 @@ future<> compaction_manager::run_custom_job(compaction_group_view& t, compaction
 
 future<> compaction_manager::update_static_shares(float static_shares) {
     cmlog.info("Updating static shares to {}", static_shares);
-    return _compaction_controller.update_static_shares(static_shares);
+    if (_shadow_compaction_controller) {
+        co_await _shadow_compaction_controller->update_static_shares(static_shares);
+    }
+    co_await _compaction_controller->update_static_shares(static_shares);
 }
 
 compaction_reenabler::compaction_reenabler(compaction_manager& cm, compaction_group_view& t)
@@ -1014,8 +1051,179 @@ auto fmt::formatter<compaction::compaction_task_executor>::format(const compacti
 
 namespace compaction {
 
-inline compaction_controller make_compaction_controller(const compaction_manager::scheduling_group& csg, uint64_t static_shares, std::optional<float> max_shares, std::function<double()> fn) {
-    return compaction_controller(csg, static_shares, max_shares, 250ms, std::move(fn));
+inline std::unique_ptr<compaction_controller> make_compaction_controller(const compaction_manager::scheduling_group& csg, float static_shares, std::optional<float> max_shares, std::function<double()> fn) {
+    return std::make_unique<backlog_proportional_compaction_controller>(csg, static_shares, max_shares, 250ms, std::move(fn));
+}
+
+std::unique_ptr<rate_matching_compaction_controller> compaction_manager::make_rate_matching_compaction_controller(rate_matching_compaction_controller::dry_run dry_run) {
+    // Updated every minute: often enough to follow compactions completing, rarely enough
+    // for the rates, averaged over minutes, to respond to the shares.
+    return std::make_unique<rate_matching_compaction_controller>(_cfg.rate_matching_controller, compaction_sg(), static_shares(), max_shares(), 1min,
+            [this, dry_run] {
+                auto credited = credit_compaction_progress();
+                auto rates = _backlog_manager.rates();
+                // For the backlog metrics, which report the backlog last read, like the backlog
+                // controller does at its every update. In shadow mode the backlog controller is
+                // active and reads it every 250ms, so it isn't read again here: a failing read
+                // disables the tracker the active controller uses.
+                if (!dry_run) {
+                    _last_backlog = backlog();
+                }
+                if (compaction_rates_logger.is_enabled(log_level::debug)) {
+                    std::vector<sstring> running;
+                    for (auto& task : _tasks) {
+                        if (compaction_driven_by_controller(task) && task.compacting_table()) {
+                            running.push_back(format("{}.{} {} bytes in", task.compacting_table()->schema()->ks_name(),
+                                    task.compacting_table()->schema()->cf_name(), task.compaction_progress()));
+                        }
+                    }
+                    compaction_rates_logger.debug("shard: target {:.0f} B/s, achieved {:.0f} B/s over {}s, backlog {:.0f} bytes (normalized {:.2f}), "
+                            "regular compaction busy {}ms in total, credited {} bytes in flight, running [{}]",
+                            rates.target.per_second(), rates.achieved.per_second(), rates.achieved.interval().count(),
+                            _last_backlog, _last_backlog / available_memory(), std::chrono::duration_cast<std::chrono::milliseconds>(regular_compaction_busy_time()).count(),
+                            credited, fmt::join(running, ", "));
+                }
+                return rates;
+            },
+            dry_run);
+}
+
+lowres_clock::duration compaction_manager::regular_compaction_busy_time() const noexcept {
+    auto busy_time = _stats.regular_compaction_busy_time;
+    if (_stats.running_regular_compactions) {
+        busy_time += lowres_clock::now() - _stats.regular_compaction_busy_since;
+    }
+    return busy_time;
+}
+
+const rate_matching_compaction_controller* compaction_manager::get_rate_matching_compaction_controller() const noexcept {
+    if (auto controller = dynamic_cast<const rate_matching_compaction_controller*>(_compaction_controller.get())) {
+        return controller;
+    }
+    return dynamic_cast<const rate_matching_compaction_controller*>(_shadow_compaction_controller.get());
+}
+
+void compaction_manager::stop_compaction_controller(std::unique_ptr<compaction_controller> controller) {
+    // The controller stops right away, and is destroyed once its shutdown completes.
+    auto shutdown = controller->shutdown().finally([controller = std::move(controller)] {});
+    _replaced_compaction_controller_shutdown = _replaced_compaction_controller_shutdown.then([shutdown = std::move(shutdown)] () mutable {
+        return std::move(shutdown);
+    });
+}
+
+void compaction_manager::bind_rate_matching_settings() {
+    // The controllers read them from here, so that they can change at runtime.
+    _rate_matching_gain.set(_cfg.rate_matching_controller.gain());
+    _cfg.rate_matching_controller.gain = utils::updateable_value<double>(_rate_matching_gain);
+    _rate_matching_max_step.set(_cfg.rate_matching_controller.max_step());
+    _cfg.rate_matching_controller.max_step = utils::updateable_value<double>(_rate_matching_max_step);
+}
+
+void compaction_manager::set_rate_matching_rate_window(std::chrono::seconds window) {
+    auto cfg = _cfg.rate_matching_controller;
+    cfg.rate_window = window;
+    try {
+        cfg.validate();
+    } catch (...) {
+        cmlog.error("Ignoring the rate window of the rate-matching compaction controller: {}", std::current_exception());
+        return;
+    }
+    _cfg.rate_matching_controller.rate_window = window;
+}
+
+void compaction_manager::set_rate_matching_achieved_window(std::chrono::seconds window) {
+    auto cfg = _cfg.rate_matching_controller;
+    cfg.achieved_window = window;
+    try {
+        cfg.validate();
+    } catch (...) {
+        cmlog.error("Ignoring the achieved window of the rate-matching compaction controller: {}", std::current_exception());
+        return;
+    }
+    _cfg.rate_matching_controller.achieved_window = window;
+}
+
+void compaction_manager::set_rate_matching_responsiveness(double responsiveness) {
+    // The controller checks it at every update, and leaves the shares alone while it is out of range.
+    _rate_matching_gain.set(responsiveness);
+}
+
+void compaction_manager::set_rate_matching_max_step(double max_step) {
+    _rate_matching_max_step.set(max_step);
+}
+
+std::unique_ptr<compaction_controller> compaction_manager::make_backlog_proportional_compaction_controller() {
+    return make_compaction_controller(compaction_sg(), static_shares(), _cfg.max_shares.get(), [this] () -> float {
+        _last_backlog = backlog();
+        auto b = _last_backlog / available_memory();
+        // This means we are using an unimplemented strategy
+        if (compaction_controller::backlog_disabled(b)) {
+            // returning the normalization factor means that we'll return the maximum
+            // output in the _control_points. We can get rid of this when we implement
+            // all strategies.
+            return backlog_proportional_compaction_controller::normalization_factor;
+        }
+        return b;
+    });
+}
+
+void compaction_manager::use_backlog_proportional_compaction_controller() {
+    if (dynamic_cast<backlog_proportional_compaction_controller*>(_compaction_controller.get())) {
+        return;
+    }
+    stop_compaction_controller(std::exchange(_compaction_controller, make_backlog_proportional_compaction_controller()));
+    cmlog.info("Using the backlog-proportional compaction controller");
+    if (_rate_matching_shadow_mode) {
+        shadow_compaction_controller_with_rate_matching();
+    }
+}
+
+void compaction_manager::set_compaction_controller(std::string_view controller) {
+    // The manager is stopped as soon as the node is asked to stop, while the cluster config
+    // listener still runs. A controller started now would never be shut down.
+    if (_state == state::stopped) {
+        return;
+    }
+    if (controller == "rate_matching") {
+        use_rate_matching_compaction_controller();
+    } else {
+        use_backlog_proportional_compaction_controller();
+    }
+}
+
+void compaction_manager::use_rate_matching_compaction_controller() {
+    if (dynamic_cast<rate_matching_compaction_controller*>(_compaction_controller.get())) {
+        return;
+    }
+    // The replaced controller stops right away, so that it doesn't set the shares anymore.
+    // So does the shadow one, if any: there is nothing left to compare it with.
+    stop_compaction_controller(std::exchange(_compaction_controller, make_rate_matching_compaction_controller(rate_matching_compaction_controller::dry_run::no)));
+    if (_shadow_compaction_controller) {
+        stop_compaction_controller(std::move(_shadow_compaction_controller));
+    }
+    cmlog.info("Using the rate-matching compaction controller");
+}
+
+void compaction_manager::shadow_compaction_controller_with_rate_matching() {
+    if (_shadow_compaction_controller || dynamic_cast<rate_matching_compaction_controller*>(_compaction_controller.get())) {
+        return;
+    }
+    _shadow_compaction_controller = make_rate_matching_compaction_controller(rate_matching_compaction_controller::dry_run::yes);
+    cmlog.info("Running the rate-matching compaction controller in a dry run alongside the compaction controller");
+}
+
+void compaction_manager::set_rate_matching_shadow_mode(bool enabled) {
+    // See set_compaction_controller().
+    if (_state == state::stopped) {
+        return;
+    }
+    _rate_matching_shadow_mode = enabled;
+    if (enabled) {
+        shadow_compaction_controller_with_rate_matching();
+    } else if (_shadow_compaction_controller) {
+        stop_compaction_controller(std::move(_shadow_compaction_controller));
+        cmlog.info("Stopped the dry run of the rate-matching compaction controller");
+    }
 }
 
 compaction::compaction_state::~compaction_state() {
@@ -1103,6 +1311,9 @@ compaction_task_executor::state compaction_task_executor::switch_state(state new
         break;
     case state::active:
         --_cm._stats.active_tasks;
+        if (_type == compaction_type::Compaction && --_cm._stats.running_regular_compactions == 0) {
+            _cm._stats.regular_compaction_busy_time += lowres_clock::now() - _cm._stats.regular_compaction_busy_since;
+        }
         break;
     }
     switch (new_state) {
@@ -1115,6 +1326,9 @@ compaction_task_executor::state compaction_task_executor::switch_state(state new
         break;
     case state::active:
         ++_cm._stats.active_tasks;
+        if (_type == compaction_type::Compaction && _cm._stats.running_regular_compactions++ == 0) {
+            _cm._stats.regular_compaction_busy_since = lowres_clock::now();
+        }
         break;
     case state::done:
         ++_cm._stats.completed_tasks;
@@ -1223,19 +1437,7 @@ compaction_manager::compaction_manager(config cfg, abort_source& as, tasks::task
     , _cfg(std::move(cfg))
     , _compaction_submission_timer(compaction_sg(), compaction_submission_callback())
     , _automatic_scrub_submission_timer(maintenance_sg(), automatic_scrub_submission_callback())
-    , _compaction_controller(make_compaction_controller(compaction_sg(), static_shares(), _cfg.max_shares.get(), [this] () -> float {
-        _last_backlog = backlog();
-        auto b = _last_backlog / available_memory();
-        // This means we are using an unimplemented strategy
-        if (compaction_controller::backlog_disabled(b)) {
-            // returning the normalization factor means that we'll return the maximum
-            // output in the _control_points. We can get rid of this when we implement
-            // all strategies.
-            return compaction_controller::normalization_factor;
-        }
-        return b;
-    }))
-    , _backlog_manager(_compaction_controller)
+    , _compaction_controller(make_backlog_proportional_compaction_controller())
     , _early_abort_subscription(as.subscribe([this] () noexcept {
         do_stop();
     }))
@@ -1243,10 +1445,15 @@ compaction_manager::compaction_manager(config cfg, abort_source& as, tasks::task
     , _compaction_static_shares_observer(_cfg.static_shares.observe(_update_compaction_static_shares_action.make_observer()))
     , _compaction_max_shares_observer(_cfg.max_shares.observe([this] (const float& max_shares) {
         cmlog.info("Updating max shares to {}", max_shares);
-        _compaction_controller.set_max_shares(max_shares);
+        _compaction_controller->set_max_shares(max_shares);
+        if (_shadow_compaction_controller) {
+            _shadow_compaction_controller->set_max_shares(max_shares);
+        }
     }))
     , _strategy_control(std::make_unique<strategy_control>(*this))
 {
+    _cfg.rate_matching_controller.validate();
+    bind_rate_matching_settings();
     tm.register_module(_task_manager_module->get_name(), _task_manager_module);
     register_metrics();
 }
@@ -1258,12 +1465,12 @@ compaction_manager::compaction_manager(tasks::task_manager& tm)
     , _compaction_submission_timer(compaction_sg(), compaction_submission_callback())
     , _automatic_scrub_submission_timer(maintenance_sg(), automatic_scrub_submission_callback())
     , _compaction_controller(make_compaction_controller(compaction_sg(), 1, std::nullopt, [] () -> float { return 1.0; }))
-    , _backlog_manager(_compaction_controller)
     , _update_compaction_static_shares_action([] { return make_ready_future<>(); })
     , _compaction_static_shares_observer(_cfg.static_shares.observe(_update_compaction_static_shares_action.make_observer()))
     , _compaction_max_shares_observer(_cfg.max_shares.observe([] (const float& max_shares) {}))
     , _strategy_control(std::make_unique<strategy_control>(*this))
 {
+    bind_rate_matching_settings();
     tm.register_module(_task_manager_module->get_name(), _task_manager_module);
     // No metric registration because this constructor is supposed to be used only by the testing
     // infrastructure.
@@ -1295,6 +1502,19 @@ void compaction_manager::register_metrics() {
                        sm::description("Holds the sum of normalized compaction backlog for all tables in the system. Backlog is normalized by dividing backlog by shard's available memory.")),
         sm::make_counter("validation_errors", [this] { return _validation_errors; },
                        sm::description("Holds the number of encountered validation errors.")).set_skip_when_empty(),
+        // Of rate_matching_compaction_controller, whether it sets the shares or runs in a dry run.
+        sm::make_gauge("rate_matching_controller_shares", [this] { auto controller = get_rate_matching_compaction_controller(); return controller ? controller->shares() : 0; },
+                       sm::description("Holds the shares of regular compaction the rate-matching compaction controller set, or would set in shadow mode.")),
+        sm::make_gauge("rate_matching_controller_target_bytes_per_second", [this] {
+                           auto controller = get_rate_matching_compaction_controller();
+                           return controller ? controller->last_rates().target.per_second() : 0;
+                       },
+                       sm::description("Holds the rate regular compaction must run at, in bytes per second, as of the rate-matching compaction controller's last update.")),
+        sm::make_gauge("rate_matching_controller_achieved_bytes_per_second", [this] {
+                           auto controller = get_rate_matching_compaction_controller();
+                           return controller ? controller->last_rates().achieved.per_second() : 0;
+                       },
+                       sm::description("Holds the rate regular compaction ran at, in bytes per second, as of the rate-matching compaction controller's last update.")),
     });
 }
 
@@ -1637,7 +1857,11 @@ future<> compaction_manager::really_do_stop() noexcept {
     _weight_tracker.clear();
     _compaction_submission_timer.cancel();
     _automatic_scrub_submission_timer.cancel();
-    co_await _compaction_controller.shutdown();
+    co_await _compaction_controller->shutdown();
+    if (_shadow_compaction_controller) {
+        co_await _shadow_compaction_controller->shutdown();
+    }
+    co_await std::move(_replaced_compaction_controller_shutdown);
     co_await _update_compaction_static_shares_action.join();
     cmlog.info("Stopped");
 }
@@ -3374,6 +3598,20 @@ double compaction_backlog_tracker::backlog(const compaction_backlog_source& src)
     }
 }
 
+compaction_rates compaction_backlog_tracker::rates(const compaction_backlog_source& src) {
+    if (disabled()) {
+        return unknown_compaction_rates();
+    }
+    try {
+        return _impl->rates(src);
+    } catch (...) {
+        // The tracker is left as it was, so the next poll tries again. Disabling it would
+        // also lose its backlog, which the backlog controller may be using.
+        cmlog.error("Failed to compute compaction rates: {}", std::current_exception());
+        return unknown_compaction_rates();
+    }
+}
+
 void compaction_backlog_tracker::replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) {
     if (disabled()) {
         return;
@@ -3480,8 +3718,24 @@ double compaction_backlog_manager::backlog() const {
             return backlog;
         }
     } catch (...) {
-        return _compaction_controller->backlog_of_shares(1000);
+        // Like a disabled tracker: the controller gives compaction its maximum shares.
+        return compaction_controller::disable_backlog;
     }
+}
+
+compaction_rates compaction_backlog_manager::rates() const {
+    compaction_rates rates;
+    for (auto& [tracker, src] : _backlog_trackers) {
+        auto r = tracker->rates(*src);
+        // A group with nothing pending has no say in the shard's shares: its target
+        // would add nothing, and what it compacted recently would only hide how far
+        // behind the groups with pending work are.
+        if (r.target.per_second() <= 0) {
+            continue;
+        }
+        rates = rates + r;
+    }
+    return rates;
 }
 
 void compaction_backlog_manager::register_backlog_tracker(compaction_backlog_tracker& tracker, const compaction_backlog_source& src) {

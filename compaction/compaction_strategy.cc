@@ -277,6 +277,17 @@ public:
     virtual lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const override {
         return _sstables;
     }
+
+    // The subset only computes a backlog, which doesn't depend on the group's rates.
+    virtual rate_stats rates() const override {
+        return {};
+    }
+
+    // Keeps the subset's backlog at the schema's min_threshold. The strategies compacting
+    // a subset with ICS choose the threshold of each subset themselves.
+    virtual unsigned effective_compaction_min_threshold() const noexcept override {
+        return _schema->min_compaction_threshold();
+    }
 };
 
 // The backlog for TWCS is just the sum of the individual backlogs in each time window. Each window
@@ -306,6 +317,10 @@ public:
         , _ics_options(std::move(ics_options))
     {}
 
+    // FIXME: compute the target from the strategy's model.
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return achieved_compaction_rates(src);
+    }
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         if (!_windows) {
             std::unordered_map<api::timestamp_type, sstable_subset_backlog> windows;
@@ -351,6 +366,10 @@ public:
         , _max_sstable_size(max_sstable_size_in_mb * 1024 * 1024)
     {}
 
+    // FIXME: compute the target from the strategy's model.
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return achieved_compaction_rates(src);
+    }
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         std::vector<uint64_t> effective_size_per_level = _size_per_level;
         compaction_backlog_tracker::ongoing_compactions l0_compacted;
@@ -463,6 +482,9 @@ public:
 };
 
 struct unimplemented_backlog_tracker final : public compaction_backlog_tracker::impl {
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return achieved_compaction_rates(src);
+    }
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         return compaction_controller::disable_backlog;
     }
@@ -470,6 +492,11 @@ struct unimplemented_backlog_tracker final : public compaction_backlog_tracker::
 };
 
 struct null_backlog_tracker final : public compaction_backlog_tracker::impl {
+    // Regular compaction never runs, so there is no target to meet: a flush rate as the
+    // target would make the shard look behind, and raise the shares for the other groups.
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
+        return {};
+    }
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override {
         return 0;
     }

@@ -3,6 +3,7 @@ target_sources(compaction
   PRIVATE
     compaction.cc
     compaction_manager.cc
+    cluster_config_listener.cc
     compaction_strategy.cc
     incremental_backlog_tracker.cc
     incremental_compaction_strategy.cc

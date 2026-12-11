@@ -9,12 +9,13 @@
 #pragma once
 
 #include <unordered_set>
+#include <limits>
 #include <memory>
 #include "sstables/shared_sstable.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
-
-class compaction_controller;
+#include "utils/log.hh"
+#include "utils/rate.hh"
 
 namespace sstables {
 class sstable_set;
@@ -24,6 +25,21 @@ namespace compaction {
 
 class compaction_backlog_manager;
 
+// Logs what the compaction controller matches compaction to, per compaction group
+// and per shard, at debug level.
+extern logging::logger compaction_rates_logger;
+
+// Rates measured by a compaction group, for the compaction controller. Each covers
+// its window, or the time since the group was created if it is younger. The flushed
+// rate and compacted_bytes_long share a window; compacted_bytes has a shorter one.
+struct rate_stats {
+    utils::rate<utils::units::bytes> flushed_bytes;
+    // Input bytes of regular compaction, the one the compaction controller drives.
+    utils::rate<utils::units::bytes> compacted_bytes;
+    // The same, over the window of the flush rate.
+    utils::rate<utils::units::bytes> compacted_bytes_long;
+};
+
 // What a backlog tracker needs to know about the data it accounts for: the sstables
 // of a compaction group -- all of them, across every repair state -- and the schema
 // they belong to.
@@ -31,12 +47,60 @@ class compaction_backlog_manager;
 // Deliberately not a compaction_group_view: a view is scoped to one repair state and
 // is the target a compaction runs against, while a backlog is a property of the whole
 // group, which has a single tracker.
+//
+// FIXME: make the backlog tracker aware of the repair sets. Compaction never compacts
+// sstables of different repair states together, but the group's single tracker counts
+// them together, so a tier mixing them looks ready although no compaction can take it.
+// Each compaction group view should have its own tracker, for its own sstables.
+// See https://scylladb.atlassian.net/browse/SCYLLADB-6565. Waiting for
+// https://github.com/scylladb/scylladb/pull/32224, which makes it much simpler: the
+// trackers will no longer need updating on every sstable move between repair sets.
 class compaction_backlog_source {
 public:
     virtual ~compaction_backlog_source() = default;
     virtual const schema_ptr& schema() const noexcept = 0;
     virtual lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const = 0;
+    // The rates measured by the group.
+    virtual rate_stats rates() const = 0;
+    // The number of runs a tier needs for regular compaction to compact it.
+    virtual unsigned effective_compaction_min_threshold() const noexcept = 0;
 };
+
+// Compaction rates of a compaction group, which the compaction controller compares
+// to set the shares of compaction.
+struct compaction_rates {
+    // How fast the group's data must be compacted, so that each pending compaction ends
+    // before the next one is due, as the group's strategy computes it. 0 when nothing is
+    // pending.
+    utils::rate<utils::units::bytes> target;
+    // The bytes regular compaction compacted, from the group's stats.
+    utils::rate<utils::units::bytes> achieved;
+    // The same, over the window of the flush rate the target is based on.
+    utils::rate<utils::units::bytes> achieved_long;
+
+    // The rates of two groups together, e.g. of all the groups of a shard.
+    friend compaction_rates operator+(const compaction_rates& a, const compaction_rates& b) noexcept {
+        return compaction_rates{.target = a.target + b.target, .achieved = a.achieved + b.achieved,
+                .achieved_long = a.achieved_long + b.achieved_long};
+    }
+};
+
+// The rates of a group whose strategy has no model for the target: the target is the
+// rate the group flushes at, the least compaction has to keep up with.
+inline compaction_rates achieved_compaction_rates(const compaction_backlog_source& src) {
+    auto rates = src.rates();
+    return compaction_rates{.target = rates.flushed_bytes, .achieved = rates.compacted_bytes, .achieved_long = rates.compacted_bytes_long};
+}
+
+// The rates of a group whose tracker couldn't compute them, or is disabled after it failed:
+// the target is unknown, i.e. infinite, so the controller gives compaction its maximum
+// shares, as the backlog controller does when the backlog is unknown.
+// FIXME: a failed tracker stays disabled, so compaction keeps its maximum shares until
+// the group's tracker is replaced. The backlog controller is affected the same way. Both
+// should recover, by having the tracker's state reset. See https://github.com/scylladb/scylla/issues/10297.
+inline compaction_rates unknown_compaction_rates() noexcept {
+    return compaction_rates{.target = utils::rate<utils::units::bytes>(std::numeric_limits<double>::infinity(), std::chrono::seconds(1))};
+}
 
 // Fixed cost, in bytes, that each sstable adds to the backlog on top of its own size.
 //
@@ -106,6 +170,9 @@ public:
         // FIXME: Should provide strong exception safety guarantees
         virtual void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts) = 0;
         virtual double backlog(const compaction_backlog_source& src, const ongoing_writes& ow, const ongoing_compactions& oc) const = 0;
+        // The compaction rates of the group, computed from the strategy's model of the work
+        // ingestion creates.
+        virtual compaction_rates rates(const compaction_backlog_source& src) const = 0;
         virtual ~impl() { }
     };
 
@@ -116,6 +183,9 @@ public:
     ~compaction_backlog_tracker();
 
     double backlog(const compaction_backlog_source& src);
+    // When the rates can't be computed, they are unknown: unknown_compaction_rates(). So are
+    // the rates of a disabled tracker.
+    compaction_rates rates(const compaction_backlog_source& src);
     // FIXME: Should provide strong exception safety guarantees
     void replace_sstables(const std::vector<sstables::shared_sstable>& old_ssts, const std::vector<sstables::shared_sstable>& new_ssts);
     void register_partially_written_sstable(sstables::shared_sstable sst, backlog_write_progress_manager& wp);
@@ -163,12 +233,12 @@ private:
 class compaction_backlog_manager {
     std::unordered_map<compaction_backlog_tracker*, const compaction_backlog_source*> _backlog_trackers;
     void remove_backlog_tracker(compaction_backlog_tracker* tracker);
-    compaction_controller* _compaction_controller;
     friend class compaction_backlog_tracker;
 public:
     ~compaction_backlog_manager();
-    compaction_backlog_manager(compaction_controller& controller) : _compaction_controller(&controller) {}
     double backlog() const;
+    // The compaction rates of all the registered trackers' groups together.
+    compaction_rates rates() const;
     // The tracker's backlog is calculated on the sstables the source it is registered
     // with provides.
     void register_backlog_tracker(compaction_backlog_tracker& tracker, const compaction_backlog_source& src);

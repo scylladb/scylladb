@@ -30,6 +30,7 @@
 #include "utils/log.hh"
 #include "utils/logalloc.hh"
 #include "utils/on_internal_error.hh"
+#include "utils/overloaded_functor.hh"
 
 namespace db::cluster_config_registry {
 
@@ -62,6 +63,7 @@ constexpr bool is_single_domain(scope_set scopes) {
 // Defined below, with the other parsers and validators.
 // Declared here so that the options below may take their address.
 config_value parse_auto_scrub_period_seconds(std::string_view value);
+config_value parse_compaction_controller(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -119,6 +121,61 @@ constexpr std::array registry_options = {
         .kind = option_kind::db_config,
         .valid_range = integer_range{.min = 1, .max = std::numeric_limits<uint32_t>::max()},
     },
+    // Selects the controller of the shares of regular compaction, for the whole cluster.
+    option{
+        .name = option_name::compaction_controller,
+        .description = "Which controller sets the shares of regular compaction: 'backlog_proportional' sets them from the compaction backlog, "
+                "'rate_matching' so that compaction keeps up with the work ingestion creates",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = std::string_view("backlog_proportional"),
+        .custom_parser = parse_compaction_controller,
+        .custom_expected_description = "'backlog_proportional' or 'rate_matching'",
+    },
+    // For testing the rate-matching compaction controller against the current one.
+    option{
+        .name = option_name::compaction_rate_matching_controller_shadow_mode,
+        .description = "While the backlog_proportional controller sets the shares of regular compaction, also run the rate_matching "
+                "controller, without setting them, and log the shares it would set and what led to them. For testing the "
+                "rate_matching controller only",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = false,
+    },
+    // Tune the rate-matching compaction controller. The windows apply to the compaction
+    // groups created after they change.
+    option{
+        .name = option_name::compaction_rate_matching_controller_rate_window_in_seconds,
+        .description = "The window, in seconds, over which the rate-matching compaction controller averages the flushes and "
+                "compactions its target is based on. A longer window smooths out bursts of flushes, but follows a change in the "
+                "workload more slowly",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(1800),
+        .valid_range = integer_range{.min = 60, .max = std::numeric_limits<uint32_t>::max()},
+    },
+    option{
+        .name = option_name::compaction_rate_matching_controller_achieved_window_in_seconds,
+        .description = "The window, in seconds, over which the rate-matching compaction controller averages the rate regular "
+                "compaction runs at, which it compares with its target",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = int64_t(300),
+        .valid_range = integer_range{.min = 60, .max = std::numeric_limits<uint32_t>::max()},
+    },
+    option{
+        .name = option_name::compaction_rate_matching_controller_responsiveness,
+        .description = "How strongly each update of the rate-matching compaction controller moves the shares of regular "
+                "compaction toward its target: it scales them by (target rate / achieved rate)^responsiveness. Lower values "
+                "move the shares more gradually",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = 0.3,
+        .valid_range = floating_point_range::make({0, false}, {1}),
+    },
+    option{
+        .name = option_name::compaction_rate_matching_controller_max_step,
+        .description = "The most the rate-matching compaction controller can change the shares of regular compaction by in one update, "
+                "as a factor, either way",
+        .scopes = scope_set::of<scope::cluster>(),
+        .default_value = 2.0,
+        .valid_range = floating_point_range::make({1, false}, {std::numeric_limits<double>::max()}),
+    },
     option{
         .name = option_name::repair_hints_batchlog_flush_timeout_in_seconds,
         .description = "How long the hints and batchlog flush that precedes a repair of a table whose tombstone_gc is set to repair mode waits for each node to flush its hints and replay its batchlog before giving up. Raise it when nodes accumulate hints faster than they can replay them within the default, for example after a node stayed down for a long time",
@@ -161,17 +218,35 @@ static_assert(all_registry_options_are_single_domain(),
 // The feature names of options removed from the registry; see retired_feature_names().
 constexpr std::array<std::string_view, 0> retired_option_features = {};
 
-// A valid_range only makes sense for an integer option, and the default it falls back to
-// must itself be a value validate_value() would accept.
+// The order of the floating-point numbers, for the interval a floating_point_range is. It is
+// total only without NaN, which in_range() therefore excludes before comparing.
+constexpr std::strong_ordering compare_floating_point(double a, double b) {
+    return a < b ? std::strong_ordering::less : a > b ? std::strong_ordering::greater : std::strong_ordering::equal;
+}
+
+// Whether a floating-point option with this range accepts `value`. NaN is in no range.
+constexpr bool in_range(const floating_point_range& range, double value) {
+    return !std::isnan(value) && range.contains(value, compare_floating_point);
+}
+
+// A valid_range must be of the kind that matches the option's type, and the default the
+// option falls back to must itself be a value validate_value() would accept, which a NaN
+// default never is. An option's type is the alternative
+// its default holds, so get_if() returning null means the range is not of the option's type.
 constexpr bool has_consistent_range(const option& opt) {
-    if (!opt.valid_range) {
-        return true;
-    }
-    if (opt.type() != value_type::integer) {
-        return false;
-    }
-    const auto def = std::get<int64_t>(opt.default_value);
-    return opt.valid_range->min <= def && def <= opt.valid_range->max;
+    return std::visit(overloaded_functor{
+        [] (std::monostate) {
+            return true;
+        },
+        [&] (const integer_range& range) {
+            const auto* def = std::get_if<int64_t>(&opt.default_value);
+            return def && range.min <= *def && *def <= range.max;
+        },
+        [&] (const floating_point_range& range) {
+            const auto* def = std::get_if<double>(&opt.default_value);
+            return def && in_range(range, *def);
+        },
+    }, opt.valid_range);
 }
 
 constexpr bool all_registry_options_have_consistent_ranges() {
@@ -184,7 +259,7 @@ constexpr bool all_registry_options_have_consistent_ranges() {
 }
 
 static_assert(all_registry_options_have_consistent_ranges(),
-        "A cluster config option's valid_range must belong to an integer option and contain its default");
+        "A cluster config option's valid_range must match the option's type and contain its default");
 
 // Empty in production. When a test injects options via add_test_only_option(), this holds
 // registry_options followed by the injected ones, and options()/find() consult it instead of
@@ -249,23 +324,47 @@ std::optional<seastar::sstring> validate_integer(const option& opt, std::string_
     if (auto error = validate_with(parse_integer, "64-bit integer", value)) {
         return error;
     }
-    if (opt.valid_range) {
+    if (const auto* range = opt.valid_integer_range()) {
         const auto v = parse_integer(value);
-        if (v < opt.valid_range->min || v > opt.valid_range->max) {
-            return fmt::format("expected an integer between {} and {}, got {}", opt.valid_range->min, opt.valid_range->max, v);
+        if (v < range->min || v > range->max) {
+            return fmt::format("expected an integer between {} and {}, got {}", range->min, range->max, v);
         }
     }
     return std::nullopt;
 }
 
-std::optional<seastar::sstring> validate_floating_point(std::string_view value) {
-    return validate_with(parse_floating_point, "floating-point number", value);
+// NaN parses as a CQL double but is rejected for every option, ranged or not: it is not a
+// setting a consumer can act on. It compares false against everything, so it would pass a
+// range test written as "below min or above max", and then make every comparison the consumer
+// writes false as well, leaving a threshold that looks set and never fires.
+//
+// The infinities compare normally, so they are the range's business like any other value: an
+// option without a range accepts them, and a ranged one accepts an infinity only if a bound
+// is that infinity or is absent. An option that wants any non-negative number including +Inf
+// declares make_starting_with({0}); one that wants it unbounded but finite declares
+// make({0}, {numeric_limits<double>::max()}).
+std::optional<seastar::sstring> validate_floating_point(const option& opt, std::string_view value) {
+    if (auto error = validate_with(parse_floating_point, "floating-point number", value)) {
+        return error;
+    }
+    const auto v = parse_floating_point(value);
+    if (std::isnan(v)) {
+        return fmt::format("expected a number, got '{}'", value);
+    }
+    if (const auto* range = opt.valid_floating_point_range()) {
+        if (!in_range(*range, v)) {
+            return fmt::format("expected a number in the range {}, got '{}'", *range, value);
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<seastar::sstring> validate_boolean(std::string_view value) {
     return validate_with(parse_boolean, "'true' or 'false'", value);
 }
 
+// Not expressed as a valid_range: the option accepts 0, which disables it, or a period of at
+// least an hour, and a value plus an interval is not the one inclusive interval a range holds.
 config_value parse_auto_scrub_period_seconds(std::string_view value) {
     constexpr int64_t min_auto_scrub_period_seconds = 3600;
     constexpr int64_t max_auto_scrub_period_seconds = std::numeric_limits<uint32_t>::max();
@@ -275,6 +374,13 @@ config_value parse_auto_scrub_period_seconds(std::string_view value) {
         throw marshal_exception("expected 0 or an integer between 3600 and 4294967295");
     }
     return parsed;
+}
+
+config_value parse_compaction_controller(std::string_view value) {
+    if (value != "backlog_proportional" && value != "rate_matching") {
+        throw marshal_exception("expected 'backlog_proportional' or 'rate_matching'");
+    }
+    return value;
 }
 
 static std::optional<seastar::sstring> validate_with_custom_parser(const option& opt, std::string_view value) {
@@ -408,7 +514,7 @@ std::optional<seastar::sstring> validate_value(const option& opt, std::string_vi
     case value_type::integer:
         return validate_integer(opt, value);
     case value_type::floating_point:
-        return validate_floating_point(value);
+        return validate_floating_point(opt, value);
     case value_type::boolean:
         return validate_boolean(value);
     }

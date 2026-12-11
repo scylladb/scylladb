@@ -47,6 +47,7 @@
 #include "view_info.hh"
 #include "db/data_listeners.hh"
 #include "memtable-sstable.hh"
+#include "compaction/compaction.hh"
 #include "compaction/compaction_manager.hh"
 #include "compaction/compaction_group_view.hh"
 #include "sstables/sstable_directory.hh"
@@ -2452,6 +2453,7 @@ table::try_flush_memtable_to_sstable(compaction_group& cg, lw_shared_ptr<memtabl
         });
 
         co_await update_cache(cg, old, newtabs);
+        cg.on_memtable_flushed(newtabs);
 
         co_await utils::get_local_injector().inject("replica_post_flush_after_update_cache", [this] (auto& handler) -> future<> {
             const auto this_table_name = format("{}.{}", _schema->ks_name(), _schema->cf_name());
@@ -3601,8 +3603,9 @@ public:
             return _t.schema()->min_compaction_threshold();
         }
     }
-    bool compaction_enforce_min_threshold() const noexcept override {
-        return _t.get_config().compaction_enforce_min_threshold || _t._is_bootstrap_or_replace;
+    unsigned effective_compaction_min_threshold() const noexcept override {
+        return compaction::effective_min_threshold(min_compaction_threshold(),
+                _t.get_config().compaction_enforce_min_threshold || _t._is_bootstrap_or_replace);
     }
     future<lw_shared_ptr<const sstables::sstable_set>> main_sstable_set() const override {
         return make_sstable_set_for_this_view(_cg.main_sstables(), [this] { return _cg.make_main_sstable_set(); });
@@ -3720,6 +3723,10 @@ public:
             _cg.trigger_compaction();
         }
     }
+    void add_compacted_bytes(uint64_t bytes) noexcept override {
+        _cg._compacted_bytes.add(bytes);
+        _cg._compacted_bytes_long.add(bytes);
+    }
     bool is_auto_compaction_disabled_by_user() const noexcept override {
         return _t.is_auto_compaction_disabled_by_user();
     }
@@ -3785,6 +3792,8 @@ compaction_group::compaction_group(table& t, size_t group_id, dht::token_range t
     , _repair_sstable_classifier(std::move(repair_classifier))
     , _logstor_state(t.uses_logstor() ? std::make_unique<compaction_group_logstor_state>(*this) : nullptr)
     , _lowest_rp(db::replay_position::max)
+    , _rate_window(t.get_compaction_manager().rate_matching_controller_config().rate_window)
+    , _achieved_window(t.get_compaction_manager().rate_matching_controller_config().achieved_window)
 {
     // Must go through register_backlog_tracker(), otherwise this group's backlog would
     // be tracked but never accounted by the compaction backlog manager. Groups created
@@ -5097,6 +5106,21 @@ lw_shared_ptr<memtable_list>& compaction_group::memtables() noexcept {
     return _memtables;
 }
 
+void compaction_group::on_memtable_flushed(const std::vector<sstables::shared_sstable>& ssts) noexcept {
+    for (const auto& sst : ssts) {
+        _flushed_bytes.add(sst->data_size());
+    }
+}
+
+compaction::rate_stats compaction_group::rates() const {
+    auto now = seastar::lowres_clock::now();
+    return {
+        .flushed_bytes = _flushed_bytes.rate(now),
+        .compacted_bytes = _compacted_bytes.rate(now),
+        .compacted_bytes_long = _compacted_bytes_long.rate(now),
+    };
+}
+
 size_t compaction_group::memtable_count() const noexcept {
     return _memtables->size();
 }
@@ -6177,6 +6201,11 @@ std::vector<mutation_source> table::select_memtables_as_mutation_sources(dht::to
 
 compaction::compaction_backlog_tracker& compaction_group::get_backlog_tracker() {
     return *_backlog_tracker;
+}
+
+unsigned compaction_group::effective_compaction_min_threshold() const noexcept {
+    return compaction::effective_min_threshold(_t.schema()->min_compaction_threshold(),
+            _t.get_config().compaction_enforce_min_threshold || _t._is_bootstrap_or_replace);
 }
 
 lw_shared_ptr<const sstables::sstable_set> compaction_group::sstables_for_backlog() const {

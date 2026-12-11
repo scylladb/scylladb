@@ -17,6 +17,7 @@
 #include "test/lib/sstable_utils.hh"
 #include "test/lib/random_utils.hh"
 #include "test/lib/key_utils.hh"
+#include "test/lib/eventually.hh"
 
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
@@ -101,7 +102,7 @@ public:
     virtual const schema_ptr& schema() const noexcept override { return _schema; }
     virtual unsigned min_compaction_threshold() const noexcept override { return _schema->min_compaction_threshold(); }
     virtual std::optional<std::chrono::seconds> scrub_period() const noexcept override { return std::nullopt; }
-    virtual bool compaction_enforce_min_threshold() const noexcept override { return false; }
+    virtual unsigned effective_compaction_min_threshold() const noexcept override { return compaction::effective_min_threshold(min_compaction_threshold(), false); }
     virtual future<lw_shared_ptr<const sstables::sstable_set>> main_sstable_set() const override { co_return make_lw_shared<const sstables::sstable_set>(_main_set); }
     virtual future<lw_shared_ptr<const sstables::sstable_set>> maintenance_sstable_set() const override { co_return make_lw_shared<const sstables::sstable_set>(_maintenance_set); }
     virtual lw_shared_ptr<const sstables::sstable_set> sstable_set_for_tombstone_gc(const ::schema&) const override { return make_lw_shared<const sstables::sstable_set>(_main_set); }
@@ -139,6 +140,7 @@ public:
     virtual tombstone_gc_state get_tombstone_gc_state() const noexcept override { return _tombstone_gc_state; }
     virtual compaction::compaction_backlog_tracker& get_backlog_tracker() override { return _backlog_tracker; }
     virtual const std::string get_group_id() const noexcept override { return "0"; }
+    void add_compacted_bytes(uint64_t) noexcept override {}
     virtual seastar::condition_variable& get_staging_done_condition() noexcept override { return _staging_done_condition; }
     dht::token_range get_token_range_after_split(const dht::token& t) const noexcept override { return dht::token_range(); }
     int64_t get_sstables_repaired_at() const noexcept override { return 0; }
@@ -282,4 +284,164 @@ SEASTAR_TEST_CASE(compactions_dont_cross_group_boundary_test) {
             validate_sstable(sst);
         }
     });
+}
+
+static schema_ptr make_rates_test_schema(const char* name) {
+    return schema_builder(this_smp_shard_count(), "tests", name)
+            .with_column("id", utf8_type, column_kind::partition_key)
+            .with_column("cl", int32_type, column_kind::clustering_key)
+            .with_column("value", int32_type)
+            .build();
+}
+
+static mutation make_partition(schema_ptr s, const dht::decorated_key& key, int rows) {
+    mutation m(s, key);
+    for (int i = 0; i < rows; ++i) {
+        auto c_key = clustering_key::from_exploded(*s, {int32_type->decompose(i)});
+        m.set_clustered_cell(c_key, bytes("value"), data_value(int32_t(i)), api::new_timestamp());
+    }
+    return m;
+}
+
+// The progress monitor counts a compaction's input once: credit_up_to() returns only what
+// wasn't counted yet, whether given the progress while the compaction runs or the input size
+// when it ends.
+SEASTAR_THREAD_TEST_CASE(compaction_progress_monitor_credits_input_once_test) {
+    compaction::compaction_progress_monitor monitor;
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(100), 100);
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(100), 0);
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(250), 150);
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(200), 0);
+    // The rest of the input when the compaction ends.
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(1000), 750);
+    BOOST_REQUIRE_EQUAL(monitor.credit_up_to(1000), 0);
+}
+
+// The input of a regular compaction is counted in full by the time it ends, and nothing is
+// left to count after that.
+SEASTAR_THREAD_TEST_CASE(compaction_group_credits_regular_compaction_input_once_test) {
+    test_env::do_with_async([] (test_env& env) {
+        auto s = make_rates_test_schema("compaction_group_credits");
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+        t->disable_auto_compaction().get();
+        auto rates = [&] { return t.as_compaction_backlog_source().rates(); };
+
+        // The same partition every time, so compaction rewrites the sstables rather than
+        // splicing them, as their key ranges would be disjoint otherwise.
+        auto key = tests::generate_partition_key(s);
+        for (int i = 0; i < 4; ++i) {
+            t->apply(make_partition(s, key, 1000));
+            t->flush().get();
+        }
+        BOOST_REQUIRE_EQUAL(t->sstables_count(), 4);
+        uint64_t input_data_size = 0;
+        for (const auto& sst : *t->get_sstables()) {
+            input_data_size += sst->data_size();
+        }
+
+        auto& cm = t->get_compaction_manager();
+        t->enable_auto_compaction();
+        t->trigger_compaction();
+        // The compaction may not have started yet when the first wait begins. Bounded, so a
+        // compaction that fails ends the test rather than hanging it.
+        eventually_true([&] {
+            cm.await_ongoing_compactions(nullptr).get();
+            return t->sstables_count() == 1;
+        });
+        BOOST_REQUIRE_EQUAL(t->sstables_count(), 1);
+        BOOST_REQUIRE_EQUAL(rates().compacted_bytes.amount(), input_data_size);
+        // Nothing is left to count after it ended.
+        BOOST_REQUIRE_EQUAL(cm.credit_compaction_progress(), 0);
+        BOOST_REQUIRE_EQUAL(rates().compacted_bytes.amount(), input_data_size);
+    }).get();
+}
+
+// Whether the sstable was written by regular compaction, rather than by another kind, like
+// major, or by a memtable flush.
+static bool has_regular_compaction_origin(const sstables::shared_sstable& sst) {
+    return sst->get_origin() == "compaction";
+}
+
+// A compaction group measures the rates of its memtable flushes and regular compactions.
+SEASTAR_TEST_CASE(compaction_group_rates_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        auto s = make_rates_test_schema("compaction_group_rates");
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+        // Nothing gets compacted until the test says so.
+        t->disable_auto_compaction().get();
+        auto rates = [&] { return t.as_compaction_backlog_source().rates(); };
+
+        auto initial = rates();
+        BOOST_REQUIRE_EQUAL(initial.flushed_bytes.amount(), 0);
+        BOOST_REQUIRE_EQUAL(initial.compacted_bytes.amount(), 0);
+        BOOST_REQUIRE_EQUAL(initial.compacted_bytes_long.amount(), 0);
+
+        // Flushes close enough in size to be compacted together later. They hold the same
+        // partition, so compaction rewrites them rather than splicing them, as their key
+        // ranges would be disjoint otherwise.
+        auto key = tests::generate_partition_key(s);
+        const int rows[] = {100, 120, 140};
+        for (int i = 0; i < 3; ++i) {
+            t->apply(make_partition(s, key, rows[i]));
+            t->flush().get();
+        }
+        BOOST_REQUIRE_EQUAL(t->sstables_count(), 3);
+
+        double bytes = 0;
+        for (const auto& sst : *t->get_sstables()) {
+            bytes += sst->data_size();
+        }
+        auto after_flushes = rates();
+        BOOST_REQUIRE_EQUAL(after_flushes.flushed_bytes.amount(), bytes);
+        BOOST_REQUIRE_EQUAL(after_flushes.compacted_bytes.amount(), 0);
+        // While their windows haven't filled, all rates cover the time since the group
+        // was created.
+        BOOST_REQUIRE(after_flushes.compacted_bytes.interval() == after_flushes.flushed_bytes.interval());
+        BOOST_REQUIRE(after_flushes.compacted_bytes_long.interval() == after_flushes.flushed_bytes.interval());
+
+        // Regular compaction counts.
+        t->enable_auto_compaction();
+        t->trigger_compaction();
+        // The compaction may not have started yet when the first wait begins. Bounded, so a
+        // compaction that fails ends the test rather than hanging it.
+        eventually_true([&] {
+            t->get_compaction_manager().await_ongoing_compactions(nullptr).get();
+            return rates().compacted_bytes.amount() > 0;
+        });
+        auto compacted = rates();
+        BOOST_REQUIRE_GT(compacted.compacted_bytes.amount(), 0);
+        // Both windows still cover everything since the table started.
+        BOOST_REQUIRE_EQUAL(compacted.compacted_bytes_long.amount(), compacted.compacted_bytes.amount());
+        BOOST_REQUIRE(std::ranges::any_of(*t->get_sstables(), has_regular_compaction_origin));
+    });
+}
+
+// Only regular compaction, the one the compaction controller drives, counts toward the
+// compaction rate. Other kinds, like major, have types of their own.
+SEASTAR_THREAD_TEST_CASE(compaction_group_rates_ignore_non_regular_compaction_test) {
+    test_env::do_with_async([] (test_env& env) {
+        auto s = make_rates_test_schema("compaction_group_rates_ignore_major");
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+        // Keeps regular compaction from compacting the flushed sstables before major does.
+        t->disable_auto_compaction().get();
+        auto rates = [&] { return t.as_compaction_backlog_source().rates(); };
+
+        auto keys = tests::generate_partition_keys(2, s);
+        for (const auto& key : keys) {
+            t->apply(make_partition(s, key, 10));
+            t->flush().get();
+        }
+        t->compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no).get();
+        BOOST_REQUIRE_EQUAL(t->sstables_count(), 1);
+        BOOST_REQUIRE(!has_regular_compaction_origin(*t->get_sstables()->begin()));
+
+        BOOST_REQUIRE_GT(rates().flushed_bytes.amount(), 0);
+        BOOST_REQUIRE_EQUAL(rates().compacted_bytes.amount(), 0);
+    }).get();
 }

@@ -15,6 +15,7 @@
 #include <vector>
 
 #undef SEASTAR_TESTING_MAIN
+#include <limits>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/util/closeable.hh>
@@ -27,6 +28,8 @@
 #include "db/config.hh"
 #include "cql3/query_processor.hh"
 #include "exceptions/exceptions.hh"
+#include "backlog_controller.hh"
+#include "compaction/compaction_manager.hh"
 #include "replica/database.hh"
 #include "test/lib/cql_test_env.hh"
 #include "test/lib/eventually.hh"
@@ -236,6 +239,89 @@ SEASTAR_TEST_CASE(test_cluster_config_registry_rejects_integer_value_out_of_rang
             exceptions::invalid_request_exception);
         BOOST_REQUIRE_THROW(
             e.execute_cql("ALTER CLUSTER WITH test_ranged_option = 101").get(),
+            exceptions::invalid_request_exception);
+    });
+}
+
+// A floating-point option may declare a valid_range too. NaN is rejected with or without
+// one: it compares false against both bounds, so a range test written the obvious way would
+// let it through. The infinities are ordinary values: accepted without a range, and with one
+// only where a bound is that infinity or is absent.
+SEASTAR_TEST_CASE(test_cluster_config_registry_rejects_floating_point_value_out_of_range) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        namespace registry = db::cluster_config_registry;
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_ranged_fraction",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = 0.5,
+            .valid_range = registry::floating_point_range::make({0}, {1}),
+        }).get();
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_unranged_double",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = 0.0,
+        }).get();
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_non_negative_double",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = 0.0,
+            .valid_range = registry::floating_point_range::make_starting_with({0}),
+        }).get();
+        registry::add_test_only_option_on_all_shards(e.get_feature_service(), registry::option{
+            .name = "test_positive_fraction",
+            .scopes = registry::scope_set::of<registry::scope::cluster>(),
+            .default_value = 0.5,
+            .valid_range = registry::floating_point_range::make({0, false}, {1}),
+        }).get();
+        auto clear_test_options = seastar::defer([] noexcept {
+            db::cluster_config_registry::clear_test_only_options_on_all_shards().get();
+        });
+
+        const auto* ranged = registry::find("test_ranged_fraction");
+        BOOST_REQUIRE(ranged != nullptr);
+        for (const auto& ok : {"0", "0.5", "1", "1e-3"}) {
+            BOOST_REQUIRE(!registry::validate_value(*ranged, ok));
+        }
+        for (const auto& bad : {"-0.1", "1.5", "2", "NaN", "Infinity", "-Infinity", "abc", ""}) {
+            BOOST_REQUIRE(registry::validate_value(*ranged, bad));
+        }
+        auto error = registry::validate_value(*ranged, "1.5");
+        BOOST_REQUIRE(std::string_view(*error).find("expected a number in the range [0,1]") != std::string_view::npos);
+
+        const auto* unranged = registry::find("test_unranged_double");
+        BOOST_REQUIRE(unranged != nullptr);
+        for (const auto& ok : {"-1e300", "0", "42.5", "1e300", "Infinity", "-Infinity"}) {
+            BOOST_REQUIRE(!registry::validate_value(*unranged, ok));
+        }
+        BOOST_REQUIRE(registry::validate_value(*unranged, "NaN"));
+
+        const auto* non_negative = registry::find("test_non_negative_double");
+        BOOST_REQUIRE(non_negative != nullptr);
+        for (const auto& ok : {"0", "1e300", "Infinity"}) {
+            BOOST_REQUIRE(!registry::validate_value(*non_negative, ok));
+        }
+        for (const auto& bad : {"-1e-9", "-Infinity", "NaN"}) {
+            BOOST_REQUIRE(registry::validate_value(*non_negative, bad));
+        }
+
+        // An exclusive bound is itself outside the range, and the message says so.
+        const auto* positive = registry::find("test_positive_fraction");
+        BOOST_REQUIRE(positive != nullptr);
+        for (const auto& ok : {"1e-300", "0.5", "1"}) {
+            BOOST_REQUIRE(!registry::validate_value(*positive, ok));
+        }
+        for (const auto& bad : {"0", "-0.0", "-1", "1.5", "NaN"}) {
+            BOOST_REQUIRE(registry::validate_value(*positive, bad));
+        }
+        error = registry::validate_value(*positive, "0");
+        BOOST_REQUIRE(std::string_view(*error).find("expected a number in the range (0,1]") != std::string_view::npos);
+
+        BOOST_REQUIRE_NO_THROW(e.execute_cql("ALTER CLUSTER WITH test_ranged_fraction = 1").get());
+        BOOST_REQUIRE_THROW(
+            e.execute_cql("ALTER CLUSTER WITH test_ranged_fraction = 1.5").get(),
+            exceptions::invalid_request_exception);
+        BOOST_REQUIRE_THROW(
+            e.execute_cql("ALTER CLUSTER WITH test_unranged_double = NaN").get(),
             exceptions::invalid_request_exception);
     });
 }
@@ -1335,6 +1421,110 @@ SEASTAR_TEST_CASE(test_registration_stop_waits_for_in_flight_callback) {
         e.execute_cql("ALTER TABLE ks_stop.t1 WITH auto_repair_enabled = false").get();
         mgr.local().refresh().get();
         BOOST_REQUIRE_EQUAL(cb.calls, 1u);
+    });
+}
+
+// compaction_controller is a cluster config option at the CLUSTER scope, the backlog-based
+// controller by default: a node switches controllers as soon as the option is set, and back
+// once it is removed.
+SEASTAR_TEST_CASE(test_compaction_controller_switches_by_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager();
+        auto uses = [&] <typename Controller> () {
+            return e.db().map_reduce0([] (replica::database& db) {
+                return bool(dynamic_cast<const Controller*>(&db.get_compaction_manager().get_compaction_controller()));
+            }, true, std::logical_and<bool>()).get();
+        };
+        BOOST_REQUIRE(uses.template operator()<backlog_proportional_compaction_controller>());
+
+        e.execute_cql("ALTER CLUSTER WITH compaction_controller = 'rate_matching'").get();
+        mgr.local().refresh().get();
+        BOOST_REQUIRE(uses.template operator()<rate_matching_compaction_controller>());
+
+        BOOST_REQUIRE_THROW(e.execute_cql("ALTER CLUSTER WITH compaction_controller = 'v2'").get(), exceptions::invalid_request_exception);
+
+        e.execute_cql("ALTER CLUSTER WITH compaction_controller = NULL").get();
+        mgr.local().refresh().get();
+        BOOST_REQUIRE(uses.template operator()<backlog_proportional_compaction_controller>());
+    });
+}
+
+// compaction_rate_matching_controller_shadow_mode runs the rate-matching controller in a dry
+// run alongside the backlog-based one, which keeps setting the shares, and stops it once
+// turned off. With the rate-matching controller setting the shares, there is no dry run.
+SEASTAR_TEST_CASE(test_compaction_shadow_mode_by_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager();
+        auto alter = [&] (sstring setting) {
+            e.execute_cql(seastar::format("ALTER CLUSTER WITH {}", setting)).get();
+            mgr.local().refresh().get();
+        };
+        auto shadow_runs = [&] {
+            return e.db().map_reduce0([] (replica::database& db) {
+                return bool(dynamic_cast<const rate_matching_compaction_controller*>(db.get_compaction_manager().get_shadow_compaction_controller()));
+            }, true, std::logical_and<bool>()).get();
+        };
+        auto no_shadow = [&] {
+            return e.db().map_reduce0([] (replica::database& db) {
+                return db.get_compaction_manager().get_shadow_compaction_controller() == nullptr;
+            }, true, std::logical_and<bool>()).get();
+        };
+        BOOST_REQUIRE(no_shadow());
+        alter("compaction_rate_matching_controller_shadow_mode = true");
+        BOOST_REQUIRE(shadow_runs());
+        alter("compaction_controller = 'rate_matching'");
+        BOOST_REQUIRE(no_shadow());
+        // Back to the backlog-based controller, in shadow mode still.
+        alter("compaction_controller = NULL");
+        BOOST_REQUIRE(shadow_runs());
+        alter("compaction_rate_matching_controller_shadow_mode = NULL");
+        BOOST_REQUIRE(no_shadow());
+    });
+}
+
+// The tuning options of the rate-matching compaction controller are cluster config options at the
+// CLUSTER scope: a value reaches the compaction manager on every shard, a value out of range is
+// rejected, and removing the value restores the default.
+SEASTAR_TEST_CASE(test_compaction_controller_tuning_by_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager();
+        struct settings {
+            double responsiveness;
+            double max_step;
+            int64_t rate_window;
+            int64_t achieved_window;
+            bool operator==(const settings&) const = default;
+        };
+        auto on_every_shard = [&] (settings expected) {
+            e.db().invoke_on_all([expected] (replica::database& db) {
+                auto& cm = db.get_compaction_manager();
+                const auto& cfg = cm.rate_matching_controller_config();
+                auto actual = settings{cfg.gain(), cfg.max_step(), cfg.rate_window.count(), cfg.achieved_window.count()};
+                BOOST_REQUIRE(actual == expected);
+            }).get();
+        };
+        on_every_shard({0.3, 2, 1800, 300});
+
+        for (auto setting : {"compaction_rate_matching_controller_responsiveness = 0.5", "compaction_rate_matching_controller_max_step = 1.5",
+                "compaction_rate_matching_controller_rate_window_in_seconds = 600",
+                "compaction_rate_matching_controller_achieved_window_in_seconds = 120"}) {
+            e.execute_cql(seastar::format("ALTER CLUSTER WITH {}", setting)).get();
+        }
+        mgr.local().refresh().get();
+        on_every_shard({0.5, 1.5, 600, 120});
+
+        for (auto bad : {"compaction_rate_matching_controller_responsiveness = 0", "compaction_rate_matching_controller_responsiveness = 1.5",
+                "compaction_rate_matching_controller_max_step = 1",
+                "compaction_rate_matching_controller_rate_window_in_seconds = 59", "compaction_rate_matching_controller_achieved_window_in_seconds = 0"}) {
+            BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER CLUSTER WITH {}", bad)).get(), exceptions::invalid_request_exception);
+        }
+
+        for (auto name : {"compaction_rate_matching_controller_responsiveness", "compaction_rate_matching_controller_max_step",
+                "compaction_rate_matching_controller_rate_window_in_seconds", "compaction_rate_matching_controller_achieved_window_in_seconds"}) {
+            e.execute_cql(seastar::format("ALTER CLUSTER WITH {} = NULL", name)).get();
+        }
+        mgr.local().refresh().get();
+        on_every_shard({0.3, 2, 1800, 300});
     });
 }
 
