@@ -48,6 +48,7 @@ async def test_topology_ops(request, manager: ScyllaClusterManager, tablets_enab
 
     await wait_for_cql_and_get_hosts(manager.cql, servers, time.time() + 60)
     cql = await reconnect_driver(manager)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     finish_writes = await start_writes(cql, rf, ConsistencyLevel.ONE)
 
     logger.info(f"Decommissioning node {servers[0]}")

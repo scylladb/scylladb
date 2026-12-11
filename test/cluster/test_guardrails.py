@@ -56,6 +56,7 @@ async def test_default_rf(manager: ScyllaClusterManager):
     await manager.server_add(config=cfg, property_file={"dc": "dc3", "rack": "r1"})
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     ks_name = unique_name()
     rf = {"dc1": 2, "dc2": 3, "dc3": 0}
     options = ", ".join([f"'{dc}':{rf_val}" for dc, rf_val in rf.items()])
@@ -87,6 +88,7 @@ async def test_all_rf_limits(manager: ScyllaClusterManager):
     dc = "dc1"
     await manager.server_add(config=cfg, property_file={"dc": dc, "rack": "r1"})
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     for rf in range(MIN_FAIL_THRESHOLD - 1, MAX_FAIL_THRESHOLD + 1):
         ks_name = unique_name()

@@ -440,11 +440,13 @@ using rf_rack_valid = bool_class<class rf_rack_valid_tag>;
 /// Checks that the replication factors of the keyspace remain valid once it uses
 /// tablets. Returns rf_rack_valid::no if the keyspace will not be RF-rack-valid but is
 /// allowed not to be, which the caller may warn about. Throws like
-/// validate_keyspace_for_migration().
+/// validate_keyspace_for_migration(). `enforce_rack_list` is the value read under the
+/// caller's group0 guard (db::enforce_rack_list::committed_value()).
 rf_rack_valid validate_rf_for_tablets_migration(const replica::database& db,
         const locator::token_metadata_ptr& tmptr,
         const locator::network_topology_strategy& nts,
-        const sstring& ks_name);
+        const sstring& ks_name,
+        bool enforce_rack_list);
 
 /// Checks that every materialized view of the keyspace is built on every normal node.
 /// Throws like validate_keyspace_for_migration().

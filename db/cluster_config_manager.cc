@@ -26,6 +26,7 @@
 #include "db/schema_tables.hh"
 #include "locator/topology.hh"
 #include "replica/database.hh"
+#include "utils/error_injection.hh"
 #include "utils/on_internal_error.hh"
 
 namespace db {
@@ -258,6 +259,9 @@ future<> cluster_config_manager::refresh_fiber() {
         // (the backoff below) is not permitted inside a catch block.
         std::exception_ptr failure;
         try {
+            // Lets a test keep this node's applied values behind the committed ones.
+            co_await utils::get_local_injector().inject("pause-cluster-config-refresh",
+                    utils::wait_for_message(std::chrono::minutes(5), &_abort_source));
             // Read the config tables once, on this shard: every read is a full scan of a
             // schema table (the keyspace and table tables can hold thousands of rows), so
             // scanning from every shard would multiply the work by the shard count only to

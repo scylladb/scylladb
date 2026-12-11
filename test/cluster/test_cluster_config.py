@@ -274,6 +274,7 @@ async def test_keyspace_config_survives_vnodes_to_tablets_migration(manager: Scy
     server = await manager.server_add(config={"num_tokens": 16})
     await manager.driver_connect()
     cql, hosts = await manager.get_ready_cql([server])
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     await cql.run_async(
         "CREATE KEYSPACE ks_mig WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}"
@@ -539,9 +540,11 @@ async def test_describe_schema_internals_round_trips_stored_config(manager: Scyl
     await cql.run_async("ALTER TABLE ks_rt1.t1 WITH auto_repair_enabled = true")
     await cql.run_async("ALTER KEYSPACE ks_rt2 WITH auto_repair_enabled = false")  # equals the registry default
     await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "auto_repair_enabled", "true")
+    # A new cluster stores enforce_rack_list = true on its own.
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "true")
 
     source_state = await stored_config_state(cql)
-    assert source_state["cluster"] == {"auto_repair_enabled": "true"}
+    assert source_state["cluster"] == {"auto_repair_enabled": "true", "enforce_rack_list": "true"}
     assert source_state["keyspaces"] == {"ks_rt1": {"auto_repair_enabled": "false"},
                                          "ks_rt2": {"auto_repair_enabled": "false"}}
     assert source_state["tables"] == {("ks_rt1", "t1"): {"auto_repair_enabled": "true"}}
@@ -552,10 +555,12 @@ async def test_describe_schema_internals_round_trips_stored_config(manager: Scyl
 
     dump = dump_schema()
 
-    # The config overrides of all scopes follow all keyspaces as config rows, led by the
-    # cluster row, and INTERNALS output is pure CQL (no comment lines).
+    # enforce_rack_list leads the dump. The other config overrides of all scopes follow all
+    # keyspaces as config rows, led by the cluster row, and INTERNALS output is pure CQL (no
+    # comment lines).
     config_types = ("cluster_config", "keyspace_config", "table_config")
-    config_rows = [row for row in dump if row[1] in config_types]
+    assert dump[0] == (None, "cluster_config", "cluster", "ALTER CLUSTER WITH enforce_rack_list = true;")
+    config_rows = [row for row in dump[1:] if row[1] in config_types]
     assert config_rows[0] == (None, "cluster_config", "cluster", "ALTER CLUSTER WITH auto_repair_enabled = true;")
     assert [row for row in config_rows if (row[0] or "").startswith("ks_rt")] == [
         ("ks_rt1", "keyspace_config", "ks_rt1", "ALTER KEYSPACE ks_rt1 WITH auto_repair_enabled = false;"),
@@ -575,7 +580,8 @@ async def test_describe_schema_internals_round_trips_stored_config(manager: Scyl
     await cql.run_async("DROP KEYSPACE ks_rt3")
     await cql.run_async("ALTER CLUSTER WITH auto_repair_enabled = null")
     wiped = await stored_config_state(cql)
-    assert wiped == {"cluster": {}, "keyspaces": {}, "tables": {}}
+    # enforce_rack_list cannot be removed.
+    assert wiped == {"cluster": {"enforce_rack_list": "true"}, "keyspaces": {}, "tables": {}}
 
     # Replay only what this test wiped: the cluster config and the ks_rt* keyspaces with
     # their config (the dump also carries unrelated pre-existing objects such as the audit
@@ -713,12 +719,15 @@ async def test_initial_cluster_config_is_applied_by_the_node_that_creates_the_cl
     first = await manager.server_add(config=initial_cluster_config_file(first_file,
         "-- settings of the new cluster\nALTER CLUSTER WITH tablets_per_shard_goal = 200;\nALTER CLUSTER WITH auto_repair_enabled = true;\n"))
     await manager.driver_connect()
-    cql, _ = await manager.get_ready_cql([first])
+    cql, hosts = await manager.get_ready_cql([first])
 
     # No waiting: the config is in place before the node serves clients.
     assert await get_config_entry(cql, first, name) == ("cluster_config", "200")
+    # A new cluster stores enforce_rack_list = true on its own, after it starts.
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "true")
     rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
-    assert dict(rows[0].configs) == {"tablets_per_shard_goal": "200", "auto_repair_enabled": "true"}
+    assert dict(rows[0].configs) == {"tablets_per_shard_goal": "200", "auto_repair_enabled": "true",
+                                     "enforce_rack_list": "true"}
     first_log = await manager.server_open_log(first.server_id)
     assert await first_log.grep("creating the cluster with the initial cluster config: CLUSTER: tablets_per_shard_goal = 200; CLUSTER: auto_repair_enabled = true")
 
@@ -760,9 +769,11 @@ async def test_initial_cluster_config_file_on_the_command_line(manager: ScyllaCl
     path.write_text("ALTER CLUSTER WITH tablets_per_shard_goal = 250;\n")
     first = await manager.server_add(cmdline=["--initial-cluster-config-file", str(path)])
     await manager.driver_connect()
-    cql, _ = await manager.get_ready_cql([first])
+    cql, hosts = await manager.get_ready_cql([first])
+    # A new cluster stores enforce_rack_list = true on its own, after it starts.
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "true")
     rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
-    assert dict(rows[0].configs) == {"tablets_per_shard_goal": "250"}
+    assert dict(rows[0].configs) == {"tablets_per_shard_goal": "250", "enforce_rack_list": "true"}
 
 
 @pytest.mark.asyncio
@@ -788,9 +799,11 @@ async def test_invalid_initial_cluster_config_fails_the_start(manager: ScyllaClu
     path.write_text("ALTER CLUSTER WITH tablets_per_shard_goal = 200")
     await manager.server_start(server.server_id)
     await manager.driver_connect()
-    cql, _ = await manager.get_ready_cql([server])
+    cql, hosts = await manager.get_ready_cql([server])
+    # A new cluster stores enforce_rack_list = true on its own, after it starts.
+    await wait_for_config_map_value_on_hosts(cql, hosts, CLUSTER_CONFIGS_QUERY, [], "enforce_rack_list", "true")
     rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
-    assert dict(rows[0].configs) == {"tablets_per_shard_goal": "200"}
+    assert dict(rows[0].configs) == {"tablets_per_shard_goal": "200", "enforce_rack_list": "true"}
 
 
 @pytest.mark.asyncio

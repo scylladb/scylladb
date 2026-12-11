@@ -234,6 +234,7 @@ async def test_tablet_replica_change_without_rack_constraints(manager: ScyllaClu
     servers, hosts_by_rack = await make_rack_aware_cluster(manager, cfg)
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     keyspace_opts = storage_config.get_keyspace_opts(
         "WITH replication = {'class': 'NetworkTopologyStrategy', "

@@ -33,6 +33,7 @@
 #include "test/lib/topology_builder.hh"
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
+#include "db/enforce_rack_list.hh"
 #include "cql3/util.hh"
 #include "db/schema_tables.hh"
 #include "schema/schema_builder.hh"
@@ -3730,7 +3731,8 @@ alter_result alter_replication(cql_test_env& e,
     new_ks_props.add_property("replication", alter_options);
     new_ks_props.validate(e.local_db().features());
     BOOST_REQUIRE(new_ks_props.get_replication_strategy_class().has_value());
-    auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, e.local_db().features(), e.local_db().get_config());
+    auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, e.local_db().features(), e.local_db().get_config(),
+            db::enforce_rack_list::committed_value(e.local_qp()).get());
     auto new_options = ks_md->strategy_options();
 
     testlog.info("Altering {} from {} using {} to {}", ks_name, rs.get_config_options(), alter_options, new_options);
@@ -4080,6 +4082,7 @@ SEASTAR_THREAD_TEST_CASE(test_merge_does_not_overload_racks) {
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         topology_builder topo(e);
 
         auto rack1 = topo.rack();
@@ -4469,6 +4472,7 @@ SEASTAR_THREAD_TEST_CASE(test_tablet_skipped_on_two_drained_nodes_is_scheduled_o
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         topology_builder topo(e);
 
         auto host1 = topo.add_node(node_state::normal, 1);
@@ -7384,6 +7388,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_merge_colocation_with_single_rack) 
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         const int rf = 2;
         const int n_racks = 1;
         const int n_hosts = 2;
@@ -7470,6 +7475,7 @@ SEASTAR_THREAD_TEST_CASE(test_load_balancing_merge_colocation_with_decomission) 
     cfg.db_config->rf_rack_valid_keyspaces.set(false);
 
     do_with_cql_env_thread([] (auto& e) {
+        e.execute_cql("ALTER CLUSTER WITH enforce_rack_list = false").get();
         const int rf = 3;
         const int n_racks = 1;
         const int n_hosts = 4;

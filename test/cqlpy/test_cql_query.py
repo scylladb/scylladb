@@ -104,11 +104,18 @@ def fetch_configs(cql, query):
     return [dict(row.configs) if row.configs is not None else None for row in cql.execute(query)]
 
 
+# Returns the value stored at cluster scope for one option, None if none. A new cluster
+# stores enforce_rack_list by itself, so the checks look at one option, not the whole map.
+def fetch_cluster_config(cql, option):
+    rows = list(cql.execute(cluster_configs_query))
+    return (rows[0].configs or {}).get(option) if rows else None
+
+
 def test_alter_cluster_with_persists_cluster_config_override(cql, scylla_only):
     with cluster_config_cleanup(cql):
         cql.execute("ALTER CLUSTER WITH auto_repair_enabled = true")
 
-        assert fetch_configs(cql, cluster_configs_query) == [{'auto_repair_enabled': 'true'}]
+        assert fetch_cluster_config(cql, 'auto_repair_enabled') == 'true'
 
         # The string literal 'null' is a value, not the removal keyword: for a boolean
         # option it is rejected as an invalid value and the stored override stays intact.
@@ -117,7 +124,7 @@ def test_alter_cluster_with_persists_cluster_config_override(cql, scylla_only):
 
         cql.execute("ALTER CLUSTER WITH auto_repair_enabled = null")
 
-        assert fetch_configs(cql, cluster_configs_query) == []
+        assert fetch_cluster_config(cql, 'auto_repair_enabled') is None
 
 
 # A fresh keyspace per test, so keyspace-scope overrides don't leak.
@@ -141,7 +148,7 @@ def test_cluster_config_boolean_value_is_case_insensitive_and_stored_canonically
         cql.execute(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY)")
 
         cql.execute("ALTER CLUSTER WITH auto_repair_enabled = TRUE")
-        assert fetch_configs(cql, cluster_configs_query) == [{'auto_repair_enabled': 'true'}]
+        assert fetch_cluster_config(cql, 'auto_repair_enabled') == 'true'
 
         cql.execute(f"ALTER KEYSPACE {ks} WITH auto_repair_enabled = False")
         assert fetch_configs(cql, keyspace_configs_query(ks)) == [{'auto_repair_enabled': 'false'}]
@@ -373,18 +380,22 @@ def test_describe_schema_emits_cluster_config_block(cql, scylla_only):
     with new_config_test_keyspace(cql) as ks, cluster_config_cleanup(cql):
         cql.execute(f"CREATE TABLE {ks}.tbl (pk int PRIMARY KEY)")
 
-        # Nothing stored at cluster scope: no cluster block at all.
+        # Nothing stored at cluster scope for the option: no statement for it.
         for stmt in describe_create_statements(cql, "DESCRIBE SCHEMA"):
-            assert "ALTER CLUSTER" not in stmt
+            assert "ALTER CLUSTER WITH auto_repair_enabled" not in stmt
 
         cql.execute("ALTER CLUSTER WITH auto_repair_enabled = false")
 
+        # The block may also hold enforce_rack_list, which a new cluster stores by itself.
         schema_stmts = describe_create_statements(cql, "DESCRIBE SCHEMA")
         assert schema_stmts
-        assert schema_stmts[0] == "ALTER CLUSTER WITH auto_repair_enabled = false;  -- from cluster (cluster=false)\n"
+        assert "ALTER CLUSTER WITH auto_repair_enabled = false;  -- from cluster (cluster=false)" in schema_stmts[0].splitlines()
+        assert schema_stmts[0].endswith("\n")
 
+        # Under INTERNALS, enforce_rack_list gets its own row before the keyspaces.
         internals_rows = [(row.keyspace_name, row.type, row.name, row.create_statement)
-                          for row in cql.execute("DESCRIBE SCHEMA WITH INTERNALS")]
+                          for row in cql.execute("DESCRIBE SCHEMA WITH INTERNALS")
+                          if not row.create_statement.startswith("ALTER CLUSTER WITH enforce_rack_list")]
         cluster_rows = [i for i, row in enumerate(internals_rows) if row[1] == "cluster_config"]
         assert len(cluster_rows) == 1
         assert internals_rows[cluster_rows[0]] == (None, "cluster_config", "cluster", "ALTER CLUSTER WITH auto_repair_enabled = false;")
@@ -419,7 +430,10 @@ def test_describe_schema_with_internals_emits_config_rows(cql, scylla_only):
         cql.execute(f"ALTER TABLE {ks}.tbl WITH auto_repair_enabled = true")
         cql.execute(f'ALTER TABLE {ks}."Quoted" WITH auto_repair_enabled = true')
 
-        rows = describe("DESCRIBE SCHEMA WITH INTERNALS")
+        # enforce_rack_list, which a new cluster stores by itself, gets its own row before the
+        # keyspaces, so the checks below leave it out.
+        rows = [row for row in describe("DESCRIBE SCHEMA WITH INTERNALS")
+                if not row[3].startswith("ALTER CLUSTER WITH enforce_rack_list")]
 
         # The config rows precede the auth and service level rows, which come last.
         auth_types = ("role", "grant_role", "grant_permission", "service_level", "service_level_attachment")
@@ -507,8 +521,9 @@ def test_describe_keeps_config_inline_except_schema_with_internals(cql, scylla_o
         def check(query, expected_objects, with_internals, cluster_row=False):
             rows = describe(query)
             if cluster_row:
-                assert rows[0] == (None, "cluster_config", "cluster",
-                                   "ALTER CLUSTER WITH auto_repair_enabled = true;  -- from cluster (cluster=true)\n"), query
+                # The block may also hold enforce_rack_list, which a new cluster stores by itself.
+                assert rows[0][:3] == (None, "cluster_config", "cluster"), query
+                assert "ALTER CLUSTER WITH auto_repair_enabled = true;  -- from cluster (cluster=true)" in rows[0][3].splitlines(), query
                 rows = rows[1:]
             assert not [row for row in rows if row[1] in config_types], query
             described = schema_rows(rows, ks)

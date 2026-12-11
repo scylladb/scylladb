@@ -1588,6 +1588,7 @@ async def test_decommission_rack_basic(manager: ScyllaClusterManager):
     config = {"rf_rack_valid_keyspaces": False}
 
     all_servers = await create_cluster(manager, 1, num_racks, nodes_per_rack, config)
+    await manager.get_cql().run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     async with create_and_populate_table(manager, rf=rf) as ctx:
         logger.info("Verify tablet replicas distribution")
         tables = {ctx.ks: [ctx.table]}
@@ -1627,6 +1628,7 @@ async def test_decommission_rack_after_adding_new_rack(manager: ScyllaClusterMan
     config = {"rf_rack_valid_keyspaces": False}
 
     initial_servers = await create_cluster(manager, 1, initial_num_racks, nodes_per_rack, config)
+    await manager.get_cql().run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     async with create_and_populate_table(manager, rf=rf) as ctx:
         logger.debug("Temporarily disable tablet load balancing")
         await manager.disable_tablet_balancing()

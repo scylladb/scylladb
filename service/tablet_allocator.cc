@@ -30,6 +30,7 @@
 #include "db/config.hh"
 #include "db/cluster_config_manager.hh"
 #include "db/cluster_config_registry.hh"
+#include "db/enforce_rack_list.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/tablet_options.hh"
 #include "locator/load_sketch.hh"
@@ -348,6 +349,7 @@ future<rack_list_colocation_state> find_required_rack_list_colocations(
         }
         return *node;
     };
+    const bool enforce_rack_list = co_await db::enforce_rack_list::committed_value(sys_ks->query_processor());
     for (const auto& request_id : paused_rf_change_requests) {
         auto req_entry = co_await sys_ks->get_topology_request_entry(request_id);
         sstring ks_name = *req_entry.new_keyspace_rf_change_ks_name;
@@ -360,7 +362,7 @@ future<rack_list_colocation_state> find_required_rack_list_colocations(
         std::unordered_map<sstring, sstring> saved_ks_props = *req_entry.new_keyspace_rf_change_data;
         cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{saved_ks_props.begin(), saved_ks_props.end()}};
         new_ks_props.validate(db.features());
-        auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, db.features(), db.get_config());
+        auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, db.features(), db.get_config(), enforce_rack_list);
 
         auto tables_with_mvs = ks.metadata()->tables();
         auto views = ks.metadata()->views();
@@ -1229,7 +1231,7 @@ public:
             pm.generator = make_plan(pm.plan, dc, rack, std::move(rf_change_actions));
         };
         for (auto&& dc : topo.get_datacenters()) {
-            if (_db.get_config().rf_rack_valid_keyspaces() || _db.get_config().enforce_rack_list() || rack_list_colocation || !rf_change_prep.actions.empty()) {
+            if (_db.get_config().rf_rack_valid_keyspaces() || db::enforce_rack_list::applied_value(_db, _cluster_config_manager) || rack_list_colocation || !rf_change_prep.actions.empty()) {
                 for (auto rack : topo.get_datacenter_racks().at(dc) | std::views::keys) {
                     add_plan_maker(fmt::format("{}/{}", dc, rack), dc, rack, rf_change_prep.actions[{dc, rack}]);
                 }
@@ -5426,14 +5428,16 @@ const locator::network_topology_strategy* validate_keyspace_for_migration(
 rf_rack_valid validate_rf_for_tablets_migration(const replica::database& db,
         const locator::token_metadata_ptr& tmptr,
         const locator::network_topology_strategy& nts,
-        const sstring& ks_name) {
+        const sstring& ks_name,
+        bool enforce_rack_list) {
     const auto& ks = db.find_keyspace(ks_name);
 
-    if (db.get_config().enforce_rack_list()) {
+    if (enforce_rack_list) {
         throw std::runtime_error(fmt::format(
                 "Cannot migrate keyspace {} to tablets: the enforce_rack_list option is enabled, but the migrated"
-                " keyspace would keep its numeric replication factors. Disable enforce_rack_list, migrate, convert"
-                " the replication factors to rack lists with ALTER KEYSPACE, then enable it again.", ks_name));
+                " keyspace would keep its numeric replication factors. Run ALTER CLUSTER WITH enforce_rack_list = false,"
+                " migrate, convert the replication factors to rack lists with ALTER KEYSPACE, then run"
+                " ALTER CLUSTER WITH enforce_rack_list = true.", ks_name));
     }
 
     // Check that RF <= #nodes.

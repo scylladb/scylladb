@@ -4416,10 +4416,11 @@ void database::check_rack_list_everywhere(const bool enforce_rack_list) const {
 
     for (const auto& [name, info] : keyspaces) {
         if (info->uses_tablets() && !locator::uses_rack_list_exclusively(info->get_replication_strategy().get_config_options())) {
-            if (enforce_rack_list) {
+            if (enforce_rack_list && !get_config().ignore_rack_list_violations_at_startup()) {
                 throw std::invalid_argument(std::format(
                     "The option `enforce_rack_list` is enabled. It requires that all tablet keyspaces use rack lists exclusively. "
-                    "That condition is violated for keyspace '{}'", name.c_str()));
+                    "That condition is violated for keyspace '{}'. To start the node and convert the keyspace, "
+                    "set ignore_rack_list_violations_at_startup", name.c_str()));
             }
 
             invalid_keyspaces.push_back(std::string_view(name));

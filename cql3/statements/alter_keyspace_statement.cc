@@ -23,6 +23,7 @@
 #include "service/migration_manager.hh"
 #include "service/storage_proxy.hh"
 #include "service/topology_mutation.hh"
+#include "db/enforce_rack_list.hh"
 #include "db/system_keyspace.hh"
 #include "data_dictionary/data_dictionary.hh"
 #include "data_dictionary/keyspace_metadata.hh"
@@ -61,6 +62,42 @@ static unsigned get_abs_rf_diff(const locator::replication_strategy_config_optio
     return std::abs(ssize_t(locator::get_replication_factor(curr_rf)) - ssize_t(locator::get_replication_factor(new_rf)));
 }
 
+// In a tablet keyspace, the replication factor may change by 1 in total, in one datacenter.
+// A keyspace that uses rack lists may also add and remove whole datacenters at once.
+static void validate_tablet_rf_change(const gms::feature_service& feat, const data_dictionary::keyspace& ks, const cql3::statements::ks_prop_defs& attrs,
+        const data_dictionary::keyspace_metadata& new_ks) {
+    auto& current_rf_per_dc = ks.metadata()->strategy_options();
+    auto new_rf_per_dc = attrs.get_replication_options();
+    new_rf_per_dc.erase(cql3::statements::ks_prop_defs::REPLICATION_STRATEGY_CLASS_KEY);
+    // Check if multi-RF change is allowed: all DC changes must be 0->N or N->0.
+    auto all_changes_are_0_N = [&] {
+        for (const auto& [dc, new_rf] : new_rf_per_dc) {
+            auto old_rf_val = size_t(0);
+            if (auto it = current_rf_per_dc.find(dc); it != current_rf_per_dc.end()) {
+                old_rf_val = locator::get_replication_factor(it->second);
+            }
+            auto new_rf_val = locator::get_replication_factor(new_rf);
+            if (old_rf_val != new_rf_val && old_rf_val != 0 && new_rf_val != 0) {
+                return false;
+            }
+        }
+        return true;
+    };
+    unsigned total_abs_rfs_diff = 0;
+    for (const auto& [new_dc, new_rf] : new_rf_per_dc) {
+        auto old_rf = locator::replication_strategy_config_option(sstring("0"));
+        if (auto new_dc_in_current_mapping = current_rf_per_dc.find(new_dc);
+                 new_dc_in_current_mapping != current_rf_per_dc.end()) {
+            old_rf = new_dc_in_current_mapping->second;
+        }
+        if (total_abs_rfs_diff += get_abs_rf_diff(old_rf, new_rf); total_abs_rfs_diff >= 2 &&
+                !(feat.keyspace_multi_rf_change && locator::uses_rack_list_exclusively(current_rf_per_dc)
+                && locator::uses_rack_list_exclusively(new_ks.strategy_options()) && all_changes_are_0_N())) {
+            throw exceptions::invalid_request_exception("Only one DC's RF can be changed at a time and not by more than 1");
+        }
+    }
+}
+
 void cql3::statements::alter_keyspace_statement::validate(query_processor& qp, const service::client_state& state) const {
         auto tmp = _name;
         std::transform(tmp.begin(), tmp.end(), tmp.begin(), ::tolower);
@@ -94,49 +131,12 @@ void cql3::statements::alter_keyspace_statement::validate(query_processor& qp, c
                         current_options.type_string(), new_options.type_string()));
             }
 
-            auto new_ks = _attrs->as_ks_metadata_update(ks.metadata(), *qp.proxy().get_token_metadata_ptr(), qp.proxy().features(), qp.db().get_config());
+            // enforce_rack_list only turns numeric replication factors into rack lists, which no check
+            // here depends on. prepare_schema_mutations() builds the replication with the committed value.
+            auto new_ks = _attrs->as_ks_metadata_update(ks.metadata(), *qp.proxy().get_token_metadata_ptr(), qp.proxy().features(), qp.db().get_config(), false);
 
             auto tmptr = qp.proxy().get_token_metadata_ptr();
             const auto& topo = tmptr->get_topology();
-
-            if (ks.get_replication_strategy().uses_tablets()) {
-                auto& current_rf_per_dc = ks.metadata()->strategy_options();
-                auto new_rf_per_dc = _attrs->get_replication_options();
-                new_rf_per_dc.erase(ks_prop_defs::REPLICATION_STRATEGY_CLASS_KEY);
-                // Check if multi-RF change is allowed: all DC changes must be 0->N or N->0.
-                auto all_changes_are_0_N = [&] {
-                    for (const auto& [dc, new_rf] : new_rf_per_dc) {
-                        auto old_rf_val = size_t(0);
-                        if (auto it = current_rf_per_dc.find(dc); it != current_rf_per_dc.end()) {
-                            old_rf_val = locator::get_replication_factor(it->second);
-                        }
-                        auto new_rf_val = locator::get_replication_factor(new_rf);
-                        if (old_rf_val != new_rf_val && old_rf_val != 0 && new_rf_val != 0) {
-                            return false;
-                        }
-                    }
-                    return true;
-                };
-                unsigned total_abs_rfs_diff = 0;
-                for (const auto& [new_dc, new_rf] : new_rf_per_dc) {
-                    auto old_rf = locator::replication_strategy_config_option(sstring("0"));
-                    if (auto new_dc_in_current_mapping = current_rf_per_dc.find(new_dc);
-                             new_dc_in_current_mapping != current_rf_per_dc.end()) {
-                        old_rf = new_dc_in_current_mapping->second;
-                    } else if (!topo.get_datacenters().contains(new_dc)) {
-                        // This means that the DC listed in ALTER doesn't exist. This error will be reported later,
-                        // during validation in abstract_replication_strategy::validate_replication_strategy.
-                        // We can't report this error now, because it'd change the order of errors reported:
-                        // first we need to report non-existing DCs, then if RFs aren't changed by too much.
-                        continue;
-                    }
-                    if (total_abs_rfs_diff += get_abs_rf_diff(old_rf, new_rf); total_abs_rfs_diff >= 2 &&
-                            !(qp.proxy().features().keyspace_multi_rf_change && locator::uses_rack_list_exclusively(current_rf_per_dc)
-                            && locator::uses_rack_list_exclusively(new_ks->strategy_options()) && all_changes_are_0_N())) {
-                        throw exceptions::invalid_request_exception("Only one DC's RF can be changed at a time and not by more than 1");
-                    }
-                }
-            }
 
             locator::replication_strategy_params params(new_ks->strategy_options(), new_ks->initial_tablets(), new_ks->consistency_option());
             auto new_rs = locator::abstract_replication_strategy::create_replication_strategy(new_ks->strategy_name(), params, topo);
@@ -224,7 +224,8 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
         const auto tmptr = qp.proxy().get_token_metadata_ptr();
         const auto& topo = tmptr->get_topology();
         const auto& feat = qp.proxy().features();
-        auto ks_md_update = _attrs->as_ks_metadata_update(ks_md, *tmptr, feat, qp.db().get_config());
+        const bool enforce_rack_list = co_await db::enforce_rack_list::committed_value(qp);
+        auto ks_md_update = _attrs->as_ks_metadata_update(ks_md, *tmptr, feat, qp.db().get_config(), enforce_rack_list);
         utils::chunked_vector<mutation> muts;
         std::vector<sstring> warnings;
 
@@ -255,6 +256,8 @@ cql3::statements::alter_keyspace_statement::prepare_schema_mutations(query_proce
                         exceptions::invalid_request_exception(format("Another RF change for this keyspace {} ongoing, please retry.", _name)));
             }
             qp.db().real_database().validate_keyspace_update(*ks_md_update);
+            // After the check above, so that a datacenter that does not exist is reported first.
+            validate_tablet_rf_change(feat, ks, *_attrs, *ks_md_update);
 
             service::topology_mutation_builder builder(ts);
             service::topology_request_tracking_mutation_builder rtbuilder{global_request_id, qp.proxy().features().topology_requests_type_column};

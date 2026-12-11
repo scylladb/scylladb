@@ -23,6 +23,7 @@
 #include "cql3/query_processor.hh"
 #include "cql3/cql_config.hh"
 #include "db/config.hh"
+#include "db/enforce_rack_list.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "gms/feature_service.hh"
 #include "replica/database.hh"
@@ -99,14 +100,18 @@ void create_keyspace_statement::validate(query_processor& qp, const service::cli
 
 future<std::tuple<::shared_ptr<cql_transport::event::schema_change>, utils::chunked_vector<mutation>, cql3::cql_warnings_vec>> create_keyspace_statement::prepare_schema_mutations(query_processor& qp, const query_options&, api::timestamp_type ts) const {
     using namespace cql_transport;
+    if (_if_not_exists && qp.db().has_keyspace(_name)) {
+        co_return std::make_tuple(created_event(), utils::chunked_vector<mutation>{}, cql3::cql_warnings_vec{});
+    }
     const auto tmptr = qp.proxy().get_token_metadata_ptr();
     const auto& feat = qp.proxy().features();
     const auto& cfg = qp.db().get_config();
+    const bool enforce_rack_list = co_await db::enforce_rack_list::committed_value(qp);
     utils::chunked_vector<mutation> m;
     std::vector<sstring> warnings;
 
     try {
-        auto ksm = _attrs->as_ks_metadata(_name, *tmptr, feat, cfg);
+        auto ksm = _attrs->as_ks_metadata(_name, *tmptr, feat, cfg, enforce_rack_list);
         m = service::prepare_new_keyspace_announcement(qp.db().real_database(), ksm, ts);
         // If the new keyspace uses tablets, as long as there are features
         // which aren't supported by tablets we want to warn the user that
@@ -369,7 +374,8 @@ create_keyspace_statement::execute(query_processor& qp, service::query_state& st
 
 lw_shared_ptr<data_dictionary::keyspace_metadata> create_keyspace_statement::get_keyspace_metadata(const locator::token_metadata& tm, const gms::feature_service& feat, const db::config& cfg) {
     _attrs->validate(feat);
-    return _attrs->as_ks_metadata(_name, tm, feat, cfg);
+    // Used offline, by the schema loader, where no cluster value applies.
+    return _attrs->as_ks_metadata(_name, tm, feat, cfg, false);
 }
 
 ::shared_ptr<schema_altering_statement::event_t> create_keyspace_statement::created_event() const {

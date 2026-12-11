@@ -419,6 +419,7 @@ async def test_startup_with_keyspaces_violating_rf_rack_valid_keyspaces(manager:
     # DC1: {r1, r2, r3}, DC2: {r4}
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async def create_keyspace(rfs: List[int], tablets: bool) -> str:
         dcs = ", ".join([f"'dc{i + 1}': {rf}" for i, rf in enumerate(rfs)])
@@ -517,6 +518,7 @@ async def test_startup_with_keyspaces_violating_rf_rack_valid_keyspaces_but_not_
     s1, _, _, _ = await manager.servers_add(4, config=cfg, auto_rack_dc=dc)
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     # We need to set `max_schema_agreement_wait` to 0 to speed up this test.
     assert hasattr(cql.cluster, "max_schema_agreement_wait")
     cql.cluster.max_schema_agreement_wait = 0
@@ -580,6 +582,7 @@ async def test_warn_create_and_alter_rf_rack_invalid_ks(manager: ScyllaClusterMa
     await asyncio.gather(*start_node_tasks)
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     # We need to set `max_schema_agreement_wait` to 0 to speed up this test.
     # Without it, the test takes 50 seconds (or 16 seconds if cases run in parallel).
     # With it, the test takes about 9 seconds. All results on my local machine of course.

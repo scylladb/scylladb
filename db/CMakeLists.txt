@@ -19,6 +19,7 @@ target_sources(db
     commitlog/commitlog_entry.cc
     commitlog/raft_commitlog_replay_buffer.cc
     data_listeners.cc
+    enforce_rack_list.cc
     functions/function.cc
     hints/internal/hint_endpoint_manager.cc
     hints/internal/hint_sender.cc

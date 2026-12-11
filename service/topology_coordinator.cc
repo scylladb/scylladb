@@ -50,6 +50,8 @@
 #include "sstables/sstables_manager.hh"
 #include "sstables/storage.hh"
 #include "db/config.hh"
+#include "db/cluster_config_registry.hh"
+#include "db/enforce_rack_list.hh"
 #include "locator/abstract_replication_strategy.hh"
 #include "db/schema_tables.hh"
 #include "db/view/view_builder.hh"
@@ -1489,7 +1491,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
                     auto tmptr = get_token_metadata_ptr();
                     cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{saved_ks_props.begin(), saved_ks_props.end()}};
                     new_ks_props.validate(_db.features());
-                    auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, _db.features(), _db.get_config());
+                    const bool enforce_rack_list = co_await db::enforce_rack_list::committed_value(_sys_ks.query_processor());
+                    auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *tmptr, _db.features(), _db.get_config(), enforce_rack_list);
                     _db.validate_keyspace_update(*ks_md);
                     size_t unimportant_init_tablet_count = 2; // must be a power of 2
                     locator::tablet_map new_tablet_map{unimportant_init_tablet_count};
@@ -2100,7 +2103,21 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
         topology_mutation_builder builder(guard.write_timestamp());
         builder.add_enabled_features(features_to_enable);
         auto reason = ::format("enabling features: {}", features_to_enable);
-        co_await update_topology_state(std::move(guard), {builder.build()}, reason);
+
+        // An existing cluster gets enforce_rack_list = false, the old default, in the same command
+        // that enables the option's feature, so that a later change of the default does not apply to it.
+        auto& qp = _sys_ks.query_processor();
+        const auto enforce_rack_list_feature = db::cluster_config_registry::feature_name(db::cluster_config_registry::option_name::enforce_rack_list);
+        if (features_to_enable.contains(enforce_rack_list_feature) && !co_await db::enforce_rack_list::stored_value(qp)) {
+            utils::chunked_vector<canonical_mutation> updates;
+            updates.emplace_back(builder.build());
+            for (auto& m : co_await db::enforce_rack_list::make_store_mutations(qp, false, guard.write_timestamp())) {
+                updates.emplace_back(m);
+            }
+            co_await update_topology_state_with_mixed_change(std::move(guard), std::move(updates), reason + ", enforce_rack_list = false");
+        } else {
+            co_await update_topology_state(std::move(guard), {builder.build()}, reason);
+        }
 
         rtlogger.info("enabled features: {}", features_to_enable);
     }
@@ -2370,7 +2387,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
     // Updates keyspace properties; removes system_schema.keyspaces::next_replication;
     // finishes RF change request; Removes request from system.topology::ongoing_rf_changes.
-    void generate_rf_change_completion_update(group0_update_collector& out, const group0_guard& guard, const rf_change_completion_info& completion) {
+    void generate_rf_change_completion_update(group0_update_collector& out, const group0_guard& guard, const rf_change_completion_info& completion,
+            bool enforce_rack_list) {
         if (rtlogger.is_enabled(seastar::log_level::debug)) {
             sstring props_str;
             for (const auto& [key, value] : completion.saved_ks_props) {
@@ -2385,7 +2403,7 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             if (error.empty()) {
                 cql3::statements::ks_prop_defs new_ks_props{std::map<sstring, sstring>{completion.saved_ks_props.begin(), completion.saved_ks_props.end()}};
                 new_ks_props.validate(_db.features());
-                auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *get_token_metadata_ptr(), _db.features(), _db.get_config());
+                auto ks_md = new_ks_props.as_ks_metadata_update(ks.metadata(), *get_token_metadata_ptr(), _db.features(), _db.get_config(), enforce_rack_list);
                 ks_md->clear_next_strategy_options();
 
                 auto schema_muts = prepare_keyspace_update_announcement(_db, ks_md, guard.write_timestamp());
@@ -2441,7 +2459,8 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
             generate_rf_change_abort_update(out, guard, abort_info);
         }
         if (rf_change_plan.completion.has_value()) {
-            generate_rf_change_completion_update(out, guard, *rf_change_plan.completion);
+            const bool enforce_rack_list = co_await db::enforce_rack_list::committed_value(_sys_ks.query_processor());
+            generate_rf_change_completion_update(out, guard, *rf_change_plan.completion, enforce_rack_list);
         }
     }
 
@@ -4092,8 +4111,9 @@ class topology_coordinator : public endpoint_lifecycle_subscriber
 
         // The state may have changed since the API path asked the same questions. Whether
         // the keyspace will be RF-rack-valid is the API path's to warn about.
+        const bool enforce_rack_list = co_await db::enforce_rack_list::committed_value(_sys_ks.query_processor());
         const auto* nts = validate_keyspace_for_migration(_db, ks_name, _topo_sm._topology);
-        validate_rf_for_tablets_migration(_db, tmptr, *nts, ks_name);
+        validate_rf_for_tablets_migration(_db, tmptr, *nts, ks_name, enforce_rack_list);
         co_await validate_keyspace_views_for_tablets_migration(_db, _sys_ks, _topo_sm._topology, ks_name);
         auto& ks = _db.find_keyspace(ks_name);
         const auto erm = ks.get_static_effective_replication_map();
@@ -6429,6 +6449,26 @@ future<std::optional<group0_guard>> topology_coordinator::maybe_migrate_system_t
         if (!sl_driver_created.value_or(false)) {
             co_return co_await _sl_controller.migrate_to_driver_service_level(std::move(guard), _sys_ks);
         }
+    }
+
+    // New clusters enforce rack lists. A cluster with the option's feature and no stored value
+    // is a new one: an existing cluster gets its value with the feature (enable_features()).
+    const auto& enforce_rack_list = *db::cluster_config_registry::find(db::cluster_config_registry::option_name::enforce_rack_list);
+    auto& qp = _sys_ks.query_processor();
+    if (db::cluster_config_registry::is_supported(enforce_rack_list, _feature_service) && !co_await db::enforce_rack_list::stored_value(qp)) {
+        // DDL follows true already, so no numeric keyspace should exist. Check anyway, like
+        // ALTER CLUSTER does: a node refuses to start with one while the value is true.
+        const auto keyspaces = db::enforce_rack_list::keyspaces_without_rack_lists(_db);
+        const bool value = keyspaces.empty();
+        if (!value) {
+            rtlogger.warn("Not enforcing rack lists in the new cluster: keyspaces {} use numeric replication factors", keyspaces);
+        }
+        utils::chunked_vector<canonical_mutation> updates;
+        for (auto& m : co_await db::enforce_rack_list::make_store_mutations(qp, value, guard.write_timestamp())) {
+            updates.emplace_back(m);
+        }
+        co_await update_topology_state_with_mixed_change(std::move(guard), std::move(updates), ::format("new cluster: enforce_rack_list = {}", value));
+        co_return std::nullopt;
     }
 
     co_return std::move(guard);

@@ -1165,9 +1165,18 @@ future<std::vector<std::vector<managed_bytes_opt>>> schema_describe_statement::d
             // Cluster-scope config is emitted in all tiers: it is portable operator state that
             // lower scopes inherit from, and emitting it only under INTERNALS would make the
             // default dump silently lossy. The plain tier leads with it; under INTERNALS it
-            // leads the block of config rows, which follows all keyspaces.
+            // leads the block of config rows, which follows all keyspaces. The exception is
+            // enforce_rack_list, which decides whether CREATE KEYSPACE keeps a numeric
+            // replication factor: under INTERNALS it gets its own row before the keyspaces.
+            std::optional<description> enforce_rack_list_desc;
             if (db::cluster_config_registry::enabled(db.features())) {
-                const auto& cluster_configs = (co_await snapshot.cluster()).get();
+                auto cluster_configs = (co_await snapshot.cluster()).get();
+                if (auto it = cluster_configs.find(sstring(db::cluster_config_registry::option_name::enforce_rack_list));
+                        _with_internals && it != cluster_configs.end()) {
+                    enforce_rack_list_desc = make_config_description(cluster_config_type, std::nullopt, "cluster", "ALTER CLUSTER",
+                            db::cluster_config_registry::scope::cluster, config_origin::cluster, std::map<sstring, sstring>{*it});
+                    cluster_configs.erase(it);
+                }
                 if (!cluster_configs.empty()) {
                     std::vector<scope_chain_entry> chain{{config_origin::cluster, cluster_configs}};
                     schema_result.push_back(description{
@@ -1188,6 +1197,9 @@ future<std::vector<std::vector<managed_bytes_opt>>> schema_describe_statement::d
             }
             if (_with_internals) {
                 move_config_descriptions_to_end(schema_result);
+                if (enforce_rack_list_desc) {
+                    schema_result.insert(schema_result.begin(), std::move(*enforce_rack_list_desc));
+                }
 
                 // The order is important here. We need to first restore auth
                 // because we can only attach a service level to an existing role.

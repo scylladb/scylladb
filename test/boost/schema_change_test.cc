@@ -1003,6 +1003,10 @@ SEASTAR_TEST_CASE(test_cluster_config_tables_gated_by_schema_feature) {
 // CLUSTER_CONFIG_TABLES contain no partitions, so they cannot contribute anything
 // to whatever digest/version computation consumes those mutations.
 SEASTAR_TEST_CASE(test_cluster_config_tables_digest_neutral_when_empty) {
+    // A new cluster stores enforce_rack_list once the option's feature is enabled.
+    // Without the feature the tables stay empty, as in the mixed-version window.
+    cql_test_config cfg;
+    cfg.disabled_features.emplace("CLUSTER_CONFIG_ENFORCE_RACK_LIST");
     return do_with_cql_env_thread([] (cql_test_env& e) {
         constexpr std::array config_tables = {"scylla_clusters", "scylla_datacenters", "scylla_racks", "scylla_nodes"};
 
@@ -1022,7 +1026,7 @@ SEASTAR_TEST_CASE(test_cluster_config_tables_digest_neutral_when_empty) {
             BOOST_REQUIRE_MESSAGE(rs->partitions().empty(),
                 seastar::format("table {} must be empty so it cannot affect the schema digest", name));
         }
-    });
+    }, cfg);
 }
 
 SEASTAR_TEST_CASE(test_save_system_schema_skips_topology_config_tables) {

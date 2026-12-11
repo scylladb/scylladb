@@ -1950,13 +1950,12 @@ db::config::config(std::shared_ptr<db::extensions> exts)
     , rf_rack_valid_keyspaces(this, "rf_rack_valid_keyspaces", liveness::MustRestart, value_status::Used, false,
         "Enforce RF-rack-valid keyspaces. Additionally, if there are existing RF-rack-invalid "
         "keyspaces, attempting to start a node with this option ON will fail. "
-        "DEPRECATED. Use enforce_rack_list instead.")
-    , enforce_rack_list(this, "enforce_rack_list", liveness::MustRestart, value_status::Used, false,
-            "Enforce rack list for tablet keyspaces. "
-            "When the option is on, CREATE STATEMENT expands numeric rfs to rack lists "
-            "and ALTER STATEMENT is allowed only when rack lists are used in all DCs."
-            "Additionally, if there are existing tablet keyspaces with numeric rf in any DC "
-            "attempting to start a node with this option ON will fail.")
+        "DEPRECATED. Use the enforce_rack_list cluster config option instead.")
+    , enforce_rack_list(this, "enforce_rack_list", liveness::MustRestart, value_status::Deprecated, false,
+            "Ignored. Use the enforce_rack_list cluster config option: ALTER CLUSTER WITH enforce_rack_list = true or false.")
+    , ignore_rack_list_violations_at_startup(this, "ignore_rack_list_violations_at_startup", liveness::MustRestart, value_status::Used, false,
+            "When enforce_rack_list is on and a tablet keyspace has a numeric replication factor, log a warning "
+            "instead of refusing to start, so that the keyspace can be converted to rack lists. Remove the option afterwards.")
     // FIXME: make frequency per table in order to reduce work in each iteration.
     // Bigger tables will take longer to be resized. similar-sized tables can be batched into same iteration.
     , tablet_load_stats_refresh_interval_in_seconds(this, "tablet_load_stats_refresh_interval_in_seconds", liveness::LiveUpdate, value_status::Used, 60,

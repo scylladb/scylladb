@@ -897,6 +897,48 @@ async def test_rf_rack_flag_enforces_rf_rack_validity(manager: ScyllaClusterMana
             AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}]
         )
 
+async def test_create_table_in_keyspace_created_before_it(manager: ScyllaClusterManager):
+    """
+    The user may create a table's keyspace before CreateTable, to choose its
+    replication. Alternator's default for 3 nodes, RF=3, cannot be built when
+    the cluster requires rack lists (test.py enables rf_rack_valid_keyspaces)
+    and has only one rack. CreateTable must use the existing keyspace instead
+    of building the default one.
+    """
+    servers = await manager.servers_add(3, config=alternator_config, property_file={'dc': 'dc1', 'rack': 'rack1'})
+    table_name = unique_table_name()
+    cql = manager.get_cql()
+    # Quoted: the table name has upper case letters.
+    await cql.run_async(f'CREATE KEYSPACE "alternator_{table_name}" WITH replication = '
+                        "{'class': 'NetworkTopologyStrategy', 'dc1': 1}")
+
+    alternator = get_alternator(servers[0].ip_addr)
+    # Before the fix, CreateTable built its default RF=3 keyspace even though
+    # this one exists, and failed: 3 exceeds the 1 rack in dc1.
+    alternator.create_table(TableName=table_name,
+                            BillingMode='PAY_PER_REQUEST',
+                            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+                            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}])
+
+async def test_create_table_with_more_replicas_than_racks(manager: ScyllaClusterManager):
+    """
+    Alternator gives a table RF=3 in a cluster of 3 nodes. When the cluster
+    requires rack lists (test.py enables rf_rack_valid_keyspaces) and has only
+    one rack, the keyspace cannot get 3 replicas. CreateTable must fail with
+    a ValidationException that says why, not with an internal server error.
+    """
+    servers = await manager.servers_add(3, config=alternator_config, property_file={'dc': 'dc1', 'rack': 'rack1'})
+    alternator = get_alternator(servers[0].ip_addr)
+
+    with pytest.raises(ClientError, match="Replication factor 3 exceeds the number of racks \\(1\\) in dc dc1") as e:
+        alternator.create_table(
+            TableName=unique_table_name(),
+            BillingMode='PAY_PER_REQUEST',
+            KeySchema=[{'AttributeName': 'p', 'KeyType': 'HASH'}],
+            AttributeDefinitions=[{'AttributeName': 'p', 'AttributeType': 'S'}]
+        )
+    assert e.value.response['Error']['Code'] == 'ValidationException'
+
 # Unfortunately by default a Python thread print the exception that kills
 # it (e.g., pytest assert failures) but it doesn't propagate the exception
 # to the join() - so the overall test doesn't fail. The following ThreadWrapper

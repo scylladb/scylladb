@@ -889,6 +889,7 @@ async def test_vnodes_to_tablets_recovery_after_out_of_space(manager: ScyllaClus
     async with space_limited_servers(manager, volumes_factory, ["20M"], cmdline=global_cmdline) as servers:
         server = servers[0]
         cql, _ = await manager.get_ready_cql(servers)
+        await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
         workdir = await manager.server_get_workdir(server.server_id)
         log = await manager.server_open_log(server.server_id)
 

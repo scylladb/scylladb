@@ -32,7 +32,7 @@ Syntax and semantics
   Cluster configuration overrides stored at any scope (cluster, keyspace, or table) are not part of the
   ``CREATE`` statements; they are described by separate rows of type ``cluster_config``, ``keyspace_config``,
   or ``table_config``, holding ``ALTER CLUSTER``, ``ALTER KEYSPACE``, or ``ALTER TABLE`` statements, which
-  follow all keyspaces.
+  follow all keyspaces, except the ``cluster_config`` row with ``enforce_rack_list``, which leads the output.
   See :doc:`Cluster configuration </cql/cluster-config>`.
 
 * ``DESCRIBE [FULL] SCHEMA WITH INTERNALS AND PASSWORDS``: aside from the information retrieved as part of the
@@ -148,12 +148,14 @@ not be executed.
 
 The rows are emitted in an order in which the statements can be executed one after the other:
 
-1. without ``WITH INTERNALS`` only: the cluster-scope ``cluster_config`` row,
+1. the cluster-scope ``cluster_config`` row, because ``enforce_rack_list`` decides how ``CREATE KEYSPACE``
+   builds the replication of a keyspace. Without ``WITH INTERNALS``, it holds every stored cluster-scope
+   option; with ``WITH INTERNALS``, it holds only ``enforce_rack_list``,
 2. for each keyspace, in alphabetical order: the keyspace, its user-defined types (each after the types it depends
    on), functions, aggregates and tables; each table is followed by its indexes, its materialized views and the
    ``ALTER TABLE`` statement of its CDC log table,
-3. with ``WITH INTERNALS`` only: the ``cluster_config`` row, then the ``keyspace_config`` and ``table_config`` rows,
-   in keyspace order, each keyspace's row before its tables' rows,
+3. with ``WITH INTERNALS`` only: a ``cluster_config`` row with the other cluster-scope options, then the
+   ``keyspace_config`` and ``table_config`` rows, in keyspace order, each keyspace's row before its tables' rows,
 4. with ``WITH INTERNALS`` only: roles, role grants, permission grants, service levels and service level
    attachments.
 

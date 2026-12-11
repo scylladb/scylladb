@@ -724,6 +724,7 @@ async def test_repair_creates_registry_entries(manager: ScyllaClusterManager, s3
     await manager.disable_tablet_balancing()
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     hosts = await wait_for_cql_and_get_hosts(cql, servers, time.time() + 30)
     host_by_ip = {h.address: h for h in hosts}
 

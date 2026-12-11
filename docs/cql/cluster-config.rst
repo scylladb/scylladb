@@ -165,12 +165,15 @@ values, without comments, and not as properties of the ``CREATE`` statements: th
 at each scope are a separate row, of type ``cluster_config``, ``keyspace_config`` or ``table_config``,
 holding one ``ALTER`` statement per option, one per line. The ``name`` of the row is ``cluster``, the
 keyspace, or the table (whose keyspace is in ``keyspace_name``). These rows follow all keyspaces,
-with the cluster row first:
+with the cluster row first. The exception is a ``cluster_config`` row with only ``enforce_rack_list``,
+which leads the output, because the option decides how ``CREATE KEYSPACE`` builds the replication of
+a keyspace:
 
 .. code-block:: none
 
     keyspace_name | type            | name    | create_statement
    ---------------+-----------------+---------+--------------------------------------------------
+    null          | cluster_config  | cluster | ALTER CLUSTER WITH enforce_rack_list = true;
     ks            | keyspace        | ks      | CREATE KEYSPACE ks WITH replication = ...;
     ks            | table           | t       | CREATE TABLE ks.t (...) WITH ...;
     null          | cluster_config  | cluster | ALTER CLUSTER WITH auto_repair_enabled = true;
@@ -181,7 +184,8 @@ with the cluster row first:
 stored values, without comments, but as properties of the ``CREATE`` statements.
 
 This lets a restore tool restore the configuration separately from the schema, for example only
-after the data is restored, without parsing CQL. The rows hold every stored value, including options
+after the data is restored, without parsing CQL. The leading ``enforce_rack_list`` row is applied in
+place, before the keyspaces. The rows hold every stored value, including options
 the target cluster may not support; replaying such a statement fails instead of losing the value silently. See :doc:`DESCRIBE SCHEMA </cql/describe-schema>`.
 
 .. _cql-cluster-config-initial:
@@ -317,6 +321,18 @@ Available options
        maintain, so that allocations do not have to reclaim memory synchronously. Must be ``0`` or
        greater; a value above the shard's memory is capped at it. ``0`` disables background
        reclaiming. Default: ``60``.
+   * - ``enforce_rack_list``
+     - boolean
+     - ``CLUSTER``
+     - Require every tablet keyspace to use rack lists. ``CREATE KEYSPACE`` turns a numeric
+       replication factor into a rack list, ``ALTER KEYSPACE`` cannot change a numeric replication
+       factor, a keyspace cannot be migrated from vnodes to tablets, and a node refuses to start
+       while a tablet keyspace has a numeric replication factor. Setting it to ``true`` is rejected
+       while such a keyspace exists or a keyspace is being migrated to tablets. ``= NULL`` is
+       rejected. A new cluster stores ``true``. A cluster upgraded from a version without the
+       option stores ``false`` when every node is upgraded, and uses ``false`` until then. The
+       ``enforce_rack_list`` option in ``scylla.yaml`` is ignored. See
+       :ref:`Enforcing Rack-List Replication <keyspace-rf-rack-valid-to-enforce-rack-list>`.
 
 .. _cql-cluster-config-yaml-options:
 

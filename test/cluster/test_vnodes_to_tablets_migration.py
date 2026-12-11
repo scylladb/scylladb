@@ -348,6 +348,7 @@ async def test_migration(manager: ScyllaClusterManager, scale_timeout):
     host_id = await manager.get_host_id(server.server_id)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     vnode_boundaries = await get_all_vnode_tokens(cql)
     logger.info(f"Vnode boundaries ({len(vnode_boundaries)} tokens): {vnode_boundaries}")
@@ -483,6 +484,7 @@ async def test_migration_rollback(manager: ScyllaClusterManager):
     host_id = await manager.get_host_id(server.server_id)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     vnode_boundaries = await get_all_vnode_tokens(cql)
     logger.info(f"Vnode boundaries ({len(vnode_boundaries)} tokens): {vnode_boundaries}")
@@ -609,6 +611,7 @@ async def test_migration_rollback_via_config_override(manager: ScyllaClusterMana
     host_id = await manager.get_host_id(server.server_id)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     vnode_boundaries = await get_all_vnode_tokens(cql)
     logger.info(f"Vnode boundaries ({len(vnode_boundaries)} tokens): {vnode_boundaries}")
@@ -887,6 +890,7 @@ async def test_migration_multinode(manager: ScyllaClusterManager, scale_timeout)
         servers.append(await manager.server_add(cmdline=cmdline, property_file={"dc": "dc1", "rack": f"rack{i}"}, config=cfg))
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     server_to_host_map = {s.server_id: await manager.get_host_id(s.server_id) for s in servers}
     host_ids = set(server_to_host_map.values())
@@ -1042,6 +1046,7 @@ async def test_migration_multidc(manager: ScyllaClusterManager, scale_timeout):
 
     num_nodes = len(servers)
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     server_to_host_map = {s.server_id: await manager.get_host_id(s.server_id) for s in servers}
     host_ids = set(server_to_host_map.values())
@@ -1322,6 +1327,7 @@ async def test_migration_with_counters(manager: ScyllaClusterManager, scale_time
     servers = await manager.servers_add(len(racks), cmdline=['--smp', '2'], config={'num_tokens': 16},
                                         property_file=[{'dc': dc, 'rack': rack} for dc, rack in racks])
     cql, hosts = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     host_ids = [await manager.get_host_id(s.server_id) for s in servers]
     node_modes = {host_id: ('vnodes', 'vnodes') for host_id in host_ids}
 
@@ -1405,6 +1411,7 @@ async def test_migration_rollback_with_counters(manager: ScyllaClusterManager):
     servers = await manager.servers_add(len(racks), cmdline=['--smp', '2'], config={'num_tokens': 16},
                                         property_file=[{'dc': dc, 'rack': rack} for dc, rack in racks])
     cql, hosts = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     host_ids = [await manager.get_host_id(s.server_id) for s in servers]
     node_modes = {host_id: ('vnodes', 'vnodes') for host_id in host_ids}
 
@@ -1468,6 +1475,7 @@ async def setup_single_node(manager: ScyllaClusterManager):
     cfg = {'num_tokens': 16}
     server = await manager.server_add(cmdline=['--smp', '2'], config=cfg)
     cql, _ = await manager.get_ready_cql([server])
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
     return server, cql
 
 
@@ -1675,6 +1683,7 @@ async def test_migration_multiple_keyspaces(manager: ScyllaClusterManager, num_k
     host_id = await manager.get_host_id(server.server_id)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     ks_opts = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}"
 
@@ -1766,6 +1775,7 @@ async def test_migration_prepare_resumed_after_coordinator_change(manager: Scyll
     property_file = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, 4)]
     servers = await manager.servers_add(3, cmdline=['--smp', '2'], config=cfg, property_file=property_file)
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     coordinator = await get_coordinator_host(manager)
     coordinator_host_id = await manager.get_host_id(coordinator.server_id)
@@ -1836,6 +1846,7 @@ async def test_migration_prepare_with_replace_between_commands(manager: ScyllaCl
     property_file = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, num_nodes + 1)]
     servers = await manager.servers_add(num_nodes, cmdline=cmdline, config=cfg, property_file=property_file)
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     # Keep the coordinator, which pauses between the commands, and drive the request from
     # the node which is neither it nor the one replaced.
@@ -1954,6 +1965,7 @@ async def test_migration_tablet_maps_exceed_command_size(manager: ScyllaClusterM
     property_file = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, 4)]
     servers = await manager.servers_add(3, cmdline=['--smp', '2'], config=cfg, property_file=property_file)
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_migrating_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'enabled': false}") as ks:
         tables = [f't{i}' for i in range(num_tables)]
@@ -2008,6 +2020,7 @@ async def test_migration_multiple_tables(manager: ScyllaClusterManager, num_tabl
     server = servers[0]
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     vnode_boundaries = await get_all_vnode_tokens(cql)
     logger.info(f"Vnode boundaries ({len(vnode_boundaries)} tokens): {vnode_boundaries}")
@@ -2069,6 +2082,7 @@ async def test_tablet_status_in_migration_api(manager: ScyllaClusterManager, sca
     server = servers[0]
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     logger.info("Creating keyspace with two empty vnode-based tables")
     async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} AND tablets = {{'enabled': false}}") as ks:
@@ -2183,6 +2197,7 @@ async def test_pow2_convergence_virtual_task(manager: ScyllaClusterManager):
     server = servers[0]
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     logger.info("Creating keyspace with two empty vnode-based tables")
     async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} AND tablets = {{'enabled': false}}") as ks:
@@ -2339,6 +2354,7 @@ async def test_migration_with_zero_token_node(manager: ScyllaClusterManager):
     # reads that must observe a specific group0 state are pinned to a host explicitly.
     token_owning_servers = [server_dc1]
     cql, _ = await manager.get_ready_cql(token_owning_servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     host_id_dc1 = await manager.get_host_id(server_dc1.server_id)
     host_id_dc2 = await manager.get_host_id(server_dc2.server_id)
@@ -2459,6 +2475,7 @@ async def test_finalize_refused_while_node_down(manager: ScyllaClusterManager, d
     stopped_host_id = await manager.get_host_id(stopped_server.server_id)
 
     cql, _ = await manager.get_ready_cql(token_owning_servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 1, 'dc2': 0} AND tablets = {'enabled': false}") as ks:
         await cql.run_async(f"CREATE TABLE {ks}.test (pk int PRIMARY KEY, c int)")
@@ -2533,6 +2550,7 @@ async def test_no_tablet_routing_before_finalization(manager: ScyllaClusterManag
                                         config=cfg)
                for i in range(1, num_nodes + 1)]
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     logger.info("Disabling tablet balancing to keep the tablet map fixed for the whole test")
     await manager.api.disable_tablet_balancing(servers[0].ip_addr)
@@ -2638,6 +2656,7 @@ async def test_migration_status_api_with_rf_zero_dc(manager: ScyllaClusterManage
     servers = [server_dc1, server_dc2]
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     host_id_dc1 = await manager.get_host_id(server_dc1.server_id)
     host_id_dc2 = await manager.get_host_id(server_dc2.server_id)
@@ -2739,6 +2758,7 @@ async def test_migration_status_reset_between_migrations(manager: ScyllaClusterM
     host_id = await manager.get_host_id(server.server_id)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     ks_opts = "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}"
     async with new_test_keyspace(manager, ks_opts) as ks1:
@@ -2860,6 +2880,7 @@ async def test_migration_in_mixed_cluster(manager: ScyllaClusterManager):
     servers = [old_node, new_node]
     host_ids = {s.server_id: await manager.get_host_id(s.server_id) for s in servers}
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async def recorded_modes() -> dict:
         """The published modes, read behind a barrier from the node we barriered.
@@ -2999,6 +3020,7 @@ async def test_replace_during_migration(manager: ScyllaClusterManager, rbno_enab
     servers = await manager.servers_add(num_nodes, cmdline=cmdline, config=cfg, property_file=property_file)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async def upgrade_and_restart_node(server: ServerInfo):
         logger.info(f"Marking node {server.server_id} for tablets migration")
@@ -3172,6 +3194,7 @@ async def test_replace_during_migration_tablet_followers(manager: ScyllaClusterM
     ]
     servers = [replaced_server] + follower_servers
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async def upgrade_and_restart_node(server: ServerInfo):
         logger.info(f"Marking node {server.server_id} for tablets migration")
@@ -3271,6 +3294,7 @@ async def test_replace_during_migration_tablet_followers_unflushed(manager: Scyl
     ]
     servers = [replaced_server] + follower_servers
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_migrating_test_keyspace(manager,
             "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
@@ -3382,6 +3406,7 @@ async def test_replace_during_migration_repairs_tablet_follower(manager: ScyllaC
     follower_servers = [synced_follower, stale_follower]
     servers = [replaced_server] + follower_servers
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     logger.info("Creating keyspace and table with RF=3 using vnodes")
     async with new_migrating_test_keyspace(manager,
@@ -3448,6 +3473,7 @@ async def test_replace_during_migration_rejects_shard_count_mismatch(manager: Sc
     s0, s1, _ = servers
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_migrating_test_keyspace(manager,
             "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
@@ -3499,6 +3525,7 @@ async def test_replace_during_migration_chunked_updates(manager: ScyllaClusterMa
     await ensure_group0_leader_on(manager, s0)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_migrating_test_keyspace(manager,
             "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
@@ -3583,6 +3610,7 @@ async def test_replace_during_migration_separate_commands(manager: ScyllaCluster
     await ensure_group0_leader_on(manager, s0)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_migrating_test_keyspace(manager,
             "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
@@ -3733,6 +3761,7 @@ async def test_request_routing_during_replace(manager: ScyllaClusterManager, sca
     s0, s1, s2 = servers[0], servers[1], servers[2]
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_migrating_test_keyspace(manager,
             f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 3}} "
@@ -3898,6 +3927,7 @@ async def test_replace_rollback_during_migration(manager: ScyllaClusterManager):
     await ensure_group0_leader_on(manager, s0)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_migrating_test_keyspace(manager,
             f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 3}} "
@@ -4009,6 +4039,7 @@ async def test_replace_rollback_coordinator_failover(manager: ScyllaClusterManag
     await ensure_group0_leader_on(manager, s0)
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_migrating_test_keyspace(manager,
             "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
@@ -4217,6 +4248,7 @@ async def test_migration_with_views(manager: ScyllaClusterManager, rf: int, num_
     server = servers[0]
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     vnode_boundaries = await get_all_vnode_tokens(cql)
 
@@ -4348,6 +4380,7 @@ async def test_migration_rollback_with_views(manager: ScyllaClusterManager):
     server = servers[0]
 
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': 1}} AND tablets = {{'enabled': false}}") as ks:
         await create_table_with_views(cql, ks)
@@ -4507,6 +4540,7 @@ async def test_migration_with_pending_staging_sstables(manager: ScyllaClusterMan
                                         property_file=[{'dc': 'dc1', 'rack': f'rack{i}'} for i in range(2)])
     server, other = servers
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async def verify_view_on_node():
         # The other node holds a complete view replica, and a CL=ONE read
@@ -4582,6 +4616,7 @@ async def test_migration_rollback_with_pending_staging_sstables(manager: ScyllaC
                                         property_file=[{'dc': 'dc1', 'rack': f'rack{i}'} for i in range(2)])
     server, other = servers
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async def view_building_tasks():
         return await cql.run_async("SELECT id, base_id FROM system.view_building_tasks")
@@ -4727,6 +4762,7 @@ async def test_migration_with_views_under_writes(manager: ScyllaClusterManager):
     racks = [{'dc': 'dc1', 'rack': f'rack{i % num_racks}'} for i in range(num_racks * nodes_per_rack)]
     servers = await manager.servers_add(len(racks), cmdline=['--smp', '2'], config=cfg, property_file=racks)
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_test_keyspace(manager, f"WITH replication = {{'class': 'NetworkTopologyStrategy', 'replication_factor': {rf}}} AND tablets = {{'enabled': false}}") as ks:
         await create_table_with_views(cql, ks)
@@ -4807,6 +4843,7 @@ async def test_replace_during_migration_with_a_tablets_keyspace(manager: ScyllaC
     property_file = [{"dc": "dc1", "rack": f"rack{i}"} for i in range(1, 4)]
     servers = await manager.servers_add(3, cmdline=cmdline, config=cfg, property_file=property_file)
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_test_keyspace(manager,
             "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} "
@@ -4875,6 +4912,7 @@ async def test_drop_table_during_migration(manager: ScyllaClusterManager, rollba
     servers = await manager.servers_add(1, cmdline=['--smp', '2'], config={'num_tokens': 8, 'auto_snapshot': True})
     server = servers[0]
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async with new_test_keyspace(manager, "WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1} AND tablets = {'enabled': false}") as ks:
         for table in ("test", "early", "late"):
@@ -4966,6 +5004,7 @@ async def test_truncate_during_migration(manager: ScyllaClusterManager):
                                         property_file={"dc": "dc1", "rack": f"rack{i}"})
                for i in range(1, 3)]
     cql, _ = await manager.get_ready_cql(servers)
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     async def assert_empty(ks):
         for server in servers:

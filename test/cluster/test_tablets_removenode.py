@@ -71,6 +71,7 @@ async def test_replace(manager: ScyllaClusterManager):
     servers = await manager.servers_add(3, cmdline=cmdline, config=config)
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     ks1 = await create_keyspace(cql, 32, rf=1)
     await cql.run_async(f"CREATE TABLE {ks1}.test (pk int PRIMARY KEY, c int);")
@@ -150,6 +151,7 @@ async def test_removenode(manager: ScyllaClusterManager):
     servers = await manager.servers_add(4, cmdline=cmdline, config=config)
 
     cql = manager.get_cql()
+    await cql.run_async("ALTER CLUSTER WITH enforce_rack_list = false")
 
     # RF=1
     ks1 = await create_keyspace(cql, 32, rf=1)
