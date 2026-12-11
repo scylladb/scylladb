@@ -2821,7 +2821,8 @@ async def do_test_snapshot_on_all_nodes(manager: ScyllaClusterManager,
                                         do_repair: bool = False,
                                         topology = None,
                                         nr_rows: int = 100,
-                                        replicated_dcs: int = None):
+                                        replicated_dcs: int = None,
+                                        extra_config: dict = None):
     """
     Helper for tests of topology operation snapshot.
     The keyspace is replicated to the first replicated_dcs datacenters, or to all of them if not set.
@@ -2829,7 +2830,7 @@ async def do_test_snapshot_on_all_nodes(manager: ScyllaClusterManager,
     if topology is None:
         topology = topo(rf = 3, nodes = 3, racks = 3, dcs = 1)
 
-    servers, _ = await create_cluster(topology, manager, logger, object_storage)
+    servers, _ = await create_cluster(topology, manager, logger, object_storage, extra_config)
 
     snapshot_name = unique_name('snap_')
 
@@ -2951,22 +2952,37 @@ async def test_cluster_snapshot_backup_to_new_location(manager: ScyllaClusterMan
     await do_test_snapshot_on_all_nodes(manager, partial(run_double_cluster_backup, object_storage), object_storage)
 
 
-async def run_failed_cluster_backup_and_retry(object_storage, injection: str, error: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str,
+async def run_failed_cluster_backup_and_retry(object_storage, fault: str, error: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str,
                                               servers: list[ServerInfo]):
     """
-    Helper. The injection fails the backup on the second node, which is not the coordinator.
+    Helper. The fault fails the backup on the second node, which is not the coordinator. The fault is
+    the name of an error injection, or 'sstable_files_missing'.
     """
     s, failing = servers
     prefix = unique_name('rumpelstiltskin_')
     [snapshot_dir] = await local_snapshot_dirs(manager, [failing], ks, snapshot_name)
     files = sorted(os.listdir(snapshot_dir))
-    assert any(f.endswith('TOC.txt') for f in files), f"{snapshot_dir} has no SSTables"
+    tocs = [f for f in files if f.endswith('TOC.txt')]
+    assert tocs, f"{snapshot_dir} has no SSTables"
 
-    await manager.api.enable_injection(failing.ip_addr, injection, one_shot=False)
+    if fault == 'sstable_files_missing':
+        # Move the files of one SSTable out of the snapshot. They come back after the failed backup.
+        hidden_dir = os.path.join(await manager.server_get_workdir(failing.server_id), 'hidden_sstable_files')
+        os.mkdir(hidden_dir)
+        for f in files:
+            if f.startswith(tocs[0].removesuffix('TOC.txt')):
+                os.rename(os.path.join(snapshot_dir, f), os.path.join(hidden_dir, f))
+    else:
+        await manager.api.enable_injection(failing.ip_addr, fault, one_shot=False)
     tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, [cluster_backup_location(s, object_storage, prefix)],
                                                                  tables=[cf], move_files=True)
     status = await manager.api.wait_task(s.ip_addr, tid)
-    await manager.api.disable_injection(failing.ip_addr, injection)
+    if fault == 'sstable_files_missing':
+        for f in os.listdir(hidden_dir):
+            os.rename(os.path.join(hidden_dir, f), os.path.join(snapshot_dir, f))
+        os.rmdir(hidden_dir)
+    else:
+        await manager.api.disable_injection(failing.ip_addr, fault)
     assert status is not None and status['state'] == 'failed' and error in status['error'], f"Expected the cluster backup to fail with '{error}': {status}"
     # The node keeps the files of the SSTables that it did not mark, so the second backup can upload and mark them.
     assert sorted(os.listdir(snapshot_dir)) == files
@@ -2979,18 +2995,61 @@ async def run_failed_cluster_backup_and_retry(object_storage, injection: str, er
 
 @pytest.mark.asyncio
 @pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
-@pytest.mark.parametrize("injection, error", [
+@pytest.mark.parametrize("fault, error", [
     # The node uploads the files of each SSTable, and then the upload mark fails.
     ("cluster_backup_mark_failure", "cluster_backup_mark_failure: injected error"),
+    # The node reads the snapshot catalog, and the read does not find the SSTables of the request (#33488).
+    ("cluster_backup_sstables_not_found", "requested SSTables"),
+    # The snapshot of the node has no files of one requested SSTable.
+    ("sstable_files_missing", "has no files in"),
 ])
-async def test_cluster_backup_retry_after_failure(manager: ScyllaClusterManager, object_storage, injection, error):
+async def test_cluster_backup_retry_after_failure(manager: ScyllaClusterManager, object_storage, fault, error):
     """
     Tests that a cluster backup with move_files fails if a node cannot back up its SSTables,
     and that the node keeps their files until their upload mark. Then the same backup runs
     again, uploads and marks each SSTable, and deletes its files (SCYLLADB-2835).
     """
-    await do_test_snapshot_on_all_nodes(manager, partial(run_failed_cluster_backup_and_retry, object_storage, injection, error), object_storage,
+    await do_test_snapshot_on_all_nodes(manager, partial(run_failed_cluster_backup_and_retry, object_storage, fault, error), object_storage,
                                         topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
+
+
+async def run_cluster_backup_with_stale_catalog_replica(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf: str,
+                                                        servers: list[ServerInfo]):
+    """
+    Helper. The second node does not write the catalog rows of the snapshot to its own replica.
+    """
+    stale = servers[1]
+    await manager.api.enable_injection(stale.ip_addr, 'database_apply', one_shot=False,
+                                       parameters={'ks_name': 'system_distributed', 'cf_name': 'snapshot_sstables', 'what': 'throw'})
+    try:
+        await manager.api.take_cluster_snapshot(servers[0].ip_addr, ks, tag=snapshot_name, tables=[cf])
+    finally:
+        await manager.api.disable_injection(stale.ip_addr, 'database_apply')
+    # A read at ONE through the second node uses only its own replica. A read at QUORUM here could
+    # repair the replica, so the test does not do it.
+    stale_cql = await manager.get_cql_exclusive(stale)
+    rows = await stale_cql.run_async(SimpleStatement(f"""
+                SELECT * FROM system_distributed.snapshot_sstables WHERE
+                snapshot_name = '{snapshot_rows_name(manager.get_cql(), snapshot_name)}' AND \"keyspace\" = '{ks}' AND
+                \"table\" = '{cf}' AND datacenter = '{stale.datacenter}' AND rack = '{stale.rack}'
+                """, consistency_level=ConsistencyLevel.ONE))
+    assert not rows, 'the catalog replica of the second node has the rows of the snapshot'
+    await run_cluster_backup(object_storage, unique_name('rapunzel_'), manager, snapshot_name, ks, cf, servers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_cluster_backup_reads_catalog_at_quorum(manager: ScyllaClusterManager, object_storage):
+    """
+    Tests that a node reads the SSTables of its backup request from the snapshot catalog at QUORUM (#33488).
+    The catalog replica of the second node misses the rows of the snapshot. The first and the third node
+    are in the same rack, so the coordinator of the backup reads the catalog from them, and does not
+    repair the second node. Without the read balancing by cache hit rate, a read at ONE on the second
+    node uses only its own replica: it does not find the SSTables, and the backup fails.
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup_with_stale_catalog_replica, object_storage), object_storage,
+                                        do_snapshot=False, topology=topo(rf = 2, nodes = 3, racks = 2, dcs = 1),
+                                        extra_config={'cache_hit_rate_read_balancing': False})
 
 
 async def run_cluster_backup_and_check_redundancy(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
