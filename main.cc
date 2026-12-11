@@ -2737,10 +2737,18 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // defers to join_cluster(), other nodes see it as dead in all raft groups, so the
             // tablets' raft groups can't get a leader. Don't wait for them in vain then.
             if (raft_gr.local().is_group0_alive()) {
-                groups_manager.invoke_on_all([](service::strong_consistency::groups_manager& m) {
-                    return m.wait_for_groups_to_start(lowres_clock::now() + std::chrono::seconds(30)).handle_exception([] (auto&& e) {
+                groups_manager.invoke_on_all([] (service::strong_consistency::groups_manager& m) -> future<> {
+                    co_await m.wait_for_groups_to_start(lowres_clock::now() + std::chrono::seconds(30)).handle_exception([] (auto&& e) {
                         startlog.warn("Not all Raft groups started: {}", e);
                     });
+                    // A replica which restarted may lack entries that the others committed
+                    // while it was down. Until it has them, it can't help the leader commit
+                    // new ones: with one more replica down, e.g. the next one in a rolling
+                    // restart, the group may take no writes.
+                    //
+                    // This is a best-effort step. A failure won't prevent the start-up.
+                    abort_on_expiry catch_up_aoe(lowres_clock::now() + std::chrono::seconds(30));
+                    co_await m.catch_up_with_leaders(catch_up_aoe.abort_source());
                 }).get();
             }
 
