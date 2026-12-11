@@ -22,11 +22,11 @@ from test import TOP_SRC_DIR, MODES_TIMEOUT_FACTOR
 from test.cluster.util import FeatureConfig
 from test.pylib.async_cql import run_async
 from test.cluster.cluster_specs import EmptyCluster, ThreeNodes, ThreeRacks
+from test.pylib.cluster_plugin import ClusterFactory
 from test.pylib.connect_options import add_cql_connection_options, add_s3_options
 from test.pylib.encryption_provider import KeyProvider, make_key_provider_factory
 from test.pylib.object_storage import Storage, StorageFactory, StorageKind, create_gs_server, create_s3_server, format_tuples
 from test.pylib.random_tables import RandomTables
-from test.pylib.runner import ClusterFactory
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
 from test.pylib.scylla_server import ScyllaVersionDescription, get_scylla_2025_1_description, get_scylla_2026_1_description
 from test.pylib.skip_types import skip_env

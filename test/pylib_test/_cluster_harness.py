@@ -31,17 +31,20 @@ CONFTEST = textwrap.dedent("""\
     from test.cluster import cluster_specs
     from test.cluster import conftest as cluster_conftest
     from test.cluster.conftest import manager, scylla_cluster, scylla_cluster_teardowns
-    from test.pylib import runner
-    from test.pylib.runner import (BUILD_MODE, SEASTAR_IO_KEY, TEST_SUITE, coverage_env, pytest_runtest_makereport,
-                                   testpy_cluster_factory, testpy_test_name)
+    from test.pylib import cluster_plugin
+    from test.pylib.runner import BUILD_MODE, SEASTAR_IO_KEY, TEST_SUITE, coverage_env, pytest_addhooks, pytest_runtest_makereport, testpy_test_name
     from test.pylib_test._stub_cluster import StubCluster, record_event
 
-    runner.ScyllaCluster = StubCluster
+    cluster_plugin.ScyllaCluster = StubCluster
 
     async def decode_backtrace(build_mode, backtrace):
         return f"decoded {backtrace}"
 
     cluster_specs.decode_backtrace = decode_backtrace
+
+    def pytest_configure(config):
+        # Not in pytest_plugins, which warns about a plugin module that is imported already.
+        config.pluginmanager.register(cluster_plugin)
 
     def pytest_addoption(parser):
         cluster_conftest.pytest_addoption(parser)

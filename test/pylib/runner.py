@@ -13,12 +13,10 @@ import pathlib
 import platform
 import random
 import shutil
-import signal
 import sys
 import time
 from argparse import BooleanOptionalAction
 from collections import defaultdict
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from itertools import chain, count
 from functools import cache, cached_property
 from random import randint
@@ -43,17 +41,15 @@ from test.pylib.db.writer import SQLiteWriter, DEFAULT_DB_NAME, HOST_INFO_TABLE
 from test.pylib.host_registry import HostRegistry
 from test.pylib.s3_proxy import S3ProxyServer
 from test.pylib.s3_server_mock import MockS3Server
-from test.pylib.scylla_cluster import ScyllaCluster
 from test.pylib.scylla_server import merge_cmdline_options
 from test.pylib.skip_reason_plugin import skip_marker
-from test.pylib.testpy_logs import FAILED_TEST_DIR, PYTEST_TESTS_LOGS_FOLDER, finish_session_log, \
-    save_failed_phase_logs, save_phase_log, setup_session_log
+from test.pylib.testpy_logs import FAILED_TEST_DIR, PYTEST_TESTS_LOGS_FOLDER, finish_session_log, save_phase_log, setup_session_log
 from test.pylib.util import NO_BUILD_CONFIGURED, build_is_configured, get_modes_to_run, scale_timeout_by_mode, \
     get_xdist_worker_id, LogPrefixAdapter
 from test.pylib.version_fetch_utils import fetch_and_install_scylla_version
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, AsyncGenerator
+    from collections.abc import Generator
 
     import _pytest.nodes
     import _pytest.scope
@@ -77,6 +73,21 @@ logger = logging.getLogger(__name__)
 
 # Store pytest config globally so we can access it in hooks that only receive report
 _pytest_config: pytest.Config | None = None
+
+
+# Loaded by name once the runner is registered: these plugins import the runner.
+pytest_plugins = ["test.pylib.cluster_plugin"]
+
+
+class RunnerHooks:
+    """The hooks that the runner calls in the plugins it loads."""
+
+    def pytest_testpy_sweep_leftovers(self, session: pytest.Session) -> int:
+        """Dispose of what the session's fixtures never got to, e.g. because the run was interrupted, and return how many things that was."""
+
+
+def pytest_addhooks(pluginmanager: pytest.PytestPluginManager) -> None:
+    pluginmanager.add_hookspecs(RunnerHooks)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -139,19 +150,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 # Stores the per-phase test reports so that fixtures and hooks can inspect the
 # outcome of each phase (setup / call / teardown) independently.
 PHASE_REPORT_KEY = pytest.StashKey[dict[str, pytest.CollectReport]]()
-
-# The cluster a fixture created, stashed on the fixture's node: the test item
-# for `manager`, the module for `scylla_cluster`.  pytest_runtest_makereport
-# copies its server logs into the failed-test dir when the test fails.  The
-# factory resets the entry to None once the cluster is recycled, so a non-None
-# entry at session finish marks a cluster the sweep in
-# recycle_leftover_clusters() still has to dispose of.
-CLUSTER_KEY = pytest.StashKey[ScyllaCluster | None]()
-
-# The clusters recycled since the last phase report, in the config's stash:
-# pytest_runtest_makereport copies a failed phase's server logs from them,
-# then deletes their files.
-RECYCLED_CLUSTERS_KEY = pytest.StashKey[list[ScyllaCluster]]()
 
 # Set by the `manager` fixture after each test: this test's seastar
 # IO counter totals, keyed by metric name (SeastarIOMetricName).
@@ -301,11 +299,6 @@ def scale_timeout(build_mode: str) -> Callable[[int | float], int | float]:
     return scale_timeout_inner
 
 
-# Returns a context manager leasing a cluster to one test: entering it creates
-# the cluster and stashes it on the given node, exiting recycles it.
-type ClusterFactory = Callable[[_pytest.nodes.Node, str], AbstractAsyncContextManager[ScyllaCluster]]
-
-
 def coverage_enabled(config: pytest.Config, build_mode: str, suite_config: TestSuiteConfig | None) -> bool:
     """Whether profiles of instrumented binaries run for the suite should be routed to its coverage dir.
 
@@ -347,49 +340,6 @@ def route_coverage_profiles(coverage_env: dict[str, str]) -> Generator[None]:
 
 
 @pytest.fixture(scope="module")
-def testpy_cluster_factory(request: pytest.FixtureRequest,
-                           build_mode: str,
-                           suite_log_dir: pathlib.Path,
-                           scylla_binary: str,
-                           coverage_env: dict[str, str],
-                           testpy_logger: logging.Logger) -> ClusterFactory:
-    """A factory of Scylla clusters configured for the current suite and build mode."""
-    suite_config = get_params_stash(node=request.node)[TEST_SUITE]
-    options = request.config.option
-
-    # environment variables that should be the base of all processes running in this suit
-    base_env = dict(coverage_env)
-
-    @asynccontextmanager
-    async def cluster_for_test(node: _pytest.nodes.Node, test_name: str) -> AsyncGenerator[ScyllaCluster]:
-        node.stash[CLUSTER_KEY] = cluster = ScyllaCluster(
-            test_name=test_name,
-            logger=testpy_logger,
-            vardir=suite_log_dir,
-            mode=build_mode,
-            cmdline_options=suite_config.cfg.get("extra_scylla_cmdline_options", []),
-            cmdline_options_override=options.extra_scylla_cmdline_options.split(),
-            config_options=suite_config.cfg.get("extra_scylla_config_options", {}),
-            append_env=base_env,
-            scylla_exe=scylla_binary,
-            save_log_on_success=options.save_log_on_success,
-        )
-        testpy_logger.info("Created Scylla cluster %s for test %s", cluster, test_name)
-        try:
-            yield cluster
-        except Exception as exc:
-            testpy_logger.info("Test %s failed: %s", test_name, exc)
-            raise
-        finally:
-            testpy_logger.info("Test %s finished", test_name)
-            await cluster.recycle()
-            node.stash[CLUSTER_KEY] = None
-            node.config.stash.setdefault(RECYCLED_CLUSTERS_KEY, []).append(cluster)
-
-    return cluster_for_test
-
-
-@pytest.fixture(scope="module")
 def suite_log_dir(request: pytest.FixtureRequest, build_mode: str) -> pathlib.Path:
     return pathlib.Path(request.config.getoption("--tmpdir")).joinpath(build_mode).absolute()
 
@@ -397,28 +347,6 @@ def suite_log_dir(request: pytest.FixtureRequest, build_mode: str) -> pathlib.Pa
 @pytest.fixture(scope="module")
 def scylla_binary(request: pytest.FixtureRequest, build_mode: str) -> str:
     return request.config.getoption("--exe-path") or path_to(build_mode, "scylla")
-
-
-@pytest.fixture(scope="module")
-async def scylla_cluster(request: pytest.FixtureRequest,
-                         testpy_cluster_factory: ClusterFactory,
-                         testpy_uname: str) -> AsyncGenerator[ScyllaCluster]:
-    """A ScyllaCluster with one server, running on its own thread, shared by the tests in a module."""
-
-    async with testpy_cluster_factory(request.node, testpy_uname) as cluster, cluster.run_in_thread():
-        await cluster.add_server()
-        cluster.take_log_savepoint()
-        yield cluster
-        processes = [(server, server.cmd) for server in cluster.running.values() if server.cmd]
-
-    # Nothing stops these servers before the cluster thread's final stop(),
-    # which kills each one still running with SIGKILL and waits for it, so
-    # any other exit status means the server died, which would otherwise pass
-    # unnoticed.  0 follows a shutdown asked for from outside, e.g. a Ctrl-C
-    # that reaches the servers too.
-    if exits := [f"{server} exited with status code {process.returncode}" for server, process in processes
-                 if process.returncode not in (0, -signal.SIGKILL)]:
-        raise RuntimeError("; ".join(exits))
 
 
 def pytest_collection_finish(session: pytest.Session) -> None:
@@ -581,7 +509,7 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     if session.config.getoption("--collect-only"):
         return
 
-    swept = asyncio.run(recycle_leftover_clusters(session))
+    swept = sum(session.config.hook.pytest_testpy_sweep_leftovers(session=session))
     finish_session_log(session, swept)
 
     asyncio.run(artifacts.cleanup_before_exit())
@@ -713,48 +641,9 @@ def pytest_collect_file(file_path: pathlib.Path,
     return collectors
 
 
-def get_cluster_from_pytest_node(node: _pytest.nodes.Node) -> ScyllaCluster | None:
-    if CLUSTER_KEY in node.stash:
-        return node.stash[CLUSTER_KEY]
-    return None if node.parent is None else get_cluster_from_pytest_node(node.parent)
-
-
-async def recycle_leftover_clusters(session: pytest.Session) -> int:
-    """Dispose of the clusters whose fixtures never got to recycle them, e.g.
-    because the run was interrupted: their CLUSTER_KEY stash entry is still
-    set, since the factory clears it only after a successful recycle().
-
-    Returns the number of clusters disposed of.
-    """
-    swept = 0
-    seen: set[_pytest.nodes.Node] = set()
-    for item in getattr(session, "items", []):
-        for node in (item, *item.iter_parents()):
-            if node in seen:
-                continue
-            seen.add(node)
-            if cluster := node.stash.get(CLUSTER_KEY, None):
-                swept += 1
-                logger.warning("Cluster %s was never recycled, disposing of it at exit", cluster)
-                try:
-                    # The servers are killed here even if waiting for them to
-                    # exit fails: that wait belongs to the loop that spawned
-                    # them, which is gone by now.
-                    await cluster.stop()
-                except Exception:
-                    logger.warning("Stopping leftover cluster %s did not complete cleanly", cluster, exc_info=True)
-                try:
-                    # stop() is a no-op now, the rest is loop-free.
-                    await cluster.recycle()
-                except Exception:
-                    logger.warning("Failed to recycle leftover cluster %s", cluster, exc_info=True)
-    return swept
-
-
 @pytest.hookimpl(tryfirst=True, hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Post-test hook to store test result in stash, optionally save logs and
-    delete the files of the clusters recycled during the phase.
+    """Post-test hook to store test result in stash and optionally save logs.
 
     Stores each phase's report in item.stash[PHASE_REPORT_KEY][phase] so
     fixtures and hooks can access the test outcome per phase.  `item.stash`
@@ -767,32 +656,6 @@ def pytest_runtest_makereport(item, call):
     item.stash.setdefault(PHASE_REPORT_KEY, {})[report.when] = report
 
     save_phase_log(item, report)
-
-    recycled = item.config.stash.get(RECYCLED_CLUSTERS_KEY, [])
-    if report.failed:
-        # The item's cluster, if it still has one, and the clusters recycled
-        # during this phase, e.g. a module's cluster in its last teardown.
-        clusters = list(recycled)
-        if cluster := get_cluster_from_pytest_node(item):
-            clusters.append(cluster)
-        if clusters:
-            try:
-                save_failed_phase_logs(item, report, clusters, item.stash[BUILD_MODE])
-            except Exception:
-                logger.warning("Failed to collect logs for failed test %s", item.name, exc_info=True)
-
-    # Not before the logs above are copied, since the phase that recycled a
-    # cluster may be the one that failed, and not at exit either, so that a
-    # long run doesn't keep the directories of thousands of clusters on disk.
-    for cluster in recycled:
-        if not cluster.save_log_on_success:
-            for server in cluster.servers.values():
-                shutil.rmtree(server.workdir, ignore_errors=True)
-                try:
-                    server.log_filename.unlink(missing_ok=True)
-                except OSError:
-                    logger.warning("Failed to delete %s", server.log_filename, exc_info=True)
-    recycled.clear()
 
 
 class TestSuiteConfig:

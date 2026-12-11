@@ -27,8 +27,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from test.pylib import runner
-from test.pylib.runner import CLUSTER_KEY, recycle_leftover_clusters
+from test.pylib import cluster_plugin, runner
+from test.pylib.cluster_plugin import CLUSTER_KEY, recycle_leftover_clusters
 
 pytest_plugins = ["pytester"]
 
@@ -134,8 +134,27 @@ def test_leftover_clusters_are_recycled_at_session_finish(pytester: pytest.Pytes
     assert (shared.stops, shared.recycles) == (1, 1)
 
 
+def test_runner_sweep_hook_runs_the_cluster_plugin_sweep(pytester: pytest.Pytester) -> None:
+    """The hook that the runner calls at session finish reaches the cluster plugin's sweep and gives the number of clusters it disposed of."""
+
+    pytester.makeini("[pytest]\nasyncio_default_fixture_loop_scope = session\n")
+    [item] = pytester.getitems("def test_a(): pass")
+    leftover = StubCluster()
+    item.stash[CLUSTER_KEY] = leftover
+    pluginmanager = pytest.PytestPluginManager()
+    runner.pytest_addhooks(pluginmanager)
+    pluginmanager.register(cluster_plugin)
+
+    # Fails if the plugin has a hook that no specification declares, as after a rename of one of the two.
+    pluginmanager.check_pending()
+    swept = pluginmanager.hook.pytest_testpy_sweep_leftovers(session=SimpleNamespace(items=[item]))
+
+    assert swept == [1]
+    assert (leftover.stops, leftover.recycles) == (1, 1)
+
+
 # Registers the real module-scoped scylla_cluster fixture, its cluster factory
-# and the report hook, with just enough of test.py's options, stash entries
+# and the report hooks, with just enough of test.py's options, stash entries
 # and fixtures around them to run without a suite.
 HARNESS_CONFTEST = textwrap.dedent("""\
     import logging
@@ -144,8 +163,12 @@ HARNESS_CONFTEST = textwrap.dedent("""\
 
     import pytest
 
-    from test.pylib.runner import (BUILD_MODE, TEST_SUITE, coverage_env, pytest_runtest_makereport, scylla_cluster,
-                                   testpy_cluster_factory)
+    from test.pylib import cluster_plugin
+    from test.pylib.runner import BUILD_MODE, TEST_SUITE, coverage_env, pytest_addhooks, pytest_runtest_makereport
+
+    def pytest_configure(config):
+        # Not in pytest_plugins, which warns about a plugin module that is imported already.
+        config.pluginmanager.register(cluster_plugin)
 
     def pytest_addoption(parser):
         parser.addoption("--tmpdir")
@@ -223,7 +246,7 @@ def run_with_stub_clusters(pytester: pytest.Pytester, monkeypatch: pytest.Monkey
     """Run the modules against the harness, with every server ending with exit_status when recycled, or with
     SIGKILL's if it is None; return the result, the cluster events and the failed_test dir."""
     events = []
-    monkeypatch.setattr(runner, "ScyllaCluster", partial(LogWritingCluster, events, exit_status))
+    monkeypatch.setattr(cluster_plugin, "ScyllaCluster", partial(LogWritingCluster, events, exit_status))
     pytester.makeconftest(HARNESS_CONFTEST)
     pytester.makeini(
         "[pytest]\n"
