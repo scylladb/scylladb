@@ -441,6 +441,25 @@ future<tasks::task_id> snapshot_ctl::start_global_backup(std::unordered_map<sstr
     co_return co_await snapshot::start_global_backup(*this, static_pointer_cast<tasks::task_manager::module>(_task_manager_module), tag, std::move(ks_tables), std::move(named_tables), std::move(locations), move_files);
 }
 
+future<std::vector<db::snapshot::backup_location_info>>
+snapshot_ctl::list_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag) {
+    co_return co_await with_gate(_ops, [&]() -> future<std::vector<db::snapshot::backup_location_info>> {
+        co_await coroutine::switch_to(_config.backup_sched_group);
+        snap_log.info("List backups at {} (snapshot = {}, tables = {})", locations, tag.empty() ? "any" : tag, requested.empty() ? std::unordered_multimap<sstring, sstring>{{"*","*"}} : requested);
+
+        co_return co_await snapshot::list_backups(_storage_manager.container().local(), tag, std::move(requested), std::move(locations));
+    });
+}
+
+future<>
+snapshot_ctl::remove_global_backups(std::vector<snapshot_dc_location> locations, std::unordered_multimap<sstring, sstring> requested, sstring tag) {
+    co_await with_gate(_ops, [&]() -> future<> {
+        co_await coroutine::switch_to(_config.backup_sched_group);
+        snap_log.info("Remove backups at {} (snapshot = {}, tables = {})", locations, tag.empty() ? "any" : tag, requested.empty() ? std::unordered_multimap<sstring, sstring>{{"*","*"}} : requested);
+        co_await snapshot::remove_backups(_storage_manager.container().local(), std::move(tag), std::move(requested), std::move(locations));
+    });
+}
+
 future<>
 snapshot_ctl::backup_sstables(table_id table_id, std::string tag, snapshot_dc_location location, dht::token first_token, dht::token last_token, utils::chunked_vector<sstables::sstable_id> sstable_ids, bool use_move) {
     // Backups are created and run on shard 0
