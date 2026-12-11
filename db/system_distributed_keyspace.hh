@@ -144,6 +144,9 @@ private:
 
 class snapshot_table_helper {
     cql3::query_processor& _qp;
+    // The system_distributed keyspace has RF=3, so a cluster with one token owner cannot reach QUORUM
+    // there. In such a cluster, QUORUM becomes ONE, as for the CDC tables. Other levels do not change.
+    db::consistency_level effective_cl(db::consistency_level cl) const;
 public:
     snapshot_table_helper(cql3::query_processor&);
 

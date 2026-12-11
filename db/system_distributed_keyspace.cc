@@ -678,6 +678,13 @@ snapshot_table_helper::snapshot_table_helper(cql3::query_processor& qp)
     : _qp(qp)
 {}
 
+db::consistency_level snapshot_table_helper::effective_cl(db::consistency_level cl) const {
+    if (cl != db::consistency_level::QUORUM) {
+        return cl;
+    }
+    return quorum_if_many(_qp.proxy().get_token_metadata_ptr()->count_normal_token_owners());
+}
+
 future<> snapshot_table_helper::insert_snapshot_sstable(sstring snapshot_name, sstring ks, sstring table, sstring dc, sstring rack
     , sstables::sstable_id sstable_id, dht::token first_token, dht::token last_token, sstring toc_name, sstring prefix
     , locator::host_id node, size_t tablet_id, snapshot_state state, int64_t repaired_at
@@ -710,7 +717,7 @@ future<snapshot_sstables_progress> snapshot_table_helper::get_snapshot_sstables_
     // which takes too long instead of waiting for it forever: the next poll
     // will try again.
     auto deadline = db::timeout_clock::now() + 10s;
-    co_await _qp.query_internal(query, cl, { snapshot_name, ks, table, dc, rack }, 1000, deadline, [&] (const cql3::untyped_result_set_row& row) {
+    co_await _qp.query_internal(query, effective_cl(cl), { snapshot_name, ks, table, dc, rack }, 1000, deadline, [&] (const cql3::untyped_result_set_row& row) {
         progress.nr_sstables++;
         if (row.get_or<bool>("downloaded", false)) {
             progress.nr_downloaded_sstables++;
@@ -749,28 +756,28 @@ snapshot_table_helper::get_snapshot_sstables(sstring snapshot_name, sstring ks, 
     if (start_token && end_token) {
         co_await _qp.query_internal(
             base_query + " AND first_token >= ? AND first_token <= ?",
-            cl,
+            effective_cl(cl),
             { snapshot_name, ks, table, dc, rack, dht::token::to_int64(*start_token), dht::token::to_int64(*end_token) },
             1000,
             read_row);
     } else if (start_token) {
         co_await _qp.query_internal(
             base_query + " AND first_token >= ?",
-            cl,
+            effective_cl(cl),
             { snapshot_name, ks, table, dc, rack, dht::token::to_int64(*start_token) },
             1000,
             read_row);
     } else if (end_token) {
         co_await _qp.query_internal(
             base_query + " AND first_token <= ?",
-            cl,
+            effective_cl(cl),
             { snapshot_name, ks, table, dc, rack, dht::token::to_int64(*end_token) },
             1000,
             read_row);
     } else {
         co_await _qp.query_internal(
             base_query,
-            cl,
+            effective_cl(cl),
             { snapshot_name, ks, table, dc, rack },
             1000,
             read_row);
@@ -814,7 +821,7 @@ future<> snapshot_table_helper::insert_snapshot_remote_location(sstring snapshot
 
 future<snapshot_remote_location_entry> snapshot_table_helper::get_snapshot_remote_location(sstring snapshot_name, sstring datacenter, db::consistency_level cl) const {
     static const sstring query = format("SELECT endpoint, bucket, prefix, state FROM {}.{} WHERE snapshot_name = ? AND datacenter = ?", system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOT_REMOTE_LOCATIONS);
-    auto rs = co_await _qp.execute_internal(query, cl, internal_distributed_query_state(), {snapshot_name, datacenter}, cql3::query_processor::cache_internal::yes);
+    auto rs = co_await _qp.execute_internal(query, effective_cl(cl), internal_distributed_query_state(), {snapshot_name, datacenter}, cql3::query_processor::cache_internal::yes);
     if (rs->empty()) {
         throw std::runtime_error(format("No snapshot remote location found for snapshot '{}' in datacenter '{}'", snapshot_name, datacenter));
     }
@@ -841,7 +848,7 @@ future<> snapshot_table_helper::insert_snapshot(const snapshot_entry& e, db::con
 
     return _qp.execute_internal(
             query,
-            cl,
+            effective_cl(cl),
             internal_distributed_query_state(),
             { e.name, e.created_at, e.expires_at, e.namespace_version, e.manifest_version },
             cql3::query_processor::cache_internal::yes).discard_result();
@@ -860,7 +867,7 @@ future<std::optional<snapshot_entry>> snapshot_table_helper::get_snapshot(std::s
         )foo", system_distributed_keyspace::NAME, system_distributed_keyspace::SNAPSHOTS
     );
 
-    co_await _qp.query_internal(query, cl,
+    co_await _qp.query_internal(query, effective_cl(cl),
         { snapshot_name },
         10, [&](const cql3::untyped_result_set_row& row) {
             res = snapshot_entry {
@@ -893,7 +900,7 @@ future<> snapshot_table_helper::insert_snapshot_remote_locations(std::span<const
     for (auto chunk : locations | std::views::chunk(snapshot_max_parallel)) {
         co_await coroutine::parallel_for_each(chunk.begin(), chunk.end(), [&](const snapshot_remote_location_entry& e) {
             return _qp.execute_internal(
-                        query, cl,
+                        query, effective_cl(cl),
                         internal_distributed_query_state(),
                         { e.snapshot_name, e.datacenter, e.endpoint, e.bucket, e.prefix, int32_t(e.state) },
                         cql3::query_processor::cache_internal::yes).discard_result();
@@ -913,7 +920,7 @@ snapshot_table_helper::get_snapshot_remote_locations(std::string_view snapshot_n
     );
 
     co_await _qp.query_internal(
-        query, cl,
+        query, effective_cl(cl),
         { snapshot_name },
         1000, [&] (const cql3::untyped_result_set_row& row) {
             entries.emplace_back(row.get_as<sstring>("snapshot_name")
@@ -945,7 +952,7 @@ future<> snapshot_table_helper::insert_snapshot_keyspaces(std::span<const snapsh
     for (auto chunk : keyspaces | std::views::chunk(snapshot_max_parallel)) {
         co_await coroutine::parallel_for_each(chunk.begin(), chunk.end(), [&](const snapshot_keyspace_entry& e) {
             return _qp.execute_internal(
-                        query, cl,
+                        query, effective_cl(cl),
                         internal_distributed_query_state(),
                         { e.snapshot_name, e.keyspace_name, e.keyspace_schema },
                         cql3::query_processor::cache_internal::yes).discard_result();
@@ -965,7 +972,7 @@ snapshot_table_helper::get_snapshot_keyspaces(std::string_view snapshot_name, db
     );
 
     co_await _qp.query_internal(
-        query, cl,
+        query, effective_cl(cl),
         { snapshot_name },
         1000, [&] (const cql3::untyped_result_set_row& row) {
             entries.emplace_back(row.get_as<sstring>("snapshot_name")
@@ -994,7 +1001,7 @@ future<> snapshot_table_helper::insert_snapshot_tables(std::span<const snapshot_
     for (auto chunk : tables | std::views::chunk(snapshot_max_parallel)) {
         co_await coroutine::parallel_for_each(chunk.begin(), chunk.end(), [&](const snapshot_table_entry& e) {
             return _qp.execute_internal(
-                        query, cl,
+                        query, effective_cl(cl),
                         internal_distributed_query_state(),
                         { 
                             e.snapshot_name, e.keyspace_name, e.table_name, e.table_id.uuid(),
@@ -1044,7 +1051,7 @@ snapshot_table_helper::get_snapshot_tables(std::string_view snapshot_name, std::
         query += " AND table_name = ?";
         params.emplace_back(table);
     }
-    co_await _qp.query_internal(query, cl, params, 1000, read_row);
+    co_await _qp.query_internal(query, effective_cl(cl), params, 1000, read_row);
     co_return entries;
 }
 
@@ -1067,7 +1074,7 @@ future<> snapshot_table_helper::insert_snapshot_tablets(std::string_view snapsho
     for (auto chunk : tablets | std::views::chunk(snapshot_max_parallel)) {
         co_await coroutine::parallel_for_each(chunk.begin(), chunk.end(), [&](const snapshot_tablet_entry& e) {
             return _qp.execute_internal(
-                        query, cl,
+                        query, effective_cl(cl),
                         internal_distributed_query_state(),
                         { 
                             sstring(snapshot_name), sstring(keyspace), sstring(table), sstring(datacenter), 
@@ -1097,7 +1104,7 @@ future<utils::chunked_vector<snapshot_tablet_entry>> snapshot_table_helper::get_
     );
 
     co_await _qp.query_internal(
-        query, cl,
+        query, effective_cl(cl),
         { sstring(snapshot_name), sstring(keyspace), sstring(table), sstring(datacenter) },
         1000, [&] (const cql3::untyped_result_set_row& row) {
             entries.emplace_back(row.get_as<int64_t>("tablet_id")
@@ -1132,7 +1139,7 @@ future<> snapshot_table_helper::insert_snapshot_nodes(std::string_view snapshot_
     for (auto chunk : nodes | std::views::chunk(snapshot_max_parallel)) {
         co_await coroutine::parallel_for_each(chunk.begin(), chunk.end(), [&](const snapshot_node_entry& e) {
             return _qp.execute_internal(
-                        query, cl,
+                        query, effective_cl(cl),
                         internal_distributed_query_state(),
                         { 
                             sstring(snapshot_name), sstring(e.datacenter), sstring(e.rack), e.node.uuid()
@@ -1175,7 +1182,7 @@ future<utils::chunked_vector<snapshot_node_entry>> snapshot_table_helper::get_sn
     }
 
     co_await _qp.query_internal(
-        query, cl,
+        query, effective_cl(cl),
         params,
         1000, [&] (const cql3::untyped_result_set_row& row) {
             entries.emplace_back(row.get_as<sstring>("datacenter"), row.get_as<sstring>("rack")
@@ -1226,7 +1233,7 @@ future<> snapshot_table_helper::insert_snapshot_sstables(std::string_view snapsh
     , db::consistency_level cl
 )
 {
-    co_await do_insert_snapshot_sstables(_qp, snapshot_name, ks, table, dc, rack, sstables, cl);
+    co_await do_insert_snapshot_sstables(_qp, snapshot_name, ks, table, dc, rack, sstables, effective_cl(cl));
 }
 
 future<> snapshot_table_helper::insert_snapshot_sstables(std::string_view snapshot_name, std::string_view ks, std::string_view table, std::string_view dc, std::string_view rack
@@ -1234,7 +1241,7 @@ future<> snapshot_table_helper::insert_snapshot_sstables(std::string_view snapsh
     , db::consistency_level cl
 )
 {
-    co_await do_insert_snapshot_sstables(_qp, snapshot_name, ks, table, dc, rack, sstables, cl);
+    co_await do_insert_snapshot_sstables(_qp, snapshot_name, ks, table, dc, rack, sstables, effective_cl(cl));
 }
 
 /**

@@ -2394,9 +2394,11 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     assert backup_status is not None and backup_status.get('state') == 'done', "Cluster backup failed"
 
     # system_distributed is not NetworkTopologyStrategy, so the default LOCAL_QUORUM is not
-    # always achievable in a cluster of several datacenters
+    # always achievable in a cluster of several datacenters. Its RF is 3, so a cluster of one
+    # node achieves only ONE.
+    cl = ConsistencyLevel.ONE if len(servers) == 1 else ConsistencyLevel.QUORUM
     def read(query):
-        return list(cql.execute(SimpleStatement(query, consistency_level=ConsistencyLevel.QUORUM)))
+        return list(cql.execute(SimpleStatement(query, consistency_level=cl)))
 
     snap = read(f"SELECT * FROM system_distributed.snapshots WHERE name = '{snapshot_name}'")
     assert len(snap) == 1
@@ -2443,12 +2445,19 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     return manifest
 
 @pytest.mark.asyncio
-async def test_cluster_snapshot_backup(manager: ScyllaClusterManager, object_storage):
+@pytest.mark.parametrize("topology", [
+    pytest.param(topo(rf = 3, nodes = 3, racks = 3, dcs = 1), id="three_nodes"),
+    # The snapshot catalog is in system_distributed, whose RF is 3. A cluster of one node
+    # cannot achieve QUORUM there (SCYLLADB-2835).
+    pytest.param(topo(rf = 1, nodes = 1, racks = 1, dcs = 1), id="one_node"),
+])
+async def test_cluster_snapshot_backup(manager: ScyllaClusterManager, object_storage, topology):
     """
     Tests a cluster snapshot can be backed up across cluster, and the files
-    are where we expect
+    are where we expect. Then the table is restored from the backup.
     """
-    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup, object_storage, 'rapunzel'), object_storage)
+    await do_test_snapshot_on_all_nodes(manager, partial(run_cluster_backup_clear_and_restore, object_storage, topology), object_storage,
+                                        topology=topology)
 
 @pytest.mark.asyncio
 async def test_cluster_backup_with_auto_snapshot(manager: ScyllaClusterManager, object_storage):
