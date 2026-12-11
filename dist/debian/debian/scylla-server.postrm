@@ -18,6 +18,8 @@ case "$1" in
             rm -rf /etc/systemd/system/scylla-housekeeping-restart.service.d/
             # written by scylla_kernel_memory_setup; drop kho=off from grub.cfg too
             rm -f /etc/sysctl.d/99-scylla-lowmem-reserve.conf
+            # written by scylla_prepare
+            rm -f /etc/scylla.d/kexec_handover.conf
             if [ -e /etc/default/grub.d/99-scylla-kho.cfg ]; then
                 rm -f /etc/default/grub.d/99-scylla-kho.cfg
                 if command -v update-grub >/dev/null; then

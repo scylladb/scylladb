@@ -513,7 +513,7 @@ if __name__ == '__main__':
             print('Please restart your machine before using ScyllaDB, as you have disabled')
             print(' SELinux.')
 
-        # scylla_prepare refuses to start while KHO is enabled, whether or not this setup ran the step.
+        # KHO stays enabled until a reboot with kho=off, whether or not this setup ran the step.
         if kho_enabled():
-            colorprint('{red}Kexec HandOver is enabled in the running kernel. ScyllaDB will not start until the machine is rebooted\n'
-                       ' with kho=off on the kernel command line, which scylla_kernel_memory_setup adds.{nocolor}')
+            colorprint('{red}Kexec HandOver is enabled in the running kernel, so ScyllaDB leaves the memory it keeps to the kernel and runs with less.\n'
+                       ' Reboot the machine with kho=off on the kernel command line, which scylla_kernel_memory_setup adds, to give it back.{nocolor}')

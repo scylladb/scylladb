@@ -107,7 +107,15 @@ if __name__ == '__main__':
         print('Requires root permission.')
         sys.exit(1)
     parser = argparse.ArgumentParser(description='Configure the kernel to keep the memory Scylla leaves to it usable.')
-    parser.parse_args()
+    parser.add_argument('--disable-kho', action='store_true',
+                        help='only add kho=off to the kernel command line, and skip the other settings; '
+                             'does nothing if the running kernel does not enable Kexec HandOver '
+                             '(run on package install and upgrade, which never run scylla_setup again)')
+    args = parser.parse_args()
 
+    if args.disable_kho:
+        if kho_enabled():
+            try_step('Disabling Kexec HandOver', disable_kho)
+        sys.exit(0)
     try_step('Disabling Kexec HandOver', disable_kho)
     try_step('Removing the low zone reserve', disable_lowmem_reserve)
