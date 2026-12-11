@@ -437,6 +437,7 @@ private:
             bool& is_bounced_read,
             service_permit permit,
             node_local_only node_local_only);
+    // The caller keeps pr alive until the returned future resolves (a read on this shard references it).
     future<rpc::tuple<foreign_ptr<lw_shared_ptr<query::result>>, cache_temperature>> query_result_local(
             locator::effective_replication_map_ptr,
             schema_ptr,
@@ -445,6 +446,7 @@ private:
             tracing::trace_state_ptr trace_state,
             clock_type::time_point timeout,
             db::per_partition_rate_limit::info rate_limit_info);
+    // As query_result_local(), the caller keeps pr alive until the returned future resolves.
     future<rpc::tuple<query::result_digest, api::timestamp_type, cache_temperature, std::optional<full_position>>> query_result_local_digest(
             locator::effective_replication_map_ptr,
             schema_ptr,
