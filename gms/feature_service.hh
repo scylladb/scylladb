@@ -185,6 +185,8 @@ public:
     gms::feature size_based_load_balancing { *this, "SIZE_BASED_LOAD_BALANCING"sv };
     gms::feature topology_noop_request { *this, "TOPOLOGY_NOOP_REQUEST"sv };
     gms::feature batchlog_v2 { *this, "BATCHLOG_V2"sv };
+    // Gates the `tablet_resize_enabled` column of system.topology.
+    gms::feature tablet_resize_disabling { *this, "TABLET_RESIZE_DISABLING"sv };
     gms::feature fetch_column_mappings_on_tablet_migration { *this, "FETCH_COLUMN_MAPPINGS_ON_TABLET_MIGRATION"sv };
 public:
 
