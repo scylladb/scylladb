@@ -2855,7 +2855,8 @@ async def do_test_snapshot_on_all_nodes(manager: ScyllaClusterManager,
                 #todo: clear snapshot
                 pass
 
-async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
+async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo],
+                             move_files: bool = False):
     """
     Helper to run a cluster backup
     """
@@ -2866,7 +2867,7 @@ async def run_cluster_backup(object_storage, prefix: str, manager: ScyllaCluster
     prefixes = {dc: prefix if dc == s.datacenter else f"{prefix}_{dc}" for dc in sorted({ss.datacenter for ss in servers})}
     locations = [{"datacenter": dc, "endpoint": object_storage.address, "bucket": object_storage.bucket_name, "prefix": dc_prefix}
                  for dc, dc_prefix in prefixes.items()]
-    backup_tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, locations, tables = [cf])
+    backup_tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, locations, tables = [cf], move_files = move_files)
 
     backup_status = await manager.api.wait_task(s.ip_addr, backup_tid)
     assert backup_status is not None and backup_status.get('state') == 'done', "Cluster backup failed"
@@ -2948,6 +2949,48 @@ async def test_cluster_snapshot_backup_to_new_location(manager: ScyllaClusterMan
     Tests a cluster snapshot can be backed to new location even when already backed up
     """
     await do_test_snapshot_on_all_nodes(manager, partial(run_double_cluster_backup, object_storage), object_storage)
+
+
+async def run_failed_cluster_backup_and_retry(object_storage, injection: str, error: str, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str,
+                                              servers: list[ServerInfo]):
+    """
+    Helper. The injection fails the backup on the second node, which is not the coordinator.
+    """
+    s, failing = servers
+    prefix = unique_name('rumpelstiltskin_')
+    [snapshot_dir] = await local_snapshot_dirs(manager, [failing], ks, snapshot_name)
+    files = sorted(os.listdir(snapshot_dir))
+    assert any(f.endswith('TOC.txt') for f in files), f"{snapshot_dir} has no SSTables"
+
+    await manager.api.enable_injection(failing.ip_addr, injection, one_shot=False)
+    tid = await manager.api.backup_cluster_snapshot_to_locations(s.ip_addr, ks, snapshot_name, [cluster_backup_location(s, object_storage, prefix)],
+                                                                 tables=[cf], move_files=True)
+    status = await manager.api.wait_task(s.ip_addr, tid)
+    await manager.api.disable_injection(failing.ip_addr, injection)
+    assert status is not None and status['state'] == 'failed' and error in status['error'], f"Expected the cluster backup to fail with '{error}': {status}"
+    # The node keeps the files of the SSTables that it did not mark, so the second backup can upload and mark them.
+    assert sorted(os.listdir(snapshot_dir)) == files
+
+    await run_cluster_backup(object_storage, prefix, manager, snapshot_name, ks, cf, servers, move_files=True)
+    # With move_files, each node deletes the files of an SSTable after its upload mark.
+    for d in await local_snapshot_dirs(manager, servers, ks, snapshot_name):
+        assert not any(f.endswith('TOC.txt') for f in os.listdir(d)), f"{d} keeps the files of an uploaded SSTable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+@pytest.mark.parametrize("injection, error", [
+    # The node uploads the files of each SSTable, and then the upload mark fails.
+    ("cluster_backup_mark_failure", "cluster_backup_mark_failure: injected error"),
+])
+async def test_cluster_backup_retry_after_failure(manager: ScyllaClusterManager, object_storage, injection, error):
+    """
+    Tests that a cluster backup with move_files fails if a node cannot back up its SSTables,
+    and that the node keeps their files until their upload mark. Then the same backup runs
+    again, uploads and marks each SSTable, and deletes its files (SCYLLADB-2835).
+    """
+    await do_test_snapshot_on_all_nodes(manager, partial(run_failed_cluster_backup_and_retry, object_storage, injection, error), object_storage,
+                                        topology=topo(rf = 2, nodes = 2, racks = 2, dcs = 1))
 
 
 async def run_cluster_backup_and_check_redundancy(object_storage, manager: ScyllaClusterManager, snapshot_name: str, ks: str, cf:str, servers: list[ServerInfo]):
