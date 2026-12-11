@@ -533,7 +533,7 @@ client::group_client& client::find_or_create_client_slow() {
         default:
             error_code = EIO;
         }
-        throw storage_io_error{error_code, format("S3 request failed. Code: {}. Reason: {}", e.error().get_error_type(), e.what())};
+        throw storage_io_error{error_code, format("S3 request failed. Code: {}. Reason: {}", e.error().get_error_type(), e.what()), std::current_exception()};
     } catch (const httpd::unexpected_status_error& e) {
         auto status = e.status();
 

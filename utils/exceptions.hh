@@ -42,14 +42,17 @@ class storage_io_error : public std::exception {
 private:
     std::error_code _code;
     std::string _what;
+    // The error that caused this error, if the code that threw it kept it.
+    std::exception_ptr _cause;
 public:
-    storage_io_error(std::error_code c, std::string s) noexcept
+    storage_io_error(std::error_code c, std::string s, std::exception_ptr cause = nullptr) noexcept
         : _code(std::move(c))
         , _what(std::move(s))
+        , _cause(std::move(cause))
     { }
 
-    storage_io_error(int err, std::string s) noexcept
-        : storage_io_error(std::error_code(err, std::system_category()), std::move(s))
+    storage_io_error(int err, std::string s, std::exception_ptr cause = nullptr) noexcept
+        : storage_io_error(std::error_code(err, std::system_category()), std::move(s), std::move(cause))
     { }
 
     storage_io_error(std::system_error& e) noexcept
@@ -61,6 +64,7 @@ public:
     }
 
     const std::error_code& code() const noexcept { return _code; }
+    const std::exception_ptr& cause() const noexcept { return _cause; }
 };
 
 // Rethrow exception if not null
