@@ -32,6 +32,7 @@ future<std::vector<std::vector<minimal_sst_info>>> download_sstables(replica::ta
         .may_use_reference_sharing = !backup_id.empty() && sst_manager.get_features().sstable_reference_sharing,
         .backup_id = backup_id,
         .schema = table.schema(),
+        .table_storage_handle = table.get_table_storage(),
     };
     // For now, tablet-aware restore doesn't need to mutate sstable level to 0
     // since we support only restoring to empty tables and so we can keep the sstable levels on backup.
@@ -63,7 +64,7 @@ future<sstables::shared_sstable> attach_downloaded_sstable(replica::table& table
     logger.debug("Adding downloaded SSTable gen={} to the table {}.{} on shard {}", min_info.generation, table.schema()->ks_name(), table.schema()->cf_name(), this_shard_id());
     auto& sst_manager = table.get_sstables_manager();
     auto sst = sst_manager.make_sstable(
-        table.schema(), table.get_storage_options(), min_info.generation, min_info.sid, sstables::sstable_state::normal, min_info.version, min_info.format);
+        table.schema(), table.get_table_storage(), min_info.generation, min_info.sid, sstables::sstable_state::normal, min_info.version, min_info.format);
     sst->set_sstable_level(0);
     auto units = co_await sst_manager.dir_semaphore().get_units(1);
     // The sstable was downloaded for this shard, which is why it was submitted here,

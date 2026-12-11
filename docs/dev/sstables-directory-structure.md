@@ -228,7 +228,11 @@ When such operation is initiated, `delete_atomically` creates a unique, temporar
 The log file contains the list of SSTables' TOC filenames (basename only, with no leading path), one TOC per line.  
 After the temporary log file if written, flushed, and closed; it is renamed to its final name: `sstables-<min_generation>-<max_generation>.log`.
 
-Finally, after the SSTables are removed, the log file is removed from the `pending_delete` sub-directory.
+Then, the `TOC.txt` of each SSTable is renamed to `TOC.txt.tmp`.
+After the renames are synced to disk, the log file is removed from the `pending_delete` sub-directory.
+
+The other component files of a SSTable are removed later, when its last user (for example, a reader) releases it.
+If the database crashes before that, the startup scan removes the SSTable by its TemporaryTOC component, as described above.
 
 On startup, sealed `pending_delete` log files are replayed and after all requires SSTables are deleted successfully, the log file is deleted.
 

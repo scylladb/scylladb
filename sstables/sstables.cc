@@ -4102,7 +4102,7 @@ future<std::optional<uint32_t>> sstable::read_digest() {
     if (_components->digest) {
         co_return *_components->digest;
     }
-    if (!has_component(component_type::Digest) || _unlinked_at) {
+    if (!has_component(component_type::Digest) || files_may_be_gone()) {
         co_return std::nullopt;
     }
     uint32_t digest;
@@ -4199,7 +4199,7 @@ future<lw_shared_ptr<checksum>> sstable::read_checksum() {
     if (_components->checksum) {
         co_return _components->checksum->shared_from_this();
     }
-    if (!has_component(component_type::CRC) || _unlinked_at) {
+    if (!has_component(component_type::CRC) || files_may_be_gone()) {
         co_return nullptr;
     }
     lw_shared_ptr<checksum> checksum;
@@ -4714,6 +4714,14 @@ sstable::unlink(const atomic_deletion* deletion) noexcept {
         co_return;
     }
 
+    // The mark says that the files of the sstable are still there, so that
+    // read_digest() and read_checksum() keep reading them (see
+    // files_may_be_gone()). wipe() clears the mark before it removes any file,
+    // or if it can't record the deletion. Otherwise, the mark stays until
+    // destroy() removes the files. Both reads take _mutate_sem, which is held
+    // here until wipe() is done, so they don't open the files while wipe() is
+    // still removing them.
+    mark_for_deletion();
     _unlinked_at = db_clock::now();
     _on_delete(*this);
 
@@ -4880,7 +4888,7 @@ mutation_source sstable::as_mutation_source() {
 }
 
 sstable::sstable(schema_ptr schema,
-        const data_dictionary::storage_options& storage,
+        table_storage_handle_ptr storage_handle,
         generation_type generation,
         optimized_optional<sstable_id> sstable_identifier,
         sstable_state state,
@@ -4896,7 +4904,8 @@ sstable::sstable(schema_ptr schema,
     , _schema(std::move(schema))
     , _generation(generation)
     , _state(state)
-    , _storage(make_storage(manager, _schema, storage, _state))
+    , _storage(make_storage(manager, _schema, *storage_handle->options(), _state))
+    , _table_storage_handle(std::move(storage_handle))
     , _version(v)
     , _format(f)
     , _index_cache(std::make_unique<partition_index_cache>(
@@ -5395,8 +5404,8 @@ public:
     }
 };
 
-std::unique_ptr<sstable_stream_sink> create_stream_sink(schema_ptr schema, sstables_manager& sstm, const data_dictionary::storage_options& s_opts, sstable_state state, const entry_descriptor& desc, sstable_stream_sink_cfg cfg) {
-    auto sst = sstm.make_sstable(schema, s_opts, desc.generation, desc.sid, state, desc.version, desc.format);
+std::unique_ptr<sstable_stream_sink> create_stream_sink(schema_ptr schema, sstables_manager& sstm, table_storage_handle_ptr storage_handle, sstable_state state, const entry_descriptor& desc, sstable_stream_sink_cfg cfg) {
+    auto sst = sstm.make_sstable(schema, std::move(storage_handle), desc.generation, desc.sid, state, desc.version, desc.format);
 
     auto type = desc.component;
     // Don't write actual TOC. Write temp, if successful, storage::seal will rename this to actual

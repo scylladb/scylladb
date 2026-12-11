@@ -17,6 +17,7 @@
 #undef SEASTAR_TESTING_MAIN
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
+#include <seastar/testing/test_fixture.hh>
 #include "sstables/shared_sstable.hh"
 #include "sstables/sstable_directory.hh"
 #include "replica/distributed_loader.hh"
@@ -26,6 +27,8 @@
 #include "test/lib/tmpdir.hh"
 #include "test/lib/key_utils.hh"
 #include "test/lib/test_utils.hh"
+#include "test/lib/s3_fixture.hh"
+#include "test/lib/gcs_fixture.hh"
 #include "test/lib/cql_assertions.hh"
 #include "utils/lister.hh"
 #include "db/config.hh"
@@ -87,7 +90,7 @@ make_sstable_for_all_shards(replica::table& table, sstables::sstable_state state
         m.set_clustered_cell(clustering_key::make_empty(), bytes("c"), data_value(int32_t(0)), api::timestamp_type(0));
         mt->apply(std::move(m));
     }
-    auto sst = table.get_sstables_manager().make_sstable(s, table.get_storage_options(), generation, state);
+    auto sst = table.get_sstables_manager().make_sstable(s, table.get_table_storage(), generation, state);
     write_memtable_to_sstable(*mt, sst).get();
     mt->clear_gently(tracker).get();
     // We can't write an SSTable with bad sharding, so pretend
@@ -502,6 +505,7 @@ SEASTAR_TEST_CASE(sstable_directory_test_table_lock_works) {
             auto& cf = db.find_column_family(ks_name, cf_name);
             return cf.flush();
         }).get();
+        auto id = e.local_db().find_column_family(ks_name, cf_name).schema()->id();
 
         with_sstable_directory(e.db(), "ks", "cf", sstables::sstable_state::normal, [&] (sharded<sstable_directory>& sstdir) {
             distributed_loader_for_tests::process_sstable_dir(sstdir, {}).get();
@@ -553,6 +557,9 @@ SEASTAR_TEST_CASE(sstable_directory_test_table_lock_works) {
             // phaser with it.
             sstdir.stop().get();
             drop.get();
+            // The files of the deleted sstables are removed when the sstables
+            // are destroyed, in the background.
+            e.local_db().await_table_directories_unused(ks_name, id).get();
 
             BOOST_REQUIRE(!table_exists());
 
@@ -637,7 +644,7 @@ SEASTAR_TEST_CASE(sstable_directory_shared_sstables_reshard_correctly) {
                 return gen();
             }).get();
             auto& cf = e.local_db().find_column_family("ks", "cf");
-            return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_storage_options(), generation, sstables::sstable_state::upload);
+            return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_table_storage(), generation, sstables::sstable_state::upload);
         };
         distributed_loader_for_tests::reshard(sstdir, e.db(), "ks", "cf", std::move(make_sstable)).get();
         verify_that_all_sstables_are_local(sstdir, this_smp_shard_count() * this_smp_shard_count()).get();
@@ -687,7 +694,7 @@ SEASTAR_TEST_CASE(sstable_directory_shared_sstables_reshard_correctly_with_owned
                 return gen();
             }).get();
             auto& cf = e.local_db().find_column_family("ks", "cf");
-            return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_storage_options(), generation, sstables::sstable_state::upload);
+            return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_table_storage(), generation, sstables::sstable_state::upload);
         };
         const auto& erm = e.db().local().find_keyspace("ks").get_static_effective_replication_map();
         auto owned_ranges_ptr = compaction::make_owned_ranges_ptr(e.db().local().get_keyspace_local_ranges(erm).get());
@@ -739,7 +746,7 @@ SEASTAR_TEST_CASE(sstable_directory_shared_sstables_reshard_distributes_well_eve
                 return gen();
             }).get();
             auto& cf = e.local_db().find_column_family("ks", "cf");
-            return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_storage_options(), generation, sstables::sstable_state::upload);
+            return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_table_storage(), generation, sstables::sstable_state::upload);
         };
         distributed_loader_for_tests::reshard(sstdir, e.db(), "ks", "cf", std::move(make_sstable)).get();
         verify_that_all_sstables_are_local(sstdir, this_smp_shard_count() * this_smp_shard_count()).get();
@@ -788,7 +795,7 @@ SEASTAR_TEST_CASE(sstable_directory_shared_sstables_reshard_respect_max_threshol
                 return gen();
             }).get();
             auto& cf = e.local_db().find_column_family("ks", "cf");
-            return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_storage_options(), generation, sstables::sstable_state::upload);
+            return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_table_storage(), generation, sstables::sstable_state::upload);
         };
         distributed_loader_for_tests::reshard(sstdir, e.db(), "ks", "cf", std::move(make_sstable)).get();
         verify_that_all_sstables_are_local(sstdir, 2 * this_smp_shard_count() * this_smp_shard_count()).get();
@@ -991,9 +998,11 @@ SEASTAR_TEST_CASE(test_atomic_deletion_keeps_log_when_unlink_fails) {
         auto blocker = test(ssts[0]).filename(sstables::component_type::TemporaryTOC).native();
         touch_directory(blocker).get();
 
-        auto deletion = env.local().manager().make_atomic_deletion(ssts);
-        deletion.commit().get();
-        deletion.execute().get();
+        {
+            auto deletion = env.local().manager().make_atomic_deletion(ssts);
+            deletion.commit().get();
+            deletion.execute().get();
+        }
 
         BOOST_REQUIRE(file_exists(survivor_toc).get());
         BOOST_REQUIRE(!file_exists(deleted_toc).get());
@@ -1013,12 +1022,175 @@ SEASTAR_TEST_CASE(test_atomic_deletion_keeps_log_when_unlink_fails) {
         // With the failure gone, the replay on startup finishes the deletion.
         remove_file(blocker).get();
         ssts.clear();
+        // The files of the deleted sstable are removed in the background. Let
+        // that finish, so that it doesn't race with the scan.
+        env.local().manager().await_destroyed_sstables().get();
         with_sstable_directory(base, sstables::sstable_state::normal, env, [&] (sharded<sstables::sstable_directory>& sstdir) {
             auto expect_ok = distributed_loader_for_tests::process_sstable_dir(sstdir, { .throw_on_missing_toc = true, .garbage_collect = true });
             BOOST_REQUIRE_NO_THROW(expect_ok.get());
         });
         BOOST_REQUIRE(!file_exists(survivor_toc).get());
         BOOST_REQUIRE(list_logs().empty());
+    });
+}
+
+// Checks that an atomic deletion keeps the files or objects of an sstable until
+// the last reference to it is dropped, so that readers that still hold the
+// sstable can open its components by name. Checks also unlink() outside of an
+// atomic deletion. On a local filesystem, it removes the files right away. On
+// object storage, it also keeps the objects until the last reference is
+// dropped.
+static void test_atomic_deletion_defers_file_removal_fn(test_env& env) {
+    const bool local = env.get_storage_options().is_local_type();
+    // Without compression, the sstable has CRC.db, which read_checksum()
+    // opens by name.
+    auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+            .with_column("p", bytes_type, column_kind::partition_key)
+            .with_column("c", int32_type)
+            .set_compressor_params(compression_parameters::no_compression())
+            .build();
+    auto make_sst = [&] {
+        mutation m(s, tests::generate_partition_key(s));
+        m.set_clustered_cell(clustering_key::make_empty(), bytes("c"), data_value(int32_t(0)), api::timestamp_type(0));
+        return make_sstable_containing(env.make_sstable(s), {m}).get();
+    };
+    // A storage of its own looks the components up after the sstable is
+    // destroyed.
+    auto storage = env.make_storage(s);
+    // The locations of all components of the sstable, except the TOC.
+    auto component_locations = [&] (const shared_sstable& sst) {
+        std::vector<sstring> locations;
+        for (const auto& [type, name] : sst->all_components()) {
+            if (type != component_type::TOC) {
+                locations.push_back(storage->component_fqn(*sst, type));
+            }
+        }
+        return locations;
+    };
+    // The locations that exist, or that don't exist if `exist` is false.
+    auto filter_existing = [&] (const std::vector<sstring>& locations, bool exist = true) {
+        std::vector<sstring> found;
+        for (const auto& location : locations) {
+            if (storage->exists(location).get() == exist) {
+                found.push_back(location);
+            }
+        }
+        return found;
+    };
+    auto list_dir = [&] {
+        std::vector<sstring> files;
+        lister::scan_dir(env.tempdir().path(), lister::dir_entry_types::of<directory_entry_type::regular>(),
+                [&files] (fs::path, directory_entry de) {
+            files.push_back(de.name);
+            return make_ready_future<>();
+        }).get();
+        return files;
+    };
+    // Releases the sstable, and checks that its files or objects are removed
+    // then.
+    auto release = [&] (shared_sstable& sst, std::vector<sstring> locations, sstring toc) {
+        sst = {};
+        env.manager().await_destroyed_sstables().get();
+        locations.push_back(std::move(toc));
+        auto remaining = filter_existing(locations);
+        BOOST_REQUIRE_MESSAGE(remaining.empty(), fmt::format("Expected no components after destroy, found: {}", remaining));
+        if (local) {
+            remaining = list_dir();
+            BOOST_REQUIRE_MESSAGE(remaining.empty(), fmt::format("Expected empty sstable dir after destroy, found: {}", remaining));
+        }
+    };
+
+    auto sst = make_sst();
+    BOOST_REQUIRE(sst->has_component(component_type::CRC));
+    auto locations = component_locations(sst);
+    auto toc = storage->component_fqn(*sst, component_type::TOC);
+    {
+        auto deletion = env.manager().make_atomic_deletion({sst});
+        deletion.commit().get();
+        deletion.execute().get();
+    }
+    auto missing = filter_existing(locations, false);
+    BOOST_REQUIRE_MESSAGE(missing.empty(), fmt::format("Expected all components after atomic deletion, missing: {}", missing));
+    if (local) {
+        // The TOC is renamed, so that a restart removes the sstable.
+        BOOST_REQUIRE(!storage->exists(toc).get());
+        BOOST_REQUIRE(storage->exists(storage->component_fqn(*sst, component_type::TemporaryTOC)).get());
+    } else {
+        // The TOC object stays. The registry entry records the deletion, so
+        // that a restart removes the sstable.
+        BOOST_REQUIRE(storage->exists(toc).get());
+    }
+    BOOST_REQUIRE(sst->read_checksum().get());
+    release(sst, std::move(locations), std::move(toc));
+
+    sst = make_sst();
+    locations = component_locations(sst);
+    toc = storage->component_fqn(*sst, component_type::TOC);
+    sst->unlink().get();
+    if (local) {
+        auto remaining = list_dir();
+        BOOST_REQUIRE_MESSAGE(remaining.empty(), fmt::format("Expected empty sstable dir after unlink, found: {}", remaining));
+        BOOST_REQUIRE(!sst->read_checksum().get());
+    } else {
+        missing = filter_existing(locations, false);
+        BOOST_REQUIRE_MESSAGE(missing.empty(), fmt::format("Expected all components after unlink, missing: {}", missing));
+        BOOST_REQUIRE(sst->read_checksum().get());
+    }
+    release(sst, std::move(locations), std::move(toc));
+}
+
+SEASTAR_TEST_CASE(test_atomic_deletion_defers_file_removal) {
+    return test_env::do_with_async([] (test_env& env) { test_atomic_deletion_defers_file_removal_fn(env); });
+}
+
+SEASTAR_TEST_CASE(test_atomic_deletion_defers_file_removal_s3, *boost::unit_test::precondition(tests::has_scylla_test_env)
+        *seastar::testing::async_fixture<s3_fixture>()) {
+    return test_env::do_with_async([] (test_env& env) { test_atomic_deletion_defers_file_removal_fn(env); },
+            test_env_config{.storage = make_test_object_storage_options("S3")});
+}
+
+SEASTAR_FIXTURE_TEST_CASE(test_atomic_deletion_defers_file_removal_gcs, gcs_fixture,
+        *tests::check_run_test_decorator("ENABLE_GCP_STORAGE_TEST", true)) {
+    return test_env::do_with_async([] (test_env& env) { test_atomic_deletion_defers_file_removal_fn(env); },
+            test_env_config{.storage = make_test_object_storage_options("GS")});
+}
+
+// Checks that an unlink() outside of an atomic deletion that fails to remove
+// some of the files doesn't leave the sstable marked as one whose files are all
+// there. Otherwise, read_checksum() would open CRC.db, which is gone.
+SEASTAR_TEST_CASE(test_unlink_partial_failure_skips_checksum_read) {
+    return test_env::do_with_async([] (test_env& env) {
+        // Without compression, the sstable has CRC.db, which read_checksum()
+        // opens by name.
+        auto s = schema_builder(this_smp_shard_count(), "ks", "cf")
+                .with_column("p", bytes_type, column_kind::partition_key)
+                .with_column("c", int32_type)
+                .set_compressor_params(compression_parameters::no_compression())
+                .build();
+        mutation m(s, tests::generate_partition_key(s));
+        m.set_clustered_cell(clustering_key::make_empty(), bytes("c"), data_value(int32_t(0)), api::timestamp_type(0));
+        auto sst = make_sstable_containing(env.make_sstable(s), {m}).get();
+        BOOST_REQUIRE(sst->has_component(component_type::CRC));
+        auto crc = test(sst).filename(component_type::CRC).native();
+        auto temp_toc = test(sst).filename(component_type::TemporaryTOC).native();
+
+        // A non-empty directory in place of Statistics.db makes its removal
+        // fail with ENOTEMPTY, while the other components are removed.
+        auto blocker = test(sst).filename(component_type::Statistics).native();
+        remove_file(blocker).get();
+        touch_directory(blocker).get();
+        touch_directory(blocker + "/x").get();
+
+        sst->unlink().get();
+        BOOST_REQUIRE(!file_exists(crc).get());
+        // The temporary TOC makes a restart remove the rest.
+        BOOST_REQUIRE(file_exists(temp_toc).get());
+        BOOST_REQUIRE(!sst->read_checksum().get());
+
+        // The removal isn't tried again when the sstable is released.
+        sst = {};
+        env.manager().await_destroyed_sstables().get();
+        BOOST_REQUIRE(file_exists(temp_toc).get());
     });
 }
 
@@ -1057,7 +1229,7 @@ SEASTAR_TEST_CASE(sstable_directory_test_reshard_vnodes) {
                     return gen();
                 }).get();
                 auto& cf = e.local_db().find_column_family("ks", "cf");
-                return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_storage_options(), generation, sstables::sstable_state::upload);
+                return cf.get_sstables_manager().make_sstable(cf.schema(), cf.get_table_storage(), generation, sstables::sstable_state::upload);
             };
 
             const auto& erm = e.local_db().find_keyspace("ks").get_static_effective_replication_map();

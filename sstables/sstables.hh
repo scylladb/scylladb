@@ -37,6 +37,7 @@
 #include "utils/observable.hh"
 #include "sstables/shareable_components.hh"
 #include "sstables/storage.hh"
+#include "sstables/table_storage_handle.hh"
 #include "sstables/generation_type.hh"
 #include "sstables/types.hh"
 #include "sstables/checksummed_data_source.hh"
@@ -218,7 +219,7 @@ public:
     using manager_set_link_type = bi::set_member_hook<bi::link_mode<bi::auto_unlink>>;
 public:
     sstable(schema_ptr schema,
-            const data_dictionary::storage_options& storage,
+            table_storage_handle_ptr storage_handle,
             generation_type generation,
             optimized_optional<sstable_id> sstable_identifier,
             sstable_state state,
@@ -355,11 +356,9 @@ public:
 
     future<uint64_t> estimated_keys_for_range(const dht::token_range& range);
 
-    // mark_for_deletion() specifies that a sstable isn't relevant to the
-    // current shard, and thus can be deleted by the deletion manager, if
-    // all shards sharing it agree. In case the sstable is unshared, it's
-    // guaranteed that all of its on-disk files will be deleted as soon as
-    // the in-memory object is destroyed.
+    // mark_for_deletion() specifies that the sstable is no longer needed, so
+    // all of its files will be deleted when the in-memory object is destroyed.
+    // unlink() also sets the mark while the files of the sstable still exist.
     void mark_for_deletion() {
         _marked_for_deletion = mark_for_deletion::marked;
     }
@@ -500,7 +499,11 @@ public:
     // Delete the sstable by unlinking all sstable files
     // Ignores all errors.
     // When deletion is provided, it indicates the call is part of an atomic
-    // deletion sequence that has already been committed.
+    // deletion sequence that has already been committed. Readers may still
+    // hold the sstable then, so the storage only records the intent to delete
+    // durably, and deletes the files when the sstable is destroyed, i.e. when
+    // the last reference to it is dropped. Otherwise, the files are deleted
+    // before unlink() returns on local storage.
     future<> unlink(const atomic_deletion* deletion = nullptr) noexcept;
 
     db::large_data_handler& get_large_data_handler() {
@@ -637,7 +640,15 @@ private:
     sstable_state _state;
     sstable_enabled_features _features = {};
 
+    // The storage backend of this sstable: local files or object storage.
+    // It knows where the components of the sstable are, and it opens,
+    // moves and removes them.
     std::unique_ptr<storage> _storage;
+    // The handle to the storage of the table, see table_storage_handle. It
+    // does no I/O. The sstable only holds it. On local storage, that keeps
+    // the directories of the table in place while the sstable lives, so
+    // that _storage can use them.
+    table_storage_handle_ptr _table_storage_handle;
 
     const version_types _version;
     const format_types _format;
@@ -1263,6 +1274,13 @@ public:
         return _unlinked_at;
     }
 
+    // Whether the files of the sstable may be gone. An sstable that is
+    // unlinked and still marked for deletion keeps its files until it is
+    // destroyed (see unlink()).
+    bool files_may_be_gone() const noexcept {
+        return _unlinked_at && !marked_for_deletion();
+    }
+
     // The sstable identifier identifies the sstable globally across all nodes, shards, and over time.
     // When the sstable is created, the sstable identifier is equal to the sstable generation,
     // but over time, e.g. when a sstable is migrated across shards or nodes, its identifier
@@ -1521,7 +1539,7 @@ struct sstable_stream_sink_cfg {
 
 // Creates a sink object which can receive a component file sourced from above source object data.
 
-std::unique_ptr<sstable_stream_sink> create_stream_sink(schema_ptr, sstables_manager&, const data_dictionary::storage_options&, sstable_state, const entry_descriptor& desc, sstable_stream_sink_cfg cfg);
+std::unique_ptr<sstable_stream_sink> create_stream_sink(schema_ptr, sstables_manager&, table_storage_handle_ptr, sstable_state, const entry_descriptor& desc, sstable_stream_sink_cfg cfg);
 
 } // namespace sstables
 

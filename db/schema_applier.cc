@@ -35,6 +35,7 @@
 #include "view_info.hh"
 #include "replica/database.hh"
 #include "replica/tablets.hh"
+#include "sstables/sstables_manager.hh"
 #include "db/config.hh"
 #include "lang/manager.hh"
 #include "db/system_keyspace.hh"
@@ -1002,6 +1003,39 @@ future<> schema_applier::update() {
     co_await update_tablets();
     co_await merge_functions();
     co_await merge_aggregates();
+    co_await open_table_storage();
+}
+
+const data_dictionary::storage_options& schema_applier::keyspace_storage_options(std::string_view ks_name) const {
+    for (const auto& ks_per_shard : _affected_keyspaces.created) {
+        const auto& ks = *ks_per_shard[this_shard_id()];
+        if (ks.metadata()->name() == ks_name) {
+            return ks.metadata()->get_storage_options();
+        }
+    }
+    for (const auto& change_per_shard : _affected_keyspaces.altered) {
+        const auto& change = *change_per_shard[this_shard_id()];
+        if (change.keyspace_name() == ks_name) {
+            return change.metadata->get_storage_options();
+        }
+    }
+    return _proxy.local().get_db().local().find_keyspace(ks_name).metadata()->get_storage_options();
+}
+
+future<> schema_applier::open_table_storage() {
+    // If the directories of a dropped table with the same ID and name as a
+    // created table are being removed, the open waits for that removal only.
+    // If they are still in use, the created table takes them over. See
+    // sstables::sstables_manager::open_table_storage().
+    co_await _proxy.local().get_db().invoke_on_all([this] (replica::database& db) -> future<> {
+        auto& local = _affected_tables_and_views.tables_and_views.local();
+        for (const auto* created : {&local.cdc.created, &local.tables.created, &local.views.created}) {
+            co_await max_concurrent_for_each(*created, max_concurrent, [&] (const schema_ptr& s) -> future<> {
+                auto storage_handle = co_await db.open_table_storage(*s, keyspace_storage_options(s->ks_name()));
+                local.created_storage_handles.insert_or_assign(s->id(), std::move(storage_handle));
+            });
+        }
+    });
 }
 
 void schema_applier::commit_tables_and_views() {
@@ -1025,19 +1059,21 @@ void schema_applier::commit_tables_and_views() {
         replica::database::drop_table(sharded_db, s->ks_name(), s->cf_name(), true, diff.table_shards[s->id()]);
     }
 
-    for (auto& schema : cdc.created) {
+    auto add_created = [&] (const schema_ptr& schema) {
         auto& ks = db.find_keyspace(schema->ks_name());
-        db.add_column_family(ks, schema, ks.make_column_family_config(*schema, db), replica::database::is_new_cf::yes, _pending_token_metadata.local());
+        auto storage_handle = std::move(diff.tables_and_views.local().created_storage_handles.at(schema->id()));
+        db.add_column_family(ks, schema, ks.make_column_family_config(*schema, db), std::move(storage_handle), replica::database::is_new_cf::yes, _pending_token_metadata.local());
+    };
+    for (auto& schema : cdc.created) {
+        add_created(schema);
     }
 
     for (auto& schema : tables.created) {
-        auto& ks = db.find_keyspace(schema->ks_name());
-        db.add_column_family(ks, schema, ks.make_column_family_config(*schema, db), replica::database::is_new_cf::yes, _pending_token_metadata.local());
+        add_created(schema);
     }
 
     for (auto& schema : views.created) {
-        auto& ks = db.find_keyspace(schema->ks_name());
-        db.add_column_family(ks, schema, ks.make_column_family_config(*schema, db), replica::database::is_new_cf::yes, _pending_token_metadata.local());
+        add_created(schema);
     }
 
     diff.tables_and_views.local().columns_changed.reserve(tables.altered.size() + cdc.altered.size() + views.altered.size());
@@ -1099,6 +1135,8 @@ void schema_applier::commit_on_shard(replica::database& db, uint64_t commit_gen)
 // (requires switching all affected subsystems to 'applier' interface first)
 future<> schema_applier::commit() {
     auto& sharded_db = _proxy.local().get_db();
+    co_await utils::get_local_injector().inject("schema_applier_pause_before_commit",
+            utils::wait_for_message(std::chrono::minutes(1)));
     // Adding and dropping tables, or changing tablet metadata, uses this
     // locking mechanism to prevent changes to tables_metadata during preemptive
     // iteration over it (e.g., tables_metadata::for_each_table_gently).
@@ -1155,18 +1193,15 @@ future<> schema_applier::finalize_tables_and_views() {
         _ss.local().wake_up_topology_state_machine();
     }
 
+    // update() created the directories of the created tables.
     co_await sharded_db.invoke_on_all([&diff] (replica::database& db) -> future<> {
-        const auto& tables = diff.tables_and_views.local().tables;
-        const auto& cdc = diff.tables_and_views.local().cdc;
-        const auto& views = diff.tables_and_views.local().views;
-        auto make_directories = [&db] (const auto& created) {
-            return max_concurrent_for_each(created, max_concurrent, [&db] (const schema_ptr& s) {
-                return db.make_column_family_directory(s);
-            });
-        };
-        co_await make_directories(cdc.created);
-        co_await make_directories(tables.created);
-        co_await make_directories(views.created);
+        const auto& local = diff.tables_and_views.local();
+        for (const auto* created : {&local.cdc.created, &local.tables.created, &local.views.created}) {
+            for (const auto& s : *created) {
+                db.find_column_family(s).get_index_manager().reload();
+                co_await coroutine::maybe_yield();
+            }
+        }
     });
 
     // Insert column_mapping into history table for altered and created tables.
@@ -1193,6 +1228,8 @@ future<> schema_applier::finalize_tables_and_views() {
 }
 
 future<> schema_applier::post_commit() {
+    co_await utils::get_local_injector().inject("schema_applier_pause_before_post_commit",
+            utils::wait_for_message(std::chrono::minutes(1)));
     co_await finalize_tables_and_views();
     auto& sharded_db = _proxy.local().get_db();
     co_await sharded_db.invoke_on_all([&] (replica::database& db) -> future<> {

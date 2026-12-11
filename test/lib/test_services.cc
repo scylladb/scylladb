@@ -176,7 +176,7 @@ table_for_tests::table_for_tests(sstables::sstables_manager& sstables_manager, c
 {
     cfg.cf_stats = &_data->cf_stats;
     _data->s = s ? s : make_default_schema();
-    _data->cf = make_lw_shared<replica::column_family>(_data->s, std::move(cfg), make_lw_shared<replica::storage_options>(storage), cm, nullptr, sstables_manager, _data->cl_stats, sstables_manager.get_cache_tracker(), nullptr);
+    _data->cf = make_lw_shared<replica::column_family>(_data->s, std::move(cfg), sstables_manager.attach_table_storage(*_data->s, make_lw_shared<replica::storage_options>(storage)), cm, nullptr, sstables_manager, _data->cl_stats, sstables_manager.get_cache_tracker(), nullptr);
     _data->cf->mark_ready_for_writes(nullptr);
     _data->table_s = std::make_unique<compaction_group_view>(*_data, sstables_manager);
     cm.add(*_data->table_s);
@@ -450,7 +450,8 @@ test_env::make_sstable(schema_ptr schema, sstring dir, sstables::generation_type
             sid_opt = sstable_id(generation.as_uuid());
         },
     }, storage.value);
-    return _impl->mgr.make_sstable(std::move(schema), storage, generation, sid_opt, state, v, f, now, default_io_error_handler_gen(), buffer_size);
+    auto table_storage_handle = _impl->mgr.attach_table_storage(*schema, std::move(storage));
+    return _impl->mgr.make_sstable(std::move(schema), std::move(table_storage_handle), generation, sid_opt, state, v, f, now, default_io_error_handler_gen(), buffer_size);
 }
 
 shared_sstable

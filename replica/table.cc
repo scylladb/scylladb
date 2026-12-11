@@ -587,6 +587,13 @@ static bool belongs_to_other_shard(const std::vector<shard_id>& shards) {
     return shards.size() != size_t(belongs_to_current_shard(shards));
 }
 
+sstables::table_storage_handle_ptr table::get_table_storage() const {
+    if (!_storage_handle) {
+        throw no_such_column_family(_schema->id());
+    }
+    return _storage_handle;
+}
+
 sstables::shared_sstable table::make_sstable(sstables::sstable_state state) {
     auto& sstm = get_sstables_manager();
     return make_sstable(state, sstm.get_preferred_sstable_version());
@@ -599,7 +606,7 @@ sstables::shared_sstable table::make_sstable(sstables::sstable_state state, ssta
     if (_storage_opts->is_object_storage_type()) {
         sid_opt = sstables::sstable_id(gen.as_uuid());
     }
-    return sstm.make_sstable(_schema, *_storage_opts, gen, sid_opt, state, version, sstables::sstable::format_types::big);
+    return sstm.make_sstable(_schema, get_table_storage(), gen, sid_opt, state, version, sstables::sstable::format_types::big);
 }
 
 sstables::shared_sstable table::make_sstable() {
@@ -2521,6 +2528,10 @@ table::stop() noexcept {
         co_await _logstor_index->drain_cache();
     }
     _cache.refresh_snapshot();
+    // The writers of the table are drained, so it no longer uses its storage.
+    // Its sstables still do, until they are destroyed. If stop() fails before
+    // this, the destructor of the table releases the handle.
+    _storage_handle = nullptr;
 }
 static seastar::metrics::label_instance node_table_metrics("__per_table", "node");
 void table::set_metrics() {
@@ -3903,14 +3914,15 @@ void storage_group::clear_logstor_segments() {
     });
 }
 
-table::table(schema_ptr schema, config config, lw_shared_ptr<const storage_options> sopts, compaction::compaction_manager& compaction_manager,
+table::table(schema_ptr schema, config config, sstables::table_storage_handle_ptr storage_handle, compaction::compaction_manager& compaction_manager,
         logstor::logstor* logstor, sstables::sstables_manager& sst_manager, cell_locker_stats& cl_stats, cache_tracker& row_cache_tracker,
         locator::effective_replication_map_ptr erm, const keyspace* ks)
     : _schema(std::move(schema))
     , _keyspace(ks)
     , _config(std::move(config))
     , _erm(std::move(erm))
-    , _storage_opts(std::move(sopts))
+    , _storage_opts(storage_handle->options())
+    , _storage_handle(std::move(storage_handle))
     , _view_stats(format("{}_{}_view_replica_update", _schema->ks_name(), _schema->cf_name()),
                          keyspace_label(_schema->ks_name()),
                          column_family_label(_schema->cf_name())
