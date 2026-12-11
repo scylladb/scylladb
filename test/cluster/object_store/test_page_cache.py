@@ -743,6 +743,62 @@ async def test_bypass_cache(manager: ScyllaClusterManager, object_storage):
         assert cached_pages(cql) == pages
 
 
+# The rows of each sstable of fill_sstables_of_one_partition().
+rows_per_sstable = 200
+
+
+async def fill_sstables_of_one_partition(manager: ScyllaClusterManager, server, ks):
+    '''Writes three sstables of the table ks.test (p int, c int, v text), each
+    with rows_per_sstable rows of the partition p = 0 - about 1 MB, more than
+    a reader reads at once, so a reader of the partition stops in the middle
+    of its sstable's range - and drops the sstables' cached index pages.'''
+    cql = manager.get_cql()
+    await manager.api.disable_autocompaction(server.ip_addr, ks)
+    insert = cql.prepare(f'INSERT INTO {ks}.test (p, c, v) VALUES (0, ?, ?)')
+    for i in range(3):
+        for c in range(i * rows_per_sstable, (i + 1) * rows_per_sstable):
+            await cql.run_async(insert, [c, 'x' * 5000])
+        await manager.api.flush_keyspace(server.ip_addr, ks)
+    await manager.api.drop_sstable_caches(server.ip_addr)
+
+
+async def test_reads_of_more_sstables_than_connections(manager: ScyllaClusterManager, object_storage_factory):
+    '''A read or a compaction which misses the cache in more sstables than its
+    pool of streaming downloads has connections to the object store doesn't
+    wait forever for a connection: the download of one sstable must not keep a
+    connection while its reader waits for a connection for another sstable.
+    Reproduces a hang in a longevity test, where reads and compactions which
+    read many sstables at once each held some of their pool's connections,
+    and waited for more. The test uses S3, which counts the downloads it
+    ended in a metric (test/boost tests the same for GCS).'''
+    object_storage = await object_storage_factory('s3')
+    config = page_cache_config(object_storage)
+    # One connection for each scheduling group's streaming downloads.
+    config['object_storage_connections'] = {'streams': 1}
+    server = await manager.server_add(config=config)
+    cql = manager.get_cql()
+    async with new_test_keyspace(manager, keyspace_options(object_storage, disk_cache='pages')) as ks:
+        await cql.run_async(f"CREATE TABLE {ks}.test (p int, c int, v text, PRIMARY KEY (p, c)) WITH compression = {{'sstable_compression': ''}}")
+        await fill_sstables_of_one_partition(manager, server, ks)
+        # Check that a read of the partition, which reads all three sstables
+        # from the object store, completes, and ended a download whose reader
+        # didn't read it, to free its connection. Queries use the
+        # service_levels pools.
+        rows = cql.execute(SimpleStatement(f'SELECT count(*) FROM {ks}.test WHERE p = 0 BYPASS CACHE'), timeout=60)
+        assert rows.one().count == 3 * rows_per_sstable
+        metrics = await manager.metrics.query(server.ip_addr)
+        assert metrics.get('scylla_s3_evicted_downloads', {'class': 'service_levels:streams'}) > 0
+        # Check the same for a compaction of the three sstables, which reads
+        # them all at once (in the longevity test, compactions hung first).
+        # Compactions which the API starts use the maintenance_compaction pools.
+        # The read above, with BYPASS CACHE, cached nothing.
+        await asyncio.wait_for(manager.api.keyspace_compaction(server.ip_addr, ks), timeout=60)
+        metrics = await manager.metrics.query(server.ip_addr)
+        assert metrics.get('scylla_s3_evicted_downloads', {'class': 'maintenance_compaction:streams'}) > 0
+        rows = cql.execute(SimpleStatement(f'SELECT count(*) FROM {ks}.test WHERE p = 0 BYPASS CACHE'), timeout=60)
+        assert rows.one().count == 3 * rows_per_sstable
+
+
 async def test_scan_then_point_reads(manager: ScyllaClusterManager, object_storage):
     '''After a scan cached the whole table, a point read of each of its
     partitions sends no request to the object store: the pages which the
