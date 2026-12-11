@@ -1959,7 +1959,12 @@ class scylla_keyspaces(gdb.Command):
             db = find_db(shard)
             keyspaces = db['_keyspaces']
             for (key, value) in unordered_map(keyspaces):
-                gdb.write('{:5} {:20} (replica::keyspace*){}\n'.format(shard, str(key), value.address))
+                # The map holds std::unique_ptr<keyspace>, or a keyspace by value in older versions.
+                if str(value.type.strip_typedefs()).startswith('std::unique_ptr'):
+                    ks_ptr = std_unique_ptr(value).get()
+                else:
+                    ks_ptr = value.address
+                gdb.write('{:5} {:20} (replica::keyspace*){}\n'.format(shard, str(key), ks_ptr))
 
 
 class scylla_tables(gdb.Command):
