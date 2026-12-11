@@ -3359,16 +3359,45 @@ future<> storage_service::abort_topology_request(utils::UUID request_id) {
     });
 }
 
-future<> storage_service::wait_for_topology_not_busy(abort_source* as) {
+future<> storage_service::wait_for_keyspace_tablet_rebuilds(sstring ks_name, abort_source* as) {
     // Must be called on shard 0: the topology state machine is only loaded and signalled there.
     SCYLLA_ASSERT(this_shard_id() == 0);
+    auto has_rebuilds = [&] (const locator::token_metadata& tm) -> future<bool> {
+        if (!_db.local().has_keyspace(ks_name)) {
+            co_return false;
+        }
+        const auto& tablets = tm.tablets();
+        for (const auto& schema : tablets.base_tables(*_db.local().find_keyspace(ks_name).metadata())) {
+            for (const auto& trinfo : tablets.get_tablet_map(schema->id()).transitions() | std::views::values) {
+                if (trinfo.transition == locator::tablet_transition_kind::rebuild || trinfo.transition == locator::tablet_transition_kind::rebuild_v2) {
+                    co_return true;
+                }
+                co_await coroutine::maybe_yield();
+            }
+            co_await coroutine::maybe_yield();
+        }
+        co_return false;
+    };
     // Observe the locally applied state. Re-reading through a group0 guard on each wakeup would
-    // advance past the idle moment, which is only milliseconds wide while the coordinator retries
-    // a failed rebuild.
+    // advance past a short gap between two rebuild retries.
     abort_source wait_as;
     const auto group0_sub = utils::chain_abort_source(wait_as, _group0_as);
     const auto caller_sub = utils::chain_abort_source(wait_as, as);
-    co_await _topology_state_machine.await_not_busy(wait_as);
+    const auto wake_up = wait_as.subscribe([this] () noexcept { _topology_state_machine.event.broadcast(); });
+    while (true) {
+        auto tm = get_token_metadata_ptr();
+        if (!co_await has_rebuilds(*tm)) {
+            co_return;
+        }
+        wait_as.check();
+        // The check can yield and miss a broadcast. Then the token metadata changed, so check again.
+        // Release the snapshot before the wait, so that it does not hold an old version.
+        const bool unchanged = tm == get_token_metadata_ptr();
+        tm = nullptr;
+        if (unchanged) {
+            co_await _topology_state_machine.event.wait();
+        }
+    }
 }
 
 future<> storage_service::alter_table_with_tablet_hints(table_id tid,

@@ -1101,7 +1101,9 @@ public:
     // Must be called on shard 0.
     future<> abort_topology_request(utils::UUID request_id);
 
-    future<> wait_for_topology_not_busy(abort_source* as = nullptr);
+    // Waits until no tablet of the keyspace has a rebuild transition, which is how an RF change
+    // moves replicas. Must be called on shard 0.
+    future<> wait_for_keyspace_tablet_rebuilds(sstring ks_name, abort_source* as = nullptr);
 
     future<> abort_rf_change(utils::UUID request_id);
 

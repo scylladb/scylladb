@@ -1353,7 +1353,7 @@ async def test_failed_tablet_rebuild_is_retried(request: pytest.FixtureRequest, 
     log = await manager.server_open_log(coord_serv.server_id)
     mark = await log.mark()
 
-    # ALTER returns only after the topology goes idle, which the endless retries
+    # ALTER returns only after the rebuilds of ks1 finish, which the endless retries
     # prevent while the injection is enabled. So don't await ALTERs until it's disabled.
     alter1 = asyncio.create_task(alter_keyspace("'dc1': ['rack1a', 'rack1b']"))
 
@@ -1416,6 +1416,31 @@ async def test_failed_tablet_rebuild_is_retried_on_alter(manager: ScyllaClusterM
     assert len(tablet_replicas) == 4
     for r in tablet_replicas:
         assert len(r.replicas) == 2
+
+# Reproduces SCYLLADB-6117: ALTER KEYSPACE must return after its RF change
+# rebuilds finish, even when other tablet work keeps the topology busy.
+@pytest.mark.skip_mode(mode='release', reason='error injections are not supported in release mode')
+async def test_alter_keyspace_returns_while_tablets_keep_repairing(manager: ScyllaClusterManager) -> None:
+    injection = "tablet_keep_repairing"
+    config = {"tablets_mode_for_new_keyspaces": "enabled", "error_injections_at_startup": [injection]}
+    servers = [await manager.server_add(config=config, property_file={'dc': 'dc1', 'rack': 'rack1a'}),
+               await manager.server_add(config=config, property_file={'dc': 'dc1', 'rack': 'rack1b'})]
+
+    cql = manager.get_cql()
+    await cql.run_async("create keyspace ks1 with replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a']} and tablets = {'initial': 4};")
+    await cql.run_async("create table ks1.t (pk int primary key);")
+    await asyncio.gather(*[cql.run_async(f"INSERT INTO ks1.t (pk) VALUES ({pk});") for pk in range(16)])
+
+    try:
+        # The forced auto-repair never lets the topology go idle.
+        await asyncio.wait_for(cql.run_async("alter keyspace ks1 with replication = {'class': 'NetworkTopologyStrategy', 'dc1': ['rack1a', 'rack1b']};"), timeout=120)
+
+        tablet_replicas = await get_all_tablet_replicas(manager, servers[0], "ks1", "t")
+        assert len(tablet_replicas) == 4
+        for r in tablet_replicas:
+            assert len(r.replicas) == 2
+    finally:
+        [await manager.api.disable_injection(s.ip_addr, injection) for s in servers]
 
 # Regression test: when the target rack in a rack_list colocation has no
 # available nodes (all excluded), the ALTER KEYSPACE must fail promptly

@@ -1260,7 +1260,9 @@ future<> query_processor::announce_schema_statement(const statements::schema_alt
             log.error("CQL statement \"{}\" with topology request_id \"{}\" failed with error: \"{}\"", stmt.raw_cql_statement.linearize(), request_id, error);
             throw exceptions::request_execution_exception(exceptions::exception_code::INVALID, error);
         }
-        co_await remote_.get().ss.wait_for_topology_not_busy(as);
+        // The request can be done before the rebuilds it started finish. Wait for these rebuilds
+        // only, because balancing and repair of tablets can keep the topology busy without end.
+        co_await remote_.get().ss.wait_for_keyspace_tablet_rebuilds(alter_ks_stmt_ptr->keyspace(), as);
         co_return;
     }
     co_await remote_.get().mm.announce(std::move(m), std::move(guard), description, std::nullopt, as);
